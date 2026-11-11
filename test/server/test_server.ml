@@ -35,6 +35,13 @@ let expect_api ?reason status = function
         reason
   | Error e -> Alcotest.failf "expected an API error, got %a" C.pp_error e
 
+(* The coalesce executable, run by the stores' pre-receive hooks (see dune). *)
+let coalesce_exe () =
+  match Sys.getenv_opt "COALESCE_EXE" with
+  | Some e when Filename.is_relative e -> Filename.concat (Sys.getcwd ()) e
+  | Some e -> e
+  | None -> Alcotest.fail "COALESCE_EXE is not set"
+
 (* Run [f] with a fresh data directory, a server on an ephemeral port, and a
    client for its admin. [f] gets the server's base URL and admin token. *)
 let with_server ?data f =
@@ -52,7 +59,7 @@ let with_server ?data f =
   Eio.Switch.run @@ fun sw ->
   let dd = Datadir.v data in
   Datadir.lock dd;
-  let app = Http_server.make_app env dd in
+  let app = Http_server.make_app env dd ~hook_exe:(coalesce_exe ()) in
   let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
   let server = Printf.sprintf "http://127.0.0.1:%d" port in
@@ -252,6 +259,82 @@ let test_concurrent_claim () =
   let r = ok (C.claim carol_c "demo" a ~steal:true) in
   Alcotest.(check string) "stolen" "carol" (Handle.to_string (Option.get r.task).task.owner)
 
+(* ---------- Pushes (SPEC §8.4) ---------- *)
+
+let contains ~sub s =
+  let n = String.length sub and m = String.length s in
+  let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let store_dir data = Filename.concat data "projects/demo/store.git"
+let hook_file data = Filename.concat (store_dir data) "hooks/pre-receive"
+
+(* bob pushes, with a real [git push] from a bare clone of the store, a
+   commit of [changes] on top of the branch head. *)
+let push_as_bob ~data changes =
+  let mgr = Eio.Stdenv.process_mgr (env ()) in
+  let clone = Filename.concat (Filename.dirname data) "clone.git" in
+  rm_rf clone;
+  let repo = Git.v mgr ~git_dir:clone in
+  (match repo.run [ "clone"; "--bare"; "--quiet"; store_dir data; clone ] with
+  | 0, _, _ -> ()
+  | _, _, err -> Alcotest.failf "clone: %s" err);
+  let parent = Option.get (Git.rev_parse repo "refs/heads/coalesce") in
+  let tree = Git.write_tree repo ~base:(Some parent) changes in
+  let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
+  let c = Git.commit_tree repo ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"hand edit\n" in
+  match repo.run [ "--git-dir=" ^ clone; "push"; "--quiet"; store_dir data; c ^ ":refs/heads/coalesce" ] with
+  | 0, _, _ -> Ok c
+  | _, _, err -> Error err
+
+let test_push () =
+  with_server @@ fun ~sw ~server ~token ~data ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  Alcotest.(check bool) "hook installed" true (Sys.file_exists (hook_file data));
+  let a = create admin "A" ~owner:bob in
+  let b = create admin "B" ~deps:[ a ] in
+  ignore (ok (C.ack admin `All));
+  ignore (ok (C.ack bob_c `All));
+  let ta = (ok (C.task admin "demo" a)).task in
+  (* A dependency cycle is rejected, with the violation listed. *)
+  let cyclic = { ta with depends_on = Id.Set.singleton b } in
+  (match push_as_bob ~data [ (Layout.task_file a, Some (Task_file.print cyclic)) ] with
+  | Ok _ -> Alcotest.fail "cycle accepted"
+  | Error err -> Alcotest.(check bool) ("violation listed in " ^ err) true (contains ~sub:"I4 dep_cycle" err));
+  Alcotest.(check (list string)) "still valid" [] (ok (C.project admin "demo")).problems;
+  (* A valid push is accepted, and its events are delivered. *)
+  let done_a = { ta with status = Done; closed = Some { at = ta.created_at; by = bob } } in
+  let c =
+    match push_as_bob ~data [ (Layout.task_file a, Some (Task_file.print done_a)) ] with
+    | Ok c -> c
+    | Error err -> Alcotest.failf "valid push rejected:\n%s" err
+  in
+  (* No request touches the project: the server's poller picks the push up. *)
+  let notes = ok (C.inbox ~wait:10 admin) in
+  Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_ready" ]
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
+  List.iter (fun (n : V1.Notification.t) -> Alcotest.(check string) "revision" c n.revision) notes;
+  ignore (ok (C.start admin "demo" b))
+
+(* A store created before hooks existed gets one when the server opens it. *)
+let test_hook_upgrade () =
+  let base = Filename.temp_dir "coalesce-upgrade" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  let admin_token = ref "" in
+  with_server ~data (fun ~sw ~server ~token ~data:_ ->
+      admin_token := Option.get token;
+      ignore (setup ~sw ~server ~token));
+  Sys.remove (hook_file data);
+  let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(store_dir data) in
+  ignore (Git.output git [ "config"; "--unset"; "core.hooksPath" ]);
+  with_server ~data (fun ~sw:_ ~server:_ ~token:_ ~data:_ ->
+      Alcotest.(check bool) "hook reinstalled" true (Sys.file_exists (hook_file data));
+      Alcotest.(check (option string)) "hooks path" (Some "hooks") (Git.get_config git "core.hooksPath");
+      match push_as_bob ~data [ (Layout.project_file, None) ] with
+      | Ok _ -> Alcotest.fail "push removing coalesce.toml accepted"
+      | Error err -> Alcotest.(check bool) ("rejected: " ^ err) true (contains ~sub:"push rejected" err))
+
 let test_roles () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -281,5 +364,7 @@ let () =
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
+          Alcotest.test_case "validated pushes" `Quick test_push;
+          Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
         ] );
     ]

@@ -1,3 +1,5 @@
+; COALESCE_EXE: the CLI, run by the pre-receive hooks of the push tests.
+
 (test
  (name test_server)
  (libraries
@@ -9,4 +11,9 @@
   coalesce.client
   eio_main
   alcotest
-  unix))
+  unix)
+ (action
+  (setenv
+   COALESCE_EXE
+   %{bin:coalesce}
+   (run %{test}))))

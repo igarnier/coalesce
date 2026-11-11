@@ -22,9 +22,18 @@ type t = {
   run : ?stdin:string -> ?env:(string * string) list -> string list -> int * string * string;
 }
 
-let base_env () =
+(* Variables set by git around a pre-receive hook: the pushed objects live in
+   a quarantine directory, visible only through these (githooks(5)). *)
+let quarantine_vars = [ "GIT_OBJECT_DIRECTORY"; "GIT_ALTERNATE_OBJECT_DIRECTORIES"; "GIT_QUARANTINE_PATH" ]
+
+let base_env ~quarantine =
+  let keep kv =
+    (not (String.starts_with ~prefix:"GIT_" kv))
+    || quarantine
+       && List.exists (fun v -> String.starts_with ~prefix:(v ^ "=") kv) quarantine_vars
+  in
   Unix.environment () |> Array.to_list
-  |> List.filter (fun kv -> not (String.starts_with ~prefix:"GIT_" kv))
+  |> List.filter keep
   |> Array.of_list
   |> Eio.Process.Env.of_array
   |> Eio.Process.Env.override
@@ -34,8 +43,8 @@ let base_env () =
          ("LC_ALL", Some "C");
        ]
 
-let make_runner mgr =
-  let base = base_env () in
+let make_runner ?(quarantine = false) mgr =
+  let base = base_env ~quarantine in
   fun ?stdin ?(env = []) args ->
     let out = Buffer.create 4096 and err = Buffer.create 256 in
     let env = Eio.Process.Env.override (List.map (fun (k, v) -> (k, Some v)) env) base in
@@ -51,7 +60,12 @@ let make_runner mgr =
     let code = match status with `Exited n -> n | `Signaled n -> 128 + n in
     (code, Buffer.contents out, Buffer.contents err)
 
-let v mgr ~git_dir = { git_dir; run = make_runner mgr }
+(** A repository handle. Commands run without any inherited [GIT_*]
+    variable, except, with [~quarantine:true], those exposing the objects of
+    a push under validation: a pre-receive hook (SPEC §8.4) must see the
+    pushed objects, which git keeps in a quarantine directory until the hook
+    accepts them. *)
+let v ?quarantine mgr ~git_dir = { git_dir; run = make_runner ?quarantine mgr }
 
 (* Run a command; [ok] lists the accepted exit codes. *)
 let call ?stdin ?env ?(ok = [ 0 ]) t args =
@@ -226,3 +240,16 @@ let log_path t commit path =
              let op = String.trim op in
              Some { commit; author; date; subject; op = (if op = "" then None else Some op) }
          | _ -> None)
+
+(** Whether [ancestor] is an ancestor of (or equal to) [commit]. *)
+let is_ancestor t ~ancestor commit =
+  match call ~ok:[ 0; 1 ] t [ "merge-base"; "--is-ancestor"; ancestor; commit ] with
+  | 0, _ -> true
+  | _ -> false
+
+let set_config t key value = ignore (output t [ "config"; "--local"; key; value ])
+
+let get_config t key =
+  match call ~ok:[ 0; 1 ] t [ "config"; "--local"; "--get"; key ] with
+  | 0, out -> Some (trim_nl out)
+  | _ -> None

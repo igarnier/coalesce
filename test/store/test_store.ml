@@ -19,13 +19,20 @@ let rec rm_rf path =
   | false -> Sys.remove path
   | exception Sys_error _ -> ()
 
-let with_store f =
+(* The coalesce executable, run by pre-receive hooks (see dune). *)
+let coalesce_exe () =
+  match Sys.getenv_opt "COALESCE_EXE" with
+  | Some e when Filename.is_relative e -> Filename.concat (Sys.getcwd ()) e
+  | Some e -> e
+  | None -> Alcotest.fail "COALESCE_EXE is not set"
+
+let with_store ?hook_exe f =
   let dir = Filename.temp_dir "coalesce-test" "" in
   Fun.protect
     ~finally:(fun () -> rm_rf dir)
     (fun () ->
       let store =
-        Store.init (get_mgr ()) ~git_dir:(Filename.concat dir "store.git") ~branch:"coalesce"
+        Store.init ?hook_exe (get_mgr ()) ~git_dir:(Filename.concat dir "store.git") ~branch:"coalesce"
           { Project_file.id = "demo"; name = "Demo" } ~actor:ilias
       in
       f store)
@@ -203,6 +210,102 @@ let test_invalid_push () =
   let _ = apply store (Op.Start (id "aaaaaaaa")) in
   ()
 
+(* ---------- Pushes through the pre-receive hook (SPEC §8.4) ---------- *)
+
+(* A bare clone of the store: commits are made there, then sent back with a
+   real [git push], which runs the store's pre-receive hook. *)
+let clone store =
+  let git = Store.git store in
+  let dir = Filename.concat (Filename.dirname git.git_dir) "clone.git" in
+  (match git.run [ "clone"; "--bare"; "--quiet"; git.git_dir; dir ] with
+  | 0, _, _ -> ()
+  | _, _, err -> Alcotest.failf "clone: %s" err);
+  Git.v (get_mgr ()) ~git_dir:dir
+
+(* A commit of [changes] on top of [parent] in [repo] (no ref moves). *)
+let commit_on repo ~parent changes =
+  let tree = Git.write_tree repo ~base:(Some parent) changes in
+  let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
+  Git.commit_tree repo ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"hand edit\n"
+
+(* Push [src] (a commit, or "" to delete) to [ref_] of the store. *)
+let push repo store ?(ref_ = "refs/heads/coalesce") ?(force = false) src =
+  let spec = (if force then "+" else "") ^ src ^ ":" ^ ref_ in
+  match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "push"; "--quiet"; (Store.git store).git_dir; spec ] with
+  | 0, _, _ -> Ok ()
+  | _, _, err -> Error err
+
+let contains ~sub s =
+  let n = String.length sub and m = String.length s in
+  let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let branch_head store = Git.rev_parse (Store.git store) "refs/heads/coalesce"
+
+(* [result] is a rejected push whose output mentions each of [expect]. *)
+let rejected store what ~expect result =
+  let before = branch_head store in
+  match result with
+  | Ok () -> Alcotest.failf "%s: push accepted" what
+  | Error err ->
+      List.iter
+        (fun sub -> if not (contains ~sub err) then Alcotest.failf "%s: %S not in:\n%s" what sub err)
+        ("push rejected" :: expect);
+      Alcotest.(check (option string)) (what ^ ": branch unchanged") before (branch_head store)
+
+let test_push_hook () =
+  with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let _ = create store "bbbbbbbb" "B" ~deps:[ "aaaaaaaa" ] in
+  let base = head store in
+  let repo = clone store in
+  let file i = Layout.task_file (id i) in
+  let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
+  (* A malformed task file. *)
+  let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some "+++\ntitle = \"broken\"\n+++\n") ] in
+  rejected store "malformed" ~expect:[ file "aaaaaaaa" ] (push repo store c);
+  (* A dependency cycle: A depends on B, which depends on A. *)
+  let cyclic = { a with depends_on = Id.Set.singleton (id "bbbbbbbb") } in
+  let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print cyclic)) ] in
+  rejected store "cycle" ~expect:[ "I4 dep_cycle"; "dependency cycle" ] (push repo store c);
+  (* Only the store branch can be pushed. *)
+  let done_a = { a with status = Done; closed = Some { at = now; by = bob } } in
+  let valid = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print done_a)) ] in
+  rejected store "other branch" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/heads/wip" valid);
+  rejected store "tag" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/tags/v1" valid);
+  Alcotest.(check (option string)) "no tag" None (Git.rev_parse (Store.git store) "refs/tags/v1");
+  (* A valid push is accepted: the hook saw the quarantined objects. Its
+     events come out of the next sync, as for any external change. *)
+  (match push repo store valid with Ok () -> () | Error e -> Alcotest.failf "valid push rejected:\n%s" e);
+  Alcotest.(check (option string)) "branch moved" (Some valid) (branch_head store);
+  let revs = Store.sync store in
+  Alcotest.(check (list string)) "events" [ "prereq_done"; "task_ready" ] (names (Some (List.hd revs)));
+  Alcotest.(check (list string)) "valid" [] (Store.problems (Store.snapshot store));
+  (* Pushes must fast-forward, and the branch cannot be deleted. *)
+  let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
+  let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with title = "B'" })) ] in
+  rejected store "forced" ~expect:[ "not a fast-forward" ] (push repo store ~force:true c);
+  rejected store "delete" ~expect:[ "cannot be deleted" ] (push repo store "");
+  (* The server's own writes do not go through the hook. *)
+  let _ = apply store (Op.Start (id "bbbbbbbb")) in
+  ()
+
+(* Stores created without the hook get it when the server opens them. *)
+let test_hook_install () =
+  with_store @@ fun store ->
+  let git = Store.git store in
+  let hook = Filename.concat git.git_dir "hooks/pre-receive" in
+  Alcotest.(check bool) "no hook yet" false (Sys.file_exists hook);
+  let exe = coalesce_exe () in
+  Store.install_hook git ~exe ~branch:"coalesce";
+  Store.install_hook git ~exe ~branch:"coalesce";
+  Alcotest.(check bool) "executable" true ((Unix.stat hook).st_perm land 0o111 = 0o111);
+  Alcotest.(check bool) "runs coalesce" true (contains ~sub:(Filename.quote exe) (In_channel.with_open_bin hook In_channel.input_all));
+  Alcotest.(check (option string)) "hooks path" (Some "hooks") (Git.get_config git "core.hooksPath");
+  let repo = clone store in
+  let c = commit_on repo ~parent:(head store) [ (Layout.project_file, None) ] in
+  rejected store "no project file" ~expect:[ "missing or invalid coalesce.toml" ] (push repo store c)
+
 (* Two stores on the same repository writing concurrently: one loses the
    compare-and-swap on the branch and must re-apply its operation (§8.2). *)
 let test_concurrent_writers () =
@@ -269,6 +372,8 @@ let () =
           Alcotest.test_case "entries and artifacts" `Quick test_entries_and_artifacts;
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
+          Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
+          Alcotest.test_case "hook installation" `Quick test_hook_install;
           Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers;
           Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims ] );
     ]

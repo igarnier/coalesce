@@ -380,7 +380,11 @@ on the store branch:
 ### 8.4 External changes
 - Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
 - Pushes must be fast-forward.
-- A `pre-receive` hook installed by the server runs `coalesce admin validate` on the new head and **rejects the push if any invariant I1–I8 fails**.
+- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I8 fails**, listing the violations. Unparseable files fail validation too. Warnings (W1, W2) do not reject a push.
+- **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
+- **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
+- **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.
+- The server's own writes move the branch with `git update-ref` (§8.2), which runs no hook. They are validated before the commit is made.
 - Once a push is accepted, the server notices the new head, updates its index incrementally from the tree diff, and emits events (§6).
 - If an invalid head is observed anyway, for example because the hook was bypassed:
   - the project becomes read-only;
@@ -615,6 +619,7 @@ coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
 coalesce serve --data DIR [--listen HOST:PORT]             # port 0 picks a free port
 coalesce admin init --data DIR --handle H [--name N]       # prints the first admin's token
 coalesce admin validate --data DIR --project P             # exit code 5 if the store has problems
+coalesce admin pre-receive [--branch B] [--git-dir DIR]    # run by the pre-receive hook (§8.4)
 ```
 Write commands accept `--if-match ETAG`.
 

@@ -20,8 +20,12 @@ let callback app _conn (req : Http.Request.t) body =
   Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list r.headers)
     ~status:(Http.Status.of_int r.status) ~body:r.body ()
 
-(** Build the application over a data directory (which must be locked). *)
-let make_app env dd =
+(** Build the application over a data directory (which must be locked).
+    Every store gets a pre-receive hook running [hook_exe], the coalesce
+    executable, to validate pushes (SPEC §8.4): when it is created, and when
+    it is opened, which upgrades older stores and follows the executable if
+    it moves. *)
+let make_app env dd ~hook_exe =
   let registry =
     match Registry.load dd with
     | Some r -> r
@@ -29,8 +33,11 @@ let make_app env dd =
   in
   let mgr = Eio.Stdenv.process_mgr env and clock = Eio.Stdenv.clock env in
   App.create ~dd ~registry
-    ~init_store:(fun ~git_dir project ~actor -> Store.init mgr ~git_dir ~branch:"coalesce" project ~actor)
-    ~open_store:(fun ~git_dir ~branch -> Store.open_ (Git.v mgr ~git_dir) ~branch)
+    ~init_store:(fun ~git_dir project ~actor -> Store.init ~hook_exe mgr ~git_dir ~branch:"coalesce" project ~actor)
+    ~open_store:(fun ~git_dir ~branch ->
+      let git = Git.v mgr ~git_dir in
+      Store.install_hook git ~exe:hook_exe ~branch;
+      Store.open_ git ~branch)
     ~timeout:(fun secs f -> ignore (Eio.Time.with_timeout clock secs (fun () -> f (); Ok ())))
 
 let poll_interval = 2.0
@@ -61,7 +68,8 @@ let listen env ~sw ~host ~port =
 let run env ~data ~host ~port =
   let dd = Datadir.v data in
   Datadir.lock dd;
-  let app = make_app env dd in
+  (* The hooks run this very executable (an absolute path on Linux). *)
+  let app = make_app env dd ~hook_exe:Sys.executable_name in
   Eio.Switch.run @@ fun sw ->
   let socket = listen env ~sw ~host ~port in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> port in
