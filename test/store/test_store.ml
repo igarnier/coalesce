@@ -1,0 +1,240 @@
+open Coalesce_core
+open Coalesce_format
+open Coalesce_store
+
+let h = Handle.of_string_exn
+let ilias = h "ilias"
+let bob = h "bob"
+let id = Id.of_string_exn
+let now = Timestamp.of_string_exn "2026-11-11T12:00:00Z"
+let ctx ?(actor = ilias) () = { Op.actor; now; is_member = (fun _ -> true) }
+let mgr = ref None
+let get_mgr () = Option.get !mgr
+
+let rec rm_rf path =
+  match Sys.is_directory path with
+  | true ->
+      Array.iter (fun f -> rm_rf (Filename.concat path f)) (Sys.readdir path);
+      Sys.rmdir path
+  | false -> Sys.remove path
+  | exception Sys_error _ -> ()
+
+let with_store f =
+  let dir = Filename.temp_dir "coalesce-test" "" in
+  Fun.protect
+    ~finally:(fun () -> rm_rf dir)
+    (fun () ->
+      let store =
+        Store.init (get_mgr ()) ~git_dir:(Filename.concat dir "store.git") ~branch:"coalesce"
+          { Project_file.id = "demo"; name = "Demo" } ~actor:ilias
+      in
+      f store)
+
+let ok = function
+  | Ok x -> x
+  | Error e -> Alcotest.failf "unexpected error: %a" Store.pp_error e
+
+let apply ?actor ?if_match store op = ok (Store.apply store ~ctx:(ctx ?actor ()) ?if_match op)
+
+let create ?parent ?(deps = []) ?owner store i title =
+  apply store
+    (Op.Create
+       (Op.create ~id:(id i) ~title ~description:("About " ^ title) ?owner ?parent:(Option.map id parent)
+          ~depends_on:(Id.Set.of_list (List.map id deps)) ()))
+
+let head store = (Store.snapshot store).commit
+let names (r : Store.revision option) =
+  match r with
+  | None -> []
+  | Some r -> List.sort compare (List.map (fun (e : Event.t) -> Event.kind_name e.kind) r.events)
+
+let git_out store args =
+  let code, out = Git.call (Store.git store) ~ok:[ 0; 1; 128 ] args in
+  if code <> 0 then "" else String.trim out
+
+(* ---------- Tests ---------- *)
+
+let test_init () =
+  with_store @@ fun store ->
+  let snap = Store.snapshot store in
+  Alcotest.(check string) "project" "demo" snap.project.id;
+  Alcotest.(check int) "empty" 0 (State.size snap.state);
+  Alcotest.(check (list string)) "no problems" [] (Store.problems snap);
+  Alcotest.(check string) "message" "init: demo" (git_out store [ "log"; "-1"; "--format=%s"; head store ])
+
+let test_ops_and_reload () =
+  with_store @@ fun store ->
+  let c0 = head store in
+  let _, r = create store "aaaaaaaa" "First" in
+  Alcotest.(check (list string)) "create own task: no events" [] (names r);
+  let _ = create store "bbbbbbbb" "Second" ~deps:[ "aaaaaaaa" ] ~owner:bob in
+  let _ = create store "pppppppp" "Parent" in
+  let _ = create store "cccccccc" "Child" ~parent:"pppppppp" in
+  let _, r = apply store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
+  Alcotest.(check (list string)) "complete events" [ "prereq_done"; "task_ready" ] (names r);
+  (* One commit per operation. *)
+  Alcotest.(check string) "commit count" "6" (git_out store [ "rev-list"; "--count"; head store ]);
+  Alcotest.(check string) "author" "ilias" (git_out store [ "log"; "-1"; "--format=%an"; head store ]);
+  Alcotest.(check string) "trailer" "complete"
+    (git_out store [ "log"; "-1"; "--format=%(trailers:key=Coalesce-Op,valueonly)"; head store ]);
+  (* Files on disk are the canonical printing; etags are their blobs. *)
+  let snap = Store.snapshot store in
+  let a = State.get snap.state (id "aaaaaaaa") in
+  Alcotest.(check (option string)) "file content" (Some (Task_file.print a))
+    (Git.show (Store.git store) (head store) (Layout.task_file a.id));
+  Alcotest.(check string) "etag" (git_out store [ "rev-parse"; head store ^ ":" ^ Layout.task_file a.id ])
+    (Id.Map.find a.id snap.etags);
+  (* A fresh load from git gives the same state. *)
+  let reloaded = Store.open_ (Store.git store) ~branch:"coalesce" in
+  let s1 = (Store.snapshot store).state and s2 = (Store.snapshot reloaded).state in
+  Alcotest.(check int) "same size" (State.size s1) (State.size s2);
+  Id.Map.iter
+    (fun i t -> Alcotest.(check bool) ("same " ^ Id.to_string i) true (Task.equal t (State.get s2 i)))
+    (State.tasks s1);
+  Alcotest.(check bool) "same etags" true (Id.Map.equal String.equal snap.etags (Store.snapshot reloaded).etags);
+  (* Events recomputed from git after a "restart" match. *)
+  let revs = Store.events_since reloaded ~from:c0 in
+  Alcotest.(check int) "revisions since init" 5 (List.length revs);
+  Alcotest.(check (list string)) "last revision events" [ "prereq_done"; "task_ready" ]
+    (names (Some (List.nth revs 4)))
+
+let test_noop_and_errors () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let c = head store in
+  let _, r = apply store (Op.Assign { task = id "aaaaaaaa"; owner = ilias; steal = false }) in
+  Alcotest.(check bool) "noop: no revision" true (r = None);
+  Alcotest.(check string) "noop: no commit" c (head store);
+  (match Store.apply store ~ctx:(ctx ()) (Op.Start (id "zzzzzzzz")) with
+  | Error (Op_error (Op.Not_found _)) -> ()
+  | _ -> Alcotest.fail "expected Not_found");
+  (match Store.apply store ~ctx:(ctx ()) ~if_match:"deadbeef" (Op.Start (id "aaaaaaaa")) with
+  | Error (Precondition_failed _) -> ()
+  | _ -> Alcotest.fail "expected Precondition_failed");
+  Alcotest.(check string) "errors: no commit" c (head store);
+  let etag = Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags in
+  let _ = apply ~if_match:etag store (Op.Start (id "aaaaaaaa")) in
+  Alcotest.(check bool) "etag changed" true (etag <> Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags)
+
+let test_entries_and_artifacts () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" ~owner:bob in
+  let target = Entry.Task (id "aaaaaaaa") in
+  let _, r = ok (Store.post store ~actor:ilias ~now target Message "Hi @bob, see `@nobody`\n\n") in
+  Alcotest.(check (list string)) "message events" [ "mentioned" ] (names r);
+  let _ = ok (Store.post store ~actor:bob ~now:(Timestamp.of_string_exn "2026-11-11T12:00:01Z") target Note "Progress") in
+  let es = Store.entries store target in
+  Alcotest.(check (list string)) "entries in order" [ "Hi @bob, see `@nobody`"; "Progress" ]
+    (List.map (fun (e : Entry.t) -> e.body) es);
+  (match Store.post store ~actor:ilias ~now (Entry.Task (id "zzzzzzzz")) Note "x" with
+  | Error (Bad_request _) -> ()
+  | _ -> Alcotest.fail "expected Bad_request");
+  let _ = ok (Store.put_artifact store ~actor:ilias target "design/notes.md" (Some "# Notes\n")) in
+  let _ = ok (Store.put_artifact store ~actor:ilias Entry.Project "memory.md" (Some "remember")) in
+  Alcotest.(check (list string)) "artifacts" [ "design/notes.md" ] (Store.artifacts store target);
+  Alcotest.(check (option string)) "artifact" (Some "# Notes\n") (Store.artifact store target "design/notes.md");
+  (match Store.put_artifact store ~actor:ilias target "../escape" (Some "x") with
+  | Error (Bad_request _) -> ()
+  | _ -> Alcotest.fail "expected Bad_request for path");
+  (* Deleting a task removes its whole directory. *)
+  let _ = apply store (Op.Delete (id "aaaaaaaa")) in
+  Alcotest.(check (list string)) "dir gone" []
+    (List.map (fun (e : Git.entry) -> e.path)
+       (Git.ls_tree ~dir:(Layout.task_dir (id "aaaaaaaa")) (Store.git store) (head store)));
+  Alcotest.(check (list string)) "project artifact kept" [ "memory.md" ] (Store.artifacts store Entry.Project)
+
+(* Commit directly to the branch, as a push would. *)
+let external_commit store ~author changes =
+  let git = Store.git store in
+  let parent = head store in
+  let tree = Git.write_tree git ~base:(Some parent) changes in
+  let date = "2026-11-12T10:00:00Z" in
+  let commit =
+    Git.commit_tree git ~tree ~parent:(Some parent)
+      ~author:{ name = author; email = author ^ "@example.com"; date }
+      ~committer:{ name = author; email = author ^ "@example.com"; date }
+      ~message:"hand edit\n"
+  in
+  match Git.update_ref git ~ref_:"refs/heads/coalesce" ~old:(Some parent) ~new_:commit with
+  | Ok () -> commit
+  | Error `Conflict -> Alcotest.fail "unexpected conflict"
+
+let test_external_changes () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let _ = create store "bbbbbbbb" "B" ~deps:[ "aaaaaaaa" ] in
+  (* bob completes A by editing the file and pushing. *)
+  let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
+  let done_a = { a with status = Done; closed = Some { at = now; by = bob } } in
+  let c = external_commit store ~author:"bob" [ (Layout.task_file a.id, Some (Task_file.print done_a)) ] in
+  let revs = Store.sync store in
+  Alcotest.(check int) "one revision" 1 (List.length revs);
+  let r = List.hd revs in
+  Alcotest.(check string) "commit" c r.commit;
+  Alcotest.(check (option string)) "actor" (Some "bob") (Option.map Handle.to_string r.actor);
+  (* ilias owns B: notified, since bob made the change. *)
+  Alcotest.(check (list string)) "events" [ "prereq_done"; "task_ready" ] (names (Some r));
+  Alcotest.(check bool) "state updated" true
+    (Eff.equal Eff.Done (State.eff (Store.snapshot store).state a.id));
+  (* An external commit is also picked up by the next write. *)
+  let _ =
+    external_commit store ~author:"bob"
+      [ (Layout.entries_dir (Entry.Task a.id) ^ "/20261112T100000Z-abcd.md",
+         Some (Entry_file.print { author = bob; at = now; kind = Message; body = "@ilias done" })) ]
+  in
+  let pending, own = apply store (Op.Start (id "bbbbbbbb")) in
+  Alcotest.(check (list string)) "pending revision events" [ "mentioned" ] (names (Some (List.hd pending)));
+  Alcotest.(check bool) "own revision" true (own <> None)
+
+let test_invalid_push () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let path = Layout.task_file (id "aaaaaaaa") in
+  let good = Option.get (Git.show (Store.git store) (head store) path) in
+  let _ = external_commit store ~author:"bob" [ (path, Some "+++\ntitle = \"broken\"\n+++\n") ] in
+  let _ = Store.sync store in
+  Alcotest.(check bool) "problems" true (Store.problems (Store.snapshot store) <> []);
+  (match Store.apply store ~ctx:(ctx ()) (Op.Start (id "aaaaaaaa")) with
+  | Error (Read_only _) -> ()
+  | _ -> Alcotest.fail "expected Read_only");
+  let _ = external_commit store ~author:"bob" [ (path, Some good) ] in
+  let _ = Store.sync store in
+  Alcotest.(check (list string)) "fixed" [] (Store.problems (Store.snapshot store));
+  let _ = apply store (Op.Start (id "aaaaaaaa")) in
+  ()
+
+(* Two stores on the same repository writing concurrently: one loses the
+   compare-and-swap on the branch and must re-apply its operation (§8.2). *)
+let test_concurrent_writers () =
+  with_store @@ fun a ->
+  let b = Store.open_ (Store.git a) ~branch:"coalesce" in
+  let n = 8 in
+  let created = ref 0 in
+  for i = 1 to n do
+    Eio.Fiber.both
+      (fun () -> ignore (create a (Printf.sprintf "a%07d" i) "from a"); incr created)
+      (fun () -> ignore (create b (Printf.sprintf "b%07d" i) "from b"); incr created)
+  done;
+  Alcotest.(check int) "all writes succeeded" (2 * n) !created;
+  Alcotest.(check bool) "some races were lost and retried" true (!Store.retries > 0);
+  Alcotest.(check string) "one commit each" (string_of_int ((2 * n) + 1))
+    (git_out a [ "rev-list"; "--count"; "refs/heads/coalesce" ]);
+  let _ = Store.sync a in
+  Alcotest.(check int) "a sees everything" (2 * n) (State.size (Store.snapshot a).state);
+  let fresh = Store.open_ (Store.git a) ~branch:"coalesce" in
+  Alcotest.(check int) "reload sees everything" (2 * n) (State.size (Store.snapshot fresh).state)
+
+let () =
+  Eio_main.run @@ fun env ->
+  mgr := Some (Eio.Stdenv.process_mgr env);
+  Alcotest.run ~and_exit:false "coalesce.store"
+    [
+      ( "store",
+        [ Alcotest.test_case "init" `Quick test_init;
+          Alcotest.test_case "operations and reload" `Quick test_ops_and_reload;
+          Alcotest.test_case "no-ops and errors" `Quick test_noop_and_errors;
+          Alcotest.test_case "entries and artifacts" `Quick test_entries_and_artifacts;
+          Alcotest.test_case "external changes" `Quick test_external_changes;
+          Alcotest.test_case "invalid push" `Quick test_invalid_push;
+          Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers ] );
+    ]

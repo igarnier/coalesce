@@ -1,0 +1,431 @@
+(* One project's store: a branch of a bare git repository holding the files
+   of SPEC §7. The server is the only writer through this module; other
+   commits (pushes) are picked up by [sync].
+
+   Writes are serialized per store by a mutex. Each operation becomes exactly
+   one commit (§8.1), the branch moves by compare-and-swap, and on a lost race
+   the operation is re-applied on the new head (§8.2). *)
+
+open Coalesce_core
+open Coalesce_format
+
+let committer = { Git.name = "coalesce"; email = "coalesce@coalesce.invalid"; date = "" }
+let author_email h = Handle.to_string h ^ "@coalesce.invalid"
+
+(* ---------- Snapshots ---------- *)
+
+type snapshot = {
+  commit : Git.oid;
+  project : Project_file.t;
+  state : State.t;
+  etags : Git.oid Id.Map.t;  (** blob of each task.md (SPEC §8.3) *)
+  parse_errors : (string * string) list;  (** path, message *)
+  problems : string list Lazy.t;
+      (** Every problem that makes the store invalid: unparseable files and
+          invariant violations. A store with problems is read-only (§8.4).
+          Lazy: a snapshot produced by a validated operation is known valid. *)
+}
+
+let problems snap = Lazy.force snap.problems
+
+let check_problems parse_errors state =
+  lazy
+    (List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) parse_errors
+    @ List.map (Format.asprintf "%a" Validate.pp_violation) (Validate.violations state))
+
+let rechecked snap = { snap with problems = check_problems snap.parse_errors snap.state }
+
+let parse_task path id content =
+  match Task_file.parse ~id content with
+  | Ok t -> Ok t
+  | Error e -> Error (path, e)
+
+let load_snapshot git commit =
+  let files = Git.ls_tree git commit in
+  let wanted =
+    List.filter_map
+      (fun (e : Git.entry) ->
+        match Layout.classify e.path with
+        | Project_file -> Some (e, `Project)
+        | Task_file id -> Some (e, `Task id)
+        | _ -> None)
+      files
+  in
+  let contents = Git.cat_blobs git (List.map (fun ((e : Git.entry), _) -> e.oid) wanted) in
+  let project = ref None and tasks = ref [] and etags = ref Id.Map.empty and errors = ref [] in
+  List.iter2
+    (fun ((e : Git.entry), kind) content ->
+      match kind with
+      | `Project -> (
+          match Project_file.parse content with
+          | Ok p -> project := Some p
+          | Error msg -> errors := (e.path, msg) :: !errors)
+      | `Task id -> (
+          etags := Id.Map.add id e.oid !etags;
+          match parse_task e.path id content with
+          | Ok t -> tasks := t :: !tasks
+          | Error err -> errors := err :: !errors))
+    wanted contents;
+  match !project with
+  | None -> Error (Printf.sprintf "%s: missing or invalid %s" commit Layout.project_file)
+  | Some project ->
+      let state = State.of_tasks !tasks and parse_errors = List.rev !errors in
+      Ok
+        {
+          commit;
+          project;
+          state;
+          etags = !etags;
+          parse_errors;
+          problems = check_problems parse_errors state;
+        }
+
+(* Entries added by a diff, with their parsed contents. *)
+type added_entry = { target : Entry.target; entry : Entry.t }
+
+(** Move a snapshot forward to [commit] using the tree diff. Returns the
+    entries added on the way (for event computation). *)
+let advance git snap commit =
+  let diff = Git.diff_tree git snap.commit commit in
+  let blobs =
+    List.filter_map
+      (fun (d : Git.diff_entry) ->
+        if d.change = Deleted then None
+        else
+          match Layout.classify d.path with
+          | Project_file | Task_file _ | Entry _ -> Some d.new_oid
+          | _ -> None)
+      diff
+  in
+  let contents = Hashtbl.create 16 in
+  List.iter2 (Hashtbl.replace contents) blobs (Git.cat_blobs git blobs);
+  let without_error path errs = List.filter (fun (p, _) -> p <> path) errs in
+  List.fold_left
+    (fun (snap, added) (d : Git.diff_entry) ->
+      let snap = { snap with parse_errors = without_error d.path snap.parse_errors } in
+      match (Layout.classify d.path, d.change) with
+      | Task_file id, Deleted ->
+          ({ snap with state = State.remove snap.state id; etags = Id.Map.remove id snap.etags }, added)
+      | Task_file id, _ -> (
+          let etags = Id.Map.add id d.new_oid snap.etags in
+          match parse_task d.path id (Hashtbl.find contents d.new_oid) with
+          | Ok t -> ({ snap with state = State.add snap.state t; etags }, added)
+          | Error err ->
+              ( {
+                  snap with
+                  state = State.remove snap.state id;
+                  etags;
+                  parse_errors = snap.parse_errors @ [ err ];
+                },
+                added ))
+      | Project_file, Deleted ->
+          ({ snap with parse_errors = snap.parse_errors @ [ (d.path, "deleted") ] }, added)
+      | Project_file, _ -> (
+          match Project_file.parse (Hashtbl.find contents d.new_oid) with
+          | Ok project -> ({ snap with project }, added)
+          | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
+      | Entry (target, _), Added -> (
+          match Entry_file.parse (Hashtbl.find contents d.new_oid) with
+          | Ok entry -> (snap, { target; entry } :: added)
+          | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
+      | _ -> (snap, added))
+    ({ snap with commit }, [])
+    diff
+  |> fun (snap, added) -> (rechecked snap, List.rev added)
+
+(* ---------- Stores ---------- *)
+
+type t = {
+  git : Git.t;
+  branch : string;
+  mutex : Eio.Mutex.t;
+  rs : Random.State.t;
+  mutable snap : snapshot;
+}
+
+exception Invalid_store of string
+
+let ref_ t = Git.branch_ref t.branch
+let snapshot t = t.snap
+let git t = t.git
+
+let now () =
+  let tm = Unix.gmtime (Unix.time ()) in
+  Timestamp.make ~year:(tm.tm_year + 1900) ~month:(tm.tm_mon + 1) ~day:tm.tm_mday ~hour:tm.tm_hour
+    ~minute:tm.tm_min ~second:(min tm.tm_sec 59)
+  |> Result.get_ok
+
+let open_ git ~branch =
+  match Git.rev_parse git (Git.branch_ref branch) with
+  | None -> raise (Invalid_store (Printf.sprintf "branch %s does not exist" branch))
+  | Some head -> (
+      match load_snapshot git head with
+      | Ok snap ->
+          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap }
+      | Error e -> raise (Invalid_store e))
+
+(** Create a bare repository holding an empty project. *)
+let init mgr ~git_dir ~branch (project : Project_file.t) ~actor =
+  let git = Git.init_bare mgr ~git_dir ~branch in
+  let date = Timestamp.to_string (now ()) in
+  let tree = Git.write_tree git ~base:None [ (Layout.project_file, Some (Project_file.print project)) ] in
+  let commit =
+    Git.commit_tree git ~tree ~parent:None
+      ~author:{ name = Handle.to_string actor; email = author_email actor; date }
+      ~committer:{ committer with date }
+      ~message:
+        (Printf.sprintf "init: %s\n\nCoalesce-Op: init\nCoalesce-Actor: %s\n" project.id
+           (Handle.to_string actor))
+  in
+  (match Git.update_ref git ~ref_:(Git.branch_ref branch) ~old:None ~new_:commit with
+  | Ok () -> ()
+  | Error `Conflict -> raise (Invalid_store "branch already exists"));
+  open_ git ~branch
+
+(* ---------- Events ---------- *)
+
+(** Events of one revision; notification ids are [<commit>-<index>]. *)
+type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list }
+
+let events_of_step ~actor before after added =
+  Event.diff ~actor before.state after.state
+  @ List.concat_map (fun { target; entry } -> Event.of_entry after.state target entry) added
+
+let actor_of_commit git commit =
+  Result.to_option (Handle.of_string (Git.author_name git commit))
+
+(** Bring the in-memory snapshot up to the branch head, returning the events
+    of every commit on the way (first-parent order). *)
+let sync_unlocked t =
+  match Git.rev_parse t.git (ref_ t) with
+  | None -> raise (Invalid_store "branch disappeared")
+  | Some head when head = t.snap.commit -> []
+  | Some head ->
+      let commits = Git.rev_list t.git ~from:(Some t.snap.commit) ~to_:head in
+      let revisions =
+        List.map
+          (fun commit ->
+            let before = t.snap in
+            let after, added = advance t.git before commit in
+            t.snap <- after;
+            let actor = actor_of_commit t.git commit in
+            { commit; actor; events = events_of_step ~actor before after added })
+          commits
+      in
+      (* A non-fast-forward move (should not happen: pushes must fast-forward)
+         leaves rev-list empty: reload from scratch. *)
+      if t.snap.commit <> head then begin
+        match load_snapshot t.git head with
+        | Ok s -> t.snap <- s
+        | Error e -> raise (Invalid_store e)
+      end;
+      revisions
+
+let sync t = Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> sync_unlocked t)
+
+(** Events of the revisions after [from] up to the current head, recomputed
+    from git (used to catch up after a restart, §9.3). *)
+let events_since t ~from =
+  match load_snapshot t.git from with
+  | Error e -> raise (Invalid_store e)
+  | Ok start ->
+      let commits = Git.rev_list t.git ~from:(Some from) ~to_:t.snap.commit in
+      let _, revs =
+        List.fold_left
+          (fun (snap, acc) commit ->
+            let after, added = advance t.git snap commit in
+            let actor = actor_of_commit t.git commit in
+            (after, { commit; actor; events = events_of_step ~actor snap after added } :: acc))
+          (start, []) commits
+      in
+      List.rev revs
+
+(* ---------- Writes ---------- *)
+
+type error =
+  | Op_error of Op.error
+  | Read_only of string list  (** the store has problems (§8.4) *)
+  | Precondition_failed of { task : Id.t; expected : string; actual : string option }
+      (** etag mismatch (§8.3) *)
+  | Bad_request of string
+  | Busy  (** lost the compare-and-swap race too many times *)
+
+let pp_error ppf = function
+  | Op_error e -> Op.pp_error ppf e
+  | Read_only ps ->
+      Format.fprintf ppf "the store is read-only until fixed: %s" (String.concat "; " ps)
+  | Precondition_failed { task; _ } -> Format.fprintf ppf "%a was modified concurrently" Id.pp task
+  | Bad_request msg -> Format.pp_print_string ppf msg
+  | Busy -> Format.pp_print_string ppf "too many concurrent updates; retry"
+
+let max_attempts = 5
+
+(* Number of lost compare-and-swap races, for tests and monitoring. *)
+let retries = ref 0
+
+(* Commit [changes] on top of the current snapshot, retrying [prepare] on a
+   lost race. [prepare] computes, from a fresh snapshot, the file changes,
+   the new state and the commit message, or an error. *)
+let write t ~actor ~prepare =
+  Eio.Mutex.use_rw ~protect:true t.mutex @@ fun () ->
+  let rec attempt n pending =
+    let pending = pending @ sync_unlocked t in
+    if n > max_attempts then Error Busy
+    else
+      let snap = t.snap in
+      match problems snap with
+      | _ :: _ as ps -> Error (Read_only ps)
+      | [] -> (
+          match prepare snap with
+          | Error e -> Error e
+          | Ok None -> Ok (pending, None)
+          | Ok (Some (changes, state, added, message)) -> (
+              let date = Timestamp.to_string (now ()) in
+              let tree = Git.write_tree t.git ~base:(Some snap.commit) changes in
+              let commit =
+                Git.commit_tree t.git ~tree ~parent:(Some snap.commit)
+                  ~author:{ name = Handle.to_string actor; email = author_email actor; date }
+                  ~committer:{ committer with date } ~message
+              in
+              match Git.update_ref t.git ~ref_:(ref_ t) ~old:(Some snap.commit) ~new_:commit with
+              | Error `Conflict ->
+                  retries := !retries + 1;
+                  attempt (n + 1) pending
+              | Ok () ->
+                  (* Etags of rewritten task files. *)
+                  let etags =
+                    List.fold_left
+                      (fun etags (path, content) ->
+                        match (Layout.classify path, content) with
+                        | Task_file id, Some c -> Id.Map.add id (Git.hash_object t.git c) etags
+                        | Task_file id, None -> Id.Map.remove id etags
+                        | _ -> etags)
+                      snap.etags changes
+                  in
+                  (* The operation was validated against all invariants, and
+                     the store had no problems before it. *)
+                  let problems = if state == snap.state then snap.problems else lazy [] in
+                  let after = { snap with commit; state; etags; problems } in
+                  t.snap <- after;
+                  let rev =
+                    { commit; actor = Some actor; events = events_of_step ~actor:(Some actor) snap after added }
+                  in
+                  Ok (pending, Some rev)))
+  in
+  attempt 0 []
+
+let trailers ~op ~actor =
+  Printf.sprintf "Coalesce-Op: %s\nCoalesce-Actor: %s\n" op (Handle.to_string actor)
+
+let message ~summary ?body ~op ~actor () =
+  let body = match body with None | Some "" -> "" | Some b -> b ^ "\n\n" in
+  Printf.sprintf "%s\n\n%s%s" summary body (trailers ~op ~actor)
+
+let op_body = function
+  | Op.Complete { reason = Some r; _ } | Reopen { reason = r; _ } | Cancel { reason = r; _ } -> Some r
+  | _ -> None
+
+(* All files of a task directory (entries and artifacts included). *)
+let task_files t (snap : snapshot) id =
+  List.map (fun (e : Git.entry) -> e.path) (Git.ls_tree ~dir:(Layout.task_dir id) t.git snap.commit)
+
+(** Apply a task operation (SPEC §4). [if_match] is an etag check on the
+    operation's subject (§8.3). Returns the revisions produced: those pulled
+    from the branch first, then the operation's own (absent for a no-op). *)
+let apply t ~(ctx : Op.ctx) ?if_match op =
+  let prepare (snap : snapshot) =
+    let subject = Op.subject op in
+    let etag = Id.Map.find_opt subject snap.etags in
+    match if_match with
+    | Some expected when Some expected <> etag ->
+        Error (Precondition_failed { task = subject; expected; actual = etag })
+    | _ -> (
+        match Op.apply ctx snap.state op with
+        | Error e -> Error (Op_error e)
+        | Ok (_, change) when Op.is_noop change -> Ok None
+        | Ok (state, change) ->
+            let writes =
+              List.map
+                (fun id -> (Layout.task_file id, Some (Task_file.print (State.get state id))))
+                (Id.Set.elements change.upserted)
+            in
+            let deletes =
+              List.concat_map
+                (fun id -> List.map (fun p -> (p, None)) (task_files t snap id))
+                (Id.Set.elements change.deleted)
+            in
+            let title =
+              match State.find state subject with
+              | Some task -> task.title
+              | None -> (State.get snap.state subject).title
+            in
+            let summary = Printf.sprintf "%s: %s %s" (Op.name op) (Id.to_string subject) title in
+            Ok
+              (Some
+                 ( writes @ deletes,
+                   state,
+                   [],
+                   message ~summary ?body:(op_body op) ~op:(Op.name op) ~actor:ctx.actor () )))
+  in
+  write t ~actor:ctx.actor ~prepare
+
+let target_exists snap = function
+  | Entry.Project -> true
+  | Entry.Task id -> State.mem snap.state id
+
+let target_name = function Entry.Project -> "project" | Entry.Task id -> Id.to_string id
+
+(** Append an entry to a task's or the project's log (SPEC §5.1). *)
+let post t ~actor ~now target kind body =
+  let body = Text.normalize_body body in
+  let prepare snap =
+    if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
+    else if body = "" then Error (Bad_request "empty entry")
+    else
+      let entry = { Entry.author = actor; at = now; kind; body } in
+      let path = Layout.entries_dir target ^ "/" ^ Entry_file.filename entry t.rs in
+      let summary = Printf.sprintf "post: %s %s" (target_name target) (Entry.kind_to_string kind) in
+      Ok
+        (Some
+           ( [ (path, Some (Entry_file.print entry)) ],
+             snap.state,
+             [ { target; entry } ],
+             message ~summary ~op:"post" ~actor () ))
+  in
+  write t ~actor ~prepare
+
+(** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
+let put_artifact t ~actor target path content =
+  let prepare snap =
+    if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
+    else if not (Layout.valid_artifact_path path) then Error (Bad_request ("invalid artifact path " ^ path))
+    else
+      let full = Layout.artifacts_dir target ^ "/" ^ path in
+      let exists = Git.show t.git snap.commit full <> None in
+      match content with
+      | None when not exists -> Error (Bad_request ("no such artifact " ^ path))
+      | _ ->
+          let op = if content = None then "artifact_rm" else "artifact_put" in
+          let summary = Printf.sprintf "%s: %s %s" op (target_name target) path in
+          Ok (Some ([ (full, content) ], snap.state, [], message ~summary ~op ~actor ()))
+  in
+  write t ~actor ~prepare
+
+(* ---------- Reads ---------- *)
+
+let entries t target =
+  let snap = t.snap in
+  let files = Git.ls_tree ~dir:(Layout.entries_dir target) t.git snap.commit in
+  let files = List.sort (fun (a : Git.entry) b -> compare a.path b.path) files in
+  List.combine files (Git.cat_blobs t.git (List.map (fun (e : Git.entry) -> e.oid) files))
+  |> List.filter_map (fun (_, content) -> Result.to_option (Entry_file.parse content))
+  |> List.stable_sort (fun (a : Entry.t) b -> Timestamp.compare a.at b.at)
+
+let artifacts t target =
+  let dir = Layout.artifacts_dir target in
+  Git.ls_tree ~dir t.git t.snap.commit
+  |> List.map (fun (e : Git.entry) -> String.sub e.path (String.length dir + 1) (String.length e.path - String.length dir - 1))
+
+let artifact t target path =
+  if not (Layout.valid_artifact_path path) then None
+  else Git.show t.git t.snap.commit (Layout.artifacts_dir target ^ "/" ^ path)

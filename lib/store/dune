@@ -1,0 +1,7 @@
+; Git-backed project store (SPEC §7, §8). Native only: runs git as a
+; subprocess through Eio.
+
+(library
+ (name coalesce_store)
+ (public_name coalesce.store)
+ (libraries coalesce.core coalesce.format eio unix))
