@@ -310,7 +310,7 @@ let test_task_view () =
   Alcotest.(check int) "title" 1 (count html {|<span class="task-title">Spike: ocaml-vdom</span>|});
   Alcotest.(check int) "breadcrumb to the parent" 1 (count html {|<a href="#/p/demo/tasks/pppp0000">M5: web UI</a>|});
   Alcotest.(check int) "prerequisite, satisfied" 1 (count html {|prereq-satisfied|});
-  Alcotest.(check int) "dependents" 2 (count html {|<li class="task-line" data-id="|} - 1);
+  Alcotest.(check int) "dependents" 2 (count html {|<li class="task-line st-|} - 1);
   Alcotest.(check int) "timeline entry" 1 (count html "Spike works.");
   Alcotest.(check int) "timeline revision" 1 (count html "create: aaaa0001");
   Alcotest.(check int) "artifact" 1 (count html "notes/result.md");

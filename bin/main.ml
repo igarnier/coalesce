@@ -589,7 +589,7 @@ let post =
   @@ let+ c = common
      and+ t = target_arg ()
      and+ kind =
-       Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note), $(b,decision), $(b,handoff) or $(b,message).")
+       Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note) (default): a working log, which notifies no one. $(b,decision): a choice that constrains later work, with its reasons. $(b,handoff): a self-contained State / Next steps / Pitfalls summary for whoever takes over. $(b,message): dialogue, which notifies the owner and watchers, and anyone $(i,@mentioned). See SPEC §5.1.")
      and+ body = text_arg ~name:"body" ~doc:"Entry text (markdown)." in
      run @@ fun () ->
      let body = match get_text body with Some b -> b | None -> usage "--body or --body-file is required" in

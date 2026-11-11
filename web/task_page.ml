@@ -344,7 +344,7 @@ let text_block cls s = Vdom.elt "div" ~a:[ Vdom.class_ ("text " ^ cls) ] [ Vdom.
 let task_line project (v : V1.Task_view.t) extra =
   let t = v.task in
   Vdom.elt "li" ~key:(Id.to_string t.id)
-    ~a:[ Vdom.class_ "task-line"; Vdom.attr "data-id" (Id.to_string t.id) ]
+    ~a:[ Vdom.class_ ("task-line " ^ Common.status_class v.effective_status); Vdom.attr "data-id" (Id.to_string t.id) ]
     (extra
     @ [
         Common.link ~cls:"id" (Common.task_href project t.id) [ Vdom.text (Id.to_string t.id) ];
@@ -533,6 +533,7 @@ let view ~me m =
                    [ Vdom.text " › "; Common.link (Common.task_href project a.task.id) [ Vdom.text a.task.title ] ])
                  c.ancestors);
           Vdom.elt "h2"
+            ~a:[ Vdom.class_ (Common.status_class v.effective_status) ]
             [
               Vdom.txt_span ~a:[ Vdom.class_ "task-title" ] t.title;
               Vdom.txt_span ~a:[ Vdom.class_ "id" ] (Id.to_string t.id);

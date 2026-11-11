@@ -234,11 +234,25 @@ mutable files. Both exist per task and per project, and both are versioned in
 the store.
 
 ### 5.1 Entries
-- **Kinds:**
-  - `note`: a working log entry, such as progress or findings.
-  - `decision`: a decision and the reasons for it.
-  - `handoff`: a summary meant for whoever takes over. Recommended sections: *State*, *Next steps*, *Pitfalls*.
-  - `message`: dialogue with other principals.
+- **Kinds.** The kind says what the entry is for and who should read it.
+  `message` is the only kind that notifies anyone (§6.2). The others are
+  read when someone looks at the task, mostly through its context bundle
+  (§5.3). The default kind is `note`.
+
+  | Kind | What it records | Who it is written for | Notifies |
+  |---|---|---|---|
+  | `note` | A working log: progress, findings, commands run, dead ends. It can be terse. | The author, and anyone auditing the work later. | No one |
+  | `decision` | A choice that constrains later work, with the alternatives considered and the reasons. It holds until a later `decision` overrides it. | Anyone working on the task or its subtree, now or later. | No one |
+  | `handoff` | A snapshot of the task, meant to be read on its own without the rest of the log. Recommended sections: *State*, *Next steps*, *Pitfalls*. | Whoever takes over: posted before stopping mid-task, giving the task back, or reassigning it. The latest one supersedes earlier ones. | No one |
+  | `message` | Dialogue: a question, an answer, a request, a status ping. | Other principals, who should react. | The owner and watchers; `@handle` mentions |
+
+  When choosing a kind:
+  - Use `decision` rather than `note` if a later reader should not reopen
+    the question.
+  - Use `message` rather than `note` if someone should see it now rather
+    than when they next read the task.
+  - A `handoff` restates what matters from earlier entries instead of
+    pointing at them.
 - **Fields:** `author`, `at`, `kind`, and a markdown `body`.
 - **Mentions:** `@handle` in a `message` body creates a mention (§6). Mentions are parsed when the entry is read and are not stored separately.
 - **Append-only:** entries are immutable. To correct one, post a new entry.

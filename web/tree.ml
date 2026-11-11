@@ -186,7 +186,7 @@ let row_view (r : row) =
   Vdom.elt "li" ~key:id
     ~a:
       [
-        Vdom.class_ ("row" ^ if r.dim then " dim" else "");
+        Vdom.class_ ("row " ^ Common.status_class v.effective_status ^ if r.dim then " dim" else "");
         Vdom.attr "data-id" id;
         Vdom.style "padding-left" (Printf.sprintf "%.1fem" (0.4 +. (1.4 *. float_of_int r.depth)));
       ]

@@ -29,6 +29,10 @@ let task_href project id = Route.to_hash (Route.Task (project, id))
 let link ?(cls = "") href children =
   Vdom.elt "a" ~a:((Vdom.attr "href" href :: if cls = "" then [] else [ Vdom.class_ cls ])) children
 
+(** Class of an element showing a task with effective status [s], e.g.
+    ["st-done"]: the stylesheet strikes the titles of done tasks. *)
+let status_class (s : Eff.t) = "st-" ^ Eff.to_string s
+
 let status_badge (s : Eff.t) =
   let s = Eff.to_string s in
   Vdom.txt_span ~a:[ Vdom.class_ ("badge status-" ^ s) ] (String.map (function '_' -> ' ' | c -> c) s)
