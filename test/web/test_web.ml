@@ -1,122 +1,626 @@
-(* Native tests of the web UI's pure update/view logic (web/task_list.ml),
-   on the sample tasks shipped in web/index.html. The same code runs in the
-   browser; test/web/dom_test.js checks the DOM side under node. *)
+(* Native tests of the web UI's pure logic (web/): routes, requests, the
+   task tree, and the whole application driven through its messages, with
+   the HTTP commands answered by a fake server. The same code runs in the
+   browser; dom_test.js checks the DOM side under node. *)
 
 open Coalesce_core
 open Coalesce_api
-module T = Coalesce_web.Task_list
+open Coalesce_web
 
 let id = Id.of_string_exn
-let now () = Timestamp.of_string_exn "2026-11-11T18:00:00Z"
+let read file = In_channel.with_open_bin file In_channel.input_all
+let sample_json = lazy (read "sample_tasks.json")
 
 let sample =
   lazy
-    (let html = In_channel.with_open_bin "../../web/index.html" In_channel.input_all in
-     let start_tag = {|<script type="application/json" id="sample-tasks">|} in
-     let find_from i sub =
-       let n = String.length sub in
-       let rec go i =
-         if i + n > String.length html then Alcotest.failf "%S not found in index.html" sub
-         else if String.sub html i n = sub then i
-         else go (i + 1)
-       in
-       go i
-     in
-     let start = find_from 0 start_tag + String.length start_tag in
-     let stop = find_from start "</script>" in
-     match J.decode (J.get_list V1.Task_view.of_json) (String.sub html start (stop - start)) with
-     | Ok tasks -> tasks
-     | Error e -> Alcotest.failf "sample tasks: %s" e)
+    (match J.decode (J.get_list V1.Task_view.of_json) (Lazy.force sample_json) with
+    | Ok tasks -> tasks
+    | Error e -> Alcotest.failf "sample tasks: %s" e)
 
-let model () = T.init (Lazy.force sample)
-let find (m : T.model) i = List.find (fun (v : V1.Task_view.t) -> Id.equal v.task.id i) m.tasks
+let count s sub =
+  let n = String.length sub in
+  let rec go i acc =
+    if i + n > String.length s then acc else go (i + 1) (if String.sub s i n = sub then acc + 1 else acc)
+  in
+  go 0 0
 
-let status m i =
-  let v = find m i in
-  (Eff.to_string v.effective_status, v.readiness)
-
-let pair = Alcotest.(pair string (option string))
-
-(* Ids of the sample: aaaa0001 is a ready in_progress leaf with dependents
-   bbbb0002 and cccc0003, children of pppp0000; eeee0005 depends on
-   pppp0000; dddd0004 is a ready root; ffff0006 is done. *)
+(* Ids of the sample: pppp0000 (internal, in progress) has children
+   aaaa0001 (ready, in progress), bbbb0002 and cccc0003 (blocked on a,
+   owned by claude, labelled web); dddd0004 is a ready root; eeee0005
+   depends on p; ffff0006 is done. *)
 let a = id "aaaa0001"
 let b = id "bbbb0002"
 let c = id "cccc0003"
 let d = id "dddd0004"
 let e = id "eeee0005"
-let f = id "ffff0006"
 let p = id "pppp0000"
 
-let test_sample () =
-  let m = model () in
-  Alcotest.(check int) "tasks" 7 (List.length m.tasks);
-  Alcotest.check pair "a" ("in_progress", Some "ready") (status m a);
-  Alcotest.check pair "b" ("todo", Some "blocked") (status m b)
+(* ---------- Routes and requests ---------- *)
 
-let test_complete () =
-  let m = model () in
-  let m' = T.update ~now m (T.Complete a) in
-  Alcotest.(check (option string)) "no error" None m'.error;
-  Alcotest.check pair "a done" ("done", None) (status m' a);
-  Alcotest.check pair "b ready" ("todo", Some "ready") (status m' b);
-  Alcotest.check pair "c ready" ("todo", Some "ready") (status m' c);
-  Alcotest.check pair "p in progress" ("in_progress", None) (status m' p);
-  Alcotest.check pair "e still blocked" ("todo", Some "blocked") (status m' e);
-  (* Unchanged views stay physically equal: Vdom.memo skips their rows. *)
-  List.iter
-    (fun i -> Alcotest.(check bool) (Id.to_string i ^ " shared") true (find m i == find m' i))
-    [ d; e; f; p ];
-  List.iter
-    (fun i -> Alcotest.(check bool) (Id.to_string i ^ " replaced") false (find m i == find m' i))
-    [ a; b; c ]
-
-let test_complete_rejected () =
-  let m = model () in
-  let m' = T.update ~now m (T.Complete b) in
-  Alcotest.(check bool) "error" true (Option.is_some m'.error);
-  Alcotest.(check bool) "tasks unchanged" true (m.tasks == m'.tasks);
-  let m'' = T.update ~now m' (T.Complete d) in
-  Alcotest.(check (option string)) "error cleared" None m''.error
-
-let test_replace () =
-  let m = model () in
-  let v = { (find m d) with etag = "new" } in
-  let m' = T.update ~now m (T.Replace v) in
-  Alcotest.(check bool) "replaced" true (find m' d == v);
-  List.iter
-    (fun i -> Alcotest.(check bool) (Id.to_string i) true (find m i == find m' i))
-    [ a; b; c; e; f; p ]
-
-let count s sub =
-  let n = String.length sub in
-  let rec go i acc =
-    if i + n > String.length s then acc
-    else go (i + 1) (if String.sub s i n = sub then acc + 1 else acc)
+let test_routes () =
+  let check h r =
+    Alcotest.(check bool) ("parse " ^ h) true (Route.equal (Route.of_hash h) r);
+    Alcotest.(check string) ("print " ^ h) h (Route.to_hash r)
   in
-  go 0 0
+  check "#/" Route.Home;
+  check "#/inbox" Route.Inbox;
+  check "#/p/demo" (Route.Tree "demo");
+  check "#/p/demo/ready" (Route.Ready "demo");
+  check "#/p/demo/tasks/aaaa0001" (Route.Task ("demo", a));
+  Alcotest.(check bool) "empty" true (Route.of_hash "" = Route.Home);
+  Alcotest.(check bool) "bad id" true (Route.of_hash "#/p/demo/tasks/xyz" = Route.Unknown "#/p/demo/tasks/xyz")
 
-let test_view () =
-  let m = model () in
-  let html = Vdom.to_html (T.view m) in
-  Alcotest.(check int) "summary" 1 (count html "7 tasks, 1 closed");
-  Alcotest.(check int) "rows" 7 (count html "<li ");
-  Alcotest.(check int) "row d" 1 (count html {|data-id="dddd0004"|});
-  Alcotest.(check int) "blocked: b, c, e" 3 (count html "todo · blocked");
-  let html' = Vdom.to_html (T.view (T.update ~now m (T.Complete a))) in
-  Alcotest.(check int) "summary after" 1 (count html' "7 tasks, 2 closed");
-  Alcotest.(check int) "blocked: e" 1 (count html' "todo · blocked");
-  Alcotest.(check int) "ready: b, c, d" 3 (count html' "todo · ready")
+let test_requests () =
+  let r = Api.request Api.GET [ "projects"; "demo"; "tasks"; "x1"; "artifacts"; "notes/a b.md" ] ~query:[ ("label", "a&b") ] in
+  Alcotest.(check string) "url" "/api/v1/projects/demo/tasks/x1/artifacts/notes/a%20b.md?label=a%26b" (Api.url r);
+  let conflict =
+    {|{"error":{"code":"conflict","message":"the task is not ready","details":{"reason":"not_ready","unsatisfied":[{"id":"aaaa0001","state":"pending"}]}}}|}
+  in
+  (match Api.decode J.get_string { status = 409; text = conflict } with
+  | Error e ->
+      Alcotest.(check string) "409" "the task is not ready (reason: not_ready; unsatisfied: aaaa0001 pending)" (Api.describe e)
+  | Ok _ -> Alcotest.fail "409 decoded");
+  (match Api.decode J.get_string { status = 0; text = "TypeError" } with
+  | Error e -> Alcotest.(check int) "unreachable" 0 e.status
+  | Ok _ -> Alcotest.fail "status 0 decoded");
+  match Api.decode J.get_string { status = 502; text = "Bad gateway" } with
+  | Error e -> Alcotest.(check string) "non-JSON error" "HTTP 502: Bad gateway" (Api.describe e)
+  | Ok _ -> Alcotest.fail "502 decoded"
+
+(* ---------- Tree ---------- *)
+
+let tree () = Tree.init ~project:"demo" (Lazy.force sample)
+
+let rows (t : Tree.t) =
+  List.map
+    (fun (r : Tree.row) -> Printf.sprintf "%s%s%s" (String.make (2 * r.depth) ' ') (Id.to_string r.view.task.id) (if r.dim then " (dim)" else ""))
+    t.rows
+
+let strings = Alcotest.(list string)
+
+let test_tree_default () =
+  let t = tree () in
+  (* "open" hides the done ffff0006. *)
+  Alcotest.check strings "rows" [ "pppp0000"; "  aaaa0001"; "  bbbb0002"; "  cccc0003"; "dddd0004"; "eeee0005" ] (rows t);
+  Alcotest.(check string) "summary" "6 of 7 tasks match" (Tree.summary t);
+  Alcotest.check strings "owners" [ "agent-1"; "claude"; "ilias" ] t.owners;
+  Alcotest.check strings "labels" [ "ui"; "web" ] t.labels;
+  let all = Tree.update t (Tree.Set_filter (Status, "")) in
+  Alcotest.(check int) "any status" 7 (List.length all.rows)
+
+let test_tree_filters () =
+  let t = tree () in
+  let f field v = Tree.update t (Tree.Set_filter (field, v)) in
+  Alcotest.check strings "owner claude" [ "pppp0000 (dim)"; "  bbbb0002"; "  cccc0003" ] (rows (f Owner "claude"));
+  Alcotest.check strings "label ui" [ "pppp0000 (dim)"; "  cccc0003" ] (rows (f Label "ui"));
+  Alcotest.check strings "ready" [ "pppp0000 (dim)"; "  aaaa0001"; "dddd0004" ] (rows (f Readiness "ready"));
+  Alcotest.check strings "blocked" [ "pppp0000 (dim)"; "  bbbb0002"; "  cccc0003"; "eeee0005" ] (rows (f Readiness "blocked"));
+  Alcotest.check strings "in progress" [ "pppp0000"; "  aaaa0001" ] (rows (f Status "in_progress"));
+  Alcotest.check strings "text" [ "dddd0004" ] (rows (f Text "USER"));
+  Alcotest.check strings "id prefix" [ "eeee0005" ] (rows (f Text "eeee"));
+  Alcotest.check strings "nothing" [] (rows (f Owner "nobody"));
+  let t' = Tree.update (f Owner "claude") Tree.Clear_filters in
+  Alcotest.(check int) "reset" 6 (List.length t'.rows)
+
+let test_tree_toggle () =
+  let t = Tree.update (tree ()) (Tree.Toggle p) in
+  Alcotest.check strings "collapsed" [ "pppp0000"; "dddd0004"; "eeee0005" ] (rows t);
+  Alcotest.(check string) "collapsing hides no match" "6 of 7 tasks match" (Tree.summary t);
+  (match t.rows with r :: _ -> Alcotest.(check bool) "toggle" true (r.toggle = Tree.Collapsed) | [] -> ());
+  Alcotest.(check int) "expanded again" 6 (List.length (Tree.update t (Tree.Toggle p)).rows);
+  let t = Tree.update t Tree.Expand_all in
+  Alcotest.(check int) "expand all" 6 (List.length t.rows);
+  Alcotest.check strings "collapse all" [ "pppp0000"; "dddd0004"; "eeee0005" ] (rows (Tree.update t Tree.Collapse_all))
+
+let test_tree_reuse () =
+  let t = tree () in
+  (* The same tasks again (a refetch): every row is reused, physically. *)
+  let fresh = match J.decode (J.get_list V1.Task_view.of_json) (Lazy.force sample_json) with Ok l -> l | Error e -> failwith e in
+  let t' = Tree.set_tasks t fresh in
+  List.iter2 (fun (r : Tree.row) r' -> Alcotest.(check bool) "row reused" true (r == r')) t.rows t'.rows;
+  (* One task changed: only its row is new. *)
+  let fresh = List.map (fun (v : V1.Task_view.t) -> if Id.equal v.task.id d then { v with task = { v.task with title = "New" } } else v) fresh in
+  let t'' = Tree.set_tasks t' fresh in
+  List.iter2
+    (fun (r : Tree.row) (r' : Tree.row) ->
+      Alcotest.(check bool) (Id.to_string r.view.task.id) (not (Id.equal r.view.task.id d)) (r == r'))
+    t'.rows t''.rows;
+  let html = Vdom.to_html (Tree.view t'') in
+  Alcotest.(check int) "new title" 1 (count html ">New<");
+  Alcotest.(check int) "links to the task page" 2 (count html {|href="#/p/demo/tasks/dddd0004"|})
+
+(* ---------- The application, against a fake server ---------- *)
+
+let rec flatten : App.msg Vdom.Cmd.t -> App.msg Vdom.Cmd.t list = function
+  | Vdom.Cmd.Batch l -> List.concat_map flatten l
+  | c -> [ c ]
+
+type harness = {
+  mutable model : App.model;
+  mutable pending : (Api.request * (Api.response -> App.msg)) list;
+  mutable log : string list;  (** requests and effects, most recent first *)
+  mutable token : string option;
+  mutable live : ((V1.Live.t -> App.msg) * (Api.response -> App.msg)) option;  (** the open stream *)
+  mutable timers : (int * App.msg) list;
+  server : Api.request -> Api.response;
+}
+
+let json status text : Api.response = { status; text }
+
+let rec perform h cmd =
+  List.iter
+    (function
+      | Api.Http (r, k) ->
+          let body = match r.body with Api.Json j -> " " ^ J.to_string j | Api.Blob _ -> " <blob>" | Api.No_body -> "" in
+          let if_match = match r.if_match with Some e -> " if-match:" ^ e | None -> "" in
+          h.log <- (Api.meth_to_string r.meth ^ " " ^ Api.url r ^ if_match ^ body) :: h.log;
+          h.pending <- h.pending @ [ (r, k) ]
+      | Api.Download (r, name, k) ->
+          h.log <- ("download " ^ Api.url r ^ " as " ^ name) :: h.log;
+          h.pending <- h.pending @ [ (r, k) ]
+      | Effects.Save_token t ->
+          h.token <- t;
+          h.log <- "save token" :: h.log
+      | Effects.Remember_project p -> h.log <- ("remember " ^ p) :: h.log
+      | Effects.Set_route r ->
+          (* The browser changes the fragment, then reports it. *)
+          h.log <- ("route " ^ Route.to_hash r) :: h.log;
+          send h (App.Route_changed r)
+      | Effects.Live_open { on_event; on_closed } ->
+          h.log <- "live open" :: h.log;
+          h.live <- Some (on_event, on_closed)
+      | Effects.Live_close ->
+          h.log <- "live close" :: h.log;
+          h.live <- None
+      | Effects.After (ms, msg) ->
+          h.log <- Printf.sprintf "after %d" ms :: h.log;
+          h.timers <- h.timers @ [ (ms, msg) ]
+      | _ -> Alcotest.fail "unknown command")
+    (flatten cmd)
+
+and send h msg =
+  let m, cmd = App.update h.model msg in
+  h.model <- m;
+  perform h cmd
+
+(* Answer the pending requests, and those they cause, in order. *)
+let rec settle h =
+  match h.pending with
+  | [] -> ()
+  | (r, k) :: rest ->
+      h.pending <- rest;
+      let resp = if h.token = None then json 401 {|{"error":{"code":"unauthenticated","message":"no token"}}|} else h.server r in
+      send h (k resp);
+      settle h
+
+let start ?(token = Some "tok") ?(hash = "") server =
+  let m, cmd = App.init { has_token = token <> None; last_project = None; hash } in
+  let h = { model = m; pending = []; log = []; token; live = None; timers = []; server } in
+  perform h cmd;
+  h
+
+let whoami = {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":true}|}
+let projects = {|[{"id":"demo","name":"Demo","role":"admin"},{"id":"other","name":"Other","role":"viewer"}]|}
+
+let server (r : Api.request) : Api.response =
+  match (r.meth, r.path) with
+  | Api.GET, [ "whoami" ] -> json 200 whoami
+  | Api.GET, [ "projects" ] -> json 200 projects
+  | Api.GET, [ "projects"; "demo"; "tasks" ] -> json 200 (Lazy.force sample_json)
+  | Api.GET, [ "projects"; "other"; "tasks" ] -> json 200 "[]"
+  | _ -> json 404 {|{"error":{"code":"not_found","message":"no such thing"}}|}
+
+let html h = Vdom.to_html (App.view h.model)
+let log h = List.rev h.log
+
+let test_app_sign_in () =
+  let h = start ~token:None server in
+  Alcotest.(check int) "token screen" 1 (count (html h) "token-input");
+  send h (App.Token_input " secret ");
+  send h App.Token_submit;
+  Alcotest.(check (option string)) "token saved, trimmed" (Some "secret") h.token;
+  settle h;
+  Alcotest.check strings "requests"
+    [ "save token"; "GET /api/v1/whoami"; "GET /api/v1/projects"; "live open"; "route #/p/demo"; "GET /api/v1/projects/demo/tasks"; "remember demo" ]
+    (log h);
+  let page = html h in
+  Alcotest.(check int) "signed in" 1 (count page {|class="me">ilias|});
+  Alcotest.(check int) "rows" 6 (count page {|<li class="row|});
+  Alcotest.(check int) "project selector" 1 (count page {|<option value="other"|})
+
+let test_app_unauthenticated () =
+  let h = start ~hash:"#/p/demo" (fun _ -> json 401 {|{"error":{"code":"unauthenticated","message":"unknown token"}}|}) in
+  settle h;
+  Alcotest.(check (option string)) "token forgotten" None h.token;
+  (match h.model.auth with
+  | App.No_token { error = Some _; _ } -> ()
+  | _ -> Alcotest.fail "expected the token screen with an error");
+  Alcotest.(check int) "error shown" 1 (count (html h) {|class="error"|})
+
+let test_app_navigation () =
+  let h = start ~hash:"#/p/demo" server in
+  settle h;
+  Alcotest.check strings "deep link" [ "GET /api/v1/whoami"; "GET /api/v1/projects"; "GET /api/v1/projects/demo/tasks"; "remember demo"; "live open" ] (log h);
+  send h (App.Tree_msg (Tree.Set_filter (Owner, "claude")));
+  Alcotest.(check int) "filtered" 3 (count (html h) {|<li class="row|});
+  (* Another project, then back: the tree keeps its filters and is refreshed. *)
+  h.log <- [];
+  send h (App.Select_project "other");
+  settle h;
+  Alcotest.(check int) "other: empty" 0 (count (html h) {|<li class="row|});
+  send h (App.Route_changed (Route.Tree "demo"));
+  settle h;
+  Alcotest.check strings "requests"
+    [ "route #/p/other"; "GET /api/v1/projects/other/tasks"; "remember other"; "GET /api/v1/projects/demo/tasks"; "remember demo" ]
+    (log h);
+  Alcotest.(check int) "demo again" 6 (count (html h) {|<li class="row|});
+  (* A server error is shown in place of the tree. *)
+  let h = start ~hash:"#/p/nope" server in
+  settle h;
+  Alcotest.(check int) "error" 1 (count (html h) "no such thing")
+
+
+(* ---------- Task page ---------- *)
+
+let sample_obj i =
+  match Yojson.Safe.from_string (Lazy.force sample_json) with
+  | `List l -> List.find (fun j -> J.member "id" j = Some (`String i)) l
+  | _ -> assert false
+
+let context_a =
+  lazy
+    (Yojson.Safe.to_string
+       (`Assoc
+          [
+            ("task", sample_obj "aaaa0001");
+            ("ancestors", `List [ sample_obj "pppp0000" ]);
+            ("prerequisites", `List [ sample_obj "ffff0006" ]);
+            ("dependents", `List [ sample_obj "bbbb0002"; sample_obj "cccc0003" ]);
+            ("children", `List []);
+            ( "timeline",
+              `List
+                [
+                  Yojson.Safe.from_string
+                    {|{"type":"revision","revision":"c0ffee","at":"2026-11-11T09:00:00Z","actor":"ilias","op":"create","summary":"create: aaaa0001 Spike: ocaml-vdom"}|};
+                  Yojson.Safe.from_string
+                    {|{"type":"entry","entry":{"author":"agent-1","at":"2026-11-11T10:00:00Z","kind":"note","body":"Spike works."}}|};
+                ] );
+            ("artifacts", `List [ `Assoc [ ("path", `String "notes/result.md") ] ]);
+          ]))
+
+(* A server for the task page: [writes] answers non-GET requests. *)
+let task_server ?(writes = fun (_ : Api.request) -> json 200 {|{"revision":"r2","task":null}|}) (r : Api.request) =
+  match (r.meth, r.path) with
+  | Api.GET, [ "projects"; "demo"; "tasks"; "aaaa0001"; "context" ] -> json 200 (Lazy.force context_a)
+  | Api.GET, _ -> server r
+  | _ -> writes r
+
+let open_a ?writes () =
+  let h = start ~hash:"#/p/demo/tasks/aaaa0001" (task_server ?writes) in
+  settle h;
+  h.log <- [];
+  h
+
+let page h = match h.model.task_page with Some tp -> tp | None -> Alcotest.fail "no task page"
+let task_msg h m = send h (App.Task_msg m)
+
+let test_task_view () =
+  let h = open_a () in
+  let html = html h in
+  Alcotest.(check int) "title" 1 (count html {|<span class="task-title">Spike: ocaml-vdom</span>|});
+  Alcotest.(check int) "breadcrumb to the parent" 1 (count html {|<a href="#/p/demo/tasks/pppp0000">M5: web UI</a>|});
+  Alcotest.(check int) "prerequisite, satisfied" 1 (count html {|prereq-satisfied|});
+  Alcotest.(check int) "dependents" 2 (count html {|<li class="task-line" data-id="|} - 1);
+  Alcotest.(check int) "timeline entry" 1 (count html "Spike works.");
+  Alcotest.(check int) "timeline revision" 1 (count html "create: aaaa0001");
+  Alcotest.(check int) "artifact" 1 (count html "notes/result.md");
+  (* ilias does not own a, which agent-1 has in progress. *)
+  Alcotest.(check int) "steal" 1 (count html ">Steal<");
+  Alcotest.(check int) "no start" 0 (count html ">Start<");
+  (* Coming back to the same task refreshes it. *)
+  send h (App.Route_changed (Route.Task ("demo", a)));
+  Alcotest.check strings "refresh" [ "GET /api/v1/projects/demo/tasks/aaaa0001/context" ] (log h)
+
+let test_task_actions () =
+  let views = Lazy.force sample in
+  let v i = List.find (fun (v : V1.Task_view.t) -> Id.equal v.task.id i) views in
+  let labels ~me i = List.map Task_page.action_label (Task_page.actions ~me:(Handle.of_string_exn me) (v i)) in
+  Alcotest.check strings "d, mine, ready" [ "Start"; "Done"; "Cancel…" ] (labels ~me:"ilias" d);
+  Alcotest.check strings "e, mine, blocked" [ "Start"; "Done (force)…"; "Cancel…" ] (labels ~me:"ilias" e);
+  Alcotest.check strings "b, not mine" [ "Claim"; "Take"; "Cancel…" ] (labels ~me:"ilias" b);
+  Alcotest.check strings "a, in progress elsewhere" [ "Steal"; "Cancel…" ] (labels ~me:"ilias" a);
+  Alcotest.check strings "a, mine" [ "Done"; "Cancel…" ] (labels ~me:"agent-1" a);
+  Alcotest.check strings "f, done" [ "Reopen…" ] (labels ~me:"ilias" (id "ffff0006"));
+  Alcotest.check strings "p, internal" [ "Cancel…" ] (labels ~me:"ilias" p)
+
+let test_task_edit () =
+  let h = open_a () in
+  task_msg h Task_page.Edit;
+  Alcotest.(check int) "form" 1 (count (html h) {|<form class="edit"|});
+  task_msg h (Task_page.Set_form (Title, "  New title "));
+  task_msg h (Task_page.Set_form (Labels, "web, ui web"));
+  task_msg h (Task_page.Set_form (Due, "2026-12-01"));
+  task_msg h Task_page.Save;
+  settle h;
+  Alcotest.check strings "PATCH with If-Match, only the changed fields, then a refetch"
+    [
+      {|PATCH /api/v1/projects/demo/tasks/aaaa0001 if-match:sample {"title":"New title","labels":["ui","web"],"due":"2026-12-01"}|};
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+    ]
+    (log h);
+  Alcotest.(check bool) "form closed" true ((page h).form = None);
+  (* Nothing changed: no request. *)
+  h.log <- [];
+  task_msg h Task_page.Edit;
+  task_msg h Task_page.Save;
+  Alcotest.check strings "no-op" [] (log h);
+  (* A bad date is caught before sending. *)
+  task_msg h Task_page.Edit;
+  task_msg h (Task_page.Set_form (Due, "tomorrow"));
+  task_msg h Task_page.Save;
+  Alcotest.check strings "bad date" [] (log h);
+  Alcotest.(check bool) "error" true ((page h).error <> None)
+
+let test_task_edit_conflict () =
+  let h =
+    open_a
+      ~writes:(fun _ -> json 412 {|{"error":{"code":"precondition_failed","message":"etag mismatch","details":{"etag":"new"}}}|})
+      ()
+  in
+  task_msg h Task_page.Edit;
+  task_msg h (Task_page.Set_form (Title, "Mine"));
+  task_msg h Task_page.Save;
+  settle h;
+  let tp = page h in
+  Alcotest.(check bool) "edits kept" true (match tp.form with Some f -> f.title = "Mine" | None -> false);
+  Alcotest.(check bool) "explained" true (match tp.error with Some e -> count e "changed meanwhile" = 1 | None -> false);
+  Alcotest.(check int) "refetched" 1 (count (String.concat "\n" (log h)) "GET /api/v1/projects/demo/tasks/aaaa0001/context");
+  Alcotest.(check bool) "not busy" false tp.busy;
+  (* The refetch shows that someone changed the priority: the form follows
+     it, keeps the edited title, and saving again sends only the title. *)
+  let c = match J.decode V1.Context.of_json (Lazy.force context_a) with Ok c -> c | Error e -> failwith e in
+  let c = { c with task = { c.task with task = { c.task.task with priority = Task.P0 }; etag = "new" } } in
+  task_msg h (Task_page.Loaded (Ok c));
+  (match (page h).form with
+  | Some f ->
+      Alcotest.(check string) "edit kept" "Mine" f.title;
+      Alcotest.(check string) "priority follows" "p0" f.priority
+  | None -> Alcotest.fail "form closed");
+  h.log <- [];
+  task_msg h Task_page.Save;
+  Alcotest.check strings "save again" [ {|PATCH /api/v1/projects/demo/tasks/aaaa0001 if-match:new {"title":"Mine"}|} ] (log h)
+
+let test_task_operations () =
+  let h =
+    open_a
+      ~writes:(fun r ->
+        match r.path with
+        | [ _; _; _; _; "claim" ] ->
+            json 409 {|{"error":{"code":"conflict","message":"aaaa0001 is in progress by agent-1","details":{"reason":"steal_required","owner":"agent-1"}}}|}
+        | _ -> json 200 {|{"revision":"r3","task":null}|})
+      ()
+  in
+  task_msg h (Task_page.Act Task_page.Claim);
+  settle h;
+  Alcotest.(check (option string)) "409 shown"
+    (Some "Cannot claim: aaaa0001 is in progress by agent-1 (reason: steal_required; owner: agent-1)")
+    (page h).error;
+  Alcotest.(check int) "error in the page" 1 (count (html h) "steal_required");
+  h.log <- [];
+  task_msg h (Task_page.Ask_reason Task_page.Cancel);
+  Alcotest.(check int) "reason prompt" 1 (count (html h) "reason-input");
+  task_msg h Task_page.Reason_confirm;
+  Alcotest.(check (option string)) "reason required" (Some "A reason is required.") (page h).error;
+  task_msg h (Task_page.Reason_input " duplicate ");
+  task_msg h Task_page.Reason_confirm;
+  settle h;
+  Alcotest.check strings "cancel"
+    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/cancel {"reason":"duplicate"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    (log h);
+  Alcotest.(check bool) "prompt closed" true ((page h).reason = None);
+  Alcotest.(check (option string)) "no error" None (page h).error
+
+let test_task_log () =
+  let h = open_a () in
+  let timeline () = match (page h).ctx with Some c -> c.timeline | None -> [] in
+  let before = timeline () in
+  task_msg h (Task_page.Composer_input "Looks good @claude");
+  task_msg h (Task_page.Composer_kind "note");
+  task_msg h Task_page.Post;
+  settle h;
+  Alcotest.check strings "post"
+    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"note","body":"Looks good @claude"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    (log h);
+  Alcotest.(check string) "composer cleared" "" (page h).composer;
+  (* The refetched timeline reuses the unchanged items. *)
+  Alcotest.(check bool) "timeline items reused" true (List.for_all2 ( == ) before (timeline ()));
+  h.log <- [];
+  task_msg h (Task_page.Download "notes/result.md");
+  Alcotest.check strings "download" [ "download /api/v1/projects/demo/tasks/aaaa0001/artifacts/notes/result.md as result.md" ] (log h);
+  settle h;
+  Alcotest.(check bool) "download failure shown" true (match (page h).upload with Some s -> count s "Cannot download" = 1 | None -> false)
+
+
+(* ---------- Live updates, inbox, ready ---------- *)
+
+let notif ?(project = "demo") ?(task = "aaaa0001") n kind =
+  Printf.sprintf
+    {|{"id":"c%d-0","project":"%s","revision":"c%d","at":"2026-11-11T12:00:00Z","kind":"%s","message":"%s is ready","task":"%s"}|}
+    n project n kind task task
+
+let decode_notif s = match J.decode V1.Notification.of_json s with Ok n -> n | Error e -> failwith e
+
+let live_server inbox (r : Api.request) =
+  match (r.meth, r.path) with
+  | Api.GET, [ "inbox" ] -> json 200 ("[" ^ String.concat "," !inbox ^ "]")
+  | Api.POST, [ "inbox"; "ack" ] -> json 200 {|{"acked":1}|}
+  | _ -> task_server r
+
+let event h e =
+  match h.live with
+  | Some (on_event, _) -> send h (on_event e)
+  | None -> Alcotest.fail "no live stream open"
+
+let closed h status =
+  match h.live with
+  | Some (_, on_closed) ->
+      h.live <- None;
+      send h (on_closed { status; text = "" })
+  | None -> Alcotest.fail "no live stream open"
+
+let fire_timers h =
+  let t = h.timers in
+  h.timers <- [];
+  List.iter (fun (_, msg) -> send h msg) t
+
+let revision ?(project = "demo") rev =
+  V1.Live.Revision { project; revision = rev; actor = None; tasks = [ a ]; project_changed = false }
+
+let hello heads = V1.Live.Hello (List.map (fun (project, revision) -> { V1.Live.project; revision }) heads)
+
+let test_live_refetch () =
+  let inbox = ref [ notif 1 "task_ready" ] in
+  let h = start ~hash:"#/p/demo" (live_server inbox) in
+  settle h;
+  Alcotest.(check bool) "connecting" true (h.model.live = App.Connecting);
+  h.log <- [];
+  event h (hello [ ("demo", "r1"); ("other", "o1") ]);
+  settle h;
+  Alcotest.check strings "hello: inbox fetched" [ "GET /api/v1/inbox" ] (log h);
+  Alcotest.(check bool) "connected" true (h.model.live = App.Connected);
+  Alcotest.(check int) "inbox count in the header" 1 (count (html h) {|<span class="count">1</span>|});
+  (* Two revisions of the project on screen: one refetch, after a short delay. *)
+  h.log <- [];
+  event h (revision "r2");
+  event h (revision "r3");
+  event h (revision ~project:"other" "o2");
+  Alcotest.check strings "one timer" [ "after 200" ] (log h);
+  fire_timers h;
+  settle h;
+  Alcotest.check strings "refetch" [ "after 200"; "GET /api/v1/projects/demo/tasks" ] (log h);
+  (* Another project only: nothing to refetch. *)
+  h.log <- [];
+  event h (revision ~project:"other" "o3");
+  fire_timers h;
+  Alcotest.check strings "other project" [ "after 200" ] (log h);
+  (* Notifications: added once, whatever the number of deliveries. *)
+  event h (V1.Live.Notification (decode_notif (notif 2 "owner_changed")));
+  event h (V1.Live.Notification (decode_notif (notif 2 "owner_changed")));
+  Alcotest.(check int) "two unread" 2 (List.length h.model.inbox);
+  (* The task page is refreshed too. *)
+  send h (App.Route_changed (Route.Task ("demo", a)));
+  settle h;
+  h.log <- [];
+  event h (revision "r4");
+  fire_timers h;
+  Alcotest.check strings "task page" [ "after 200"; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ] (log h)
+
+let test_live_reconnect () =
+  let h = start ~hash:"#/p/demo" (live_server (ref [])) in
+  settle h;
+  event h (hello [ ("demo", "r1") ]);
+  settle h;
+  h.log <- [];
+  (* The stream drops: retry after 1 s, then 2 s, 4 s... *)
+  closed h 0;
+  Alcotest.(check bool) "waiting" true (h.model.live = App.Waiting 1000);
+  Alcotest.(check int) "shown" 1 (count (html h) "offline, retrying in 1 s");
+  fire_timers h;
+  Alcotest.(check bool) "reconnecting" true (h.model.live = App.Connecting);
+  closed h 503;
+  Alcotest.(check bool) "backoff" true (h.model.live = App.Waiting 2000);
+  fire_timers h;
+  closed h 0;
+  Alcotest.(check bool) "backoff 2" true (h.model.live = App.Waiting 4000);
+  fire_timers h;
+  Alcotest.check strings "log" [ "after 1000"; "live open"; "after 2000"; "live open"; "after 4000"; "live open" ] (log h);
+  (* Connected again: the head of demo moved meanwhile, so the tree is refetched. *)
+  h.log <- [];
+  event h (hello [ ("demo", "r9") ]);
+  fire_timers h;
+  settle h;
+  Alcotest.check strings "resync" [ "GET /api/v1/inbox"; "after 200"; "GET /api/v1/projects/demo/tasks" ] (log h);
+  Alcotest.(check int) "failures reset" 0 h.model.live_failures;
+  (* A rejected token ends the session. *)
+  closed h 401;
+  Alcotest.(check bool) "signed out" true (match h.model.auth with App.No_token _ -> true | _ -> false);
+  Alcotest.(check (option string)) "token forgotten" None h.token;
+  (* Sign-out closes the stream. *)
+  let h = start ~hash:"#/p/demo" (live_server (ref [])) in
+  settle h;
+  h.log <- [];
+  send h App.Sign_out;
+  Alcotest.check strings "close" [ "save token"; "live close" ] (log h)
+
+let test_inbox () =
+  let inbox = ref [ notif 1 "task_ready"; notif ~task:"bbbb0002" 2 "mentioned" ] in
+  let h = start ~hash:"#/inbox" (live_server inbox) in
+  settle h;
+  Alcotest.check strings "requests" [ "GET /api/v1/whoami"; "GET /api/v1/projects"; "GET /api/v1/inbox"; "live open" ] (log h);
+  let page = html h in
+  Alcotest.(check int) "two notifications" 2 (count page {|<li class="notification|});
+  Alcotest.(check int) "newest first" 1 (count page {|<ul class="notifications"><li class="notification kind-mentioned"|});
+  Alcotest.(check int) "link to the task" 1 (count page {|href="#/p/demo/tasks/bbbb0002"|});
+  h.log <- [];
+  send h (App.Inbox_msg (Inbox.Ack [ "c1-0" ]));
+  settle h;
+  Alcotest.check strings "ack" [ {|POST /api/v1/inbox/ack {"ids":["c1-0"]}|} ] (log h);
+  Alcotest.(check int) "one left" 1 (List.length h.model.inbox);
+  h.log <- [];
+  send h (App.Inbox_msg Inbox.Ack_all);
+  settle h;
+  Alcotest.check strings "ack all" [ {|POST /api/v1/inbox/ack {"all":true}|} ] (log h);
+  Alcotest.(check int) "empty" 1 (count (html h) "No unread notifications.")
+
+let test_ready () =
+  let h = start ~hash:"#/p/demo/ready" (live_server (ref [])) in
+  settle h;
+  Alcotest.(check bool) "mine" true (List.mem "GET /api/v1/projects/demo/tasks?readiness=ready&owner=ilias" (log h));
+  Alcotest.(check int) "rows" 7 (count (html h) {|<li class="row|});
+  h.log <- [];
+  send h (App.Ready_scope true);
+  settle h;
+  Alcotest.check strings "everyone's" [ "GET /api/v1/projects/demo/tasks?readiness=ready" ] (log h);
+  Alcotest.(check int) "scope button" 1 (count (html h) ">Only mine<");
+  (* Live: the ready list is refetched too. *)
+  event h (hello [ ("demo", "r1") ]);
+  settle h;
+  h.log <- [];
+  event h (revision "r2");
+  fire_timers h;
+  Alcotest.check strings "live" [ "after 200"; "GET /api/v1/projects/demo/tasks?readiness=ready" ] (log h)
 
 let () =
   Alcotest.run "web"
     [
-      ( "task_list",
+      ("basics", [ Alcotest.test_case "routes" `Quick test_routes; Alcotest.test_case "requests" `Quick test_requests ]);
+      ( "tree",
         [
-          Alcotest.test_case "sample decodes" `Quick test_sample;
-          Alcotest.test_case "complete" `Quick test_complete;
-          Alcotest.test_case "complete rejected" `Quick test_complete_rejected;
-          Alcotest.test_case "replace" `Quick test_replace;
-          Alcotest.test_case "view" `Quick test_view;
+          Alcotest.test_case "default" `Quick test_tree_default;
+          Alcotest.test_case "filters" `Quick test_tree_filters;
+          Alcotest.test_case "toggle" `Quick test_tree_toggle;
+          Alcotest.test_case "reuse" `Quick test_tree_reuse;
+        ] );
+      ( "app",
+        [
+          Alcotest.test_case "sign in" `Quick test_app_sign_in;
+          Alcotest.test_case "unauthenticated" `Quick test_app_unauthenticated;
+          Alcotest.test_case "navigation" `Quick test_app_navigation;
+        ] );
+      ( "task page",
+        [
+          Alcotest.test_case "view" `Quick test_task_view;
+          Alcotest.test_case "actions" `Quick test_task_actions;
+          Alcotest.test_case "edit" `Quick test_task_edit;
+          Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;
+          Alcotest.test_case "operations" `Quick test_task_operations;
+          Alcotest.test_case "log and artifacts" `Quick test_task_log;
+        ] );
+      ( "live",
+        [
+          Alcotest.test_case "refetch" `Quick test_live_refetch;
+          Alcotest.test_case "reconnect" `Quick test_live_reconnect;
+          Alcotest.test_case "inbox" `Quick test_inbox;
+          Alcotest.test_case "ready" `Quick test_ready;
         ] );
     ]

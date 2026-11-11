@@ -1,25 +1,24 @@
-; Web UI (SPEC §10.2, §12.2). For now: the ocaml-vdom spike (task yr0x6yak).
-; The update/view logic is a pure library, unit-tested natively in test/web;
-; main.ml is the browser entry point, compiled to main.bc.js and loaded by
-; index.html. The server embeds both (lib/server/dune, web/embed) and serves
-; them same-origin with the API (SPEC §9.2, Web UI).
+; Web UI (SPEC §10.2, §12.2). The update/view logic is a pure library,
+; unit-tested natively in test/web; main.ml (with transport.ml, the only
+; module that talks to the network) is the browser entry point, compiled to
+; main.bc.js and loaded by index.html. The server embeds both (lib/server/dune,
+; web/embed) and serves them same-origin with the API (SPEC §9.2, Web UI).
 
 (library
  (name coalesce_web)
- (modules task_list)
+ (modules api route effects common tree task_page ready inbox app)
  (libraries coalesce.core coalesce.api vdom.base))
 
 (executable
  (name main)
- (modules main)
+ (modules transport main)
  (modes js)
  (libraries coalesce_web coalesce.core coalesce.api vdom ojs)
- ; Release-size bundle in every profile (about 200 KB, instead of 4 MB with
- ; dune's dev defaults: separate compilation and an inline source map), since
- ; this is the file embedded in the installed server. Whole-program linking
- ; costs well under a second.
+ ; Release-size bundle in every profile (instead of 4 MB with dune's dev
+ ; defaults: separate compilation and an inline source map), since this is
+ ; the file embedded in the installed server. Whole-program linking costs
+ ; well under a second.
  (js_of_ocaml
   (compilation_mode whole_program)
   (flags (--opt 3))
   (sourcemap no)))
-

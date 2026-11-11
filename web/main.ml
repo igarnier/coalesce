@@ -1,45 +1,56 @@
-(* Browser entry point of the vdom spike (task yr0x6yak).
+(* Browser entry point of the web UI (SPEC §10.2): runs App in #app and
+   performs its commands (HTTP through Transport, storage, navigation). *)
 
-   Reads a JSON array of API v1 tasks from the element #sample-tasks,
-   decodes it with coalesce.api and runs Task_list in #app. Also calls the
-   API of the server that served the page (same origin, GET /api) and shows
-   its version in #server. *)
-
-open Js_browser
-open Coalesce_api
-
-let now () =
-  (* toISOString gives milliseconds; Timestamp has second precision. *)
-  let date = Ojs.new_obj (Ojs.get_prop_ascii Ojs.global "Date") [||] in
-  let iso = Ojs.string_of_js (Ojs.call date "toISOString" [||]) in
-  Coalesce_core.Timestamp.of_string_exn (String.sub iso 0 19 ^ "Z")
+open Coalesce_web
 
 let element id =
-  match Document.get_element_by_id document id with
+  match Js_browser.Document.get_element_by_id Js_browser.document id with
   | Some e -> e
   | None -> failwith ("missing element #" ^ id)
 
-(* GET /api needs no authentication (SPEC §9.2). *)
-let show_server () =
-  let el = element "server" in
-  let xhr = XHR.create () in
-  XHR.open_ xhr "GET" "/api";
-  XHR.set_onreadystatechange xhr (fun () ->
-      if XHR.ready_state xhr = Done then
-        Element.set_text_content el
-          (match XHR.status xhr with
-          | 200 -> (
-              match J.decode (J.req "server" J.get_string) (XHR.response_text xhr) with
-              | Ok v -> "Connected to the coalesce server " ^ v ^ "."
-              | Error e -> "Unexpected answer from GET /api: " ^ e)
-          | 0 -> "Cannot reach the coalesce server."
-          | n -> Printf.sprintf "GET /api failed: HTTP %d." n));
-  XHR.send xhr Ojs.null
+let handler =
+  {
+    Vdom_blit.Cmd.f =
+      (fun ctx cmd ->
+        match cmd with
+        | Api.Http (req, k) ->
+            Transport.fetch req (fun r -> Vdom_blit.Cmd.send_msg ctx (k r));
+            true
+        | Api.Download (req, filename, k) ->
+            Transport.download req filename (fun r -> Vdom_blit.Cmd.send_msg ctx (k r));
+            true
+        | Effects.Save_token t ->
+            Transport.set_token t;
+            true
+        | Effects.Remember_project p ->
+            Transport.set_item Transport.project_key (Some p);
+            true
+        | Effects.Set_route r ->
+            Transport.set_hash (Route.to_hash r);
+            true
+        | Effects.Live_open { on_event; on_closed } ->
+            Transport.live_open
+              ~on_event:(fun e -> Vdom_blit.Cmd.send_msg ctx (on_event e))
+              ~on_closed:(fun r -> Vdom_blit.Cmd.send_msg ctx (on_closed r));
+            true
+        | Effects.Live_close ->
+            Transport.live_close ();
+            true
+        | Effects.After (ms, msg) ->
+            Transport.after ms (fun () -> Vdom_blit.Cmd.send_msg ctx msg);
+            true
+        | _ -> false);
+  }
 
 let () =
-  show_server ();
+  let flags =
+    {
+      App.has_token = Transport.token () <> None;
+      last_project = Transport.get_item Transport.project_key;
+      hash = Transport.hash ();
+    }
+  in
   let container = element "app" in
-  let json = Ojs.string_of_js (Ojs.get_prop_ascii (Element.t_to_js (element "sample-tasks")) "textContent") in
-  match J.decode (J.get_list V1.Task_view.of_json) json with
-  | Error e -> Element.set_text_content container ("Cannot decode the sample tasks: " ^ e)
-  | Ok tasks -> ignore (Vdom_blit.run ~container (Coalesce_web.Task_list.app ~now tasks))
+  Js_browser.Element.remove_all_children container (* the "Loading" placeholder *);
+  let app = Vdom_blit.run ~env:(Vdom_blit.cmd handler) ~container (App.app flags) in
+  Transport.on_hashchange (fun h -> Vdom_blit.process app (App.Route_changed (Route.of_hash h)))

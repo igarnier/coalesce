@@ -782,6 +782,52 @@ browser. The page uses API v1 from the same origin.
 - Ready view and inbox.
 - Live updates over SSE.
 
+
+As built *(non-normative)*: a single page that never reloads; it routes with
+the URL fragment, and project-scoped routes name the project so that a URL
+means the same thing to everyone:
+
+| Fragment | View |
+|---|---|
+| `#/` | the tree of the last project opened (or the first one) |
+| `#/p/{p}` | the task tree of project `p` |
+| `#/p/{p}/tasks/{id}` | a task page |
+| `#/p/{p}/ready` | the caller's ready tasks |
+| `#/inbox` | the caller's notifications, all projects |
+
+- **Sign-in (temporary):** until web sessions exist (§1.2), the page asks for
+  an API token, keeps it in the browser's local storage and sends it as
+  `Authorization: Bearer`. A `401` brings the token screen back.
+- **Tree:** every task of the project, children indented under their parent
+  (expand and collapse), with effective status, readiness, priority, owner
+  and labels. Filters: title or id prefix, effective status (default: not
+  terminal), readiness, owner, label. A task is shown if it matches or if a
+  descendant does; ancestors shown only for context are dimmed.
+- **Task page:** from `GET …/context`: ancestors as a breadcrumb, the
+  fields, prerequisites (with their state; inherited ones marked),
+  dependents and children as links, artifacts (download; upload a file
+  under its name) and the timeline with a composer (any entry kind). The
+  operations offered follow §4 for the caller (claim, steal, take, start,
+  done, done with force, reopen, cancel; the last three ask for a reason);
+  the server's error, with its `409` reason, is shown as is. Editing
+  covers title, description, priority, labels, due and acceptance, and
+  sends only the changed fields with `If-Match`; on `412` the page reloads
+  the task and keeps the user's edits on top of the new values. The page
+  reloads the context after each write.
+- **Ready view:** the ready leaves of the project, the caller's by default
+  (as `coalesce ready`), or everyone's.
+- **Inbox:** the caller's unread notifications, newest first, linked to
+  their task; "Mark read" acknowledges one (or all), which deletes it.
+  The header shows the unread count.
+- **Live updates:** once signed in, the page keeps one `GET /api/v1/events`
+  stream open (every project of the caller), read with `fetch()`.
+  Notifications go to the inbox (deduplicated by id). A `revision` of the
+  project on screen refetches what the view shows (the tree, the task's
+  context, the ready list), once per burst of revisions. On each `hello`
+  the page refetches the inbox and the views of the projects whose head
+  moved while it was disconnected. A stream that fails or ends is reopened
+  after 1 s, doubling up to 30 s; a `401` returns to the sign-in screen.
+
 ---
 
 ### 10.3 Agent dispatcher (`coalesce watch`)

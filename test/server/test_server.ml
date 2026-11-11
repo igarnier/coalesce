@@ -478,7 +478,7 @@ let test_web_ui () =
   check_status "GET /" 200 page;
   Alcotest.(check string) "page type" "text/html; charset=utf-8" (content_type page);
   Alcotest.(check bool) "loads /assets/main.js" true (contains html {|<script src="/assets/main.js"></script>|});
-  Alcotest.(check bool) "has #server" true (contains html {|id="server"|});
+  Alcotest.(check bool) "has #app" true (contains html {|id="app"|});
   let (_, _, js) as bundle = http ~sw (server ^ "/assets/main.js") in
   check_status "GET /assets/main.js" 200 bundle;
   Alcotest.(check string) "bundle type" "text/javascript; charset=utf-8" (content_type bundle);
