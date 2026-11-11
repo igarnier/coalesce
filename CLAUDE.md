@@ -12,6 +12,9 @@ command with `COALESCE_CONFIG=.coalesce/agent.toml` (gitignored, holds the
 token, server and project). The binary is `_opam/bin/coalesce`.
 
 1. `coalesce ready` lists your ready tasks; `coalesce inbox` your notifications.
+   If `COALESCE_TASK` is set, a dispatcher (`coalesce watch`, SPEC §10.3)
+   started you for that task and has already claimed it: work on it, and
+   finish with `coalesce task done $COALESCE_TASK` (or a handoff entry).
 2. Before working on a task, read `coalesce task context ID --inline`.
    Then `coalesce task claim ID`: it takes the task and starts it in one
    operation, so two agents can never both pick it up (prefer it over

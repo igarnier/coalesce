@@ -7,6 +7,7 @@
   coalesce.store
   coalesce.server
   coalesce.client
+  coalesce.agent
   cmdliner
   eio_main
   otoml))

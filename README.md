@@ -48,3 +48,15 @@ coalesce principal add some-agent --kind agent --sponsor you
 coalesce member set some-agent member
 coalesce token create --for some-agent    # give this to the agent (COALESCE_TOKEN)
 ```
+
+To let an agent work through its tasks on its own, run one dispatcher per
+agent principal, with the agent's token (SPEC §10.3). It claims each of the
+agent's ready tasks in dependency order and runs the command with
+`COALESCE_TASK` set; the command is expected to complete the task:
+
+```sh
+COALESCE_TOKEN=AGENT_TOKEN coalesce watch --exec 'claude -p "Work on coalesce task $COALESCE_TASK"'
+```
+
+`--once` exits when nothing is left to do, `--jobs N` runs several tasks at
+once, `--any-owner` also takes ready tasks assigned to others.

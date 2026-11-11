@@ -639,6 +639,73 @@ let inbox_cmds =
   in
   Cmd.group ~default:inbox_list (Cmd.info "inbox" ~doc:"List your notifications (and acknowledge them).") [ ack ]
 
+(* ---------- watch: the agent dispatcher (SPEC §10.3) ---------- *)
+
+let watch =
+  let module W = Coalesce_agent.Watch in
+  cmd "watch"
+    ~doc:
+      "Agent dispatcher: claim each of your ready tasks in turn and run a command for it, with \
+       $(b,COALESCE_TASK) set; wait for more on the inbox (SPEC §10.3)."
+  @@ let+ c = common
+     and+ exec =
+       Arg.(
+         required
+         & opt (some string) None
+         & info [ "exec" ] ~docv:"COMMAND"
+             ~doc:
+               "Shell command to run for each claimed task. It gets $(b,COALESCE_TASK), \
+                $(b,COALESCE_PROJECT), $(b,COALESCE_SERVER) and $(b,COALESCE_TOKEN), and is expected to \
+                complete the task.")
+     and+ once = Arg.(value & flag & info [ "once" ] ~doc:"Work until nothing is ready or running, then exit.")
+     and+ jobs = Arg.(value & opt int 1 & info [ "j"; "jobs" ] ~docv:"N" ~doc:"Run up to $(docv) commands at once.")
+     and+ any_owner =
+       Arg.(value & flag & info [ "any-owner" ] ~doc:"Also claim ready todo tasks owned by other principals.")
+     and+ resume =
+       Arg.(
+         value & flag
+         & info [ "resume" ] ~doc:"Also run, once, the ready tasks you already have in progress (e.g. after a failure).")
+     and+ interval =
+       Arg.(
+         value & opt float 60.
+         & info [ "interval" ] ~docv:"SECONDS" ~doc:"Look for ready tasks at least every $(docv) seconds.")
+     in
+     run @@ fun () ->
+     if jobs < 1 then usage "--jobs must be at least 1";
+     let p = project c in
+     let server =
+       match c.conf.server with
+       | Some s -> s
+       | None -> usage "no server configured: use --server, COALESCE_SERVER or `coalesce login`"
+     in
+     let stop = W.Stop.create () in
+     let on_signal s =
+       Sys.set_signal s
+         (Signal_handle
+            (fun _ ->
+              (* A second signal kills the dispatcher at once. *)
+              Sys.set_signal Sys.sigint Signal_default;
+              Sys.set_signal Sys.sigterm Signal_default;
+              W.Stop.request stop))
+     in
+     let result =
+       Eio_main.run @@ fun env ->
+       Eio.Switch.run @@ fun sw ->
+       on_signal Sys.sigint;
+       on_signal Sys.sigterm;
+       let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ?token:c.conf.token () in
+       let clock = Eio.Stdenv.clock env in
+       let runner = W.shell ~process_mgr:(Eio.Stdenv.process_mgr env) ~clock exec in
+       W.run ~clock ~client ~stop
+         (W.config ~select:(if any_owner then Any_owner else Mine) ~jobs ~once ~resume ~interval p)
+         runner
+     in
+     match result with
+     | Error e -> ignore (ok (Error e))
+     | Ok { stopped = true; _ } -> raise (Exit_with 130)
+     | Ok { failed; _ } when failed > 0 && once -> raise (Exit_with 1)
+     | Ok _ -> ()
+
 (* ---------- serve, admin ---------- *)
 
 let data_t = Arg.(required & opt (some string) None & info [ "data" ] ~docv:"DIR" ~doc:"Server data directory.")
@@ -713,7 +780,7 @@ let main =
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
     [
       login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; task_cmds; dep_cmds; ready; log;
-      post; artifact_cmds; inbox_cmds; serve; admin_cmds;
+      post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
     ]
 
 let () = exit (Cmd.eval' main)
