@@ -732,6 +732,19 @@ means the same thing to everyone:
   sends only the changed fields with `If-Match`; on `412` the page reloads
   the task and keeps the user's edits on top of the new values. The page
   reloads the context after each write.
+- **Ready view:** the ready leaves of the project, the caller's by default
+  (as `coalesce ready`), or everyone's.
+- **Inbox:** the caller's unread notifications, newest first, linked to
+  their task; "Mark read" acknowledges one (or all), which deletes it.
+  The header shows the unread count.
+- **Live updates:** once signed in, the page keeps one `GET /api/v1/events`
+  stream open (every project of the caller), read with `fetch()`.
+  Notifications go to the inbox (deduplicated by id). A `revision` of the
+  project on screen refetches what the view shows (the tree, the task's
+  context, the ready list), once per burst of revisions. On each `hello`
+  the page refetches the inbox and the views of the projects whose head
+  moved while it was disconnected. A stream that fails or ends is reopened
+  after 1 s, doubling up to 30 s; a `401` returns to the sign-in screen.
 
 ---
 

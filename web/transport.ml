@@ -99,6 +99,70 @@ let fetch (r : Api.request) (k : Api.response -> unit) =
           (fun t -> k { status = status resp; text = Ojs.string_of_js t })
           (fun e -> k { status = 0; text = error_text e }))
 
+(* ---------- Live updates (GET /api/v1/events, SPEC §9.2) ---------- *)
+
+(* EventSource cannot send the Authorization header: read the stream with
+   fetch() and a streaming body, and decode it with Coalesce_api.Sse. One
+   stream at a time; [live_gen] tells a closed stream's late callbacks to
+   stay silent. *)
+
+let live_gen = ref 0
+let live_abort = ref Ojs.null
+
+let live_close () =
+  incr live_gen;
+  if not (Ojs.is_null !live_abort) then (try ignore (Ojs.call !live_abort "abort" [||]) with _ -> ());
+  live_abort := Ojs.null
+
+let live_open ~(on_event : V1.Live.t -> unit) ~(on_closed : Api.response -> unit) =
+  live_close ();
+  let gen = !live_gen in
+  let current () = gen = !live_gen in
+  let controller = Ojs.new_obj (Ojs.get_prop_ascii Ojs.global "AbortController") [||] in
+  live_abort := controller;
+  let closed r =
+    if current () then begin
+      live_abort := Ojs.null;
+      on_closed r
+    end
+  in
+  let init =
+    init ~meth:"GET" ~headers:[ ("Accept", "text/event-stream") ] ~signal:(Ojs.get_prop_ascii controller "signal") ()
+  in
+  raw_fetch ~url:(V1.prefix ^ "/events") init (function
+    | Error e -> closed { status = 0; text = e }
+    | Ok resp ->
+        let st = status resp in
+        if st <> 200 then
+          then_ (Ojs.call resp "text" [||])
+            (fun t -> closed { status = st; text = Ojs.string_of_js t })
+            (fun e -> closed { status = st; text = error_text e })
+        else
+          let reader = Ojs.call (Ojs.get_prop_ascii resp "body") "getReader" [||] in
+          let text = Ojs.new_obj (Ojs.get_prop_ascii Ojs.global "TextDecoder") [||] in
+          let stream = Ojs.obj [| ("stream", Ojs.bool_to_js true) |] in
+          let decoder = Sse.decoder () in
+          let rec read () =
+            then_ (Ojs.call reader "read" [||])
+              (fun r ->
+                if current () then
+                  if Ojs.bool_of_js (Ojs.get_prop_ascii r "done") then closed { status = 200; text = "the stream ended" }
+                  else begin
+                    let chunk = Ojs.string_of_js (Ojs.call text "decode" [| Ojs.get_prop_ascii r "value"; stream |]) in
+                    List.iter
+                      (fun e ->
+                        match V1.Live.of_sse e with
+                        | Ok ev -> if current () then on_event ev
+                        | Error _ -> () (* a malformed event: skip it *))
+                      (Sse.feed decoder chunk);
+                    read ()
+                  end)
+              (fun e -> closed { status = 0; text = error_text e })
+          in
+          read ())
+
+let after ms f = ignore (Ojs.call (window ()) "setTimeout" [| Ojs.fun_to_js 1 (fun _ -> f ()); Ojs.int_to_js ms |])
+
 (** Fetch an artifact with the credentials and hand it to the user as a
     file: an object URL, clicked through a temporary download link. *)
 let download (r : Api.request) filename (k : Api.response -> unit) =

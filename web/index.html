@@ -102,6 +102,14 @@
   .kind-handoff .kind { background: #fff8c5; }
   .kind-decision .kind { background: #ddf4ff; }
   form.composer { display: grid; gap: .4em; }
+  /* Inbox */
+  ul.notifications { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
+  li.notification { display: flex; align-items: center; gap: .7em; padding: .35em .4em; border-bottom: 1px solid var(--line); }
+  li.notification .message { flex: 1; min-width: 0; color: var(--fg); }
+  li.notification .project, li.notification .at { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .kind-mentioned .kind, .kind-message_posted .kind { background: #ddf4ff; color: #0550ae; }
+  .kind-task_ready .kind, .kind-prereq_done .kind { background: #dafbe1; color: var(--ok); }
+  .kind-prereq_cancelled .kind, .kind-store_invalid .kind { background: #ffebe9; color: var(--bad); }
 </style>
 </head>
 <body>

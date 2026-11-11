@@ -140,6 +140,8 @@ type harness = {
   mutable pending : (Api.request * (Api.response -> App.msg)) list;
   mutable log : string list;  (** requests and effects, most recent first *)
   mutable token : string option;
+  mutable live : ((V1.Live.t -> App.msg) * (Api.response -> App.msg)) option;  (** the open stream *)
+  mutable timers : (int * App.msg) list;
   server : Api.request -> Api.response;
 }
 
@@ -164,6 +166,15 @@ let rec perform h cmd =
           (* The browser changes the fragment, then reports it. *)
           h.log <- ("route " ^ Route.to_hash r) :: h.log;
           send h (App.Route_changed r)
+      | Effects.Live_open { on_event; on_closed } ->
+          h.log <- "live open" :: h.log;
+          h.live <- Some (on_event, on_closed)
+      | Effects.Live_close ->
+          h.log <- "live close" :: h.log;
+          h.live <- None
+      | Effects.After (ms, msg) ->
+          h.log <- Printf.sprintf "after %d" ms :: h.log;
+          h.timers <- h.timers @ [ (ms, msg) ]
       | _ -> Alcotest.fail "unknown command")
     (flatten cmd)
 
@@ -184,7 +195,7 @@ let rec settle h =
 
 let start ?(token = Some "tok") ?(hash = "") server =
   let m, cmd = App.init { has_token = token <> None; last_project = None; hash } in
-  let h = { model = m; pending = []; log = []; token; server } in
+  let h = { model = m; pending = []; log = []; token; live = None; timers = []; server } in
   perform h cmd;
   h
 
@@ -210,7 +221,7 @@ let test_app_sign_in () =
   Alcotest.(check (option string)) "token saved, trimmed" (Some "secret") h.token;
   settle h;
   Alcotest.check strings "requests"
-    [ "save token"; "GET /api/v1/whoami"; "GET /api/v1/projects"; "route #/p/demo"; "GET /api/v1/projects/demo/tasks"; "remember demo" ]
+    [ "save token"; "GET /api/v1/whoami"; "GET /api/v1/projects"; "live open"; "route #/p/demo"; "GET /api/v1/projects/demo/tasks"; "remember demo" ]
     (log h);
   let page = html h in
   Alcotest.(check int) "signed in" 1 (count page {|class="me">ilias|});
@@ -229,7 +240,7 @@ let test_app_unauthenticated () =
 let test_app_navigation () =
   let h = start ~hash:"#/p/demo" server in
   settle h;
-  Alcotest.check strings "deep link" [ "GET /api/v1/whoami"; "GET /api/v1/projects"; "GET /api/v1/projects/demo/tasks"; "remember demo" ] (log h);
+  Alcotest.check strings "deep link" [ "GET /api/v1/whoami"; "GET /api/v1/projects"; "GET /api/v1/projects/demo/tasks"; "remember demo"; "live open" ] (log h);
   send h (App.Tree_msg (Tree.Set_filter (Owner, "claude")));
   Alcotest.(check int) "filtered" 3 (count (html h) {|<li class="row|});
   (* Another project, then back: the tree keeps its filters and is refreshed. *)
@@ -429,6 +440,156 @@ let test_task_log () =
   settle h;
   Alcotest.(check bool) "download failure shown" true (match (page h).upload with Some s -> count s "Cannot download" = 1 | None -> false)
 
+
+(* ---------- Live updates, inbox, ready ---------- *)
+
+let notif ?(project = "demo") ?(task = "aaaa0001") n kind =
+  Printf.sprintf
+    {|{"id":"c%d-0","project":"%s","revision":"c%d","at":"2026-11-11T12:00:00Z","kind":"%s","message":"%s is ready","task":"%s"}|}
+    n project n kind task task
+
+let decode_notif s = match J.decode V1.Notification.of_json s with Ok n -> n | Error e -> failwith e
+
+let live_server inbox (r : Api.request) =
+  match (r.meth, r.path) with
+  | Api.GET, [ "inbox" ] -> json 200 ("[" ^ String.concat "," !inbox ^ "]")
+  | Api.POST, [ "inbox"; "ack" ] -> json 200 {|{"acked":1}|}
+  | _ -> task_server r
+
+let event h e =
+  match h.live with
+  | Some (on_event, _) -> send h (on_event e)
+  | None -> Alcotest.fail "no live stream open"
+
+let closed h status =
+  match h.live with
+  | Some (_, on_closed) ->
+      h.live <- None;
+      send h (on_closed { status; text = "" })
+  | None -> Alcotest.fail "no live stream open"
+
+let fire_timers h =
+  let t = h.timers in
+  h.timers <- [];
+  List.iter (fun (_, msg) -> send h msg) t
+
+let revision ?(project = "demo") rev =
+  V1.Live.Revision { project; revision = rev; actor = None; tasks = [ a ]; project_changed = false }
+
+let hello heads = V1.Live.Hello (List.map (fun (project, revision) -> { V1.Live.project; revision }) heads)
+
+let test_live_refetch () =
+  let inbox = ref [ notif 1 "task_ready" ] in
+  let h = start ~hash:"#/p/demo" (live_server inbox) in
+  settle h;
+  Alcotest.(check bool) "connecting" true (h.model.live = App.Connecting);
+  h.log <- [];
+  event h (hello [ ("demo", "r1"); ("other", "o1") ]);
+  settle h;
+  Alcotest.check strings "hello: inbox fetched" [ "GET /api/v1/inbox" ] (log h);
+  Alcotest.(check bool) "connected" true (h.model.live = App.Connected);
+  Alcotest.(check int) "inbox count in the header" 1 (count (html h) {|<span class="count">1</span>|});
+  (* Two revisions of the project on screen: one refetch, after a short delay. *)
+  h.log <- [];
+  event h (revision "r2");
+  event h (revision "r3");
+  event h (revision ~project:"other" "o2");
+  Alcotest.check strings "one timer" [ "after 200" ] (log h);
+  fire_timers h;
+  settle h;
+  Alcotest.check strings "refetch" [ "after 200"; "GET /api/v1/projects/demo/tasks" ] (log h);
+  (* Another project only: nothing to refetch. *)
+  h.log <- [];
+  event h (revision ~project:"other" "o3");
+  fire_timers h;
+  Alcotest.check strings "other project" [ "after 200" ] (log h);
+  (* Notifications: added once, whatever the number of deliveries. *)
+  event h (V1.Live.Notification (decode_notif (notif 2 "owner_changed")));
+  event h (V1.Live.Notification (decode_notif (notif 2 "owner_changed")));
+  Alcotest.(check int) "two unread" 2 (List.length h.model.inbox);
+  (* The task page is refreshed too. *)
+  send h (App.Route_changed (Route.Task ("demo", a)));
+  settle h;
+  h.log <- [];
+  event h (revision "r4");
+  fire_timers h;
+  Alcotest.check strings "task page" [ "after 200"; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ] (log h)
+
+let test_live_reconnect () =
+  let h = start ~hash:"#/p/demo" (live_server (ref [])) in
+  settle h;
+  event h (hello [ ("demo", "r1") ]);
+  settle h;
+  h.log <- [];
+  (* The stream drops: retry after 1 s, then 2 s, 4 s... *)
+  closed h 0;
+  Alcotest.(check bool) "waiting" true (h.model.live = App.Waiting 1000);
+  Alcotest.(check int) "shown" 1 (count (html h) "offline, retrying in 1 s");
+  fire_timers h;
+  Alcotest.(check bool) "reconnecting" true (h.model.live = App.Connecting);
+  closed h 503;
+  Alcotest.(check bool) "backoff" true (h.model.live = App.Waiting 2000);
+  fire_timers h;
+  closed h 0;
+  Alcotest.(check bool) "backoff 2" true (h.model.live = App.Waiting 4000);
+  fire_timers h;
+  Alcotest.check strings "log" [ "after 1000"; "live open"; "after 2000"; "live open"; "after 4000"; "live open" ] (log h);
+  (* Connected again: the head of demo moved meanwhile, so the tree is refetched. *)
+  h.log <- [];
+  event h (hello [ ("demo", "r9") ]);
+  fire_timers h;
+  settle h;
+  Alcotest.check strings "resync" [ "GET /api/v1/inbox"; "after 200"; "GET /api/v1/projects/demo/tasks" ] (log h);
+  Alcotest.(check int) "failures reset" 0 h.model.live_failures;
+  (* A rejected token ends the session. *)
+  closed h 401;
+  Alcotest.(check bool) "signed out" true (match h.model.auth with App.No_token _ -> true | _ -> false);
+  Alcotest.(check (option string)) "token forgotten" None h.token;
+  (* Sign-out closes the stream. *)
+  let h = start ~hash:"#/p/demo" (live_server (ref [])) in
+  settle h;
+  h.log <- [];
+  send h App.Sign_out;
+  Alcotest.check strings "close" [ "save token"; "live close" ] (log h)
+
+let test_inbox () =
+  let inbox = ref [ notif 1 "task_ready"; notif ~task:"bbbb0002" 2 "mentioned" ] in
+  let h = start ~hash:"#/inbox" (live_server inbox) in
+  settle h;
+  Alcotest.check strings "requests" [ "GET /api/v1/whoami"; "GET /api/v1/projects"; "GET /api/v1/inbox"; "live open" ] (log h);
+  let page = html h in
+  Alcotest.(check int) "two notifications" 2 (count page {|<li class="notification|});
+  Alcotest.(check int) "newest first" 1 (count page {|<ul class="notifications"><li class="notification kind-mentioned"|});
+  Alcotest.(check int) "link to the task" 1 (count page {|href="#/p/demo/tasks/bbbb0002"|});
+  h.log <- [];
+  send h (App.Inbox_msg (Inbox.Ack [ "c1-0" ]));
+  settle h;
+  Alcotest.check strings "ack" [ {|POST /api/v1/inbox/ack {"ids":["c1-0"]}|} ] (log h);
+  Alcotest.(check int) "one left" 1 (List.length h.model.inbox);
+  h.log <- [];
+  send h (App.Inbox_msg Inbox.Ack_all);
+  settle h;
+  Alcotest.check strings "ack all" [ {|POST /api/v1/inbox/ack {"all":true}|} ] (log h);
+  Alcotest.(check int) "empty" 1 (count (html h) "No unread notifications.")
+
+let test_ready () =
+  let h = start ~hash:"#/p/demo/ready" (live_server (ref [])) in
+  settle h;
+  Alcotest.(check bool) "mine" true (List.mem "GET /api/v1/projects/demo/tasks?readiness=ready&owner=ilias" (log h));
+  Alcotest.(check int) "rows" 7 (count (html h) {|<li class="row|});
+  h.log <- [];
+  send h (App.Ready_scope true);
+  settle h;
+  Alcotest.check strings "everyone's" [ "GET /api/v1/projects/demo/tasks?readiness=ready" ] (log h);
+  Alcotest.(check int) "scope button" 1 (count (html h) ">Only mine<");
+  (* Live: the ready list is refetched too. *)
+  event h (hello [ ("demo", "r1") ]);
+  settle h;
+  h.log <- [];
+  event h (revision "r2");
+  fire_timers h;
+  Alcotest.check strings "live" [ "after 200"; "GET /api/v1/projects/demo/tasks?readiness=ready" ] (log h)
+
 let () =
   Alcotest.run "web"
     [
@@ -454,5 +615,12 @@ let () =
           Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;
           Alcotest.test_case "operations" `Quick test_task_operations;
           Alcotest.test_case "log and artifacts" `Quick test_task_log;
+        ] );
+      ( "live",
+        [
+          Alcotest.test_case "refetch" `Quick test_live_refetch;
+          Alcotest.test_case "reconnect" `Quick test_live_reconnect;
+          Alcotest.test_case "inbox" `Quick test_inbox;
+          Alcotest.test_case "ready" `Quick test_ready;
         ] );
     ]

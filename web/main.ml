@@ -28,6 +28,17 @@ let handler =
         | Effects.Set_route r ->
             Transport.set_hash (Route.to_hash r);
             true
+        | Effects.Live_open { on_event; on_closed } ->
+            Transport.live_open
+              ~on_event:(fun e -> Vdom_blit.Cmd.send_msg ctx (on_event e))
+              ~on_closed:(fun r -> Vdom_blit.Cmd.send_msg ctx (on_closed r));
+            true
+        | Effects.Live_close ->
+            Transport.live_close ();
+            true
+        | Effects.After (ms, msg) ->
+            Transport.after ms (fun () -> Vdom_blit.Cmd.send_msg ctx msg);
+            true
         | _ -> false);
   }
 

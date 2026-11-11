@@ -1,11 +1,12 @@
 // Runs the compiled web UI (web/main.bc.js, js_of_ocaml + ocaml-vdom) under
 // node, against a minimal DOM stub that records every mutation, a stub
 // fetch() answering like the server (API v1) with the sample tasks, a stub
-// localStorage and a stub location.hash. Drives the UI through vdom's
+// localStorage, a stub location.hash, timers, and a stub streaming body for
+// the live-updates stream (GET /api/v1/events). Drives the UI through vdom's
 // delegated event listeners (input, submit, click, change) and checks the
 // requests it sends and that vdom patches the DOM in place: when a task
-// changes on the server and the tree is refetched, only that task's row is
-// written to.
+// changes on the server and the tree is refetched (Reload, or a revision
+// event on the stream), only that task's row is written to.
 //
 // Usage: node dom_test.js SAMPLE_TASKS_JSON INDEX_HTML MAIN_BC_JS
 'use strict';
@@ -129,7 +130,7 @@ class Element extends Node {
 // ---------- Browser stubs: timers, storage, location, fetch ----------
 
 const animationFrames = [];
-const timeouts = [];
+const timeouts = []; // [f, ms]: settle() runs the short ones, advance() all
 const container = record(new Element('div'));
 container.appendChild(new Text('Loading coalesce…'));
 const windowListeners = {};
@@ -142,6 +143,7 @@ const server = {
   tasks: JSON.parse(JSON.stringify(sampleTasks)),
   token: 'tok',
   timeline: [{ type: 'entry', entry: { author: 'agent-1', at: '2026-11-11T10:00:00Z', kind: 'note', body: 'Spike works.' } }],
+  inbox: [],
 };
 function respond(method, url, init) {
   const auth = init.headers && init.headers.Authorization;
@@ -152,7 +154,17 @@ function respond(method, url, init) {
   if (method === 'GET' && p === '/api/v1/whoami')
     return [200, { handle: 'ilias', kind: 'human', display_name: 'Ilias', disabled: false, server_admin: true }];
   if (method === 'GET' && p === '/api/v1/projects') return [200, [{ id: 'demo', name: 'Demo', role: 'admin' }]];
-  if (method === 'GET' && p === '/api/v1/projects/demo/tasks') return [200, server.tasks];
+  if (method === 'GET' && p === '/api/v1/projects/demo/tasks') {
+    const readiness = u.searchParams.get('readiness'), owner = u.searchParams.get('owner');
+    return [200, server.tasks.filter((t) => (!readiness || t.readiness === readiness) && (!owner || t.owner === owner))];
+  }
+  if (method === 'GET' && p === '/api/v1/inbox') return [200, server.inbox];
+  if (method === 'POST' && p === '/api/v1/inbox/ack') {
+    const b = JSON.parse(init.body);
+    const before = server.inbox.length;
+    server.inbox = b.all ? [] : server.inbox.filter((n) => !b.ids.includes(n.id));
+    return [200, { acked: before - server.inbox.length }];
+  }
   const task = (id) => server.tasks.find((t) => t.id === id);
   if (method === 'GET' && p === '/api/v1/projects/demo/tasks/aaaa0001/context')
     return [200, {
@@ -177,10 +189,44 @@ function respond(method, url, init) {
   return [404, { error: { code: 'not_found', message: 'no route ' + method + ' ' + p } }];
 }
 
+// Live-updates streams: a body whose reader yields what the test pushes.
+const streams = [];
+function eventStream(init) {
+  const queue = [];
+  let waiting = null;
+  const s = {
+    ended: false, aborted: false,
+    push(text) {
+      const chunk = { done: false, value: new TextEncoder().encode(text) };
+      if (waiting) { const w = waiting; waiting = null; w.resolve(chunk); } else queue.push(chunk);
+    },
+    end() {
+      s.ended = true;
+      if (waiting) { const w = waiting; waiting = null; w.resolve({ done: true }); }
+    },
+  };
+  init.signal.addEventListener('abort', () => {
+    s.aborted = true;
+    if (waiting) { const w = waiting; waiting = null; w.reject(new Error('aborted')); }
+  });
+  const reader = {
+    read() {
+      if (queue.length) return Promise.resolve(queue.shift());
+      if (s.ended) return Promise.resolve({ done: true });
+      return new Promise((resolve, reject) => { waiting = { resolve, reject }; });
+    },
+  };
+  streams.push(s);
+  return { status: 200, body: { getReader: () => reader } };
+}
+const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
 let inflight = 0;
 function fetchStub(url, init) {
   const method = init.method || 'GET';
   requests.push({ method, url, init });
+  if (url === '/api/v1/events' && init.headers.Authorization === 'Bearer ' + server.token)
+    return Promise.resolve(eventStream(init));
   inflight++;
   const [status, body] = respond(method, url, init);
   return new Promise((resolve) => {
@@ -193,7 +239,7 @@ function fetchStub(url, init) {
 
 globalThis.window = {
   requestAnimationFrame(f) { animationFrames.push(f); return animationFrames.length; },
-  setTimeout(f) { timeouts.push(f); return timeouts.length; },
+  setTimeout(f, ms) { timeouts.push([f, ms || 0]); return timeouts.length; },
   clearTimeout() {},
   getComputedStyle() { return {}; },
   innerHeight: 800,
@@ -208,7 +254,7 @@ globalThis.window = {
       if (!h.startsWith('#')) h = '#' + h;
       if (h === hash) return;
       hash = h;
-      timeouts.push(() => (windowListeners.hashchange || []).forEach((f) => f({ type: 'hashchange' })));
+      timeouts.push([() => (windowListeners.hashchange || []).forEach((f) => f({ type: 'hashchange' })), 0]);
     },
   },
   addEventListener(type, f) { (windowListeners[type] = windowListeners[type] || []).push(f); },
@@ -221,19 +267,24 @@ globalThis.document = {
   getElementById(id) { return id === 'app' ? container : null; },
 };
 
-// Run timers, animation frames and promise callbacks until nothing is left.
-async function settle() {
+// Run timers (those under [upTo] ms), animation frames and promise
+// callbacks until nothing is left.
+async function settle(upTo = 500) {
+  const due = () => timeouts.filter(([, ms]) => ms <= upTo);
   for (let n = 0; ; n++) {
     if (n > 200) throw new Error('settle: no fixpoint');
     await new Promise((r) => setImmediate(r));
-    if (!animationFrames.length && !timeouts.length && inflight === 0) {
+    if (!animationFrames.length && !due().length && inflight === 0) {
       await new Promise((r) => setImmediate(r));
-      if (!animationFrames.length && !timeouts.length && inflight === 0) return;
+      if (!animationFrames.length && !due().length && inflight === 0) return;
     }
     animationFrames.splice(0).forEach((f) => f(0));
-    timeouts.splice(0).forEach((f) => f());
+    const run = due();
+    run.forEach((t) => timeouts.splice(timeouts.indexOf(t), 1));
+    run.forEach(([f]) => f());
   }
 }
+const pendingDelays = () => timeouts.map(([, ms]) => ms);
 
 // ---------- Helpers ----------
 
@@ -396,12 +447,77 @@ async function main() {
   check(container.textContent.includes('Hello @agent-1'), 'message in the timeline');
   check(composer.value === '', 'composer emptied: ' + JSON.stringify(composer.value));
 
-  // 9. Sign out: the token is forgotten.
+  // 9. Live updates: the stream was opened at sign-in, with the token.
+  check(streams.length === 1, 'one live stream: ' + streams.length);
+  const live = requests.find((r) => r.url === '/api/v1/events');
+  check(live && live.init.headers.Authorization === 'Bearer tok' && live.init.headers.Accept === 'text/event-stream',
+        'stream request with the bearer token');
+  let stream = streams[0];
+  stream.push(sse('hello', { projects: [{ project: 'demo', revision: 'r1' }] }));
+  await settle();
+  check(find('live') && find('live').textContent === '● live', 'live indicator: ' + (find('live') && find('live').textContent));
+  check(requests.some((r) => r.url === '/api/v1/inbox'), 'hello: inbox fetched');
+  // A notification, split across chunks: the inbox count appears.
+  const n1 = { id: 'r2-0', project: 'demo', revision: 'r2', at: '2026-11-11T12:00:00Z', kind: 'task_ready', message: 'bbbb0002 is ready', task: 'bbbb0002' };
+  server.inbox.push(n1);
+  const text = sse('notification', n1);
+  stream.push(text.slice(0, 20));
+  stream.push(text.slice(20));
+  await settle();
+  check(find('count') && find('count').textContent === '1', 'unread count: ' + (find('count') && find('count').textContent));
+
+  // A revision of demo: the tree on screen is refetched, and only the
+  // changed row is written to.
+  window.location.hash = '#/p/demo';
+  await settle();
+  check(rows().length === 6, 'tree again: ' + rows().length);
+  const e = server.tasks.find((t) => t.id === 'eeee0005');
+  e.title = 'Release v1, live';
+  const fetches = requests.length;
+  await inPlace('revision event', [row('eeee0005')], async () => {
+    stream.push(': keep-alive\n\n');
+    stream.push(sse('revision', { project: 'demo', revision: 'r3', actor: 'claude', tasks: ['eeee0005'], project_changed: false }));
+  });
+  check(row('eeee0005').textContent.includes('live'), 'e title updated live');
+  check(requests.slice(fetches).map((r) => r.url).join() === '/api/v1/projects/demo/tasks', 'one refetch: ' + requests.slice(fetches).map((r) => r.url));
+
+  // The inbox: the notification, linked to its task; mark it read.
+  window.location.hash = '#/inbox';
+  await settle();
+  const notes = all(container).filter((n) => hasClass(n, 'notification'));
+  check(notes.length === 1, 'one notification: ' + notes.length);
+  check(all(notes[0]).some((n) => n._name === 'A' && n._attrs.href === '#/p/demo/tasks/bbbb0002'), 'notification links to its task');
+  click(all(notes[0]).find((n) => hasClass(n, 'ack')));
+  await settle();
+  const ack = requests.find((r) => r.url === '/api/v1/inbox/ack');
+  check(ack && ack.init.body === '{"ids":["r2-0"]}', 'ack: ' + (ack && ack.init.body));
+  check(!find('notification') && !find('count'), 'inbox emptied');
+
+  // The ready view: the caller's ready tasks.
+  window.location.hash = '#/p/demo/ready';
+  await settle();
+  check(requests.some((r) => r.url === '/api/v1/projects/demo/tasks?readiness=ready&owner=ilias'), 'ready request');
+  check(JSON.stringify(rowIds()) === JSON.stringify(['dddd0004']), 'ready rows: ' + rowIds());
+
+  // The stream ends: offline, then a new stream after the backoff delay.
+  stream.end();
+  await settle();
+  check(find('live').textContent === 'offline, retrying in 1 s', 'offline: ' + find('live').textContent);
+  check(pendingDelays().includes(1000), 'reconnect timer: ' + pendingDelays());
+  await settle(1000);
+  check(streams.length === 2, 'reconnected: ' + streams.length);
+  stream = streams[1];
+  stream.push(sse('hello', { projects: [{ project: 'demo', revision: 'r3' }] }));
+  await settle();
+  check(find('live').textContent === '● live', 'live again');
+
+  // 10. Sign out: the token is forgotten, the stream closed.
   const signOut = all(find('me')).find((n) => n._name === 'BUTTON');
   click(signOut);
   await settle();
   check(!storage.has('coalesce.token'), 'token removed on sign out');
   check(find('token-input'), 'token screen again');
+  check(stream.aborted, 'stream closed on sign-out');
 
   if (failures > 0) {
     console.error(`dom_test: ${failures} failure(s)`);
