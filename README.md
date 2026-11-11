@@ -18,6 +18,9 @@ eval $(opam env --switch=. --set-switch) # enter the environment
 dune build @runtest                      # build and test
 ```
 
+The web UI (`web/`, js_of_ocaml + ocaml-vdom) is built by `dune build`. For
+now it is a spike: open `_build/default/web/index.html` in a browser.
+
 Dependency versions are pinned in `coalesce.opam.locked`. After changing
 dependencies in `dune-project`, run `UNLOCKED=1 scripts/bootstrap.sh`, then
 `scripts/lock.sh`, and commit both opam files.

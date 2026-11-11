@@ -35,6 +35,8 @@
    (>= 6.0))
   (uri
    (>= 4.4))
+  (vdom
+   (>= 0.4))
   (alcotest :with-test)
   (js_of_ocaml-compiler :with-test)))
 

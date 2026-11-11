@@ -680,8 +680,8 @@ executable and runs it under node as part of `dune test`.
 - HTTP server: cohttp-eio. The alternatives are piaf and Dream; Dream is Lwt-based, which would mean bridging with lwt_eio.
 - CLI: cmdliner. TOML: otoml (keeps dates as text, pure OCaml). JSON: yojson.
 - git: drive the `git` binary's plumbing commands (`hash-object`, `mktree`, `commit-tree`, `update-ref`) as subprocesses. This is simpler and more robust than irmin or ocaml-git for this use.
-- Web UI: js_of_ocaml + Brr, with a small Elm-style view layer, e.g. ocaml-vdom, or hand-written on top of Brr.
+- Web UI: js_of_ocaml + ocaml-vdom (LexiFi, opam `vdom`), Elm-style. Pure update/view
+  modules run natively in the tests; vdom's own `Js_browser` bindings cover the DOM.
 
 ## 13. Open items
-1. Web UI framework choice (§12.3).
-2. Revert (§8.5), SSE (§6.3) and mirroring (§2) endpoints, to be added to v1 when implemented.
+1. Revert (§8.5), SSE (§6.3) and mirroring (§2) endpoints, to be added to v1 when implemented.
