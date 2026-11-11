@@ -700,6 +700,28 @@ browser. The page uses API v1 from the same origin.
 - Ready view and inbox.
 - Live updates over SSE.
 
+
+As built *(non-normative)*: a single page that never reloads; it routes with
+the URL fragment, and project-scoped routes name the project so that a URL
+means the same thing to everyone:
+
+| Fragment | View |
+|---|---|
+| `#/` | the tree of the last project opened (or the first one) |
+| `#/p/{p}` | the task tree of project `p` |
+| `#/p/{p}/tasks/{id}` | a task page |
+| `#/p/{p}/ready` | the caller's ready tasks |
+| `#/inbox` | the caller's notifications, all projects |
+
+- **Sign-in (temporary):** until web sessions exist (§1.2), the page asks for
+  an API token, keeps it in the browser's local storage and sends it as
+  `Authorization: Bearer`. A `401` brings the token screen back.
+- **Tree:** every task of the project, children indented under their parent
+  (expand and collapse), with effective status, readiness, priority, owner
+  and labels. Filters: title or id prefix, effective status (default: not
+  terminal), readiness, owner, label. A task is shown if it matches or if a
+  descendant does; ancestors shown only for context are dimmed.
+
 ---
 
 ### 10.3 Agent dispatcher (`coalesce watch`)

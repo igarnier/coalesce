@@ -19,8 +19,8 @@ dune build @runtest                      # build and test
 ```
 
 The web UI (`web/`, js_of_ocaml + ocaml-vdom) is built by `dune build` and
-embedded in the `coalesce` binary; `coalesce serve` serves it at `/` (for now
-a spike that shows the server's version and sample tasks).
+embedded in the `coalesce` binary; `coalesce serve` serves it at `/` (SPEC
+§10.2). Its tests: `test/web` (natively, and the compiled page under node).
 
 Dependency versions are pinned in `coalesce.opam.locked`. After changing
 dependencies in `dune-project`, run `UNLOCKED=1 scripts/bootstrap.sh`, then
@@ -39,7 +39,8 @@ coalesce task new -t "First task" --description "What to do"
 coalesce ready
 ```
 
-The web UI is at the server's URL: http://127.0.0.1:7777/.
+The web UI is at the server's URL: http://127.0.0.1:7777/. For now, sign in by
+pasting an API token (e.g. one from `coalesce token create`).
 
 Agents get their own principal and token:
 

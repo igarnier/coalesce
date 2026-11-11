@@ -1,12 +1,13 @@
-// Runs the compiled web UI spike (web/main.bc.js, js_of_ocaml + ocaml-vdom)
-// under node, against a minimal DOM stub that records every mutation, with
-// the sample tasks of web/index.html. Clicks "Complete" buttons through
-// vdom's delegated event listener and checks that vdom patches the existing
-// nodes in place: no node is created, moved or removed, and only the rows
-// whose task changed are touched. Also checks the same-origin GET /api call,
-// against a stub XMLHttpRequest.
+// Runs the compiled web UI (web/main.bc.js, js_of_ocaml + ocaml-vdom) under
+// node, against a minimal DOM stub that records every mutation, a stub
+// fetch() answering like the server (API v1) with the sample tasks, a stub
+// localStorage and a stub location.hash. Drives the UI through vdom's
+// delegated event listeners (input, submit, click, change) and checks the
+// requests it sends and that vdom patches the DOM in place: when a task
+// changes on the server and the tree is refetched, only that task's row is
+// written to.
 //
-// Usage: node dom_test.js INDEX_HTML MAIN_BC_JS
+// Usage: node dom_test.js SAMPLE_TASKS_JSON INDEX_HTML MAIN_BC_JS
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -19,17 +20,17 @@ function check(cond, what) {
   }
 }
 
-const [htmlPath, jsPath] = process.argv.slice(2);
+const [samplePath, htmlPath, jsPath] = process.argv.slice(2);
+const sampleTasks = JSON.parse(fs.readFileSync(samplePath, 'utf8'));
 const html = fs.readFileSync(htmlPath, 'utf8');
-const sample = html.match(/<script type="application\/json" id="sample-tasks">([\s\S]*?)<\/script>/);
-if (!sample) throw new Error('no #sample-tasks in ' + htmlPath);
 // The server serves main.bc.js at /assets/main.js (lib/server/static.ml).
 check(html.includes('<script src="/assets/main.js"></script>'), 'index.html loads /assets/main.js');
+check(html.includes('<div id="app">'), 'index.html has #app');
 
 // ---------- Recording DOM stub ----------
 // Nodes are wrapped in a Proxy that logs every property write (className,
-// disabled, nodeValue, ...). Internal fields start with '_' and are not
-// logged.
+// disabled, nodeValue, value, ...). Internal fields start with '_' and are
+// not logged.
 
 let log = [];
 let created = 0;
@@ -119,39 +120,94 @@ class Element extends Node {
     const l = this._listeners[type] || [];
     if (l.includes(f)) l.splice(l.indexOf(f), 1);
   }
+  focus() {}
+  blur() {}
   getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   get outerHTML() { return '<' + this._name.toLowerCase() + '>'; }
 }
 
+// ---------- Browser stubs: timers, storage, location, fetch ----------
+
 const animationFrames = [];
 const timeouts = [];
 const container = record(new Element('div'));
-const sampleElement = { textContent: sample[1] };
-const serverElement = { textContent: '' };
+container.appendChild(new Text('Loading coalesce…'));
+const windowListeners = {};
+const storage = new Map();
+let hash = '';
 const requests = [];
-globalThis.XMLHttpRequest = class {
-  constructor() { this.readyState = 0; requests.push(this); }
-  open(method, url) { this.method = method; this.url = url; this.readyState = 1; }
-  setRequestHeader() {}
-  send() { this.sent = true; }
+
+// The fake server: API v1 over the sample tasks of project "demo".
+const server = {
+  tasks: JSON.parse(JSON.stringify(sampleTasks)),
+  token: 'tok',
 };
+function respond(method, url, init) {
+  const auth = init.headers && init.headers.Authorization;
+  if (auth !== 'Bearer ' + server.token)
+    return [401, { error: { code: 'unauthenticated', message: 'unknown token' } }];
+  const u = new URL(url, 'http://localhost');
+  const p = u.pathname;
+  if (method === 'GET' && p === '/api/v1/whoami')
+    return [200, { handle: 'ilias', kind: 'human', display_name: 'Ilias', disabled: false, server_admin: true }];
+  if (method === 'GET' && p === '/api/v1/projects') return [200, [{ id: 'demo', name: 'Demo', role: 'admin' }]];
+  if (method === 'GET' && p === '/api/v1/projects/demo/tasks') return [200, server.tasks];
+  return [404, { error: { code: 'not_found', message: 'no route ' + method + ' ' + p } }];
+}
+
+let inflight = 0;
+function fetchStub(url, init) {
+  const method = init.method || 'GET';
+  requests.push({ method, url, init });
+  inflight++;
+  const [status, body] = respond(method, url, init);
+  return new Promise((resolve) => {
+    setImmediate(() => {
+      inflight--;
+      resolve({ status, text: () => Promise.resolve(JSON.stringify(body)) });
+    });
+  });
+}
 
 globalThis.window = {
   requestAnimationFrame(f) { animationFrames.push(f); return animationFrames.length; },
   setTimeout(f) { timeouts.push(f); return timeouts.length; },
+  clearTimeout() {},
   getComputedStyle() { return {}; },
   innerHeight: 800,
+  localStorage: {
+    getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+    setItem(k, v) { storage.set(k, String(v)); },
+    removeItem(k) { storage.delete(k); },
+  },
+  location: {
+    get hash() { return hash; },
+    set hash(h) {
+      if (!h.startsWith('#')) h = '#' + h;
+      if (h === hash) return;
+      hash = h;
+      timeouts.push(() => (windowListeners.hashchange || []).forEach((f) => f({ type: 'hashchange' })));
+    },
+  },
+  addEventListener(type, f) { (windowListeners[type] = windowListeners[type] || []).push(f); },
+  fetch: fetchStub,
 };
 globalThis.document = {
   createElement(tag) { created++; return record(new Element(tag)); },
   createElementNS(_ns, tag) { created++; return record(new Element(tag)); },
   createTextNode(text) { created++; return record(new Text(text)); },
-  getElementById(id) { return { app: container, 'sample-tasks': sampleElement, server: serverElement }[id] || null; },
+  getElementById(id) { return id === 'app' ? container : null; },
 };
 
-function flush() {
-  for (let n = 0; animationFrames.length || timeouts.length; n++) {
-    if (n > 100) throw new Error('flush: no fixpoint');
+// Run timers, animation frames and promise callbacks until nothing is left.
+async function settle() {
+  for (let n = 0; ; n++) {
+    if (n > 200) throw new Error('settle: no fixpoint');
+    await new Promise((r) => setImmediate(r));
+    if (!animationFrames.length && !timeouts.length && inflight === 0) {
+      await new Promise((r) => setImmediate(r));
+      if (!animationFrames.length && !timeouts.length && inflight === 0) return;
+    }
     animationFrames.splice(0).forEach((f) => f(0));
     timeouts.splice(0).forEach((f) => f());
   }
@@ -164,89 +220,135 @@ function all(node, acc = []) {
   node._children.forEach((c) => all(c, acc));
   return acc;
 }
+const hasClass = (n, cls) => typeof n.className === 'string' && n.className.split(' ').includes(cls);
+const find = (cls, root = container) => all(root).find((n) => hasClass(n, cls));
 const rows = () => all(container).filter((n) => n._name === 'LI');
 const row = (id) => rows().find((r) => r._attrs['data-id'] === id);
+const rowIds = () => rows().map((r) => r._attrs['data-id']);
 const within = (node, ancestor) => { for (; node; node = node._parent) if (node === ancestor) return true; return false; };
-const byClass = (r, cls) => all(r).find((n) => n.className === cls);
-const button = (id) => all(row(id)).find((n) => n._name === 'BUTTON');
-const status = (id) => byClass(row(id), 'status').textContent;
-const summary = () => byClass(container, 'summary').textContent;
 
-function click(target) {
+function dispatch(type, target, extra = {}) {
   const event = {
-    type: 'click', target, clientX: 0, clientY: 0, pageX: 0, pageY: 0, buttons: 0,
-    altKey: false, ctrlKey: false, shiftKey: false, preventDefault() {}, stopPropagation() {},
+    type, target, clientX: 0, clientY: 0, pageX: 0, pageY: 0, buttons: 0, which: 0,
+    altKey: false, ctrlKey: false, shiftKey: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {},
+    ...extra,
   };
-  (container._listeners.click || []).forEach((f) => f(event));
+  (container._listeners[type] || []).forEach((f) => f(event));
+  return event;
+}
+const click = (target) => dispatch('click', target);
+function setValue(type, target, value) {
+  target._value = value;
+  target.value = value;
+  return dispatch(type, target);
 }
 
-// Click "Complete" on [id]; check that the DOM was patched in place and that
-// only the rows [touched] (and the summary line) were written to.
-function complete(id, touched) {
+// Run [action]; check that the DOM was patched in place (no node created,
+// moved or removed) and that only nodes under [allowed] were written to.
+async function inPlace(what, allowed, action) {
   const before = all(container);
   log = [];
   created = 0;
-  click(button(id));
-  flush();
+  await action();
+  await settle();
   const after = all(container);
-  check(created === 0, `complete ${id}: ${created} nodes created`);
-  check(after.length === before.length && after.every((n, i) => n === before[i]),
-        `complete ${id}: the DOM nodes are not the same objects`);
+  check(created === 0, `${what}: ${created} nodes created`);
+  check(after.length === before.length && after.every((n, i) => n === before[i]), `${what}: the DOM nodes are not the same objects`);
   const structural = log.filter((e) => e.op !== 'set' && e.op !== 'setAttribute' && e.op !== 'removeAttribute');
-  check(structural.length === 0, `complete ${id}: structural mutations ${structural.map((e) => e.op)}`);
-  const allowed = touched.map(row).concat([byClass(container, 'summary'), byClass(container, 'error')]);
+  check(structural.length === 0, `${what}: structural mutations ${structural.map((e) => e.op)}`);
   const stray = log.filter((e) => !allowed.some((r) => within(e.node, r)));
-  check(stray.length === 0, `complete ${id}: writes outside the changed rows: ${JSON.stringify(stray.map((e) => [e.op, e.key, e.value]))}`);
-  console.log(`complete ${id}: ${log.length} writes (${log.map((e) => e.key).join(', ')}), 0 nodes created`);
+  check(stray.length === 0, `${what}: writes outside ${allowed.length} allowed nodes: ${JSON.stringify(stray.map((e) => [e.node._name, e.op, e.key, e.value]))}`);
+  console.log(`${what}: ${log.length} writes (${log.map((e) => e.key).join(', ')}), 0 nodes created`);
 }
 
 // ---------- Test ----------
 
-require(path.resolve(jsPath));
-flush();
+async function main() {
+  require(path.resolve(jsPath));
+  await settle();
 
-const initial = all(container).length;
-check(rows().length === 7, 'initial render: 7 rows');
-check(container._listeners.click && container._listeners.click.length === 1, 'one delegated click listener');
-check(summary() === '7 tasks, 1 closed', 'initial summary: ' + summary());
-check(status('bbbb0002') === 'todo · blocked', 'b blocked: ' + status('bbbb0002'));
-check(button('bbbb0002').disabled === true && button('dddd0004').disabled === false, 'buttons enabled iff ready');
-console.log(`initial render: ${initial} nodes, ${rows().length} rows`);
+  // 1. No token stored: the token screen; the placeholder is gone.
+  check(!container.textContent.includes('Loading coalesce'), 'placeholder removed');
+  const input = find('token-input');
+  check(input && input._name === 'INPUT', 'token input shown');
+  check(requests.length === 0, 'no request without a token');
 
-complete('dddd0004', ['dddd0004']);
-check(status('dddd0004') === 'done', 'd done: ' + status('dddd0004'));
-check(row('dddd0004').className === 'task status-done', 'd row class: ' + row('dddd0004').className);
-check(summary() === '7 tasks, 2 closed', 'summary after d: ' + summary());
+  // 2. Sign in: type the token, submit the form.
+  setValue('input', input, ' tok ');
+  const form = all(container).find((n) => n._name === 'FORM');
+  const submit = dispatch('submit', form);
+  check(submit.defaultPrevented, 'submit: default prevented (no page reload)');
+  await settle();
+  check(storage.get('coalesce.token') === 'tok', 'token stored: ' + storage.get('coalesce.token'));
+  const who = requests.find((r) => r.url === '/api/v1/whoami');
+  check(who && who.init.headers.Authorization === 'Bearer tok', 'whoami sent with the bearer token');
+  check(who && who.init.credentials === 'same-origin', 'credentials: same-origin');
+  check(hash === '#/p/demo', 'home redirects to the project tree: ' + hash);
+  check(storage.get('coalesce.project') === 'demo', 'project remembered');
+  check(find('me') && find('me').textContent.startsWith('ilias'), 'signed in as ilias');
+  console.log('requests: ' + requests.map((r) => r.method + ' ' + r.url).join(', '));
 
-// Completing a unblocks its dependents b and c: computed in the browser by coalesce.core.
-complete('aaaa0001', ['aaaa0001', 'bbbb0002', 'cccc0003']);
-check(status('aaaa0001') === 'done', 'a done: ' + status('aaaa0001'));
-check(status('bbbb0002') === 'todo · ready' && status('cccc0003') === 'todo · ready', 'b and c ready');
-check(button('bbbb0002').disabled === false, 'b button enabled');
-check(status('eeee0005') === 'todo · blocked', 'e still blocked');
+  // 3. The tree: open tasks, children under their parent.
+  check(JSON.stringify(rowIds()) === JSON.stringify(['pppp0000', 'aaaa0001', 'bbbb0002', 'cccc0003', 'dddd0004', 'eeee0005']),
+        'tree rows: ' + rowIds());
+  check(find('summary').textContent === '6 of 7 tasks match', 'summary: ' + find('summary').textContent);
+  const badges = (id) => all(row(id)).filter((n) => hasClass(n, 'badge')).map((n) => n.textContent).join(' ');
+  check(badges('aaaa0001') === 'in progress ready', 'a badges: ' + badges('aaaa0001'));
+  check(badges('bbbb0002') === 'todo blocked', 'b badges: ' + badges('bbbb0002'));
+  check(badges('pppp0000') === 'in progress', 'p badges: ' + badges('pppp0000'));
+  const link = all(row('dddd0004')).find((n) => n._name === 'A');
+  check(link && link._attrs.href === '#/p/demo/tasks/dddd0004', 'row links to the task page');
 
-// e is blocked (its prerequisite p is not done) and its button disabled.
-// Clicking it anyway (the stub ignores `disabled`) is rejected by
-// coalesce.core: only the error line changes.
-check(button('eeee0005').disabled === true, 'e button disabled');
-complete('eeee0005', []);
-const error = byClass(container, 'error').textContent;
-check(error !== '', 'error shown');
-check(status('eeee0005') === 'todo · blocked', 'e unchanged');
-console.log('rejected: ' + error);
+  // 4. A task changes on the server; Reload refetches the tree: only its
+  // row (and nothing else) is written to.
+  const d = server.tasks.find((t) => t.id === 'dddd0004');
+  d.title = 'Write the user guide, v2';
+  d.status = 'in_progress';
+  d.effective_status = 'in_progress';
+  const reload = find('reload');
+  await inPlace('reload with one task changed', [row('dddd0004')], () => click(reload));
+  check(row('dddd0004').textContent.includes('v2'), 'd title updated');
+  check(badges('dddd0004') === 'in progress ready', 'd badges: ' + badges('dddd0004'));
 
-// Same-origin GET /api: the page shows the server's version.
-check(requests.length === 1 && requests[0].method === 'GET' && requests[0].url === '/api' && requests[0].sent,
-      'one GET /api request: ' + JSON.stringify(requests));
-if (requests.length === 1) {
-  Object.assign(requests[0], { readyState: 4, status: 200, responseText: '{"versions":["v1"],"server":"9.8.7"}' });
-  requests[0].onreadystatechange();
-  check(serverElement.textContent.includes('9.8.7'), 'server version shown: ' + serverElement.textContent);
-  console.log('GET /api: ' + serverElement.textContent);
+  // 5. Collapse p: its children go, the other rows stay the same nodes.
+  const kept = ['pppp0000', 'dddd0004', 'eeee0005'].map(row);
+  click(find('toggle', row('pppp0000')));
+  await settle();
+  check(JSON.stringify(rowIds()) === JSON.stringify(['pppp0000', 'dddd0004', 'eeee0005']), 'collapsed: ' + rowIds());
+  check(kept.every((r, i) => r === rows()[i]), 'collapse: remaining rows are the same nodes');
+  click(find('toggle', row('pppp0000')));
+  await settle();
+  check(rows().length === 6, 'expanded again');
+
+  // 6. Filters: owner claude keeps b and c, with their parent dimmed.
+  setValue('change', all(find('filter-owner')).find((n) => n._name === 'SELECT'), 'claude');
+  await settle();
+  check(JSON.stringify(rowIds()) === JSON.stringify(['pppp0000', 'bbbb0002', 'cccc0003']), 'owner filter: ' + rowIds());
+  check(hasClass(row('pppp0000'), 'dim'), 'parent dimmed');
+  setValue('input', find('filter-text'), 'tree');
+  await settle();
+  check(JSON.stringify(rowIds()) === JSON.stringify(['pppp0000', 'cccc0003']), 'text filter: ' + rowIds());
+
+  // 7. Back to the home route: redirected to the remembered project.
+  window.location.hash = '#/';
+  await settle();
+  check(hash === '#/p/demo', 'home again: ' + hash);
+
+  // 8. Sign out: the token is forgotten.
+  const signOut = all(find('me')).find((n) => n._name === 'BUTTON');
+  click(signOut);
+  await settle();
+  check(!storage.has('coalesce.token'), 'token removed on sign out');
+  check(find('token-input'), 'token screen again');
+
+  if (failures > 0) {
+    console.error(`dom_test: ${failures} failure(s)`);
+    process.exit(1);
+  }
+  console.log('dom_test: OK');
 }
 
-if (failures > 0) {
-  console.error(`dom_test: ${failures} failure(s)`);
+main().catch((e) => {
+  console.error(e);
   process.exit(1);
-}
-console.log('dom_test: OK');
+});

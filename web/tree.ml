@@ -1,0 +1,270 @@
+(* The task tree of a project (SPEC §10.2): every task with its effective
+   status and readiness, filtered by text, owner, label, status and
+   readiness. Pure: the tasks come from GET /projects/{p}/tasks (app.ml).
+
+   A task is shown if it matches the filters, or if one of its descendants
+   does; ancestors shown only for context are dimmed. The rows are a flat
+   list (indented by depth) computed in [update], and a row record is
+   reused when nothing in it changed, so that [Vdom.memo] skips its DOM. *)
+
+open Coalesce_core
+open Coalesce_api
+
+type filter = {
+  text : string;  (** substring of the title, or id prefix; case-insensitive *)
+  owner : string;  (** "" = any *)
+  label : string;
+  status : string;  (** effective status, "open" (not terminal), or "" *)
+  readiness : string;
+}
+
+let default_filter = { text = ""; owner = ""; label = ""; status = "open"; readiness = "" }
+
+type toggle = No_children | Expanded | Collapsed
+
+type row = {
+  project : string;
+  view : V1.Task_view.t;
+  depth : int;
+  toggle : toggle;
+  dim : bool;  (** shown for context only: does not match the filters *)
+}
+
+type t = {
+  project : string;
+  tasks : V1.Task_view.t list;  (** as the server sorts them: priority, then id *)
+  filter : filter;
+  collapsed : Id.Set.t;
+  owners : string list;  (** for the owner filter *)
+  labels : string list;
+  rows : row list;  (** derived from the fields above *)
+  matching : int;
+  cache : row Id.Map.t;  (** rows of the previous computation, by id *)
+}
+
+type field = Text | Owner | Label | Status | Readiness
+
+type msg =
+  | Set_filter of field * string
+  | Clear_filters
+  | Toggle of Id.t
+  | Expand_all
+  | Collapse_all
+
+(* ---------- Rows ---------- *)
+
+let lowercase = String.lowercase_ascii
+
+let contains ~sub s =
+  let n = String.length sub and m = String.length s in
+  let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
+  n = 0 || go 0
+
+let matches f (v : V1.Task_view.t) =
+  let t = v.task in
+  (f.text = ""
+  || contains ~sub:(lowercase f.text) (lowercase t.title)
+  || String.starts_with ~prefix:(lowercase f.text) (Id.to_string t.id))
+  && (f.owner = "" || Handle.to_string t.owner = f.owner)
+  && (f.label = "" || Task.String_set.mem f.label t.labels)
+  && (match f.status with
+     | "" -> true
+     | "open" -> not (Eff.is_terminal v.effective_status)
+     | s -> Eff.to_string v.effective_status = s)
+  && (f.readiness = "" || v.readiness = Some f.readiness)
+
+let same_row (a : row) (b : row) =
+  a.view == b.view && a.depth = b.depth && a.toggle = b.toggle && a.dim = b.dim && a.project = b.project
+
+let compute_rows m =
+  let by_id = Hashtbl.create 256 in
+  List.iter (fun (v : V1.Task_view.t) -> Hashtbl.replace by_id v.task.id v) m.tasks;
+  let children = Hashtbl.create 256 in
+  let roots =
+    List.fold_left
+      (fun roots (v : V1.Task_view.t) ->
+        match v.task.parent with
+        | Some p when Hashtbl.mem by_id p ->
+            Hashtbl.replace children p (v :: Option.value (Hashtbl.find_opt children p) ~default:[]);
+            roots
+        | _ -> v :: roots)
+      [] m.tasks
+  in
+  let roots = List.rev roots in
+  let children_of id = List.rev (Option.value (Hashtbl.find_opt children id) ~default:[]) in
+  (* shown: matches, or has a shown descendant; memoised. *)
+  let shown = Hashtbl.create 256 in
+  let rec is_shown (v : V1.Task_view.t) =
+    match Hashtbl.find_opt shown v.task.id with
+    | Some b -> b
+    | None ->
+        let self = matches m.filter v in
+        (* Evaluate every child, so that the table is complete. *)
+        let below = List.fold_left (fun acc c -> is_shown c || acc) false (children_of v.task.id) in
+        let b = self || below in
+        Hashtbl.replace shown v.task.id b;
+        b
+  in
+  List.iter (fun v -> ignore (is_shown v)) roots;
+  let rows = ref [] in
+  let cache = ref Id.Map.empty in
+  let rec walk depth (v : V1.Task_view.t) =
+    if Hashtbl.find shown v.task.id then begin
+      let dim = not (matches m.filter v) in
+      let kids = List.filter (fun (c : V1.Task_view.t) -> Hashtbl.find shown c.task.id) (children_of v.task.id) in
+      let toggle =
+        if kids = [] then No_children else if Id.Set.mem v.task.id m.collapsed then Collapsed else Expanded
+      in
+      let r = { project = m.project; view = v; depth; toggle; dim } in
+      let r = match Id.Map.find_opt v.task.id m.cache with Some o when same_row o r -> o | _ -> r in
+      rows := r :: !rows;
+      cache := Id.Map.add v.task.id r !cache;
+      if toggle = Expanded then List.iter (walk (depth + 1)) kids
+    end
+  in
+  List.iter (walk 0) roots;
+  let matching = List.length (List.filter (matches m.filter) m.tasks) in
+  { m with rows = List.rev !rows; matching; cache = !cache }
+
+let set_tasks m tasks =
+  let owners = List.sort_uniq compare (List.map (fun (v : V1.Task_view.t) -> Handle.to_string v.task.owner) tasks) in
+  let labels =
+    Task.String_set.elements
+      (List.fold_left (fun s (v : V1.Task_view.t) -> Task.String_set.union s v.task.labels) Task.String_set.empty tasks)
+  in
+  compute_rows { m with tasks = Common.merge_views m.tasks tasks; owners; labels }
+
+let init ~project tasks =
+  set_tasks
+    {
+      project;
+      tasks = [];
+      filter = default_filter;
+      collapsed = Id.Set.empty;
+      owners = [];
+      labels = [];
+      rows = [];
+      matching = 0;
+      cache = Id.Map.empty;
+    }
+    tasks
+
+let update m = function
+  | Set_filter (field, v) ->
+      let f = m.filter in
+      let filter =
+        match field with
+        | Text -> { f with text = v }
+        | Owner -> { f with owner = v }
+        | Label -> { f with label = v }
+        | Status -> { f with status = v }
+        | Readiness -> { f with readiness = v }
+      in
+      compute_rows { m with filter }
+  | Clear_filters -> compute_rows { m with filter = default_filter }
+  | Toggle id ->
+      let collapsed =
+        if Id.Set.mem id m.collapsed then Id.Set.remove id m.collapsed else Id.Set.add id m.collapsed
+      in
+      compute_rows { m with collapsed }
+  | Expand_all -> compute_rows { m with collapsed = Id.Set.empty }
+  | Collapse_all ->
+      let collapsed =
+        List.fold_left
+          (fun s (v : V1.Task_view.t) -> if v.leaf then s else Id.Set.add v.task.id s)
+          Id.Set.empty m.tasks
+      in
+      compute_rows { m with collapsed }
+
+(* ---------- View ---------- *)
+
+(* One row. A top-level function, so that [Vdom.memo] can recognise it. *)
+let row_view (r : row) =
+  let v = r.view and t = r.view.task in
+  let id = Id.to_string t.id in
+  let href = Common.task_href r.project t.id in
+  Vdom.elt "li" ~key:id
+    ~a:
+      [
+        Vdom.class_ ("row" ^ if r.dim then " dim" else "");
+        Vdom.attr "data-id" id;
+        Vdom.style "padding-left" (Printf.sprintf "%.1fem" (0.4 +. (1.4 *. float_of_int r.depth)));
+      ]
+    [
+      (match r.toggle with
+      | No_children -> Vdom.txt_span ~a:[ Vdom.class_ "toggle" ] ""
+      | Expanded | Collapsed ->
+          Vdom.elt "button"
+            ~a:
+              [
+                Vdom.class_ "toggle";
+                Vdom.type_button;
+                Vdom.attr "aria-expanded" (if r.toggle = Expanded then "true" else "false");
+                Vdom.onclick (fun _ -> Toggle t.id);
+              ]
+            [ Vdom.text (if r.toggle = Expanded then "▾" else "▸") ]);
+      Common.link ~cls:"id" href [ Vdom.text id ];
+      Common.link ~cls:"title" href [ Vdom.text t.title ];
+      Common.labels t;
+      Vdom.elt "span" ~a:[ Vdom.class_ "state" ]
+        [ Common.status_badge v.effective_status; Common.readiness_badge v.readiness ];
+      Vdom.txt_span ~a:[ Vdom.class_ "priority" ] (Common.priority t);
+      Vdom.txt_span ~a:[ Vdom.class_ "owner" ] (Handle.to_string t.owner);
+    ]
+
+let select ~cls ~label value options f =
+  Vdom.elt "label"
+    ~a:[ Vdom.class_ cls ]
+    [
+      Vdom.text label;
+      Vdom.elt "select"
+        ~a:[ Vdom.onchange f ]
+        (List.map
+           (fun (v, text) -> Vdom.elt "option" ~a:[ Vdom.value v; Vdom.bool_prop "selected" (v = value) ] [ Vdom.text text ])
+           options);
+    ]
+
+let filters m =
+  let f = m.filter in
+  let any = ("", "any") in
+  Vdom.div
+    ~a:[ Vdom.class_ "filters" ]
+    [
+      Vdom.input
+        ~a:
+          [
+            Vdom.class_ "filter-text";
+            Vdom.type_ "search";
+            Vdom.attr "placeholder" "Filter: title or id";
+            Vdom.value f.text;
+            Vdom.oninput (fun s -> Set_filter (Text, s));
+          ]
+        [];
+      select ~cls:"filter-status" ~label:"Status " f.status
+        [ ("open", "open"); ("", "any"); ("todo", "todo"); ("in_progress", "in progress"); ("done", "done"); ("cancelled", "cancelled") ]
+        (fun s -> Set_filter (Status, s));
+      select ~cls:"filter-readiness" ~label:"Readiness " f.readiness
+        [ any; ("ready", "ready"); ("blocked", "blocked"); ("broken", "broken") ]
+        (fun s -> Set_filter (Readiness, s));
+      select ~cls:"filter-owner" ~label:"Owner " f.owner
+        (any :: List.map (fun o -> (o, o)) m.owners)
+        (fun s -> Set_filter (Owner, s));
+      select ~cls:"filter-label" ~label:"Label " f.label
+        (any :: List.map (fun l -> (l, l)) m.labels)
+        (fun s -> Set_filter (Label, s));
+      Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Clear_filters) ] [ Vdom.text "Reset" ];
+      Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Expand_all) ] [ Vdom.text "Expand all" ];
+      Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Collapse_all) ] [ Vdom.text "Collapse all" ];
+    ]
+
+let summary m = Printf.sprintf "%d of %d tasks match" m.matching (List.length m.tasks)
+
+let view m =
+  Vdom.div
+    ~a:[ Vdom.class_ "tree" ]
+    [
+      filters m;
+      Vdom.elt "p" ~a:[ Vdom.class_ "summary" ] [ Vdom.text (summary m) ];
+      Vdom.elt "ul" ~a:[ Vdom.class_ "rows" ]
+        (List.map (fun (r : row) -> Vdom.memo ~key:(Id.to_string r.view.task.id) row_view r) m.rows);
+    ]

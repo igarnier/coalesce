@@ -1,0 +1,134 @@
+(* The web UI's HTTP calls to API v1 (SPEC §9.2), as data.
+
+   Pure: update functions return [Http] commands describing requests, and
+   the browser side (transport.ml) performs them with fetch(), adding the
+   credentials. The native tests answer them with canned responses. *)
+
+open Coalesce_core
+open Coalesce_api
+
+type meth = GET | POST | PUT | PATCH | DELETE
+
+let meth_to_string = function
+  | GET -> "GET"
+  | POST -> "POST"
+  | PUT -> "PUT"
+  | PATCH -> "PATCH"
+  | DELETE -> "DELETE"
+
+type body =
+  | No_body
+  | Json of J.t
+  | Blob of Vdom.js_object  (** raw bytes, e.g. a File picked by the user (artifact upload) *)
+
+type request = {
+  meth : meth;
+  path : string list;  (** segments under /api/v1, not encoded; a segment may contain '/' (artifact paths) *)
+  query : (string * string) list;
+  body : body;
+  if_match : string option;  (** a task etag (SPEC §8.3) *)
+}
+
+(** [status] is 0 when the server could not be reached; [text] then says why. *)
+type response = { status : int; text : string }
+
+(** Perform [request], then send the message built from its response. *)
+type 'msg Vdom.Cmd.t += Http of request * (response -> 'msg)
+
+let request ?(query = []) ?(body = No_body) ?if_match meth path = { meth; path; query; body; if_match }
+let get ?query path = request ?query GET path
+
+(* ---------- URLs ---------- *)
+
+let pct_encode ~keep s =
+  let b = Buffer.create (String.length s) in
+  String.iter
+    (fun c ->
+      match c with
+      | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~' -> Buffer.add_char b c
+      | c when String.contains keep c -> Buffer.add_char b c
+      | c -> Buffer.add_string b (Printf.sprintf "%%%02X" (Char.code c)))
+    s;
+  Buffer.contents b
+
+(** The URL of [r], relative to the page's origin. *)
+let url r =
+  V1.prefix
+  ^ String.concat "" (List.map (fun s -> "/" ^ pct_encode ~keep:"/" s) r.path)
+  ^
+  match r.query with
+  | [] -> ""
+  | q -> "?" ^ String.concat "&" (List.map (fun (k, v) -> pct_encode ~keep:"" k ^ "=" ^ pct_encode ~keep:"" v) q)
+
+(* ---------- Responses ---------- *)
+
+type error = V1.Api_error.t
+
+let ok r = r.status >= 200 && r.status < 300
+
+let error_of_response r : error =
+  if r.status = 0 then V1.Api_error.make 0 "unreachable" ("cannot reach the server: " ^ r.text)
+  else
+    match J.decode (V1.Api_error.of_json ~status:r.status) r.text with
+    | Ok e -> e
+    | Error _ -> V1.Api_error.make r.status "unexpected" (Printf.sprintf "HTTP %d: %s" r.status (String.trim r.text))
+
+(** Decode a successful response with [f], or return the API error. *)
+let decode f r =
+  if ok r then
+    match J.decode f r.text with
+    | Ok x -> Ok x
+    | Error e -> Error (V1.Api_error.make r.status "unexpected" ("unexpected response from the server: " ^ e))
+  else Error (error_of_response r)
+
+(** A sentence for the user: the server's message, plus the details that
+    say what to do (SPEC §9.2, Errors). *)
+let describe (e : error) =
+  let field k = function `Assoc l -> List.assoc_opt k l | _ -> None in
+  let str k = match List.assoc_opt k e.details with Some (`String s) -> Some s | _ -> None in
+  let extra =
+    match e.code with
+    | "conflict" -> (
+        let unsatisfied =
+          match List.assoc_opt "unsatisfied" e.details with
+          | Some (`List l) ->
+              List.filter_map
+                (fun j ->
+                  match (field "id" j, field "state" j) with
+                  | Some (`String id), Some (`String st) -> Some (id ^ " " ^ st)
+                  | _ -> None)
+                l
+          | _ -> []
+        in
+        (match str "reason" with Some r -> [ "reason: " ^ r ] | None -> [])
+        @ (match str "owner" with Some o -> [ "owner: " ^ o ] | None -> [])
+        @ match unsatisfied with [] -> [] | l -> [ "unsatisfied: " ^ String.concat ", " l ])
+    | "precondition_failed" -> [ "the task changed since it was loaded; reload it and try again" ]
+    | "invariant_violation" -> (
+        match List.assoc_opt "violations" e.details with
+        | Some (`List l) ->
+            List.filter_map
+              (fun j -> match field "message" j with Some (`String m) -> Some m | _ -> None)
+              l
+        | _ -> [])
+    | "read_only" -> (
+        match List.assoc_opt "problems" e.details with
+        | Some (`List l) -> List.filter_map (function `String s -> Some s | _ -> None) l
+        | _ -> [])
+    | "forbidden" -> ( match str "required_role" with Some r -> [ "requires the " ^ r ^ " role" ] | None -> [])
+    | _ -> []
+  in
+  let msg = if e.message = "" then e.code else e.message in
+  match extra with [] -> msg | l -> msg ^ " (" ^ String.concat "; " l ^ ")"
+
+(* ---------- Requests ---------- *)
+
+type project = { id : string; name : string; role : V1.Role.t }
+
+let project_of_json j =
+  { id = J.req "id" J.get_string j; name = J.req "name" J.get_string j; role = J.req "role" V1.Role.of_json j }
+
+let whoami = get [ "whoami" ]
+let projects = get [ "projects" ]
+let tasks ?(query = []) p = get ~query [ "projects"; p; "tasks" ]
+let task p id = get [ "projects"; p; "tasks"; Id.to_string id ]

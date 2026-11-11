@@ -3,196 +3,71 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>coalesce: vdom spike</title>
-<!-- Spike for task yr0x6yak. Served by `coalesce serve` at / (SPEC §9.2,
+<title>coalesce</title>
+<!-- The web UI (SPEC §10.2). Served by `coalesce serve` at / (SPEC §9.2,
      Web UI), with main.bc.js at /assets/main.js; both are embedded in the
-     binary at build time. The sample tasks below are API v1 Task representations (SPEC §9.2);
-     test/web/dom_test.js reads them too. -->
+     binary at build time. The UI routes with the URL fragment (web/route.ml). -->
 <style>
-  body { font: 15px/1.4 system-ui, sans-serif; margin: 2em; color: #222; }
-  ul { list-style: none; padding: 0; }
-  li.task { display: grid; grid-template-columns: 7em 1fr 6em 11em 6em; gap: .5em;
-            align-items: center; padding: .3em .5em; border-bottom: 1px solid #ddd; }
-  li.status-done { color: #2a7a2a; }
-  li.status-in_progress { font-weight: 600; }
-  .owner { color: #666; }
-  .error { color: #b00; min-height: 1.4em; }
-  #server { color: #666; }
+  :root {
+    --fg: #1f2328; --muted: #656d76; --line: #d8dee4; --bg: #fff; --soft: #f6f8fa;
+    --accent: #0969da; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e;
+  }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; color: var(--fg); background: var(--bg); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button { font: inherit; padding: .2em .7em; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.link { border: none; background: none; color: var(--accent); padding: 0 .3em; }
+  input, select, textarea { font: inherit; padding: .25em .4em; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  code, .id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  header { display: flex; align-items: center; gap: 1em; padding: .5em 1.2em; border-bottom: 1px solid var(--line); background: var(--soft); flex-wrap: wrap; }
+  header .brand { font-weight: 700; color: var(--fg); font-size: 16px; }
+  header nav { display: flex; gap: .2em; }
+  header nav a { padding: .2em .6em; border-radius: 6px; color: var(--fg); }
+  header nav a.current { background: #fff; border: 1px solid var(--line); }
+  header .me { margin-left: auto; color: var(--muted); }
+  header .live { color: var(--muted); font-size: 12px; }
+  header .live.on { color: var(--ok); }
+  .count { display: inline-block; min-width: 1.4em; padding: 0 .4em; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11.5px; text-align: center; }
+  main { padding: 1em 1.2em 3em; max-width: 72em; }
+  h2 { font-size: 18px; margin: .3em 0 .6em; display: flex; align-items: center; gap: .6em; }
+  h2 button { font-size: 13px; font-weight: normal; }
+  h3 { font-size: 15px; margin: 1.4em 0 .4em; }
+  .loading, .muted { color: var(--muted); }
+  .error { color: var(--bad); white-space: pre-wrap; }
+  .token-screen { max-width: 32em; margin: 12vh auto; padding: 0 1em; }
+  .token-screen form { display: flex; gap: .5em; }
+  .token-screen input { flex: 1; }
+  .filters { display: flex; flex-wrap: wrap; gap: .5em .8em; align-items: center; margin-bottom: .6em; }
+  .filters label { color: var(--muted); }
+  .summary { color: var(--muted); margin: .3em 0; }
+  ul.rows { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
+  li.row { display: flex; align-items: center; gap: .6em; padding-top: .25em; padding-bottom: .25em; padding-right: .4em; border-bottom: 1px solid var(--line); }
+  li.row:hover { background: var(--soft); }
+  li.row.dim .title, li.row.dim .id { color: var(--muted); }
+  li.row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+  li.row .owner { color: var(--muted); width: 7em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li.row .state { width: 12em; display: inline-flex; gap: .3em; }
+  li.row .priority { color: var(--muted); font-size: 12px; }
+  .toggle { width: 1.6em; padding: 0; border: none; background: none; color: var(--muted); display: inline-block; text-align: center; }
+  .badge { display: inline-block; padding: 0 .5em; border-radius: 9px; font-size: 12px; border: 1px solid transparent; white-space: nowrap; }
+  .status-todo { background: #eaeef2; }
+  .status-in_progress { background: #ddf4ff; color: #0550ae; }
+  .status-done { background: #dafbe1; color: var(--ok); }
+  .status-cancelled { background: #eaeef2; color: var(--muted); text-decoration: line-through; }
+  .readiness-ready { border-color: var(--ok); color: var(--ok); }
+  .readiness-blocked { border-color: var(--warn); color: var(--warn); }
+  .readiness-broken { border-color: var(--bad); color: var(--bad); }
+  .labels { display: inline-flex; gap: .3em; }
+  .label { font-size: 11.5px; padding: 0 .45em; border-radius: 9px; background: #f1e5ff; color: #6639ba; }
 </style>
 </head>
 <body>
-<h1>coalesce: vdom spike</h1>
-<p>Click <em>Complete</em> on a ready task: coalesce.core recomputes the
-statuses in the browser and ocaml-vdom patches only the rows that changed.</p>
-<p id="server">Contacting the server…</p>
-<div id="app"></div>
-<script type="application/json" id="sample-tasks">
-[
-  {
-    "id": "pppp0000",
-    "title": "M5: web UI",
-    "description": "M5: web UI.",
-    "owner": "ilias",
-    "depends_on": [],
-    "status": "open",
-    "effective_status": "in_progress",
-    "leaf": false,
-    "prerequisites": [],
-    "children": [ "aaaa0001", "bbbb0002", "cccc0003" ],
-    "dependents": [ "eeee0005" ],
-    "priority": "p1",
-    "labels": [],
-    "links": [],
-    "watchers": [],
-    "fields": {},
-    "created_at": "2026-11-11T09:00:00Z",
-    "created_by": "ilias",
-    "forced_over": [],
-    "etag": "sample"
-  },
-  {
-    "id": "ffff0006",
-    "title": "API v1, server and client",
-    "description": "API v1, server and client.",
-    "owner": "ilias",
-    "depends_on": [],
-    "status": "done",
-    "effective_status": "done",
-    "leaf": true,
-    "prerequisites": [],
-    "children": [],
-    "dependents": [ "aaaa0001" ],
-    "priority": "p1",
-    "labels": [],
-    "links": [],
-    "watchers": [],
-    "fields": {},
-    "created_at": "2026-11-11T09:00:00Z",
-    "created_by": "ilias",
-    "closed_at": "2026-11-11T09:00:00Z",
-    "closed_by": "ilias",
-    "forced_over": [],
-    "etag": "sample"
-  },
-  {
-    "id": "aaaa0001",
-    "title": "Spike: ocaml-vdom",
-    "description": "Spike: ocaml-vdom.",
-    "owner": "agent-1",
-    "parent": "pppp0000",
-    "depends_on": [ "ffff0006" ],
-    "status": "in_progress",
-    "effective_status": "in_progress",
-    "readiness": "ready",
-    "leaf": true,
-    "prerequisites": [ { "id": "ffff0006", "state": "satisfied" } ],
-    "children": [],
-    "dependents": [ "bbbb0002", "cccc0003" ],
-    "priority": "p1",
-    "labels": [],
-    "links": [],
-    "watchers": [],
-    "fields": {},
-    "created_at": "2026-11-11T09:00:00Z",
-    "created_by": "ilias",
-    "forced_over": [],
-    "etag": "sample"
-  },
-  {
-    "id": "bbbb0002",
-    "title": "Login and project list",
-    "description": "Login and project list.",
-    "owner": "claude",
-    "parent": "pppp0000",
-    "depends_on": [ "aaaa0001" ],
-    "status": "todo",
-    "effective_status": "todo",
-    "readiness": "blocked",
-    "leaf": true,
-    "prerequisites": [ { "id": "aaaa0001", "state": "pending" } ],
-    "children": [],
-    "dependents": [],
-    "priority": "p2",
-    "labels": [],
-    "links": [],
-    "watchers": [],
-    "fields": {},
-    "created_at": "2026-11-11T09:00:00Z",
-    "created_by": "ilias",
-    "forced_over": [],
-    "etag": "sample"
-  },
-  {
-    "id": "cccc0003",
-    "title": "Task tree with status and readiness",
-    "description": "Task tree with status and readiness.",
-    "owner": "claude",
-    "parent": "pppp0000",
-    "depends_on": [ "aaaa0001" ],
-    "status": "todo",
-    "effective_status": "todo",
-    "readiness": "blocked",
-    "leaf": true,
-    "prerequisites": [ { "id": "aaaa0001", "state": "pending" } ],
-    "children": [],
-    "dependents": [],
-    "priority": "p2",
-    "labels": [],
-    "links": [],
-    "watchers": [],
-    "fields": {},
-    "created_at": "2026-11-11T09:00:00Z",
-    "created_by": "ilias",
-    "forced_over": [],
-    "etag": "sample"
-  },
-  {
-    "id": "dddd0004",
-    "title": "Write the user guide",
-    "description": "Write the user guide.",
-    "owner": "ilias",
-    "depends_on": [],
-    "status": "todo",
-    "effective_status": "todo",
-    "readiness": "ready",
-    "leaf": true,
-    "prerequisites": [],
-    "children": [],
-    "dependents": [],
-    "priority": "p3",
-    "labels": [],
-    "links": [],
-    "watchers": [],
-    "fields": {},
-    "created_at": "2026-11-11T09:00:00Z",
-    "created_by": "ilias",
-    "forced_over": [],
-    "etag": "sample"
-  },
-  {
-    "id": "eeee0005",
-    "title": "Release v1",
-    "description": "Release v1.",
-    "owner": "ilias",
-    "depends_on": [ "pppp0000" ],
-    "status": "todo",
-    "effective_status": "todo",
-    "readiness": "blocked",
-    "leaf": true,
-    "prerequisites": [ { "id": "pppp0000", "state": "pending" } ],
-    "children": [],
-    "dependents": [],
-    "priority": "p2",
-    "labels": [],
-    "links": [],
-    "watchers": [],
-    "fields": {},
-    "created_at": "2026-11-11T09:00:00Z",
-    "created_by": "ilias",
-    "forced_over": [],
-    "etag": "sample"
-  }
-]</script>
+<div id="app"><p style="padding:1em">Loading coalesce…</p></div>
 <script src="/assets/main.js"></script>
 </body>
 </html>

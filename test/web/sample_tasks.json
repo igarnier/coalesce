@@ -1,0 +1,210 @@
+[
+  {
+    "id": "pppp0000",
+    "title": "M5: web UI",
+    "description": "M5: web UI.",
+    "owner": "ilias",
+    "depends_on": [],
+    "status": "open",
+    "effective_status": "in_progress",
+    "leaf": false,
+    "prerequisites": [],
+    "children": [
+      "aaaa0001",
+      "bbbb0002",
+      "cccc0003"
+    ],
+    "dependents": [
+      "eeee0005"
+    ],
+    "priority": "p1",
+    "labels": [],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "2026-11-11T09:00:00Z",
+    "created_by": "ilias",
+    "forced_over": [],
+    "etag": "sample"
+  },
+  {
+    "id": "ffff0006",
+    "title": "API v1, server and client",
+    "description": "API v1, server and client.",
+    "owner": "ilias",
+    "depends_on": [],
+    "status": "done",
+    "effective_status": "done",
+    "leaf": true,
+    "prerequisites": [],
+    "children": [],
+    "dependents": [
+      "aaaa0001"
+    ],
+    "priority": "p1",
+    "labels": [],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "2026-11-11T09:00:00Z",
+    "created_by": "ilias",
+    "closed_at": "2026-11-11T09:00:00Z",
+    "closed_by": "ilias",
+    "forced_over": [],
+    "etag": "sample"
+  },
+  {
+    "id": "aaaa0001",
+    "title": "Spike: ocaml-vdom",
+    "description": "Spike: ocaml-vdom.",
+    "owner": "agent-1",
+    "parent": "pppp0000",
+    "depends_on": [
+      "ffff0006"
+    ],
+    "status": "in_progress",
+    "effective_status": "in_progress",
+    "readiness": "ready",
+    "leaf": true,
+    "prerequisites": [
+      {
+        "id": "ffff0006",
+        "state": "satisfied"
+      }
+    ],
+    "children": [],
+    "dependents": [
+      "bbbb0002",
+      "cccc0003"
+    ],
+    "priority": "p1",
+    "labels": [],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "2026-11-11T09:00:00Z",
+    "created_by": "ilias",
+    "forced_over": [],
+    "etag": "sample"
+  },
+  {
+    "id": "bbbb0002",
+    "title": "Login and project list",
+    "description": "Login and project list.",
+    "owner": "claude",
+    "parent": "pppp0000",
+    "depends_on": [
+      "aaaa0001"
+    ],
+    "status": "todo",
+    "effective_status": "todo",
+    "readiness": "blocked",
+    "leaf": true,
+    "prerequisites": [
+      {
+        "id": "aaaa0001",
+        "state": "pending"
+      }
+    ],
+    "children": [],
+    "dependents": [],
+    "priority": "p2",
+    "labels": [
+      "web"
+    ],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "2026-11-11T09:00:00Z",
+    "created_by": "ilias",
+    "forced_over": [],
+    "etag": "sample"
+  },
+  {
+    "id": "cccc0003",
+    "title": "Task tree with status and readiness",
+    "description": "Task tree with status and readiness.",
+    "owner": "claude",
+    "parent": "pppp0000",
+    "depends_on": [
+      "aaaa0001"
+    ],
+    "status": "todo",
+    "effective_status": "todo",
+    "readiness": "blocked",
+    "leaf": true,
+    "prerequisites": [
+      {
+        "id": "aaaa0001",
+        "state": "pending"
+      }
+    ],
+    "children": [],
+    "dependents": [],
+    "priority": "p2",
+    "labels": [
+      "web",
+      "ui"
+    ],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "2026-11-11T09:00:00Z",
+    "created_by": "ilias",
+    "forced_over": [],
+    "etag": "sample"
+  },
+  {
+    "id": "dddd0004",
+    "title": "Write the user guide",
+    "description": "Write the user guide.",
+    "owner": "ilias",
+    "depends_on": [],
+    "status": "todo",
+    "effective_status": "todo",
+    "readiness": "ready",
+    "leaf": true,
+    "prerequisites": [],
+    "children": [],
+    "dependents": [],
+    "priority": "p3",
+    "labels": [],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "2026-11-11T09:00:00Z",
+    "created_by": "ilias",
+    "forced_over": [],
+    "etag": "sample"
+  },
+  {
+    "id": "eeee0005",
+    "title": "Release v1",
+    "description": "Release v1.",
+    "owner": "ilias",
+    "depends_on": [
+      "pppp0000"
+    ],
+    "status": "todo",
+    "effective_status": "todo",
+    "readiness": "blocked",
+    "leaf": true,
+    "prerequisites": [
+      {
+        "id": "pppp0000",
+        "state": "pending"
+      }
+    ],
+    "children": [],
+    "dependents": [],
+    "priority": "p2",
+    "labels": [],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "2026-11-11T09:00:00Z",
+    "created_by": "ilias",
+    "forced_over": [],
+    "etag": "sample"
+  }
+]

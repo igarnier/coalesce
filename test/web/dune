@@ -1,15 +1,16 @@
-; The web UI spike (web/): its pure update/view logic, natively, and the
-; compiled main.bc.js under node against a recording DOM stub (dom_test.js),
-; which checks that vdom patches the DOM in place.
+; The web UI (web/): its pure update/view logic, natively, against a fake
+; server; and the compiled main.bc.js under node against a recording DOM
+; stub and a stub fetch() (dom_test.js), which checks that vdom patches the
+; DOM in place.
 
 (test
  (name test_web)
  (modules test_web)
  (libraries coalesce_web coalesce.core coalesce.api vdom.base alcotest)
- (deps ../../web/index.html))
+ (deps sample_tasks.json))
 
 (rule
  (alias runtest)
- (deps dom_test.js ../../web/index.html ../../web/main.bc.js)
+ (deps dom_test.js sample_tasks.json ../../web/index.html ../../web/main.bc.js)
  (action
-  (run node dom_test.js ../../web/index.html ../../web/main.bc.js)))
+  (run node dom_test.js sample_tasks.json ../../web/index.html ../../web/main.bc.js)))
