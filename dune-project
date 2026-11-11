@@ -23,6 +23,14 @@
  (depends
   (ocaml
    (>= 5.3))
+  (toml
+   (>= 7.1))
+  (yojson
+   (>= 2.2))
+  (eio_main
+   (>= 1.2))
+  (cmdliner
+   (>= 1.3))
   (alcotest :with-test)
   (js_of_ocaml-compiler :with-test)))
 

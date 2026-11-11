@@ -1,0 +1,86 @@
+opam-version: "2.0"
+name: "coalesce"
+version: "dev"
+synopsis: "Hierarchical task tracking with dependencies, versioned in git"
+description:
+  "A server tracking engineering work as a hierarchy of tasks with dependency constraints, with a web UI and an agent-friendly CLI. All state is stored as plain files in git."
+maintainer: "Maintainer Name <maintainer@example.com>"
+authors: "Author Name <author@example.com>"
+license: "LICENSE"
+homepage: "https://github.com/username/reponame"
+doc: "https://url/to/documentation"
+bug-reports: "https://github.com/username/reponame/issues"
+depends: [
+  "alcotest" {= "1.9.1" & with-test}
+  "astring" {= "0.8.5" & with-test}
+  "base-bigarray" {= "base"}
+  "base-domains" {= "base"}
+  "base-effects" {= "base"}
+  "base-nnp" {= "base"}
+  "base-threads" {= "base"}
+  "base-unix" {= "base"}
+  "bigstringaf" {= "0.10.0"}
+  "cmdliner" {= "2.1.1"}
+  "csexp" {= "1.5.2"}
+  "cstruct" {= "6.3.0"}
+  "domain-local-await" {= "1.0.1"}
+  "dune" {= "3.24.2"}
+  "dune-configurator" {= "3.24.2"}
+  "eio" {= "1.6"}
+  "eio_linux" {= "1.6"}
+  "eio_main" {= "1.6"}
+  "eio_posix" {= "1.6"}
+  "fmt" {= "0.11.0"}
+  "gen" {= "1.1" & with-test}
+  "hmap" {= "0.8.1"}
+  "ISO8601" {= "0.2.6"}
+  "iomux" {= "0.4"}
+  "js_of_ocaml-compiler" {= "6.5.0" & with-test}
+  "lwt-dllist" {= "1.1.0"}
+  "menhir" {= "20260209"}
+  "menhirCST" {= "20260209"}
+  "menhirGLR" {= "20260209"}
+  "menhirLib" {= "20260209"}
+  "menhirSdk" {= "20260209"}
+  "mtime" {= "2.2.0"}
+  "ocaml" {= "5.3.0"}
+  "ocaml-base-compiler" {= "5.3.0"}
+  "ocaml-compiler" {= "5.3.0"}
+  "ocaml-compiler-libs" {= "v0.17.0" & with-test}
+  "ocaml-config" {= "3"}
+  "ocaml-options-vanilla" {= "1"}
+  "ocaml-syntax-shims" {= "1.0.0" & with-test}
+  "ocamlbuild" {= "0.16.1"}
+  "ocamlfind" {= "1.9.8"}
+  "optint" {= "0.3.0"}
+  "ppx_derivers" {= "1.2.1" & with-test}
+  "ppxlib" {= "0.39.0" & with-test}
+  "psq" {= "0.2.1"}
+  "re" {= "1.14.0" & with-test}
+  "sedlex" {= "3.8.1" & with-test}
+  "seq" {= "base"}
+  "sexplib0" {= "v0.17.0" & with-test}
+  "stdlib-shims" {= "0.3.0" & with-test}
+  "thread-table" {= "1.0.0"}
+  "toml" {= "7.1.0"}
+  "topkg" {= "1.1.1"}
+  "uring" {= "2.15.0"}
+  "uutf" {= "1.0.4" & with-test}
+  "yojson" {= "3.0.0"}
+]
+build: [
+  ["dune" "subst"] {dev}
+  [
+    "dune"
+    "build"
+    "-p"
+    name
+    "-j"
+    jobs
+    "@install"
+    "@runtest" {with-test}
+    "@doc" {with-doc}
+  ]
+]
+dev-repo: "git+https://github.com/username/reponame.git"
+x-maintenance-intent: ["(latest)"]
