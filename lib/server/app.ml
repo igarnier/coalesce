@@ -552,7 +552,11 @@ let handle t (req : request) =
     | "api" :: "v1" :: rest ->
         let caller = authenticate t req in
         handle_v1 t req caller rest
-    | _ -> error_response (Api_error.not_found "no such endpoint")
+    | "api" :: _ -> error_response (Api_error.not_found "no such endpoint")
+    | path ->
+        (* The web UI (§9.2, "Web UI"). *)
+        let status, headers, body = Static.serve ~meth:req.meth ~header:req.header path in
+        { status; headers; body }
   with
   | Fail e -> error_response e
   | Store.Invalid_store msg | Failure msg -> error_response (Api_error.make 500 "internal" msg)

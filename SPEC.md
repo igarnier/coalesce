@@ -540,6 +540,22 @@ chronological order.
 Reads first pick up any commits pushed to the store since the last request
 (§8.4), so they always reflect the branch head.
 
+#### Web UI (non-API routes)
+The server also serves the web UI (§10.2), so that the page calls the API
+from the same origin (the API sends no CORS headers). Its files are embedded
+in the server binary at build time. Every path outside `/api` belongs to it:
+
+| Method and path | Response |
+|---|---|
+| `GET /` | the page (`text/html; charset=utf-8`) |
+| `GET /assets/main.js` | the compiled UI (`text/javascript; charset=utf-8`) |
+
+- No authentication. The responses carry an `ETag` and `Cache-Control:
+  no-cache`; `If-None-Match` gives `304`.
+- Other paths: `404` with a plain-text body (under `/api`, the JSON `not_found`
+  error). Other methods on these paths: `405`. The UI routes within the page
+  with the URL fragment (`/#…`), so the server needs no catch-all route.
+
 ### 9.3 Server data directory
 State that is not versioned lives in the server's data directory, as plain
 files. Each file is replaced atomically: write a temporary file, fsync it,
@@ -624,6 +640,9 @@ coalesce admin pre-receive [--branch B] [--git-dir DIR]    # run by the pre-rece
 Write commands accept `--if-match ETAG`.
 
 ### 10.2 Web UI (v1)
+Served by `coalesce serve` at `/` (§9.2, Web UI): open the server's URL in a
+browser. The page uses API v1 from the same origin.
+
 - Login and project list.
 - Tree view showing effective status and readiness, with filters.
 - Task page:
@@ -666,7 +685,7 @@ validation exactly like the server does.
 | `coalesce.api` | JSON API types and codecs (§9.2) | none: pure | native + JS |
 | `coalesce.format` | TOML store format (§7): parsing and canonical printing | none: pure | native + JS |
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
-| `coalesce.server` | HTTP API, auth, data directory (§9.3), notifications, SSE | Eio | native |
+| `coalesce.server` | HTTP API, auth, data directory (§9.3), notifications, SSE; serves the web UI, embedded at build time | Eio | native |
 | `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
 | `bin/coalesce` | CLI and `serve` | Eio | native |
 | `web/` | Web UI | ocaml-vdom and its `Js_browser` bindings | JS |

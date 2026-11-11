@@ -9,6 +9,9 @@
   coalesce.api
   coalesce.server
   coalesce.client
+  cohttp-eio
+  http
+  uri
   eio_main
   alcotest
   unix)

@@ -3,7 +3,8 @@
 // the sample tasks of web/index.html. Clicks "Complete" buttons through
 // vdom's delegated event listener and checks that vdom patches the existing
 // nodes in place: no node is created, moved or removed, and only the rows
-// whose task changed are touched.
+// whose task changed are touched. Also checks the same-origin GET /api call,
+// against a stub XMLHttpRequest.
 //
 // Usage: node dom_test.js INDEX_HTML MAIN_BC_JS
 'use strict';
@@ -22,7 +23,8 @@ const [htmlPath, jsPath] = process.argv.slice(2);
 const html = fs.readFileSync(htmlPath, 'utf8');
 const sample = html.match(/<script type="application\/json" id="sample-tasks">([\s\S]*?)<\/script>/);
 if (!sample) throw new Error('no #sample-tasks in ' + htmlPath);
-check(html.includes('<script src="main.bc.js"></script>'), 'index.html loads main.bc.js');
+// The server serves main.bc.js at /assets/main.js (lib/server/static.ml).
+check(html.includes('<script src="/assets/main.js"></script>'), 'index.html loads /assets/main.js');
 
 // ---------- Recording DOM stub ----------
 // Nodes are wrapped in a Proxy that logs every property write (className,
@@ -125,6 +127,14 @@ const animationFrames = [];
 const timeouts = [];
 const container = record(new Element('div'));
 const sampleElement = { textContent: sample[1] };
+const serverElement = { textContent: '' };
+const requests = [];
+globalThis.XMLHttpRequest = class {
+  constructor() { this.readyState = 0; requests.push(this); }
+  open(method, url) { this.method = method; this.url = url; this.readyState = 1; }
+  setRequestHeader() {}
+  send() { this.sent = true; }
+};
 
 globalThis.window = {
   requestAnimationFrame(f) { animationFrames.push(f); return animationFrames.length; },
@@ -136,7 +146,7 @@ globalThis.document = {
   createElement(tag) { created++; return record(new Element(tag)); },
   createElementNS(_ns, tag) { created++; return record(new Element(tag)); },
   createTextNode(text) { created++; return record(new Text(text)); },
-  getElementById(id) { return { app: container, 'sample-tasks': sampleElement }[id] || null; },
+  getElementById(id) { return { app: container, 'sample-tasks': sampleElement, server: serverElement }[id] || null; },
 };
 
 function flush() {
@@ -224,6 +234,16 @@ const error = byClass(container, 'error').textContent;
 check(error !== '', 'error shown');
 check(status('eeee0005') === 'todo · blocked', 'e unchanged');
 console.log('rejected: ' + error);
+
+// Same-origin GET /api: the page shows the server's version.
+check(requests.length === 1 && requests[0].method === 'GET' && requests[0].url === '/api' && requests[0].sent,
+      'one GET /api request: ' + JSON.stringify(requests));
+if (requests.length === 1) {
+  Object.assign(requests[0], { readyState: 4, status: 200, responseText: '{"versions":["v1"],"server":"9.8.7"}' });
+  requests[0].onreadystatechange();
+  check(serverElement.textContent.includes('9.8.7'), 'server version shown: ' + serverElement.textContent);
+  console.log('GET /api: ' + serverElement.textContent);
+}
 
 if (failures > 0) {
   console.error(`dom_test: ${failures} failure(s)`);

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>coalesce: vdom spike</title>
-<!-- Spike for task yr0x6yak. Build with `dune build`, then open
-     _build/default/web/index.html (it sits next to main.bc.js there).
-     The sample tasks below are API v1 Task representations (SPEC §9.2);
+<!-- Spike for task yr0x6yak. Served by `coalesce serve` at / (SPEC §9.2,
+     Web UI), with main.bc.js at /assets/main.js; both are embedded in the
+     binary at build time. The sample tasks below are API v1 Task representations (SPEC §9.2);
      test/web/dom_test.js reads them too. -->
 <style>
   body { font: 15px/1.4 system-ui, sans-serif; margin: 2em; color: #222; }
@@ -17,12 +17,14 @@
   li.status-in_progress { font-weight: 600; }
   .owner { color: #666; }
   .error { color: #b00; min-height: 1.4em; }
+  #server { color: #666; }
 </style>
 </head>
 <body>
 <h1>coalesce: vdom spike</h1>
 <p>Click <em>Complete</em> on a ready task: coalesce.core recomputes the
 statuses in the browser and ocaml-vdom patches only the rows that changed.</p>
+<p id="server">Contacting the server…</p>
 <div id="app"></div>
 <script type="application/json" id="sample-tasks">
 [
@@ -191,6 +193,6 @@ statuses in the browser and ocaml-vdom patches only the rows that changed.</p>
     "etag": "sample"
   }
 ]</script>
-<script src="main.bc.js"></script>
+<script src="/assets/main.js"></script>
 </body>
 </html>

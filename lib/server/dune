@@ -1,5 +1,5 @@
 ; The coalesce server (SPEC §9): data directory, authentication,
-; notifications, HTTP API v1.
+; notifications, HTTP API v1, and the web UI (Static).
 
 (library
  (name coalesce_server)
@@ -17,3 +17,15 @@
   uri
   yojson
   unix))
+
+; The web UI, embedded in the binary at build time (served by Static).
+
+(rule
+ (target web_assets.ml)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../web/embed/embed.exe}
+    %{dep:../../web/index.html}
+    %{dep:../../web/main.bc.js}))))
