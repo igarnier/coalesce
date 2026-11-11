@@ -1,1 +1,694 @@
-let () = print_endline "Hello, World!"
+(* The coalesce command-line interface (SPEC §10.1). Never interactive;
+   [--json] prints API v1 representations; exit codes are those of §10.1. *)
+
+open Cmdliner
+open Cmdliner.Term.Syntax
+open Coalesce_core
+open Coalesce_api
+open V1
+module C = Coalesce_client.Client
+
+(* ---------- Errors and exit codes ---------- *)
+
+exception Exit_with of int
+
+let die code fmt =
+  Printf.ksprintf
+    (fun s ->
+      prerr_endline ("coalesce: " ^ s);
+      raise (Exit_with code))
+    fmt
+
+let usage fmt = die 2 fmt
+
+let exit_code = function
+  | C.Api e -> (
+      match e.status with
+      | 400 -> 2
+      | 401 | 403 -> 6
+      | 404 -> 3
+      | 409 | 412 | 423 -> 4
+      | 422 -> 5
+      | _ -> 1)
+  | C.Transport _ -> 7
+  | C.Decode _ -> 1
+
+let error_details = function
+  | C.Api { details; _ } ->
+      List.concat_map
+        (fun (k, v) ->
+          match (k, v) with
+          | "violations", `List vs ->
+              List.filter_map (fun v -> match J.member "message" v with Some (`String m) -> Some ("  " ^ m) | _ -> None) vs
+          | "problems", `List ps -> List.filter_map (function `String p -> Some ("  " ^ p) | _ -> None) ps
+          | _ -> [])
+        details
+  | _ -> []
+
+let ok = function
+  | Ok x -> x
+  | Error e ->
+      prerr_endline (Format.asprintf "coalesce: %a" C.pp_error e);
+      List.iter prerr_endline (error_details e);
+      raise (Exit_with (exit_code e))
+
+let run f =
+  match f () with
+  | () -> 0
+  | exception Exit_with n -> n
+  | exception Failure m ->
+      prerr_endline ("coalesce: " ^ m);
+      1
+  | exception Sys_error m ->
+      prerr_endline ("coalesce: " ^ m);
+      1
+
+(* ---------- Common options ---------- *)
+
+type common = { conf : Conf.t; json : bool }
+
+let common =
+  let docs = Manpage.s_common_options in
+  let+ server =
+    Arg.(value & opt (some string) None & info [ "server" ] ~docs ~docv:"URL" ~doc:"Server URL (or $(b,COALESCE_SERVER)).")
+  and+ token =
+    Arg.(value & opt (some string) None & info [ "token" ] ~docs ~docv:"TOKEN" ~doc:"API token (or $(b,COALESCE_TOKEN)).")
+  and+ project =
+    Arg.(value & opt (some string) None & info [ "p"; "project" ] ~docs ~docv:"PROJECT" ~doc:"Project id (or $(b,COALESCE_PROJECT)).")
+  and+ json =
+    Arg.(value & flag & info [ "json" ] ~docs ~doc:"Print API v1 JSON representations (or $(b,COALESCE_OUTPUT=json)).")
+  in
+  { conf = Conf.resolve ~server ~token ~project; json = json || Sys.getenv_opt "COALESCE_OUTPUT" = Some "json" }
+
+let with_client c f =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let server =
+    match c.conf.server with
+    | Some s -> s
+    | None -> usage "no server configured: use --server, COALESCE_SERVER or `coalesce login`"
+  in
+  f (C.make ~sw ~net:(Eio.Stdenv.net env) ~server ?token:c.conf.token ())
+
+let project c =
+  match c.conf.project with
+  | Some p -> p
+  | None -> usage "no project selected: use --project, COALESCE_PROJECT or `coalesce login --project`"
+
+let print_json j = print_endline (J.to_pretty_string j)
+
+let read_text = function
+  | "-" -> In_channel.input_all stdin
+  | path -> In_channel.with_open_bin path In_channel.input_all
+
+let text_arg ~name ~doc =
+  let+ inline = Arg.(value & opt (some string) None & info [ name ] ~docv:"TEXT" ~doc)
+  and+ file =
+    Arg.(value & opt (some string) None & info [ name ^ "-file" ] ~docv:"FILE" ~doc:(doc ^ " Read from $(docv) ($(b,-) for stdin)."))
+  in
+  match (inline, file) with
+  | Some _, Some _ -> Some (Error (Printf.sprintf "--%s and --%s-file are exclusive" name name))
+  | Some s, None -> Some (Ok s)
+  | None, Some f -> Some (Ok (read_text f))
+  | None, None -> None
+
+let get_text = function Some (Error e) -> usage "%s" e | Some (Ok s) -> Some s | None -> None
+
+let task_arg ?(pos = 0) ?(docv = "TASK") () =
+  let n = pos in
+  Arg.(required & pos n (some string) None & info [] ~docv ~doc:"Task id or unique prefix (at least 4 characters).")
+
+let etag_arg =
+  Arg.(value & opt (some string) None & info [ "if-match" ] ~docv:"ETAG" ~doc:"Only apply if the task's etag is $(docv).")
+
+let parse_handle s = match Handle.of_string s with Ok h -> h | Error e -> usage "%s" e
+let parse_date s = match Date.of_string s with Ok d -> d | Error e -> usage "%s" e
+
+let parse_priority s =
+  match Task.priority_of_string s with Ok p -> p | Error e -> usage "%s" e
+
+let parse_kv s =
+  match String.index_opt s '=' with
+  | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
+  | None -> usage "expected KEY=VALUE, got %S" s
+
+let parse_link s =
+  let rel, target = parse_kv s in
+  match Task.link_rel_of_string rel with
+  | Ok rel -> { Task.rel; target }
+  | Error e -> usage "%s" e
+
+let split_commas s = List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' s))
+
+let me client = (ok (C.whoami client)).handle
+
+let owner_of client = function
+  | None -> None
+  | Some "me" -> Some (me client)
+  | Some h -> Some (parse_handle h)
+
+let print_write c (r : Write_result.t) =
+  if c.json then print_json (Write_result.to_json r)
+  else
+    match (r.revision, r.task) with
+    | None, Some v -> print_endline ("no change: " ^ Render.task_line v)
+    | None, None -> print_endline "no change"
+    | Some rev, Some v -> Printf.printf "%s %s\n" (String.sub rev 0 8) (Render.task_line v)
+    | Some rev, None -> Printf.printf "%s deleted\n" (String.sub rev 0 8)
+
+let print_revision c rev =
+  if c.json then print_json (J.obj J.[ "revision" @: (match rev with Some r -> string r | None -> `Null) ])
+  else print_endline (match rev with Some r -> String.sub r 0 8 | None -> "no change")
+
+(* A log target: a task, or the word "project" (never a valid id). *)
+let target_arg ?(pos = 0) () =
+  let n = pos in
+  Arg.(required & pos n (some string) None & info [] ~docv:"TARGET" ~doc:"A task id or prefix, or $(b,project).")
+
+let resolve_target client p = function
+  | "project" -> Entry.Project
+  | s -> Entry.Task (ok (C.resolve client p s))
+
+let cmd name ~doc term = Cmd.v (Cmd.info name ~doc) term
+
+(* ---------- login, whoami ---------- *)
+
+let login =
+  cmd "login" ~doc:"Check and save the server, token and default project to the config file."
+  @@ let+ c = common in
+     run @@ fun () ->
+     let server = match c.conf.server with Some s -> s | None -> usage "--server is required" in
+     let token = match c.conf.token with Some t -> t | None -> usage "--token is required" in
+     with_client c (fun client ->
+         let versions = ok (C.versions client) in
+         if not (List.mem V1.version versions) then die 1 "the server does not support API %s" V1.version;
+         let p = ok (C.whoami client) in
+         Option.iter (fun pid -> ignore (ok (C.project client pid))) c.conf.project;
+         Conf.save { server = Some server; token = Some token; project = c.conf.project };
+         Printf.printf "logged in to %s as %s; saved to %s\n" server (Handle.to_string p.handle) (Conf.path ()))
+
+let whoami =
+  cmd "whoami" ~doc:"Show the authenticated principal."
+  @@ let+ c = common in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let p = ok (C.whoami client) in
+         if c.json then print_json (Principal.to_json p)
+         else
+           Printf.printf "%s (%s%s) %s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
+             (if p.server_admin then ", server admin" else "")
+             p.display_name)
+
+(* ---------- projects, members, principals, tokens ---------- *)
+
+let project_cmds =
+  let ls =
+    cmd "ls" ~doc:"List your projects."
+    @@ let+ c = common in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let l = ok (C.projects client) in
+           if c.json then
+             print_json
+               (J.list
+                  (fun (p : C.project_entry) ->
+                    J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json p.role ])
+                  l)
+           else List.iter (fun (p : C.project_entry) -> Printf.printf "%-20s %-8s %s\n" p.id (Role.to_string p.role) p.name) l)
+  in
+  let create =
+    cmd "create" ~doc:"Create a project (server admins)."
+    @@ let+ c = common
+       and+ pid = Arg.(required & pos 0 (some string) None & info [] ~docv:"ID")
+       and+ name = Arg.(required & opt (some string) None & info [ "name" ] ~docv:"NAME") in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = ok (C.create_project client ~id:pid ~name) in
+           Printf.printf "created project %s\n" p.id)
+  in
+  let show =
+    cmd "show" ~doc:"Show the current project."
+    @@ let+ c = common in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = ok (C.project client (project c)) in
+           if c.json then print_json (Project_info.to_json p)
+           else begin
+             Printf.printf "%s (%s), your role: %s, revision %s\n" p.id p.name (Role.to_string p.role)
+               (Option.value p.revision ~default:"-");
+             if p.problems <> [] then begin
+               print_endline "The store is read-only until these problems are fixed:";
+               List.iter (fun s -> print_endline ("  " ^ s)) p.problems
+             end
+           end)
+  in
+  Cmd.group (Cmd.info "project" ~doc:"Manage projects.") [ ls; create; show ]
+
+let member_cmds =
+  let ls =
+    cmd "ls" ~doc:"List the members of the project."
+    @@ let+ c = common in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let l = ok (C.members client (project c)) in
+           if c.json then print_json (J.list Member.to_json l)
+           else List.iter (fun (m : Member.t) -> Printf.printf "%-20s %s\n" (Handle.to_string m.handle) (Role.to_string m.role)) l)
+  in
+  let set =
+    cmd "set" ~doc:"Add a member or change their role (project admins)."
+    @@ let+ c = common
+       and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE")
+       and+ role = Arg.(required & pos 1 (some (enum [ ("viewer", Role.Viewer); ("member", Role.Member); ("admin", Role.Admin) ])) None & info [] ~docv:"ROLE") in
+       run @@ fun () ->
+       with_client c (fun client -> ignore (ok (C.set_member client (project c) (parse_handle h) role)))
+  in
+  let rm =
+    cmd "rm" ~doc:"Remove a member (project admins)."
+    @@ let+ c = common and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE") in
+       run @@ fun () -> with_client c (fun client -> ok (C.remove_member client (project c) (parse_handle h)))
+  in
+  Cmd.group (Cmd.info "member" ~doc:"Manage project members.") [ ls; set; rm ]
+
+let principal_cmds =
+  let ls =
+    cmd "ls" ~doc:"List principals."
+    @@ let+ c = common in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let l = ok (C.principals client) in
+           if c.json then print_json (J.list Principal.to_json l)
+           else
+             List.iter
+               (fun (p : Principal.t) ->
+                 Printf.printf "%-20s %-6s %s%s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
+                   p.display_name
+                   (if p.disabled then " (disabled)" else ""))
+               l)
+  in
+  let add =
+    cmd "add" ~doc:"Add a principal (server admins)."
+    @@ let+ c = common
+       and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE")
+       and+ kind = Arg.(value & opt (enum [ ("human", Principal.Human); ("agent", Principal.Agent) ]) Principal.Human & info [ "kind" ] ~doc:"$(b,human) or $(b,agent).")
+       and+ name = Arg.(value & opt (some string) None & info [ "name" ] ~docv:"NAME" ~doc:"Display name.")
+       and+ sponsor = Arg.(value & opt (some string) None & info [ "sponsor" ] ~docv:"HANDLE" ~doc:"Human accountable for an agent.") in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p =
+            ok (C.add_principal client ~handle:(parse_handle h) ~kind ?display_name:name ?sponsor:(Option.map parse_handle sponsor) ())
+           in
+           Printf.printf "added %s\n" (Handle.to_string p.handle))
+  in
+  Cmd.group (Cmd.info "principal" ~doc:"Manage principals.") [ ls; add ]
+
+let token_cmds =
+  let for_ = Arg.(value & opt (some string) None & info [ "for" ] ~docv:"HANDLE" ~doc:"Principal (default: yourself).") in
+  let who client = function Some h -> parse_handle h | None -> me client in
+  let ls =
+    cmd "ls" ~doc:"List API tokens."
+    @@ let+ c = common and+ h = for_ in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let l = ok (C.tokens client (who client h)) in
+           if c.json then print_json (J.list Token_info.to_json l)
+           else
+             List.iter
+               (fun (t : Token_info.t) ->
+                 Printf.printf "%s  %s  %s%s\n" t.id (Timestamp.to_string t.created_at) t.name
+                   (match t.expires_at with Some e -> " (expires " ^ Timestamp.to_string e ^ ")" | None -> ""))
+               l)
+  in
+  let create =
+    cmd "create" ~doc:"Create an API token; it is printed once."
+    @@ let+ c = common and+ h = for_ and+ name = Arg.(value & opt (some string) None & info [ "name" ] ~docv:"NAME") in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let tid, secret = ok (C.create_token client (who client h) ?name ()) in
+           if c.json then print_json (J.obj J.[ "id" @: string tid; "token" @: string secret ]) else print_endline secret)
+  in
+  let revoke =
+    cmd "revoke" ~doc:"Revoke an API token."
+    @@ let+ c = common and+ h = for_ and+ tid = Arg.(required & pos 0 (some string) None & info [] ~docv:"TOKEN_ID") in
+       run @@ fun () -> with_client c (fun client -> ok (C.revoke_token client (who client h) tid))
+  in
+  Cmd.group (Cmd.info "token" ~doc:"Manage API tokens.") [ ls; create; revoke ]
+
+(* ---------- tasks ---------- *)
+
+let task_new =
+  cmd "new" ~doc:"Create a task (O1)."
+  @@ let+ c = common
+     and+ title = Arg.(required & opt (some string) None & info [ "t"; "title" ] ~docv:"TITLE")
+     and+ description = text_arg ~name:"description" ~doc:"Description (markdown, required)."
+     and+ owner = Arg.(value & opt (some string) None & info [ "owner" ] ~docv:"HANDLE" ~doc:"Owner (default: yourself).")
+     and+ parent = Arg.(value & opt (some string) None & info [ "parent" ] ~docv:"TASK")
+     and+ deps = Arg.(value & opt_all string [] & info [ "dep" ] ~docv:"TASK" ~doc:"Prerequisite (repeatable).")
+     and+ priority = Arg.(value & opt (some string) None & info [ "priority" ] ~docv:"P" ~doc:"p0 to p3.")
+     and+ labels = Arg.(value & opt_all string [] & info [ "label" ] ~docv:"LABEL")
+     and+ due = Arg.(value & opt (some string) None & info [ "due" ] ~docv:"DATE")
+     and+ acceptance = text_arg ~name:"acceptance" ~doc:"Acceptance criteria."
+     and+ watchers = Arg.(value & opt_all string [] & info [ "watcher" ] ~docv:"HANDLE")
+     and+ links = Arg.(value & opt_all string [] & info [ "link" ] ~docv:"REL=TARGET")
+     and+ fields = Arg.(value & opt_all string [] & info [ "set" ] ~docv:"KEY=VALUE") in
+     run @@ fun () ->
+     let description = match get_text description with Some d -> d | None -> usage "--description or --description-file is required" in
+     let acceptance = get_text acceptance in
+     with_client c (fun client ->
+         let p = project c in
+         let res s = ok (C.resolve client p s) in
+         let create =
+           Op.create ~id:(Id.of_string_exn "00000000") ~title ~description ?owner:(owner_of client owner)
+             ?parent:(Option.map res parent)
+             ~depends_on:(Id.Set.of_list (List.map res deps))
+             ?priority:(Option.map parse_priority priority)
+             ~labels:(Task.String_set.of_list labels) ?due:(Option.map parse_date due)
+             ~links:(List.map parse_link links) ?acceptance
+             ~watchers:(Handle.Set.of_list (List.map parse_handle watchers))
+             ~fields:(Task.String_map.of_seq (List.to_seq (List.map parse_kv fields)))
+             ()
+         in
+         let r = ok (C.create_task client p create) in
+         if c.json then print_write c r
+         else match r.task with Some v -> print_endline (Id.to_string v.task.id) | None -> ())
+
+let task_show =
+  cmd "show" ~doc:"Show a task."
+  @@ let+ c = common and+ t = task_arg () in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let p = project c in
+         let v = ok (C.task client p (ok (C.resolve client p t))) in
+         if c.json then print_json (Task_view.to_json v) else Render.show v)
+
+let list_filter_t =
+  let+ under = Arg.(value & opt (some string) None & info [ "under" ] ~docv:"TASK" ~doc:"Only tasks below $(docv).")
+  and+ owner = Arg.(value & opt (some string) None & info [ "owner" ] ~docv:"HANDLE" ~doc:"Only tasks owned by $(docv) ($(b,me) for yourself).")
+  and+ status = Arg.(value & opt (some (enum [ ("todo", "todo"); ("in_progress", "in_progress"); ("done", "done"); ("cancelled", "cancelled") ])) None & info [ "status" ] ~doc:"Effective status.")
+  and+ label = Arg.(value & opt (some string) None & info [ "label" ] ~docv:"LABEL")
+  and+ readiness =
+    Arg.(value & vflag None [ (Some "ready", info [ "ready" ] ~doc:"Only ready leaves."); (Some "blocked", info [ "blocked" ] ~doc:"Only blocked leaves."); (Some "broken", info [ "broken" ] ~doc:"Only leaves with a cancelled prerequisite.") ])
+  and+ leaf = Arg.(value & flag & info [ "leaves" ] ~doc:"Only leaf tasks.")
+  and+ open_ = Arg.(value & flag & info [ "open" ] ~doc:"Hide done and cancelled tasks.") in
+  fun client p ->
+    let f =
+      {
+        C.under = Option.map (fun s -> ok (C.resolve client p s)) under;
+        owner = owner_of client owner;
+        status;
+        label;
+        readiness;
+        leaf = (if leaf then Some true else None);
+        prefix = None;
+      }
+    in
+    let l = ok (C.tasks client p f) in
+    if open_ then List.filter (fun (v : Task_view.t) -> not (Eff.is_terminal v.effective_status)) l else l
+
+let task_ls =
+  cmd "ls" ~doc:"List tasks, sorted by priority."
+  @@ let+ c = common and+ filter = list_filter_t and+ tree = Arg.(value & flag & info [ "tree" ] ~doc:"Show as a tree.") in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let l = filter client (project c) in
+         if c.json then print_json (J.list Task_view.to_json l) else if tree then Render.tree l else Render.tasks l)
+
+let ready =
+  cmd "ready" ~doc:"List ready leaf tasks: by default, yours."
+  @@ let+ c = common
+     and+ owner = Arg.(value & opt (some string) None & info [ "owner" ] ~docv:"HANDLE")
+     and+ all = Arg.(value & flag & info [ "all" ] ~doc:"Whatever the owner.") in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let owner = if all then None else match owner_of client owner with Some h -> Some h | None -> Some (me client) in
+         let l = ok (C.tasks client (project c) { C.no_filter with readiness = Some "ready"; owner }) in
+         if c.json then print_json (J.list Task_view.to_json l) else Render.tasks l)
+
+let task_edit =
+  cmd "edit" ~doc:"Edit a task's fields (O2)."
+  @@ let+ c = common
+     and+ t = task_arg ()
+     and+ etag = etag_arg
+     and+ title = Arg.(value & opt (some string) None & info [ "t"; "title" ] ~docv:"TITLE")
+     and+ description = text_arg ~name:"description" ~doc:"New description."
+     and+ priority = Arg.(value & opt (some string) None & info [ "priority" ] ~docv:"P")
+     and+ labels = Arg.(value & opt (some string) None & info [ "labels" ] ~docv:"L1,L2" ~doc:"Replace the labels.")
+     and+ due = Arg.(value & opt (some string) None & info [ "due" ] ~docv:"DATE")
+     and+ no_due = Arg.(value & flag & info [ "no-due" ] ~doc:"Clear the due date.")
+     and+ acceptance = text_arg ~name:"acceptance" ~doc:"New acceptance criteria."
+     and+ no_acceptance = Arg.(value & flag & info [ "no-acceptance" ])
+     and+ watchers = Arg.(value & opt (some string) None & info [ "watchers" ] ~docv:"H1,H2" ~doc:"Replace the watchers.")
+     and+ links = Arg.(value & opt_all string [] & info [ "link" ] ~docv:"REL=TARGET" ~doc:"Replace the links (repeatable).")
+     and+ no_links = Arg.(value & flag & info [ "no-links" ])
+     and+ set = Arg.(value & opt_all string [] & info [ "set" ] ~docv:"KEY=VALUE")
+     and+ unset = Arg.(value & opt_all string [] & info [ "unset" ] ~docv:"KEY") in
+     run @@ fun () ->
+     let patch =
+       {
+         Op.title;
+         description = get_text description;
+         priority = Option.map parse_priority priority;
+         labels = Option.map (fun s -> Task.String_set.of_list (split_commas s)) labels;
+         due = (if no_due then Some None else Option.map (fun d -> Some (parse_date d)) due);
+         links = (if no_links then Some [] else if links = [] then None else Some (List.map parse_link links));
+         acceptance = (if no_acceptance then Some None else Option.map Option.some (get_text acceptance));
+         watchers = Option.map (fun s -> Handle.Set.of_list (List.map parse_handle (split_commas s))) watchers;
+         set_fields = List.map parse_kv set;
+         unset_fields = unset;
+       }
+     in
+     with_client c (fun client ->
+         let p = project c in
+         print_write c (ok (C.edit_task ?etag client p (ok (C.resolve client p t)) patch)))
+
+(* Commands of the form [coalesce task VERB TASK ...] producing a write. *)
+let task_write name ~doc extra f =
+  cmd name ~doc
+  @@ let+ c = common and+ t = task_arg () and+ etag = etag_arg and+ x = extra in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let p = project c in
+         let id = ok (C.resolve client p t) in
+         print_write c (ok (f client p ?etag id x)))
+
+let unit_t = Term.const ()
+let steal_t = Arg.(value & flag & info [ "steal" ] ~doc:"Take the task over even if someone else has it in progress.")
+let reason_t ~required =
+  if required then Arg.(required & opt (some string) None & info [ "reason" ] ~docv:"TEXT")
+  else Arg.(value & opt (some string) None & info [ "reason" ] ~docv:"TEXT") |> Term.map (fun x -> Option.value x ~default:"")
+
+let task_take = task_write "take" ~doc:"Become the owner of a task (O6)." steal_t (fun client p ?etag id steal -> C.assign ?etag client p id ~steal ())
+
+let task_assign =
+  task_write "assign" ~doc:"Assign a task to someone (O6)."
+    (let+ h = Arg.(required & pos 1 (some string) None & info [] ~docv:"HANDLE") and+ steal = steal_t in (h, steal))
+    (fun client p ?etag id (h, steal) -> C.assign ?etag client p id ~owner:(parse_handle h) ~steal ())
+
+let task_start = task_write "start" ~doc:"Start a task you own (O5)." unit_t (fun client p ?etag id () -> C.start ?etag client p id)
+
+let task_done =
+  task_write "done" ~doc:"Complete a task you own (O7)."
+    (let+ force = Arg.(value & flag & info [ "force" ] ~doc:"Complete even if prerequisites are not done (requires --reason).")
+     and+ reason = Arg.(value & opt (some string) None & info [ "reason" ] ~docv:"TEXT") in
+     (force, reason))
+    (fun client p ?etag id (force, reason) -> C.complete ?etag client p id ~force ?reason ())
+
+let task_reopen =
+  task_write "reopen" ~doc:"Reopen a done task (O8)." (reason_t ~required:true) (fun client p ?etag id reason -> C.reopen ?etag client p id ~reason)
+
+let task_cancel =
+  task_write "cancel" ~doc:"Cancel a task and everything below it (O9)." (reason_t ~required:true)
+    (fun client p ?etag id reason -> C.cancel ?etag client p id ~reason)
+
+let task_delete = task_write "delete" ~doc:"Delete a task created by mistake (O10)." unit_t (fun client p ?etag id () -> C.delete_task ?etag client p id)
+
+let task_move =
+  task_write "move" ~doc:"Move a task under another one, or to the root (O3)."
+    (let+ parent = Arg.(value & opt (some string) None & info [ "parent" ] ~docv:"TASK")
+     and+ root = Arg.(value & flag & info [ "root" ]) in
+     (parent, root))
+    (fun client p ?etag id (parent, root) ->
+      match (parent, root) with
+      | Some s, false -> C.move ?etag client p id (Some (ok (C.resolve client p s)))
+      | None, true -> C.move ?etag client p id None
+      | _ -> usage "give exactly one of --parent and --root")
+
+let task_context =
+  cmd "context" ~doc:"Everything needed to take over a task, as one markdown document (SPEC §5.3)."
+  @@ let+ c = common and+ t = task_arg () and+ inline = Arg.(value & flag & info [ "inline" ] ~doc:"Inline small text artifacts.") in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let p = project c in
+         let ctx = ok (C.context ~inline client p (ok (C.resolve client p t))) in
+         if c.json then print_json (Context.to_json ctx) else Render.context ctx)
+
+let task_cmds =
+  Cmd.group (Cmd.info "task" ~doc:"Create, inspect and update tasks.")
+    [ task_new; task_show; task_ls; task_edit; task_move; task_take; task_assign; task_start; task_done; task_reopen; task_cancel; task_delete; task_context ]
+
+let dep_cmds =
+  let mk name ~doc f =
+    cmd name ~doc
+    @@ let+ c = common and+ d = task_arg ~docv:"DEPENDENT" () and+ q = task_arg ~pos:1 ~docv:"PREREQUISITE" () in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = project c in
+           print_write c (ok (f client p ~dependent:(ok (C.resolve client p d)) ~prereq:(ok (C.resolve client p q)))))
+  in
+  Cmd.group (Cmd.info "dep" ~doc:"Manage dependencies (O4).")
+    [ mk "add" ~doc:"DEPENDENT can only complete after PREREQUISITE." C.dep_add; mk "rm" ~doc:"Remove a dependency." C.dep_rm ]
+
+(* ---------- log ---------- *)
+
+let log =
+  cmd "log" ~doc:"Show a task's timeline (entries and changes), or the project's entries."
+  @@ let+ c = common and+ t = target_arg () in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let p = project c in
+         match resolve_target client p t with
+         | Entry.Task id ->
+             let l = ok (C.timeline client p id) in
+             if c.json then print_json (J.list Timeline.to_json l) else List.iter Render.timeline_item l
+         | Entry.Project ->
+             let l = ok (C.entries client p Entry.Project) in
+             if c.json then print_json (J.list Entry_json.to_json l) else List.iter Render.entry l)
+
+let post =
+  cmd "post" ~doc:"Append an entry to a task's or the project's log (SPEC §5.1)."
+  @@ let+ c = common
+     and+ t = target_arg ()
+     and+ kind =
+       Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note), $(b,decision), $(b,handoff) or $(b,message).")
+     and+ body = text_arg ~name:"body" ~doc:"Entry text (markdown)." in
+     run @@ fun () ->
+     let body = match get_text body with Some b -> b | None -> usage "--body or --body-file is required" in
+     with_client c (fun client ->
+         let p = project c in
+         print_revision c (ok (C.post client p (resolve_target client p t) kind body)))
+
+let artifact_cmds =
+  let path_t = Arg.(required & pos 1 (some string) None & info [] ~docv:"PATH") in
+  let ls =
+    cmd "ls" ~doc:"List artifacts."
+    @@ let+ c = common and+ t = target_arg () in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = project c in
+           let l = ok (C.artifacts client p (resolve_target client p t)) in
+           if c.json then print_json (J.list J.string l) else List.iter print_endline l)
+  in
+  let get =
+    cmd "get" ~doc:"Print an artifact (or save it with -o)."
+    @@ let+ c = common and+ t = target_arg () and+ path = path_t
+       and+ out = Arg.(value & opt (some string) None & info [ "o"; "output" ] ~docv:"FILE") in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = project c in
+           let content = ok (C.artifact client p (resolve_target client p t) path) in
+           match out with
+           | Some f -> Out_channel.with_open_bin f (fun oc -> Out_channel.output_string oc content)
+           | None -> print_string content)
+  in
+  let put =
+    cmd "put" ~doc:"Create or replace an artifact from FILE ($(b,-) or nothing: stdin)."
+    @@ let+ c = common and+ t = target_arg () and+ path = path_t
+       and+ file = Arg.(value & pos 2 string "-" & info [] ~docv:"FILE") in
+       run @@ fun () ->
+       let content = read_text file in
+       with_client c (fun client ->
+           let p = project c in
+           print_revision c (ok (C.put_artifact client p (resolve_target client p t) path content)))
+  in
+  let rm =
+    cmd "rm" ~doc:"Remove an artifact."
+    @@ let+ c = common and+ t = target_arg () and+ path = path_t in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = project c in
+           print_revision c (ok (C.remove_artifact client p (resolve_target client p t) path)))
+  in
+  Cmd.group (Cmd.info "artifact" ~doc:"Manage artifacts (SPEC §5.2).") [ ls; get; put; rm ]
+
+(* ---------- inbox ---------- *)
+
+let inbox_list =
+  let+ c = common
+  and+ wait = Arg.(value & opt (some int) None & info [ "wait" ] ~docv:"SECONDS" ~doc:"Wait up to $(docv) (at most 300) for a notification.")
+  and+ all = Arg.(value & flag & info [ "all-projects" ] ~doc:"Do not restrict to the current project.") in
+  run @@ fun () ->
+  with_client c (fun client ->
+      let project = if all then None else c.conf.project in
+      let l = ok (C.inbox ?project ?wait client) in
+      if c.json then print_json (J.list Notification.to_json l) else List.iter Render.notification l)
+
+let inbox_cmds =
+  let ack =
+    cmd "ack" ~doc:"Acknowledge (and delete) notifications."
+    @@ let+ c = common
+       and+ ids = Arg.(value & pos_all string [] & info [] ~docv:"ID")
+       and+ all = Arg.(value & flag & info [ "all" ]) in
+       run @@ fun () ->
+       let which = match (ids, all) with [], true -> `All | _ :: _, false -> `Ids ids | _ -> usage "give notification ids or --all" in
+       with_client c (fun client ->
+           let n = ok (C.ack client which) in
+           if c.json then print_json (J.obj J.[ "acked" @: int n ]) else Printf.printf "%d acknowledged\n" n)
+  in
+  Cmd.group ~default:inbox_list (Cmd.info "inbox" ~doc:"List your notifications (and acknowledge them).") [ ack ]
+
+(* ---------- serve, admin ---------- *)
+
+let data_t = Arg.(required & opt (some string) None & info [ "data" ] ~docv:"DIR" ~doc:"Server data directory.")
+
+let serve =
+  cmd "serve" ~doc:"Run the server."
+  @@ let+ data = data_t
+     and+ listen = Arg.(value & opt string "127.0.0.1:7777" & info [ "listen" ] ~docv:"HOST:PORT") in
+     run @@ fun () ->
+     let host, port =
+       match String.rindex_opt listen ':' with
+       | Some i -> (
+           ( String.sub listen 0 i,
+             match int_of_string_opt (String.sub listen (i + 1) (String.length listen - i - 1)) with
+             | Some p -> p
+             | None -> usage "invalid port in %s" listen ))
+       | None -> usage "expected HOST:PORT"
+     in
+     try Eio_main.run (fun env -> Coalesce_server.Http_server.run env ~data ~host ~port)
+     with Coalesce_server.Datadir.Locked m -> die 1 "%s" m
+
+let admin_cmds =
+  let init =
+    cmd "init" ~doc:"Create a data directory and its first server admin; prints an API token."
+    @@ let+ data = data_t
+       and+ h = Arg.(required & opt (some string) None & info [ "handle" ] ~docv:"HANDLE")
+       and+ name = Arg.(value & opt string "" & info [ "name" ] ~docv:"NAME") in
+       run @@ fun () ->
+       let secret = Coalesce_server.Http_server.admin_init ~data ~handle:(parse_handle h) ~display_name:name in
+       print_endline secret
+  in
+  let validate =
+    cmd "validate" ~doc:"Check a project's store for problems (SPEC §8.4); exit code 5 if any."
+    @@ let+ data = data_t and+ pid = Arg.(required & opt (some string) None & info [ "project" ] ~docv:"PROJECT") in
+       run @@ fun () ->
+       Eio_main.run @@ fun env ->
+       let dd = Coalesce_server.Datadir.v data in
+       let git = Coalesce_store.Git.v (Eio.Stdenv.process_mgr env) ~git_dir:(Coalesce_server.Datadir.store_dir dd pid) in
+       let store = Coalesce_store.Store.open_ git ~branch:"coalesce" in
+       match Coalesce_store.Store.problems (Coalesce_store.Store.snapshot store) with
+       | [] -> print_endline "ok"
+       | ps ->
+           List.iter print_endline ps;
+           raise (Exit_with 5)
+  in
+  Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; validate ]
+
+let main =
+  Cmd.group
+    (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
+       ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
+    [
+      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; task_cmds; dep_cmds; ready; log;
+      post; artifact_cmds; inbox_cmds; serve; admin_cmds;
+    ]
+
+let () = exit (Cmd.eval' main)

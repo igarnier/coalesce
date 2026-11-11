@@ -1,6 +1,6 @@
 # Coalesce — Specification
 
-Status: draft v0.4 (2026-11-11)
+Status: draft v0.5 (2026-11-11)
 
 Coalesce is a server that tracks the work of software and other engineering
 projects. Work is a hierarchy of tasks, plus dependency constraints between
@@ -579,30 +579,39 @@ rename it over the old one.
   | 6 | authentication or permission |
   | 7 | server unreachable |
 
-Command sketch:
+Commands. Options such as `--project`, `--server`, `--token` and `--json`
+follow the subcommand. A log `TARGET` is a task id or prefix, or the word
+`project`, which can never be an id because ids contain no `o`.
 ```
-coalesce task new --title T [--owner H] [--parent ID] [--dep ID]… (--description … | --description-file …)
-coalesce task show ID
-coalesce task ls [--under ID] [--owner H] [--status S] [--label L] [--ready|--blocked|--broken]
-coalesce task edit ID [--title …] [--owner …] [--set key=value]… [--unset key]…
-coalesce task move ID (--parent ID | --root)
-coalesce task take ID [--steal] ; coalesce task assign ID HANDLE [--steal]
-coalesce task start ID
-coalesce task done ID [--force --reason R]
-coalesce task reopen ID --reason R
-coalesce task cancel ID --reason R
-coalesce task delete ID
-coalesce task context ID
-coalesce dep add|rm DEPENDENT PREREQ
-coalesce log ID|--project                         # timeline
-coalesce post ID|--project --kind note|decision|handoff|message (--body … | --body-file …)
-coalesce artifact ls|get|put|rm ID|--project PATH [FILE]
-coalesce ready [--owner H]                        # ready leaves, defaults to self
-coalesce inbox [--wait [--timeout 60s]] ; coalesce inbox ack NOTIF_ID…|--all
-coalesce project ls|show ; coalesce member add|rm|ls (admin)
-coalesce revert REVISION (admin)
-coalesce serve ; coalesce admin init|validate|principal …|token …
+coalesce login --server URL --token TOKEN [--project P]   # check and save to the config file
+coalesce whoami
+coalesce project ls | create ID --name NAME | show
+coalesce member ls | set HANDLE ROLE | rm HANDLE
+coalesce principal ls | add HANDLE [--kind human|agent] [--name N] [--sponsor H]
+coalesce token ls | create [--name N] | revoke ID          # [--for HANDLE]
+coalesce task new -t TITLE (--description S | --description-file F|-) [--owner H] [--parent T]
+                  [--dep T]… [--priority P] [--label L]… [--due DATE] [--acceptance S]
+                  [--watcher H]… [--link REL=TARGET]… [--set K=V]…
+coalesce task show T | context T [--inline]
+coalesce task ls [--tree] [--under T] [--owner H|me] [--status S] [--label L]
+                 [--ready|--blocked|--broken] [--leaves] [--open]
+coalesce task edit T [--title] [--description…] [--priority] [--labels L1,L2] [--due D|--no-due]
+                 [--acceptance…|--no-acceptance] [--watchers H1,H2] [--link…|--no-links]
+                 [--set K=V]… [--unset K]…
+coalesce task move T (--parent T | --root)
+coalesce task take T [--steal] | assign T HANDLE [--steal] | start T
+coalesce task done T [--force --reason R] | reopen T --reason R | cancel T --reason R | delete T
+coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
+coalesce ready [--owner H | --all]                         # ready leaves, yours by default
+coalesce log TARGET                                        # timeline of a task, or project entries
+coalesce post TARGET [--kind note|decision|handoff|message] (--body S | --body-file F|-)
+coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
+coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
+coalesce serve --data DIR [--listen HOST:PORT]             # port 0 picks a free port
+coalesce admin init --data DIR --handle H [--name N]       # prints the first admin's token
+coalesce admin validate --data DIR --project P             # exit code 5 if the store has problems
 ```
+Write commands accept `--if-match ETAG`.
 
 ### 10.2 Web UI (v1)
 - Login and project list.

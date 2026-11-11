@@ -64,6 +64,7 @@ let run env ~data ~host ~port =
   let app = make_app env dd in
   Eio.Switch.run @@ fun sw ->
   let socket = listen env ~sw ~host ~port in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> port in
   log "serving %s on http://%s:%d (API %s)" data host port V1.prefix;
   serve env ~sw app socket
 

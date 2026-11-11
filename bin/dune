@@ -1,4 +1,12 @@
 (executable
  (public_name coalesce)
  (name main)
- (libraries coalesce.core))
+ (libraries
+  coalesce.core
+  coalesce.api
+  coalesce.store
+  coalesce.server
+  coalesce.client
+  cmdliner
+  eio_main
+  otoml))
