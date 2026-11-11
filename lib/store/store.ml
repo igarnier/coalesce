@@ -133,6 +133,74 @@ let advance git snap commit =
     diff
   |> fun (snap, added) -> (rechecked snap, List.rev added)
 
+(* ---------- Pushes (SPEC §8.4) ---------- *)
+
+(* The pre-receive hook only hands the ref updates over to
+   [coalesce admin pre-receive], which calls [check_push]. *)
+let hook_script ~exe ~branch =
+  Printf.sprintf
+    "#!/bin/sh\n\
+     # Installed by coalesce (SPEC 8.4): rejects pushes that would break the\n\
+     # store's invariants. Generated: rewritten whenever the server opens this store.\n\
+     exec %s admin pre-receive --branch %s\n"
+    (Filename.quote exe) (Filename.quote branch)
+
+(** Install (or update) the pre-receive hook of a bare repository, running
+    the coalesce executable [exe]. Also sets [core.hooksPath] in the
+    repository's own configuration, so that a [core.hooksPath] in the
+    configuration of the user running git cannot disable the hook. *)
+let install_hook (git : Git.t) ~exe ~branch =
+  let exe = if Filename.is_relative exe then Filename.concat (Sys.getcwd ()) exe else exe in
+  let hooks = Filename.concat git.git_dir "hooks" in
+  (try Unix.mkdir hooks 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+  let path = Filename.concat hooks "pre-receive" in
+  let content = hook_script ~exe ~branch in
+  let current = try Some (In_channel.with_open_bin path In_channel.input_all) with Sys_error _ -> None in
+  if current <> Some content then begin
+    (* Replaced atomically: a push may be running the old hook. *)
+    let tmp = path ^ ".tmp" in
+    Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o755 tmp (fun oc ->
+        Out_channel.output_string oc content);
+    Unix.chmod tmp 0o755;
+    Unix.rename tmp path
+  end;
+  if Git.get_config git "core.hooksPath" <> Some "hooks" then Git.set_config git "core.hooksPath" "hooks"
+
+let is_zero_oid s = s <> "" && String.for_all (( = ) '0') s
+
+(** Ref updates [(old, new, ref)] read from a pre-receive hook's input. *)
+let parse_push_input s =
+  String.split_on_char '\n' s
+  |> List.filter_map (fun line ->
+         match String.split_on_char ' ' (String.trim line) with
+         | [ old_; new_; ref_name ] -> Some (old_, new_, ref_name)
+         | _ -> None)
+
+(** Reasons to reject a push made of [updates] (empty: accept it). Only the
+    store branch may be pushed; it must move forward (no deletion, no forced
+    update), and its new head must have no problems: no unparseable file and
+    no broken invariant I1-I8. Within a pre-receive hook, [git] must be
+    created with [~quarantine:true] to see the pushed objects. *)
+let check_push git ~branch updates =
+  let branch_ref = Git.branch_ref branch in
+  List.concat_map
+    (fun (old_, new_, ref_name) ->
+      if ref_name <> branch_ref then
+        [ Printf.sprintf "%s: only %s can be pushed to this repository" ref_name branch_ref ]
+      else if is_zero_oid new_ then [ Printf.sprintf "%s: the store branch cannot be deleted" ref_name ]
+      else if (not (is_zero_oid old_)) && not (Git.is_ancestor git ~ancestor:old_ new_) then
+        [ Printf.sprintf "%s: not a fast-forward of %s; merge or rebase, then push again" ref_name old_ ]
+      else
+        match load_snapshot git new_ with
+        | Error e -> [ e ]
+        | Ok snap ->
+            List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) snap.parse_errors
+            @ List.map
+                (fun v ->
+                  Format.asprintf "%s %s: %a" (Validate.invariant v) (Validate.code v) Validate.pp_violation v)
+                (Validate.violations snap.state))
+    updates
+
 (* ---------- Stores ---------- *)
 
 type t = {
@@ -164,9 +232,11 @@ let open_ git ~branch =
           { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap }
       | Error e -> raise (Invalid_store e))
 
-(** Create a bare repository holding an empty project. *)
-let init mgr ~git_dir ~branch (project : Project_file.t) ~actor =
+(** Create a bare repository holding an empty project. With [hook_exe],
+    install the pre-receive hook running that coalesce executable. *)
+let init ?hook_exe mgr ~git_dir ~branch (project : Project_file.t) ~actor =
   let git = Git.init_bare mgr ~git_dir ~branch in
+  Option.iter (fun exe -> install_hook git ~exe ~branch) hook_exe;
   let date = Timestamp.to_string (now ()) in
   let tree = Git.write_tree git ~base:None [ (Layout.project_file, Some (Project_file.print project)) ] in
   let commit =

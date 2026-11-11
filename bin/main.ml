@@ -680,7 +680,28 @@ let admin_cmds =
            List.iter print_endline ps;
            raise (Exit_with 5)
   in
-  Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; validate ]
+  let pre_receive =
+    cmd "pre-receive"
+      ~doc:
+        "Validate the ref updates of a push, read from standard input (SPEC §8.4); exits non-zero to \
+         reject the push. Run by the pre-receive hook the server installs in each store."
+    @@ let+ branch = Arg.(value & opt string "coalesce" & info [ "branch" ] ~docv:"BRANCH")
+       and+ git_dir =
+         Arg.(value & opt (some string) None & info [ "git-dir" ] ~docv:"DIR" ~doc:"Repository (default: $(b,GIT_DIR), or the current directory).")
+       in
+       run @@ fun () ->
+       let git_dir = match git_dir with Some d -> d | None -> Option.value (Sys.getenv_opt "GIT_DIR") ~default:"." in
+       let updates = Coalesce_store.Store.parse_push_input (In_channel.input_all stdin) in
+       Eio_main.run @@ fun env ->
+       let git = Coalesce_store.Git.v ~quarantine:true (Eio.Stdenv.process_mgr env) ~git_dir in
+       match Coalesce_store.Store.check_push git ~branch updates with
+       | [] -> ()
+       | reasons ->
+           prerr_endline "coalesce: push rejected (SPEC §8.4):";
+           List.iter (fun r -> prerr_endline ("  " ^ r)) reasons;
+           raise (Exit_with 5)
+  in
+  Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; validate; pre_receive ]
 
 let main =
   Cmd.group
