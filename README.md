@@ -2,7 +2,11 @@
 
 Hierarchical task tracking with dependencies, for software and other
 engineering projects. All state is versioned in git. See [SPEC.md](SPEC.md)
-for the specification and [ROADMAP.md](ROADMAP.md) for progress.
+for the specification.
+
+This project is tracked in coalesce itself (project `coalesce`): run
+`coalesce task ls --tree --open` to see what is left. Agents: see
+[CLAUDE.md](CLAUDE.md).
 
 ## Development setup
 
@@ -17,3 +21,24 @@ dune build @runtest                      # build and test
 Dependency versions are pinned in `coalesce.opam.locked`. After changing
 dependencies in `dune-project`, run `UNLOCKED=1 scripts/bootstrap.sh`, then
 `scripts/lock.sh`, and commit both opam files.
+
+## Running a server
+
+```sh
+dune install                                          # puts coalesce in ./_opam/bin
+coalesce admin init --data ~/.local/share/coalesce --handle you --name "You"   # prints a token
+coalesce serve --data ~/.local/share/coalesce --listen 127.0.0.1:7777
+coalesce login --server http://127.0.0.1:7777 --token TOKEN
+coalesce project create myproject --name "My project"
+coalesce login --server http://127.0.0.1:7777 --token TOKEN --project myproject
+coalesce task new -t "First task" --description "What to do"
+coalesce ready
+```
+
+Agents get their own principal and token:
+
+```sh
+coalesce principal add some-agent --kind agent --sponsor you
+coalesce member set some-agent member
+coalesce token create --for some-agent    # give this to the agent (COALESCE_TOKEN)
+```

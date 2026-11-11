@@ -1,0 +1,30 @@
+# Working on coalesce
+
+Work on this repository is tracked in coalesce itself: project `coalesce` on
+the local server `http://127.0.0.1:7777` (systemd user service
+`coalesce.service`, data in `~/.local/share/coalesce`). There is no roadmap
+file: the tasks are the roadmap.
+
+## As an agent
+
+Act as the `claude` principal, never with the human's token: prefix every
+command with `COALESCE_CONFIG=.coalesce/agent.toml` (gitignored, holds the
+token, server and project). The binary is `_opam/bin/coalesce`.
+
+1. `coalesce ready` lists your ready tasks; `coalesce inbox` your notifications.
+2. Before working on a task, read `coalesce task context ID --inline`.
+   If someone else owns it, `coalesce task take ID` first; then `task start ID`.
+3. Log as you go: `coalesce post ID --kind note|decision --body …`.
+   Before stopping mid-task, post a `--kind handoff` entry (State / Next steps /
+   Pitfalls) so anyone can take over.
+4. `coalesce task done ID` once the acceptance criteria hold. Record follow-ups
+   as tasks (`task new --parent … --dep …`) rather than in prose.
+5. Option values that start with `-` (markdown lists) need the `--opt=value`
+   form.
+
+## Development
+
+- Setup and tests: see README.md (`scripts/bootstrap.sh`, `dune build @runtest`).
+- SPEC.md is the source of truth: change it together with the code.
+- After changing the server or CLI: `dune install`, then
+  `systemctl --user restart coalesce`.
