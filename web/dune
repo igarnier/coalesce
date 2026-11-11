@@ -1,0 +1,22 @@
+; Web UI (SPEC §10.2, §12.2). For now: the ocaml-vdom spike (task yr0x6yak).
+; The update/view logic is a pure library, unit-tested natively in test/web;
+; main.ml is the browser entry point, compiled to main.bc.js and loaded by
+; index.html.
+
+(library
+ (name coalesce_web)
+ (modules task_list)
+ (libraries coalesce.core coalesce.api vdom.base))
+
+(executable
+ (name main)
+ (modules main)
+ (modes js)
+ (libraries coalesce_web coalesce.core coalesce.api vdom ojs))
+
+; Put index.html next to main.bc.js in _build/default/web, on `dune build`.
+
+(rule
+ (alias all)
+ (deps index.html)
+ (action (progn)))
