@@ -1,0 +1,532 @@
+# Coalesce — Specification
+
+Status: draft v0.2 (2026-11-11)
+
+Coalesce is a server that tracks the work of software and other engineering
+projects. Work is a hierarchy of tasks, plus dependency constraints between
+tasks. People use it through a web UI. Agents and scripts use it through a
+non-interactive CLI. All project state is stored as plain files in git.
+
+Sections marked *(non-normative)* are suggestions. Everything else is a
+requirement.
+
+---
+
+## 0. Terminology
+
+| Term | Meaning |
+|---|---|
+| **Principal** | An authenticated identity: a human or an agent. |
+| **Project** | A unit of work hosted by the server. It has its own store, members and tasks. |
+| **Store** | The versioned state of one project: a git branch holding the files described in §7. |
+| **Revision** | A commit on the store branch. A revision is the whole project state at one point in time. |
+| **Task** | A node in a project's task forest (§3). |
+| **Leaf / internal task** | A task with no children / with at least one child. |
+| **Prerequisite / dependent** | If `B ∈ depends_on(A)`, then B is a prerequisite of A and A is a dependent of B. |
+| **Entry** | An append-only item in a task's or project's log (§5). |
+| **Artifact** | A mutable file attached to a task or project (§5). |
+| **Event** | A fact computed from the difference between two revisions (§6). |
+| **Notification** | An event delivered to one principal's inbox (§6). |
+
+---
+
+## 1. Principals, authentication, authorization
+
+The design supports several users from the start. A single-user deployment is
+just a server with one human principal.
+
+### 1.1 Principals
+Principals belong to the server, not to a project. A principal has:
+- `handle`: matches `[a-z][a-z0-9-]{1,31}`. It is unique, immutable, and never reused, even after the principal is disabled.
+- `kind`: `human` or `agent`.
+- `display_name`.
+- `sponsor`: agents only. The human principal accountable for the agent.
+- `disabled`: boolean.
+
+### 1.2 Credentials
+- **Humans:** password, hashed with argon2id. A login creates a web session: a cookie that is HttpOnly and SameSite=Strict, with CSRF protection on mutating requests. OIDC/SSO is planned for later; see §11.
+- **API tokens:**
+  - 256 random bits, shown once at creation and stored hashed.
+  - Each token belongs to one principal.
+  - Optional: an expiry, a restriction to a set of projects, and a role cap.
+  - Agents authenticate with tokens only.
+- **TLS:** multi-user deployments are expected to run behind TLS. The server terminates TLS itself or sits behind a reverse proxy.
+- **Bootstrap:** `coalesce admin init` creates the first server-admin principal and prints a token.
+
+### 1.3 Authorization
+- A principal holds one **project role**: `viewer < member < admin`.
+  - `viewer`: read everything in the project, including its inbox-relevant data.
+  - `member`: every task, entry and artifact operation (§4).
+  - `admin`: member rights, plus managing project membership, project configuration, and `revert` (§8.5).
+- A **server admin** flag allows managing principals and projects.
+- Every principal named in a task (`owner`, `watchers`) must be a member or admin of the project when the write happens.
+
+---
+
+## 2. Projects and stores
+
+- One server hosts any number of projects.
+- A project has:
+  - `id`: a slug, unique on the server.
+  - `name`.
+  - members with roles.
+  - a store.
+- **Authoritative store:** a bare git repository managed by the server, plus a branch (default `coalesce`). The server never checks out a working tree. It reads and writes git objects and refs directly (§8).
+- **Single source of truth:** the server's repository is the only authoritative copy. No other repository is ever merged back into it automatically; the only way in is a validated push to it (§8.4).
+- **Optional read-only mirror:** after each new revision, the server pushes the branch to a configured remote. A diverging mirror is overwritten, never merged. This supports two layouts:
+  - a separate repository dedicated to the task store;
+  - an orphan branch (e.g. `coalesce`) in the project's code repository's remote.
+- **Cross-project dependencies:** not supported in v1.
+
+---
+
+## 3. Task model
+
+### 3.1 Fields
+
+| Field | Type | Required | Set by | Notes |
+|---|---|---|---|---|
+| `id` | 8-char lowercase Crockford base32 | yes | server | Immutable. Generated at random, not sequentially, so tasks created on different branches don't collide. Stored as the task's directory name (§7). |
+| `title` | string, one line, 1–200 chars | yes | user | |
+| `description` | markdown, non-empty | yes | user | Stored as the body of `task.md`. |
+| `owner` | principal handle | yes | user | The principal working on the task, or who will. Defaults to the creator. Any member can take ownership (O6). |
+| `parent` | task id | no | user | Absent means the task is a root. |
+| `depends_on` | set of task ids | no | user | Prerequisites. Siblings have no other order; use dependencies to express one. |
+| `status` | see §3.2 | yes | server (via ops) | |
+| `priority` | `p0`…`p3` | no | user | Default `p2`. |
+| `labels` | set of strings `[a-z0-9:/._-]+` | no | user | |
+| `due` | ISO-8601 date | no | user | |
+| `links` | list of `{rel, target}` | no | user | `rel` is one of `commit`, `pr`, `issue`, `file`, `url`, `other`. |
+| `acceptance` | markdown | no | user | Completion criteria. |
+| `watchers` | set of principal handles | no | user | |
+| `fields` | map string → string | no | user | Free key-value pairs. Keys match `[a-z0-9_.-]+`. |
+| `created_at`, `created_by` | timestamp, handle | yes | server | Immutable. |
+| `closed_at`, `closed_by` | timestamp, handle | iff closed | server | |
+| `close_reason` | string | iff cancelled, or completed with force | user | |
+| `cancelled_via` | task id | no | server | Set on descendants that were cancelled because an ancestor was cancelled. |
+| `forced_over` | set of task ids | no | server | Prerequisites that were unsatisfied when the task was force-completed. |
+
+Timestamps are UTC, RFC 3339.
+
+### 3.2 Stored status
+
+- **Leaf:** `todo | in_progress | done | cancelled`.
+- **Internal task:** `open | cancelled`. An internal task's completion is never stored; it is derived (§3.3).
+
+When the shape of the tree changes, stored statuses convert as follows:
+- **A leaf gains its first child:**
+  - from `todo` or `in_progress`, it becomes `open`;
+  - from `done` or `cancelled`, the operation is rejected. A `done` leaf must be reopened first.
+- **An internal task loses its last child:**
+  - from `open`, it becomes `todo`;
+  - from `cancelled`, it stays `cancelled`.
+
+### 3.3 Effective status `eff(X)`
+
+1. If X's stored status is `cancelled`, then `cancelled`.
+2. Otherwise, if X is a leaf, its stored status.
+3. Otherwise X is internal and not cancelled. Look at the effective statuses of its children:
+   - all `done` or `cancelled`, with at least one `done` → `done`;
+   - all `cancelled` → `cancelled`;
+   - at least one `in_progress` or `done` → `in_progress`;
+   - otherwise → `todo`.
+
+`done` and `cancelled` are **terminal**. Effective status is never written to the store.
+
+### 3.4 Effective prerequisites and readiness
+
+A dependency attached to a task applies to everything below it:
+```
+prereqs(L) = ⋃ { depends_on(A) | A ∈ ancestors_or_self(L) }
+```
+
+Each `P ∈ prereqs(L)` is in one of three states:
+- **satisfied** if `eff(P) = done`;
+- **broken** if `eff(P) = cancelled`;
+- **pending** otherwise.
+
+A non-terminal leaf has a **readiness**, which is independent of its status:
+- **ready**: every prerequisite is satisfied;
+- **broken**: at least one prerequisite is broken. A broken edge blocks until the owner rewires the edge, removes it, cancels the dependent, or force-completes it;
+- **blocked**: otherwise.
+
+A dependency on an internal task P is satisfied exactly when P's derived status is `done`. That is, it waits on every leaf under P.
+
+### 3.5 Constraint graph
+
+Each task X becomes two nodes:
+- `gate(X)`: "every prerequisite of X and of its ancestors is satisfied";
+- `end(X)`: "X is complete".
+
+An edge `u → v` reads "u cannot happen before v". The edges are:
+- `end(L) → gate(L)` for every leaf L;
+- `end(X) → end(c)` for every child c of X;
+- `gate(c) → gate(X)` for every child c of X;
+- `gate(X) → end(Y)` for every `Y ∈ depends_on(X)`.
+
+The graph is built over **all** tasks, terminal ones included. Its size is
+linear in the number of tasks plus the number of edges.
+
+### 3.6 Invariants
+
+The store must satisfy these at every revision. Writes that would break them
+are rejected (§8.4).
+
+- **I1** — Every task has the required fields, well-formed per §3.1.
+- **I2** — Every `parent` and `depends_on` reference resolves to an existing task in the same project. No task depends on itself.
+- **I3** — The parent relation is acyclic, so the tasks form a forest.
+- **I4** — The constraint graph (§3.5) is acyclic. Consequence: a dependency between a task and one of its ancestors or descendants is always rejected. The server reports this case with its own error code, `dep_ancestry`.
+- **I5** — The stored status matches the task's kind (§3.2).
+- **I6** — Every task below a task stored `cancelled` is stored `cancelled` or `done`.
+- **I7** — `closed_at` and `closed_by` are present exactly when the stored status is `done` or `cancelled`.
+- **I8** — Every stored-`cancelled` task has a `close_reason`. So does every task with a non-empty `forced_over`.
+
+These conditions are allowed but reported as **warnings**:
+- **W1** — `owner`, a watcher, or `created_by` names a principal unknown to this server. This can happen when the store is imported.
+- **W2** — A `done` leaf has a prerequisite that is not satisfied and not listed in `forced_over`. This can happen after a prerequisite is reopened (§4, O8).
+
+---
+
+## 4. Operations
+
+Each operation:
+- is performed by an authenticated principal with the `member` role or above;
+- is atomic: it produces exactly one revision (§8.1);
+- is rejected, with no effect, if any precondition fails or if the result would break an invariant.
+
+Mutating operations accept an optional `if_match` etag (§8.3).
+
+| Op | Preconditions | Effect |
+|---|---|---|
+| **O1 create**(title, description, owner, parent?, depends_on?, metadata…) | If a parent is given, it is not cancelled and is not a `done` leaf. | New leaf with status `todo`. The parent converts per §3.2. |
+| **O2 edit**(id, patch) | The patch touches only `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields`. | Fields updated. |
+| **O3 move**(id, parent \| root) | The new parent is not cancelled and is not a `done` leaf. | `parent` changes. The old and new parents convert per §3.2. |
+| **O4 dep_add**(x, y) / **dep_rm**(x, y) | For `dep_add`: `eff(x)` is not terminal. | `depends_on(x)` updated. |
+| **O5 start**(id) | Leaf, status `todo`. Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
+| **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task (or, for an internal task, any leaf below it) is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
+| **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Becomes `done`. Sets `closed_*`. With `force`, records the unsatisfied prerequisites in `forced_over`. |
+| **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
+| **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
+| **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
+| **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
+| **O12 artifact_put**(target, path, content) / **artifact_rm** | Size ≤ the project limit (default 10 MiB). | Creates, replaces or removes an artifact (§5.2). |
+
+**Ownership rule.** Ownership says who works on a task, not who may touch it.
+Only the owner may start or complete a leaf. Anyone else who wants to work on it
+takes it first (O6). Taking a task that someone else has in progress requires
+`steal`, which notifies the previous owner (`owner_changed`). This is how a task
+held by an agent that died is recovered. Every other operation is open to any
+member.
+
+---
+
+## 5. Log: entries and artifacts
+
+The log holds everything another principal would need to take over a task. It
+has two parts: entries, which are append-only, and artifacts, which are
+mutable files. Both exist per task and per project, and both are versioned in
+the store.
+
+### 5.1 Entries
+- **Kinds:**
+  - `note`: a working log entry, such as progress or findings.
+  - `decision`: a decision and the reasons for it.
+  - `handoff`: a summary meant for whoever takes over. Recommended sections: *State*, *Next steps*, *Pitfalls*.
+  - `message`: dialogue with other principals.
+- **Fields:** `author`, `at`, `kind`, and a markdown `body`.
+- **Mentions:** `@handle` in a `message` body creates a mention (§6). Mentions are parsed when the entry is read and are not stored separately.
+- **Append-only:** entries are immutable. To correct one, post a new entry.
+- **Order:** entries are ordered by `at`, then by filename. Discussion is one linear stream per task and one for the project. There are no replies or threads in v1.
+- **Timeline:** when a timeline is read, the server merges the entries with system events taken from the git history (status changes, edits, dependency changes) into a single chronological view.
+
+### 5.2 Artifacts
+- An artifact is any file under a task's or the project's `artifacts/` directory. Nested paths are allowed. Typical uses: memory files, design documents, diagrams, transcripts.
+- Artifacts are mutable. Their history is the git history.
+- Binary files are allowed, within the size limit. LFS is out of scope for v1.
+
+### 5.3 Context bundle
+`task context <id>` returns one deterministic document that brings a new
+principal up to speed on a task. It contains:
+1. The task's fields, effective status and readiness.
+2. Its ancestors, from the root down: title and description of each.
+3. Its effective prerequisites with their states, and its direct dependents.
+4. Its children, each with title, effective status and owner.
+5. The full timeline (§5.1).
+6. The list of artifacts. Text artifacts under a size threshold are inlined, if requested.
+
+---
+
+## 6. Events and notifications
+
+### 6.1 Computation
+The server computes events by **diffing the derived state of two consecutive
+revisions**. It does not compute them inside operation handlers. As a result,
+changes that come from outside the API, such as a pushed git commit (§8.4),
+produce exactly the same events as changes made through the API.
+
+When a project's store is loaded for the first time, its head becomes the
+baseline and no past events are emitted.
+
+### 6.2 Kinds and recipients
+
+The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D)`.
+
+| Event | Trigger | Recipients |
+|---|---|---|
+| `prereq_done` | `eff(P)` becomes `done` | Dependent recipients, for each D with `P ∈ depends_on(D)` |
+| `prereq_cancelled` | `eff(P)` becomes `cancelled` | Dependent recipients |
+| `prereq_reopened` | `eff(P)` stops being `done` | Dependent recipients |
+| `task_ready` | A non-terminal leaf's readiness becomes `ready` | Owner, watchers |
+| `owner_changed` | `owner` changes | New owner and previous owner |
+| `message_posted` | A `message` entry is posted on a task | Owner and watchers |
+| `mentioned` | `@handle` appears in a message | The mentioned principal |
+| `store_invalid` | Invariants were found broken (§8.4) | Project admins |
+
+The principal who caused an event doesn't receive it, except for `task_ready`.
+
+### 6.3 Delivery
+- Each notification is stored per recipient with the state `unread` or `acked`. Notifications live in the server database (§9.3), not in the store.
+- Delivery channels:
+  - listing the inbox;
+  - long-polling (`inbox --wait [--timeout]`);
+  - server-sent events (SSE) for the web UI.
+- A notification is kept until its recipient acknowledges it, and deleted then. There is no time-based expiry.
+
+---
+
+## 7. Store format
+
+```
+<store root>/
+  coalesce.toml                         # format_version, project id, name
+  project/
+    entries/<ts>-<rand>.md
+    artifacts/**
+  tasks/<id[0..2]>/<id>/
+    task.md
+    entries/<ts>-<rand>.md
+    artifacts/**
+```
+
+- Task directories are grouped by the first two characters of the id. This keeps any one directory to a few thousand entries.
+- `<ts>` is a compact UTC timestamp (`20261111T153700Z`). `<rand>` is 4 random base32 characters. Sorting filenames lexicographically gives chronological order.
+- **Only the child or dependent side stores an edge** (`parent`, `depends_on`). Creating a subtask or a dependent therefore never modifies another task's file, which keeps merge conflicts local. Reverse indexes are built in memory.
+- **Derived state is never stored.**
+
+`task.md` is TOML front matter between `+++` lines, followed by the
+description:
+
+```markdown
++++
+title = "Implement constraint-graph cycle check"
+owner = "ilias"
+parent = "k3m9x2qa"
+depends_on = [
+  "p7d1zz0c",
+]
+status = "todo"
+priority = "p1"
+labels = [
+  "core",
+]
+created_at = 2026-11-11T15:37:00Z
+created_by = "ilias"
+
+[fields]
+component = "graph"
++++
+
+Build the gate/end graph of SPEC §3.5 and reject writes that introduce a cycle.
+```
+
+Entry files use the same layout. Their front matter holds `author`, `at` and
+`kind`, and the body is the entry text.
+
+**Canonical form:** the server always writes files the same way:
+- keys in a fixed order;
+- sets sorted;
+- arrays with one element per line;
+- LF line endings and a trailing newline.
+
+The parser accepts any valid input. A hand-edited file is normalized the next
+time the server writes it.
+
+---
+
+## 8. Versioning, concurrency, external changes
+
+### 8.1 Revisions
+Every operation (§4) creates **exactly one commit**
+on the store branch:
+- **Author:** the acting principal: name = handle, email = configured address or `<handle>@coalesce.invalid`.
+- **Committer:** the server.
+- **Message:** `<op>: <id> <title>`, followed by the trailers `Coalesce-Op: <op>` and `Coalesce-Actor: <handle>`.
+
+### 8.2 Writing
+- The server builds commits with git plumbing: blobs, trees, commit objects.
+- It updates the branch ref with compare-and-swap against the expected old head.
+- If the CAS fails because of a concurrent push, the server reloads the store and re-applies the **operation**, not a diff, re-checking every precondition.
+
+### 8.3 Optimistic concurrency
+- A task's etag is the git blob hash of its `task.md`.
+- If a request carries `if_match` and the etag no longer matches, it fails with `conflict`.
+
+### 8.4 External changes
+- Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
+- Pushes must be fast-forward.
+- A `pre-receive` hook installed by the server runs `coalesce admin validate` on the new head and **rejects the push if any invariant I1–I8 fails**.
+- Once a push is accepted, the server notices the new head, updates its index incrementally from the tree diff, and emits events (§6).
+- If an invalid head is observed anyway, for example because the hook was bypassed:
+  - the project becomes read-only;
+  - `store_invalid` is emitted;
+  - the project stays read-only until a valid head is pushed.
+
+### 8.5 Undo
+`revert <revision>` (admin only) creates a revert commit. The result is
+validated like any other write. This is the only way to un-cancel a task.
+
+---
+
+## 9. Server
+
+### 9.1 Scale targets
+- Per server: about 10⁴ open tasks and about 10⁵ closed tasks across all projects.
+- Task metadata (`task.md`) for every project is held in an in-memory index. Entries and artifacts are loaded on demand.
+- At startup, the index is restored from an on-disk cache keyed by head commit. Otherwise it is rebuilt by parsing the head tree.
+- Updates are incremental: only the files changed between revisions are re-parsed.
+- Target: `ls` and `ready` queries under 100 ms with 10⁵ tasks in one project.
+
+### 9.2 HTTP API
+- JSON over HTTP under `/api/v1`.
+- Errors have the shape `{code, message, details}`. `code` is one of:
+  - `bad_request`
+  - `unauthenticated`
+  - `forbidden`
+  - `not_found`
+  - `conflict`
+  - `precondition_failed`
+  - `invariant_violation` (`details` lists the broken invariants)
+  - `read_only`
+- The endpoint list will be specified separately. It covers §4 one-to-one, plus queries (§10.2), inbox, timeline, context and SSE.
+
+### 9.3 Server database
+The server database is SQLite and is not versioned. It holds:
+- principals, credentials, sessions and tokens;
+- projects, memberships and configuration;
+- notifications;
+- the last processed revision of each project;
+- the index cache.
+
+---
+
+## 10. Clients
+
+### 10.1 CLI (`coalesce`)
+- There is one binary. `coalesce serve` runs the server; `coalesce admin …` runs local administration directly on the data directory.
+- Every other command talks to a server over HTTP. Configuration comes from flags, or from `COALESCE_SERVER`, `COALESCE_TOKEN` and `COALESCE_PROJECT`, or from a config file.
+- **Never interactive.**
+  - The CLI never asks a question.
+  - Long text comes from `--description <s>`, `--description-file <path>`, or `-` for stdin.
+- **Output:**
+  - human-readable by default;
+  - `--json`, or `COALESCE_OUTPUT=json`, emits a stable, versioned schema.
+- **IDs:** full ids are always accepted. Unique prefixes of at least 4 characters are accepted for convenience. Scripts should use full ids.
+- **Exit codes:**
+
+  | Code | Meaning |
+  |---|---|
+  | 0 | ok |
+  | 1 | error |
+  | 2 | usage |
+  | 3 | not found |
+  | 4 | conflict (etag, ownership or precondition) |
+  | 5 | invariant violation |
+  | 6 | authentication or permission |
+  | 7 | server unreachable |
+
+Command sketch:
+```
+coalesce task new --title T [--owner H] [--parent ID] [--dep ID]… (--description … | --description-file …)
+coalesce task show ID
+coalesce task ls [--under ID] [--owner H] [--status S] [--label L] [--ready|--blocked|--broken]
+coalesce task edit ID [--title …] [--owner …] [--set key=value]… [--unset key]…
+coalesce task move ID (--parent ID | --root)
+coalesce task take ID [--steal] ; coalesce task assign ID HANDLE [--steal]
+coalesce task start ID
+coalesce task done ID [--force --reason R]
+coalesce task reopen ID --reason R
+coalesce task cancel ID --reason R
+coalesce task delete ID
+coalesce task context ID
+coalesce dep add|rm DEPENDENT PREREQ
+coalesce log ID|--project                         # timeline
+coalesce post ID|--project --kind note|decision|handoff|message (--body … | --body-file …)
+coalesce artifact ls|get|put|rm ID|--project PATH [FILE]
+coalesce ready [--owner H]                        # ready leaves, defaults to self
+coalesce inbox [--wait [--timeout 60s]] ; coalesce inbox ack NOTIF_ID…|--all
+coalesce project ls|show ; coalesce member add|rm|ls (admin)
+coalesce revert REVISION (admin)
+coalesce serve ; coalesce admin init|validate|principal …|token …
+```
+
+### 10.2 Web UI (v1)
+- Login and project list.
+- Tree view showing effective status and readiness, with filters.
+- Task page:
+  - editing of fields;
+  - prerequisites, dependents and children;
+  - timeline with a message composer;
+  - browsing and uploading artifacts.
+- Ready view and inbox.
+- Live updates over SSE.
+
+---
+
+## 11. Out of scope for v1
+- MCP server
+- Interactive human TUI
+- Threaded or nested discussions
+- OIDC/SSO
+- Webhooks and e-mail notifications
+- Cross-project dependencies
+- Ordering between siblings
+- Typed per-project custom schemas (the free key-value `fields` cover this for now)
+- Git LFS
+- Time tracking
+- Dependency-graph visualization (a candidate for v1.1)
+
+---
+
+## 12. Implementation architecture
+
+### 12.1 Constraint: the code runs in JavaScript
+The web UI is written in OCaml and compiled to JavaScript with js_of_ocaml
+(wasm_of_ocaml possible later). The model code must be **the same code** on the
+server and in the browser, so the UI computes effective status, readiness and
+validation exactly like the server does.
+
+### 12.2 Libraries
+| Library | Contents | IO / effects | Targets |
+|---|---|---|---|
+| `coalesce.core` | Task model, effective status, readiness, constraint graph, invariants, event diffing (§3, §6.1) | none: pure | native + JS |
+| `coalesce.codec` | TOML store format (§7), JSON API types (§9.2) | none: pure | native + JS |
+| `coalesce.store` | Git object/ref access, index cache | Eio | native |
+| `coalesce.server` | HTTP API, auth, SQLite, notifications, SSE | Eio | native |
+| `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
+| `bin/coalesce` | CLI and `serve` | Eio | native |
+| `web/` | Web UI | Brr (browser futures / DOM) | JS |
+
+Rule: **nothing under `core` or `codec` depends on Eio, Unix or any IO
+library.** dune enforces this, because both are built in `(modes byte native js)`
+and the JS build fails on a forbidden dependency.
+
+### 12.3 Choices *(non-normative)*
+- OCaml 5, Eio on the server side.
+- HTTP server: cohttp-eio. The alternatives are piaf and Dream; Dream is Lwt-based, which would mean bridging with lwt_eio.
+- CLI: cmdliner. TOML: otoml. JSON: jsont or yojson. SQLite: sqlite3.
+- git: drive the `git` binary's plumbing commands (`hash-object`, `mktree`, `commit-tree`, `update-ref`) as subprocesses. This is simpler and more robust than irmin or ocaml-git for this use.
+- Web UI: js_of_ocaml + Brr, with a small Elm-style view layer, e.g. ocaml-vdom, or hand-written on top of Brr.
+
+## 13. Open items
+1. Exact HTTP endpoint list (§9.2).
+2. Web UI framework choice (§12.3).
