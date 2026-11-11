@@ -224,6 +224,39 @@ let test_concurrent_writers () =
   let fresh = Store.open_ (Store.git a) ~branch:"coalesce" in
   Alcotest.(check int) "reload sees everything" (2 * n) (State.size (Store.snapshot fresh).state)
 
+(* Two stores claiming the same todo tasks concurrently (O5b): the loser of
+   the compare-and-swap re-applies the claim on the new head and finds the
+   task in progress, so exactly one claim wins per task. *)
+let test_concurrent_claims () =
+  with_store @@ fun a ->
+  let b = Store.open_ (Store.git a) ~branch:"coalesce" in
+  let n = 8 in
+  let tasks = List.init n (fun i -> Printf.sprintf "c%07d" i) in
+  List.iter (fun i -> ignore (create a i "claim me")) tasks;
+  let _ = Store.sync b in
+  let retries_before = !Store.retries in
+  List.iter
+    (fun i ->
+      let claim store actor () =
+        match Store.apply store ~ctx:(ctx ~actor ()) (Op.Claim { task = id i; steal = false }) with
+        | Ok (_, Some _) -> `Won
+        | Ok (_, None) -> Alcotest.fail "claim was a no-op"
+        | Error (Store.Op_error (Op.Steal_required _)) -> `Lost
+        | Error e -> Alcotest.failf "unexpected error: %a" Store.pp_error e
+      in
+      let ra, rb = Eio.Fiber.pair (claim a bob) (claim b (h "agent-1")) in
+      Alcotest.(check bool) ("exactly one winner for " ^ i) true (ra <> rb);
+      let _ = Store.sync a in
+      let t = State.get (Store.snapshot a).state (id i) in
+      Alcotest.(check bool) "in progress" true (t.status = In_progress);
+      Alcotest.(check string) "owned by the winner"
+        (if ra = `Won then "bob" else "agent-1")
+        (Handle.to_string t.owner))
+    tasks;
+  Alcotest.(check bool) "some races were lost and retried" true (!Store.retries > retries_before);
+  Alcotest.(check string) "one commit per claim" (string_of_int ((2 * n) + 1))
+    (git_out a [ "rev-list"; "--count"; "refs/heads/coalesce" ])
+
 let () =
   Eio_main.run @@ fun env ->
   mgr := Some (Eio.Stdenv.process_mgr env);
@@ -236,5 +269,6 @@ let () =
           Alcotest.test_case "entries and artifacts" `Quick test_entries_and_artifacts;
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
-          Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers ] );
+          Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers;
+          Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims ] );
     ]

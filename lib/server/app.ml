@@ -301,6 +301,7 @@ let task_action t (req : request) caller project store id action =
         let j = body_json req in
         Op.Assign
           { task = id; owner = J.default "owner" J.get_handle caller.handle j; steal = bool "steal" j }
+    | "claim", `POST -> Op.Claim { task = id; steal = bool "steal" (body_json req) }
     | "complete", `POST ->
         let j = body_json req in
         Op.Complete { task = id; force = bool "force" j; reason = J.opt_field "reason" J.get_string j }

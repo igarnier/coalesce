@@ -198,6 +198,50 @@ let test_ownership () =
   | Error (Op.Not_member _) -> ()
   | _ -> Alcotest.fail "expected Not_member"
 
+let test_claim () =
+  let claim ?(steal = false) name = Op.Claim { task = id name; steal } in
+  let owner st name = Handle.to_string (State.get st (id name)).owner in
+  let st = build [ create "a"; create ~owner:bob "b"; create "p"; create ~parent:"p" "c" ] in
+  (* Own todo task: started. *)
+  let st = apply st (claim "a") in
+  check_status st "a" In_progress;
+  (* Already in progress for the actor: no-op. *)
+  (match Op.apply (ctx ()) st (claim "a") with
+  | Ok (_, c) -> Alcotest.(check bool) "own in progress is a no-op" true (Op.is_noop c)
+  | Error e -> Alcotest.failf "unexpected error: %a" Op.pp_error e);
+  (* Someone else's todo task: taken and started in one operation, no steal. *)
+  let st = apply ~actor:agent st (claim "b") in
+  check_status st "b" In_progress;
+  Alcotest.(check string) "b owner" "agent-1" (owner st "b");
+  (* Someone else's task in progress: steal required. *)
+  (match expect_error ~actor:bob st (claim "b") with
+  | Op.Steal_required { owner; _ } -> Alcotest.(check string) "holder" "agent-1" (Handle.to_string owner)
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  let st = apply ~actor:bob st (claim ~steal:true "b") in
+  check_status st "b" In_progress;
+  Alcotest.(check string) "b stolen" "bob" (owner st "b");
+  (* Internal and terminal tasks cannot be claimed. *)
+  (match expect_error st (claim "p") with
+  | Op.Precondition _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  let st = apply st (Op.Complete { task = id "c"; force = false; reason = None }) in
+  (match expect_error st (claim ~steal:true "c") with
+  | Op.Precondition _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  (match expect_error st (claim "zzz") with
+  | Op.Not_found _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  (* Readiness is not required, as for start. *)
+  let st = apply st (create ~deps:[ "a" ] "d") in
+  let st = apply ~actor:bob st (claim "d") in
+  check_status st "d" In_progress;
+  assert_valid st;
+  (* The actor must be a member. *)
+  let st = apply st (create "e") in
+  match Op.apply { (ctx ~actor:agent ()) with is_member = Handle.equal ilias } st (claim "e") with
+  | Error (Op.Not_member _) -> ()
+  | _ -> Alcotest.fail "expected Not_member"
+
 let test_cancel_subtree () =
   let st =
     build
@@ -285,6 +329,13 @@ let test_events () =
   Alcotest.(check (list string)) "reopen" [ "prereq_reopened"; "task_ready" ] (event_names evs);
   let _, evs = step st (Op.Assign { task = id "b"; owner = agent; steal = false }) in
   Alcotest.(check (list string)) "assign" [ "owner_changed" ] (event_names evs);
+  (* Claiming bob's task notifies bob, the previous owner, not the claimer. *)
+  let _, evs = step ~actor:agent st (Op.Claim { task = id "b"; steal = false }) in
+  Alcotest.(check (list string)) "claim" [ "owner_changed" ] (event_names evs);
+  Alcotest.(check (list string)) "claim recipients" [ "bob" ]
+    (List.concat_map
+       (fun (e : Event.t) -> List.map Handle.to_string (Handle.Set.elements e.recipients))
+       evs);
   (* Creating a task owned by the actor notifies nobody. *)
   let _, evs = step st (create "z") in
   Alcotest.(check (list string)) "create own" [] (event_names evs);
@@ -409,7 +460,7 @@ let test_random_ops () =
         end
         else
           let x = pick () and y = pick () in
-          match Random.State.int rs 10 with
+          match Random.State.int rs 11 with
           | 0 -> Op.Dep_add { dependent = x; prereq = y }
           | 1 -> Op.Dep_rm { dependent = x; prereq = y }
           | 2 -> Op.Start x
@@ -419,6 +470,7 @@ let test_random_ops () =
           | 6 -> Op.Move { task = x; parent = (if Random.State.bool rs then Some y else None) }
           | 7 -> Op.Delete x
           | 8 -> Op.Assign { task = x; owner = actor; steal = Random.State.bool rs }
+          | 9 -> Op.Claim { task = x; steal = Random.State.bool rs }
           | _ -> Op.Dep_add { dependent = x; prereq = y }
       in
       match Op.apply (ctx ~actor ()) !st op with
@@ -468,6 +520,7 @@ let () =
         [ Alcotest.test_case "create under leaf" `Quick test_create_under_leaf;
           Alcotest.test_case "complete" `Quick test_complete;
           Alcotest.test_case "ownership" `Quick test_ownership;
+          Alcotest.test_case "claim" `Quick test_claim;
           Alcotest.test_case "cancel subtree" `Quick test_cancel_subtree;
           Alcotest.test_case "move and delete" `Quick test_move_and_delete;
           Alcotest.test_case "no-op" `Quick test_noop ] );

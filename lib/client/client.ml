@@ -177,6 +177,8 @@ let start ?etag t p id = action ?etag t p id "start" (`Assoc [])
 let assign ?etag t p id ?owner ~steal () =
   action ?etag t p id "assign" (J.obj J.[ opt "owner" handle owner; "steal" @: bool steal ])
 
+let claim ?etag t p id ~steal = action ?etag t p id "claim" (J.obj J.[ "steal" @: bool steal ])
+
 let complete ?etag t p id ~force ?reason () =
   action ?etag t p id "complete" (J.obj J.[ "force" @: bool force; opt "reason" string reason ])
 

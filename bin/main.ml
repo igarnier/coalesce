@@ -485,6 +485,10 @@ let task_assign =
 
 let task_start = task_write "start" ~doc:"Start a task you own (O5)." unit_t (fun client p ?etag id () -> C.start ?etag client p id)
 
+let task_claim =
+  task_write "claim" ~doc:"Become the owner of a task and start it, in one operation (O5b)." steal_t
+    (fun client p ?etag id steal -> C.claim ?etag client p id ~steal)
+
 let task_done =
   task_write "done" ~doc:"Complete a task you own (O7)."
     (let+ force = Arg.(value & flag & info [ "force" ] ~doc:"Complete even if prerequisites are not done (requires --reason).")
@@ -523,7 +527,7 @@ let task_context =
 
 let task_cmds =
   Cmd.group (Cmd.info "task" ~doc:"Create, inspect and update tasks.")
-    [ task_new; task_show; task_ls; task_edit; task_move; task_take; task_assign; task_start; task_done; task_reopen; task_cancel; task_delete; task_context ]
+    [ task_new; task_show; task_ls; task_edit; task_move; task_take; task_assign; task_start; task_claim; task_done; task_reopen; task_cancel; task_delete; task_context ]
 
 let dep_cmds =
   let mk name ~doc f =

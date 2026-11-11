@@ -1,4 +1,4 @@
-(** Task operations (SPEC §4, O1–O10). Each operation is a pure function from
+(** Task operations (SPEC §4, O1–O10, O5b). Each operation is a pure function from
     a state to a new state plus the set of tasks it changed. The result is
     always checked against the invariants; an operation that would break one
     is rejected. *)
@@ -60,6 +60,8 @@ type t =
   | Dep_rm of { dependent : Id.t; prereq : Id.t }
   | Start of Id.t
   | Assign of { task : Id.t; owner : Handle.t; steal : bool }
+  | Claim of { task : Id.t; steal : bool }
+      (** O5b: assign to the actor and start, atomically. *)
   | Complete of { task : Id.t; force : bool; reason : string option }
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
@@ -73,6 +75,7 @@ let name = function
   | Dep_rm _ -> "dep_rm"
   | Start _ -> "start"
   | Assign _ -> "assign"
+  | Claim _ -> "claim"
   | Complete _ -> "complete"
   | Reopen _ -> "reopen"
   | Cancel _ -> "cancel"
@@ -84,6 +87,7 @@ let subject = function
   | Edit { task; _ }
   | Move { task; _ }
   | Assign { task; _ }
+  | Claim { task; _ }
   | Complete { task; _ }
   | Reopen { task; _ }
   | Cancel { task; _ } ->
@@ -297,6 +301,20 @@ let run ctx st op =
           else Ok ()
         in
         Ok (put tx { t with owner })
+  | Claim { task; steal } ->
+      (* SPEC §4 O5b: [take] then [start] as one operation, so that of two
+         concurrent claims of a todo task exactly one wins (the loser's
+         re-application, §8.2, finds the task in progress). *)
+      let* t = get st task in
+      let* () = check_leaf st t in
+      let* () = check_member ctx ctx.actor in
+      (match t.status with
+      | Todo -> Ok (put tx { t with owner = ctx.actor; status = In_progress })
+      | In_progress when Handle.equal t.owner ctx.actor -> Ok tx
+      | In_progress when steal -> Ok (put tx { t with owner = ctx.actor })
+      | In_progress -> Error (Steal_required { task; owner = t.owner })
+      | Open | Done | Cancelled ->
+          precondition task ("cannot claim a task that is " ^ Task.status_to_string t.status))
   | Complete { task; force; reason } ->
       let* t = get st task in
       let* () = check_leaf st t in
@@ -373,7 +391,7 @@ let run ctx st op =
 let may_create_cycle = function
   | Create { parent = None; depends_on; _ } -> not (Id.Set.is_empty depends_on)
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
-  | Edit _ | Dep_rm _ | Start _ | Assign _ | Complete _ | Reopen _ | Cancel _ -> false
+  | Edit _ | Dep_rm _ | Start _ | Assign _ | Claim _ | Complete _ | Reopen _ | Cancel _ -> false
 
 let apply ctx st op =
   let* tx = run ctx st op in

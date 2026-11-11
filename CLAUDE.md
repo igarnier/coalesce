@@ -13,7 +13,11 @@ token, server and project). The binary is `_opam/bin/coalesce`.
 
 1. `coalesce ready` lists your ready tasks; `coalesce inbox` your notifications.
 2. Before working on a task, read `coalesce task context ID --inline`.
-   If someone else owns it, `coalesce task take ID` first; then `task start ID`.
+   Then `coalesce task claim ID`: it takes the task and starts it in one
+   operation, so two agents can never both pick it up (prefer it over
+   `task take` + `task start`). It fails with a conflict if someone else
+   already has the task in progress; pick another task, or `--steal` only to
+   recover a task whose owner is gone.
 3. Log as you go: `coalesce post ID --kind note|decision --body …`.
    Before stopping mid-task, post a `--kind handoff` entry (State / Next steps /
    Pitfalls) so anyone can take over.

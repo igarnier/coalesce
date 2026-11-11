@@ -203,6 +203,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O3 move**(id, parent \| root) | The new parent is not effectively cancelled and is not a `done` leaf. | `parent` changes. The old and new parents convert per §3.2. |
 | **O4 dep_add**(x, y) / **dep_rm**(x, y) | For `dep_add`: `eff(x)` is not terminal. | `depends_on(x)` updated. |
 | **O5 start**(id) | Leaf, status `todo`. Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
+| **O5b claim**(id, steal?) | Leaf, status `todo` or `in_progress`. Actor is a project member. If the task is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := actor` and status `in_progress`, in one revision: `take` then `start` as a single operation. Readiness is not required. A no-op if the actor already has it in progress. Of several concurrent claims of a `todo` task, exactly one succeeds; the others fail with `steal_required` (§8.2). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Becomes `done`. Sets `closed_*`. With `force`, records the unsatisfied prerequisites in `forced_over`. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
@@ -216,7 +217,9 @@ succeeds without creating a revision.
 
 **Ownership rule.** Ownership says who works on a task, not who may touch it.
 Only the owner may start or complete a leaf. Anyone else who wants to work on it
-takes it first (O6). Taking a task that someone else has in progress requires
+takes it first (O6), or claims it (O5b) to take and start it at once. Claiming
+is the safe way for agents to pick up work: with `take` then `start`, another
+principal can take the task between the two operations. Taking a task that someone else has in progress requires
 `steal`, which notifies the previous owner (`owner_changed`). This is how a task
 held by an agent that died is recovered. Every other operation is open to any
 member.
@@ -506,6 +509,7 @@ chronological order.
 | `PUT /api/v1/projects/{p}/tasks/{id}/deps/{prereq}` | member | | write result (O4 add) |
 | `DELETE /api/v1/projects/{p}/tasks/{id}/deps/{prereq}` | member | | write result (O4 remove) |
 | `POST /api/v1/projects/{p}/tasks/{id}/start` | member | | write result (O5) |
+| `POST /api/v1/projects/{p}/tasks/{id}/claim` | member | `{steal}` | write result (O5b) |
 | `POST /api/v1/projects/{p}/tasks/{id}/assign` | member | `{owner, steal}`; `owner` defaults to the caller (take) | write result (O6) |
 | `POST /api/v1/projects/{p}/tasks/{id}/complete` | member | `{force, reason}` | write result (O7) |
 | `POST /api/v1/projects/{p}/tasks/{id}/reopen` | member | `{reason}` | write result (O8) |
@@ -600,6 +604,7 @@ coalesce task edit T [--title] [--description…] [--priority] [--labels L1,L2] 
                  [--set K=V]… [--unset K]…
 coalesce task move T (--parent T | --root)
 coalesce task take T [--steal] | assign T HANDLE [--steal] | start T
+coalesce task claim T [--steal]                            # take and start in one operation (O5b)
 coalesce task done T [--force --reason R] | reopen T --reason R | cancel T --reason R | delete T
 coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
 coalesce ready [--owner H | --all]                         # ready leaves, yours by default

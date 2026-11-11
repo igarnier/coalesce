@@ -206,6 +206,52 @@ let test_restart_catch_up () =
       let kinds = List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)) in
       Alcotest.(check (list string)) "caught up" [ "prereq_done"; "task_ready" ] (List.sort compare kinds))
 
+(* Two agents claim the same todo task concurrently (O5b): exactly one wins,
+   the other gets 409 steal_required, and the task ends up in progress with
+   a single owner, in one commit. *)
+let test_concurrent_claim () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let carol = h "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Agent ~display_name:"Carol" ~sponsor:ilias ()));
+  let _, carol_token = ok (C.create_token admin carol ~name:"test" ()) in
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let carol_c = client ~sw ~server carol_token in
+  for i = 1 to 5 do
+    let a = create admin (Printf.sprintf "Contended %d" i) in
+    let rb, rc =
+      Eio.Fiber.pair
+        (fun () -> C.claim bob_c "demo" a ~steal:false)
+        (fun () -> C.claim carol_c "demo" a ~steal:false)
+    in
+    let winner, loser =
+      match (rb, rc) with
+      | Ok w, (Error _ as l) -> (("bob", w), l)
+      | (Error _ as l), Ok w -> (("carol", w), l)
+      | Ok _, Ok _ -> Alcotest.fail "both claims succeeded"
+      | Error e, Error _ -> Alcotest.failf "both claims failed: %a" C.pp_error e
+    in
+    let name, (w : V1.Write_result.t) = winner in
+    Alcotest.(check bool) "winner made a revision" true (w.revision <> None);
+    expect_api 409 ~reason:"steal_required" loser;
+    let v = ok (C.task admin "demo" a) in
+    Alcotest.(check string) "in progress" "in_progress" (Task.status_to_string v.task.status);
+    Alcotest.(check string) "single owner: the winner" name (Handle.to_string v.task.owner);
+    let ops =
+      List.filter_map (function V1.Timeline.Revision r -> r.op | Entry _ -> None) (ok (C.timeline admin "demo" a))
+    in
+    Alcotest.(check (list string)) "one claim commit" [ "create"; "claim" ] ops
+  done;
+  (* The previous owner is notified; claiming one's own in-progress task is a
+     no-op; stealing works. *)
+  let kinds = List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)) in
+  Alcotest.(check bool) "ilias told of owner changes" true (List.mem "owner_changed" kinds);
+  let a = create admin "Mine" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  Alcotest.(check bool) "no-op" true ((ok (C.claim bob_c "demo" a ~steal:false)).revision = None);
+  let r = ok (C.claim carol_c "demo" a ~steal:true) in
+  Alcotest.(check string) "stolen" "carol" (Handle.to_string (Option.get r.task).task.owner)
+
 let test_roles () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -234,5 +280,6 @@ let () =
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
+          Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
         ] );
     ]
