@@ -42,6 +42,9 @@ let coalesce_exe () =
   | Some e -> e
   | None -> Alcotest.fail "COALESCE_EXE is not set"
 
+(* The application of the running test server (for white-box checks). *)
+let app_ref = ref None
+
 (* Run [f] with a fresh data directory, a server on an ephemeral port, and a
    client for its admin. [f] gets the server's base URL and admin token. *)
 let with_server ?data f =
@@ -60,12 +63,13 @@ let with_server ?data f =
   let dd = Datadir.v data in
   Datadir.lock dd;
   let app = Http_server.make_app env dd ~hook_exe:(coalesce_exe ()) in
+  app_ref := Some app;
   let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
   let server = Printf.sprintf "http://127.0.0.1:%d" port in
   let result =
     Eio.Switch.run @@ fun inner ->
-    Eio.Fiber.fork_daemon ~sw:inner (fun () -> Http_server.serve env ~sw:inner app socket);
+    Eio.Fiber.fork_daemon ~sw:inner (fun () -> Http_server.serve ~keepalive:0.2 env ~sw:inner app socket);
     f ~sw:inner ~server ~token ~data
   in
   Datadir.unlock dd;
@@ -73,14 +77,16 @@ let with_server ?data f =
 
 let client ~sw ~server token = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token ()
 
-let create c ?parent ?(deps = []) ?owner title =
+let create_in c project ?parent ?(deps = []) ?owner title =
   let r =
     ok
-      (C.create_task c "demo"
+      (C.create_task c project
          (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:("About " ^ title) ?owner ?parent
             ~depends_on:(Id.Set.of_list deps) ()))
   in
   (Option.get r.task).task.id
+
+let create c = create_in c "demo"
 
 (* Admin, a project, and bob as a member with his own token. *)
 let setup ~sw ~server ~token =
@@ -259,6 +265,106 @@ let test_concurrent_claim () =
   let r = ok (C.claim carol_c "demo" a ~steal:true) in
   Alcotest.(check string) "stolen" "carol" (Handle.to_string (Option.get r.task).task.owner)
 
+(* ---------- Live updates (SPEC §6.3) ---------- *)
+
+let test_sse_decoder () =
+  let d = Sse.decoder () in
+  let feed s = List.map (fun (e : Sse.event) -> (e.event, e.data)) (Sse.feed d s) in
+  let pair = Alcotest.(list (pair string string)) in
+  Alcotest.check pair "partial" [] (feed ": keep-alive\n\nevent: a\nda");
+  Alcotest.check pair "completed" [ ("a", "x\ny") ] (feed "ta: x\r\ndata:y\r\n\r\n");
+  Alcotest.check pair "default name, no data" [ ("message", "z") ] (feed "data: z\n\nevent: b\n\n");
+  let e = { Sse.event = "n"; data = "1\n2" } in
+  Alcotest.check pair "round trip" [ ("n", "1\n2") ] (feed (Sse.encode e))
+
+(* Read [c]'s live stream in another fiber while [body] runs; [body] gets a
+   function returning the next event. The stream is closed when [body]
+   returns. *)
+let with_stream ?projects c body =
+  let q = Eio.Stream.create 100 in
+  let next () =
+    match Eio.Time.with_timeout (Eio.Stdenv.clock (env ())) 10. (fun () -> Ok (Eio.Stream.take q)) with
+    | Ok e -> e
+    | Error `Timeout -> Alcotest.fail "no event within 10 s"
+  in
+  Eio.Fiber.first
+    (fun () ->
+      match C.events ?projects c (fun e -> Eio.Stream.add q e; `Continue) with
+      | Ok () -> Alcotest.fail "the stream ended"
+      | Error e -> Alcotest.failf "stream: %a" C.pp_error e)
+    (fun () -> body next)
+
+let hello next =
+  match next () with
+  | V1.Live.Hello heads -> List.map (fun (h : V1.Live.head) -> (h.project, h.revision)) heads
+  | _ -> Alcotest.fail "expected hello first"
+
+let revision next =
+  match next () with V1.Live.Revision r -> r | _ -> Alcotest.fail "expected a revision event"
+
+let notification next =
+  match next () with V1.Live.Notification n -> n | _ -> Alcotest.fail "expected a notification event"
+
+let head c p = Option.get (ok (C.project c p)).revision
+
+let test_live_events () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  ignore (ok (C.create_project admin ~id:"other" ~name:"Other"));
+  let app = Option.get !app_ref in
+  (* bob: every project he belongs to, i.e. demo. *)
+  with_stream bob_c (fun next ->
+      Alcotest.(check (list (pair string string))) "hello" [ ("demo", head admin "demo") ] (hello next);
+      let a = create admin "Design" ~owner:bob in
+      let r = revision next in
+      Alcotest.(check string) "project" "demo" r.project;
+      Alcotest.(check string) "revision" (head admin "demo") r.revision;
+      Alcotest.(check (option string)) "actor" (Some "ilias") (Option.map Handle.to_string r.actor);
+      Alcotest.(check (list string)) "tasks" [ Id.to_string a ] (List.map Id.to_string r.tasks);
+      Alcotest.(check bool) "project unchanged" false r.project_changed;
+      let n = notification next in
+      Alcotest.(check string) "owner_changed" "owner_changed" n.kind;
+      Alcotest.(check (list string)) "same as the inbox" [ n.id ]
+        (List.map (fun (n : V1.Notification.t) -> n.id) (ok (C.inbox bob_c)));
+      (* Changes in a project bob is not in are not streamed. *)
+      ignore (create_in admin "other" "Elsewhere");
+      ignore (ok (C.post admin "demo" Entry.Project Note "Next"));
+      let r = revision next in
+      Alcotest.(check (pair string bool)) "project log" ("demo", true) (r.project, r.project_changed);
+      Alcotest.(check (list string)) "no task" [] (List.map Id.to_string r.tasks);
+      (* The stream outlives several keep-alives (0.2 s in the tests). *)
+      Eio.Time.sleep (Eio.Stdenv.clock (env ())) 0.7;
+      ignore (ok (C.post bob_c "demo" (Entry.Task a) Message "@ilias look"));
+      Alcotest.(check (list string)) "own message" [ Id.to_string a ] (List.map Id.to_string (revision next).tasks);
+      Alcotest.(check int) "one stream" 1 app.live.streams);
+  (* The client closed the connection: the server notices at a keep-alive. *)
+  let rec gone n =
+    if app.live.streams > 0 then
+      if n = 0 then Alcotest.fail "the stream was not released"
+      else begin
+        Eio.Time.sleep (Eio.Stdenv.clock (env ())) 0.1;
+        gone (n - 1)
+      end
+  in
+  gone 50;
+  (* Reconnecting replays the unread notifications after hello. ilias's
+     filter keeps only "other". *)
+  with_stream bob_c (fun next ->
+      ignore (hello next);
+      Alcotest.(check string) "unread replayed" "owner_changed" (notification next).kind);
+  with_stream ~projects:[ "other" ] admin (fun next ->
+      Alcotest.(check (list string)) "filtered hello" [ "other" ] (List.map fst (hello next));
+      ignore (create admin "In demo" ~owner:bob);
+      let b = create_in admin "other" "In other" in
+      let r = revision next in
+      Alcotest.(check (pair string (list string))) "only other" ("other", [ Id.to_string b ])
+        (r.project, List.map Id.to_string r.tasks));
+  (* Errors: unknown project, project bob is not in, no token. *)
+  let refuse c projects = C.events ~projects c (fun _ -> `Stop) in
+  expect_api 404 (refuse admin [ "nope" ]);
+  expect_api 404 (refuse bob_c [ "other" ]);
+  expect_api 401 (C.events (C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ()) (fun _ -> `Stop))
+
 (* ---------- Pushes (SPEC §8.4) ---------- *)
 
 let contains ~sub s =
@@ -366,5 +472,7 @@ let () =
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
+          Alcotest.test_case "SSE decoder" `Quick test_sse_decoder;
+          Alcotest.test_case "live events" `Quick test_live_events;
         ] );
     ]

@@ -256,6 +256,45 @@ let ack t which =
   in
   call t `POST [ "inbox"; "ack" ] ~body:(J.to_string body) (J.req "acked" J.get_int)
 
+(* ---------- Live updates ---------- *)
+
+(** Read the live-updates stream (GET /api/v1/events, SPEC §6.3), calling
+    [f] on each event, in order, until it returns [`Stop] (the connection is
+    then closed) or the server ends the stream. [projects] restricts the
+    stream to these projects. *)
+let events ?(projects = []) t (f : Live.t -> [ `Continue | `Stop ]) =
+  let query = if projects = [] then [] else [ ("project", String.concat "," projects) ] in
+  let uri = Uri.with_query' (Uri.with_path t.base (V1.prefix ^ "/events")) query in
+  let headers =
+    Http.Header.of_list
+      (("accept", "text/event-stream")
+      :: (match t.token with Some tok -> [ ("authorization", "Bearer " ^ tok) ] | None -> []))
+  in
+  match
+    Eio.Switch.run @@ fun sw ->
+    let resp, body = Cohttp_eio.Client.call t.http ~sw ~headers `GET uri in
+    let status = Http.Status.to_int (Http.Response.status resp) in
+    if status <> 200 then
+      Error (api_error status (Eio.Buf_read.(parse_exn take_all) body ~max_size:(1024 * 1024)))
+    else
+      let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
+      let rec loop = function
+        | [] -> (
+            match Eio.Flow.single_read body buf with
+            | n -> loop (Sse.feed decoder (Cstruct.to_string ~len:n buf))
+            | exception End_of_file -> Ok ())
+        | e :: rest -> (
+            match Live.of_sse e with
+            | Error m -> Error (Decode m)
+            | Ok ev -> ( match f ev with `Stop -> Ok () | `Continue -> loop rest))
+      in
+      loop []
+  with
+  | r -> r
+  | exception (Eio.Io _ as e) -> Error (Transport (Printexc.to_string e))
+  | exception (Unix.Unix_error _ as e) -> Error (Transport (Printexc.to_string e))
+  | exception Failure m -> Error (Transport m)
+
 (* ---------- Principals and tokens ---------- *)
 
 let principals t = call t `GET [ "principals" ] (J.get_list Principal.of_json)

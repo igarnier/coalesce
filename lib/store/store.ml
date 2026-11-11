@@ -84,9 +84,10 @@ let load_snapshot git commit =
 type added_entry = { target : Entry.target; entry : Entry.t }
 
 (** Move a snapshot forward to [commit] using the tree diff. Returns the
-    entries added on the way (for event computation). *)
+    entries added on the way (for event computation) and the changed paths. *)
 let advance git snap commit =
   let diff = Git.diff_tree git snap.commit commit in
+  let paths = List.map (fun (d : Git.diff_entry) -> d.path) diff in
   let blobs =
     List.filter_map
       (fun (d : Git.diff_entry) ->
@@ -100,38 +101,40 @@ let advance git snap commit =
   let contents = Hashtbl.create 16 in
   List.iter2 (Hashtbl.replace contents) blobs (Git.cat_blobs git blobs);
   let without_error path errs = List.filter (fun (p, _) -> p <> path) errs in
-  List.fold_left
-    (fun (snap, added) (d : Git.diff_entry) ->
-      let snap = { snap with parse_errors = without_error d.path snap.parse_errors } in
-      match (Layout.classify d.path, d.change) with
-      | Task_file id, Deleted ->
-          ({ snap with state = State.remove snap.state id; etags = Id.Map.remove id snap.etags }, added)
-      | Task_file id, _ -> (
-          let etags = Id.Map.add id d.new_oid snap.etags in
-          match parse_task d.path id (Hashtbl.find contents d.new_oid) with
-          | Ok t -> ({ snap with state = State.add snap.state t; etags }, added)
-          | Error err ->
-              ( {
-                  snap with
-                  state = State.remove snap.state id;
-                  etags;
-                  parse_errors = snap.parse_errors @ [ err ];
-                },
-                added ))
-      | Project_file, Deleted ->
-          ({ snap with parse_errors = snap.parse_errors @ [ (d.path, "deleted") ] }, added)
-      | Project_file, _ -> (
-          match Project_file.parse (Hashtbl.find contents d.new_oid) with
-          | Ok project -> ({ snap with project }, added)
-          | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
-      | Entry (target, _), Added -> (
-          match Entry_file.parse (Hashtbl.find contents d.new_oid) with
-          | Ok entry -> (snap, { target; entry } :: added)
-          | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
-      | _ -> (snap, added))
-    ({ snap with commit }, [])
-    diff
-  |> fun (snap, added) -> (rechecked snap, List.rev added)
+  let snap, added =
+    List.fold_left
+      (fun (snap, added) (d : Git.diff_entry) ->
+        let snap = { snap with parse_errors = without_error d.path snap.parse_errors } in
+        match (Layout.classify d.path, d.change) with
+        | Task_file id, Deleted ->
+            ({ snap with state = State.remove snap.state id; etags = Id.Map.remove id snap.etags }, added)
+        | Task_file id, _ -> (
+            let etags = Id.Map.add id d.new_oid snap.etags in
+            match parse_task d.path id (Hashtbl.find contents d.new_oid) with
+            | Ok t -> ({ snap with state = State.add snap.state t; etags }, added)
+            | Error err ->
+                ( {
+                    snap with
+                    state = State.remove snap.state id;
+                    etags;
+                    parse_errors = snap.parse_errors @ [ err ];
+                  },
+                  added ))
+        | Project_file, Deleted ->
+            ({ snap with parse_errors = snap.parse_errors @ [ (d.path, "deleted") ] }, added)
+        | Project_file, _ -> (
+            match Project_file.parse (Hashtbl.find contents d.new_oid) with
+            | Ok project -> ({ snap with project }, added)
+            | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
+        | Entry (target, _), Added -> (
+            match Entry_file.parse (Hashtbl.find contents d.new_oid) with
+            | Ok entry -> (snap, { target; entry } :: added)
+            | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
+        | _ -> (snap, added))
+      ({ snap with commit }, [])
+      diff
+  in
+  (rechecked snap, List.rev added, paths)
 
 (* ---------- Pushes (SPEC §8.4) ---------- *)
 
@@ -254,8 +257,9 @@ let init ?hook_exe mgr ~git_dir ~branch (project : Project_file.t) ~actor =
 
 (* ---------- Events ---------- *)
 
-(** Events of one revision; notification ids are [<commit>-<index>]. *)
-type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list }
+(** Events of one revision; notification ids are [<commit>-<index>].
+    [paths] are the files the commit changed (added, modified or deleted). *)
+type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list; paths : string list }
 
 let events_of_step ~actor before after added =
   Event.diff ~actor before.state after.state
@@ -276,10 +280,10 @@ let sync_unlocked t =
         List.map
           (fun commit ->
             let before = t.snap in
-            let after, added = advance t.git before commit in
+            let after, added, paths = advance t.git before commit in
             t.snap <- after;
             let actor = actor_of_commit t.git commit in
-            { commit; actor; events = events_of_step ~actor before after added })
+            { commit; actor; events = events_of_step ~actor before after added; paths })
           commits
       in
       (* A non-fast-forward move (should not happen: pushes must fast-forward)
@@ -303,9 +307,9 @@ let events_since t ~from =
       let _, revs =
         List.fold_left
           (fun (snap, acc) commit ->
-            let after, added = advance t.git snap commit in
+            let after, added, paths = advance t.git snap commit in
             let actor = actor_of_commit t.git commit in
-            (after, { commit; actor; events = events_of_step ~actor snap after added } :: acc))
+            (after, { commit; actor; events = events_of_step ~actor snap after added; paths } :: acc))
           (start, []) commits
       in
       List.rev revs
@@ -378,7 +382,12 @@ let write t ~actor ~prepare =
                   let after = { snap with commit; state; etags; problems } in
                   t.snap <- after;
                   let rev =
-                    { commit; actor = Some actor; events = events_of_step ~actor:(Some actor) snap after added }
+                    {
+                      commit;
+                      actor = Some actor;
+                      events = events_of_step ~actor:(Some actor) snap after added;
+                      paths = List.map fst changes;
+                    }
                   in
                   Ok (pending, Some rev)))
   in

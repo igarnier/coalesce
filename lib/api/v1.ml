@@ -354,6 +354,67 @@ module Notification = struct
     }
 end
 
+(* ---------- Live updates (GET /api/v1/events, SPEC §6.3) ---------- *)
+
+module Live = struct
+  type head = { project : string; revision : string }
+
+  type revision = {
+    project : string;
+    revision : string;  (** the new head *)
+    actor : Handle.t option;  (** commit author, when it is a handle *)
+    tasks : Id.t list;  (** tasks whose files (task.md, entries, artifacts) changed, sorted *)
+    project_changed : bool;  (** coalesce.toml or the project log changed *)
+  }
+
+  (** One event of the stream; the SSE event name is in parentheses.
+      Event names are extensible: [Unknown] keeps the others verbatim. *)
+  type t =
+    | Hello of head list  (** (hello) first event: the heads of the projects in scope *)
+    | Revision of revision  (** (revision) a new revision of a project *)
+    | Notification of Notification.t  (** (notification) unread, or newly delivered *)
+    | Unknown of Sse.event
+
+  let head_to_json (h : head) = J.obj J.[ "project" @: string h.project; "revision" @: string h.revision ]
+
+  let head_of_json j : head =
+    { project = J.req "project" J.get_string j; revision = J.req "revision" J.get_string j }
+
+  let revision_to_json r =
+    J.obj
+      J.
+        [
+          "project" @: string r.project;
+          "revision" @: string r.revision;
+          opt "actor" handle r.actor;
+          "tasks" @: list id r.tasks;
+          "project_changed" @: bool r.project_changed;
+        ]
+
+  let revision_of_json j =
+    {
+      project = J.req "project" J.get_string j;
+      revision = J.req "revision" J.get_string j;
+      actor = J.opt_field "actor" J.get_handle j;
+      tasks = J.list_field "tasks" J.get_id j;
+      project_changed = J.default "project_changed" J.get_bool false j;
+    }
+
+  let to_sse = function
+    | Hello heads ->
+        { Sse.event = "hello"; data = J.to_string (J.obj J.[ "projects" @: list head_to_json heads ]) }
+    | Revision r -> { event = "revision"; data = J.to_string (revision_to_json r) }
+    | Notification n -> { event = "notification"; data = J.to_string (Notification.to_json n) }
+    | Unknown e -> e
+
+  let of_sse (e : Sse.event) =
+    match e.event with
+    | "hello" -> J.decode (fun j -> Hello (J.list_field "projects" head_of_json j)) e.data
+    | "revision" -> J.decode (fun j -> Revision (revision_of_json j)) e.data
+    | "notification" -> J.decode (fun j -> Notification (Notification.of_json j)) e.data
+    | _ -> Ok (Unknown e)
+end
+
 (* ---------- Principals, members, projects ---------- *)
 
 module Principal = struct
