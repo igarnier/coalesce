@@ -669,7 +669,7 @@ validation exactly like the server does.
 | `coalesce.server` | HTTP API, auth, data directory (§9.3), notifications, SSE | Eio | native |
 | `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
 | `bin/coalesce` | CLI and `serve` | Eio | native |
-| `web/` | Web UI | Brr (browser futures / DOM) | JS |
+| `web/` | Web UI | ocaml-vdom and its `Js_browser` bindings | JS |
 
 Rule: **nothing under `core`, `format` or `api` depends on Eio, Unix or any IO
 library.** This is enforced by `test/js`, which links them into a js_of_ocaml
