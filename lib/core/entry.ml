@@ -1,0 +1,51 @@
+(** Log entries (SPEC §5.1). *)
+
+type kind = Note | Decision | Handoff | Message
+
+let kind_to_string = function
+  | Note -> "note"
+  | Decision -> "decision"
+  | Handoff -> "handoff"
+  | Message -> "message"
+
+let kind_of_string = function
+  | "note" -> Ok Note
+  | "decision" -> Ok Decision
+  | "handoff" -> Ok Handoff
+  | "message" -> Ok Message
+  | s -> Error (Printf.sprintf "invalid entry kind %S" s)
+
+type target = Task of Id.t | Project
+
+type t = { author : Handle.t; at : Timestamp.t; kind : kind; body : string }
+
+(* Characters that, right before '@', mean this is not a mention (e-mail
+   addresses, paths, package names). *)
+let is_word_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '.' | '-' | '@' | '/' -> true
+  | _ -> false
+
+(** Handles mentioned as [@handle] in a markdown body, outside code spans and
+    code blocks (backtick-delimited). *)
+let mentions body =
+  let n = String.length body in
+  let rec scan i in_code acc =
+    if i >= n then acc
+    else
+      match body.[i] with
+      | '`' -> scan (i + 1) (not in_code) acc
+      | '@' when (not in_code) && (i = 0 || not (is_word_char body.[i - 1])) ->
+          let j = ref (i + 1) in
+          while !j < n && Handle.is_handle_char body.[!j] do incr j done;
+          (* A trailing '-' is punctuation, not part of the handle. *)
+          let k = ref !j in
+          while !k > i + 1 && body.[!k - 1] = '-' do decr k done;
+          let acc =
+            match Handle.of_string (String.sub body (i + 1) (!k - i - 1)) with
+            | Ok h when !j >= n || body.[!j] <> '/' -> Handle.Set.add h acc
+            | _ -> acc
+          in
+          scan !j in_code acc
+      | _ -> scan (i + 1) in_code acc
+  in
+  scan 0 false Handle.Set.empty

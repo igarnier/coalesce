@@ -1,0 +1,135 @@
+(** Stored task records (SPEC §3.1, §3.2). *)
+
+module String_set = Set.Make (String)
+module String_map = Map.Make (String)
+
+(** Stored status. Leaves use [Todo | In_progress | Done | Cancelled];
+    internal tasks use [Open | Cancelled] (invariant I5). *)
+type status = Todo | In_progress | Done | Cancelled | Open
+
+let status_to_string = function
+  | Todo -> "todo"
+  | In_progress -> "in_progress"
+  | Done -> "done"
+  | Cancelled -> "cancelled"
+  | Open -> "open"
+
+let status_of_string = function
+  | "todo" -> Ok Todo
+  | "in_progress" -> Ok In_progress
+  | "done" -> Ok Done
+  | "cancelled" -> Ok Cancelled
+  | "open" -> Ok Open
+  | s -> Error (Printf.sprintf "invalid status %S" s)
+
+let is_closed_status = function Done | Cancelled -> true | Todo | In_progress | Open -> false
+
+type priority = P0 | P1 | P2 | P3
+
+let default_priority = P2
+
+let priority_to_string = function P0 -> "p0" | P1 -> "p1" | P2 -> "p2" | P3 -> "p3"
+
+let priority_of_string = function
+  | "p0" -> Ok P0
+  | "p1" -> Ok P1
+  | "p2" -> Ok P2
+  | "p3" -> Ok P3
+  | s -> Error (Printf.sprintf "invalid priority %S: expected p0..p3" s)
+
+type link_rel = Commit | Pr | Issue | File | Url | Other
+
+let link_rel_to_string = function
+  | Commit -> "commit"
+  | Pr -> "pr"
+  | Issue -> "issue"
+  | File -> "file"
+  | Url -> "url"
+  | Other -> "other"
+
+let link_rel_of_string = function
+  | "commit" -> Ok Commit
+  | "pr" -> Ok Pr
+  | "issue" -> Ok Issue
+  | "file" -> Ok File
+  | "url" -> Ok Url
+  | "other" -> Ok Other
+  | s -> Error (Printf.sprintf "invalid link rel %S" s)
+
+type link = { rel : link_rel; target : string }
+type closure = { at : Timestamp.t; by : Handle.t }
+
+type t = {
+  id : Id.t;
+  title : string;
+  description : string;
+  owner : Handle.t;
+  parent : Id.t option;
+  depends_on : Id.Set.t;
+  status : status;
+  priority : priority;
+  labels : String_set.t;
+  due : Date.t option;
+  links : link list;
+  acceptance : string option;
+  watchers : Handle.Set.t;
+  fields : string String_map.t;
+  created_at : Timestamp.t;
+  created_by : Handle.t;
+  closed : closure option;  (** [closed_at] / [closed_by] *)
+  close_reason : string option;
+  cancelled_via : Id.t option;
+  forced_over : Id.Set.t;
+}
+
+let make ~id ~title ~description ~owner ~created_at ~created_by ?parent
+    ?(depends_on = Id.Set.empty) ?(status = Todo) ?(priority = default_priority)
+    ?(labels = String_set.empty) ?due ?(links = []) ?acceptance
+    ?(watchers = Handle.Set.empty) ?(fields = String_map.empty) ?closed
+    ?close_reason ?cancelled_via ?(forced_over = Id.Set.empty) () =
+  {
+    id; title; description; owner; parent; depends_on; status; priority; labels;
+    due; links; acceptance; watchers; fields; created_at; created_by; closed;
+    close_reason; cancelled_via; forced_over;
+  }
+
+let is_label_char = function
+  | 'a' .. 'z' | '0' .. '9' | ':' | '/' | '.' | '_' | '-' -> true
+  | _ -> false
+
+let is_valid_label s = s <> "" && String.for_all is_label_char s
+
+let is_field_key_char = function
+  | 'a' .. 'z' | '0' .. '9' | '_' | '.' | '-' -> true
+  | _ -> false
+
+let is_valid_field_key s = s <> "" && String.for_all is_field_key_char s
+let max_title_length = 200
+
+let equal_link (a : link) (b : link) = a.rel = b.rel && String.equal a.target b.target
+
+let equal_closure a b =
+  match (a, b) with
+  | None, None -> true
+  | Some a, Some b -> Timestamp.equal a.at b.at && Handle.equal a.by b.by
+  | _ -> false
+
+let equal (a : t) (b : t) =
+  Id.equal a.id b.id && String.equal a.title b.title
+  && String.equal a.description b.description
+  && Handle.equal a.owner b.owner
+  && Option.equal Id.equal a.parent b.parent
+  && Id.Set.equal a.depends_on b.depends_on
+  && a.status = b.status && a.priority = b.priority
+  && String_set.equal a.labels b.labels
+  && Option.equal Date.equal a.due b.due
+  && List.equal equal_link a.links b.links
+  && Option.equal String.equal a.acceptance b.acceptance
+  && Handle.Set.equal a.watchers b.watchers
+  && String_map.equal String.equal a.fields b.fields
+  && Timestamp.equal a.created_at b.created_at
+  && Handle.equal a.created_by b.created_by
+  && equal_closure a.closed b.closed
+  && Option.equal String.equal a.close_reason b.close_reason
+  && Option.equal Id.equal a.cancelled_via b.cancelled_via
+  && Id.Set.equal a.forced_over b.forced_over

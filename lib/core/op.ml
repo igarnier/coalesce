@@ -1,0 +1,376 @@
+(** Task operations (SPEC §4, O1–O10). Each operation is a pure function from
+    a state to a new state plus the set of tasks it changed. The result is
+    always checked against the invariants; an operation that would break one
+    is rejected. *)
+
+type ctx = {
+  actor : Handle.t;
+  now : Timestamp.t;
+  is_member : Handle.t -> bool;  (** member or admin of the project *)
+}
+
+type create = {
+  id : Id.t;  (** chosen by the caller; must be fresh *)
+  title : string;
+  description : string;
+  owner : Handle.t option;  (** defaults to the actor *)
+  parent : Id.t option;
+  depends_on : Id.Set.t;
+  priority : Task.priority option;
+  labels : Task.String_set.t;
+  due : Date.t option;
+  links : Task.link list;
+  acceptance : string option;
+  watchers : Handle.Set.t;
+  fields : string Task.String_map.t;
+}
+
+let create ~id ~title ~description ?owner ?parent ?(depends_on = Id.Set.empty) ?priority
+    ?(labels = Task.String_set.empty) ?due ?(links = []) ?acceptance
+    ?(watchers = Handle.Set.empty) ?(fields = Task.String_map.empty) () =
+  {
+    id; title; description; owner; parent; depends_on; priority; labels; due; links;
+    acceptance; watchers; fields;
+  }
+
+type patch = {
+  title : string option;
+  description : string option;
+  priority : Task.priority option;
+  labels : Task.String_set.t option;
+  due : Date.t option option;
+  links : Task.link list option;
+  acceptance : string option option;
+  watchers : Handle.Set.t option;
+  set_fields : (string * string) list;
+  unset_fields : string list;
+}
+
+let empty_patch =
+  {
+    title = None; description = None; priority = None; labels = None; due = None;
+    links = None; acceptance = None; watchers = None; set_fields = []; unset_fields = [];
+  }
+
+type t =
+  | Create of create
+  | Edit of { task : Id.t; patch : patch }
+  | Move of { task : Id.t; parent : Id.t option }
+  | Dep_add of { dependent : Id.t; prereq : Id.t }
+  | Dep_rm of { dependent : Id.t; prereq : Id.t }
+  | Start of Id.t
+  | Assign of { task : Id.t; owner : Handle.t; steal : bool }
+  | Complete of { task : Id.t; force : bool; reason : string option }
+  | Reopen of { task : Id.t; reason : string }
+  | Cancel of { task : Id.t; reason : string }
+  | Delete of Id.t
+
+let name = function
+  | Create _ -> "create"
+  | Edit _ -> "edit"
+  | Move _ -> "move"
+  | Dep_add _ -> "dep_add"
+  | Dep_rm _ -> "dep_rm"
+  | Start _ -> "start"
+  | Assign _ -> "assign"
+  | Complete _ -> "complete"
+  | Reopen _ -> "reopen"
+  | Cancel _ -> "cancel"
+  | Delete _ -> "delete"
+
+(** The task the operation is about. *)
+let subject = function
+  | Create { id; _ } -> id
+  | Edit { task; _ }
+  | Move { task; _ }
+  | Assign { task; _ }
+  | Complete { task; _ }
+  | Reopen { task; _ }
+  | Cancel { task; _ } ->
+      task
+  | Dep_add { dependent; _ } | Dep_rm { dependent; _ } -> dependent
+  | Start id | Delete id -> id
+
+type error =
+  | Not_found of Id.t
+  | Already_exists of Id.t
+  | Not_member of Handle.t
+  | Not_owner of { task : Id.t; owner : Handle.t }
+  | Steal_required of { task : Id.t; owner : Handle.t }
+  | Not_ready of { task : Id.t; unsatisfied : (Id.t * State.Prereq.t) list }
+  | Precondition of { task : Id.t; reason : string }
+  | Invariant of Validate.violation list
+
+let pp_error ppf e =
+  let f fmt = Format.fprintf ppf fmt in
+  match e with
+  | Not_found id -> f "task %a not found" Id.pp id
+  | Already_exists id -> f "task %a already exists" Id.pp id
+  | Not_member h -> f "%a is not a member of the project" Handle.pp h
+  | Not_owner { task; owner } ->
+      f "only the owner of %a (%a) can do this; take the task first" Id.pp task Handle.pp owner
+  | Steal_required { task; owner } ->
+      f "%a is in progress and owned by %a; use steal to take it over" Id.pp task Handle.pp owner
+  | Not_ready { task; unsatisfied } ->
+      f "%a is not ready: %a" Id.pp task
+        (Format.pp_print_list
+           ~pp_sep:(fun ppf () -> Format.pp_print_string ppf ", ")
+           (fun ppf (id, s) -> Format.fprintf ppf "%a (%s)" Id.pp id (State.Prereq.to_string s)))
+        unsatisfied
+  | Precondition { task; reason } -> f "%a: %s" Id.pp task reason
+  | Invariant vs ->
+      f "rejected, invariants would break: %a"
+        (Format.pp_print_list
+           ~pp_sep:(fun ppf () -> Format.pp_print_string ppf "; ")
+           Validate.pp_violation)
+        vs
+
+type change = { upserted : Id.Set.t; deleted : Id.Set.t }
+
+let no_change = { upserted = Id.Set.empty; deleted = Id.Set.empty }
+let is_noop c = Id.Set.is_empty c.upserted && Id.Set.is_empty c.deleted
+
+(* A small transaction over a state, recording what changed. *)
+type tx = { st : State.t; change : change }
+
+let put tx (t : Task.t) =
+  { st = State.add tx.st t; change = { tx.change with upserted = Id.Set.add t.id tx.change.upserted } }
+
+let put_opt tx = function None -> tx | Some t -> put tx t
+
+let del tx id =
+  {
+    st = State.remove tx.st id;
+    change =
+      {
+        upserted = Id.Set.remove id tx.change.upserted;
+        deleted = Id.Set.add id tx.change.deleted;
+      };
+  }
+
+let ( let* ) = Result.bind
+let precondition task reason = Error (Precondition { task; reason })
+
+let get st id = match State.find st id with Some t -> Ok t | None -> Error (Not_found id)
+
+let check_member ctx h = if ctx.is_member h then Ok () else Error (Not_member h)
+
+let check_members ctx hs =
+  Handle.Set.fold (fun h acc -> let* () = acc in check_member ctx h) hs (Ok ())
+
+let check_reason task what = function
+  | r when Text.is_blank r -> precondition task (what ^ " requires a reason")
+  | _ -> Ok ()
+
+let check_owner ctx (t : Task.t) =
+  if Handle.equal t.owner ctx.actor then Ok ()
+  else Error (Not_owner { task = t.id; owner = t.owner })
+
+let check_leaf st (t : Task.t) =
+  if State.is_leaf st t.id then Ok () else precondition t.id "only leaf tasks can do this"
+
+let check_not_terminal st id what =
+  if Eff.is_terminal (State.eff st id) then
+    precondition id (Printf.sprintf "cannot %s a task that is %s" what (Eff.to_string (State.eff st id)))
+  else Ok ()
+
+(* SPEC §3.2: a task about to gain a child. Returns the converted parent if
+   its stored status must change. *)
+let prepare_new_parent st pid =
+  let* p = get st pid in
+  if State.is_leaf st pid then
+    match p.status with
+    | Todo | In_progress -> Ok (Some { p with status = Open })
+    | Open -> Ok None
+    | Done -> precondition pid "cannot add a child to a done leaf; reopen it first"
+    | Cancelled -> precondition pid "cannot add a child to a cancelled task"
+  else if State.eff st pid = Eff.Cancelled then
+    precondition pid "cannot add a child to a cancelled task"
+  else Ok None
+
+(* SPEC §3.2: a task that may just have lost its last child. *)
+let after_detach tx = function
+  | None -> tx
+  | Some pid -> (
+      match State.find tx.st pid with
+      | Some p when State.is_leaf tx.st pid && p.status = Open -> put tx { p with status = Todo }
+      | _ -> tx)
+
+let close ctx = Some { Task.at = ctx.now; by = ctx.actor }
+
+let apply_patch (t : Task.t) (p : patch) : Task.t =
+  let fields = List.fold_left (fun m (k, v) -> Task.String_map.add k v m) t.fields p.set_fields in
+  let fields = List.fold_left (fun m k -> Task.String_map.remove k m) fields p.unset_fields in
+  {
+    t with
+    title = Option.value p.title ~default:t.title;
+    description = Option.value p.description ~default:t.description;
+    priority = Option.value p.priority ~default:t.priority;
+    labels = Option.value p.labels ~default:t.labels;
+    due = Option.value p.due ~default:t.due;
+    links = Option.value p.links ~default:t.links;
+    acceptance = Option.value p.acceptance ~default:t.acceptance;
+    watchers = Option.value p.watchers ~default:t.watchers;
+    fields;
+  }
+
+let run ctx st op =
+  let tx = { st; change = no_change } in
+  match op with
+  | Create c ->
+      let* () = if State.mem st c.id then Error (Already_exists c.id) else Ok () in
+      let owner = Option.value c.owner ~default:ctx.actor in
+      let* () = check_member ctx owner in
+      let* () = check_members ctx c.watchers in
+      let* parent_update =
+        match c.parent with None -> Ok None | Some p -> prepare_new_parent st p
+      in
+      let task =
+        Task.make ~id:c.id ~title:c.title ~description:c.description ~owner
+          ~created_at:ctx.now ~created_by:ctx.actor ?parent:c.parent ~depends_on:c.depends_on
+          ?priority:c.priority ~labels:c.labels ?due:c.due ~links:c.links
+          ?acceptance:c.acceptance ~watchers:c.watchers ~fields:c.fields ()
+      in
+      Ok (put (put_opt tx parent_update) task)
+  | Edit { task; patch } ->
+      let* t = get st task in
+      let* () =
+        match patch.watchers with
+        | None -> Ok ()
+        | Some ws -> check_members ctx (Handle.Set.diff ws t.watchers)
+      in
+      let t' = apply_patch t patch in
+      Ok (if Task.equal t' t then tx else put tx t')
+  | Move { task; parent } ->
+      let* t = get st task in
+      if Option.equal Id.equal t.parent parent then Ok tx
+      else
+        let* () =
+          match parent with
+          | Some p when Id.equal p task -> precondition task "a task cannot be its own parent"
+          | _ -> Ok ()
+        in
+        let* parent_update =
+          match parent with None -> Ok None | Some p -> prepare_new_parent st p
+        in
+        let tx = put (put_opt tx parent_update) { t with parent } in
+        Ok (after_detach tx t.parent)
+  | Dep_add { dependent; prereq } ->
+      let* t = get st dependent in
+      let* _ = get st prereq in
+      let* () =
+        if Id.equal dependent prereq then precondition dependent "a task cannot depend on itself"
+        else Ok ()
+      in
+      let* () = check_not_terminal st dependent "add a prerequisite to" in
+      if Id.Set.mem prereq t.depends_on then Ok tx
+      else Ok (put tx { t with depends_on = Id.Set.add prereq t.depends_on })
+  | Dep_rm { dependent; prereq } ->
+      let* t = get st dependent in
+      if Id.Set.mem prereq t.depends_on then
+        Ok (put tx { t with depends_on = Id.Set.remove prereq t.depends_on })
+      else
+        precondition dependent (Printf.sprintf "does not depend on %s" (Id.to_string prereq))
+  | Start id ->
+      let* t = get st id in
+      let* () = check_leaf st t in
+      let* () =
+        if t.status = Todo then Ok ()
+        else precondition id ("cannot start a task that is " ^ Task.status_to_string t.status)
+      in
+      let* () = check_owner ctx t in
+      Ok (put tx { t with status = In_progress })
+  | Assign { task; owner; steal } ->
+      let* t = get st task in
+      let* () = check_not_terminal st task "assign" in
+      let* () = check_member ctx owner in
+      if Handle.equal t.owner owner then Ok tx
+      else
+        let* () =
+          if
+            State.is_leaf st task && t.status = In_progress
+            && (not (Handle.equal t.owner ctx.actor))
+            && not steal
+          then Error (Steal_required { task; owner = t.owner })
+          else Ok ()
+        in
+        Ok (put tx { t with owner })
+  | Complete { task; force; reason } ->
+      let* t = get st task in
+      let* () = check_leaf st t in
+      let* () = check_not_terminal st task "complete" in
+      let* () = check_owner ctx t in
+      let unsatisfied =
+        List.filter (fun (_, s) -> s <> State.Prereq.Satisfied) (State.prereqs st task)
+      in
+      let* () =
+        match (unsatisfied, force) with
+        | [], _ -> Ok ()
+        | _ :: _, false -> Error (Not_ready { task; unsatisfied })
+        | _ :: _, true -> check_reason task "forced completion" (Option.value reason ~default:"")
+      in
+      let forced_over = Id.Set.of_list (List.map fst unsatisfied) in
+      Ok
+        (put tx
+           {
+             t with
+             status = Done;
+             closed = close ctx;
+             close_reason = reason;
+             forced_over;
+           })
+  | Reopen { task; reason } ->
+      let* t = get st task in
+      let* () = check_leaf st t in
+      let* () =
+        if t.status = Done then Ok () else precondition task "only done tasks can be reopened"
+      in
+      let* () = check_reason task "reopen" reason in
+      Ok
+        (put tx
+           { t with status = Todo; closed = None; close_reason = None; forced_over = Id.Set.empty })
+  | Cancel { task; reason } ->
+      let* t = get st task in
+      let* () = check_not_terminal st task "cancel" in
+      let* () = check_reason task "cancel" reason in
+      let cancel (t : Task.t) via =
+        { t with status = Cancelled; closed = close ctx; close_reason = Some reason; cancelled_via = via }
+      in
+      let tx = put tx (cancel t None) in
+      Ok
+        (List.fold_left
+           (fun tx d ->
+             if Eff.is_terminal (State.eff st d) then tx
+             else put tx (cancel (State.get st d) (Some task)))
+           tx (State.descendants st task))
+  | Delete id ->
+      let* t = get st id in
+      let* () = check_leaf st t in
+      let deps = State.dependents st id in
+      let* () =
+        if Id.Set.is_empty deps then Ok ()
+        else
+          precondition id
+            (Printf.sprintf "other tasks depend on it: %s"
+               (String.concat ", " (List.map Id.to_string (Id.Set.elements deps))))
+      in
+      Ok (after_detach (del tx id) t.parent)
+
+(** Apply an operation. On success, returns the new state and what changed.
+    A no-op (e.g. assigning a task to its current owner) returns the input
+    state and an empty change. *)
+(* Operations that can change the constraint graph's edges (parent or
+   dependency edges, or which tasks are leaves) and thus create a cycle.
+   Status changes, edits and edge removals cannot. *)
+let may_create_cycle = function
+  | Create { parent = None; depends_on; _ } -> not (Id.Set.is_empty depends_on)
+  | Create _ | Move _ | Dep_add _ | Delete _ -> true
+  | Edit _ | Dep_rm _ | Start _ | Assign _ | Complete _ | Reopen _ | Cancel _ -> false
+
+let apply ctx st op =
+  let* tx = run ctx st op in
+  if is_noop tx.change then Ok (st, no_change)
+  else
+    match Validate.violations ~cycles:(may_create_cycle op) tx.st with
+    | [] -> Ok (tx.st, tx.change)
+    | vs -> Error (Invariant vs)

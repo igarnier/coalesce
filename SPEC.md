@@ -1,6 +1,6 @@
 # Coalesce — Specification
 
-Status: draft v0.2 (2026-11-11)
+Status: draft v0.3 (2026-11-11)
 
 Coalesce is a server that tracks the work of software and other engineering
 projects. Work is a hierarchy of tasks, plus dependency constraints between
@@ -177,7 +177,7 @@ are rejected (§8.4).
 - **I3** — The parent relation is acyclic, so the tasks form a forest.
 - **I4** — The constraint graph (§3.5) is acyclic. Consequence: a dependency between a task and one of its ancestors or descendants is always rejected. The server reports this case with its own error code, `dep_ancestry`.
 - **I5** — The stored status matches the task's kind (§3.2).
-- **I6** — Every task below a task stored `cancelled` is stored `cancelled` or `done`.
+- **I6** — Every task below a task stored `cancelled` is effectively terminal (`done` or `cancelled`, §3.3).
 - **I7** — `closed_at` and `closed_by` are present exactly when the stored status is `done` or `cancelled`.
 - **I8** — Every stored-`cancelled` task has a `close_reason`. So does every task with a non-empty `forced_over`.
 
@@ -198,18 +198,21 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 
 | Op | Preconditions | Effect |
 |---|---|---|
-| **O1 create**(title, description, owner, parent?, depends_on?, metadata…) | If a parent is given, it is not cancelled and is not a `done` leaf. | New leaf with status `todo`. The parent converts per §3.2. |
+| **O1 create**(title, description, owner, parent?, depends_on?, metadata…) | If a parent is given, it is not effectively cancelled and is not a `done` leaf. | New leaf with status `todo`. The parent converts per §3.2. |
 | **O2 edit**(id, patch) | The patch touches only `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields`. | Fields updated. |
-| **O3 move**(id, parent \| root) | The new parent is not cancelled and is not a `done` leaf. | `parent` changes. The old and new parents convert per §3.2. |
+| **O3 move**(id, parent \| root) | The new parent is not effectively cancelled and is not a `done` leaf. | `parent` changes. The old and new parents convert per §3.2. |
 | **O4 dep_add**(x, y) / **dep_rm**(x, y) | For `dep_add`: `eff(x)` is not terminal. | `depends_on(x)` updated. |
 | **O5 start**(id) | Leaf, status `todo`. Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
-| **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task (or, for an internal task, any leaf below it) is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
+| **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Becomes `done`. Sets `closed_*`. With `force`, records the unsatisfied prerequisites in `forced_over`. |
-| **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
+| **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
 | **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
 | **O12 artifact_put**(target, path, content) / **artifact_rm** | Size ≤ the project limit (default 10 MiB). | Creates, replaces or removes an artifact (§5.2). |
+
+An operation that changes nothing (e.g. assigning a task to its current owner)
+succeeds without creating a revision.
 
 **Ownership rule.** Ownership says who works on a task, not who may touch it.
 Only the owner may start or complete a leaf. Anyone else who wants to work on it
@@ -273,12 +276,12 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 
 | Event | Trigger | Recipients |
 |---|---|---|
-| `prereq_done` | `eff(P)` becomes `done` | Dependent recipients, for each D with `P ∈ depends_on(D)` |
-| `prereq_cancelled` | `eff(P)` becomes `cancelled` | Dependent recipients |
-| `prereq_reopened` | `eff(P)` stops being `done` | Dependent recipients |
-| `task_ready` | A non-terminal leaf's readiness becomes `ready` | Owner, watchers |
-| `owner_changed` | `owner` changes | New owner and previous owner |
-| `message_posted` | A `message` entry is posted on a task | Owner and watchers |
+| `prereq_done` | `eff(P)` becomes `done` | Dependent recipients, for each non-terminal D with `P ∈ depends_on(D)` |
+| `prereq_cancelled` | `eff(P)` becomes `cancelled` | Dependent recipients, for each non-terminal D |
+| `prereq_reopened` | `eff(P)` stops being `done` | Dependent recipients, for every D (a done D may now raise W2) |
+| `task_ready` | A task that existed in the previous revision is now a ready leaf and was not one before (unblocked, reopened, or lost its last child). Creating a task never triggers it. | Owner, watchers |
+| `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
+| `message_posted` | A `message` entry is posted on a task | Owner and watchers, except those mentioned (they get `mentioned`) |
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
 | `store_invalid` | Invariants were found broken (§8.4) | Project admins |
 
@@ -509,21 +512,22 @@ validation exactly like the server does.
 | Library | Contents | IO / effects | Targets |
 |---|---|---|---|
 | `coalesce.core` | Task model, effective status, readiness, constraint graph, invariants, event diffing (§3, §6.1) | none: pure | native + JS |
-| `coalesce.codec` | TOML store format (§7), JSON API types (§9.2) | none: pure | native + JS |
+| `coalesce.api` | JSON API types and codecs (§9.2) | none: pure | native + JS |
+| `coalesce.format` | TOML store format (§7): parsing and canonical printing | none, but its TOML parser depends on `unix` | native |
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
 | `coalesce.server` | HTTP API, auth, SQLite, notifications, SSE | Eio | native |
 | `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
 | `bin/coalesce` | CLI and `serve` | Eio | native |
 | `web/` | Web UI | Brr (browser futures / DOM) | JS |
 
-Rule: **nothing under `core` or `codec` depends on Eio, Unix or any IO
-library.** dune enforces this, because both are built in `(modes byte native js)`
-and the JS build fails on a forbidden dependency.
+Rule: **nothing under `core` or `api` depends on Eio, Unix or any IO
+library.** This is enforced by `test/js`, which links them into a js_of_ocaml
+executable and runs it under node as part of `dune test`.
 
 ### 12.3 Choices *(non-normative)*
 - OCaml 5, Eio on the server side.
 - HTTP server: cohttp-eio. The alternatives are piaf and Dream; Dream is Lwt-based, which would mean bridging with lwt_eio.
-- CLI: cmdliner. TOML: otoml. JSON: jsont or yojson. SQLite: sqlite3.
+- CLI: cmdliner. TOML: toml. JSON: yojson. SQLite: sqlite3.
 - git: drive the `git` binary's plumbing commands (`hash-object`, `mktree`, `commit-tree`, `update-ref`) as subprocesses. This is simpler and more robust than irmin or ocaml-git for this use.
 - Web UI: js_of_ocaml + Brr, with a small Elm-style view layer, e.g. ocaml-vdom, or hand-written on top of Brr.
 

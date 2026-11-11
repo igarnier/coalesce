@@ -1,4 +1,4 @@
 (executable
  (public_name coalesce)
  (name main)
- (libraries coalesce))
+ (libraries coalesce.core))

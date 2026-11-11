@@ -1,0 +1,6 @@
+; Pure task model (SPEC §3, §4, §6.1). Must stay free of any IO library:
+; it is linked into the browser build (see test/js).
+
+(library
+ (name coalesce_core)
+ (public_name coalesce.core))

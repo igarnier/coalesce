@@ -1,0 +1,258 @@
+(** Store invariants I1–I8 and warnings W1–W2 (SPEC §3.6). *)
+
+type violation =
+  | Malformed of { task : Id.t; field : string; reason : string }  (** I1 *)
+  | Dangling_parent of { task : Id.t; parent : Id.t }  (** I2 *)
+  | Dangling_dep of { task : Id.t; prereq : Id.t }  (** I2 *)
+  | Self_dep of Id.t  (** I2 *)
+  | Parent_cycle of Id.t list  (** I3 *)
+  | Dep_ancestry of { dependent : Id.t; prereq : Id.t }  (** I4 *)
+  | Dep_cycle of Constraint.node list  (** I4 *)
+  | Status_kind of { task : Id.t; status : Task.status; leaf : bool }  (** I5 *)
+  | Live_under_cancelled of { task : Id.t; cancelled : Id.t }  (** I6 *)
+  | Closure_mismatch of Id.t  (** I7 *)
+  | Missing_close_reason of Id.t  (** I8 *)
+
+type warning =
+  | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)
+  | Done_with_unsatisfied of { task : Id.t; prereqs : Id.t list }  (** W2 *)
+
+let invariant = function
+  | Malformed _ -> "I1"
+  | Dangling_parent _ | Dangling_dep _ | Self_dep _ -> "I2"
+  | Parent_cycle _ -> "I3"
+  | Dep_ancestry _ | Dep_cycle _ -> "I4"
+  | Status_kind _ -> "I5"
+  | Live_under_cancelled _ -> "I6"
+  | Closure_mismatch _ -> "I7"
+  | Missing_close_reason _ -> "I8"
+
+let code = function
+  | Malformed _ -> "malformed"
+  | Dangling_parent _ -> "dangling_parent"
+  | Dangling_dep _ -> "dangling_dep"
+  | Self_dep _ -> "self_dep"
+  | Parent_cycle _ -> "parent_cycle"
+  | Dep_ancestry _ -> "dep_ancestry"
+  | Dep_cycle _ -> "dep_cycle"
+  | Status_kind _ -> "status_kind"
+  | Live_under_cancelled _ -> "live_under_cancelled"
+  | Closure_mismatch _ -> "closure_mismatch"
+  | Missing_close_reason _ -> "missing_close_reason"
+
+let pp_ids = Format.pp_print_list ~pp_sep:(fun ppf () -> Format.pp_print_string ppf ", ") Id.pp
+
+let pp_violation ppf v =
+  let f fmt = Format.fprintf ppf fmt in
+  match v with
+  | Malformed { task; field; reason } -> f "%a: field %s: %s" Id.pp task field reason
+  | Dangling_parent { task; parent } -> f "%a: parent %a does not exist" Id.pp task Id.pp parent
+  | Dangling_dep { task; prereq } -> f "%a: prerequisite %a does not exist" Id.pp task Id.pp prereq
+  | Self_dep t -> f "%a depends on itself" Id.pp t
+  | Parent_cycle ids -> f "parent cycle: %a" pp_ids ids
+  | Dep_ancestry { dependent; prereq } ->
+      f "%a depends on %a, its ancestor or descendant" Id.pp dependent Id.pp prereq
+  | Dep_cycle nodes -> f "dependency cycle: %a" Constraint.pp_cycle nodes
+  | Status_kind { task; status; leaf } ->
+      f "%a: status %s is not valid for %s task" Id.pp task (Task.status_to_string status)
+        (if leaf then "a leaf" else "an internal")
+  | Live_under_cancelled { task; cancelled } ->
+      f "%a is not terminal but its ancestor %a is cancelled" Id.pp task Id.pp cancelled
+  | Closure_mismatch t -> f "%a: closed_at/closed_by must be set exactly when closed" Id.pp t
+  | Missing_close_reason t -> f "%a: close_reason is required" Id.pp t
+
+let pp_warning ppf = function
+  | Unknown_principal { task; field; handle } ->
+      Format.fprintf ppf "%a: %s %a is not a known principal" Id.pp task field Handle.pp handle
+  | Done_with_unsatisfied { task; prereqs } ->
+      Format.fprintf ppf "%a is done but prerequisites are not: %a" Id.pp task pp_ids prereqs
+
+(* I1 *)
+let check_fields (t : Task.t) =
+  let bad field reason = Some (Malformed { task = t.id; field; reason }) in
+  List.filter_map Fun.id
+    [
+      (if Text.is_blank t.title then bad "title" "must not be empty"
+       else if not (Text.is_single_line t.title) then bad "title" "must be a single line"
+       else
+         match Text.utf8_length t.title with
+         | None -> bad "title" "invalid UTF-8"
+         | Some n when n > Task.max_title_length ->
+             bad "title" (Printf.sprintf "longer than %d characters" Task.max_title_length)
+         | Some _ -> None);
+      (if Text.is_blank t.description then bad "description" "must not be empty"
+       else if not (Text.is_valid_utf8 t.description) then bad "description" "invalid UTF-8"
+       else None);
+      (match Task.String_set.find_first_opt (fun l -> not (Task.is_valid_label l)) t.labels with
+      | Some l -> bad "labels" (Printf.sprintf "invalid label %S" l)
+      | None -> None);
+      (match
+         Task.String_map.fold
+           (fun k _ acc -> if Task.is_valid_field_key k then acc else Some k)
+           t.fields None
+       with
+      | Some k -> bad "fields" (Printf.sprintf "invalid key %S" k)
+      | None -> None);
+      (if
+         List.exists
+           (fun (l : Task.link) -> Text.is_blank l.target || not (Text.is_single_line l.target))
+           t.links
+       then bad "links" "targets must be non-empty single lines"
+       else None);
+      (match t.close_reason with
+      | Some r when Text.is_blank r -> bad "close_reason" "must not be empty when present"
+      | _ -> None);
+    ]
+
+(* I3: parent cycles, linear time. *)
+let parent_cycles st =
+  let color = Hashtbl.create 64 (* absent: unvisited, false: on path, true: done *) in
+  let cycles = ref [] in
+  Id.Map.iter
+    (fun id _ ->
+      if not (Hashtbl.mem color id) then begin
+        let rec walk path id =
+          match Hashtbl.find_opt color id with
+          | Some true -> path
+          | Some false ->
+              (* [id] is on the current path: extract the cycle. *)
+              let rec take acc = function
+                | [] -> acc
+                | x :: rest -> if Id.equal x id then x :: acc else take (x :: acc) rest
+              in
+              cycles := take [] path :: !cycles;
+              path
+          | None -> (
+              Hashtbl.replace color id false;
+              let path = id :: path in
+              match State.find st id with
+              | Some { parent = Some p; _ } when State.mem st p -> walk path p
+              | _ -> path)
+        in
+        List.iter (fun x -> Hashtbl.replace color x true) (walk [] id)
+      end)
+    (State.tasks st);
+  List.rev !cycles
+
+(* Nearest stored-cancelled strict ancestor of every task, in one memoized
+   pass. Assumes no parent cycles. *)
+let cancelled_ancestors st =
+  let memo = Hashtbl.create (max 16 (State.size st)) in
+  let rec go id =
+    match Hashtbl.find_opt memo id with
+    | Some r -> r
+    | None ->
+        let r =
+          match State.parent st id with
+          | None -> None
+          | Some p -> if (State.get st p).status = Cancelled then Some p else go p
+        in
+        Hashtbl.replace memo id r;
+        r
+  in
+  go
+
+let is_ancestor st ~ancestor id = List.exists (Id.equal ancestor) (State.ancestors st id)
+
+(** Invariant violations (SPEC §3.6, I1–I8). [cycles:false] skips the
+    constraint-graph check (I4), which is only needed when parent or
+    dependency edges, or the set of leaves, changed. *)
+let violations ?(cycles = true) st =
+  let violations = ref [] in
+  let v x = violations := x :: !violations in
+  let tasks = State.tasks st in
+  Id.Map.iter
+    (fun id (t : Task.t) ->
+      List.iter v (check_fields t);
+      (match t.parent with
+      | Some p when not (State.mem st p) -> v (Dangling_parent { task = id; parent = p })
+      | _ -> ());
+      Id.Set.iter
+        (fun p ->
+          if Id.equal p id then v (Self_dep id)
+          else if not (State.mem st p) then v (Dangling_dep { task = id; prereq = p }))
+        t.depends_on;
+      let leaf = State.is_leaf st id in
+      (match (leaf, t.status) with
+      | true, (Todo | In_progress | Done | Cancelled) | false, (Open | Cancelled) -> ()
+      | _ -> v (Status_kind { task = id; status = t.status; leaf }));
+      if Task.is_closed_status t.status <> Option.is_some t.closed then v (Closure_mismatch id);
+      if
+        (t.status = Cancelled || not (Id.Set.is_empty t.forced_over))
+        && Option.is_none t.close_reason
+      then v (Missing_close_reason id))
+    tasks;
+  let pcycles = parent_cycles st in
+  List.iter (fun c -> v (Parent_cycle c)) pcycles;
+  if pcycles = [] then begin
+    (* I6, on effective statuses. *)
+    let cancelled_anc = cancelled_ancestors st in
+    Id.Map.iter
+      (fun id (_ : Task.t) ->
+        if not (Eff.is_terminal (State.eff st id)) then
+          match cancelled_anc id with
+          | Some a -> v (Live_under_cancelled { task = id; cancelled = a })
+          | None -> ())
+      tasks;
+    (* I4. A dependency between a task and its ancestor or descendant is
+       always a cycle; on failure, report those first (clearer message). *)
+    if cycles then
+      match Constraint.find_cycle st with
+      | None -> ()
+      | Some c ->
+          let ancestry = ref false in
+          Id.Map.iter
+            (fun id (t : Task.t) ->
+              Id.Set.iter
+                (fun p ->
+                  if
+                    (not (Id.equal p id))
+                    && State.mem st p
+                    && (is_ancestor st ~ancestor:p id || is_ancestor st ~ancestor:id p)
+                  then begin
+                    ancestry := true;
+                    v (Dep_ancestry { dependent = id; prereq = p })
+                  end)
+                t.depends_on)
+            tasks;
+          if not !ancestry then v (Dep_cycle c)
+  end;
+  List.rev !violations
+
+(** Warnings W1–W2. *)
+let warnings ?(known_principal = fun _ -> true) st =
+  let warnings = ref [] in
+  let w x = warnings := x :: !warnings in
+  Id.Map.iter
+    (fun id (t : Task.t) ->
+      let check_principal field h =
+        if not (known_principal h) then w (Unknown_principal { task = id; field; handle = h })
+      in
+      check_principal "owner" t.owner;
+      check_principal "created_by" t.created_by;
+      Handle.Set.iter (check_principal "watchers") t.watchers)
+    (State.tasks st);
+  (* W2: done leaves with an unsatisfied, non-forced prerequisite. Driven by
+     the (few) unsatisfied edges rather than by the (many) done leaves. *)
+  let w2 = Hashtbl.create 16 in
+  Id.Map.iter
+    (fun x (t : Task.t) ->
+      Id.Set.iter
+        (fun y ->
+          if (not (State.mem st y)) || State.eff st y <> Eff.Done then
+            List.iter
+              (fun l ->
+                let lt = State.get st l in
+                if lt.status = Done && State.is_leaf st l && not (Id.Set.mem y lt.forced_over)
+                then
+                  Hashtbl.replace w2 l
+                    (Id.Set.add y (Option.value ~default:Id.Set.empty (Hashtbl.find_opt w2 l))))
+              (x :: State.descendants st x))
+        t.depends_on)
+    (State.tasks st);
+  Hashtbl.fold (fun task ps acc -> (task, ps) :: acc) w2 []
+  |> List.sort (fun (a, _) (b, _) -> Id.compare a b)
+  |> List.iter (fun (task, ps) -> w (Done_with_unsatisfied { task; prereqs = Id.Set.elements ps }));
+  List.rev !warnings
+
+let check ?known_principal st = (violations st, warnings ?known_principal st)

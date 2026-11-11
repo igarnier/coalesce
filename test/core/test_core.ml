@@ -1,0 +1,484 @@
+open Coalesce_core
+
+(* ---------- Helpers ---------- *)
+
+let h = Handle.of_string_exn
+let ilias = h "ilias"
+let bob = h "bob"
+let agent = h "agent-1"
+let now = Timestamp.of_string_exn "2026-11-11T12:00:00Z"
+let ctx ?(actor = ilias) () = { Op.actor; now; is_member = (fun _ -> true) }
+
+(* Readable ids: pad a short name into a valid id, e.g. "a" -> "a0000000". *)
+let id s = Id.of_string_exn (s ^ String.make (8 - String.length s) '0')
+
+let ok_or_fail = function
+  | Ok x -> x
+  | Error e -> Alcotest.failf "unexpected error: %a" Op.pp_error e
+
+let apply ?actor st op = fst (ok_or_fail (Op.apply (ctx ?actor ()) st op))
+
+let expect_error ?actor st op =
+  match Op.apply (ctx ?actor ()) st op with
+  | Ok _ -> Alcotest.failf "expected %s to fail" (Op.name op)
+  | Error e -> e
+
+let create ?owner ?parent ?(deps = []) name =
+  Op.Create
+    (Op.create ~id:(id name) ~title:("Task " ^ name) ~description:"Do it." ?owner
+       ?parent:(Option.map id parent) ~depends_on:(Id.Set.of_list (List.map id deps)) ())
+
+let build ops = List.fold_left (fun st op -> apply st op) State.empty ops
+let eff_t = Alcotest.testable Eff.pp Eff.equal
+let check_eff st name expected = Alcotest.check eff_t ("eff " ^ name) expected (State.eff st (id name))
+
+let readiness_t =
+  Alcotest.testable
+    (fun ppf r ->
+      Format.pp_print_string ppf
+        (match r with None -> "none" | Some r -> State.Readiness.to_string r))
+    ( = )
+
+let check_ready st name expected =
+  Alcotest.check readiness_t ("readiness " ^ name) expected (State.readiness st (id name))
+
+let status st name = (State.get st (id name)).status
+let status_t = Alcotest.testable (fun ppf s -> Format.pp_print_string ppf (Task.status_to_string s)) ( = )
+let check_status st name expected = Alcotest.check status_t ("status " ^ name) expected (status st name)
+
+let assert_valid st =
+  match Validate.check st with
+  | [], _ -> ()
+  | vs, _ ->
+      Alcotest.failf "invalid state: %a"
+        (Format.pp_print_list Validate.pp_violation) vs
+
+(* ---------- Scalars ---------- *)
+
+let test_ids () =
+  Alcotest.(check bool) "valid" true (Result.is_ok (Id.of_string "k3m9x2qa"));
+  Alcotest.(check bool) "too short" true (Result.is_error (Id.of_string "k3m9x2q"));
+  Alcotest.(check bool) "excluded letter" true (Result.is_error (Id.of_string "k3m9x2qi"));
+  Alcotest.(check bool) "uppercase" true (Result.is_error (Id.of_string "K3M9X2QA"));
+  let st = Random.State.make [| 42 |] in
+  for _ = 1 to 100 do
+    let g = Id.generate st in
+    Alcotest.(check bool) "generated is valid" true (Result.is_ok (Id.of_string (Id.to_string g)))
+  done
+
+let test_handles () =
+  List.iter
+    (fun (s, ok) -> Alcotest.(check bool) s ok (Result.is_ok (Handle.of_string s)))
+    [ ("ilias", true); ("agent-1", true); ("a", false); ("1abc", false); ("Bob", false);
+      ("a_b", false); (String.make 32 'a', true); (String.make 33 'a', false) ]
+
+let test_timestamps () =
+  List.iter
+    (fun (s, ok) -> Alcotest.(check bool) s ok (Result.is_ok (Timestamp.of_string s)))
+    [ ("2026-11-11T15:37:00Z", true); ("2026-02-29T00:00:00Z", false);
+      ("2024-02-29T00:00:00Z", true); ("2026-11-11T24:00:00Z", false);
+      ("2026-11-11 15:37:00Z", false); ("2026-11-11T15:37:00", false) ];
+  Alcotest.(check bool) "date" true (Result.is_ok (Date.of_string "2026-12-31"));
+  Alcotest.(check bool) "bad date" true (Result.is_error (Date.of_string "2026-13-01"))
+
+(* ---------- Effective status (§3.3) ---------- *)
+
+let test_eff () =
+  let st = build [ create "p"; create ~parent:"p" "a"; create ~parent:"p" "b" ] in
+  check_status st "p" Open;
+  check_eff st "p" Todo;
+  let st = apply st (Op.Start (id "a")) in
+  check_eff st "p" In_progress;
+  let st = apply st (Op.Complete { task = id "a"; force = false; reason = None }) in
+  check_eff st "p" In_progress;
+  let st = apply st (Op.Cancel { task = id "b"; reason = "not needed" }) in
+  check_eff st "p" Done;
+  check_status st "p" Open;
+  (* All children cancelled: derived cancelled. *)
+  let st2 = build [ create "q"; create ~parent:"q" "c" ] in
+  let st2 = apply st2 (Op.Cancel { task = id "c"; reason = "no" }) in
+  check_eff st2 "q" Cancelled;
+  check_status st2 "q" Open
+
+(* ---------- Readiness and inherited dependencies (§3.4) ---------- *)
+
+let test_readiness () =
+  let st = build [ create "b"; create "p" ~deps:[ "b" ]; create ~parent:"p" "a" ] in
+  (* a inherits p's dependency on b. *)
+  check_ready st "a" (Some Blocked);
+  check_ready st "p" None;
+  let st = apply st (Op.Complete { task = id "b"; force = false; reason = None }) in
+  check_ready st "a" (Some Ready);
+  let st = apply st (Op.Reopen { task = id "b"; reason = "bug" }) in
+  check_ready st "a" (Some Blocked);
+  let st = apply st (Op.Cancel { task = id "b"; reason = "dropped" }) in
+  check_ready st "a" (Some Broken)
+
+let test_dep_on_internal () =
+  let st = build [ create "p"; create ~parent:"p" "x"; create ~parent:"p" "y"; create ~deps:[ "p" ] "d" ] in
+  let st = apply st (Op.Complete { task = id "x"; force = false; reason = None }) in
+  check_ready st "d" (Some Blocked);
+  let st = apply st (Op.Complete { task = id "y"; force = false; reason = None }) in
+  check_ready st "d" (Some Ready)
+
+(* ---------- Constraint graph (§3.5, I4) ---------- *)
+
+let is_rejected_with code e =
+  match e with
+  | Op.Invariant vs -> List.exists (fun v -> Validate.code v = code) vs
+  | _ -> false
+
+let test_cycles () =
+  let st = build [ create "a"; create "b" ~deps:[ "a" ] ] in
+  let e = expect_error st (Op.Dep_add { dependent = id "a"; prereq = id "b" }) in
+  Alcotest.(check bool) "direct cycle" true (is_rejected_with "dep_cycle" e);
+  (* Ancestor / descendant. *)
+  let st = build [ create "p"; create ~parent:"p" "c" ] in
+  let e = expect_error st (Op.Dep_add { dependent = id "c"; prereq = id "p" }) in
+  Alcotest.(check bool) "child on parent" true (is_rejected_with "dep_ancestry" e);
+  let e = expect_error st (Op.Dep_add { dependent = id "p"; prereq = id "c" }) in
+  Alcotest.(check bool) "parent on child" true (is_rejected_with "dep_ancestry" e);
+  (* SPEC example: a child of p, p depends on b, b depends on a. *)
+  let st = build [ create "p"; create ~parent:"p" "a"; create "b" ~deps:[ "a" ] ] in
+  let e = expect_error st (Op.Dep_add { dependent = id "p"; prereq = id "b" }) in
+  Alcotest.(check bool) "cycle through inheritance" true (is_rejected_with "dep_cycle" e);
+  (* A diamond is fine. *)
+  let st =
+    build [ create "a"; create "b" ~deps:[ "a" ]; create "c" ~deps:[ "a" ]; create "d" ~deps:[ "b"; "c" ] ]
+  in
+  assert_valid st
+
+(* ---------- Operations (§4) ---------- *)
+
+let test_create_under_leaf () =
+  let st = build [ create "p" ] in
+  let st = apply st (Op.Start (id "p")) in
+  let st = apply st (create ~parent:"p" "c") in
+  check_status st "p" Open;
+  let st2 = build [ create "q" ] in
+  let st2 = apply st2 (Op.Complete { task = id "q"; force = false; reason = None }) in
+  ignore (expect_error st2 (create ~parent:"q" "c"));
+  let st3 = build [ create "r" ] in
+  let st3 = apply st3 (Op.Cancel { task = id "r"; reason = "x" }) in
+  ignore (expect_error st3 (create ~parent:"r" "c"))
+
+let test_complete () =
+  let st = build [ create "a"; create "b" ~deps:[ "a" ] ] in
+  (match expect_error st (Op.Complete { task = id "b"; force = false; reason = None }) with
+  | Op.Not_ready _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  (match expect_error st (Op.Complete { task = id "b"; force = true; reason = None }) with
+  | Op.Precondition _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  let st = apply st (Op.Complete { task = id "b"; force = true; reason = Some "urgent" }) in
+  let b = State.get st (id "b") in
+  Alcotest.(check bool) "forced_over" true (Id.Set.equal b.forced_over (Id.Set.singleton (id "a")));
+  Alcotest.(check bool) "closed" true (Option.is_some b.closed);
+  (* Internal tasks cannot be completed directly. *)
+  let st = build [ create "p"; create ~parent:"p" "c" ] in
+  ignore (expect_error st (Op.Complete { task = id "p"; force = false; reason = None }))
+
+let test_ownership () =
+  let st = build [ create "a" ] in
+  (match expect_error ~actor:bob st (Op.Start (id "a")) with
+  | Op.Not_owner _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  let st = apply ~actor:bob st (Op.Assign { task = id "a"; owner = bob; steal = false }) in
+  let st = apply ~actor:bob st (Op.Start (id "a")) in
+  (* In progress for bob: the agent must steal. *)
+  (match expect_error ~actor:agent st (Op.Assign { task = id "a"; owner = agent; steal = false }) with
+  | Op.Steal_required _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  let st = apply ~actor:agent st (Op.Assign { task = id "a"; owner = agent; steal = true }) in
+  let st = apply ~actor:agent st (Op.Complete { task = id "a"; force = false; reason = None }) in
+  check_status st "a" Done;
+  let st2 = build [ create "x" ] in
+  match Op.apply { (ctx ()) with is_member = Handle.equal ilias } st2
+          (Op.Assign { task = id "x"; owner = bob; steal = false }) with
+  | Error (Op.Not_member _) -> ()
+  | _ -> Alcotest.fail "expected Not_member"
+
+let test_cancel_subtree () =
+  let st =
+    build
+      [ create "p"; create ~parent:"p" "a"; create ~parent:"p" "q"; create ~parent:"q" "b";
+        create ~parent:"q" "c" ]
+  in
+  let st = apply st (Op.Complete { task = id "a"; force = false; reason = None }) in
+  let st = apply st (Op.Complete { task = id "b"; force = false; reason = None }) in
+  let st = apply st (Op.Cancel { task = id "p"; reason = "plan changed" }) in
+  check_status st "p" Cancelled;
+  check_status st "a" Done;
+  check_status st "b" Done;
+  check_status st "c" Cancelled;
+  check_status st "q" Cancelled;
+  Alcotest.(check (option string)) "cancelled_via" (Some "p0000000")
+    (Option.map Id.to_string (State.get st (id "c")).cancelled_via);
+  check_eff st "p" Cancelled;
+  (* Terminal: no reopen below, no new children. *)
+  ignore (expect_error st (Op.Reopen { task = id "a"; reason = "x" }));
+  ignore (expect_error st (create ~parent:"q" "d"));
+  ignore (expect_error st (Op.Cancel { task = id "p"; reason = "again" }));
+  assert_valid st
+
+let test_move_and_delete () =
+  let st = build [ create "p"; create ~parent:"p" "a"; create "q" ] in
+  let st = apply st (Op.Move { task = id "a"; parent = Some (id "q") }) in
+  check_status st "p" Todo;
+  check_status st "q" Open;
+  (* Moving a task under its own descendant is a parent cycle. *)
+  let st = apply st (create ~parent:"a" "b") in
+  let e = expect_error st (Op.Move { task = id "q"; parent = Some (id "b") }) in
+  Alcotest.(check bool) "parent cycle" true (is_rejected_with "parent_cycle" e);
+  (* Delete. *)
+  let st = apply st (create "d" ~deps:[ "b" ]) in
+  ignore (expect_error st (Op.Delete (id "b")));
+  ignore (expect_error st (Op.Delete (id "q")));
+  let st = apply st (Op.Delete (id "d")) in
+  let st = apply st (Op.Delete (id "b")) in
+  check_status st "a" Todo;
+  Alcotest.(check bool) "deleted" false (State.mem st (id "d"))
+
+let test_noop () =
+  let st = build [ create "a" ] in
+  match Op.apply (ctx ()) st (Op.Assign { task = id "a"; owner = ilias; steal = false }) with
+  | Ok (_, c) -> Alcotest.(check bool) "noop" true (Op.is_noop c)
+  | Error e -> Alcotest.failf "%a" Op.pp_error e
+
+let test_validate_malformed () =
+  let t =
+    Task.make ~id:(id "a") ~title:"two\nlines" ~description:" " ~owner:ilias ~created_at:now
+      ~created_by:ilias ~status:Done ()
+  in
+  let vs, _ = Validate.check (State.of_tasks [ t ]) in
+  let codes = List.map Validate.code vs in
+  Alcotest.(check (list string)) "violations" [ "malformed"; "malformed"; "closure_mismatch" ] codes
+
+let test_w2 () =
+  let st = build [ create "a"; create "b" ~deps:[ "a" ] ] in
+  let st = apply st (Op.Complete { task = id "a"; force = false; reason = None }) in
+  let st = apply st (Op.Complete { task = id "b"; force = false; reason = None }) in
+  let st = apply st (Op.Reopen { task = id "a"; reason = "regression" }) in
+  match Validate.check st with
+  | [], [ Validate.Done_with_unsatisfied { task; _ } ] when Id.equal task (id "b") -> ()
+  | _ -> Alcotest.fail "expected exactly W2 on b"
+
+(* ---------- Events (§6) ---------- *)
+
+let event_names evs = List.sort compare (List.map (fun (e : Event.t) -> Event.kind_name e.kind) evs)
+
+let step ?(actor = ilias) st op =
+  let st' = apply ~actor st op in
+  (st', Event.diff ~actor:(Some actor) st st')
+
+let test_events () =
+  let st = build [ create "a"; create ~owner:bob "b" ~deps:[ "a" ] ] in
+  let st, evs = step st (Op.Complete { task = id "a"; force = false; reason = None }) in
+  Alcotest.(check (list string)) "complete" [ "prereq_done"; "task_ready" ] (event_names evs);
+  List.iter
+    (fun (e : Event.t) ->
+      Alcotest.(check (list string)) "to bob" [ "bob" ]
+        (List.map Handle.to_string (Handle.Set.elements e.recipients)))
+    evs;
+  (* The reopened task is itself ready again: its owner gets task_ready. *)
+  let _, evs = step st (Op.Reopen { task = id "a"; reason = "oops" }) in
+  Alcotest.(check (list string)) "reopen" [ "prereq_reopened"; "task_ready" ] (event_names evs);
+  let _, evs = step st (Op.Assign { task = id "b"; owner = agent; steal = false }) in
+  Alcotest.(check (list string)) "assign" [ "owner_changed" ] (event_names evs);
+  (* Creating a task owned by the actor notifies nobody. *)
+  let _, evs = step st (create "z") in
+  Alcotest.(check (list string)) "create own" [] (event_names evs);
+  let _, evs = step st (create ~owner:bob "y") in
+  Alcotest.(check (list string)) "create for bob" [ "owner_changed" ] (event_names evs)
+
+let test_events_internal () =
+  (* d depends on internal p: notified when p's last child completes. *)
+  let st = build [ create "p"; create ~parent:"p" "x"; create ~owner:bob ~deps:[ "p" ] "d" ] in
+  let _, evs = step st (Op.Complete { task = id "x"; force = false; reason = None }) in
+  Alcotest.(check (list string)) "internal done" [ "prereq_done"; "task_ready" ] (event_names evs);
+  let _, evs = step st (Op.Cancel { task = id "p"; reason = "no" }) in
+  Alcotest.(check (list string)) "internal cancelled" [ "prereq_cancelled" ] (event_names evs)
+
+let test_mentions () =
+  let m s = List.map Handle.to_string (Handle.Set.elements (Entry.mentions s)) in
+  Alcotest.(check (list string)) "simple" [ "bob"; "ilias" ] (m "hey @bob and @ilias.");
+  Alcotest.(check (list string)) "email" [] (m "mail me@example.com");
+  Alcotest.(check (list string)) "code" [] (m "see `@types/node` and ```\n@bob\n```");
+  Alcotest.(check (list string)) "path" [] (m "@scope/pkg");
+  Alcotest.(check (list string)) "trailing dash" [ "bob" ] (m "@bob- hi");
+  let st = build [ create "a" ] in
+  let evs =
+    Event.of_entry st (Entry.Task (id "a"))
+      { author = bob; at = now; kind = Message; body = "@agent-1 please look" }
+  in
+  Alcotest.(check (list string)) "entry events" [ "mentioned"; "message_posted" ] (event_names evs)
+
+(* ---------- Properties ---------- *)
+
+(* Brute-force satisfiability: expand inherited dependencies to the leaf
+   level ("leaf L completes after every leaf below each prerequisite of L")
+   and look for a cycle by naive DFS. Must agree with Constraint.find_cycle. *)
+let brute_force_cyclic st =
+  let leaves_under x =
+    if State.is_leaf st x then [ x ] else List.filter (State.is_leaf st) (State.descendants st x)
+  in
+  let leaves = List.filter (State.is_leaf st) (List.map fst (Id.Map.bindings (State.tasks st))) in
+  let succ l = List.concat_map (fun (p, _) -> leaves_under p) (State.prereqs st l) in
+  let color = Hashtbl.create 16 in
+  let rec visit l =
+    match Hashtbl.find_opt color l with
+    | Some `Done -> false
+    | Some `Active -> true
+    | None ->
+        Hashtbl.replace color l `Active;
+        let c = List.exists visit (succ l) in
+        Hashtbl.replace color l `Done;
+        c
+  in
+  List.exists visit leaves
+
+let random_forest rs n =
+  let ids = Array.init n (fun i -> id (Printf.sprintf "t%d" i)) in
+  let tasks =
+    Array.to_list
+      (Array.mapi
+         (fun i tid ->
+           let parent = if i > 0 && Random.State.int rs 3 > 0 then Some ids.(Random.State.int rs i) else None in
+           let deps =
+             List.init (Random.State.int rs 3) (fun _ -> ids.(Random.State.int rs n))
+             |> List.filter (fun d -> not (Id.equal d tid))
+           in
+           Task.make ~id:tid ~title:"t" ~description:"d" ~owner:ilias ~created_at:now ~created_by:ilias
+             ?parent ~depends_on:(Id.Set.of_list deps) ())
+         ids)
+  in
+  State.of_tasks tasks
+
+let test_cycle_property () =
+  let rs = Random.State.make [| 7 |] in
+  let cyclic = ref 0 in
+  for _ = 1 to 2000 do
+    let st = random_forest rs (2 + Random.State.int rs 8) in
+    let expected = brute_force_cyclic st in
+    let found = Constraint.find_cycle st in
+    if expected then incr cyclic;
+    if expected <> Option.is_some found then
+      Alcotest.failf "disagreement (brute force says cyclic=%b)" expected;
+    (* A reported cycle must consist of real edges. *)
+    match found with
+    | None -> ()
+    | Some nodes ->
+        let edge u v =
+          match (u, v) with
+          | Constraint.End l, Constraint.Gate l' -> Id.equal l l' && State.is_leaf st l
+          | End x, End c -> Option.equal Id.equal (State.parent st c) (Some x)
+          | Gate c, Gate x -> Option.equal Id.equal (State.parent st c) (Some x)
+          | Gate x, End y -> Id.Set.mem y (State.get st x).depends_on
+        in
+        let arr = Array.of_list nodes in
+        let k = Array.length arr in
+        Array.iteri
+          (fun i u ->
+            if not (edge u arr.((i + 1) mod k)) then
+              Alcotest.failf "bogus cycle edge %a -> %a" Constraint.pp_node u Constraint.pp_node
+                arr.((i + 1) mod k))
+          arr
+  done;
+  (* Make sure both outcomes were exercised. *)
+  Alcotest.(check bool) "some cyclic" true (!cyclic > 100);
+  Alcotest.(check bool) "some acyclic" true (!cyclic < 1900)
+
+(* Random operation sequences: every accepted operation leaves a valid
+   state whose reverse indexes match a from-scratch rebuild. *)
+let test_random_ops () =
+  let rs = Random.State.make [| 1234 |] in
+  let principals = [| ilias; bob; agent |] in
+  let total = ref 0 in
+  for _ = 1 to 200 do
+    let st = ref State.empty and next = ref 0 and accepted = ref 0 in
+    for _ = 1 to 60 do
+      let ids = Array.of_list (List.map fst (Id.Map.bindings (State.tasks !st))) in
+      let pick () = ids.(Random.State.int rs (Array.length ids)) in
+      let actor = principals.(Random.State.int rs 3) in
+      let op =
+        if Array.length ids = 0 || Random.State.int rs 4 = 0 then begin
+          incr next;
+          let parent = if Array.length ids > 0 && Random.State.bool rs then Some (pick ()) else None in
+          Op.Create
+            (Op.create ~id:(id (Printf.sprintf "n%04d" !next)) ~title:"t" ~description:"d" ?parent ())
+        end
+        else
+          let x = pick () and y = pick () in
+          match Random.State.int rs 10 with
+          | 0 -> Op.Dep_add { dependent = x; prereq = y }
+          | 1 -> Op.Dep_rm { dependent = x; prereq = y }
+          | 2 -> Op.Start x
+          | 3 -> Op.Complete { task = x; force = Random.State.bool rs; reason = Some "r" }
+          | 4 -> Op.Reopen { task = x; reason = "r" }
+          | 5 -> Op.Cancel { task = x; reason = "r" }
+          | 6 -> Op.Move { task = x; parent = (if Random.State.bool rs then Some y else None) }
+          | 7 -> Op.Delete x
+          | 8 -> Op.Assign { task = x; owner = actor; steal = Random.State.bool rs }
+          | _ -> Op.Dep_add { dependent = x; prereq = y }
+      in
+      match Op.apply (ctx ~actor ()) !st op with
+      | Error _ -> ()
+      | Ok (st', _) ->
+          incr accepted;
+          assert_valid st';
+          let rebuilt = State.of_tasks (List.map snd (Id.Map.bindings (State.tasks st'))) in
+          Id.Map.iter
+            (fun i _ ->
+              if
+                not
+                  (Id.Set.equal (State.children st' i) (State.children rebuilt i)
+                  && Id.Set.equal (State.dependents st' i) (State.dependents rebuilt i)
+                  && Eff.equal (State.eff st' i) (State.eff rebuilt i))
+              then Alcotest.failf "index mismatch on %a after %s" Id.pp i (Op.name op))
+            (State.tasks st');
+          (* Events never crash and never target the actor (except task_ready). *)
+          List.iter
+            (fun (e : Event.t) ->
+              match e.kind with
+              | Task_ready _ -> ()
+              | _ ->
+                  if Handle.Set.mem actor e.recipients then
+                    Alcotest.failf "actor notified: %a" Event.pp e)
+            (Event.diff ~actor:(Some actor) !st st');
+          st := st'
+    done;
+    total := !total + !accepted
+  done;
+  (* Many random operations are legitimately rejected (e.g. anything below a
+     cancelled task); make sure enough of them went through. *)
+  if !total < 4000 then Alcotest.failf "too few accepted operations: %d" !total
+
+let () =
+  Alcotest.run "coalesce.core"
+    [
+      ( "scalars",
+        [ Alcotest.test_case "ids" `Quick test_ids; Alcotest.test_case "handles" `Quick test_handles;
+          Alcotest.test_case "timestamps" `Quick test_timestamps ] );
+      ( "derived",
+        [ Alcotest.test_case "effective status" `Quick test_eff;
+          Alcotest.test_case "readiness" `Quick test_readiness;
+          Alcotest.test_case "dependency on internal task" `Quick test_dep_on_internal;
+          Alcotest.test_case "cycles" `Quick test_cycles ] );
+      ( "operations",
+        [ Alcotest.test_case "create under leaf" `Quick test_create_under_leaf;
+          Alcotest.test_case "complete" `Quick test_complete;
+          Alcotest.test_case "ownership" `Quick test_ownership;
+          Alcotest.test_case "cancel subtree" `Quick test_cancel_subtree;
+          Alcotest.test_case "move and delete" `Quick test_move_and_delete;
+          Alcotest.test_case "no-op" `Quick test_noop ] );
+      ( "validation",
+        [ Alcotest.test_case "malformed" `Quick test_validate_malformed;
+          Alcotest.test_case "W2 after reopen" `Quick test_w2 ] );
+      ( "events",
+        [ Alcotest.test_case "leaf transitions" `Quick test_events;
+          Alcotest.test_case "internal transitions" `Quick test_events_internal;
+          Alcotest.test_case "mentions" `Quick test_mentions ] );
+      ( "properties",
+        [ Alcotest.test_case "cycle check = brute force" `Quick test_cycle_property;
+          Alcotest.test_case "random operations" `Quick test_random_ops ] );
+    ]
