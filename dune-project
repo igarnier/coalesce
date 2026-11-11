@@ -23,8 +23,8 @@
  (depends
   (ocaml
    (>= 5.3))
-  (toml
-   (>= 7.1))
+  (otoml
+   (>= 1.0.5))
   (yojson
    (>= 2.2))
   (eio_main

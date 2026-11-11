@@ -25,6 +25,13 @@ fi
 
 eval "$(opam env --switch=. --set-switch)"
 
+# coalesce.opam is generated from dune-project; regenerate it first so that
+# opam sees dependency changes (needs dune, so not on the very first run).
+if [ -n "${UNLOCKED:-}" ] && command -v dune >/dev/null 2>&1; then
+  dune build @install >/dev/null 2>&1 || true
+  dune promote >/dev/null 2>&1 || true
+fi
+
 if [ -f coalesce.opam.locked ] && [ -z "${UNLOCKED:-}" ]; then
   echo "==> Installing locked dependencies"
   opam install . --deps-only --with-test --locked --working-dir --yes

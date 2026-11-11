@@ -33,15 +33,13 @@ depends: [
   "fmt" {= "0.11.0"}
   "gen" {= "1.1" & with-test}
   "hmap" {= "0.8.1"}
-  "ISO8601" {= "0.2.6"}
   "iomux" {= "0.4"}
   "js_of_ocaml-compiler" {= "6.5.0" & with-test}
   "lwt-dllist" {= "1.1.0"}
-  "menhir" {= "20260209"}
-  "menhirCST" {= "20260209"}
-  "menhirGLR" {= "20260209"}
-  "menhirLib" {= "20260209"}
-  "menhirSdk" {= "20260209"}
+  "menhir" {= "20250912"}
+  "menhirCST" {= "20250912"}
+  "menhirLib" {= "20250912"}
+  "menhirSdk" {= "20250912"}
   "mtime" {= "2.2.0"}
   "ocaml" {= "5.3.0"}
   "ocaml-base-compiler" {= "5.3.0"}
@@ -53,6 +51,7 @@ depends: [
   "ocamlbuild" {= "0.16.1"}
   "ocamlfind" {= "1.9.8"}
   "optint" {= "0.3.0"}
+  "otoml" {= "1.0.5"}
   "ppx_derivers" {= "1.2.1" & with-test}
   "ppxlib" {= "0.39.0" & with-test}
   "psq" {= "0.2.1"}
@@ -62,10 +61,9 @@ depends: [
   "sexplib0" {= "v0.17.0" & with-test}
   "stdlib-shims" {= "0.3.0" & with-test}
   "thread-table" {= "1.0.0"}
-  "toml" {= "7.1.0"}
   "topkg" {= "1.1.1"}
   "uring" {= "2.15.0"}
-  "uutf" {= "1.0.4" & with-test}
+  "uutf" {= "1.0.4"}
   "yojson" {= "3.0.0"}
 ]
 build: [

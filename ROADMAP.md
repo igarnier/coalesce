@@ -8,7 +8,7 @@ a `coalesce` project hosted by coalesce itself, and the file is deleted.
 | M1 | `coalesce.core` | Task model, effective status, readiness, constraint graph, invariants, operations, event diffing. Pure OCaml, also tested under JS. | done |
 | M2 | `coalesce.format`, `coalesce.api` | TOML task/entry files with a canonical printer (§7); JSON API types (§9.2). | next |
 | M3 | `coalesce.store` | Git plumbing: read a tree at a ref, write one commit per operation with compare-and-swap on the ref, index loading, entries, artifacts, events per commit (§8). | |
-| M4 | Server + CLI | HTTP JSON API (cohttp-eio), API tokens, principals/projects/members/notifications in SQLite, `admin init`, the CLI of §10.1 incl. `ready`, `inbox --wait`, `task context`. | |
+| M4 | Server + CLI | HTTP JSON API (cohttp-eio), API tokens, principals, projects, members and notifications in the data directory (§9.3), `admin init`, the CLI of §10.1 incl. `ready`, `inbox --wait`, `task context`. | |
 | — | **Dogfood** | Create the `coalesce` project and move the rest of this roadmap into it. | |
 | M5 | Web UI | js_of_ocaml + Brr; tree, task page, ready view, inbox. | |
 

@@ -395,7 +395,7 @@ validated like any other write. This is the only way to un-cancel a task.
 ### 9.1 Scale targets
 - Per server: about 10⁴ open tasks and about 10⁵ closed tasks across all projects.
 - Task metadata (`task.md`) for every project is held in an in-memory index. Entries and artifacts are loaded on demand.
-- At startup, the index is restored from an on-disk cache keyed by head commit. Otherwise it is rebuilt by parsing the head tree.
+- At startup, the index is rebuilt by parsing the head tree. An on-disk cache keyed by head commit can be added later if startup becomes slow.
 - Updates are incremental: only the files changed between revisions are re-parsed.
 - Target: `ls` and `ready` queries under 100 ms with 10⁵ tasks in one project.
 
@@ -412,13 +412,25 @@ validated like any other write. This is the only way to un-cancel a task.
   - `read_only`
 - The endpoint list will be specified separately. It covers §4 one-to-one, plus queries (§10.2), inbox, timeline, context and SSE.
 
-### 9.3 Server database
-The server database is SQLite and is not versioned. It holds:
-- principals, credentials, sessions and tokens;
-- projects, memberships and configuration;
-- notifications;
-- the last processed revision of each project;
-- the index cache.
+### 9.3 Server data directory
+State that is not versioned lives in the server's data directory, as plain
+files. Each file is replaced atomically: write a temporary file, fsync it,
+rename it over the old one.
+
+```
+<data dir>/
+  lock                      # held by the running server: one process per data dir
+  registry.json             # principals, token hashes, projects, memberships, roles
+  sessions.json             # web sessions
+  inbox/<handle>.json       # unread notifications of one principal
+  projects/<id>/store.git   # the authoritative bare repository (§2)
+  projects/<id>/cursor      # last revision processed for events
+```
+
+- `registry.json` is small and changes rarely. It is always rewritten whole, which makes every change to it atomic.
+- **Notification ids are deterministic:** `<commit>-<n>`, where `<n>` is the event's index within that commit. Processing a revision first adds its notifications to the inboxes, skipping ids already present, and only then advances `cursor`. After a crash between the two steps, reprocessing the revision creates no duplicates.
+- There is no index cache in v1. The index is rebuilt from the store at startup.
+- All access goes through one storage interface, so SQLite can replace these files if the volume of notifications ever requires it.
 
 ---
 
@@ -513,21 +525,21 @@ validation exactly like the server does.
 |---|---|---|---|
 | `coalesce.core` | Task model, effective status, readiness, constraint graph, invariants, event diffing (§3, §6.1) | none: pure | native + JS |
 | `coalesce.api` | JSON API types and codecs (§9.2) | none: pure | native + JS |
-| `coalesce.format` | TOML store format (§7): parsing and canonical printing | none, but its TOML parser depends on `unix` | native |
+| `coalesce.format` | TOML store format (§7): parsing and canonical printing | none: pure | native + JS |
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
-| `coalesce.server` | HTTP API, auth, SQLite, notifications, SSE | Eio | native |
+| `coalesce.server` | HTTP API, auth, data directory (§9.3), notifications, SSE | Eio | native |
 | `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
 | `bin/coalesce` | CLI and `serve` | Eio | native |
 | `web/` | Web UI | Brr (browser futures / DOM) | JS |
 
-Rule: **nothing under `core` or `api` depends on Eio, Unix or any IO
+Rule: **nothing under `core`, `format` or `api` depends on Eio, Unix or any IO
 library.** This is enforced by `test/js`, which links them into a js_of_ocaml
 executable and runs it under node as part of `dune test`.
 
 ### 12.3 Choices *(non-normative)*
 - OCaml 5, Eio on the server side.
 - HTTP server: cohttp-eio. The alternatives are piaf and Dream; Dream is Lwt-based, which would mean bridging with lwt_eio.
-- CLI: cmdliner. TOML: toml. JSON: yojson. SQLite: sqlite3.
+- CLI: cmdliner. TOML: otoml (keeps dates as text, pure OCaml). JSON: yojson.
 - git: drive the `git` binary's plumbing commands (`hash-object`, `mktree`, `commit-tree`, `update-ref`) as subprocesses. This is simpler and more robust than irmin or ocaml-git for this use.
 - Web UI: js_of_ocaml + Brr, with a small Elm-style view layer, e.g. ocaml-vdom, or hand-written on top of Brr.
 
