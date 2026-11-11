@@ -1,0 +1,7 @@
+; API v1 representations and JSON codecs (SPEC §9.2). Pure: shared by the
+; server, the CLI and the web UI; also linked into the JS build (test/js).
+
+(library
+ (name coalesce_api)
+ (public_name coalesce.api)
+ (libraries coalesce.core yojson))

@@ -183,7 +183,16 @@ let test_entry () =
   let f = Entry_file.filename e (Random.State.make [| 1 |]) in
   Alcotest.(check bool) "filename prefix" true (String.starts_with ~prefix:"20261111T153700Z-" f);
   Alcotest.(check bool) "is_filename" true (Entry_file.is_filename f);
-  Alcotest.(check bool) "not filename" false (Entry_file.is_filename "notes.md")
+  Alcotest.(check bool) "not filename" false (Entry_file.is_filename "notes.md");
+  Alcotest.(check bool) "bad suffix" false (Entry_file.is_filename "20261111T153700Z-ABCD.md");
+  (* Entries posted in the same second sort in posting order. *)
+  (match Entry_file.filename ~existing:[ "20261111T153700Z-zzzz.md" ] e (Random.State.make [| 5 |]) with
+  | _ -> Alcotest.fail "expected overflow"
+  | exception Failure _ -> ());
+  let rs = Random.State.make [| 6 |] in
+  let names = List.fold_left (fun acc _ -> acc @ [ Entry_file.filename ~existing:acc e rs ]) [] (List.init 200 Fun.id) in
+  Alcotest.(check (list string)) "posting order" names (List.sort compare names);
+  Alcotest.(check int) "distinct" 200 (List.length (List.sort_uniq compare names))
 
 let test_project_file () =
   let p = { Project_file.id = "coalesce"; name = "Coalesce \"tracker\"" } in

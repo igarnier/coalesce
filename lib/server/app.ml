@@ -1,0 +1,558 @@
+(* Server state and API v1 request handling (SPEC §9.2). [handle] is a pure
+   request -> response function over this state (plus git and file IO), so
+   it can be tested without sockets; Http_server adapts it to cohttp-eio. *)
+
+open Coalesce_core
+open Coalesce_format
+open Coalesce_store
+open Coalesce_api
+open V1
+
+let server_version = "0.1.0"
+
+type t = {
+  dd : Datadir.t;
+  registry : Registry.t;
+  notifier : Notifier.t;
+  stores : (string, Store.t) Hashtbl.t;
+  init_store : git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t;
+  open_store : git_dir:string -> branch:string -> Store.t;
+  timeout : float -> (unit -> unit) -> unit;
+      (** [timeout secs f] runs [f], cancelling it after [secs] seconds *)
+}
+
+type request = {
+  meth : Http.Method.t;
+  path : string list;  (** decoded segments *)
+  query : (string * string) list;
+  header : string -> string option;
+  body : string;
+}
+
+type response = { status : int; headers : (string * string) list; body : string }
+
+exception Fail of Api_error.t
+
+let fail e = raise (Fail e)
+
+(* ---------- Events and cursors ---------- *)
+
+(** Turn revisions into notifications for project members, then advance the
+    project's cursor (§9.3: notifications first, cursor second). *)
+let process t (project : Registry.project) (revs : Store.revision list) =
+  List.iter
+    (fun (r : Store.revision) ->
+      let at = Store.now () in
+      let pairs =
+        List.concat
+          (List.mapi
+             (fun index (e : Event.t) ->
+               let n = Notification.of_event ~project:project.id ~revision:r.commit ~at ~index e in
+               Handle.Set.elements e.recipients
+               |> List.filter (Registry.is_member t.registry project)
+               |> List.map (fun h -> (h, n)))
+             r.events)
+      in
+      Notifier.deliver t.notifier pairs;
+      Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (r.commit ^ "\n"))
+    revs
+
+(** On startup: open the store and deliver the notifications of revisions
+    made while the server was down. *)
+let catch_up t (project : Registry.project) =
+  let store = t.open_store ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
+  Hashtbl.replace t.stores project.id store;
+  let head = (Store.snapshot store).commit in
+  match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
+  | Some c when String.trim c <> head -> process t project (Store.events_since store ~from:(String.trim c))
+  | Some _ -> ()
+  | None -> Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (head ^ "\n")
+
+let sync_project t (project : Registry.project) =
+  match Hashtbl.find_opt t.stores project.id with
+  | Some store -> process t project (Store.sync store)
+  | None -> ()
+
+let sync_all t = List.iter (sync_project t) t.registry.projects
+
+let create ~dd ~registry ~init_store ~open_store ~timeout =
+  let t =
+    { dd; registry; notifier = Notifier.v dd; stores = Hashtbl.create 8; init_store; open_store; timeout }
+  in
+  List.iter (catch_up t) registry.projects;
+  t
+
+(* ---------- Responses ---------- *)
+
+let json ?(status = 200) ?(headers = []) j =
+  { status; headers = ("content-type", "application/json") :: headers; body = J.to_string j ^ "\n" }
+
+let error_response (e : Api_error.t) = json ~status:e.status (Api_error.to_json e)
+
+let store_error (e : Store.error) =
+  let conflict reason ?(details = []) msg =
+    Api_error.make ~details:(("reason", J.string reason) :: details) 409 "conflict" msg
+  in
+  let msg = Format.asprintf "%a" Store.pp_error e in
+  match e with
+  | Op_error (Op.Not_found _) -> Api_error.not_found msg
+  | Op_error (Op.Already_exists _) -> conflict "already_exists" msg
+  | Op_error (Op.Not_member _) -> Api_error.bad_request msg
+  | Op_error (Op.Not_owner { owner; _ }) -> conflict "not_owner" ~details:[ ("owner", J.handle owner) ] msg
+  | Op_error (Op.Steal_required { owner; _ }) ->
+      conflict "steal_required" ~details:[ ("owner", J.handle owner) ] msg
+  | Op_error (Op.Not_ready { unsatisfied; _ }) ->
+      conflict "not_ready"
+        ~details:
+          [
+            ( "unsatisfied",
+              J.list
+                (fun (p, s) -> J.obj J.[ "id" @: id p; "state" @: string (State.Prereq.to_string s) ])
+                unsatisfied );
+          ]
+        msg
+  | Op_error (Op.Precondition _) -> conflict "precondition" msg
+  | Op_error (Op.Invariant vs) ->
+      Api_error.make 422 "invariant_violation" msg
+        ~details:
+          [
+            ( "violations",
+              J.list
+                (fun v ->
+                  J.obj
+                    J.
+                      [
+                        "invariant" @: string (Validate.invariant v);
+                        "code" @: string (Validate.code v);
+                        "message" @: string (Format.asprintf "%a" Validate.pp_violation v);
+                      ])
+                vs );
+          ]
+  | Read_only ps -> Api_error.make 423 "read_only" msg ~details:[ ("problems", J.list J.string ps) ]
+  | Precondition_failed { actual; _ } ->
+      Api_error.make 412 "precondition_failed" msg
+        ~details:(match actual with Some a -> [ ("etag", J.string a) ] | None -> [])
+  | Bad_request m -> Api_error.bad_request m
+  | Busy -> Api_error.make 503 "busy" msg
+
+(* ---------- Request decoding ---------- *)
+
+let body_json (req : request) = match J.decode Fun.id (if req.body = "" then "{}" else req.body) with
+  | Ok j -> j
+  | Error e -> fail (Api_error.bad_request e)
+
+let decode_body (req : request) f =
+  match J.decode_json f (body_json req) with Ok x -> x | Error e -> fail (Api_error.bad_request e)
+
+let query (req : request) k = List.assoc_opt k req.query
+
+let parse_id s = match Id.of_string s with Ok id -> id | Error e -> fail (Api_error.bad_request e)
+let parse_handle s = match Handle.of_string s with Ok h -> h | Error e -> fail (Api_error.bad_request e)
+
+(* ---------- Authentication and authorization ---------- *)
+
+let authenticate t req =
+  match req.header "authorization" with
+  | Some v when String.starts_with ~prefix:"Bearer " v -> (
+      let secret = String.trim (String.sub v 7 (String.length v - 7)) in
+      match Registry.authenticate t.registry ~now:(Store.now ()) secret with
+      | Some p -> p
+      | None -> fail (Api_error.unauthenticated "invalid or expired token"))
+  | _ -> fail (Api_error.unauthenticated "missing bearer token")
+
+let project_for t (caller : Principal.t) pid ~required =
+  match Registry.find_project t.registry pid with
+  | None -> fail (Api_error.not_found ("no such project " ^ pid))
+  | Some p -> (
+      match Registry.role t.registry caller p with
+      | None -> fail (Api_error.not_found ("no such project " ^ pid))
+      | Some role when not (Role.at_least role ~required) -> fail (Api_error.forbidden (Role.to_string required))
+      | Some role ->
+          let store = Hashtbl.find t.stores pid in
+          (* Reads and writes see pushed commits (§9.2). *)
+          process t p (Store.sync store);
+          (p, role, store))
+
+let require_server_admin (caller : Principal.t) =
+  if not caller.server_admin then fail (Api_error.forbidden "server admin")
+
+let require_self_or_admin (caller : Principal.t) h =
+  if not (caller.server_admin || Handle.equal caller.handle h) then fail (Api_error.forbidden "server admin")
+
+(* ---------- Views ---------- *)
+
+let view (snap : Store.snapshot) id =
+  Task_view.of_state snap.state ~etag:(Option.value (Id.Map.find_opt id snap.etags) ~default:"") id
+
+let task_or_404 (snap : Store.snapshot) id =
+  if State.mem snap.state id then id else fail (Api_error.not_found ("no such task " ^ Id.to_string id))
+
+let task_response snap id =
+  let v = view snap id in
+  json ~headers:[ ("etag", "\"" ^ v.etag ^ "\"") ] (Task_view.to_json v)
+
+let write_response t project store subject result =
+  match result with
+  | Error e -> error_response (store_error e)
+  | Ok (pending, own) ->
+      process t project (pending @ Option.to_list own);
+      let snap = Store.snapshot store in
+      json
+        (Write_result.to_json
+           {
+             revision = Option.map (fun (r : Store.revision) -> r.commit) own;
+             task = (if State.mem snap.state subject then Some (view snap subject) else None);
+           })
+
+let revision_response t project result =
+  match result with
+  | Error e -> error_response (store_error e)
+  | Ok (pending, own) ->
+      process t project (pending @ Option.to_list own);
+      json (J.obj J.[ "revision" @: (match own with Some (r : Store.revision) -> string r.commit | None -> `Null) ])
+
+let if_match (req : request) =
+  Option.map
+    (fun s ->
+      let s = String.trim s in
+      if String.length s >= 2 && s.[0] = '"' && s.[String.length s - 1] = '"' then String.sub s 1 (String.length s - 2)
+      else s)
+    (req.header "if-match")
+
+let priority_rank (p : Task.priority) = match p with P0 -> 0 | P1 -> 1 | P2 -> 2 | P3 -> 3
+
+let list_tasks (req : request) (snap : Store.snapshot) =
+  let st = snap.state in
+  let under = Option.map (fun s -> Id.Set.of_list (State.descendants st (parse_id s))) (query req "under") in
+  let owner = Option.map parse_handle (query req "owner") in
+  let keep id =
+    let t = State.get st id in
+    (match under with Some s -> Id.Set.mem id s | None -> true)
+    && (match owner with Some h -> Handle.equal t.owner h | None -> true)
+    && (match query req "status" with Some s -> Eff.to_string (State.eff st id) = s | None -> true)
+    && (match query req "label" with Some l -> Task.String_set.mem l t.labels | None -> true)
+    && (match query req "readiness" with
+       | Some r -> Option.map State.Readiness.to_string (State.readiness st id) = Some r
+       | None -> true)
+    && (match query req "leaf" with Some b -> string_of_bool (State.is_leaf st id) = b | None -> true)
+    && match query req "prefix" with Some p -> Id.has_prefix ~prefix:p id | None -> true
+  in
+  Id.Map.fold (fun id _ acc -> if keep id then id :: acc else acc) (State.tasks st) []
+  |> List.map (fun id -> (State.get st id, id))
+  |> List.sort (fun ((a : Task.t), _) ((b : Task.t), _) ->
+         compare (priority_rank a.priority, a.id) (priority_rank b.priority, b.id))
+  |> List.map (fun (_, id) -> Task_view.to_json (view snap id))
+
+let timeline store id =
+  let entries = List.map (fun e -> Timeline.Entry e) (Store.entries store (Entry.Task id)) in
+  let revisions =
+    List.filter_map
+      (fun (l : Git.log_entry) ->
+        match Timestamp.of_string l.date with
+        | Ok at ->
+            Some (Timeline.Revision { revision = l.commit; at; actor = l.author; op = l.op; summary = l.subject })
+        | Error _ -> None)
+      (List.rev (Store.task_history store id))
+  in
+  (* Stable merge by time: revisions before entries at equal times. *)
+  List.stable_sort (fun a b -> Timestamp.compare (Timeline.at a) (Timeline.at b)) (revisions @ entries)
+
+let max_inline = 64 * 1024
+
+let context (req : request) store id =
+  let snap = Store.snapshot store in
+  let st = snap.state in
+  let views ids = List.map (view snap) ids in
+  let inline = query req "inline" = Some "true" in
+  let target = Entry.Task id in
+  {
+    Context.task = view snap id;
+    ancestors = views (List.rev (State.ancestors st id));
+    prerequisites = views (List.filter (State.mem st) (List.map fst (State.prereqs st id)));
+    dependents = views (Id.Set.elements (State.dependents st id));
+    children = views (Id.Set.elements (State.children st id));
+    timeline = timeline store id;
+    artifacts =
+      List.map
+        (fun path ->
+          let content =
+            if not inline then None
+            else
+              match Store.artifact store target path with
+              | Some c when String.length c <= max_inline && Text.is_valid_utf8 c -> Some c
+              | _ -> None
+          in
+          (path, content))
+        (Store.artifacts store target);
+  }
+
+(* ---------- Handlers ---------- *)
+
+let ok_empty () = json (`Assoc [])
+
+let task_action t (req : request) caller project store id action =
+  let ctx = { Op.actor = caller.Principal.handle; now = Store.now (); is_member = Registry.is_member t.registry project } in
+  let bool k j = J.default k J.get_bool false j in
+  let op =
+    match (action, req.meth) with
+    | "move", `POST -> Op.Move { task = id; parent = J.opt_field "parent" J.get_id (body_json req) }
+    | "start", `POST -> Op.Start id
+    | "assign", `POST ->
+        let j = body_json req in
+        Op.Assign
+          { task = id; owner = J.default "owner" J.get_handle caller.handle j; steal = bool "steal" j }
+    | "complete", `POST ->
+        let j = body_json req in
+        Op.Complete { task = id; force = bool "force" j; reason = J.opt_field "reason" J.get_string j }
+    | "reopen", `POST -> Op.Reopen { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
+    | "cancel", `POST -> Op.Cancel { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
+    | _ -> fail (Api_error.not_found "no such endpoint")
+  in
+  write_response t project store id (Store.apply store ~ctx ?if_match:(if_match req) op)
+
+let log_target store pid seg =
+  match seg with
+  | [ "project" ] -> Entry.Project
+  | [ "tasks"; id ] ->
+      let id = parse_id id in
+      ignore (task_or_404 (Store.snapshot store) id);
+      Entry.Task id
+  | _ -> fail (Api_error.not_found ("no such endpoint in project " ^ pid))
+
+(* Routes under .../project/... and .../tasks/{id}/{entries,artifacts}/... *)
+let split_log_route = function
+  | "project" :: tail -> Some ([ "project" ], tail)
+  | "tasks" :: id :: (("entries" | "artifacts") :: _ as tail) -> Some ([ "tasks"; id ], tail)
+  | _ -> None
+
+let handle_log t (req : request) caller pid prefix tail =
+  let read () = project_for t caller pid ~required:Role.Viewer in
+  let write () = project_for t caller pid ~required:Role.Member in
+  match (req.meth, tail) with
+  | `GET, [ "entries" ] ->
+      let _, _, store = read () in
+      json (J.list Entry_json.to_json (Store.entries store (log_target store pid prefix)))
+  | `POST, [ "entries" ] ->
+      let p, _, store = write () in
+      let target = log_target store pid prefix in
+      let kind, body =
+        decode_body req (fun j ->
+            ( J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j,
+              J.req "body" J.get_string j ))
+      in
+      revision_response t p (Store.post store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
+  | `GET, [ "artifacts" ] ->
+      let _, _, store = read () in
+      json (J.list J.string (Store.artifacts store (log_target store pid prefix)))
+  | `GET, "artifacts" :: (_ :: _ as path) -> (
+      let _, _, store = read () in
+      match Store.artifact store (log_target store pid prefix) (String.concat "/" path) with
+      | Some content -> { status = 200; headers = [ ("content-type", "application/octet-stream") ]; body = content }
+      | None -> error_response (Api_error.not_found "no such artifact"))
+  | (`PUT | `DELETE), "artifacts" :: (_ :: _ as path) ->
+      let p, _, store = write () in
+      let target = log_target store pid prefix in
+      let content = if req.meth = `PUT then Some req.body else None in
+      revision_response t p (Store.put_artifact store ~actor:caller.handle target (String.concat "/" path) content)
+  | _ -> error_response (Api_error.not_found "no such endpoint")
+
+let handle_project t (req : request) caller pid rest =
+  match split_log_route rest with
+  | Some (prefix, tail) -> handle_log t req caller pid prefix tail
+  | None ->
+  let read () = project_for t caller pid ~required:Role.Viewer in
+  let write () = project_for t caller pid ~required:Role.Member in
+  let ctx (project : Registry.project) =
+    { Op.actor = caller.handle; now = Store.now (); is_member = Registry.is_member t.registry project }
+  in
+  match (req.meth, rest) with
+  | `GET, [] ->
+      let p, role, store = read () in
+      let snap = Store.snapshot store in
+      json
+        (Project_info.to_json
+           { id = p.id; name = p.name; role; revision = Some snap.commit; problems = Store.problems snap })
+  | `GET, [ "members" ] ->
+      let p, _, _ = read () in
+      json (J.list (fun (handle, role) -> Member.to_json { handle; role }) (Handle.Map.bindings p.members))
+  | `PUT, [ "members"; h ] ->
+      let p, _, _ = project_for t caller pid ~required:Role.Admin in
+      let h = parse_handle h in
+      if not (Handle.Map.mem h t.registry.principals) then fail (Api_error.not_found "no such principal");
+      let role = decode_body req (J.req "role" Role.of_json) in
+      Registry.update_project t.registry { p with members = Handle.Map.add h role p.members };
+      Registry.save t.dd t.registry;
+      json (Member.to_json { handle = h; role })
+  | `DELETE, [ "members"; h ] ->
+      let p, _, _ = project_for t caller pid ~required:Role.Admin in
+      let h = parse_handle h in
+      Registry.update_project t.registry { p with members = Handle.Map.remove h p.members };
+      Registry.save t.dd t.registry;
+      ok_empty ()
+  | `GET, [ "tasks" ] ->
+      let _, _, store = read () in
+      json (`List (list_tasks req (Store.snapshot store)))
+  | `POST, [ "tasks" ] ->
+      let p, _, store = write () in
+      let rec fresh () =
+        let id = Id.generate (Random.State.make_self_init ()) in
+        if State.mem (Store.snapshot store).state id then fresh () else id
+      in
+      let id = fresh () in
+      let c = decode_body req (Request.create_of_json ~id) in
+      write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create c))
+  | `GET, [ "tasks"; id ] ->
+      let _, _, store = read () in
+      let snap = Store.snapshot store in
+      task_response snap (task_or_404 snap (parse_id id))
+  | `PATCH, [ "tasks"; id ] ->
+      let p, _, store = write () in
+      let id = parse_id id in
+      let patch = decode_body req Request.patch_of_json in
+      write_response t p store id
+        (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Edit { task = id; patch }))
+  | `DELETE, [ "tasks"; id ] ->
+      let p, _, store = write () in
+      let id = parse_id id in
+      write_response t p store id (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Delete id))
+  | (`PUT | `DELETE), [ "tasks"; id; "deps"; prereq ] ->
+      let p, _, store = write () in
+      let dependent = parse_id id and prereq = parse_id prereq in
+      let op =
+        if req.meth = `PUT then Op.Dep_add { dependent; prereq } else Op.Dep_rm { dependent; prereq }
+      in
+      write_response t p store dependent (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) op)
+  | `GET, [ "tasks"; id; "context" ] ->
+      let _, _, store = read () in
+      let id = task_or_404 (Store.snapshot store) (parse_id id) in
+      json (Context.to_json (context req store id))
+  | `GET, [ "tasks"; id; "timeline" ] ->
+      let _, _, store = read () in
+      let id = task_or_404 (Store.snapshot store) (parse_id id) in
+      json (J.list Timeline.to_json (timeline store id))
+  | `POST, [ "tasks"; id; action ] ->
+      let p, _, store = write () in
+      task_action t req caller p store (task_or_404 (Store.snapshot store) (parse_id id)) action
+  | _ -> error_response (Api_error.not_found "no such endpoint")
+
+let project_entry t caller (p : Registry.project) =
+  match Registry.role t.registry caller p with
+  | Some role -> Some (J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json role ])
+  | None -> None
+
+let handle_v1 t (req : request) caller rest =
+  match (req.meth, rest) with
+  | `GET, [ "whoami" ] -> json (Principal.to_json caller)
+  | `GET, [ "projects" ] -> json (`List (List.filter_map (project_entry t caller) t.registry.projects))
+  | `POST, [ "projects" ] ->
+      require_server_admin caller;
+      let pid, pname = decode_body req (fun j -> (J.req "id" J.get_string j, J.req "name" J.get_string j)) in
+      if not (Project_file.valid_id pid) then
+        fail (Api_error.bad_request ~field:"id" ("invalid project id " ^ pid));
+      if Registry.find_project t.registry pid <> None then
+        fail
+          (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "already_exists") ]
+             ("project exists: " ^ pid));
+      let project =
+        { Registry.id = pid; name = pname; branch = "coalesce"; members = Handle.Map.singleton caller.handle Role.Admin }
+      in
+      Datadir.mkdir_p (Datadir.project_dir t.dd pid);
+      let store =
+        t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname } ~actor:caller.handle
+      in
+      Hashtbl.replace t.stores pid store;
+      t.registry.projects <- t.registry.projects @ [ project ];
+      Registry.save t.dd t.registry;
+      Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
+      json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
+  | _, "projects" :: pid :: rest -> handle_project t req caller pid rest
+  | `GET, [ "inbox" ] ->
+      let project = query req "project" in
+      let wait =
+        match query req "wait" with
+        | None -> 0.
+        | Some s -> (
+            match float_of_string_opt s with
+            | Some w when w >= 0. -> Float.min w 300.
+            | _ -> fail (Api_error.bad_request ~field:"wait" "wait must be a number of seconds"))
+      in
+      let deadline = Unix.gettimeofday () +. wait in
+      let rec loop () =
+        let l = Notifier.list ?project t.notifier caller.handle in
+        let remaining = deadline -. Unix.gettimeofday () in
+        if l <> [] || remaining <= 0. then l
+        else begin
+          t.timeout remaining (fun () -> Eio.Condition.await_no_mutex t.notifier.changed);
+          loop ()
+        end
+      in
+      json (J.list Notification.to_json (loop ()))
+  | `POST, [ "inbox"; "ack" ] ->
+      let which =
+        decode_body req (fun j ->
+            if J.default "all" J.get_bool false j then `All else `Ids (J.list_field "ids" J.get_string j))
+      in
+      json (J.obj J.[ "acked" @: int (Notifier.ack t.notifier caller.handle which) ])
+  | `GET, [ "principals" ] ->
+      json (J.list Principal.to_json (List.map snd (Handle.Map.bindings t.registry.principals)))
+  | `POST, [ "principals" ] ->
+      require_server_admin caller;
+      let p =
+        decode_body req (fun j ->
+            {
+              Principal.handle = J.req "handle" J.get_handle j;
+              kind = J.req "kind" (fun v -> J.of_result (Principal.kind_of_string (J.get_string v))) j;
+              display_name = J.default "display_name" J.get_string "" j;
+              sponsor = J.opt_field "sponsor" J.get_handle j;
+              disabled = false;
+              server_admin = false;
+            })
+      in
+      if Handle.Map.mem p.handle t.registry.principals then
+        fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "already_exists") ] "principal exists");
+      t.registry.principals <- Handle.Map.add p.handle p t.registry.principals;
+      Registry.save t.dd t.registry;
+      json ~status:201 (Principal.to_json p)
+  | `GET, [ "principals"; h; "tokens" ] ->
+      let h = parse_handle h in
+      require_self_or_admin caller h;
+      json
+        (J.list Token_info.to_json
+           (List.filter_map
+              (fun (tok : Registry.token) ->
+                if Handle.equal tok.principal h then Some (Registry.token_info tok) else None)
+              t.registry.tokens))
+  | `POST, [ "principals"; h; "tokens" ] ->
+      let h = parse_handle h in
+      require_self_or_admin caller h;
+      if not (Handle.Map.mem h t.registry.principals) then fail (Api_error.not_found "no such principal");
+      let name, expires_at =
+        decode_body req (fun j -> (J.default "name" J.get_string "" j, J.opt_field "expires_at" J.get_timestamp j))
+      in
+      let tok, secret = Registry.new_token t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
+      Registry.save t.dd t.registry;
+      json ~status:201 (J.obj J.[ "id" @: string tok.id; "token" @: string secret ])
+  | `DELETE, [ "principals"; h; "tokens"; tid ] ->
+      let h = parse_handle h in
+      require_self_or_admin caller h;
+      let before = List.length t.registry.tokens in
+      t.registry.tokens <-
+        List.filter (fun (tok : Registry.token) -> not (tok.id = tid && Handle.equal tok.principal h)) t.registry.tokens;
+      if List.length t.registry.tokens = before then fail (Api_error.not_found "no such token");
+      Registry.save t.dd t.registry;
+      ok_empty ()
+  | _ -> error_response (Api_error.not_found "no such endpoint")
+
+let handle t (req : request) =
+  try
+    match req.path with
+    | [ "api" ] when req.meth = `GET ->
+        json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version ])
+    | "api" :: "v1" :: rest ->
+        let caller = authenticate t req in
+        handle_v1 t req caller rest
+    | _ -> error_response (Api_error.not_found "no such endpoint")
+  with
+  | Fail e -> error_response e
+  | Store.Invalid_store msg | Failure msg -> error_response (Api_error.make 500 "internal" msg)
+  | Git.Error _ as e -> error_response (Api_error.make 500 "internal" (Printexc.to_string e))

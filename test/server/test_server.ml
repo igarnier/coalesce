@@ -1,0 +1,238 @@
+(* End-to-end tests: a real server on a local port, driven through the
+   typed client over HTTP. *)
+
+open Coalesce_core
+open Coalesce_format
+open Coalesce_store
+open Coalesce_api
+open Coalesce_server
+module C = Coalesce_client.Client
+
+let h = Handle.of_string_exn
+let ilias = h "ilias"
+let bob = h "bob"
+let env_ref = ref None
+let env () = Option.get !env_ref
+
+let rec rm_rf path =
+  match Sys.is_directory path with
+  | true ->
+      Array.iter (fun f -> rm_rf (Filename.concat path f)) (Sys.readdir path);
+      Sys.rmdir path
+  | false -> Sys.remove path
+  | exception Sys_error _ -> ()
+
+let ok = function Ok x -> x | Error e -> Alcotest.failf "unexpected error: %a" C.pp_error e
+
+let expect_api ?reason status = function
+  | Ok _ -> Alcotest.failf "expected HTTP %d" status
+  | Error (C.Api (e : V1.Api_error.t)) ->
+      Alcotest.(check int) ("status for " ^ e.message) status e.status;
+      Option.iter
+        (fun r ->
+          Alcotest.(check (option string)) "reason" (Some r)
+            (match List.assoc_opt "reason" e.details with Some (`String s) -> Some s | _ -> None))
+        reason
+  | Error e -> Alcotest.failf "expected an API error, got %a" C.pp_error e
+
+(* Run [f] with a fresh data directory, a server on an ephemeral port, and a
+   client for its admin. [f] gets the server's base URL and admin token. *)
+let with_server ?data f =
+  let env = env () in
+  let data, cleanup =
+    match data with
+    | Some d -> (d, false)
+    | None -> (Filename.concat (Filename.temp_dir "coalesce-server" "") "data", true)
+  in
+  Fun.protect ~finally:(fun () -> if cleanup then rm_rf (Filename.dirname data)) @@ fun () ->
+  let token =
+    if Sys.file_exists (Filename.concat data "registry.json") then None
+    else Some (Http_server.admin_init ~data ~handle:ilias ~display_name:"Ilias")
+  in
+  Eio.Switch.run @@ fun sw ->
+  let dd = Datadir.v data in
+  Datadir.lock dd;
+  let app = Http_server.make_app env dd in
+  let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let server = Printf.sprintf "http://127.0.0.1:%d" port in
+  let result =
+    Eio.Switch.run @@ fun inner ->
+    Eio.Fiber.fork_daemon ~sw:inner (fun () -> Http_server.serve env ~sw:inner app socket);
+    f ~sw:inner ~server ~token ~data
+  in
+  Datadir.unlock dd;
+  result
+
+let client ~sw ~server token = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token ()
+
+let create c ?parent ?(deps = []) ?owner title =
+  let r =
+    ok
+      (C.create_task c "demo"
+         (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:("About " ^ title) ?owner ?parent
+            ~depends_on:(Id.Set.of_list deps) ()))
+  in
+  (Option.get r.task).task.id
+
+(* Admin, a project, and bob as a member with his own token. *)
+let setup ~sw ~server ~token =
+  let admin = client ~sw ~server (Option.get token) in
+  ignore (ok (C.create_project admin ~id:"demo" ~name:"Demo"));
+  ignore (ok (C.add_principal admin ~handle:bob ~kind:Agent ~display_name:"Bob the agent" ~sponsor:ilias ()));
+  let _, bob_token = ok (C.create_token admin bob ~name:"test" ()) in
+  ignore (ok (C.set_member admin "demo" bob V1.Role.Member));
+  (admin, client ~sw ~server bob_token)
+
+let test_basics () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let anon = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server () in
+  Alcotest.(check (list string)) "versions" [ "v1" ] (ok (C.versions anon));
+  expect_api 401 (C.whoami anon);
+  expect_api 401 (C.whoami (client ~sw ~server "coa_wrong"));
+  let admin, bob_c = setup ~sw ~server ~token in
+  Alcotest.(check string) "whoami" "ilias" (Handle.to_string (ok (C.whoami admin)).handle);
+  Alcotest.(check bool) "bob is not admin" false (ok (C.whoami bob_c)).server_admin;
+  expect_api 403 (C.create_project bob_c ~id:"other" ~name:"Other");
+  Alcotest.(check (list string)) "bob's projects" [ "demo" ]
+    (List.map (fun (p : C.project_entry) -> p.id) (ok (C.projects bob_c)));
+  let info = ok (C.project admin "demo") in
+  Alcotest.(check (list string)) "no problems" [] info.problems;
+  expect_api 404 (C.project admin "nope")
+
+let test_tasks_and_notifications () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let a = create admin "Design" ~owner:bob in
+  let b = create admin "Implement" ~deps:[ a ] in
+  (* bob was assigned a: notified. *)
+  let n = ok (C.inbox bob_c) in
+  Alcotest.(check (list string)) "bob's inbox" [ "owner_changed" ] (List.map (fun (n : V1.Notification.t) -> n.kind) n);
+  ignore (ok (C.ack bob_c `All));
+  Alcotest.(check int) "acked" 0 (List.length (ok (C.inbox bob_c)));
+  (* Not ready / not owner. *)
+  expect_api 409 ~reason:"not_ready" (C.complete admin "demo" b ~force:false ());
+  expect_api 409 ~reason:"not_owner" (C.complete admin "demo" a ~force:false ());
+  (* Long poll: ilias waits while bob completes a. *)
+  let got =
+    Eio.Fiber.pair
+      (fun () -> ok (C.inbox ~wait:10 admin))
+      (fun () ->
+        Eio.Time.sleep (Eio.Stdenv.clock (env ())) 0.2;
+        ok (C.complete bob_c "demo" a ~force:false ()))
+  in
+  let notes, result = got in
+  Alcotest.(check bool) "revision" true (result.revision <> None);
+  Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_ready" ]
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
+  List.iter
+    (fun (n : V1.Notification.t) ->
+      Alcotest.(check bool) "id is commit-index" true
+        (String.starts_with ~prefix:(Option.get result.revision ^ "-") n.id))
+    notes;
+  (* Ready list and filters. *)
+  let ready = ok (C.tasks admin "demo" { C.no_filter with readiness = Some "ready"; owner = Some ilias }) in
+  Alcotest.(check (list string)) "ready" [ Id.to_string b ]
+    (List.map (fun (v : V1.Task_view.t) -> Id.to_string v.task.id) ready);
+  (* Etags. *)
+  let v = ok (C.task admin "demo" b) in
+  expect_api 412 (C.start ~etag:"stale" admin "demo" b);
+  ignore (ok (C.start ~etag:v.etag admin "demo" b));
+  (* Invariants: a cycle. *)
+  let c = create admin "Test" ~deps:[ b ] in
+  expect_api 422 (C.dep_add admin "demo" ~dependent:b ~prereq:c);
+  (* Prefix resolution. *)
+  Alcotest.(check string) "prefix" (Id.to_string b) (Id.to_string (ok (C.resolve admin "demo" (String.sub (Id.to_string b) 0 6))));
+  (* Patch with fields merge and null removal. *)
+  let patch = { Op.empty_patch with set_fields = [ ("component", "core"); ("x", "1") ] } in
+  ignore (ok (C.edit_task admin "demo" b patch));
+  let patch = { Op.empty_patch with unset_fields = [ "x" ]; due = Some (Some (Date.of_string_exn "2026-12-24")) } in
+  let r = ok (C.edit_task admin "demo" b patch) in
+  let t = (Option.get r.task).task in
+  Alcotest.(check (list (pair string string))) "fields" [ ("component", "core") ] (Task.String_map.bindings t.fields);
+  Alcotest.(check (option string)) "due" (Some "2026-12-24") (Option.map Date.to_string t.due)
+
+let test_log_and_context () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let p = create admin "Epic" in
+  let a = create admin "Child" ~parent:p ~owner:bob in
+  ignore (ok (C.ack bob_c `All));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "@bob can you look at this?"));
+  Alcotest.(check (list string)) "mention" [ "mentioned" ]
+    (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox bob_c)));
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Handoff "State: started.\nNext: tests."));
+  ignore (ok (C.put_artifact bob_c "demo" (Entry.Task a) "notes/design.md" "# Design\n"));
+  Alcotest.(check string) "artifact" "# Design\n" (ok (C.artifact admin "demo" (Entry.Task a) "notes/design.md"));
+  Alcotest.(check (list string)) "artifacts" [ "notes/design.md" ] (ok (C.artifacts admin "demo" (Entry.Task a)));
+  expect_api 404 (C.artifact admin "demo" (Entry.Task a) "missing.md");
+  ignore (ok (C.post admin "demo" Entry.Project Note "Project-wide note"));
+  Alcotest.(check int) "project entries" 1 (List.length (ok (C.entries admin "demo" Entry.Project)));
+  let ctx = ok (C.context ~inline:true admin "demo" a) in
+  Alcotest.(check (list string)) "ancestors" [ "Epic" ]
+    (List.map (fun (v : V1.Task_view.t) -> v.task.title) ctx.ancestors);
+  Alcotest.(check (list (pair string (option string)))) "inlined" [ ("notes/design.md", Some "# Design\n") ] ctx.artifacts;
+  let kinds =
+    List.map (function V1.Timeline.Entry e -> Entry.kind_to_string e.kind | Revision r -> Option.value r.op ~default:"?") ctx.timeline
+  in
+  Alcotest.(check (list string)) "timeline" [ "create"; "message"; "handoff" ] kinds
+
+let test_restart_catch_up () =
+  let base = Filename.temp_dir "coalesce-restart" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  let admin_token = ref "" and bob_token = ref "" and a = ref (Id.of_string_exn "00000000") in
+  with_server ~data (fun ~sw ~server ~token ~data:_ ->
+      admin_token := Option.get token;
+      let admin, bob_c = setup ~sw ~server ~token in
+      bob_token := Option.get bob_c.C.token;
+      a := create admin "A" ~owner:bob;
+      ignore (create admin "B" ~deps:[ !a ]));
+  (* While the server is down, bob completes A by pushing to the store. *)
+  Eio.Switch.run (fun _ ->
+      let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(Filename.concat data "projects/demo/store.git") in
+      let store = Store.open_ git ~branch:"coalesce" in
+      let t = State.get (Store.snapshot store).state !a in
+      let parent = (Store.snapshot store).commit in
+      let tree =
+        Git.write_tree git ~base:(Some parent)
+          [ (Layout.task_file !a, Some (Task_file.print { t with status = Done; closed = Some { at = t.created_at; by = bob } })) ]
+      in
+      let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
+      let c = Git.commit_tree git ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"done\n" in
+      ignore (Git.update_ref git ~ref_:"refs/heads/coalesce" ~old:(Some parent) ~new_:c));
+  with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
+      let admin = client ~sw ~server !admin_token in
+      let kinds = List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)) in
+      Alcotest.(check (list string)) "caught up" [ "prereq_done"; "task_ready" ] (List.sort compare kinds))
+
+let test_roles () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  ignore (ok (C.set_member admin "demo" bob V1.Role.Viewer));
+  expect_api 403 (C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"y" ()));
+  Alcotest.(check int) "viewer can read" 0 (List.length (ok (C.tasks bob_c "demo" C.no_filter)));
+  (* A viewer cannot own tasks. *)
+  expect_api 400 (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"y" ~owner:bob ()));
+  ignore (ok (C.remove_member admin "demo" bob));
+  expect_api 404 (C.tasks bob_c "demo" C.no_filter);
+  (* Tokens: list and revoke. *)
+  let toks = ok (C.tokens admin bob) in
+  Alcotest.(check int) "bob has one token" 1 (List.length toks);
+  ignore (ok (C.revoke_token admin bob (List.hd toks).id));
+  expect_api 401 (C.whoami bob_c)
+
+let () =
+  Eio_main.run @@ fun env ->
+  env_ref := Some env;
+  Alcotest.run ~and_exit:false "coalesce.server"
+    [
+      ( "server",
+        [
+          Alcotest.test_case "basics and auth" `Quick test_basics;
+          Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;
+          Alcotest.test_case "log and context" `Quick test_log_and_context;
+          Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
+          Alcotest.test_case "roles and tokens" `Quick test_roles;
+        ] );
+    ]

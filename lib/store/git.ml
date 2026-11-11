@@ -205,3 +205,24 @@ let first_parent t commit = rev_parse t (commit ^ "^1")
 
 (** Author name of a commit. *)
 let author_name t commit = trim_nl (output t [ "log"; "-1"; "--format=%an"; commit ])
+
+type log_entry = {
+  commit : oid;
+  author : string;
+  date : string;  (** UTC, YYYY-MM-DDTHH:MM:SSZ *)
+  subject : string;
+  op : string option;  (** Coalesce-Op trailer *)
+}
+
+(** Commits touching [path], newest first, with author dates in UTC. *)
+let log_path t commit path =
+  let fmt = "%H%x1f%an%x1f%ad%x1f%s%x1f%(trailers:key=Coalesce-Op,valueonly,separator=%x2C)%x1e" in
+  output ~env:[ ("TZ", "UTC") ] t
+    [ "log"; "--date=format-local:%Y-%m-%dT%H:%M:%SZ"; "--format=" ^ fmt; commit; "--"; path ]
+  |> String.split_on_char '\x1e'
+  |> List.filter_map (fun record ->
+         match String.split_on_char '\x1f' (String.trim record) with
+         | [ commit; author; date; subject; op ] ->
+             let op = String.trim op in
+             Some { commit; author; date; subject; op = (if op = "" then None else Some op) }
+         | _ -> None)

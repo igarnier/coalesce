@@ -1,10 +1,10 @@
-; Guards SPEC §12.2: coalesce.core and coalesce.format must compile to JavaScript and behave the
+; Guards SPEC §12.2: coalesce.core, coalesce.format and coalesce.api must compile to JavaScript and behave the
 ; same there. Built with js_of_ocaml and run under node.
 
 (executable
  (name smoke)
  (modes js)
- (libraries coalesce.core coalesce.format))
+ (libraries coalesce.core coalesce.format coalesce.api))
 
 (rule
  (alias runtest)

@@ -36,8 +36,16 @@ let () =
     | Ok t -> Task.equal t task
     | Error _ -> false
   in
+  let api_roundtrip =
+    let open Coalesce_api in
+    let v = V1.Task_view.of_state st' ~etag:"e" a in
+    match J.decode V1.Task_view.of_json (J.to_string (V1.Task_view.to_json v)) with
+    | Ok v' -> Task.equal v'.task task && v'.effective_status = Eff.Done
+    | Error _ -> false
+  in
   if
-    State.eff st' p <> Eff.Done
+    (not api_roundtrip)
+    || State.eff st' p <> Eff.Done
     || got <> [ "prereq_done"; "task_ready" ]
     || (not rejected) || not roundtrip
   then begin

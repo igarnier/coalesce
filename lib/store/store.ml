@@ -383,7 +383,11 @@ let post t ~actor ~now target kind body =
     else if body = "" then Error (Bad_request "empty entry")
     else
       let entry = { Entry.author = actor; at = now; kind; body } in
-      let path = Layout.entries_dir target ^ "/" ^ Entry_file.filename entry t.rs in
+      let dir = Layout.entries_dir target in
+      let existing =
+        List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit)
+      in
+      let path = dir ^ "/" ^ Entry_file.filename ~existing entry t.rs in
       let summary = Printf.sprintf "post: %s %s" (target_name target) (Entry.kind_to_string kind) in
       Ok
         (Some
@@ -429,3 +433,6 @@ let artifacts t target =
 let artifact t target path =
   if not (Layout.valid_artifact_path path) then None
   else Git.show t.git t.snap.commit (Layout.artifacts_dir target ^ "/" ^ path)
+
+(** Commits that touched a task's file, newest first (SPEC §5.1 timeline). *)
+let task_history t id = Git.log_path t.git t.snap.commit (Layout.task_file id)

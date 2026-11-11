@@ -1,0 +1,12 @@
+(test
+ (name test_server)
+ (libraries
+  coalesce.core
+  coalesce.format
+  coalesce.store
+  coalesce.api
+  coalesce.server
+  coalesce.client
+  eio_main
+  alcotest
+  unix))

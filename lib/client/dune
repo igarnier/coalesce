@@ -1,0 +1,7 @@
+; Typed HTTP client for API v1 (SPEC §9.2), over cohttp-eio. Used by the
+; CLI and the integration tests.
+
+(library
+ (name coalesce_client)
+ (public_name coalesce.client)
+ (libraries coalesce.core coalesce.api eio cohttp cohttp-eio http uri yojson unix))

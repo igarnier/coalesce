@@ -33,15 +33,40 @@ let compact ts =
   |> String.of_seq
 
 let rand_length = 4
+let alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+let space = 32 * 32 * 32 * 32
 
-(** File name for an entry. [rand] disambiguates entries posted in the same
-    second; filenames sort chronologically. *)
-let filename (e : Entry.t) (rs : Random.State.t) =
-  let alphabet = "0123456789abcdefghjkmnpqrstvwxyz" in
-  let rand = String.init rand_length (fun _ -> alphabet.[Random.State.int rs 32]) in
-  Printf.sprintf "%s-%s.md" (compact e.at) rand
+let decode_suffix s =
+  String.fold_left (fun acc c -> (acc * 32) + Option.get (String.index_opt alphabet c)) 0 s
+
+let encode_suffix v =
+  String.init rand_length (fun i -> alphabet.[(v lsr (5 * (rand_length - 1 - i))) land 31])
+
+(** The suffix of an entry file name. *)
+let suffix name = String.sub name 17 rand_length
 
 let is_filename s =
   String.length s = 16 + 1 + rand_length + 3
   && String.ends_with ~suffix:".md" s
   && s.[8] = 'T' && s.[15] = 'Z' && s.[16] = '-'
+  && String.for_all (String.contains alphabet) (suffix s)
+
+(** File name for an entry: [<ts>-<suffix>.md]. Filenames must sort in
+    posting order (SPEC §5.1), so [existing] (the names already in the
+    entries directory) constrains the suffix to be greater than the
+    suffixes of entries from the same second. It is otherwise random, so
+    that entries created on different branches do not collide. *)
+let filename ?(existing = []) (e : Entry.t) (rs : Random.State.t) =
+  let ts = compact e.at in
+  let same_second =
+    List.filter (fun n -> is_filename n && String.starts_with ~prefix:(ts ^ "-") n) existing
+  in
+  let v =
+    match List.map (fun n -> decode_suffix (suffix n)) same_second with
+    | [] -> Random.State.int rs (32 * 32 * 32)
+    | vs -> List.fold_left max 0 vs + 1 + Random.State.int rs (32 * 32)
+  in
+  if v >= space then failwith "too many entries in the same second";
+  Printf.sprintf "%s-%s.md" ts (encode_suffix v)
+
+

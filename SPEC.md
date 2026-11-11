@@ -1,6 +1,6 @@
 # Coalesce — Specification
 
-Status: draft v0.3 (2026-11-11)
+Status: draft v0.4 (2026-11-11)
 
 Coalesce is a server that tracks the work of software and other engineering
 projects. Work is a hierarchy of tasks, plus dependency constraints between
@@ -312,7 +312,7 @@ The principal who caused an event doesn't receive it, except for `task_ready`.
 ```
 
 - Task directories are grouped by the first two characters of the id. This keeps any one directory to a few thousand entries.
-- `<ts>` is a compact UTC timestamp (`20261111T153700Z`). `<rand>` is 4 random base32 characters. Sorting filenames lexicographically gives chronological order.
+- `<ts>` is a compact UTC timestamp (`20261111T153700Z`). `<rand>` is 4 base32 characters, random but greater than the suffix of any entry already posted in the same second. Sorting filenames lexicographically therefore gives posting order.
 - **Only the child or dependent side stores an edge** (`parent`, `depends_on`). Creating a subtask or a dependent therefore never modifies another task's file, which keeps merge conflicts local. Reverse indexes are built in memory.
 - **Derived state is never stored.**
 
@@ -399,18 +399,138 @@ validated like any other write. This is the only way to un-cancel a task.
 - Updates are incremental: only the files changed between revisions are re-parsed.
 - Target: `ls` and `ready` queries under 100 ms with 10⁵ tasks in one project.
 
-### 9.2 HTTP API
-- JSON over HTTP under `/api/v1`.
-- Errors have the shape `{code, message, details}`. `code` is one of:
-  - `bad_request`
-  - `unauthenticated`
-  - `forbidden`
-  - `not_found`
-  - `conflict`
-  - `precondition_failed`
-  - `invariant_violation` (`details` lists the broken invariants)
-  - `read_only`
-- The endpoint list will be specified separately. It covers §4 one-to-one, plus queries (§10.2), inbox, timeline, context and SSE.
+### 9.2 HTTP API, version 1
+
+#### Versioning
+- Every endpoint lives under a version prefix: `/api/v1/…`. `GET /api` (no
+  authentication) returns the versions the server supports and its own
+  version: `{"versions": ["v1"], "server": "0.1.0"}`.
+- **Within a version, changes are additive only:** new endpoints, new
+  optional request fields, new response fields, new values of enumerations
+  marked *extensible* below. Nothing is removed, renamed or retyped.
+- **Clients must ignore unknown response fields** and handle unknown values
+  of extensible enumerations (e.g. show them verbatim).
+- A breaking change creates `/api/v2`. The server keeps serving `v1`
+  alongside it for at least one release.
+- The CLI's `--json` output (§10.1) is made of these v1 representations and
+  follows the same rules.
+
+#### Conventions
+- Request and response bodies are JSON (`Content-Type: application/json`),
+  except artifact contents, which are raw bytes.
+- **Authentication:** `Authorization: Bearer <token>` on every request except
+  `GET /api`. Missing or unknown token: `401 unauthenticated`.
+- **Absent vs null:** optional fields are omitted when absent in responses;
+  requests accept either omission or `null`.
+- `{p}` is a project id, `{id}` a full task id, `{h}` a handle.
+- **Etags:** task responses carry the task's etag (§8.3) in the `etag` field
+  and the `ETag` header. Mutating task requests accept `If-Match`.
+- **Writes** return `{"revision": <commit or null>, "task": <task or null>}`:
+  the new revision (`null` for a no-op, §4) and the subject task after the
+  operation (`null` once deleted). Entry and artifact writes return
+  `{"revision": …}`.
+
+#### Errors
+Errors are `{"error": {"code": …, "message": …, "details": {…}}}`. `code`
+is extensible.
+
+| HTTP | `code` | When | `details` |
+|---|---|---|---|
+| 400 | `bad_request` | Malformed request, invalid field, not a member (§1.3) | `field` |
+| 401 | `unauthenticated` | Missing, unknown, expired or disabled token | |
+| 403 | `forbidden` | Role too low (§1.3) | `required_role` |
+| 404 | `not_found` | Unknown project, task, entry target, artifact, principal | |
+| 409 | `conflict` | Operation precondition failed (§4) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`; `owner`, `unsatisfied: [{id, state}]` |
+| 412 | `precondition_failed` | `If-Match` does not match | `etag` (current) |
+| 422 | `invariant_violation` | The write would break an invariant (§3.6) | `violations: [{invariant, code, message}]` |
+| 423 | `read_only` | The store has problems (§8.4) | `problems: [string]` |
+| 503 | `busy` | Lost the compare-and-swap race repeatedly (§8.2) | |
+
+#### Representations
+**Task**:
+```json
+{
+  "id": "k3m9x2qa", "title": "…", "description": "…", "owner": "ilias",
+  "parent": "p7d1zz0c", "depends_on": ["…"],
+  "status": "todo",                // stored status, §3.2
+  "effective_status": "todo",      // §3.3
+  "readiness": "blocked",          // §3.4; only for non-terminal leaves
+  "leaf": true,
+  "prerequisites": [{"id": "…", "state": "pending"}],  // effective, §3.4
+  "children": ["…"], "dependents": ["…"],
+  "priority": "p2", "labels": ["…"], "due": "2026-12-01",
+  "links": [{"rel": "pr", "target": "…"}], "acceptance": "…",
+  "watchers": ["…"], "fields": {"key": "value"},
+  "created_at": "2026-11-11T15:37:00Z", "created_by": "ilias",
+  "closed_at": "…", "closed_by": "…", "close_reason": "…",
+  "cancelled_via": "…", "forced_over": ["…"],
+  "etag": "…"
+}
+```
+`links[].rel` and `prerequisites[].state` are extensible.
+
+**Entry**: `{"author", "at", "kind", "body"}`. `kind` is extensible.
+
+**Timeline item**: either `{"type": "entry", "entry": Entry}` or
+`{"type": "revision", "revision", "at", "actor", "op", "summary"}`, in
+chronological order.
+
+**Notification**: `{"id": "<commit>-<n>", "project", "revision", "at",
+"kind", "message", …}`, where `kind` is an event kind of §6.2 (extensible),
+`message` a human-readable sentence, and the other fields depend on the kind:
+`task`, `prereq`, `dependent`, `owner`, `previous`, `target`, `author`.
+
+**Principal**: `{"handle", "kind", "display_name", "sponsor", "disabled",
+"server_admin"}`. **Member**: `{"handle", "role"}`.
+
+#### Endpoints
+
+| Method and path | Role | Body / query | Response |
+|---|---|---|---|
+| `GET /api` | none | | versions |
+| `GET /api/v1/whoami` | any | | Principal |
+| **Projects** | | | |
+| `GET /api/v1/projects` | any | | `[{id, name, role}]`, projects the caller belongs to |
+| `POST /api/v1/projects` | server admin | `{id, name}` | `{id, name, role}`; the caller becomes its admin |
+| `GET /api/v1/projects/{p}` | viewer | | `{id, name, role, revision, problems: [string]}` |
+| `GET /api/v1/projects/{p}/members` | viewer | | `[Member]` |
+| `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role}` | Member |
+| `DELETE /api/v1/projects/{p}/members/{h}` | admin | | `{}` |
+| **Tasks** | | | |
+| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix) | `[Task]`, sorted by priority then id |
+| `POST /api/v1/projects/{p}/tasks` | member | O1 fields: `title`, `description`, optional `owner`, `parent`, `depends_on`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields` | write result |
+| `GET /api/v1/projects/{p}/tasks/{id}` | viewer | | Task |
+| `PATCH /api/v1/projects/{p}/tasks/{id}` | member | O2 patch: any of `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers` (replace; `null` clears `due`/`acceptance`), `fields` (merge; a `null` value removes the key) | write result |
+| `DELETE /api/v1/projects/{p}/tasks/{id}` | member | | write result (O10) |
+| `POST /api/v1/projects/{p}/tasks/{id}/move` | member | `{parent}` (`null`: root) | write result (O3) |
+| `PUT /api/v1/projects/{p}/tasks/{id}/deps/{prereq}` | member | | write result (O4 add) |
+| `DELETE /api/v1/projects/{p}/tasks/{id}/deps/{prereq}` | member | | write result (O4 remove) |
+| `POST /api/v1/projects/{p}/tasks/{id}/start` | member | | write result (O5) |
+| `POST /api/v1/projects/{p}/tasks/{id}/assign` | member | `{owner, steal}`; `owner` defaults to the caller (take) | write result (O6) |
+| `POST /api/v1/projects/{p}/tasks/{id}/complete` | member | `{force, reason}` | write result (O7) |
+| `POST /api/v1/projects/{p}/tasks/{id}/reopen` | member | `{reason}` | write result (O8) |
+| `POST /api/v1/projects/{p}/tasks/{id}/cancel` | member | `{reason}` | write result (O9) |
+| `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB) | context bundle (§5.3): `{task, ancestors: [Task], prerequisites: [Task], dependents: [Task], children: [Task], timeline: [Timeline item], artifacts: [{path, content?}]}` |
+| `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
+| **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
+| `GET /api/v1/projects/{p}/{t}/entries` | viewer | | `[Entry]` |
+| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body}` | `{revision}` (O11) |
+| `GET /api/v1/projects/{p}/{t}/artifacts` | viewer | | `[string]` paths |
+| `GET /api/v1/projects/{p}/{t}/artifacts/{path…}` | viewer | | raw bytes |
+| `PUT /api/v1/projects/{p}/{t}/artifacts/{path…}` | member | raw bytes | `{revision}` (O12) |
+| `DELETE /api/v1/projects/{p}/{t}/artifacts/{path…}` | member | | `{revision}` (O12) |
+| **Inbox** | | | |
+| `GET /api/v1/inbox` | any | query: `project`, `wait` (seconds, ≤ 300: long-poll until at least one notification exists) | `[Notification]`, oldest first |
+| `POST /api/v1/inbox/ack` | any | `{ids: [string]}` or `{all: true}` | `{acked: n}` |
+| **Principals and tokens** | | | |
+| `GET /api/v1/principals` | any | | `[Principal]` |
+| `POST /api/v1/principals` | server admin | `{handle, kind, display_name, sponsor}` | Principal |
+| `POST /api/v1/principals/{h}/tokens` | self or server admin | `{name, expires_at}` | `{id, token}`; the token is shown only here |
+| `GET /api/v1/principals/{h}/tokens` | self or server admin | | `[{id, name, created_at, expires_at}]` |
+| `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self or server admin | | `{}` |
+
+Reads first pick up any commits pushed to the store since the last request
+(§8.4), so they always reflect the branch head.
 
 ### 9.3 Server data directory
 State that is not versioned lives in the server's data directory, as plain
@@ -444,7 +564,7 @@ rename it over the old one.
   - Long text comes from `--description <s>`, `--description-file <path>`, or `-` for stdin.
 - **Output:**
   - human-readable by default;
-  - `--json`, or `COALESCE_OUTPUT=json`, emits a stable, versioned schema.
+  - `--json`, or `COALESCE_OUTPUT=json`, emits the API v1 representations (§9.2), under the same compatibility rules.
 - **IDs:** full ids are always accepted. Unique prefixes of at least 4 characters are accepted for convenience. Scripts should use full ids.
 - **Exit codes:**
 
@@ -544,5 +664,5 @@ executable and runs it under node as part of `dune test`.
 - Web UI: js_of_ocaml + Brr, with a small Elm-style view layer, e.g. ocaml-vdom, or hand-written on top of Brr.
 
 ## 13. Open items
-1. Exact HTTP endpoint list (§9.2).
-2. Web UI framework choice (§12.3).
+1. Web UI framework choice (§12.3).
+2. Revert (§8.5), SSE (§6.3) and mirroring (§2) endpoints, to be added to v1 when implemented.

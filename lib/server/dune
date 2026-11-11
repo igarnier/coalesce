@@ -1,0 +1,19 @@
+; The coalesce server (SPEC §9): data directory, authentication,
+; notifications, HTTP API v1.
+
+(library
+ (name coalesce_server)
+ (public_name coalesce.server)
+ (libraries
+  coalesce.core
+  coalesce.format
+  coalesce.store
+  coalesce.api
+  eio
+  eio.unix
+  cohttp
+  cohttp-eio
+  http
+  uri
+  yojson
+  unix))

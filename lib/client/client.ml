@@ -1,0 +1,282 @@
+(* Typed client for API v1. Every call returns [Ok value] or [Error e],
+   where [e] is either the server's error (SPEC §9.2) or a transport or
+   decoding problem. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type error =
+  | Api of Api_error.t
+  | Transport of string  (** cannot reach the server *)
+  | Decode of string  (** unexpected response *)
+
+let pp_error ppf = function
+  | Api e -> Format.fprintf ppf "%s" e.message
+  | Transport m -> Format.fprintf ppf "cannot reach the server: %s" m
+  | Decode m -> Format.fprintf ppf "unexpected response from the server: %s" m
+
+type t = {
+  http : Cohttp_eio.Client.t;
+  sw : Eio.Switch.t;
+  base : Uri.t;  (** e.g. http://127.0.0.1:7777 *)
+  token : string option;
+}
+
+let make ~sw ~net ~server ?token () =
+  { http = Cohttp_eio.Client.make ~https:None net; sw; base = Uri.of_string server; token }
+
+let ( let* ) = Result.bind
+
+(** Raw request. [path] segments are joined with '/'; each may itself
+    contain '/' (artifact paths). *)
+let raw t meth ?(query = []) ?(headers = []) ?body segments =
+  let path = "/" ^ String.concat "/" segments in
+  let uri = Uri.with_query' (Uri.with_path t.base path) query in
+  let headers =
+    Http.Header.of_list
+      ((match t.token with Some tok -> [ ("authorization", "Bearer " ^ tok) ] | None -> [])
+      @ (match body with Some _ -> [ ("content-type", "application/json") ] | None -> [])
+      @ headers)
+  in
+  match
+    let body = Option.map Cohttp_eio.Body.of_string body in
+    let resp, rbody = Cohttp_eio.Client.call t.http ~sw:t.sw ~headers ?body meth uri in
+    let content = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(256 * 1024 * 1024) in
+    (Http.Status.to_int (Http.Response.status resp), Http.Response.headers resp, content)
+  with
+  | r -> Ok r
+  | exception (Eio.Io _ as e) -> Error (Transport (Printexc.to_string e))
+  | exception (Unix.Unix_error _ as e) -> Error (Transport (Printexc.to_string e))
+  | exception Failure m -> Error (Transport m)
+
+let api_error status body =
+  match J.decode (Api_error.of_json ~status) body with
+  | Ok e -> Api e
+  | Error _ -> Decode (Printf.sprintf "HTTP %d: %s" status (String.trim body))
+
+(** A JSON call under /api/v1 with a decoder for the success body. *)
+let call t meth ?query ?headers ?body segments decode =
+  let* status, _, content = raw t meth ?query ?headers ?body ("api" :: "v1" :: segments) in
+  if status >= 200 && status < 300 then
+    match J.decode decode content with Ok x -> Ok x | Error e -> Error (Decode e)
+  else Error (api_error status content)
+
+let ignore_body _ = ()
+let id_s = Id.to_string
+let h_s = Handle.to_string
+
+(* ---------- Discovery ---------- *)
+
+let versions t =
+  let* status, _, content = raw t `GET [ "api" ] in
+  if status <> 200 then Error (api_error status content)
+  else
+    match J.decode (J.req "versions" (J.get_list J.get_string)) content with
+    | Ok vs -> Ok vs
+    | Error e -> Error (Decode e)
+
+let whoami t = call t `GET [ "whoami" ] Principal.of_json
+
+(* ---------- Projects and members ---------- *)
+
+type project_entry = { id : string; name : string; role : Role.t }
+
+let project_entry_of_json j =
+  { id = J.req "id" J.get_string j; name = J.req "name" J.get_string j; role = J.req "role" Role.of_json j }
+
+let projects t = call t `GET [ "projects" ] (J.get_list project_entry_of_json)
+
+let create_project t ~id ~name =
+  call t `POST [ "projects" ] ~body:(J.to_string (`Assoc [ ("id", `String id); ("name", `String name) ]))
+    project_entry_of_json
+
+let project t p = call t `GET [ "projects"; p ] Project_info.of_json
+let members t p = call t `GET [ "projects"; p; "members" ] (J.get_list Member.of_json)
+
+let set_member t p h role =
+  call t `PUT [ "projects"; p; "members"; h_s h ]
+    ~body:(J.to_string (J.obj J.[ "role" @: Role.to_json role ]))
+    Member.of_json
+
+let remove_member t p h = call t `DELETE [ "projects"; p; "members"; h_s h ] ignore_body
+
+(* ---------- Tasks ---------- *)
+
+type filter = {
+  under : Id.t option;
+  owner : Handle.t option;
+  status : string option;
+  label : string option;
+  readiness : string option;
+  leaf : bool option;
+  prefix : string option;
+}
+
+let no_filter =
+  { under = None; owner = None; status = None; label = None; readiness = None; leaf = None; prefix = None }
+
+let tasks t p f =
+  let q k = Option.map (fun v -> (k, v)) in
+  let query =
+    List.filter_map Fun.id
+      [
+        q "under" (Option.map id_s f.under);
+        q "owner" (Option.map h_s f.owner);
+        q "status" f.status;
+        q "label" f.label;
+        q "readiness" f.readiness;
+        q "leaf" (Option.map string_of_bool f.leaf);
+        q "prefix" f.prefix;
+      ]
+  in
+  call t `GET [ "projects"; p; "tasks" ] ~query (J.get_list Task_view.of_json)
+
+let task t p id = call t `GET [ "projects"; p; "tasks"; id_s id ] Task_view.of_json
+
+(** Resolve a full id or a unique prefix (≥ 4 characters, SPEC §10.1). *)
+let resolve t p s =
+  match Id.of_string s with
+  | Ok id -> Ok id
+  | Error _ when String.length s < 4 || not (Id.is_valid_prefix s) ->
+      Error (Api (Api_error.bad_request (Printf.sprintf "%S is not a task id or a prefix of at least 4 characters" s)))
+  | Error _ -> (
+      let* l = tasks t p { no_filter with prefix = Some s } in
+      match l with
+      | [ v ] -> Ok v.task.id
+      | [] -> Error (Api (Api_error.not_found ("no task matches " ^ s)))
+      | l ->
+          Error
+            (Api
+               (Api_error.bad_request
+                  (Printf.sprintf "%s is ambiguous: %s" s
+                     (String.concat ", " (List.map (fun (v : Task_view.t) -> id_s v.task.id) l))))))
+
+let if_match = function None -> [] | Some e -> [ ("if-match", "\"" ^ e ^ "\"") ]
+
+let create_task t p (c : Op.create) =
+  call t `POST [ "projects"; p; "tasks" ] ~body:(J.to_string (Request.create_to_json c)) Write_result.of_json
+
+let edit_task ?etag t p id patch =
+  call t `PATCH [ "projects"; p; "tasks"; id_s id ] ~headers:(if_match etag)
+    ~body:(J.to_string (Request.patch_to_json patch))
+    Write_result.of_json
+
+let delete_task ?etag t p id =
+  call t `DELETE [ "projects"; p; "tasks"; id_s id ] ~headers:(if_match etag) Write_result.of_json
+
+let action ?etag t p id name body =
+  call t `POST [ "projects"; p; "tasks"; id_s id; name ] ~headers:(if_match etag) ~body:(J.to_string body)
+    Write_result.of_json
+
+let move ?etag t p id parent =
+  action ?etag t p id "move" (`Assoc [ ("parent", match parent with Some x -> J.id x | None -> `Null) ])
+
+let start ?etag t p id = action ?etag t p id "start" (`Assoc [])
+
+let assign ?etag t p id ?owner ~steal () =
+  action ?etag t p id "assign" (J.obj J.[ opt "owner" handle owner; "steal" @: bool steal ])
+
+let complete ?etag t p id ~force ?reason () =
+  action ?etag t p id "complete" (J.obj J.[ "force" @: bool force; opt "reason" string reason ])
+
+let reopen ?etag t p id ~reason = action ?etag t p id "reopen" (J.obj J.[ "reason" @: string reason ])
+let cancel ?etag t p id ~reason = action ?etag t p id "cancel" (J.obj J.[ "reason" @: string reason ])
+
+let dep_add t p ~dependent ~prereq =
+  call t `PUT [ "projects"; p; "tasks"; id_s dependent; "deps"; id_s prereq ] Write_result.of_json
+
+let dep_rm t p ~dependent ~prereq =
+  call t `DELETE [ "projects"; p; "tasks"; id_s dependent; "deps"; id_s prereq ] Write_result.of_json
+
+let context ?(inline = false) t p id =
+  call t `GET [ "projects"; p; "tasks"; id_s id; "context" ]
+    ~query:(if inline then [ ("inline", "true") ] else [])
+    Context.of_json
+
+let timeline t p id = call t `GET [ "projects"; p; "tasks"; id_s id; "timeline" ] Timeline.list_of_json
+
+(* ---------- Log ---------- *)
+
+let target_segments = function Entry.Project -> [ "project" ] | Entry.Task id -> [ "tasks"; id_s id ]
+
+let entries t p target =
+  call t `GET ([ "projects"; p ] @ target_segments target @ [ "entries" ]) (J.get_list Entry_json.of_json)
+
+let revision_of_json j = J.opt_field "revision" J.get_string j
+
+let post t p target kind body =
+  call t `POST
+    ([ "projects"; p ] @ target_segments target @ [ "entries" ])
+    ~body:(J.to_string (J.obj J.[ "kind" @: string (Entry.kind_to_string kind); "body" @: string body ]))
+    revision_of_json
+
+let artifacts t p target =
+  call t `GET ([ "projects"; p ] @ target_segments target @ [ "artifacts" ]) (J.get_list J.get_string)
+
+let artifact t p target path =
+  let* status, _, content =
+    raw t `GET ([ "api"; "v1"; "projects"; p ] @ target_segments target @ [ "artifacts"; path ])
+  in
+  if status = 200 then Ok content else Error (api_error status content)
+
+let put_artifact t p target path content =
+  let* status, _, body =
+    raw t `PUT
+      ~headers:[ ("content-type", "application/octet-stream") ]
+      ([ "api"; "v1"; "projects"; p ] @ target_segments target @ [ "artifacts"; path ])
+      ~body:content
+  in
+  if status = 200 then
+    match J.decode revision_of_json body with Ok r -> Ok r | Error e -> Error (Decode e)
+  else Error (api_error status body)
+
+let remove_artifact t p target path =
+  call t `DELETE ([ "projects"; p ] @ target_segments target @ [ "artifacts"; path ]) revision_of_json
+
+(* ---------- Inbox ---------- *)
+
+let inbox ?project ?wait t =
+  let query =
+    List.filter_map Fun.id
+      [
+        Option.map (fun p -> ("project", p)) project;
+        Option.map (fun w -> ("wait", string_of_int w)) wait;
+      ]
+  in
+  call t `GET [ "inbox" ] ~query (J.get_list Notification.of_json)
+
+let ack t which =
+  let body =
+    match which with
+    | `All -> J.obj J.[ "all" @: bool true ]
+    | `Ids l -> J.obj J.[ "ids" @: list string l ]
+  in
+  call t `POST [ "inbox"; "ack" ] ~body:(J.to_string body) (J.req "acked" J.get_int)
+
+(* ---------- Principals and tokens ---------- *)
+
+let principals t = call t `GET [ "principals" ] (J.get_list Principal.of_json)
+
+let add_principal t ~handle:who ~kind ?display_name ?sponsor () =
+  call t `POST [ "principals" ]
+    ~body:
+      (J.to_string
+         (J.obj
+            J.
+              [
+                "handle" @: handle who;
+                "kind" @: string (Principal.kind_to_string kind);
+                opt "display_name" string display_name;
+                opt "sponsor" J.handle sponsor;
+              ]))
+    Principal.of_json
+
+let tokens t h = call t `GET [ "principals"; h_s h; "tokens" ] (J.get_list Token_info.of_json)
+
+let create_token t h ?name ?expires_at () =
+  call t `POST [ "principals"; h_s h; "tokens" ]
+    ~body:(J.to_string (J.obj J.[ opt "name" string name; opt "expires_at" timestamp expires_at ]))
+    (fun j -> (J.req "id" J.get_string j, J.req "token" J.get_string j))
+
+let revoke_token t h tid = call t `DELETE [ "principals"; h_s h; "tokens"; tid ] ignore_body

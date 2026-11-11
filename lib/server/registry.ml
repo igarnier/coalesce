@@ -1,0 +1,154 @@
+(* registry.json (SPEC §9.3): principals, API tokens (hashed), projects and
+   their members. Small and rarely written: always rewritten whole. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type token = {
+  id : string;
+  principal : Handle.t;
+  hash : string;  (** BLAKE2b-256 of the token, hex *)
+  name : string;
+  created_at : Timestamp.t;
+  expires_at : Timestamp.t option;
+}
+
+type project = {
+  id : string;
+  name : string;
+  branch : string;
+  members : Role.t Handle.Map.t;
+}
+
+type t = {
+  mutable principals : Principal.t Handle.Map.t;
+  mutable tokens : token list;
+  mutable projects : project list;
+}
+
+let empty () = { principals = Handle.Map.empty; tokens = []; projects = [] }
+
+(* ---------- JSON ---------- *)
+
+let token_to_json (t : token) =
+  J.obj
+    J.
+      [
+        "id" @: string t.id;
+        "principal" @: handle t.principal;
+        "hash" @: string t.hash;
+        "name" @: string t.name;
+        "created_at" @: timestamp t.created_at;
+        opt "expires_at" timestamp t.expires_at;
+      ]
+
+let token_of_json j : token =
+  {
+    id = J.req "id" J.get_string j;
+    principal = J.req "principal" J.get_handle j;
+    hash = J.req "hash" J.get_string j;
+    name = J.default "name" J.get_string "" j;
+    created_at = J.req "created_at" J.get_timestamp j;
+    expires_at = J.opt_field "expires_at" J.get_timestamp j;
+  }
+
+let project_to_json (p : project) =
+  J.obj
+    J.
+      [
+        "id" @: string p.id;
+        "name" @: string p.name;
+        "branch" @: string p.branch;
+        "members"
+        @: list
+             (fun (handle, role) -> Member.to_json { handle; role })
+             (Handle.Map.bindings p.members);
+      ]
+
+let project_of_json j : project =
+  {
+    id = J.req "id" J.get_string j;
+    name = J.req "name" J.get_string j;
+    branch = J.default "branch" J.get_string "coalesce" j;
+    members =
+      J.list_field "members" Member.of_json j
+      |> List.fold_left (fun m (x : Member.t) -> Handle.Map.add x.handle x.role m) Handle.Map.empty;
+  }
+
+let to_json (r : t) =
+  J.obj
+    J.
+      [
+        "version" @: int 1;
+        "principals" @: list Principal.to_json (List.map snd (Handle.Map.bindings r.principals));
+        "tokens" @: list token_to_json r.tokens;
+        "projects" @: list project_to_json r.projects;
+      ]
+
+let of_json j =
+  {
+    principals =
+      J.list_field "principals" Principal.of_json j
+      |> List.fold_left (fun m (p : Principal.t) -> Handle.Map.add p.handle p m) Handle.Map.empty;
+    tokens = J.list_field "tokens" token_of_json j;
+    projects = J.list_field "projects" project_of_json j;
+  }
+
+let load dd =
+  match Datadir.read_file (Datadir.registry_file dd) with
+  | None -> None
+  | Some s -> (
+      match J.decode of_json s with
+      | Ok r -> Some r
+      | Error e -> failwith (Printf.sprintf "%s: %s" (Datadir.registry_file dd) e))
+
+let save dd r = Datadir.atomic_write (Datadir.registry_file dd) (J.to_pretty_string (to_json r) ^ "\n")
+
+(* ---------- Tokens ---------- *)
+
+let hash_token token = Digest.BLAKE256.to_hex (Digest.BLAKE256.string token)
+
+(** Create a token for [principal]; returns the token info and the secret,
+    which is not stored. *)
+let new_token r ~principal ~name ~now ?expires_at () =
+  let secret = "coa_" ^ Datadir.hex (Datadir.random_bytes 32) in
+  let t : token =
+    { id = Datadir.random_id 8; principal; hash = hash_token secret; name; created_at = now; expires_at }
+  in
+  r.tokens <- r.tokens @ [ t ];
+  (t, secret)
+
+let authenticate r ~now secret =
+  let h = hash_token secret in
+  match List.find_opt (fun t -> String.equal t.hash h) r.tokens with
+  | None -> None
+  | Some t -> (
+      match t.expires_at with
+      | Some e when Timestamp.compare e now <= 0 -> None
+      | _ -> (
+          match Handle.Map.find_opt t.principal r.principals with
+          | Some p when not p.disabled -> Some p
+          | _ -> None))
+
+let token_info (t : token) = { Token_info.id = t.id; name = t.name; created_at = t.created_at; expires_at = t.expires_at }
+
+(* ---------- Projects ---------- *)
+
+let find_project r id = List.find_opt (fun (p : project) -> p.id = id) r.projects
+
+let update_project r (p : project) =
+  r.projects <- List.map (fun (q : project) -> if q.id = p.id then p else q) r.projects
+
+(** The caller's role in a project. Server admins are admins everywhere. *)
+let role _r (principal : Principal.t) (p : project) =
+  if principal.server_admin then Some Role.Admin else Handle.Map.find_opt principal.handle p.members
+
+(** Members (role at least [Member]) may own and watch tasks (§1.3). *)
+let is_member r (p : project) h =
+  match Handle.Map.find_opt h r.principals with
+  | Some { disabled = false; _ } -> (
+      match Handle.Map.find_opt h p.members with
+      | Some role -> Role.at_least role ~required:Role.Member
+      | None -> false)
+  | _ -> false

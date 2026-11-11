@@ -31,6 +31,10 @@
    (>= 1.2))
   (cmdliner
    (>= 1.3))
+  (cohttp-eio
+   (>= 6.0))
+  (uri
+   (>= 4.4))
   (alcotest :with-test)
   (js_of_ocaml-compiler :with-test)))
 

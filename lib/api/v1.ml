@@ -1,0 +1,603 @@
+(* API version 1 (SPEC §9.2): representations and their JSON codecs. Only
+   additive changes are allowed here; a breaking change goes into a new
+   module [V2]. *)
+
+open Coalesce_core
+
+let version = "v1"
+let prefix = "/api/v1"
+
+(* ---------- Roles ---------- *)
+
+module Role = struct
+  type t = Viewer | Member | Admin
+
+  let rank = function Viewer -> 0 | Member -> 1 | Admin -> 2
+  let at_least r ~required = rank r >= rank required
+  let to_string = function Viewer -> "viewer" | Member -> "member" | Admin -> "admin"
+
+  let of_string = function
+    | "viewer" -> Ok Viewer
+    | "member" -> Ok Member
+    | "admin" -> Ok Admin
+    | s -> Error (Printf.sprintf "invalid role %S" s)
+
+  let to_json r = J.string (to_string r)
+  let of_json j = J.of_result (of_string (J.get_string j))
+end
+
+(* ---------- Tasks ---------- *)
+
+module Task_view = struct
+  type t = {
+    task : Task.t;
+    effective_status : Eff.t;
+    readiness : string option;  (** extensible *)
+    leaf : bool;
+    prerequisites : (Id.t * string) list;  (** state is extensible *)
+    children : Id.t list;
+    dependents : Id.t list;
+    etag : string;
+  }
+
+  let of_state st ~etag id =
+    {
+      task = State.get st id;
+      effective_status = State.eff st id;
+      readiness = Option.map State.Readiness.to_string (State.readiness st id);
+      leaf = State.is_leaf st id;
+      prerequisites = List.map (fun (p, s) -> (p, State.Prereq.to_string s)) (State.prereqs st id);
+      children = Id.Set.elements (State.children st id);
+      dependents = Id.Set.elements (State.dependents st id);
+      etag;
+    }
+
+  let link_to_json (l : Task.link) =
+    J.obj J.[ "rel" @: string (Task.link_rel_to_string l.rel); "target" @: string l.target ]
+
+  let link_of_json j =
+    let rel =
+      match Task.link_rel_of_string (J.req "rel" J.get_string j) with
+      | Ok r -> r
+      | Error _ -> Task.Other (* extensible *)
+    in
+    { Task.rel; target = J.req "target" J.get_string j }
+
+  let to_json v =
+    let t = v.task in
+    J.obj
+      J.
+        [
+          "id" @: id t.id;
+          "title" @: string t.title;
+          "description" @: string t.description;
+          "owner" @: handle t.owner;
+          opt "parent" id t.parent;
+          "depends_on" @: ids t.depends_on;
+          "status" @: string (Task.status_to_string t.status);
+          "effective_status" @: string (Eff.to_string v.effective_status);
+          opt "readiness" string v.readiness;
+          "leaf" @: bool v.leaf;
+          "prerequisites"
+          @: list (fun (p, s) -> obj [ "id" @: id p; "state" @: string s ]) v.prerequisites;
+          "children" @: list id v.children;
+          "dependents" @: list id v.dependents;
+          "priority" @: string (Task.priority_to_string t.priority);
+          "labels" @: list string (Task.String_set.elements t.labels);
+          opt "due" date t.due;
+          "links" @: list link_to_json t.links;
+          opt "acceptance" string t.acceptance;
+          "watchers" @: list handle (Handle.Set.elements t.watchers);
+          "fields" @: `Assoc (List.map (fun (k, v) -> (k, string v)) (Task.String_map.bindings t.fields));
+          "created_at" @: timestamp t.created_at;
+          "created_by" @: handle t.created_by;
+          opt "closed_at" timestamp (Option.map (fun (c : Task.closure) -> c.at) t.closed);
+          opt "closed_by" handle (Option.map (fun (c : Task.closure) -> c.by) t.closed);
+          opt "close_reason" string t.close_reason;
+          opt "cancelled_via" id t.cancelled_via;
+          "forced_over" @: ids t.forced_over;
+          "etag" @: string v.etag;
+        ]
+
+  let eff_of_string = function
+    | "todo" -> Eff.Todo
+    | "in_progress" -> Eff.In_progress
+    | "done" -> Eff.Done
+    | "cancelled" -> Eff.Cancelled
+    | s -> J.fail "invalid effective status %S" s
+
+  let of_json j =
+    let open J in
+    let enum k f = req k (fun v -> of_result (f (get_string v))) j in
+    let closed =
+      match (opt_field "closed_at" get_timestamp j, opt_field "closed_by" get_handle j) with
+      | Some at, Some by -> Some { Task.at; by }
+      | _ -> None
+    in
+    let fields =
+      match member "fields" j with
+      | None -> Task.String_map.empty
+      | Some f ->
+          List.fold_left
+            (fun m (k, v) -> Task.String_map.add k (in_field k get_string v) m)
+            Task.String_map.empty (assoc "fields" f)
+    in
+    let task =
+      Task.make ~id:(req "id" get_id j) ~title:(req "title" get_string j)
+        ~description:(req "description" get_string j) ~owner:(req "owner" get_handle j)
+        ?parent:(opt_field "parent" get_id j)
+        ~depends_on:(Id.Set.of_list (list_field "depends_on" get_id j))
+        ~status:(enum "status" Task.status_of_string)
+        ~priority:(enum "priority" Task.priority_of_string)
+        ~labels:(Task.String_set.of_list (list_field "labels" get_string j))
+        ?due:(opt_field "due" get_date j)
+        ~links:(list_field "links" link_of_json j)
+        ?acceptance:(opt_field "acceptance" get_string j)
+        ~watchers:(Handle.Set.of_list (list_field "watchers" get_handle j))
+        ~fields ~created_at:(req "created_at" get_timestamp j)
+        ~created_by:(req "created_by" get_handle j) ?closed
+        ?close_reason:(opt_field "close_reason" get_string j)
+        ?cancelled_via:(opt_field "cancelled_via" get_id j)
+        ~forced_over:(Id.Set.of_list (list_field "forced_over" get_id j))
+        ()
+    in
+    {
+      task;
+      effective_status = req "effective_status" (fun v -> eff_of_string (get_string v)) j;
+      readiness = opt_field "readiness" get_string j;
+      leaf = default "leaf" get_bool true j;
+      prerequisites =
+        list_field "prerequisites"
+          (fun p -> (req "id" get_id p, req "state" get_string p))
+          j;
+      children = list_field "children" get_id j;
+      dependents = list_field "dependents" get_id j;
+      etag = default "etag" get_string "" j;
+    }
+end
+
+module Write_result = struct
+  type t = { revision : string option; task : Task_view.t option }
+
+  let to_json r =
+    J.obj
+      J.
+        [
+          "revision" @: (match r.revision with Some c -> string c | None -> `Null);
+          "task" @: (match r.task with Some t -> Task_view.to_json t | None -> `Null);
+        ]
+
+  let of_json j =
+    {
+      revision = J.opt_field "revision" J.get_string j;
+      task = J.opt_field "task" Task_view.of_json j;
+    }
+end
+
+(* ---------- Errors ---------- *)
+
+module Api_error = struct
+  type t = { status : int; code : string; message : string; details : (string * J.t) list }
+
+  let make ?(details = []) status code message = { status; code; message; details }
+
+  let to_json e =
+    J.obj
+      J.
+        [
+          "error"
+          @: obj
+               [
+                 "code" @: string e.code;
+                 "message" @: string e.message;
+                 "details" @: `Assoc e.details;
+               ];
+        ]
+
+  let of_json ~status j =
+    let e = J.req "error" Fun.id j in
+    {
+      status;
+      code = J.req "code" J.get_string e;
+      message = J.default "message" J.get_string "" e;
+      details = (match J.member "details" e with Some d -> J.assoc "details" d | None -> []);
+    }
+
+  let bad_request ?field msg =
+    make ~details:(match field with Some f -> [ ("field", J.string f) ] | None -> []) 400 "bad_request" msg
+
+  let unauthenticated msg = make 401 "unauthenticated" msg
+
+  let forbidden required =
+    make ~details:[ ("required_role", J.string required) ] 403 "forbidden"
+      ("this requires the " ^ required ^ " role")
+
+  let not_found msg = make 404 "not_found" msg
+end
+
+(* ---------- Log ---------- *)
+
+module Entry_json = struct
+  let to_json (e : Entry.t) =
+    J.obj
+      J.
+        [
+          "author" @: handle e.author;
+          "at" @: timestamp e.at;
+          "kind" @: string (Entry.kind_to_string e.kind);
+          "body" @: string e.body;
+        ]
+
+  let of_json j : Entry.t =
+    {
+      author = J.req "author" J.get_handle j;
+      at = J.req "at" J.get_timestamp j;
+      kind = J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j;
+      body = J.req "body" J.get_string j;
+    }
+end
+
+module Timeline = struct
+  type revision = {
+    revision : string;
+    at : Timestamp.t;
+    actor : string;  (** commit author; not necessarily a handle *)
+    op : string option;
+    summary : string;
+  }
+
+  type item = Entry of Entry.t | Revision of revision
+
+  let at = function Entry e -> e.at | Revision r -> r.at
+
+  let to_json = function
+    | Entry e -> J.obj J.[ "type" @: string "entry"; "entry" @: Entry_json.to_json e ]
+    | Revision r ->
+        J.obj
+          J.
+            [
+              "type" @: string "revision";
+              "revision" @: string r.revision;
+              "at" @: timestamp r.at;
+              "actor" @: string r.actor;
+              opt "op" string r.op;
+              "summary" @: string r.summary;
+            ]
+
+  let of_json j =
+    match J.req "type" J.get_string j with
+    | "entry" -> Some (Entry (J.req "entry" Entry_json.of_json j))
+    | "revision" ->
+        Some
+          (Revision
+             {
+               revision = J.req "revision" J.get_string j;
+               at = J.req "at" J.get_timestamp j;
+               actor = J.req "actor" J.get_string j;
+               op = J.opt_field "op" J.get_string j;
+               summary = J.req "summary" J.get_string j;
+             })
+    | _ -> None (* extensible *)
+
+  let list_of_json j = List.filter_map Fun.id (J.get_list of_json j)
+end
+
+(* ---------- Notifications ---------- *)
+
+module Notification = struct
+  type t = {
+    id : string;  (** <commit>-<n> *)
+    project : string;
+    revision : string;
+    at : Timestamp.t;
+    kind : string;  (** extensible *)
+    message : string;
+    fields : (string * string) list;  (** kind-specific: task, prereq, ... *)
+  }
+
+  let target_string = function Entry.Project -> "project" | Entry.Task id -> Id.to_string id
+
+  let of_event ~project ~revision ~at ~index (e : Event.t) =
+    let s = Id.to_string and hs = Handle.to_string in
+    let fields =
+      match e.kind with
+      | Prereq_done { prereq; dependent }
+      | Prereq_cancelled { prereq; dependent }
+      | Prereq_reopened { prereq; dependent } ->
+          [ ("task", s dependent); ("dependent", s dependent); ("prereq", s prereq) ]
+      | Task_ready id -> [ ("task", s id) ]
+      | Owner_changed { task; previous; owner } ->
+          [ ("task", s task); ("owner", hs owner) ]
+          @ Option.to_list (Option.map (fun p -> ("previous", hs p)) previous)
+      | Message_posted { target; author } | Mentioned { target; author } ->
+          (match target with Entry.Task id -> [ ("task", s id) ] | Entry.Project -> [])
+          @ [ ("target", target_string target); ("author", hs author) ]
+    in
+    {
+      id = Printf.sprintf "%s-%d" revision index;
+      project;
+      revision;
+      at;
+      kind = Event.kind_name e.kind;
+      message = Format.asprintf "%a" Event.pp_kind e.kind;
+      fields;
+    }
+
+  let to_json n =
+    J.obj
+      (J.
+         [
+           "id" @: string n.id;
+           "project" @: string n.project;
+           "revision" @: string n.revision;
+           "at" @: timestamp n.at;
+           "kind" @: string n.kind;
+           "message" @: string n.message;
+         ]
+      @ List.map (fun (k, v) -> J.(k @: string v)) n.fields)
+
+  let known = [ "id"; "project"; "revision"; "at"; "kind"; "message" ]
+
+  let of_json j =
+    {
+      id = J.req "id" J.get_string j;
+      project = J.req "project" J.get_string j;
+      revision = J.req "revision" J.get_string j;
+      at = J.req "at" J.get_timestamp j;
+      kind = J.req "kind" J.get_string j;
+      message = J.default "message" J.get_string "" j;
+      fields =
+        List.filter_map
+          (fun (k, v) ->
+            match v with `String s when not (List.mem k known) -> Some (k, s) | _ -> None)
+          (J.assoc "notification" j);
+    }
+end
+
+(* ---------- Principals, members, projects ---------- *)
+
+module Principal = struct
+  type kind = Human | Agent
+
+  type t = {
+    handle : Handle.t;
+    kind : kind;
+    display_name : string;
+    sponsor : Handle.t option;
+    disabled : bool;
+    server_admin : bool;
+  }
+
+  let kind_to_string = function Human -> "human" | Agent -> "agent"
+
+  let kind_of_string = function
+    | "human" -> Ok Human
+    | "agent" -> Ok Agent
+    | s -> Error (Printf.sprintf "invalid principal kind %S" s)
+
+  let to_json p =
+    J.obj
+      J.
+        [
+          "handle" @: handle p.handle;
+          "kind" @: string (kind_to_string p.kind);
+          "display_name" @: string p.display_name;
+          opt "sponsor" handle p.sponsor;
+          "disabled" @: bool p.disabled;
+          "server_admin" @: bool p.server_admin;
+        ]
+
+  let of_json j =
+    {
+      handle = J.req "handle" J.get_handle j;
+      kind = J.req "kind" (fun v -> J.of_result (kind_of_string (J.get_string v))) j;
+      display_name = J.default "display_name" J.get_string "" j;
+      sponsor = J.opt_field "sponsor" J.get_handle j;
+      disabled = J.default "disabled" J.get_bool false j;
+      server_admin = J.default "server_admin" J.get_bool false j;
+    }
+end
+
+module Member = struct
+  type t = { handle : Handle.t; role : Role.t }
+
+  let to_json m = J.obj J.[ "handle" @: handle m.handle; "role" @: Role.to_json m.role ]
+  let of_json j = { handle = J.req "handle" J.get_handle j; role = J.req "role" Role.of_json j }
+end
+
+module Project_info = struct
+  type t = {
+    id : string;
+    name : string;
+    role : Role.t;
+    revision : string option;
+    problems : string list;
+  }
+
+  let to_json p =
+    J.obj
+      J.
+        [
+          "id" @: string p.id;
+          "name" @: string p.name;
+          "role" @: Role.to_json p.role;
+          opt "revision" string p.revision;
+          "problems" @: list string p.problems;
+        ]
+
+  let of_json j =
+    {
+      id = J.req "id" J.get_string j;
+      name = J.req "name" J.get_string j;
+      role = J.req "role" Role.of_json j;
+      revision = J.opt_field "revision" J.get_string j;
+      problems = J.list_field "problems" J.get_string j;
+    }
+end
+
+module Token_info = struct
+  type t = { id : string; name : string; created_at : Timestamp.t; expires_at : Timestamp.t option }
+
+  let to_json t =
+    J.obj
+      J.
+        [
+          "id" @: string t.id;
+          "name" @: string t.name;
+          "created_at" @: timestamp t.created_at;
+          opt "expires_at" timestamp t.expires_at;
+        ]
+
+  let of_json j =
+    {
+      id = J.req "id" J.get_string j;
+      name = J.default "name" J.get_string "" j;
+      created_at = J.req "created_at" J.get_timestamp j;
+      expires_at = J.opt_field "expires_at" J.get_timestamp j;
+    }
+end
+
+(* ---------- Context bundle (§5.3) ---------- *)
+
+module Context = struct
+  type t = {
+    task : Task_view.t;
+    ancestors : Task_view.t list;  (** root first *)
+    prerequisites : Task_view.t list;
+    dependents : Task_view.t list;
+    children : Task_view.t list;
+    timeline : Timeline.item list;
+    artifacts : (string * string option) list;  (** path, inlined content *)
+  }
+
+  let to_json c =
+    let views = J.list Task_view.to_json in
+    J.obj
+      J.
+        [
+          "task" @: Task_view.to_json c.task;
+          "ancestors" @: views c.ancestors;
+          "prerequisites" @: views c.prerequisites;
+          "dependents" @: views c.dependents;
+          "children" @: views c.children;
+          "timeline" @: list Timeline.to_json c.timeline;
+          "artifacts"
+          @: list (fun (path, content) -> obj [ "path" @: string path; opt "content" string content ]) c.artifacts;
+        ]
+
+  let of_json j =
+    let views k = J.list_field k Task_view.of_json j in
+    {
+      task = J.req "task" Task_view.of_json j;
+      ancestors = views "ancestors";
+      prerequisites = views "prerequisites";
+      dependents = views "dependents";
+      children = views "children";
+      timeline = (match J.member "timeline" j with Some t -> Timeline.list_of_json t | None -> []);
+      artifacts =
+        J.list_field "artifacts"
+          (fun a -> (J.req "path" J.get_string a, J.opt_field "content" J.get_string a))
+          j;
+    }
+end
+
+(* ---------- Request bodies ---------- *)
+
+module Request = struct
+  (* POST /tasks: O1. The id is chosen by the server. *)
+  let create_to_json (c : Op.create) =
+    J.obj
+      J.
+        [
+          "title" @: string c.title;
+          "description" @: string c.description;
+          opt "owner" handle c.owner;
+          opt "parent" id c.parent;
+          nonempty "depends_on" id (Id.Set.elements c.depends_on);
+          opt "priority" (fun p -> string (Task.priority_to_string p)) c.priority;
+          nonempty "labels" string (Task.String_set.elements c.labels);
+          opt "due" date c.due;
+          nonempty "links" Task_view.link_to_json c.links;
+          opt "acceptance" string c.acceptance;
+          nonempty "watchers" handle (Handle.Set.elements c.watchers);
+          (if Task.String_map.is_empty c.fields then None
+           else "fields" @: `Assoc (List.map (fun (k, v) -> (k, string v)) (Task.String_map.bindings c.fields)));
+        ]
+
+  let priority j = J.of_result (Task.priority_of_string (J.get_string j))
+
+  let create_of_json ~id:task_id j : Op.create =
+    let open J in
+    Op.create ~id:task_id ~title:(req "title" get_string j) ~description:(req "description" get_string j)
+      ?owner:(opt_field "owner" get_handle j) ?parent:(opt_field "parent" get_id j)
+      ~depends_on:(Id.Set.of_list (list_field "depends_on" get_id j))
+      ?priority:(opt_field "priority" priority j)
+      ~labels:(Task.String_set.of_list (list_field "labels" get_string j))
+      ?due:(opt_field "due" get_date j)
+      ~links:(list_field "links" Task_view.link_of_json j)
+      ?acceptance:(opt_field "acceptance" get_string j)
+      ~watchers:(Handle.Set.of_list (list_field "watchers" get_handle j))
+      ~fields:
+        (match member "fields" j with
+        | None -> Task.String_map.empty
+        | Some f ->
+            List.fold_left
+              (fun m (k, v) -> Task.String_map.add k (in_field k get_string v) m)
+              Task.String_map.empty (assoc "fields" f))
+      ()
+
+  (* PATCH /tasks/{id}: O2. *)
+  let patch_to_json (p : Op.patch) =
+    J.obj
+      (J.
+         [
+           opt "title" string p.title;
+           opt "description" string p.description;
+           opt "priority" (fun p -> string (Task.priority_to_string p)) p.priority;
+           opt "labels" (fun l -> list string (Task.String_set.elements l)) p.labels;
+           opt "due" (function None -> `Null | Some d -> date d) p.due;
+           opt "links" (list Task_view.link_to_json) p.links;
+           opt "acceptance" (function None -> `Null | Some a -> string a) p.acceptance;
+           opt "watchers" (fun w -> list handle (Handle.Set.elements w)) p.watchers;
+         ]
+      @ [
+          (match (p.set_fields, p.unset_fields) with
+          | [], [] -> None
+          | set, unset ->
+              Some
+                ( "fields",
+                  `Assoc
+                    (List.map (fun (k, v) -> (k, J.string v)) set
+                    @ List.map (fun k -> (k, `Null)) unset) ));
+        ])
+
+  let patch_of_json j : Op.patch =
+    let open J in
+    let nullable k f =
+      match presence k j with `Absent -> None | `Null -> Some None | `Value v -> Some (Some (in_field k f v))
+    in
+    let set_fields, unset_fields =
+      match member "fields" j with
+      | None -> ([], [])
+      | Some f ->
+          List.fold_left
+            (fun (set, unset) (k, v) ->
+              match v with
+              | `Null -> (set, k :: unset)
+              | v -> ((k, in_field k get_string v) :: set, unset))
+            ([], []) (assoc "fields" f)
+          |> fun (s, u) -> (List.rev s, List.rev u)
+    in
+    {
+      title = opt_field "title" get_string j;
+      description = opt_field "description" get_string j;
+      priority = opt_field "priority" priority j;
+      labels = Option.map Task.String_set.of_list (opt_field "labels" (get_list get_string) j);
+      due = nullable "due" get_date;
+      links = opt_field "links" (get_list Task_view.link_of_json) j;
+      acceptance = nullable "acceptance" get_string;
+      watchers = Option.map Handle.Set.of_list (opt_field "watchers" (get_list get_handle) j);
+      set_fields;
+      unset_fields;
+    }
+end
