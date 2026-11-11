@@ -616,6 +616,7 @@ coalesce log TARGET                                        # timeline of a task,
 coalesce post TARGET [--kind note|decision|handoff|message] (--body S | --body-file F|-)
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
+coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3
 coalesce serve --data DIR [--listen HOST:PORT]             # port 0 picks a free port
 coalesce admin init --data DIR --handle H [--name N]       # prints the first admin's token
 coalesce admin validate --data DIR --project P             # exit code 5 if the store has problems
@@ -635,6 +636,53 @@ Write commands accept `--if-match ETAG`.
 - Live updates over SSE.
 
 ---
+
+### 10.3 Agent dispatcher (`coalesce watch`)
+`coalesce watch --exec CMD` works one principal's share of a project's tree,
+in dependency order. Run one per agent principal, with that agent's token.
+It is a client of the API like any other and needs nothing from the server
+beyond §9.2.
+
+- **Selection:** the ready leaves (§3.4) with stored status `todo` owned by
+  the caller; with `--any-owner`, whatever their owner. Order: priority, then
+  id. With `--resume`, also the ready leaves the caller already has
+  `in_progress`, once each (to retry after a failure or an interruption).
+- **Claim, then run:** each task is claimed (O5b, never with `steal`) before
+  `CMD` runs. A lost claim (`conflict`) is not an error: the task is skipped.
+  A claim that changes nothing means the caller already has the task in
+  progress elsewhere (another dispatcher): it is skipped too. At most
+  `--jobs N` commands (default 1) run at once.
+- **The command:** `/bin/sh -c CMD`, with the dispatcher's working directory,
+  standard streams and environment, plus `COALESCE_TASK` (the full task id),
+  `COALESCE_PROJECT`, `COALESCE_SERVER` and `COALESCE_TOKEN` (the dispatcher's
+  own), so that `coalesce` commands run by it act as the same principal.
+  The command is responsible for completing the task (`coalesce task done
+  $COALESCE_TASK`).
+- **After the command:** whatever its exit status, the dispatcher never runs
+  the task again on its own: a task the command left `in_progress` is not
+  selected again (except by `--resume`). On a non-zero status or a signal, it
+  posts a `note` entry on the task saying so; it also posts one when the
+  command succeeded but left the task non-terminal.
+- **Waking up:** the dispatcher rescans when a command ends, when its inbox
+  receives a notification for the project of kind `task_ready`,
+  `prereq_done`, or `owner_changed` making it the owner, and at least every
+  `--interval` seconds (default 60), in case notifications were acknowledged
+  elsewhere. It waits with the inbox long-poll (`wait`, §9.2) and
+  acknowledges the notifications of these kinds. It leaves every other
+  notification unread, for the agent; while some are unread the long-poll
+  returns at once, so it polls every 5 seconds instead.
+- **`--once`:** do not read the inbox; claim and run what is ready, rescan
+  each time a command ends, and exit when nothing is ready or running. The
+  exit code is 1 if a command failed.
+- **Errors:** transport errors, unexpected responses and 5xx errors are
+  retried with exponential backoff (1 s, doubling, at most 60 s): forever
+  when long-running, 6 attempts with `--once`, after which it exits with
+  code 7. A rejected token or an unknown
+  project stops the dispatcher (exit code 6 or 3).
+- **Stopping:** on SIGINT or SIGTERM it starts no new command, sends SIGTERM to
+  the running ones (SIGKILL 10 s later), records the interruption on their
+  tasks (which stay `in_progress`), and exits with code 130. A second signal
+  exits at once.
 
 ## 11. Out of scope for v1
 - MCP server
@@ -668,6 +716,7 @@ validation exactly like the server does.
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
 | `coalesce.server` | HTTP API, auth, data directory (§9.3), notifications, SSE | Eio | native |
 | `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
+| `coalesce.agent` | Agent dispatcher (§10.3) | Eio, processes | native |
 | `bin/coalesce` | CLI and `serve` | Eio | native |
 | `web/` | Web UI | ocaml-vdom and its `Js_browser` bindings | JS |
 

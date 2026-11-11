@@ -1,0 +1,20 @@
+; The agent dispatcher (coalesce watch, SPEC §10.3) against a real server.
+; COALESCE_EXE: the CLI, run by the dispatched commands and by the stores'
+; pre-receive hooks.
+
+(test
+ (name test_agent)
+ (libraries
+  coalesce.core
+  coalesce.api
+  coalesce.server
+  coalesce.client
+  coalesce.agent
+  eio_main
+  alcotest
+  unix)
+ (action
+  (setenv
+   COALESCE_EXE
+   %{bin:coalesce}
+   (run %{test}))))
