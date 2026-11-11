@@ -17,10 +17,13 @@
 
 (package
  (name coalesce)
- (synopsis "A short synopsis")
- (description "A longer description")
- (depends ocaml)
- (tags
-  ("add topics" "to describe" your project)))
+ (synopsis "Hierarchical task tracking with dependencies, versioned in git")
+ (description
+  "A server tracking engineering work as a hierarchy of tasks with dependency constraints, with a web UI and an agent-friendly CLI. All state is stored as plain files in git.")
+ (depends
+  (ocaml
+   (>= 5.3))
+  (alcotest :with-test)
+  (js_of_ocaml-compiler :with-test)))
 
 ; See the complete stanza docs at https://dune.readthedocs.io/en/stable/reference/dune-project/index.html
