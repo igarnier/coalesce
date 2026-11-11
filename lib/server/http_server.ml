@@ -14,11 +14,19 @@ let to_request (req : Http.Request.t) body : App.request =
   let headers = Http.Request.headers req in
   { meth = Http.Request.meth req; path; query; header = (fun k -> Http.Header.get headers k); body }
 
-let callback app _conn (req : Http.Request.t) body =
+let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body =
   let body = Eio.Buf_read.(parse_exn take_all) body ~max_size:max_body in
-  let r = App.handle app (to_request req body) in
-  Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list r.headers)
-    ~status:(Http.Status.of_int r.status) ~body:r.body ()
+  let req = to_request req body in
+  let respond (r : App.response) =
+    Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list r.headers)
+      ~status:(Http.Status.of_int r.status) ~body:r.body ()
+  in
+  (* GET /api/v1/events streams server-sent events (Live_endpoint). *)
+  match Live_endpoint.handle ~clock ?keepalive ~on_close:(Eio.Switch.on_release conn_sw) app req with
+  | Some (`Stream (headers, body)) ->
+      Cohttp_eio.Server.respond ~headers:(Http.Header.of_list headers) ~status:`OK ~body ()
+  | Some (`Response r) -> respond r
+  | None -> respond (App.handle app req)
 
 (** Build the application over a data directory (which must be locked).
     Every store gets a pre-receive hook running [hook_exe], the coalesce
@@ -43,8 +51,9 @@ let make_app env dd ~hook_exe =
 let poll_interval = 2.0
 
 (** Serve [app] on an already listening socket until cancelled. Commits
-    pushed directly to the stores are picked up every [poll_interval]. *)
-let serve env ~sw app socket =
+    pushed directly to the stores are picked up every [poll_interval]. SSE
+    streams send a keep-alive after [keepalive] seconds without data. *)
+let serve ?keepalive env ~sw app socket =
   let clock = Eio.Stdenv.clock env in
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec loop () =
@@ -53,7 +62,7 @@ let serve env ~sw app socket =
         loop ()
       in
       loop ());
-  let server = Cohttp_eio.Server.make ~callback:(callback app) () in
+  let server = Cohttp_eio.Server.make ~callback:(callback ~clock ?keepalive app) () in
   Cohttp_eio.Server.run socket server ~on_error:(fun e -> log "connection error: %s" (Printexc.to_string e))
 
 let listen env ~sw ~host ~port =

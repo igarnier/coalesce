@@ -14,6 +14,7 @@ type t = {
   dd : Datadir.t;
   registry : Registry.t;
   notifier : Notifier.t;
+  live : Live_hub.t;  (** events for the SSE streams (Live_endpoint) *)
   stores : (string, Store.t) Hashtbl.t;
   init_store : git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t;
   open_store : git_dir:string -> branch:string -> Store.t;
@@ -38,7 +39,8 @@ let fail e = raise (Fail e)
 (* ---------- Events and cursors ---------- *)
 
 (** Turn revisions into notifications for project members, then advance the
-    project's cursor (§9.3: notifications first, cursor second). *)
+    project's cursor (§9.3: notifications first, cursor second). Each
+    revision and its notifications are also published to the live streams. *)
 let process t (project : Registry.project) (revs : Store.revision list) =
   List.iter
     (fun (r : Store.revision) ->
@@ -54,6 +56,8 @@ let process t (project : Registry.project) (revs : Store.revision list) =
              r.events)
       in
       Notifier.deliver t.notifier pairs;
+      Live_hub.publish t.live (Live_hub.revision_event ~project:project.id r);
+      List.iter (fun (h, n) -> Live_hub.publish t.live (Live_hub.Notification (h, n))) pairs;
       Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (r.commit ^ "\n"))
     revs
 
@@ -77,7 +81,16 @@ let sync_all t = List.iter (sync_project t) t.registry.projects
 
 let create ~dd ~registry ~init_store ~open_store ~timeout =
   let t =
-    { dd; registry; notifier = Notifier.v dd; stores = Hashtbl.create 8; init_store; open_store; timeout }
+    {
+      dd;
+      registry;
+      notifier = Notifier.v dd;
+      live = Live_hub.v ();
+      stores = Hashtbl.create 8;
+      init_store;
+      open_store;
+      timeout;
+    }
   in
   List.iter (catch_up t) registry.projects;
   t

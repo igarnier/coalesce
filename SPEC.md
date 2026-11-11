@@ -295,7 +295,7 @@ The principal who caused an event doesn't receive it, except for `task_ready`.
 - Delivery channels:
   - listing the inbox;
   - long-polling (`inbox --wait [--timeout]`);
-  - server-sent events (SSE) for the web UI.
+  - server-sent events (SSE) for the web UI: `GET /api/v1/events` streams new notifications and the projects' new revisions (§9.2, *Live updates*).
 - A notification is kept until its recipient acknowledges it, and deleted then. There is no time-based expiry.
 
 ---
@@ -426,7 +426,8 @@ validated like any other write. This is the only way to un-cancel a task.
 - Request and response bodies are JSON (`Content-Type: application/json`),
   except artifact contents, which are raw bytes.
 - **Authentication:** `Authorization: Bearer <token>` on every request except
-  `GET /api`. Missing or unknown token: `401 unauthenticated`.
+  `GET /api`. Missing or unknown token: `401 unauthenticated`. Tokens are
+  never accepted in the URL, not even for the event stream (*Live updates*).
 - **Absent vs null:** optional fields are omitted when absent in responses;
   requests accept either omission or `null`.
 - `{p}` is a project id, `{id}` a full task id, `{h}` a handle.
@@ -490,6 +491,50 @@ chronological order.
 **Principal**: `{"handle", "kind", "display_name", "sponsor", "disabled",
 "server_admin"}`. **Member**: `{"handle", "role"}`.
 
+#### Live updates (SSE)
+`GET /api/v1/events` answers `200` with `Content-Type: text/event-stream`
+and keeps the response open: a stream of server-sent events (the WHATWG
+`text/event-stream` format) for the caller.
+- **Query:** `project`, one or more project ids separated by commas. Without
+  it, the stream covers every project the caller belongs to (any role). An
+  unknown project, or one the caller does not belong to, fails the request
+  with `404 not_found` before the stream starts.
+- **Authentication:** the `Authorization` header, as everywhere (and, once
+  web sessions exist (§1.2), the session cookie). A token in the query string
+  is not accepted: URLs end up in access logs, proxy logs and browser
+  history. The browser's `EventSource` cannot send headers, so until session
+  cookies exist a web client reads the stream with `fetch()` and a streaming
+  response body. The framing decoder is in `coalesce.api` (§12.2).
+- **Events.** Each has an `event:` name and one `data:` line holding a JSON
+  object. Event names are *extensible*: clients ignore names they do not
+  know. No `id:` is sent and `Last-Event-ID` is ignored.
+
+  | Event | When | Data |
+  |---|---|---|
+  | `hello` | First event of every stream | `{"projects": [{"project", "revision"}]}`: the current head of each project in scope |
+  | `notification` | After `hello`: one per unread notification of the caller (oldest first). Then each notification as it is delivered | Notification, as in the inbox |
+  | `revision` | A project in scope has a new revision (an operation, or an accepted push) | `{"project", "revision", "actor", "tasks": [id], "project_changed"}` |
+
+  In a `revision` event, `actor` is the commit author's handle (absent if
+  it is not a handle). `tasks` lists, sorted, the tasks whose files changed
+  in that commit (`task.md`, entries or artifacts; created and deleted tasks
+  included). Derived fields of other tasks (effective status, readiness) may
+  change too. `project_changed` is true when `coalesce.toml` or the project's
+  own log changed. The `revision` event of a commit precedes its
+  notifications.
+- **Filtering:** only notifications addressed to the caller, and only
+  revisions of projects in scope that the caller belongs to at the time of
+  the event. If the token is revoked or expires, or the principal is
+  disabled, the server ends the stream (at the latest at the next keep-alive).
+- **Keep-alive:** after 15 seconds without an event, the server sends a
+  comment line (`: keep-alive`). Clients and proxies must not time out
+  sooner.
+- **Reconnecting:** events are not replayed. A reconnecting client gets the
+  unread notifications again (deduplicate by `id`) and compares the heads in
+  `hello` with the revisions it has seen to decide what to refetch. The
+  server may also end a stream that falls too far behind; the client then
+  reconnects.
+
 #### Endpoints
 
 | Method and path | Role | Body / query | Response |
@@ -530,6 +575,7 @@ chronological order.
 | **Inbox** | | | |
 | `GET /api/v1/inbox` | any | query: `project`, `wait` (seconds, ≤ 300: long-poll until at least one notification exists) | `[Notification]`, oldest first |
 | `POST /api/v1/inbox/ack` | any | `{ids: [string]}` or `{all: true}` | `{acked: n}` |
+| `GET /api/v1/events` | any | query: `project` (comma-separated ids) | `text/event-stream` (*Live updates* above) |
 | **Principals and tokens** | | | |
 | `GET /api/v1/principals` | any | | `[Principal]` |
 | `POST /api/v1/principals` | server admin | `{handle, kind, display_name, sponsor}` | Principal |
@@ -682,7 +728,7 @@ validation exactly like the server does.
 | Library | Contents | IO / effects | Targets |
 |---|---|---|---|
 | `coalesce.core` | Task model, effective status, readiness, constraint graph, invariants, event diffing (§3, §6.1) | none: pure | native + JS |
-| `coalesce.api` | JSON API types and codecs (§9.2) | none: pure | native + JS |
+| `coalesce.api` | JSON API types and codecs, SSE framing (§9.2) | none: pure | native + JS |
 | `coalesce.format` | TOML store format (§7): parsing and canonical printing | none: pure | native + JS |
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
 | `coalesce.server` | HTTP API, auth, data directory (§9.3), notifications, SSE; serves the web UI, embedded at build time | Eio | native |
@@ -703,4 +749,4 @@ executable and runs it under node as part of `dune test`.
   modules run natively in the tests; vdom's own `Js_browser` bindings cover the DOM.
 
 ## 13. Open items
-1. Revert (§8.5), SSE (§6.3) and mirroring (§2) endpoints, to be added to v1 when implemented.
+1. Revert (§8.5) and mirroring (§2) endpoints, to be added to v1 when implemented.
