@@ -1,0 +1,327 @@
+End-to-end tests of the coalesce CLI (SPEC §10.1) against a real server.
+
+Isolate the CLI from the caller's configuration: the config file lives in
+the test directory, and no COALESCE_* variable leaks in.
+
+  $ unset COALESCE_SERVER COALESCE_TOKEN COALESCE_PROJECT COALESCE_OUTPUT COALESCE_TASK XDG_CONFIG_HOME
+  $ export HOME="$PWD" COALESCE_CONFIG="$PWD/config.toml"
+
+Output normalization. Task ids are random: each one gets a name once
+created (`name A $id`), and `norm` replaces it with <A>. Revisions, etags,
+timestamps, the port and the test directory are replaced as well. `run`
+prints a command's normalized output (stdout and stderr) and keeps its exit
+code.
+
+  $ : > ids.sed
+  $ name() { echo "s/$2/<$1>/g" >> ids.sed; }
+  $ norm() {
+  >   sed -f ids.sed \
+  >     -e "s|$PWD|\$PWD|g" \
+  >     -e "s|127\.0\.0\.1:[0-9]*|127.0.0.1:PORT|g" \
+  >     -e 's/[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z/<time>/g' \
+  >     -e 's/[0-9a-f]\{40\}/<rev>/g' \
+  >     -e 's/"etag": "[^"]*"/"etag": "<etag>"/' \
+  >     -e 's/^[0-9a-f]\{8\} /<rev> /'
+  > }
+  $ run() { "$@" > out 2>&1; s=$?; norm < out; return $s; }
+
+Without any configuration, commands that need a server are usage errors.
+
+  $ coalesce whoami
+  coalesce: no server configured: use --server, COALESCE_SERVER or `coalesce login`
+  [2]
+
+Server setup
+------------
+
+`admin init` creates the data directory and prints the first admin's token.
+
+  $ coalesce admin init --data data --handle alice --name Alice > alice.token
+  $ test -s alice.token && echo ok
+  ok
+  $ coalesce admin init --data data --handle alice
+  coalesce: data is already initialized
+  [1]
+
+Start the server on a free port; it prints the bound port on stderr. It runs
+under `timeout` so that it cannot outlive the test, and the EXIT trap stops it
+even if the test is interrupted.
+
+  $ timeout 300 coalesce serve --data data --listen 127.0.0.1:0 < /dev/null > serve.out 2> serve.log &
+  $ echo $! > serve.pid
+  $ trap 'kill $(cat serve.pid) 2> /dev/null' EXIT
+  $ for i in $(seq 100); do grep -q serving serve.log && break; sleep 0.1; done
+  $ PORT=$(sed -n 's|.*serving .* on http://127\.0\.0\.1:\([0-9]*\) .*|\1|p' serve.log)
+  $ test -n "$PORT" && echo "listening"
+  listening
+  $ URL=http://127.0.0.1:$PORT
+
+Login
+-----
+
+A wrong token is an authentication error, and nothing is saved.
+
+  $ run coalesce login --server $URL --token nope
+  coalesce: invalid or expired token
+  [6]
+  $ test -e config.toml || echo "no config"
+  no config
+
+  $ run coalesce login --server $URL --token $(cat alice.token)
+  logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
+  $ coalesce whoami
+  alice (human, server admin) Alice
+  $ run coalesce whoami --json
+  {
+    "handle": "alice",
+    "kind": "human",
+    "display_name": "Alice",
+    "disabled": false,
+    "server_admin": true
+  }
+
+A token given on the command line overrides the saved one.
+
+  $ run coalesce whoami --token bogus
+  coalesce: invalid or expired token
+  [6]
+
+Projects
+--------
+
+  $ coalesce project create demo --name "Demo project"
+  created project demo
+  $ coalesce project ls
+  demo                 admin    Demo project
+  $ run coalesce project show --project nope
+  coalesce: no such project nope
+  [3]
+  $ run coalesce login --server $URL --token $(cat alice.token) --project demo
+  logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
+  $ coalesce project ls --json
+  [ { "id": "demo", "name": "Demo project", "role": "admin" } ]
+
+Task lifecycle
+--------------
+
+An epic E with one subtask A, and a task B that depends on A. Distinct
+priorities keep listings in a fixed order (they sort by priority, then id).
+
+  $ E=$(coalesce task new -t "Epic" --description "The epic." --priority p1) && name E $E
+  $ A=$(coalesce task new -t "Write code" --description "Do it." --parent $E --priority p1) && name A $A
+  $ B=$(coalesce task new -t "Release" --description "Ship it." --dep $A --priority p2) && name B $B
+
+  $ run coalesce task ls --tree
+  <E>  todo                 alice Epic
+    <A>  todo                 alice Write code
+  <B>  todo/blocked         alice Release
+
+  $ run coalesce ready
+  <A>  todo                 p1  alice      Write code
+
+  $ run coalesce task show $B | grep -v '^$'
+  id:            <B>
+  title:         Release
+  status:        todo (stored: todo), blocked
+  owner:         alice
+  prerequisites: <A> (pending)
+  priority:      p2
+  created:       <time> by alice
+  Ship it.
+
+B cannot be completed while its prerequisite is pending: a conflict.
+
+  $ run coalesce task claim $B
+  <rev> <B>  in_progress/blocked  p2  alice      Release
+  $ run coalesce task done $B
+  coalesce: <B> is not ready: <A> (pending)
+  [4]
+
+Forcing it requires a reason.
+
+  $ run coalesce task done $B --force
+  coalesce: <B>: forced completion requires a reason
+  [4]
+
+Claim and complete A; B becomes ready, and the epic is done once B is.
+
+  $ run coalesce task claim $A
+  <rev> <A>  in_progress          p1  alice      Write code
+  $ run coalesce task claim $A
+  no change: <A>  in_progress          p1  alice      Write code
+  $ run coalesce task done $A
+  <rev> <A>  done                 p1  alice      Write code
+  $ run coalesce ready
+  <B>  in_progress          p2  alice      Release
+  $ run coalesce task done $B
+  <rev> <B>  done                 p2  alice      Release
+  $ run coalesce ready
+  $ run coalesce task ls --tree
+  <E>  done                 alice Epic
+    <A>  done                 alice Write code
+  <B>  done                 alice Release
+
+Dependencies
+------------
+
+A cycle breaks an invariant (exit code 5). The cycle is reported starting
+from a node that may depend on the (random) ids, so only its kind is checked.
+
+  $ C=$(coalesce task new -t "C" --description "c" --priority p0) && name C $C
+  $ D=$(coalesce task new -t "D" --description "d" --priority p3 --dep $C) && name D $D
+  $ coalesce dep add $C $D 2> err
+  [5]
+  $ head -1 err | cut -d: -f1-3
+  coalesce: rejected, invariants would break: dependency cycle
+
+So does a dependency between a task and its ancestor.
+
+  $ P=$(coalesce task new -t "Parent" --description "p" --priority p2) && name P $P
+  $ Q=$(coalesce task new -t "Child" --description "q" --parent $P --priority p2) && name Q $Q
+  $ run coalesce dep add $Q $P
+  coalesce: rejected, invariants would break: <Q> depends on <P>, its ancestor or descendant
+    <Q> depends on <P>, its ancestor or descendant
+  [5]
+  $ run coalesce task cancel $P --reason "not needed"
+  <rev> <P>  cancelled            p2  alice      Parent
+
+A done task cannot get new prerequisites (a precondition: conflict).
+
+  $ run coalesce dep add $A $C
+  coalesce: <A>: cannot add a prerequisite to a task that is done
+  [4]
+
+  $ run coalesce dep add $C $A
+  <rev> <C>  todo                 p0  alice      C
+  $ run coalesce dep rm $C $A
+  <rev> <C>  todo                 p0  alice      C
+
+JSON output
+-----------
+
+`--json` prints API v1 representations (SPEC §9.2): a task,
+
+  $ run coalesce task show $D --json
+  {
+    "id": "<D>",
+    "title": "D",
+    "description": "d",
+    "owner": "alice",
+    "depends_on": [ "<C>" ],
+    "status": "todo",
+    "effective_status": "todo",
+    "readiness": "blocked",
+    "leaf": true,
+    "prerequisites": [ { "id": "<C>", "state": "pending" } ],
+    "children": [],
+    "dependents": [],
+    "priority": "p3",
+    "labels": [],
+    "links": [],
+    "watchers": [],
+    "fields": {},
+    "created_at": "<time>",
+    "created_by": "alice",
+    "forced_over": [],
+    "etag": "<etag>"
+  }
+
+a write result,
+
+  $ run coalesce task claim $C --json
+  {
+    "revision": "<rev>",
+    "task": {
+      "id": "<C>",
+      "title": "C",
+      "description": "c",
+      "owner": "alice",
+      "depends_on": [],
+      "status": "in_progress",
+      "effective_status": "in_progress",
+      "readiness": "ready",
+      "leaf": true,
+      "prerequisites": [],
+      "children": [],
+      "dependents": [ "<D>" ],
+      "priority": "p0",
+      "labels": [],
+      "links": [],
+      "watchers": [],
+      "fields": {},
+      "created_at": "<time>",
+      "created_by": "alice",
+      "forced_over": [],
+      "etag": "<etag>"
+    }
+  }
+
+and lists of tasks (shown here by their ids and statuses).
+
+  $ run coalesce ready --json | grep -E '^    "(id|status)"'
+      "id": "<C>",
+      "status": "in_progress",
+  $ COALESCE_OUTPUT=json run coalesce task ls --leaves --open | grep -E '^    "(id|status)"'
+      "id": "<C>",
+      "status": "in_progress",
+      "id": "<D>",
+      "status": "todo",
+  $ run coalesce ready --json --owner bob
+  []
+
+Errors
+------
+
+Unknown tasks are "not found" (exit code 3), whether given in full or as a
+prefix.
+
+  $ run coalesce task show zzzzzzzz
+  coalesce: no such task zzzzzzzz
+  [3]
+  $ run coalesce task show zzzz
+  coalesce: no task matches zzzz
+  [3]
+
+A second principal, bob, member of the project.
+
+  $ coalesce principal add bob --kind agent --name Bob --sponsor alice
+  added bob
+  $ coalesce member set bob member
+  $ BOB=$(coalesce token create --for bob)
+
+Bob cannot claim the task alice has in progress without --steal (conflict,
+exit code 4), and cannot create projects (permission, exit code 6).
+
+  $ run coalesce task claim $C --token $BOB
+  coalesce: <C> is in progress and owned by alice; use steal to take it over
+  [4]
+  $ run coalesce project create other --name Other --token $BOB
+  coalesce: this requires the server admin role
+  [6]
+  $ run coalesce task claim $C --token $BOB --steal
+  <rev> <C>  in_progress          p0  bob        C
+
+Alice no longer owns C, so she cannot complete it.
+
+  $ run coalesce task done $C
+  coalesce: only the owner of <C> (bob) can do this; take the task first
+  [4]
+
+A revoked token is rejected.
+
+  $ TID=$(coalesce token ls --for bob --json | sed -n 's/.*"id": "\([^"]*\)".*/\1/p')
+  $ coalesce token revoke --for bob $TID
+  $ run coalesce whoami --token $BOB
+  coalesce: invalid or expired token
+  [6]
+
+Shutdown
+--------
+
+Stop the server; then it is unreachable (exit code 7).
+
+  $ kill $(cat serve.pid) && wait
+  $ coalesce whoami 2> err
+  [7]
+  $ head -1 err | cut -d: -f1-2
+  coalesce: cannot reach the server

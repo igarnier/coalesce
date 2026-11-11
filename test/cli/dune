@@ -1,0 +1,6 @@
+; End-to-end tests of the coalesce CLI (SPEC §10.1): each .t file starts its
+; own server on a free port, in a temporary data directory, and drives it with
+; the coalesce binary built from this tree (on PATH through the dependency).
+
+(cram
+ (deps %{bin:coalesce}))

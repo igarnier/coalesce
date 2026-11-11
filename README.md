@@ -21,6 +21,10 @@ eval $(opam env --switch=. --set-switch) # enter the environment
 dune build @runtest                      # build and test
 ```
 
+`test/cli` holds end-to-end tests of the CLI as dune cram tests: each `.t`
+file starts its own server on a free port and drives the `coalesce` binary.
+After an intended change of output, review the diff and run `dune promote`.
+
 The web UI (`web/`, js_of_ocaml + ocaml-vdom) is built by `dune build` and
 embedded in the `coalesce` binary; `coalesce serve` serves it at `/` (for now
 a spike that shows the server's version and sample tasks).
