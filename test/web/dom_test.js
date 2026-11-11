@@ -141,6 +141,7 @@ const requests = [];
 const server = {
   tasks: JSON.parse(JSON.stringify(sampleTasks)),
   token: 'tok',
+  timeline: [{ type: 'entry', entry: { author: 'agent-1', at: '2026-11-11T10:00:00Z', kind: 'note', body: 'Spike works.' } }],
 };
 function respond(method, url, init) {
   const auth = init.headers && init.headers.Authorization;
@@ -152,6 +153,27 @@ function respond(method, url, init) {
     return [200, { handle: 'ilias', kind: 'human', display_name: 'Ilias', disabled: false, server_admin: true }];
   if (method === 'GET' && p === '/api/v1/projects') return [200, [{ id: 'demo', name: 'Demo', role: 'admin' }]];
   if (method === 'GET' && p === '/api/v1/projects/demo/tasks') return [200, server.tasks];
+  const task = (id) => server.tasks.find((t) => t.id === id);
+  if (method === 'GET' && p === '/api/v1/projects/demo/tasks/aaaa0001/context')
+    return [200, {
+      task: task('aaaa0001'), ancestors: [task('pppp0000')], prerequisites: [task('ffff0006')],
+      dependents: [task('bbbb0002'), task('cccc0003')], children: [],
+      timeline: server.timeline, artifacts: [{ path: 'notes.md' }],
+    }];
+  if (method === 'PATCH' && p === '/api/v1/projects/demo/tasks/aaaa0001') {
+    const patch = JSON.parse(init.body);
+    if (init.headers['If-Match'] !== '"' + task('aaaa0001').etag + '"')
+      return [412, { error: { code: 'precondition_failed', message: 'etag mismatch', details: { etag: task('aaaa0001').etag } } }];
+    Object.assign(task('aaaa0001'), patch, { etag: 'e2' });
+    return [200, { revision: 'r2', task: task('aaaa0001') }];
+  }
+  if (method === 'POST' && p === '/api/v1/projects/demo/tasks/aaaa0001/claim')
+    return [409, { error: { code: 'conflict', message: 'aaaa0001 is in progress by agent-1', details: { reason: 'steal_required', owner: 'agent-1' } } }];
+  if (method === 'POST' && p === '/api/v1/projects/demo/tasks/aaaa0001/entries') {
+    const e = JSON.parse(init.body);
+    server.timeline.push({ type: 'entry', entry: { author: 'ilias', at: '2026-11-11T19:00:00Z', kind: e.kind, body: e.body } });
+    return [200, { revision: 'r3' }];
+  }
   return [404, { error: { code: 'not_found', message: 'no route ' + method + ' ' + p } }];
 }
 
@@ -334,7 +356,47 @@ async function main() {
   await settle();
   check(hash === '#/p/demo', 'home again: ' + hash);
 
-  // 8. Sign out: the token is forgotten.
+  // 8. The task page: follow a row's link.
+  click(all(find('filters')).find((n) => n._name === 'BUTTON' && n.textContent === 'Reset'));
+  await settle();
+  window.location.hash = all(row('aaaa0001')).find((n) => n._name === 'A')._attrs.href;
+  await settle();
+  check(find('task-title') && find('task-title').textContent === 'Spike: ocaml-vdom', 'task page title');
+  check(all(container).filter((n) => hasClass(n, 'task-line')).length === 3, 'prerequisite and dependents listed');
+  const buttonText = (t) => all(container).find((n) => n._name === 'BUTTON' && n.textContent === t);
+  // Claim is refused (agent-1 has it in progress): the 409 reason is shown.
+  check(buttonText('Steal') && !buttonText('Start'), 'actions: Steal, no Start');
+  click(buttonText('Steal'));
+  await settle();
+  const claim = requests.find((r) => r.url.endsWith('/claim'));
+  check(claim && claim.method === 'POST' && claim.url.endsWith('/claim') && JSON.parse(claim.init.body).steal === true,
+        'steal sends a claim with steal: ' + (claim && claim.url));
+  // (The stub server refuses every claim.)
+  check(find('error') && find('error').textContent.includes('steal_required'), 'conflict shown: ' + (find('error') && find('error').textContent));
+
+  // Edit the title: PATCH with If-Match, then the page shows the new title.
+  click(buttonText('Edit'));
+  await settle();
+  setValue('input', all(container).find((n) => n._name === 'INPUT' && hasClass(n, 'edit-title')), 'Spike, renamed');
+  dispatch('submit', all(container).find((n) => n._name === 'FORM' && hasClass(n, 'edit')));
+  await settle();
+  const patch = requests.find((r) => r.init.method === 'PATCH');
+  check(patch && patch.init.headers['If-Match'] === '"sample"', 'PATCH with If-Match');
+  check(patch && patch.init.body === '{"title":"Spike, renamed"}', 'PATCH body: ' + (patch && patch.init.body));
+  check(find('task-title').textContent === 'Spike, renamed', 'new title shown: ' + find('task-title').textContent);
+  check(!all(container).some((n) => n._name === 'FORM' && hasClass(n, 'edit')), 'edit form closed');
+
+  // Post a message: it appears in the timeline, the composer is emptied.
+  const composer = find('composer-body');
+  setValue('input', composer, 'Hello @agent-1');
+  dispatch('submit', all(container).find((n) => n._name === 'FORM' && hasClass(n, 'composer')));
+  await settle();
+  const post = requests.find((r) => r.init.method === 'POST' && r.url.endsWith('/entries'));
+  check(post && post.init.body === '{"kind":"message","body":"Hello @agent-1"}', 'POST entry: ' + (post && post.init.body));
+  check(container.textContent.includes('Hello @agent-1'), 'message in the timeline');
+  check(composer.value === '', 'composer emptied: ' + JSON.stringify(composer.value));
+
+  // 9. Sign out: the token is forgotten.
   const signOut = all(find('me')).find((n) => n._name === 'BUTTON');
   click(signOut);
   await settle();

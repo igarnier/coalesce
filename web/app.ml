@@ -23,6 +23,7 @@ type model = {
   last_project : string option;  (** remembered by the browser *)
   tree : Tree.t remote;  (** of [tree_project] *)
   tree_project : string option;
+  task_page : Task_page.t option;
 }
 
 type msg =
@@ -37,6 +38,7 @@ type msg =
   | Select_project of string
   | Reload
   | Tree_msg of Tree.msg
+  | Task_msg of Task_page.msg
 
 type flags = {
   has_token : bool;  (** a token is stored in the browser *)
@@ -47,6 +49,15 @@ type flags = {
 (* Every response goes through [Response], so that a 401 anywhere signs
    out in one place. *)
 let http req k = Api.Http (req, fun r -> Response (r, k))
+(* Commands of a sub-page, as commands of the application. *)
+let lift f cmds =
+  List.map
+    (function
+      | Api.Http (req, k) -> http req (fun r -> f (k r))
+      | Api.Download (req, name, k) -> Api.Download (req, name, fun r -> Response (r, fun r -> f (k r)))
+      | _ -> invalid_arg "App.lift: unknown command")
+    cmds
+
 let batch = function [] -> Vdom.Cmd.batch [] | [ c ] -> c | l -> Vdom.Cmd.batch l
 
 (* ---------- Loading what the route needs ---------- *)
@@ -77,7 +88,17 @@ let load m =
           | Loaded _ when m.tree_project = Some p -> (m, fetch_tasks p :: remember)
           | Loading when m.tree_project = Some p -> (m, remember)
           | _ -> ({ m with tree = Loading; tree_project = Some p }, fetch_tasks p :: remember))
-      | Route.Task _ | Route.Ready _ | Route.Inbox | Route.Unknown _ -> (m, []))
+      | Route.Task (p, id) -> (
+          let remember = if m.last_project = Some p then [] else [ Effects.Remember_project p ] in
+          let m = { m with last_project = Some p } in
+          match m.task_page with
+          | Some tp when tp.project = p && Id.equal tp.id id ->
+              let tp, cmds = Task_page.update tp Task_page.Refresh in
+              ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds @ remember)
+          | _ ->
+              let tp, cmds = Task_page.init ~project:p id in
+              ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds @ remember))
+      | Route.Ready _ | Route.Inbox | Route.Unknown _ -> (m, []))
 
 let init flags =
   let m =
@@ -88,6 +109,7 @@ let init flags =
       last_project = flags.last_project;
       tree = Loading;
       tree_project = None;
+      task_page = None;
     }
   in
   let cmds =
@@ -96,7 +118,7 @@ let init flags =
   (m, batch cmds)
 
 let sign_out ?error m =
-  ( { m with auth = No_token { input = ""; error }; projects = Loading; tree = Loading; tree_project = None },
+  ( { m with auth = No_token { input = ""; error }; projects = Loading; tree = Loading; tree_project = None; task_page = None },
     [ Effects.Save_token None ] )
 
 let rec update m msg =
@@ -139,6 +161,12 @@ and update_list m = function
       | _ -> load m)
   | Tree_msg tm -> (
       match m.tree with Loaded t -> ({ m with tree = Loaded (Tree.update t tm) }, []) | _ -> (m, []))
+  | Task_msg tm -> (
+      match m.task_page with
+      | Some tp ->
+          let tp, cmds = Task_page.update tp tm in
+          ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds)
+      | None -> (m, []))
 
 (* ---------- View ---------- *)
 
@@ -232,7 +260,12 @@ let page m =
             ]
       | Failed e -> Common.error_line (Some e)
       | Loaded _ | Loading -> loading)
-  | Route.Task _ | Route.Ready _ | Route.Inbox -> Vdom.elt "p" [ Vdom.text "Not available yet." ]
+  | Route.Task (p, id) -> (
+      match (m.task_page, m.auth) with
+      | Some tp, Signed_in me when tp.project = p && Id.equal tp.id id ->
+          Vdom.map (fun x -> Task_msg x) (Task_page.view ~me:me.handle tp)
+      | _ -> loading)
+  | Route.Ready _ | Route.Inbox -> Vdom.elt "p" [ Vdom.text "Not available yet." ]
   | Route.Unknown h -> Vdom.elt "p" [ Vdom.text ("Unknown page " ^ h ^ ". "); Common.link "#/" [ Vdom.text "Home" ] ]
 
 let view m =

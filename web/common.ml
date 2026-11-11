@@ -44,6 +44,11 @@ let labels (t : Task.t) =
   Vdom.elt "span" ~a:[ Vdom.class_ "labels" ]
     (List.map (fun l -> Vdom.txt_span ~a:[ Vdom.class_ "label" ] l) (Task.String_set.elements t.labels))
 
+(** "2026-11-11 15:37 UTC" from an RFC 3339 timestamp (UTC, SPEC §3.1). *)
+let time ts =
+  let s = Timestamp.to_string ts in
+  if String.length s >= 16 then String.sub s 0 10 ^ " " ^ String.sub s 11 5 ^ " UTC" else s
+
 let error_line = function
   | None -> Vdom.text ""
   | Some e -> Vdom.elt "p" ~a:[ Vdom.class_ "error" ] [ Vdom.text e ]

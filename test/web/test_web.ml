@@ -149,7 +149,12 @@ let rec perform h cmd =
   List.iter
     (function
       | Api.Http (r, k) ->
-          h.log <- (Api.meth_to_string r.meth ^ " " ^ Api.url r) :: h.log;
+          let body = match r.body with Api.Json j -> " " ^ J.to_string j | Api.Blob _ -> " <blob>" | Api.No_body -> "" in
+          let if_match = match r.if_match with Some e -> " if-match:" ^ e | None -> "" in
+          h.log <- (Api.meth_to_string r.meth ^ " " ^ Api.url r ^ if_match ^ body) :: h.log;
+          h.pending <- h.pending @ [ (r, k) ]
+      | Api.Download (r, name, k) ->
+          h.log <- ("download " ^ Api.url r ^ " as " ^ name) :: h.log;
           h.pending <- h.pending @ [ (r, k) ]
       | Effects.Save_token t ->
           h.token <- t;
@@ -243,6 +248,187 @@ let test_app_navigation () =
   settle h;
   Alcotest.(check int) "error" 1 (count (html h) "no such thing")
 
+
+(* ---------- Task page ---------- *)
+
+let sample_obj i =
+  match Yojson.Safe.from_string (Lazy.force sample_json) with
+  | `List l -> List.find (fun j -> J.member "id" j = Some (`String i)) l
+  | _ -> assert false
+
+let context_a =
+  lazy
+    (Yojson.Safe.to_string
+       (`Assoc
+          [
+            ("task", sample_obj "aaaa0001");
+            ("ancestors", `List [ sample_obj "pppp0000" ]);
+            ("prerequisites", `List [ sample_obj "ffff0006" ]);
+            ("dependents", `List [ sample_obj "bbbb0002"; sample_obj "cccc0003" ]);
+            ("children", `List []);
+            ( "timeline",
+              `List
+                [
+                  Yojson.Safe.from_string
+                    {|{"type":"revision","revision":"c0ffee","at":"2026-11-11T09:00:00Z","actor":"ilias","op":"create","summary":"create: aaaa0001 Spike: ocaml-vdom"}|};
+                  Yojson.Safe.from_string
+                    {|{"type":"entry","entry":{"author":"agent-1","at":"2026-11-11T10:00:00Z","kind":"note","body":"Spike works."}}|};
+                ] );
+            ("artifacts", `List [ `Assoc [ ("path", `String "notes/result.md") ] ]);
+          ]))
+
+(* A server for the task page: [writes] answers non-GET requests. *)
+let task_server ?(writes = fun (_ : Api.request) -> json 200 {|{"revision":"r2","task":null}|}) (r : Api.request) =
+  match (r.meth, r.path) with
+  | Api.GET, [ "projects"; "demo"; "tasks"; "aaaa0001"; "context" ] -> json 200 (Lazy.force context_a)
+  | Api.GET, _ -> server r
+  | _ -> writes r
+
+let open_a ?writes () =
+  let h = start ~hash:"#/p/demo/tasks/aaaa0001" (task_server ?writes) in
+  settle h;
+  h.log <- [];
+  h
+
+let page h = match h.model.task_page with Some tp -> tp | None -> Alcotest.fail "no task page"
+let task_msg h m = send h (App.Task_msg m)
+
+let test_task_view () =
+  let h = open_a () in
+  let html = html h in
+  Alcotest.(check int) "title" 1 (count html {|<span class="task-title">Spike: ocaml-vdom</span>|});
+  Alcotest.(check int) "breadcrumb to the parent" 1 (count html {|<a href="#/p/demo/tasks/pppp0000">M5: web UI</a>|});
+  Alcotest.(check int) "prerequisite, satisfied" 1 (count html {|prereq-satisfied|});
+  Alcotest.(check int) "dependents" 2 (count html {|<li class="task-line" data-id="|} - 1);
+  Alcotest.(check int) "timeline entry" 1 (count html "Spike works.");
+  Alcotest.(check int) "timeline revision" 1 (count html "create: aaaa0001");
+  Alcotest.(check int) "artifact" 1 (count html "notes/result.md");
+  (* ilias does not own a, which agent-1 has in progress. *)
+  Alcotest.(check int) "steal" 1 (count html ">Steal<");
+  Alcotest.(check int) "no start" 0 (count html ">Start<");
+  (* Coming back to the same task refreshes it. *)
+  send h (App.Route_changed (Route.Task ("demo", a)));
+  Alcotest.check strings "refresh" [ "GET /api/v1/projects/demo/tasks/aaaa0001/context" ] (log h)
+
+let test_task_actions () =
+  let views = Lazy.force sample in
+  let v i = List.find (fun (v : V1.Task_view.t) -> Id.equal v.task.id i) views in
+  let labels ~me i = List.map Task_page.action_label (Task_page.actions ~me:(Handle.of_string_exn me) (v i)) in
+  Alcotest.check strings "d, mine, ready" [ "Start"; "Done"; "Cancel…" ] (labels ~me:"ilias" d);
+  Alcotest.check strings "e, mine, blocked" [ "Start"; "Done (force)…"; "Cancel…" ] (labels ~me:"ilias" e);
+  Alcotest.check strings "b, not mine" [ "Claim"; "Take"; "Cancel…" ] (labels ~me:"ilias" b);
+  Alcotest.check strings "a, in progress elsewhere" [ "Steal"; "Cancel…" ] (labels ~me:"ilias" a);
+  Alcotest.check strings "a, mine" [ "Done"; "Cancel…" ] (labels ~me:"agent-1" a);
+  Alcotest.check strings "f, done" [ "Reopen…" ] (labels ~me:"ilias" (id "ffff0006"));
+  Alcotest.check strings "p, internal" [ "Cancel…" ] (labels ~me:"ilias" p)
+
+let test_task_edit () =
+  let h = open_a () in
+  task_msg h Task_page.Edit;
+  Alcotest.(check int) "form" 1 (count (html h) {|<form class="edit"|});
+  task_msg h (Task_page.Set_form (Title, "  New title "));
+  task_msg h (Task_page.Set_form (Labels, "web, ui web"));
+  task_msg h (Task_page.Set_form (Due, "2026-12-01"));
+  task_msg h Task_page.Save;
+  settle h;
+  Alcotest.check strings "PATCH with If-Match, only the changed fields, then a refetch"
+    [
+      {|PATCH /api/v1/projects/demo/tasks/aaaa0001 if-match:sample {"title":"New title","labels":["ui","web"],"due":"2026-12-01"}|};
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+    ]
+    (log h);
+  Alcotest.(check bool) "form closed" true ((page h).form = None);
+  (* Nothing changed: no request. *)
+  h.log <- [];
+  task_msg h Task_page.Edit;
+  task_msg h Task_page.Save;
+  Alcotest.check strings "no-op" [] (log h);
+  (* A bad date is caught before sending. *)
+  task_msg h Task_page.Edit;
+  task_msg h (Task_page.Set_form (Due, "tomorrow"));
+  task_msg h Task_page.Save;
+  Alcotest.check strings "bad date" [] (log h);
+  Alcotest.(check bool) "error" true ((page h).error <> None)
+
+let test_task_edit_conflict () =
+  let h =
+    open_a
+      ~writes:(fun _ -> json 412 {|{"error":{"code":"precondition_failed","message":"etag mismatch","details":{"etag":"new"}}}|})
+      ()
+  in
+  task_msg h Task_page.Edit;
+  task_msg h (Task_page.Set_form (Title, "Mine"));
+  task_msg h Task_page.Save;
+  settle h;
+  let tp = page h in
+  Alcotest.(check bool) "edits kept" true (match tp.form with Some f -> f.title = "Mine" | None -> false);
+  Alcotest.(check bool) "explained" true (match tp.error with Some e -> count e "changed meanwhile" = 1 | None -> false);
+  Alcotest.(check int) "refetched" 1 (count (String.concat "\n" (log h)) "GET /api/v1/projects/demo/tasks/aaaa0001/context");
+  Alcotest.(check bool) "not busy" false tp.busy;
+  (* The refetch shows that someone changed the priority: the form follows
+     it, keeps the edited title, and saving again sends only the title. *)
+  let c = match J.decode V1.Context.of_json (Lazy.force context_a) with Ok c -> c | Error e -> failwith e in
+  let c = { c with task = { c.task with task = { c.task.task with priority = Task.P0 }; etag = "new" } } in
+  task_msg h (Task_page.Loaded (Ok c));
+  (match (page h).form with
+  | Some f ->
+      Alcotest.(check string) "edit kept" "Mine" f.title;
+      Alcotest.(check string) "priority follows" "p0" f.priority
+  | None -> Alcotest.fail "form closed");
+  h.log <- [];
+  task_msg h Task_page.Save;
+  Alcotest.check strings "save again" [ {|PATCH /api/v1/projects/demo/tasks/aaaa0001 if-match:new {"title":"Mine"}|} ] (log h)
+
+let test_task_operations () =
+  let h =
+    open_a
+      ~writes:(fun r ->
+        match r.path with
+        | [ _; _; _; _; "claim" ] ->
+            json 409 {|{"error":{"code":"conflict","message":"aaaa0001 is in progress by agent-1","details":{"reason":"steal_required","owner":"agent-1"}}}|}
+        | _ -> json 200 {|{"revision":"r3","task":null}|})
+      ()
+  in
+  task_msg h (Task_page.Act Task_page.Claim);
+  settle h;
+  Alcotest.(check (option string)) "409 shown"
+    (Some "Cannot claim: aaaa0001 is in progress by agent-1 (reason: steal_required; owner: agent-1)")
+    (page h).error;
+  Alcotest.(check int) "error in the page" 1 (count (html h) "steal_required");
+  h.log <- [];
+  task_msg h (Task_page.Ask_reason Task_page.Cancel);
+  Alcotest.(check int) "reason prompt" 1 (count (html h) "reason-input");
+  task_msg h Task_page.Reason_confirm;
+  Alcotest.(check (option string)) "reason required" (Some "A reason is required.") (page h).error;
+  task_msg h (Task_page.Reason_input " duplicate ");
+  task_msg h Task_page.Reason_confirm;
+  settle h;
+  Alcotest.check strings "cancel"
+    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/cancel {"reason":"duplicate"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    (log h);
+  Alcotest.(check bool) "prompt closed" true ((page h).reason = None);
+  Alcotest.(check (option string)) "no error" None (page h).error
+
+let test_task_log () =
+  let h = open_a () in
+  let timeline () = match (page h).ctx with Some c -> c.timeline | None -> [] in
+  let before = timeline () in
+  task_msg h (Task_page.Composer_input "Looks good @claude");
+  task_msg h (Task_page.Composer_kind "note");
+  task_msg h Task_page.Post;
+  settle h;
+  Alcotest.check strings "post"
+    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"note","body":"Looks good @claude"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    (log h);
+  Alcotest.(check string) "composer cleared" "" (page h).composer;
+  (* The refetched timeline reuses the unchanged items. *)
+  Alcotest.(check bool) "timeline items reused" true (List.for_all2 ( == ) before (timeline ()));
+  h.log <- [];
+  task_msg h (Task_page.Download "notes/result.md");
+  Alcotest.check strings "download" [ "download /api/v1/projects/demo/tasks/aaaa0001/artifacts/notes/result.md as result.md" ] (log h);
+  settle h;
+  Alcotest.(check bool) "download failure shown" true (match (page h).upload with Some s -> count s "Cannot download" = 1 | None -> false)
+
 let () =
   Alcotest.run "web"
     [
@@ -259,5 +445,14 @@ let () =
           Alcotest.test_case "sign in" `Quick test_app_sign_in;
           Alcotest.test_case "unauthenticated" `Quick test_app_unauthenticated;
           Alcotest.test_case "navigation" `Quick test_app_navigation;
+        ] );
+      ( "task page",
+        [
+          Alcotest.test_case "view" `Quick test_task_view;
+          Alcotest.test_case "actions" `Quick test_task_actions;
+          Alcotest.test_case "edit" `Quick test_task_edit;
+          Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;
+          Alcotest.test_case "operations" `Quick test_task_operations;
+          Alcotest.test_case "log and artifacts" `Quick test_task_log;
         ] );
     ]

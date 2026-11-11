@@ -6,7 +6,7 @@
 (test
  (name test_web)
  (modules test_web)
- (libraries coalesce_web coalesce.core coalesce.api vdom.base alcotest)
+ (libraries coalesce_web coalesce.core coalesce.api vdom.base yojson alcotest)
  (deps sample_tasks.json))
 
 (rule

@@ -132,3 +132,22 @@ let whoami = get [ "whoami" ]
 let projects = get [ "projects" ]
 let tasks ?(query = []) p = get ~query [ "projects"; p; "tasks" ]
 let task p id = get [ "projects"; p; "tasks"; Id.to_string id ]
+let context p id = get [ "projects"; p; "tasks"; Id.to_string id; "context" ]
+
+let patch ?etag p id (patch : Op.patch) =
+  request PATCH [ "projects"; p; "tasks"; Id.to_string id ] ~body:(Json (V1.Request.patch_to_json patch)) ?if_match:etag
+
+(** POST /projects/{p}/tasks/{id}/{action} (start, claim, complete, ...). *)
+let action p id name fields = request POST [ "projects"; p; "tasks"; Id.to_string id; name ] ~body:(Json (`Assoc fields))
+
+let post_entry p id kind body =
+  request POST [ "projects"; p; "tasks"; Id.to_string id; "entries" ]
+    ~body:(Json (`Assoc [ ("kind", `String kind); ("body", `String body) ]))
+
+let artifact_path p id path = [ "projects"; p; "tasks"; Id.to_string id; "artifacts"; path ]
+let put_artifact p id path file = request PUT (artifact_path p id path) ~body:(Blob file)
+
+(** Fetch [request] and hand the body to the user as a file named [filename]
+    (artifacts need the credentials, so a plain link would not do). The
+    message gets the response: its [text] is empty on success. *)
+type 'msg Vdom.Cmd.t += Download of request * string * (response -> 'msg)

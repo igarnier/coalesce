@@ -64,6 +64,44 @@
   .readiness-broken { border-color: var(--bad); color: var(--bad); }
   .labels { display: inline-flex; gap: .3em; }
   .label { font-size: 11.5px; padding: 0 .45em; border-radius: 9px; background: #f1e5ff; color: #6639ba; }
+  /* Task page */
+  .breadcrumb { color: var(--muted); margin-bottom: .3em; }
+  .task-page h2 { flex-wrap: wrap; font-size: 20px; }
+  .task-page h2 .id { color: var(--muted); font-weight: normal; }
+  .actions { display: flex; flex-wrap: wrap; gap: .4em; align-items: center; margin: .4em 0 .8em; }
+  .actions form.reason { display: flex; gap: .4em; }
+  .actions .reason-input { width: 22em; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .15em 1em; margin: .6em 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  ul.links { margin: 0; padding: 0; list-style: none; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .description, .acceptance { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: .6em .8em; }
+  ul.task-lines { list-style: none; padding: 0; margin: 0; }
+  li.task-line { display: flex; gap: .6em; align-items: center; padding: .15em 0; }
+  li.task-line .title { color: var(--fg); }
+  li.task-line .owner { color: var(--muted); }
+  .via { color: var(--muted); font-size: 12px; font-style: italic; }
+  .prereq-satisfied { border-color: var(--ok); color: var(--ok); }
+  .prereq-pending { border-color: var(--warn); color: var(--warn); }
+  .prereq-broken { border-color: var(--bad); color: var(--bad); }
+  form.edit { border: 1px solid var(--line); border-radius: 6px; padding: .8em; margin: .6em 0; display: grid; gap: .6em; }
+  form.edit .field { display: grid; gap: .2em; color: var(--muted); }
+  form.edit input.edit-title { font-size: 15px; }
+  form.edit textarea.edit-description { min-height: 12em; }
+  form.edit .row-fields { display: flex; flex-wrap: wrap; gap: .8em; }
+  .buttons { display: flex; gap: .4em; align-items: center; }
+  ul.artifacts { margin: 0 0 .4em; padding-left: 1.2em; }
+  ol.timeline { list-style: none; padding: 0; margin: 0 0 1em; }
+  ol.timeline li { padding: .3em 0; border-bottom: 1px solid var(--line); }
+  ol.timeline li.revision { color: var(--muted); font-size: 12.5px; display: flex; gap: .8em; }
+  .entry-head { display: flex; gap: .6em; align-items: center; color: var(--muted); font-size: 12.5px; }
+  .entry-head .author { color: var(--fg); font-weight: 600; }
+  .entry .body { margin: .2em 0 .2em; }
+  .kind { background: #eaeef2; }
+  .kind-handoff .kind { background: #fff8c5; }
+  .kind-decision .kind { background: #ddf4ff; }
+  form.composer { display: grid; gap: .4em; }
 </style>
 </head>
 <body>

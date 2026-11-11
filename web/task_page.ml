@@ -1,0 +1,630 @@
+(* The task page (SPEC §10.2): fields (editable, with If-Match), the
+   operations the caller may perform, prerequisites, dependents and
+   children as links, the timeline with a message composer, and the
+   artifacts (download, upload). Pure: data from GET .../context, writes as
+   Api commands; app.ml lifts them.
+
+   The page refetches the context after each write: a write changes derived
+   data (statuses, readiness, the timeline) beyond the task itself. *)
+
+open Coalesce_core
+open Coalesce_api
+
+type form = {
+  title : string;
+  description : string;
+  priority : string;
+  labels : string;  (** separated by commas or spaces *)
+  due : string;  (** YYYY-MM-DD, or empty *)
+  acceptance : string;
+}
+
+type form_field = Title | Description | Priority | Labels | Due | Acceptance
+
+(** Operations that need a reason. *)
+type reasoned = Reopen | Cancel | Force_done
+
+type action = Claim | Steal | Take | Start | Done
+
+type t = {
+  project : string;
+  id : Id.t;
+  ctx : V1.Context.t option;
+  load_error : string option;
+  form : form option;  (** the edit form, when open *)
+  form_base : form;  (** the task's values the form started from *)
+  busy : bool;  (** a write is in flight *)
+  error : string option;  (** of the last write *)
+  reason : (reasoned * string) option;  (** the reason prompt, when open *)
+  composer : string;
+  composer_kind : string;
+  upload : string option;  (** status line of the last upload or download *)
+}
+
+type msg =
+  | Loaded of (V1.Context.t, Api.error) result
+  | Refresh
+  | Edit
+  | Edit_cancel
+  | Set_form of form_field * string
+  | Save
+  | Act of action
+  | Ask_reason of reasoned
+  | Reason_input of string
+  | Reason_confirm
+  | Reason_cancel
+  | Written of string * (V1.Write_result.t, Api.error) result  (** what was done, result *)
+  | Composer_input of string
+  | Composer_kind of string
+  | Post
+  | Posted of (unit, Api.error) result
+  | Download of string
+  | Downloaded of string * Api.response
+  | Upload of string * Vdom.js_object  (** file name, File *)
+  | Uploaded of string * (unit, Api.error) result
+
+let init ~project id =
+  ( {
+      project;
+      id;
+      ctx = None;
+      load_error = None;
+      form = None;
+      form_base = { title = ""; description = ""; priority = ""; labels = ""; due = ""; acceptance = "" };
+      busy = false;
+      error = None;
+      reason = None;
+      composer = "";
+      composer_kind = "message";
+      upload = None;
+    },
+    [ Api.Http (Api.context project id, fun r -> Loaded (Api.decode V1.Context.of_json r)) ] )
+
+let refetch m = Api.Http (Api.context m.project m.id, fun r -> Loaded (Api.decode V1.Context.of_json r))
+
+(* Keep the items of the old list that did not change, physically, so that
+   [Vdom.memo] skips them. *)
+let reuse ~equal old fresh =
+  let rec go old fresh =
+    match (old, fresh) with
+    | o :: os, f :: fs -> (if equal o f then o else f) :: go os fs
+    | [], fs -> fs
+    | _, [] -> []
+  in
+  go old fresh
+
+let timeline_equal (a : V1.Timeline.item) b = a == b || a = b
+
+let merge_context (old : V1.Context.t option) (c : V1.Context.t) : V1.Context.t =
+  match old with
+  | None -> c
+  | Some o ->
+      {
+        c with
+        task = Common.merge_view (Some o.task) c.task;
+        timeline = reuse ~equal:timeline_equal o.timeline c.timeline;
+      }
+
+let form_of_task (t : Task.t) =
+  {
+    title = t.title;
+    description = t.description;
+    priority = Task.priority_to_string t.priority;
+    labels = String.concat ", " (Task.String_set.elements t.labels);
+    due = (match t.due with Some d -> Date.to_string d | None -> "");
+    acceptance = Option.value t.acceptance ~default:"";
+  }
+
+let split_labels s =
+  String.split_on_char ',' s
+  |> List.concat_map (String.split_on_char ' ')
+  |> List.map String.trim
+  |> List.filter (( <> ) "")
+
+(** The patch from the task to the form: only the fields that changed. *)
+let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
+  let ( let* ) = Result.bind in
+  let changed a b = if a = b then None else Some b in
+  let* priority =
+    if f.priority = Task.priority_to_string t.priority then Ok None
+    else Result.map Option.some (Task.priority_of_string f.priority)
+  in
+  let* due =
+    match (String.trim f.due, t.due) with
+    | "", None -> Ok None
+    | "", Some _ -> Ok (Some None)
+    | s, old -> (
+        match Date.of_string s with
+        | Ok d -> Ok (match old with Some o when Date.equal o d -> None | _ -> Some (Some d))
+        | Error e -> Error e)
+  in
+  let labels = Task.String_set.of_list (split_labels f.labels) in
+  let acceptance =
+    match (String.trim f.acceptance, t.acceptance) with
+    | "", None -> None
+    | "", Some _ -> Some None
+    | a, Some o when a = String.trim o -> None
+    | _, _ -> Some (Some f.acceptance)
+  in
+  Ok
+    {
+      Op.empty_patch with
+      title = changed t.title (String.trim f.title);
+      description = changed t.description f.description;
+      priority;
+      labels = (if Task.String_set.equal labels t.labels then None else Some labels);
+      due;
+      acceptance;
+    }
+
+let action_request m (a : action) =
+  let p = m.project and id = m.id in
+  match a with
+  | Claim -> ("claim", Api.action p id "claim" [ ("steal", `Bool false) ])
+  | Steal -> ("steal", Api.action p id "claim" [ ("steal", `Bool true) ])
+  | Take -> ("take", Api.action p id "assign" [ ("steal", `Bool false) ])
+  | Start -> ("start", Api.action p id "start" [])
+  | Done -> ("done", Api.action p id "complete" [ ("force", `Bool false) ])
+
+let reasoned_request m r reason =
+  let p = m.project and id = m.id in
+  match r with
+  | Reopen -> ("reopen", Api.action p id "reopen" [ ("reason", `String reason) ])
+  | Cancel -> ("cancel", Api.action p id "cancel" [ ("reason", `String reason) ])
+  | Force_done -> ("done", Api.action p id "complete" [ ("force", `Bool true); ("reason", `String reason) ])
+
+let write m (what, req) =
+  ({ m with busy = true; error = None }, [ Api.Http (req, fun r -> Written (what, Api.decode V1.Write_result.of_json r)) ])
+
+(* The task changed while the form is open (another writer): the fields
+   the user did not touch follow the new values, the others keep the edits. *)
+let rebase ~base ~fresh (f : form) =
+  let pick b n f = if f = b then n else f in
+  {
+    title = pick base.title fresh.title f.title;
+    description = pick base.description fresh.description f.description;
+    priority = pick base.priority fresh.priority f.priority;
+    labels = pick base.labels fresh.labels f.labels;
+    due = pick base.due fresh.due f.due;
+    acceptance = pick base.acceptance fresh.acceptance f.acceptance;
+  }
+
+let update m = function
+  | Loaded (Ok c) ->
+      let m = { m with ctx = Some (merge_context m.ctx c); load_error = None } in
+      let fresh = form_of_task c.task.task in
+      let m =
+        match m.form with
+        | Some f when fresh <> m.form_base -> { m with form = Some (rebase ~base:m.form_base ~fresh f); form_base = fresh }
+        | _ -> m
+      in
+      (m, [])
+  | Loaded (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
+  | Refresh -> (m, [ refetch m ])
+  | Edit -> (
+      match m.ctx with
+      | Some c ->
+          let f = form_of_task c.task.task in
+          ({ m with form = Some f; form_base = f; error = None }, [])
+      | None -> (m, []))
+  | Edit_cancel -> ({ m with form = None; error = None }, [])
+  | Set_form (field, v) -> (
+      match m.form with
+      | None -> (m, [])
+      | Some f ->
+          let f =
+            match field with
+            | Title -> { f with title = v }
+            | Description -> { f with description = v }
+            | Priority -> { f with priority = v }
+            | Labels -> { f with labels = v }
+            | Due -> { f with due = v }
+            | Acceptance -> { f with acceptance = v }
+          in
+          ({ m with form = Some f }, []))
+  | Save -> (
+      match (m.form, m.ctx) with
+      | Some f, Some c -> (
+          match patch_of_form c.task.task f with
+          | Error e -> ({ m with error = Some e }, [])
+          | Ok patch when patch = Op.empty_patch -> ({ m with form = None }, [])
+          | Ok patch -> write m ("edit", Api.patch ~etag:c.task.etag m.project m.id patch))
+      | _ -> (m, []))
+  | Act a -> write m (action_request m a)
+  | Ask_reason r -> ({ m with reason = Some (r, ""); error = None }, [])
+  | Reason_input s -> ({ m with reason = Option.map (fun (r, _) -> (r, s)) m.reason }, [])
+  | Reason_cancel -> ({ m with reason = None }, [])
+  | Reason_confirm -> (
+      match m.reason with
+      | Some (_, s) when String.trim s = "" -> ({ m with error = Some "A reason is required." }, [])
+      | Some (r, s) ->
+          let m, cmds = write m (reasoned_request m r (String.trim s)) in
+          ({ m with reason = None }, cmds)
+      | None -> (m, []))
+  | Written (what, Ok w) ->
+      let ctx =
+        match (m.ctx, w.task) with
+        | Some c, Some v -> Some { c with task = Common.merge_view (Some c.task) v }
+        | c, _ -> c
+      in
+      let form = if what = "edit" then None else m.form in
+      ({ m with ctx; busy = false; form }, [ refetch m ])
+  | Written (what, Error e) ->
+      let error = Printf.sprintf "Cannot %s: %s" what (Api.describe e) in
+      (* 412: someone changed the task meanwhile. Show the current version and
+         keep the edits, so that saving again overwrites knowingly. *)
+      if e.code = "precondition_failed" then
+        ( {
+            m with
+            busy = false;
+            error =
+              Some
+                "The task was changed meanwhile: the page now shows the current version, with your \
+                 edits on top. Save again to apply them, or cancel.";
+          },
+          [ refetch m ] )
+      else ({ m with busy = false; error = Some error }, [])
+  | Composer_input s -> ({ m with composer = s }, [])
+  | Composer_kind k -> ({ m with composer_kind = k }, [])
+  | Post ->
+      if String.trim m.composer = "" then (m, [])
+      else
+        ( { m with busy = true; error = None },
+          [
+            Api.Http
+              ( Api.post_entry m.project m.id m.composer_kind m.composer,
+                fun r -> Posted (Result.map ignore (Api.decode (fun _ -> ()) r)) );
+          ] )
+  | Posted (Ok ()) -> ({ m with busy = false; composer = "" }, [ refetch m ])
+  | Posted (Error e) -> ({ m with busy = false; error = Some ("Cannot post: " ^ Api.describe e) }, [])
+  | Download path ->
+      let name = match List.rev (String.split_on_char '/' path) with n :: _ -> n | [] -> path in
+      ( { m with upload = Some ("Downloading " ^ path ^ "…") },
+        [ Api.Download (Api.get (Api.artifact_path m.project m.id path), name, fun r -> Downloaded (path, r)) ] )
+  | Downloaded (path, r) ->
+      let upload =
+        if Api.ok r then None else Some (Printf.sprintf "Cannot download %s: %s" path (Api.describe (Api.error_of_response r)))
+      in
+      ({ m with upload }, [])
+  | Upload (name, file) ->
+      ( { m with upload = Some ("Uploading " ^ name ^ "…") },
+        [
+          Api.Http
+            (Api.put_artifact m.project m.id name file, fun r -> Uploaded (name, Result.map ignore (Api.decode (fun _ -> ()) r)));
+        ] )
+  | Uploaded (name, Ok ()) -> ({ m with upload = Some ("Uploaded " ^ name ^ ".") }, [ refetch m ])
+  | Uploaded (name, Error e) -> ({ m with upload = Some (Printf.sprintf "Cannot upload %s: %s" name (Api.describe e)) }, [])
+
+(* ---------- Which operations the caller may perform (SPEC §4) ---------- *)
+
+(** The buttons to show; the server checks again. *)
+let actions ~me (v : V1.Task_view.t) =
+  let t = v.task in
+  let mine = Handle.equal t.owner me in
+  let terminal = Eff.is_terminal v.effective_status in
+  List.concat
+    [
+      (if v.leaf && t.status = Task.Todo && not mine then [ `Act Claim ] else []);
+      (if v.leaf && t.status = Task.In_progress && not mine then [ `Act Steal ] else []);
+      (if (not terminal) && (not mine) && not (v.leaf && t.status = Task.In_progress) then [ `Act Take ] else []);
+      (if v.leaf && t.status = Task.Todo && mine then [ `Act Start ] else []);
+      (if v.leaf && (not terminal) && mine then
+         [ (if v.readiness = Some "ready" then `Act Done else `Ask Force_done) ]
+       else []);
+      (if v.leaf && t.status = Task.Done then [ `Ask Reopen ] else []);
+      (if not terminal then [ `Ask Cancel ] else []);
+    ]
+
+let action_label = function
+  | `Act Claim -> "Claim"
+  | `Act Steal -> "Steal"
+  | `Act Take -> "Take"
+  | `Act Start -> "Start"
+  | `Act Done -> "Done"
+  | `Ask Force_done -> "Done (force)…"
+  | `Ask Reopen -> "Reopen…"
+  | `Ask Cancel -> "Cancel…"
+
+let action_title = function
+  | `Act Claim -> "Become the owner and start it (claim)"
+  | `Act Steal -> "Take it from its owner, who has it in progress, and start it"
+  | `Act Take -> "Become the owner"
+  | `Act Start -> "Mark it in progress"
+  | `Act Done -> "Mark it done"
+  | `Ask Force_done -> "Some prerequisites are not satisfied: completing needs a reason"
+  | `Ask Reopen -> "Back to todo; dependents are notified"
+  | `Ask Cancel -> "Cancel it and every open task below it"
+
+let reasoned_label = function Reopen -> "Reopen" | Cancel -> "Cancel the task" | Force_done -> "Complete anyway"
+
+(* ---------- View ---------- *)
+
+let text_block cls s = Vdom.elt "div" ~a:[ Vdom.class_ ("text " ^ cls) ] [ Vdom.text s ]
+
+let task_line project (v : V1.Task_view.t) extra =
+  let t = v.task in
+  Vdom.elt "li" ~key:(Id.to_string t.id)
+    ~a:[ Vdom.class_ "task-line"; Vdom.attr "data-id" (Id.to_string t.id) ]
+    (extra
+    @ [
+        Common.link ~cls:"id" (Common.task_href project t.id) [ Vdom.text (Id.to_string t.id) ];
+        Common.link ~cls:"title" (Common.task_href project t.id) [ Vdom.text t.title ];
+        Common.status_badge v.effective_status;
+        Common.readiness_badge v.readiness;
+        Vdom.txt_span ~a:[ Vdom.class_ "owner" ] (Handle.to_string t.owner);
+      ])
+
+let task_list ?(empty = "None.") items =
+  match items with
+  | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text empty ]
+  | items -> Vdom.elt "ul" ~a:[ Vdom.class_ "task-lines" ] items
+
+let section title children = Vdom.elt "section" (Vdom.elt "h3" [ Vdom.text title ] :: children)
+
+let timeline_item (item : V1.Timeline.item) =
+  match item with
+  | Entry e ->
+      let kind = Entry.kind_to_string e.kind in
+      Vdom.elt "li"
+        ~a:[ Vdom.class_ ("entry kind-" ^ kind) ]
+        [
+          Vdom.div
+            ~a:[ Vdom.class_ "entry-head" ]
+            [
+              Vdom.txt_span ~a:[ Vdom.class_ "author" ] (Handle.to_string e.author);
+              Vdom.txt_span ~a:[ Vdom.class_ "badge kind" ] kind;
+              Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time e.at);
+            ];
+          text_block "body" e.body;
+        ]
+  | Revision r ->
+      Vdom.elt "li"
+        ~a:[ Vdom.class_ "revision" ]
+        [
+          Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time r.at);
+          Vdom.txt_span ~a:[ Vdom.class_ "author" ] r.actor;
+          Vdom.txt_span ~a:[ Vdom.class_ "summary" ] r.summary;
+        ]
+
+let field_input ?(tag = "input") ~cls ~label value field =
+  Vdom.elt "label"
+    ~a:[ Vdom.class_ ("field " ^ cls) ]
+    [
+      Vdom.txt_span label;
+      Vdom.elt tag ~a:[ Vdom.class_ cls; Vdom.value value; Vdom.oninput (fun s -> Set_form (field, s)) ] [];
+    ]
+
+let edit_form m (f : form) =
+  Vdom.elt "form"
+    ~a:[ Vdom.class_ "edit"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Save)) ]
+    [
+      field_input ~cls:"edit-title" ~label:"Title" f.title Title;
+      field_input ~tag:"textarea" ~cls:"edit-description" ~label:"Description (markdown)" f.description Description;
+      Vdom.div
+        ~a:[ Vdom.class_ "row-fields" ]
+        [
+          Vdom.elt "label"
+            ~a:[ Vdom.class_ "field" ]
+            [
+              Vdom.txt_span "Priority";
+              Vdom.elt "select"
+                ~a:[ Vdom.class_ "edit-priority"; Vdom.onchange (fun s -> Set_form (Priority, s)) ]
+                (List.map
+                   (fun p -> Vdom.elt "option" ~a:[ Vdom.value p; Vdom.bool_prop "selected" (p = f.priority) ] [ Vdom.text p ])
+                   [ "p0"; "p1"; "p2"; "p3" ]);
+            ];
+          field_input ~cls:"edit-labels" ~label:"Labels" f.labels Labels;
+          field_input ~cls:"edit-due" ~label:"Due (YYYY-MM-DD)" f.due Due;
+        ];
+      field_input ~tag:"textarea" ~cls:"edit-acceptance" ~label:"Acceptance criteria" f.acceptance Acceptance;
+      Vdom.div
+        ~a:[ Vdom.class_ "buttons" ]
+        [
+          Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary save"; Vdom.disabled m.busy ] [ Vdom.text "Save" ];
+          Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Edit_cancel) ] [ Vdom.text "Cancel" ];
+        ];
+    ]
+
+let actions_bar ~me m (v : V1.Task_view.t) =
+  let buttons =
+    List.map
+      (fun a ->
+        let msg = match a with `Act x -> Act x | `Ask r -> Ask_reason r in
+        Vdom.elt "button"
+          ~a:
+            [
+              Vdom.type_button;
+              Vdom.class_ "action";
+              Vdom.attr "title" (action_title a);
+              Vdom.disabled (m.busy || m.reason <> None);
+              Vdom.onclick (fun _ -> msg);
+            ]
+          [ Vdom.text (action_label a) ])
+      (actions ~me v)
+    @
+    if m.form = None then
+      [ Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "action edit-button"; Vdom.onclick (fun _ -> Edit) ] [ Vdom.text "Edit" ] ]
+    else []
+  in
+  Vdom.div
+    ~a:[ Vdom.class_ "actions" ]
+    (buttons
+    @
+    match m.reason with
+    | None -> []
+    | Some (r, s) ->
+        [
+          Vdom.elt "form"
+            ~a:[ Vdom.class_ "reason"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Reason_confirm)) ]
+            [
+              Vdom.input
+                ~a:
+                  [
+                    Vdom.class_ "reason-input";
+                    Vdom.attr "placeholder" "Reason";
+                    Vdom.value s;
+                    Vdom.oninput (fun s -> Reason_input s);
+                    Vdom.autofocus;
+                  ]
+                [];
+              Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text (reasoned_label r) ];
+              Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Reason_cancel) ] [ Vdom.text "Back" ];
+            ];
+        ])
+
+let dl items = Vdom.elt "dl" (List.concat_map (fun (k, v) -> [ Vdom.elt "dt" [ Vdom.text k ]; Vdom.elt "dd" [ v ] ]) items)
+
+let details project (v : V1.Task_view.t) =
+  let t = v.task in
+  let opt k f = function Some x -> [ (k, f x) ] | None -> [] in
+  let txt s = Vdom.text s in
+  dl
+    (List.concat
+       [
+         [ ("Owner", txt (Handle.to_string t.owner)); ("Priority", txt (Task.priority_to_string t.priority)) ];
+         (if Task.String_set.is_empty t.labels then [] else [ ("Labels", Common.labels t) ]);
+         opt "Due" (fun d -> txt (Date.to_string d)) t.due;
+         (if v.leaf then [] else [ ("Stored status", txt (Task.status_to_string t.status)) ]);
+         [ ("Created", txt (Common.time t.created_at ^ " by " ^ Handle.to_string t.created_by)) ];
+         opt "Closed" (fun (c : Task.closure) -> txt (Common.time c.at ^ " by " ^ Handle.to_string c.by)) t.closed;
+         opt "Reason" txt t.close_reason;
+         opt "Cancelled via" (fun i -> Common.link (Common.task_href project i) [ txt (Id.to_string i) ]) t.cancelled_via;
+         (if Id.Set.is_empty t.forced_over then []
+          else [ ("Forced over", txt (String.concat ", " (List.map Id.to_string (Id.Set.elements t.forced_over)))) ]);
+         (if Handle.Set.is_empty t.watchers then []
+          else [ ("Watchers", txt (String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.watchers)))) ]);
+         (match t.links with
+         | [] -> []
+         | l ->
+             [
+               ( "Links",
+                 Vdom.elt "ul" ~a:[ Vdom.class_ "links" ]
+                   (List.map
+                      (fun (k : Task.link) ->
+                        Vdom.elt "li"
+                          [
+                            Vdom.text (Task.link_rel_to_string k.rel ^ ": ");
+                            (if String.starts_with ~prefix:"http://" k.target || String.starts_with ~prefix:"https://" k.target
+                             then Vdom.elt "a" ~a:[ Vdom.attr "href" k.target; Vdom.attr "rel" "noopener noreferrer" ] [ txt k.target ]
+                             else txt k.target);
+                          ])
+                      l) );
+             ]);
+         List.map (fun (k, x) -> (k, txt x)) (Task.String_map.bindings t.fields);
+       ])
+
+let view ~me m =
+  match (m.ctx, m.load_error) with
+  | None, Some e -> Common.error_line (Some e)
+  | None, None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+  | Some c, _ ->
+      let v = c.task and t = c.task.task in
+      let project = m.project in
+      let direct = t.depends_on in
+      let state_of id = Option.value (List.assoc_opt id v.prerequisites) ~default:"" in
+      Vdom.div
+        ~a:[ Vdom.class_ "task-page" ]
+        [
+          Vdom.elt "nav"
+            ~a:[ Vdom.class_ "breadcrumb" ]
+            (Common.link (Route.to_hash (Route.Tree project)) [ Vdom.text "Tasks" ]
+            :: List.concat_map
+                 (fun (a : V1.Task_view.t) ->
+                   [ Vdom.text " › "; Common.link (Common.task_href project a.task.id) [ Vdom.text a.task.title ] ])
+                 c.ancestors);
+          Vdom.elt "h2"
+            [
+              Vdom.txt_span ~a:[ Vdom.class_ "task-title" ] t.title;
+              Vdom.txt_span ~a:[ Vdom.class_ "id" ] (Id.to_string t.id);
+              Common.status_badge v.effective_status;
+              Common.readiness_badge v.readiness;
+            ];
+          actions_bar ~me m v;
+          Common.error_line m.error;
+          (match m.form with Some f -> edit_form m f | None -> Vdom.text "");
+          details project v;
+          section "Description" [ text_block "description" t.description ];
+          (match t.acceptance with Some a -> section "Acceptance" [ text_block "acceptance" a ] | None -> Vdom.text "");
+          section "Prerequisites"
+            [
+              task_list
+                (List.map
+                   (fun (p : V1.Task_view.t) ->
+                     let st = state_of p.task.id in
+                     task_line project p
+                       ([ Vdom.txt_span ~a:[ Vdom.class_ ("badge prereq-" ^ st) ] st ]
+                       @
+                       if Id.Set.mem p.task.id direct then []
+                       else [ Vdom.txt_span ~a:[ Vdom.class_ "via"; Vdom.attr "title" "Inherited from an ancestor" ] "inherited" ]))
+                   c.prerequisites);
+            ];
+          section "Dependents"
+            [ task_list ~empty:"No task depends on this one." (List.map (fun d -> task_line project d []) c.dependents) ];
+          (if v.leaf then Vdom.text ""
+           else section "Children" [ task_list (List.map (fun ch -> task_line project ch []) c.children) ]);
+          section "Artifacts"
+            [
+              (match c.artifacts with
+              | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "None." ]
+              | l ->
+                  Vdom.elt "ul" ~a:[ Vdom.class_ "artifacts" ]
+                    (List.map
+                       (fun (path, _) ->
+                         Vdom.elt "li" ~key:path
+                           [
+                             Vdom.elt "button"
+                               ~a:[ Vdom.type_button; Vdom.class_ "link download"; Vdom.onclick (fun _ -> Download path) ]
+                               [ Vdom.text path ];
+                           ])
+                       l));
+              Vdom.elt "label"
+                ~a:[ Vdom.class_ "upload" ]
+                [
+                  Vdom.text "Upload a file: ";
+                  Vdom.input
+                    ~a:
+                      [
+                        Vdom.type_ "file";
+                        Vdom.class_ "upload-input";
+                        Vdom.on "change"
+                          Vdom.Decoder.(
+                            try_
+                              (map2
+                                 (fun name file -> Upload (name, file))
+                                 (field "target.files.0.name" string) (field "target.files.0" object_)));
+                      ]
+                    [];
+                ];
+              (match m.upload with Some s -> Vdom.elt "p" ~a:[ Vdom.class_ "upload-status muted" ] [ Vdom.text s ] | None -> Vdom.text "");
+            ];
+          section "Timeline"
+            [
+              Vdom.elt "ol" ~a:[ Vdom.class_ "timeline" ] (List.map (fun i -> Vdom.memo timeline_item i) c.timeline);
+              Vdom.elt "form"
+                ~a:[ Vdom.class_ "composer"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Post)) ]
+                [
+                  Vdom.elt "textarea"
+                    ~a:
+                      [
+                        Vdom.class_ "composer-body";
+                        Vdom.attr "rows" "4";
+                        Vdom.attr "placeholder" "Write a message (markdown; @handle mentions)";
+                        Vdom.value m.composer;
+                        Vdom.oninput (fun s -> Composer_input s);
+                      ]
+                    [];
+                  Vdom.div
+                    ~a:[ Vdom.class_ "buttons" ]
+                    [
+                      Vdom.elt "select"
+                        ~a:[ Vdom.class_ "composer-kind"; Vdom.onchange (fun s -> Composer_kind s) ]
+                        (List.map
+                           (fun k -> Vdom.elt "option" ~a:[ Vdom.value k; Vdom.bool_prop "selected" (k = m.composer_kind) ] [ Vdom.text k ])
+                           [ "message"; "note"; "decision"; "handoff" ]);
+                      Vdom.elt "button"
+                        ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary post"; Vdom.disabled (m.busy || String.trim m.composer = "") ]
+                        [ Vdom.text "Post" ];
+                    ];
+                ];
+            ];
+        ]

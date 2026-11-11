@@ -16,6 +16,9 @@ let handler =
         | Api.Http (req, k) ->
             Transport.fetch req (fun r -> Vdom_blit.Cmd.send_msg ctx (k r));
             true
+        | Api.Download (req, filename, k) ->
+            Transport.download req filename (fun r -> Vdom_blit.Cmd.send_msg ctx (k r));
+            true
         | Effects.Save_token t ->
             Transport.set_token t;
             true

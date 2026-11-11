@@ -98,3 +98,33 @@ let fetch (r : Api.request) (k : Api.response -> unit) =
           (Ojs.call resp "text" [||])
           (fun t -> k { status = status resp; text = Ojs.string_of_js t })
           (fun e -> k { status = 0; text = error_text e }))
+
+(** Fetch an artifact with the credentials and hand it to the user as a
+    file: an object URL, clicked through a temporary download link. *)
+let download (r : Api.request) filename (k : Api.response -> unit) =
+  raw_fetch ~url:(Api.url r) (init ~meth:"GET" ~headers:[] ()) (function
+    | Error e -> k { status = 0; text = e }
+    | Ok resp ->
+        let st = status resp in
+        if st < 200 || st >= 300 then
+          then_ (Ojs.call resp "text" [||])
+            (fun t -> k { status = st; text = Ojs.string_of_js t })
+            (fun e -> k { status = 0; text = error_text e })
+        else
+          then_ (Ojs.call resp "blob" [||])
+            (fun blob ->
+              let url = Ojs.get_prop_ascii (window ()) "URL" in
+              let href = Ojs.call url "createObjectURL" [| blob |] in
+              let doc = Ojs.get_prop_ascii Ojs.global "document" in
+              let a = Ojs.call doc "createElement" [| str "a" |] in
+              Ojs.set_prop_ascii a "href" href;
+              Ojs.set_prop_ascii a "download" (str filename);
+              let body = Ojs.get_prop_ascii doc "body" in
+              ignore (Ojs.call body "appendChild" [| a |]);
+              ignore (Ojs.call a "click" [||]);
+              ignore (Ojs.call body "removeChild" [| a |]);
+              ignore
+                (Ojs.call (window ()) "setTimeout"
+                   [| Ojs.fun_to_js 1 (fun _ -> ignore (Ojs.call url "revokeObjectURL" [| href |])); Ojs.int_to_js 10_000 |]);
+              k { status = st; text = "" })
+            (fun e -> k { status = 0; text = error_text e }))
