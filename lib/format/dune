@@ -1,0 +1,7 @@
+; Store file format (SPEC §7): parsing and canonical printing. Pure; also
+; linked into the JS build (see test/js).
+
+(library
+ (name coalesce_format)
+ (public_name coalesce.format)
+ (libraries coalesce.core otoml))

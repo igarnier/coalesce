@@ -26,3 +26,24 @@ let all_digits s off n =
   !ok
 
 let int_at s off n = int_of_string (String.sub s off n)
+
+let is_blank_line l = String.trim l = ""
+
+(** Canonical form of multi-line text (descriptions, entry bodies, reasons):
+    carriage returns are removed, leading and trailing blank lines are dropped, and the
+    last line loses its trailing whitespace. Indentation is kept. This is
+    what the store format can represent exactly (SPEC §7). *)
+let normalize_body s =
+  let s = String.concat "" (String.split_on_char '\r' s) in
+  let lines = String.split_on_char '\n' s in
+  let rec drop_blank = function l :: rest when is_blank_line l -> drop_blank rest | ls -> ls in
+  let lines = List.rev (drop_blank (List.rev (drop_blank lines))) in
+  match List.rev lines with
+  | [] -> ""
+  | last :: rest ->
+      let n = ref (String.length last) in
+      while !n > 0 && (last.[!n - 1] = ' ' || last.[!n - 1] = '\t') do decr n done;
+      String.concat "\n" (List.rev (String.sub last 0 !n :: rest))
+
+(** Canonical form of one-line text (titles). *)
+let normalize_line s = String.trim s

@@ -203,13 +203,14 @@ let apply_patch (t : Task.t) (p : patch) : Task.t =
   let fields = List.fold_left (fun m k -> Task.String_map.remove k m) fields p.unset_fields in
   {
     t with
-    title = Option.value p.title ~default:t.title;
-    description = Option.value p.description ~default:t.description;
+    title = Option.fold p.title ~none:t.title ~some:Text.normalize_line;
+    description = Option.fold p.description ~none:t.description ~some:Text.normalize_body;
     priority = Option.value p.priority ~default:t.priority;
     labels = Option.value p.labels ~default:t.labels;
     due = Option.value p.due ~default:t.due;
     links = Option.value p.links ~default:t.links;
-    acceptance = Option.value p.acceptance ~default:t.acceptance;
+    acceptance =
+      Option.fold p.acceptance ~none:t.acceptance ~some:(Option.map Text.normalize_body);
     watchers = Option.value p.watchers ~default:t.watchers;
     fields;
   }
@@ -226,10 +227,11 @@ let run ctx st op =
         match c.parent with None -> Ok None | Some p -> prepare_new_parent st p
       in
       let task =
-        Task.make ~id:c.id ~title:c.title ~description:c.description ~owner
+        Task.make ~id:c.id ~title:(Text.normalize_line c.title)
+          ~description:(Text.normalize_body c.description) ~owner
           ~created_at:ctx.now ~created_by:ctx.actor ?parent:c.parent ~depends_on:c.depends_on
           ?priority:c.priority ~labels:c.labels ?due:c.due ~links:c.links
-          ?acceptance:c.acceptance ~watchers:c.watchers ~fields:c.fields ()
+          ?acceptance:(Option.map Text.normalize_body c.acceptance) ~watchers:c.watchers ~fields:c.fields ()
       in
       Ok (put (put_opt tx parent_update) task)
   | Edit { task; patch } ->
@@ -316,7 +318,7 @@ let run ctx st op =
              t with
              status = Done;
              closed = close ctx;
-             close_reason = reason;
+             close_reason = Option.map Text.normalize_body reason;
              forced_over;
            })
   | Reopen { task; reason } ->
@@ -334,7 +336,13 @@ let run ctx st op =
       let* () = check_not_terminal st task "cancel" in
       let* () = check_reason task "cancel" reason in
       let cancel (t : Task.t) via =
-        { t with status = Cancelled; closed = close ctx; close_reason = Some reason; cancelled_via = via }
+        {
+          t with
+          status = Cancelled;
+          closed = close ctx;
+          close_reason = Some (Text.normalize_body reason);
+          cancelled_via = via;
+        }
       in
       let tx = put tx (cancel t None) in
       Ok

@@ -30,7 +30,16 @@ let () =
     | Error (Op.Invariant _) -> true
     | _ -> false
   in
-  if State.eff st' p <> Eff.Done || got <> [ "prereq_done"; "task_ready" ] || not rejected
+  let task = State.get st' a in
+  let roundtrip =
+    match Coalesce_format.Task_file.parse ~id:a (Coalesce_format.Task_file.print task) with
+    | Ok t -> Task.equal t task
+    | Error _ -> false
+  in
+  if
+    State.eff st' p <> Eff.Done
+    || got <> [ "prereq_done"; "task_ready" ]
+    || (not rejected) || not roundtrip
   then begin
     prerr_endline ("JS smoke test failed: " ^ String.concat "," got);
     exit 1

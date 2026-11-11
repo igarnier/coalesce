@@ -1,0 +1,98 @@
+(* tasks/<xx>/<id>/task.md (SPEC §7). The id is not stored in the file: it
+   is the name of the task's directory. *)
+
+open Coalesce_core
+
+let print (t : Task.t) =
+  let open Toml_out in
+  let b = create () in
+  let ids s = List.map Id.to_string (Id.Set.elements s) in
+  str b "title" t.title;
+  str b "owner" (Handle.to_string t.owner);
+  str_opt b "parent" (Option.map Id.to_string t.parent);
+  str_list b "depends_on" (ids t.depends_on);
+  str b "status" (Task.status_to_string t.status);
+  str b "priority" (Task.priority_to_string t.priority);
+  str_list b "labels" (Task.String_set.elements t.labels);
+  Option.iter (fun d -> raw b "due" (Date.to_string d)) t.due;
+  str_opt b "acceptance" t.acceptance;
+  str_list b "watchers" (List.map Handle.to_string (Handle.Set.elements t.watchers));
+  raw b "created_at" (Timestamp.to_string t.created_at);
+  str b "created_by" (Handle.to_string t.created_by);
+  Option.iter
+    (fun (c : Task.closure) ->
+      raw b "closed_at" (Timestamp.to_string c.at);
+      str b "closed_by" (Handle.to_string c.by))
+    t.closed;
+  str_opt b "close_reason" t.close_reason;
+  str_opt b "cancelled_via" (Option.map Id.to_string t.cancelled_via);
+  str_list b "forced_over" (ids t.forced_over);
+  List.iter
+    (fun (l : Task.link) ->
+      array_section b "links";
+      str b "rel" (Task.link_rel_to_string l.rel);
+      str b "target" l.target)
+    t.links;
+  if not (Task.String_map.is_empty t.fields) then begin
+    section b "fields";
+    Task.String_map.iter (fun k v -> str b k v) t.fields
+  end;
+  Front_matter.join ~toml:(contents b) ~body:t.description
+
+let decode ~id toml body : Task.t =
+  let open Toml_in in
+  let t = table "task" (parse toml) in
+  let enum k of_string = req t k (fun k v -> check k (of_string (string_value k v))) in
+  let title = string t "title" in
+  let owner = req t "owner" handle in
+  let parent = opt t "parent" task_id in
+  let depends_on = Id.Set.of_list (list t "depends_on" task_id) in
+  let status = enum "status" Task.status_of_string in
+  let priority =
+    match find t "priority" with
+    | None -> Task.default_priority
+    | Some v -> check "priority" (Task.priority_of_string (string_value "priority" v))
+  in
+  let labels = Task.String_set.of_list (list t "labels" string_value) in
+  let due = opt t "due" date in
+  let acceptance = string_opt t "acceptance" in
+  let watchers = Handle.Set.of_list (list t "watchers" handle) in
+  let created_at = req t "created_at" timestamp in
+  let created_by = req t "created_by" handle in
+  let closed =
+    match (opt t "closed_at" timestamp, opt t "closed_by" handle) with
+    | Some at, Some by -> Some { Task.at; by }
+    | None, None -> None
+    | _ -> fail "closed_at and closed_by must be given together"
+  in
+  let close_reason = string_opt t "close_reason" in
+  let cancelled_via = opt t "cancelled_via" task_id in
+  let forced_over = Id.Set.of_list (list t "forced_over" task_id) in
+  let links =
+    List.map
+      (fun kvs ->
+        let l = table "links" kvs in
+        let rel = req l "rel" (fun k v -> check k (Task.link_rel_of_string (string_value k v))) in
+        let target = string l "target" in
+        finish l;
+        { Task.rel; target })
+      (table_list t "links")
+  in
+  let fields =
+    match find t "fields" with
+    | None -> Task.String_map.empty
+    | Some v ->
+        List.fold_left
+          (fun m (k, v) -> Task.String_map.add k (string_value ("fields." ^ k) v) m)
+          Task.String_map.empty (sub_table "fields" v)
+  in
+  finish t;
+  Task.make ~id ~title ~description:(Text.normalize_body body) ~owner ~created_at ~created_by
+    ?parent ~depends_on ~status ~priority ~labels ?due ~links ?acceptance ~watchers ~fields
+    ?closed ?close_reason ?cancelled_via ~forced_over ()
+
+let parse ~id src =
+  match Front_matter.split src with
+  | Error e -> Error e
+  | Ok (toml, body) -> (
+      match decode ~id toml body with t -> Ok t | exception Toml_in.Error e -> Error e)
