@@ -459,6 +459,28 @@ module Principal = struct
     }
 end
 
+(** A web session (§9.2, "Web sessions"): the body of POST and GET
+    /api/v1/session. The session id itself travels only in the cookie. *)
+module Session = struct
+  type t = { principal : Principal.t; csrf_token : string; expires_at : Timestamp.t }
+
+  let to_json s =
+    J.obj
+      J.
+        [
+          "principal" @: Principal.to_json s.principal;
+          "csrf_token" @: string s.csrf_token;
+          "expires_at" @: timestamp s.expires_at;
+        ]
+
+  let of_json j =
+    {
+      principal = J.req "principal" Principal.of_json j;
+      csrf_token = J.req "csrf_token" J.get_string j;
+      expires_at = J.req "expires_at" J.get_timestamp j;
+    }
+end
+
 module Member = struct
   type t = { handle : Handle.t; role : Role.t }
 

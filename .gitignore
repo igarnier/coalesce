@@ -3,3 +3,4 @@ _opam/
 *.install
 .coalesce/
 .claude/worktrees/
+compile_commands.json

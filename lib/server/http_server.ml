@@ -32,21 +32,23 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
     Every store gets a pre-receive hook running [hook_exe], the coalesce
     executable, to validate pushes (SPEC §8.4): when it is created, and when
     it is opened, which upgrades older stores and follows the executable if
-    it moves. *)
-let make_app env dd ~hook_exe =
+    it moves. Web sessions last [session_ttl] seconds; [secure_cookies] marks
+    their cookie [Secure] even without [X-Forwarded-Proto: https]. *)
+let make_app ?session_ttl ?secure_cookies env dd ~hook_exe =
   let registry =
     match Registry.load dd with
     | Some r -> r
     | None -> failwith (dd.Datadir.root ^ " is not initialized; run: coalesce admin init")
   in
   let mgr = Eio.Stdenv.process_mgr env and clock = Eio.Stdenv.clock env in
-  App.create ~dd ~registry
+  App.create ?session_ttl ?secure_cookies ~dd ~registry
     ~init_store:(fun ~git_dir project ~actor -> Store.init ~hook_exe mgr ~git_dir ~branch:"coalesce" project ~actor)
     ~open_store:(fun ~git_dir ~branch ->
       let git = Git.v mgr ~git_dir in
       Store.install_hook git ~exe:hook_exe ~branch;
       Store.open_ git ~branch)
     ~timeout:(fun secs f -> ignore (Eio.Time.with_timeout clock secs (fun () -> f (); Ok ())))
+    ()
 
 let poll_interval = 2.0
 
@@ -74,11 +76,11 @@ let listen env ~sw ~host ~port =
   let addr = `Tcp (Eio_unix.Net.Ipaddr.of_unix ip, port) in
   Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env) addr
 
-let run env ~data ~host ~port =
+let run ?secure_cookies env ~data ~host ~port =
   let dd = Datadir.v data in
   Datadir.lock dd;
   (* The hooks run this very executable (an absolute path on Linux). *)
-  let app = make_app env dd ~hook_exe:Sys.executable_name in
+  let app = make_app ?secure_cookies env dd ~hook_exe:Sys.executable_name in
   Eio.Switch.run @@ fun sw ->
   let socket = listen env ~sw ~host ~port in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> port in
@@ -100,3 +102,21 @@ let admin_init ~data ~handle ~display_name =
   let _, secret = Registry.new_token r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in
   Registry.save dd r;
   secret
+
+(** Set a human principal's password directly in a data directory (no
+    server may be running on it), and end its web sessions: for
+    [coalesce admin init --password-file] and to recover a lost password. *)
+let admin_set_password ~data ~handle password =
+  let dd = Datadir.v data in
+  Datadir.lock dd;
+  Fun.protect ~finally:(fun () -> Datadir.unlock dd) @@ fun () ->
+  let r = match Registry.load dd with Some r -> r | None -> failwith (data ^ " is not initialized") in
+  (match Handle.Map.find_opt handle r.principals with
+  | Some { kind = Human; _ } -> ()
+  | Some _ -> failwith "agents authenticate with API tokens only"
+  | None -> failwith ("no such principal " ^ Handle.to_string handle));
+  (match Password.check password with Ok () -> () | Error e -> failwith e);
+  r.passwords <- Handle.Map.add handle (Password.hash_blocking password) r.passwords;
+  Registry.save dd r;
+  let sessions = Sessions.load dd in
+  Sessions.remove_principal sessions handle

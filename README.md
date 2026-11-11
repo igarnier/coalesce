@@ -10,7 +10,10 @@ This project is tracked in coalesce itself (project `coalesce`): run
 
 ## Development setup
 
-Requirements: opam ≥ 2.1, git, node (to run the JavaScript tests).
+Requirements: opam ≥ 2.1, git, node (to run the JavaScript tests), and the
+argon2 C library, which hashes web UI passwords (Arch: `argon2`; Debian and
+Ubuntu: `libargon2-dev`; Fedora: `libargon2-devel`). The server binary links
+it dynamically, so a deployment needs it too.
 
 ```sh
 scripts/bootstrap.sh                     # local switch in ./_opam, deps, build, tests
@@ -39,7 +42,16 @@ coalesce task new -t "First task" --description "What to do"
 coalesce ready
 ```
 
-The web UI is at the server's URL: http://127.0.0.1:7777/.
+The web UI is at the server's URL: http://127.0.0.1:7777/. To log in to it,
+give yourself a password (read from a file or stdin, never from an argument),
+or pass `--password-file` to `admin init`:
+
+```sh
+coalesce password set --password-file -       # type it, then Ctrl-D
+```
+
+Behind a TLS-terminating proxy, have it send `X-Forwarded-Proto: https` or
+run `coalesce serve --secure-cookies`, so the session cookie is `Secure`.
 
 Agents get their own principal and token:
 

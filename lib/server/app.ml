@@ -15,6 +15,9 @@ type t = {
   registry : Registry.t;
   notifier : Notifier.t;
   live : Live_hub.t;  (** events for the SSE streams (Live_endpoint) *)
+  sessions : Sessions.t;  (** web sessions (§1.2) *)
+  login_limiter : Sessions.Limiter.t;
+  secure_cookies : bool;  (** always mark the session cookie [Secure] *)
   stores : (string, Store.t) Hashtbl.t;
   init_store : git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t;
   open_store : git_dir:string -> branch:string -> Store.t;
@@ -79,13 +82,16 @@ let sync_project t (project : Registry.project) =
 
 let sync_all t = List.iter (sync_project t) t.registry.projects
 
-let create ~dd ~registry ~init_store ~open_store ~timeout =
+let create ?session_ttl ?(secure_cookies = false) ~dd ~registry ~init_store ~open_store ~timeout () =
   let t =
     {
       dd;
       registry;
       notifier = Notifier.v dd;
       live = Live_hub.v ();
+      sessions = Sessions.load ?ttl:session_ttl dd;
+      login_limiter = Sessions.Limiter.v ();
+      secure_cookies;
       stores = Hashtbl.create 8;
       init_store;
       open_store;
@@ -100,7 +106,13 @@ let create ~dd ~registry ~init_store ~open_store ~timeout =
 let json ?(status = 200) ?(headers = []) j =
   { status; headers = ("content-type", "application/json") :: headers; body = J.to_string j ^ "\n" }
 
-let error_response (e : Api_error.t) = json ~status:e.status (Api_error.to_json e)
+let error_response (e : Api_error.t) =
+  let headers =
+    match (e.code, List.assoc_opt "retry_after" e.details) with
+    | "rate_limited", Some (`Int n) -> [ ("retry-after", string_of_int n) ]
+    | _ -> []
+  in
+  json ~status:e.status ~headers (Api_error.to_json e)
 
 let store_error (e : Store.error) =
   let conflict reason ?(details = []) msg =
@@ -164,14 +176,72 @@ let parse_handle s = match Handle.of_string s with Ok h -> h | Error e -> fail (
 
 (* ---------- Authentication and authorization ---------- *)
 
-let authenticate t req =
-  match req.header "authorization" with
-  | Some v when String.starts_with ~prefix:"Bearer " v -> (
+(* A request authenticates with an API token (Authorization: Bearer) or,
+   failing that, with a web session cookie (§9.2, "Web sessions"). A
+   cookie-authenticated request that is not GET or HEAD must also carry the
+   session's CSRF token in X-CSRF-Token. *)
+
+type credential = Token | Session of string  (** the session id *)
+
+let csrf_header = "x-csrf-token"
+
+let session_cookie (req : request) =
+  match req.header "cookie" with
+  | None -> None
+  | Some v ->
+      List.find_map
+        (fun kv ->
+          match String.index_opt kv '=' with
+          | Some i when String.trim (String.sub kv 0 i) = Sessions.cookie_name ->
+              Some (String.trim (String.sub kv (i + 1) (String.length kv - i - 1)))
+          | _ -> None)
+        (String.split_on_char ';' v)
+
+let active_principal t h =
+  match Handle.Map.find_opt h t.registry.principals with
+  | Some (p : Principal.t) when not p.disabled -> Some p
+  | _ -> None
+
+(* The live session [id] and its principal, if still enabled. *)
+let find_session t id =
+  match Sessions.find t.sessions id with
+  | Some s -> Option.map (fun p -> (s, p)) (active_principal t s.principal)
+  | None -> None
+
+let equal_constant_time a b =
+  String.length a = String.length b
+  &&
+  let d = ref 0 in
+  String.iteri (fun i c -> d := !d lor (Char.code c lxor Char.code b.[i])) a;
+  !d = 0
+
+let check_csrf (req : request) id =
+  match req.meth with
+  | `GET | `HEAD -> ()
+  | _ -> (
+      match req.header csrf_header with
+      | Some tok when equal_constant_time (String.trim tok) (Sessions.csrf_token id) -> ()
+      | _ ->
+          fail
+            (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "csrf") ]
+               "missing or wrong X-CSRF-Token header (required with a session cookie)"))
+
+let authenticate_with t req =
+  match (req.header "authorization", session_cookie req) with
+  | Some v, _ when String.starts_with ~prefix:"Bearer " v -> (
       let secret = String.trim (String.sub v 7 (String.length v - 7)) in
       match Registry.authenticate t.registry ~now:(Store.now ()) secret with
-      | Some p -> p
+      | Some p -> (p, Token)
       | None -> fail (Api_error.unauthenticated "invalid or expired token"))
-  | _ -> fail (Api_error.unauthenticated "missing bearer token")
+  | _, Some id -> (
+      match find_session t id with
+      | Some (_, p) ->
+          check_csrf req id;
+          (p, Session id)
+      | None -> fail (Api_error.unauthenticated "invalid or expired session"))
+  | _ -> fail (Api_error.unauthenticated "missing bearer token or session cookie")
+
+let authenticate t req = fst (authenticate_with t req)
 
 let project_for t (caller : Principal.t) pid ~required =
   match Registry.find_project t.registry pid with
@@ -449,12 +519,124 @@ let handle_project t (req : request) caller pid rest =
       task_action t req caller p store (task_or_404 (Store.snapshot store) (parse_id id)) action
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
+(* ---------- Web sessions and passwords (§1.2) ---------- *)
+
+let rate_limited secs =
+  Api_error.make 429 "rate_limited" ~details:[ ("retry_after", J.int secs) ] "too many failed attempts; retry later"
+
+(* Behind a TLS-terminating proxy that says so, the cookie is [Secure]. *)
+let forwarded_https (req : request) =
+  let first s = String.trim (List.hd (String.split_on_char ',' s)) in
+  (match req.header "x-forwarded-proto" with
+  | Some p -> String.lowercase_ascii (first p) = "https"
+  | None -> false)
+  ||
+  match req.header "forwarded" with
+  | Some f ->
+      List.exists
+        (fun kv -> String.trim kv = "proto=https")
+        (String.split_on_char ';' (String.lowercase_ascii (first f)))
+  | None -> false
+
+let session_cookie_header t req ~value ~max_age =
+  ( "set-cookie",
+    Printf.sprintf "%s=%s; Path=/api; Max-Age=%d; HttpOnly; SameSite=Strict%s" Sessions.cookie_name value max_age
+      (if t.secure_cookies || forwarded_https req then "; Secure" else "") )
+
+let session_body (s : Sessions.session) id principal =
+  Session.to_json { principal; csrf_token = Sessions.csrf_token id; expires_at = s.expires_at }
+
+(* Check [password] against [p]'s hash, within the failed-attempt limit for
+   [key]. An unknown handle, or one without a password, costs a verification
+   too, so that timing does not tell them apart. *)
+let check_password t ~key (p : Principal.t option) password =
+  Option.iter (fun secs -> fail (rate_limited secs)) (Sessions.Limiter.retry_after t.login_limiter key);
+  let encoded = Option.bind p (fun (p : Principal.t) -> Handle.Map.find_opt p.handle t.registry.passwords) in
+  let ok =
+    String.length password <= Password.max_length
+    &&
+    match encoded with
+    | Some encoded -> Password.verify ~encoded password
+    | None ->
+        ignore (Password.verify ~encoded:(Password.dummy ()) password);
+        false
+  in
+  if ok then Sessions.Limiter.succeeded t.login_limiter key else Sessions.Limiter.failed t.login_limiter key;
+  ok
+
+let current_session t req =
+  match session_cookie req with
+  | None -> fail (Api_error.unauthenticated "no session cookie")
+  | Some id -> (
+      match find_session t id with
+      | Some (s, p) -> (id, s, p)
+      | None -> fail (Api_error.unauthenticated "invalid or expired session"))
+
+let handle_session t (req : request) =
+  match req.meth with
+  | `POST ->
+      let handle, password =
+        decode_body req (fun j -> (J.req "handle" J.get_string j, J.req "password" J.get_string j))
+      in
+      let principal =
+        match Handle.of_string handle with
+        | Ok h -> (
+            match active_principal t h with Some ({ kind = Human; _ } as p) -> Some p | _ -> None)
+        | Error _ -> None
+      in
+      if not (check_password t ~key:handle principal password) then
+        fail (Api_error.unauthenticated "wrong handle or password");
+      let p = Option.get principal in
+      (* A new id at every login; the browser's previous session ends. *)
+      Option.iter (Sessions.remove t.sessions) (session_cookie req);
+      let s, id = Sessions.create t.sessions p.handle in
+      json ~status:201
+        ~headers:[ session_cookie_header t req ~value:id ~max_age:(int_of_float t.sessions.ttl) ]
+        (session_body s id p)
+  | `GET ->
+      let id, s, p = current_session t req in
+      json (session_body s id p)
+  | `DELETE ->
+      let id, _, _ = current_session t req in
+      check_csrf req id;
+      Sessions.remove t.sessions id;
+      json ~headers:[ session_cookie_header t req ~value:"" ~max_age:0 ] (`Assoc [])
+  | _ -> fail (Api_error.not_found "no such endpoint")
+
+let set_password t (req : request) ~via (caller : Principal.t) h =
+  require_self_or_admin caller h;
+  let target =
+    match Handle.Map.find_opt h t.registry.principals with
+    | Some p -> p
+    | None -> fail (Api_error.not_found "no such principal")
+  in
+  if target.kind <> Human then fail (Api_error.bad_request "agents authenticate with API tokens only");
+  let password, current =
+    decode_body req (fun j -> (J.req "password" J.get_string j, J.opt_field "current_password" J.get_string j))
+  in
+  (match Password.check password with Error e -> fail (Api_error.bad_request ~field:"password" e) | Ok () -> ());
+  (* From a web session, one's own password changes only with the current one. *)
+  (match via with
+  | Session _ when Handle.equal caller.handle h ->
+      let current = Option.value current ~default:"" in
+      if not (check_password t ~key:(Handle.to_string h) (Some target) current) then
+        fail
+          (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "current_password") ]
+             "wrong or missing current_password")
+  | _ -> ());
+  let encoded = Password.hash password in
+  t.registry.passwords <- Handle.Map.add h encoded t.registry.passwords;
+  Registry.save t.dd t.registry;
+  (* The principal's other sessions end. *)
+  Sessions.remove_principal ?except:(match via with Session id -> Some id | Token -> None) t.sessions h;
+  json (`Assoc [])
+
 let project_entry t caller (p : Registry.project) =
   match Registry.role t.registry caller p with
   | Some role -> Some (J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json role ])
   | None -> None
 
-let handle_v1 t (req : request) caller rest =
+let handle_v1 t (req : request) ~via caller rest =
   match (req.meth, rest) with
   | `GET, [ "whoami" ] -> json (Principal.to_json caller)
   | `GET, [ "projects" ] -> json (`List (List.filter_map (project_entry t caller) t.registry.projects))
@@ -546,6 +728,7 @@ let handle_v1 t (req : request) caller rest =
       let tok, secret = Registry.new_token t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
       Registry.save t.dd t.registry;
       json ~status:201 (J.obj J.[ "id" @: string tok.id; "token" @: string secret ])
+  | `PUT, [ "principals"; h; "password" ] -> set_password t req ~via caller (parse_handle h)
   | `DELETE, [ "principals"; h; "tokens"; tid ] ->
       let h = parse_handle h in
       require_self_or_admin caller h;
@@ -562,9 +745,10 @@ let handle t (req : request) =
     match req.path with
     | [ "api" ] when req.meth = `GET ->
         json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version ])
+    | [ "api"; "v1"; "session" ] -> handle_session t req
     | "api" :: "v1" :: rest ->
-        let caller = authenticate t req in
-        handle_v1 t req caller rest
+        let caller, via = authenticate_with t req in
+        handle_v1 t req ~via caller rest
     | "api" :: _ -> error_response (Api_error.not_found "no such endpoint")
     | path ->
         (* The web UI (§9.2, "Web UI"). *)

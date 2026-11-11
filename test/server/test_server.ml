@@ -506,6 +506,209 @@ let test_web_ui () =
   check_status "POST /" 405 post;
   Alcotest.(check (option string)) "Allow" (Some "GET") ((fun (_, h, _) -> h "allow") post)
 
+(* ---------- Web sessions (SPEC §1.2, §9.2 "Web sessions") ---------- *)
+
+(* A browser-like request: raw headers and body, the response's headers. *)
+let request ~sw ?(meth = `GET) ?(headers = []) ?body url =
+  let http = Cohttp_eio.Client.make ~https:None (Eio.Stdenv.net (env ())) in
+  let body = Option.map Cohttp_eio.Body.of_string body in
+  let resp, rbody =
+    Cohttp_eio.Client.call http ~sw ~headers:(Http.Header.of_list headers) ?body meth (Uri.of_string url)
+  in
+  let content = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:max_int in
+  (Http.Status.to_int (Http.Response.status resp), Http.Header.get (Http.Response.headers resp), content)
+
+let status_is what expected (status, _, body) = Alcotest.(check int) (what ^ ": " ^ String.trim body) expected status
+
+let login ~sw ~server ?(headers = []) who password =
+  request ~sw ~meth:`POST
+    ~headers:(("content-type", "application/json") :: headers)
+    ~body:(J.to_string (J.obj J.[ "handle" @: string who; "password" @: string password ]))
+    (server ^ "/api/v1/session")
+
+(* A logged-in browser: its cookie (name=value) and CSRF token. *)
+type browser = { cookie : string; csrf : string }
+
+let web_login ~sw ~server ?headers handle password =
+  let ((_, header, body) as r) = login ~sw ~server ?headers handle password in
+  status_is "login" 201 r;
+  let set_cookie = Option.get (header "set-cookie") in
+  let session = Result.get_ok (J.decode V1.Session.of_json body) in
+  ({ cookie = List.hd (String.split_on_char ';' set_cookie); csrf = session.csrf_token }, session, set_cookie)
+
+let web ~sw ~server ?(csrf = true) ?meth ?body b path =
+  let headers =
+    (("cookie", b.cookie) :: (if csrf then [ ("x-csrf-token", b.csrf) ] else []))
+    @ match body with Some _ -> [ ("content-type", "application/json") ] | None -> []
+  in
+  request ~sw ?meth ~headers ?body (server ^ "/api/v1/" ^ path)
+
+let new_task_body = {|{"title": "From the browser", "description": "Made with a session cookie"}|}
+
+let read_file path = In_channel.with_open_bin path In_channel.input_all
+
+let test_web_sessions () =
+  with_server @@ fun ~sw ~server ~token ~data ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let pw = "correct horse battery" in
+  (* Passwords: humans only, one's own or anyone's as a server admin. *)
+  expect_api 400 (C.set_password admin ilias "short");
+  expect_api 400 (C.set_password admin bob "agents have none");
+  expect_api 403 (C.set_password bob_c ilias "not yours to set");
+  ok (C.set_password admin ilias pw);
+  let registry = read_file (Filename.concat data "registry.json") in
+  Alcotest.(check bool) "argon2id hash stored" true (contains registry "$argon2id$v=19$");
+  Alcotest.(check bool) "password not stored" false (contains registry pw);
+  (* Failed logins look alike. *)
+  status_is "wrong password" 401 (login ~sw ~server "ilias" "wrong password");
+  status_is "unknown handle" 401 (login ~sw ~server "nobody" pw);
+  status_is "agent" 401 (login ~sw ~server "bob" pw);
+  status_is "malformed" 400
+    (request ~sw ~meth:`POST ~body:"{}" ~headers:[ ("content-type", "application/json") ] (server ^ "/api/v1/session"));
+  (* Login: the cookie's flags, and the session in the body. *)
+  let b, session, set_cookie = web_login ~sw ~server "ilias" pw in
+  Alcotest.(check string) "principal" "ilias" (Handle.to_string session.principal.handle);
+  List.iter
+    (fun flag -> Alcotest.(check bool) ("cookie has " ^ flag) true (contains set_cookie flag))
+    [ "coalesce_session=cos_"; "; HttpOnly"; "; SameSite=Strict"; "; Path=/api"; "; Max-Age=604800" ];
+  Alcotest.(check bool) "not Secure over http" false (contains set_cookie "Secure");
+  let id = String.sub b.cookie (String.length "coalesce_session=") (String.length b.cookie - String.length "coalesce_session=") in
+  Alcotest.(check bool) "session id not stored" false (contains (read_file (Filename.concat data "sessions.json")) id);
+  (* Behind a TLS proxy, the cookie is Secure. *)
+  let _, _, secure = web_login ~sw ~server ~headers:[ ("x-forwarded-proto", "https") ] "ilias" pw in
+  Alcotest.(check bool) "Secure behind https" true (contains secure "; Secure");
+  (* The cookie authenticates reads, with no CSRF token needed. *)
+  let ((_, _, me) as r) = web ~sw ~server ~csrf:false b "whoami" in
+  status_is "whoami by cookie" 200 r;
+  Alcotest.(check bool) "whoami is ilias" true (contains me {|"handle":"ilias"|});
+  let ((_, _, current) as r) = web ~sw ~server ~csrf:false b "session" in
+  status_is "GET session" 200 r;
+  Alcotest.(check string) "same CSRF token" b.csrf (Result.get_ok (J.decode V1.Session.of_json current)).csrf_token;
+  status_is "GET session without cookie" 401 (request ~sw (server ^ "/api/v1/session"));
+  status_is "no credentials" 401 (request ~sw (server ^ "/api/v1/whoami"));
+  status_is "unknown session" 401
+    (request ~sw ~headers:[ ("cookie", "coalesce_session=cos_forged") ] (server ^ "/api/v1/whoami"));
+  (* Writes need the CSRF token. *)
+  let ((_, _, body) as r) = web ~sw ~server ~csrf:false ~meth:`POST ~body:new_task_body b "projects/demo/tasks" in
+  status_is "write without CSRF token" 403 r;
+  Alcotest.(check bool) "reason csrf" true (contains body {|"reason":"csrf"|});
+  status_is "write with a wrong CSRF token" 403
+    (request ~sw ~meth:`POST ~body:new_task_body
+       ~headers:[ ("cookie", b.cookie); ("x-csrf-token", String.make 64 '0'); ("content-type", "application/json") ]
+       (server ^ "/api/v1/projects/demo/tasks"));
+  let ((_, _, created) as r) = web ~sw ~server ~meth:`POST ~body:new_task_body b "projects/demo/tasks" in
+  status_is "write with the CSRF token" 200 r;
+  Alcotest.(check bool) "created by ilias" true (contains created {|"created_by":"ilias"|});
+  (* The live stream, with the cookie only (as EventSource does). Logging out
+     ends it. *)
+  Eio.Switch.run (fun sw ->
+      let http = Cohttp_eio.Client.make ~https:None (Eio.Stdenv.net (env ())) in
+      let resp, stream =
+        Cohttp_eio.Client.call http ~sw
+          ~headers:(Http.Header.of_list [ ("cookie", b.cookie); ("accept", "text/event-stream") ])
+          `GET
+          (Uri.of_string (server ^ "/api/v1/events"))
+      in
+      Alcotest.(check int) "events by cookie" 200 (Http.Status.to_int (Http.Response.status resp));
+      let buf = Buffer.create 256 and chunk = Cstruct.create 4096 in
+      let read () =
+        match Eio.Flow.single_read stream chunk with
+        | n ->
+            Buffer.add_string buf (Cstruct.to_string ~len:n chunk);
+            true
+        | exception End_of_file -> false
+      in
+      let within what f =
+        match Eio.Time.with_timeout (Eio.Stdenv.clock (env ())) 5. (fun () -> Ok (f ())) with
+        | Ok () -> ()
+        | Error `Timeout -> Alcotest.failf "%s: timed out" what
+      in
+      within "hello" (fun () ->
+          while (not (contains (Buffer.contents buf) "event: hello")) && read () do
+            ()
+          done);
+      Alcotest.(check bool) "hello received" true (contains (Buffer.contents buf) "event: hello");
+      status_is "logout without CSRF token" 403 (web ~sw ~server ~csrf:false ~meth:`DELETE b "session");
+      let ((_, header, _) as r) = web ~sw ~server ~meth:`DELETE b "session" in
+      status_is "logout" 200 r;
+      Alcotest.(check bool) "cookie cleared" true (contains (Option.get (header "set-cookie")) "Max-Age=0");
+      within "end of stream" (fun () -> while read () do () done));
+  status_is "after logout" 401 (web ~sw ~server ~csrf:false b "whoami");
+  status_is "events after logout" 401 (web ~sw ~server ~csrf:false b "events");
+  (* Expiry. *)
+  let b, _, _ = web_login ~sw ~server "ilias" pw in
+  status_is "fresh session" 200 (web ~sw ~server b "whoami");
+  let app = Option.get !app_ref in
+  app.sessions.sessions <-
+    List.map
+      (fun (s : Sessions.session) -> { s with expires_at = Timestamp.of_string_exn "2026-01-01T00:00:00Z" })
+      app.sessions.sessions;
+  status_is "expired session" 401 (web ~sw ~server b "whoami");
+  (* Bearer tokens need no CSRF token, cookie or not. *)
+  ignore (create admin "By token")
+
+let test_password_change () =
+  with_server @@ fun ~sw ~server ~token ~data ->
+  let admin, _ = setup ~sw ~server ~token in
+  let pw1 = "first password" and pw2 = "second password" and pw3 = "third password" in
+  ok (C.set_password admin ilias pw1);
+  let b1, _, _ = web_login ~sw ~server "ilias" pw1 in
+  let b2, _, _ = web_login ~sw ~server "ilias" pw1 in
+  let change ?current b password =
+    web ~sw ~server ~meth:`PUT b "principals/ilias/password"
+      ~body:(J.to_string (J.obj J.[ "password" @: string password; opt "current_password" string current ]))
+  in
+  (* From a session, the current password is required. *)
+  let ((_, _, body) as r) = change b1 pw2 in
+  status_is "without current password" 403 r;
+  Alcotest.(check bool) "reason" true (contains body {|"reason":"current_password"|});
+  status_is "wrong current password" 403 (change ~current:"not it at all" b1 pw2);
+  status_is "with current password" 200 (change ~current:pw1 b1 pw2);
+  (* The other sessions end; this one goes on. *)
+  status_is "this session" 200 (web ~sw ~server b1 "whoami");
+  status_is "other session" 401 (web ~sw ~server b2 "whoami");
+  status_is "old password" 401 (login ~sw ~server "ilias" pw1);
+  let b3, _, _ = web_login ~sw ~server "ilias" pw2 in
+  (* With a token, no current password; every session ends. *)
+  ok (C.set_password admin ilias pw3);
+  status_is "session after a token change" 401 (web ~sw ~server b1 "whoami");
+  status_is "other session after a token change" 401 (web ~sw ~server b3 "whoami");
+  ignore (web_login ~sw ~server "ilias" pw3);
+  Alcotest.(check bool) "sessions.json written" true (Sys.file_exists (Filename.concat data "sessions.json"))
+
+let test_session_restart () =
+  let data = Filename.concat (Filename.temp_dir "coalesce-server" "") "data" in
+  Fun.protect ~finally:(fun () -> rm_rf (Filename.dirname data)) @@ fun () ->
+  let pw = "persistent password" in
+  let b =
+    with_server ~data @@ fun ~sw ~server ~token ~data:_ ->
+    let admin = client ~sw ~server (Option.get token) in
+    ok (C.set_password admin ilias pw);
+    let b, _, _ = web_login ~sw ~server "ilias" pw in
+    b
+  in
+  with_server ~data @@ fun ~sw ~server ~token:_ ~data:_ ->
+  status_is "session after restart" 200 (web ~sw ~server b "whoami");
+  status_is "write after restart" 201 (web ~sw ~server ~meth:`POST ~body:{|{"id": "demo", "name": "Demo"}|} b "projects")
+
+let test_login_rate_limit () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  let carol = h "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ~display_name:"Carol" ()));
+  ok (C.set_password admin carol "carol's password");
+  ok (C.set_password admin ilias "ilias's password");
+  for i = 1 to Sessions.Limiter.max_failures do
+    status_is (Printf.sprintf "failure %d" i) 401 (login ~sw ~server "carol" "guess")
+  done;
+  (* Even the right password is refused now, without being checked. *)
+  let ((_, header, body) as r) = login ~sw ~server "carol" "carol's password" in
+  status_is "limited" 429 r;
+  Alcotest.(check bool) "code" true (contains body {|"code":"rate_limited"|});
+  Alcotest.(check bool) "Retry-After" true (Option.is_some (header "retry-after"));
+  (* Other handles are not affected. *)
+  ignore (web_login ~sw ~server "ilias" "ilias's password")
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -524,5 +727,9 @@ let () =
           Alcotest.test_case "web UI" `Quick test_web_ui;
           Alcotest.test_case "SSE decoder" `Quick test_sse_decoder;
           Alcotest.test_case "live events" `Quick test_live_events;
+          Alcotest.test_case "web sessions" `Quick test_web_sessions;
+          Alcotest.test_case "password change" `Quick test_password_change;
+          Alcotest.test_case "sessions survive a restart" `Quick test_session_restart;
+          Alcotest.test_case "failed login limit" `Quick test_login_rate_limit;
         ] );
     ]

@@ -7,7 +7,8 @@
 #   scripts/bootstrap.sh            # versions from coalesce.opam.locked if present
 #   UNLOCKED=1 scripts/bootstrap.sh # latest versions allowed by coalesce.opam
 #
-# System requirements: opam >= 2.1, git, node (JS tests).
+# System requirements: opam >= 2.1, git, node (JS tests), libargon2 (with
+# its headers: Debian libargon2-dev, Arch argon2).
 set -eu
 
 cd "$(dirname "$0")/.."

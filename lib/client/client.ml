@@ -321,3 +321,10 @@ let create_token t h ?name ?expires_at () =
     (fun j -> (J.req "id" J.get_string j, J.req "token" J.get_string j))
 
 let revoke_token t h tid = call t `DELETE [ "principals"; h_s h; "tokens"; tid ] ignore_body
+
+(** Set [h]'s password (SPEC §1.2): one's own, or anyone's as a server
+    admin. [current] is only required from a web session. *)
+let set_password t h ?current password =
+  call t `PUT [ "principals"; h_s h; "password" ]
+    ~body:(J.to_string (J.obj J.[ "password" @: string password; opt "current_password" string current ]))
+    ignore_body

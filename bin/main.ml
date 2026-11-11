@@ -333,6 +333,33 @@ let token_cmds =
   in
   Cmd.group (Cmd.info "token" ~doc:"Manage API tokens.") [ ls; create; revoke ]
 
+(* A password is never an argument (argv is visible to other users): it is
+   read from a file or stdin, without one trailing newline. *)
+let read_password file =
+  let s = read_text file in
+  let drop n = String.sub s 0 (String.length s - n) in
+  if String.ends_with ~suffix:"\r\n" s then drop 2 else if String.ends_with ~suffix:"\n" s then drop 1 else s
+
+let password_file_t ~required =
+  let doc = "Read the password from $(docv) ($(b,-) for stdin); one trailing newline is ignored." in
+  let i = Arg.info [ "password-file" ] ~docv:"FILE" ~doc in
+  if required then Term.map Option.some Arg.(required & opt (some string) None i)
+  else Arg.(value & opt (some string) None i)
+
+let password_cmds =
+  let set =
+    cmd "set" ~doc:"Set your password for the web UI, or another human's (server admins)."
+    @@ let+ c = common
+       and+ h = Arg.(value & opt (some string) None & info [ "for" ] ~docv:"HANDLE" ~doc:"Principal (default: yourself).")
+       and+ file = password_file_t ~required:true in
+       run @@ fun () ->
+       let password = read_password (Option.get file) in
+       with_client c (fun client ->
+           let who = match h with Some h -> parse_handle h | None -> me client in
+           ok (C.set_password client who password))
+  in
+  Cmd.group (Cmd.info "password" ~doc:"Manage web UI passwords (SPEC §1.2).") [ set ]
+
 (* ---------- tasks ---------- *)
 
 let task_new =
@@ -713,7 +740,15 @@ let data_t = Arg.(required & opt (some string) None & info [ "data" ] ~docv:"DIR
 let serve =
   cmd "serve" ~doc:"Run the server."
   @@ let+ data = data_t
-     and+ listen = Arg.(value & opt string "127.0.0.1:7777" & info [ "listen" ] ~docv:"HOST:PORT") in
+     and+ listen = Arg.(value & opt string "127.0.0.1:7777" & info [ "listen" ] ~docv:"HOST:PORT")
+     and+ secure_cookies =
+       Arg.(
+         value & flag
+         & info [ "secure-cookies" ]
+             ~doc:
+               "Always mark the session cookie $(b,Secure), for a server reached over https (by default, only \
+                when the request says $(b,X-Forwarded-Proto: https)).")
+     in
      run @@ fun () ->
      let host, port =
        match String.rindex_opt listen ':' with
@@ -724,7 +759,7 @@ let serve =
              | None -> usage "invalid port in %s" listen ))
        | None -> usage "expected HOST:PORT"
      in
-     try Eio_main.run (fun env -> Coalesce_server.Http_server.run env ~data ~host ~port)
+     try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies env ~data ~host ~port)
      with Coalesce_server.Datadir.Locked m -> die 1 "%s" m
 
 let admin_cmds =
@@ -732,10 +767,28 @@ let admin_cmds =
     cmd "init" ~doc:"Create a data directory and its first server admin; prints an API token."
     @@ let+ data = data_t
        and+ h = Arg.(required & opt (some string) None & info [ "handle" ] ~docv:"HANDLE")
-       and+ name = Arg.(value & opt string "" & info [ "name" ] ~docv:"NAME") in
+       and+ name = Arg.(value & opt string "" & info [ "name" ] ~docv:"NAME")
+       and+ file = password_file_t ~required:false in
        run @@ fun () ->
-       let secret = Coalesce_server.Http_server.admin_init ~data ~handle:(parse_handle h) ~display_name:name in
+       let handle = parse_handle h in
+       let password = Option.map read_password file in
+       Option.iter
+         (fun p -> match Coalesce_server.Password.check p with Ok () -> () | Error e -> usage "%s" e)
+         password;
+       let secret = Coalesce_server.Http_server.admin_init ~data ~handle ~display_name:name in
+       Option.iter (Coalesce_server.Http_server.admin_set_password ~data ~handle) password;
        print_endline secret
+  in
+  let password =
+    cmd "password"
+      ~doc:
+        "Set a human principal's web UI password directly in the data directory, and end its web sessions (to \
+         recover a lost password; the server must be stopped)."
+    @@ let+ data = data_t
+       and+ h = Arg.(required & opt (some string) None & info [ "handle" ] ~docv:"HANDLE")
+       and+ file = password_file_t ~required:true in
+       run @@ fun () ->
+       Coalesce_server.Http_server.admin_set_password ~data ~handle:(parse_handle h) (read_password (Option.get file))
   in
   let validate =
     cmd "validate" ~doc:"Check a project's store for problems (SPEC §8.4); exit code 5 if any."
@@ -772,14 +825,14 @@ let admin_cmds =
            List.iter (fun r -> prerr_endline ("  " ^ r)) reasons;
            raise (Exit_with 5)
   in
-  Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; validate; pre_receive ]
+  Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; password; validate; pre_receive ]
 
 let main =
   Cmd.group
     (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
     [
-      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; task_cmds; dep_cmds; ready; log;
+      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; log;
       post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
     ]
 

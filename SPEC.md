@@ -44,14 +44,14 @@ Principals belong to the server, not to a project. A principal has:
 - `disabled`: boolean.
 
 ### 1.2 Credentials
-- **Humans:** password, hashed with argon2id. A login creates a web session: a cookie that is HttpOnly and SameSite=Strict, with CSRF protection on mutating requests. OIDC/SSO is planned for later; see §11.
+- **Humans:** password, hashed with argon2id. A login creates a web session: a cookie that is HttpOnly and SameSite=Strict, with CSRF protection on mutating requests (§9.2, *Web sessions*). Humans may also use API tokens, for the CLI. OIDC/SSO is planned for later; see §11.
 - **API tokens:**
   - 256 random bits, shown once at creation and stored hashed.
   - Each token belongs to one principal.
   - Optional: an expiry, a restriction to a set of projects, and a role cap.
   - Agents authenticate with tokens only.
 - **TLS:** multi-user deployments are expected to run behind TLS. The server terminates TLS itself or sits behind a reverse proxy.
-- **Bootstrap:** `coalesce admin init` creates the first server-admin principal and prints a token.
+- **Bootstrap:** `coalesce admin init` creates the first server-admin principal and prints a token. With `--password-file`, it also sets that principal's password.
 
 ### 1.3 Authorization
 - A principal holds one **project role**: `viewer < member < admin`.
@@ -426,8 +426,11 @@ validated like any other write. This is the only way to un-cancel a task.
 - Request and response bodies are JSON (`Content-Type: application/json`),
   except artifact contents, which are raw bytes.
 - **Authentication:** `Authorization: Bearer <token>` on every request except
-  `GET /api`. Missing or unknown token: `401 unauthenticated`. Tokens are
-  never accepted in the URL, not even for the event stream (*Live updates*).
+  `GET /api` and `POST /api/v1/session`. Missing or unknown token:
+  `401 unauthenticated`. Tokens are never accepted in the URL, not even for
+  the event stream (*Live updates*). A web session cookie is accepted
+  instead of the token, with a CSRF token on mutating requests (*Web
+  sessions*).
 - **Absent vs null:** optional fields are omitted when absent in responses;
   requests accept either omission or `null`.
 - `{p}` is a project id, `{id}` a full task id, `{h}` a handle.
@@ -446,12 +449,13 @@ is extensible.
 |---|---|---|---|
 | 400 | `bad_request` | Malformed request, invalid field, not a member (§1.3) | `field` |
 | 401 | `unauthenticated` | Missing, unknown, expired or disabled token | |
-| 403 | `forbidden` | Role too low (§1.3) | `required_role` |
+| 403 | `forbidden` | Role too low (§1.3); CSRF token missing or wrong; wrong current password (*Web sessions*) | `required_role`; `reason`: `csrf`, `current_password` |
 | 404 | `not_found` | Unknown project, task, entry target, artifact, principal | |
 | 409 | `conflict` | Operation precondition failed (§4) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`; `owner`, `unsatisfied: [{id, state}]` |
 | 412 | `precondition_failed` | `If-Match` does not match | `etag` (current) |
 | 422 | `invariant_violation` | The write would break an invariant (§3.6) | `violations: [{invariant, code, message}]` |
 | 423 | `read_only` | The store has problems (§8.4) | `problems: [string]` |
+| 429 | `rate_limited` | Too many failed password checks (*Web sessions*); also a `Retry-After` header | `retry_after` (seconds) |
 | 503 | `busy` | Lost the compare-and-swap race repeatedly (§8.2) | |
 
 #### Representations
@@ -491,6 +495,9 @@ chronological order.
 **Principal**: `{"handle", "kind", "display_name", "sponsor", "disabled",
 "server_admin"}`. **Member**: `{"handle", "role"}`.
 
+**Session**: `{"principal": Principal, "csrf_token", "expires_at"}` (*Web
+sessions*).
+
 #### Live updates (SSE)
 `GET /api/v1/events` answers `200` with `Content-Type: text/event-stream`
 and keeps the response open: a stream of server-sent events (the WHATWG
@@ -499,12 +506,13 @@ and keeps the response open: a stream of server-sent events (the WHATWG
   it, the stream covers every project the caller belongs to (any role). An
   unknown project, or one the caller does not belong to, fails the request
   with `404 not_found` before the stream starts.
-- **Authentication:** the `Authorization` header, as everywhere (and, once
-  web sessions exist (§1.2), the session cookie). A token in the query string
-  is not accepted: URLs end up in access logs, proxy logs and browser
-  history. The browser's `EventSource` cannot send headers, so until session
-  cookies exist a web client reads the stream with `fetch()` and a streaming
-  response body. The framing decoder is in `coalesce.api` (§12.2).
+- **Authentication:** the `Authorization` header or the session cookie, as
+  everywhere. A token in the query string is not accepted: URLs end up in
+  access logs, proxy logs and browser history. The browser's `EventSource`
+  cannot send headers but sends the cookie: the web UI uses
+  `new EventSource("/api/v1/events")` once logged in (*Web sessions*). Other
+  clients read the stream with a streaming HTTP response; the framing
+  decoder is in `coalesce.api` (§12.2).
 - **Events.** Each has an `event:` name and one `data:` line holding a JSON
   object. Event names are *extensible*: clients ignore names they do not
   know. No `id:` is sent and `Last-Event-ID` is ignored.
@@ -524,8 +532,9 @@ and keeps the response open: a stream of server-sent events (the WHATWG
   notifications.
 - **Filtering:** only notifications addressed to the caller, and only
   revisions of projects in scope that the caller belongs to at the time of
-  the event. If the token is revoked or expires, or the principal is
-  disabled, the server ends the stream (at the latest at the next keep-alive).
+  the event. If the token is revoked or expires, the session ends (logout,
+  expiry, password change), or the principal is disabled, the server ends
+  the stream (at the latest at the next keep-alive).
 - **Keep-alive:** after 15 seconds without an event, the server sends a
   comment line (`: keep-alive`). Clients and proxies must not time out
   sooner.
@@ -535,12 +544,81 @@ and keeps the response open: a stream of server-sent events (the WHATWG
   server may also end a stream that falls too far behind; the client then
   reconnects.
 
+#### Web sessions
+Humans use the web UI with a password (§1.2) and a session cookie instead of
+an API token. The CLI and agents keep using tokens. The contract for the
+page, served from the same origin (*Web UI* below):
+
+1. **At load,** `GET /api/v1/session`: `200` with a Session if the browser
+   holds a live session cookie, otherwise `401` (show the login form).
+2. **Login:** `POST /api/v1/session` with `{"handle", "password"}` (no
+   authentication). On success: `201`, a Session, and
+   `Set-Cookie: coalesce_session=<id>; Path=/api; Max-Age=<lifetime>; HttpOnly; SameSite=Strict`
+   (plus `; Secure`, see below). Every failure (unknown handle, agent,
+   disabled principal, no password set, wrong password) is the same
+   `401 unauthenticated`. A login that carries a session cookie ends that
+   older session.
+3. **Requests:** the browser sends the cookie by itself on same-origin
+   requests under `/api` (`fetch()`'s default `credentials: "same-origin"`,
+   and `new EventSource("/api/v1/events")`). Every endpoint accepts it in
+   place of the bearer token. If a request has an `Authorization: Bearer`
+   header, the cookie is ignored. An unknown or expired session:
+   `401 unauthenticated`, after which the page shows the login form again.
+4. **CSRF:** a cookie-authenticated request whose method is not `GET` or
+   `HEAD` must carry `X-CSRF-Token: <csrf_token>`, the `csrf_token` of the
+   Session; otherwise `403 forbidden` with `reason: csrf`. The token is
+   fixed for the session's lifetime: the page keeps it in memory and, after
+   a reload, gets it again with `GET /api/v1/session`. Bearer-authenticated
+   requests need none. With SameSite=Strict and no CORS headers (another
+   origin cannot send a custom header without a preflight, which fails),
+   this is the whole defence: the `Origin` header is not checked.
+5. **Logout:** `DELETE /api/v1/session` (cookie and CSRF token): `200 {}`,
+   with a `Set-Cookie` that clears the cookie (`Max-Age=0`). The session's
+   event streams end (*Live updates*).
+
+- **Lifetime:** 7 days from login, not extended by use.
+- **`Secure`:** the cookie is `Secure` when the login request has
+  `X-Forwarded-Proto: https` or `Forwarded: proto=https` (set by a
+  TLS-terminating proxy, §1.2), and always with `coalesce serve
+  --secure-cookies`. Over plain http (localhost) it is not, as the browser
+  would then never send it back. Trusting the header is safe: it can only
+  add the flag.
+- **Passwords:** `PUT /api/v1/principals/{h}/password` with
+  `{"password", "current_password"}` sets a human's password (agents: `400`;
+  8 to 1024 bytes). The principal itself may set its own, a server admin
+  anyone's. From a web session, changing one's own password requires
+  `current_password` (otherwise `403 forbidden`, `reason: current_password`);
+  with a token it is not needed. A new password ends the principal's other
+  sessions (every session, when set with a token or by someone else).
+  Locally, with the server stopped: `coalesce admin password` (§10.1).
+  Hashes are argon2id PHC strings (`$argon2id$v=19$m=19456,t=2,p=1$…`, a
+  16-byte random salt), kept in `registry.json` (§9.3); the parameters can
+  be raised later without invalidating stored hashes.
+- **Failed attempts:** at most 5 failed password checks (logins and
+  `current_password` checks) per handle within 15 minutes. Beyond that, the
+  attempt fails with `429 rate_limited` without the password being checked,
+  until the oldest failure is 15 minutes old; a success resets the count.
+  The counts are kept in memory (a restart forgets them) and per handle
+  only: there is no per-address limit, and anyone can lock a handle out of
+  password login for 15 minutes (its tokens still work). An unknown handle
+  costs a hash verification too, so timing does not reveal which handles
+  exist. At most 4 hash computations run at once.
+- **At rest:** a session id is 256 random bits. `sessions.json` (§9.3)
+  holds, per session, the BLAKE2b-256 hash of its id (as for tokens), the
+  principal, `created_at` and `expires_at`; expired sessions are dropped
+  whenever the file is written. The CSRF token is a hash of the session id,
+  so it is not stored either.
+
 #### Endpoints
 
 | Method and path | Role | Body / query | Response |
 |---|---|---|---|
 | `GET /api` | none | | versions |
 | `GET /api/v1/whoami` | any | | Principal |
+| **Web sessions** | | | |
+| `POST /api/v1/session` | none | `{handle, password}` | `201` Session, and the cookie (*Web sessions*) |
+| `GET /api/v1/session` | session cookie | | Session |
+| `DELETE /api/v1/session` | session cookie | | `{}`; clears the cookie |
 | **Projects** | | | |
 | `GET /api/v1/projects` | any | | `[{id, name, role}]`, projects the caller belongs to |
 | `POST /api/v1/projects` | server admin | `{id, name}` | `{id, name, role}`; the caller becomes its admin |
@@ -582,6 +660,7 @@ and keeps the response open: a stream of server-sent events (the WHATWG
 | `POST /api/v1/principals/{h}/tokens` | self or server admin | `{name, expires_at}` | `{id, token}`; the token is shown only here |
 | `GET /api/v1/principals/{h}/tokens` | self or server admin | | `[{id, name, created_at, expires_at}]` |
 | `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self or server admin | | `{}` |
+| `PUT /api/v1/principals/{h}/password` | self or server admin | `{password, current_password}` | `{}` (*Web sessions*) |
 
 Reads first pick up any commits pushed to the store since the last request
 (§8.4), so they always reflect the branch head.
@@ -610,8 +689,8 @@ rename it over the old one.
 ```
 <data dir>/
   lock                      # held by the running server: one process per data dir
-  registry.json             # principals, token hashes, projects, memberships, roles
-  sessions.json             # web sessions
+  registry.json             # principals, token and password hashes, projects, memberships, roles
+  sessions.json             # web sessions: hashed ids, principal, expiry (§9.2, Web sessions)
   inbox/<handle>.json       # unread notifications of one principal
   projects/<id>/store.git   # the authoritative bare repository (§2)
   projects/<id>/cursor      # last revision processed for events
@@ -632,6 +711,7 @@ rename it over the old one.
 - **Never interactive.**
   - The CLI never asks a question.
   - Long text comes from `--description <s>`, `--description-file <path>`, or `-` for stdin.
+  - Passwords come only from `--password-file <path>` or `-` for stdin (never from an argument, which other users can see); one trailing newline is dropped.
 - **Output:**
   - human-readable by default;
   - `--json`, or `COALESCE_OUTPUT=json`, emits the API v1 representations (§9.2), under the same compatibility rules.
@@ -659,6 +739,7 @@ coalesce project ls | create ID --name NAME | show
 coalesce member ls | set HANDLE ROLE | rm HANDLE
 coalesce principal ls | add HANDLE [--kind human|agent] [--name N] [--sponsor H]
 coalesce token ls | create [--name N] | revoke ID          # [--for HANDLE]
+coalesce password set --password-file F|- [--for HANDLE]   # web UI password (§9.2, Web sessions)
 coalesce task new -t TITLE (--description S | --description-file F|-) [--owner H] [--parent T]
                   [--dep T]… [--priority P] [--label L]… [--due DATE] [--acceptance S]
                   [--watcher H]… [--link REL=TARGET]… [--set K=V]…
@@ -679,8 +760,9 @@ coalesce post TARGET [--kind note|decision|handoff|message] (--body S | --body-f
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
 coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3
-coalesce serve --data DIR [--listen HOST:PORT]             # port 0 picks a free port
-coalesce admin init --data DIR --handle H [--name N]       # prints the first admin's token
+coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies]  # port 0 picks a free port
+coalesce admin init --data DIR --handle H [--name N] [--password-file F|-]  # prints the first admin's token
+coalesce admin password --data DIR --handle H --password-file F|-  # server stopped; ends H's sessions
 coalesce admin validate --data DIR --project P             # exit code 5 if the store has problems
 coalesce admin pre-receive [--branch B] [--git-dir DIR]    # run by the pre-receive hook (§8.4)
 ```
@@ -779,7 +861,7 @@ validation exactly like the server does.
 | `coalesce.api` | JSON API types and codecs, SSE framing (§9.2) | none: pure | native + JS |
 | `coalesce.format` | TOML store format (§7): parsing and canonical printing | none: pure | native + JS |
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
-| `coalesce.server` | HTTP API, auth, data directory (§9.3), notifications, SSE; serves the web UI, embedded at build time | Eio | native |
+| `coalesce.server` | HTTP API, auth (argon2id password hashes through the system libargon2), web sessions, data directory (§9.3), notifications, SSE; serves the web UI, embedded at build time | Eio, libargon2 | native |
 | `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
 | `coalesce.agent` | Agent dispatcher (§10.3) | Eio, processes | native |
 | `bin/coalesce` | CLI and `serve` | Eio | native |

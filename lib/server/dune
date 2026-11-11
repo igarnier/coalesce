@@ -16,7 +16,12 @@
   http
   uri
   yojson
-  unix))
+  unix)
+ ; argon2id password hashing (Password) through the system libargon2.
+ (foreign_stubs
+  (language c)
+  (names argon2_stubs))
+ (c_library_flags (-largon2)))
 
 ; The web UI, embedded in the binary at build time (served by Static).
 

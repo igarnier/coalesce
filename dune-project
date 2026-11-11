@@ -35,6 +35,7 @@
    (>= 6.0))
   (uri
    (>= 4.4))
+  conf-libargon2
   (vdom
    (>= 0.4))
   (alcotest :with-test)

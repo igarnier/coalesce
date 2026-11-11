@@ -26,6 +26,7 @@ depends: [
   "cmdliner" {= "2.1.1"}
   "cohttp" {= "6.3.0"}
   "cohttp-eio" {= "6.3.0"}
+  "conf-libargon2" {= "1"}
   "csexp" {= "1.5.2"}
   "cstruct" {= "6.3.0"}
   "domain-local-await" {= "1.0.1"}

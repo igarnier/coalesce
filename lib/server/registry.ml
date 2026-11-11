@@ -1,5 +1,5 @@
-(* registry.json (SPEC §9.3): principals, API tokens (hashed), projects and
-   their members. Small and rarely written: always rewritten whole. *)
+(* registry.json (SPEC §9.3): principals, API tokens (hashed), password
+   hashes (argon2id, §1.2), projects and their members. Small and rarely written: always rewritten whole. *)
 
 open Coalesce_core
 open Coalesce_api
@@ -24,10 +24,11 @@ type project = {
 type t = {
   mutable principals : Principal.t Handle.Map.t;
   mutable tokens : token list;
+  mutable passwords : string Handle.Map.t;  (** argon2id PHC strings (Password) *)
   mutable projects : project list;
 }
 
-let empty () = { principals = Handle.Map.empty; tokens = []; projects = [] }
+let empty () = { principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = [] }
 
 (* ---------- JSON ---------- *)
 
@@ -83,6 +84,8 @@ let to_json (r : t) =
         "version" @: int 1;
         "principals" @: list Principal.to_json (List.map snd (Handle.Map.bindings r.principals));
         "tokens" @: list token_to_json r.tokens;
+        "passwords"
+        @: `Assoc (List.map (fun (h, p) -> (Handle.to_string h, string p)) (Handle.Map.bindings r.passwords));
         "projects" @: list project_to_json r.projects;
       ]
 
@@ -92,6 +95,13 @@ let of_json j =
       J.list_field "principals" Principal.of_json j
       |> List.fold_left (fun m (p : Principal.t) -> Handle.Map.add p.handle p m) Handle.Map.empty;
     tokens = J.list_field "tokens" token_of_json j;
+    passwords =
+      (match J.member "passwords" j with
+      | None -> []
+      | Some v -> J.assoc "passwords" v)
+      |> List.fold_left
+           (fun m (k, v) -> Handle.Map.add (J.of_result (Handle.of_string k)) (J.in_field k J.get_string v) m)
+           Handle.Map.empty;
     projects = J.list_field "projects" project_of_json j;
   }
 
