@@ -11,25 +11,20 @@ Act as the `claude` principal, never with the human's token: prefix every
 command with `COALESCE_CONFIG=.coalesce/agent.toml` (gitignored, holds the
 token, server and project). The binary is `_opam/bin/coalesce`.
 
-1. `coalesce ready` lists your ready tasks; `coalesce inbox` your notifications.
-   If `COALESCE_TASK` is set, a dispatcher (`coalesce watch`, SPEC §10.3)
-   started you for that task and has already claimed it: work on it, and
-   finish with `coalesce task done $COALESCE_TASK` (or a handoff entry).
-2. Before working on a task, read `coalesce task context ID --inline`.
-   Then `coalesce task claim ID`: it takes the task and starts it in one
-   operation, so two agents can never both pick it up (prefer it over
-   `task take` + `task start`). It fails with a conflict if someone else
-   already has the task in progress; pick another task, or `--steal` only to
-   recover a task whose owner is gone.
-3. Log as you go: `coalesce post ID --kind note|decision --body …`, and use
-   `--kind message` (optionally with `@handle`) when someone must react; only
-   messages notify (SPEC §5.1 explains the kinds).
-   Before stopping mid-task, post a `--kind handoff` entry (State / Next steps /
-   Pitfalls) so anyone can take over.
-4. `coalesce task done ID` once the acceptance criteria hold. Record follow-ups
-   as tasks (`task new --parent … --dep …`) rather than in prose.
-5. Option values that start with `-` (markdown lists) need the `--opt=value`
-   form.
+How to work through coalesce (scope, asking with questions, logging,
+finishing) is in docs/agent-protocol.md, the instructions the agent host
+gives every agent. In this repository, in addition:
+
+- `coalesce ready` lists your ready tasks; `coalesce inbox` your
+  notifications; `coalesce waiting --for ilias` what waits on the human.
+- If `COALESCE_TASK` is set, a dispatcher (`coalesce watch`, SPEC §10.3)
+  started you for that task and has already claimed it.
+- Otherwise, take a task with `coalesce task claim ID` (take and start in
+  one operation, so two agents never both pick it up). It fails with a
+  conflict if someone else has it in progress; pick another task, or
+  `--steal` only to recover a task whose owner is gone.
+- Work in a git worktree when other agents work in parallel, and announce
+  edits to shared files (SPEC.md, tests) in `coalesce log project`.
 
 ## Development
 
