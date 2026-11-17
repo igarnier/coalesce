@@ -26,6 +26,10 @@ type reasoned = Reopen | Cancel | Force_done
 
 type action = Claim | Steal | Take | Start | Done
 
+(** The assign prompt: the project's possible owners (None while loading),
+    and the chosen handle ("" until one is chosen). *)
+type assign = { candidates : (Handle.t list, string) result option; pick : string }
+
 type t = {
   project : string;
   id : Id.t;
@@ -36,6 +40,7 @@ type t = {
   busy : bool;  (** a write is in flight *)
   error : string option;  (** of the last write *)
   reason : (reasoned * string) option;  (** the reason prompt, when open *)
+  assign : assign option;  (** the assign prompt, when open *)
   composer : string;
   composer_kind : string;
   upload : string option;  (** status line of the last upload or download *)
@@ -53,6 +58,11 @@ type msg =
   | Reason_input of string
   | Reason_confirm
   | Reason_cancel
+  | Ask_assign
+  | Got_members of (V1.Member.t list, Api.error) result
+  | Assign_pick of string
+  | Assign_confirm
+  | Assign_cancel
   | Written of string * (V1.Write_result.t, Api.error) result  (** what was done, result *)
   | Composer_input of string
   | Composer_kind of string
@@ -74,6 +84,7 @@ let init ~project id =
       busy = false;
       error = None;
       reason = None;
+      assign = None;
       composer = "";
       composer_kind = "message";
       upload = None;
@@ -156,6 +167,10 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
       due;
       acceptance;
     }
+
+(* Reassigning an in-progress leaf takes it from whoever works on it: the
+   prompt says so, and the request sets [steal] (SPEC §4, O6). *)
+let in_progress_leaf (v : V1.Task_view.t) = v.leaf && v.task.status = Task.In_progress
 
 let action_request m (a : action) =
   let p = m.project and id = m.id in
@@ -241,6 +256,40 @@ let update m = function
           let m, cmds = write m (reasoned_request m r (String.trim s)) in
           ({ m with reason = None }, cmds)
       | None -> (m, []))
+  | Ask_assign ->
+      ( { m with assign = Some { candidates = None; pick = "" }; reason = None; error = None },
+        [ Api.Http (Api.members m.project, fun r -> Got_members (Api.decode (J.get_list V1.Member.of_json) r)) ] )
+  | Got_members r -> (
+      match m.assign with
+      | None -> (m, [])
+      | Some a ->
+          (* Viewers cannot own tasks (SPEC §1.3); the current owner is no choice. *)
+          let owner = Option.map (fun (c : V1.Context.t) -> c.task.task.owner) m.ctx in
+          let candidates =
+            match r with
+            | Error e -> Error ("Cannot list the members: " ^ Api.describe e)
+            | Ok l ->
+                Ok
+                  (List.filter_map
+                     (fun (x : V1.Member.t) ->
+                       if x.role = V1.Role.Viewer || Some x.handle = owner then None else Some x.handle)
+                     l
+                  |> List.sort Handle.compare)
+          in
+          ({ m with assign = Some { a with candidates = Some candidates } }, []))
+  | Assign_pick pick -> ({ m with assign = Option.map (fun a -> { a with pick }) m.assign }, [])
+  | Assign_cancel -> ({ m with assign = None }, [])
+  | Assign_confirm -> (
+      match (m.assign, m.ctx) with
+      | Some { pick = ""; _ }, _ -> ({ m with error = Some "Choose the new owner." }, [])
+      | Some { pick; _ }, Some c ->
+          let m, cmds =
+            write m
+              ( "assign",
+                Api.action m.project m.id "assign" [ ("owner", `String pick); ("steal", `Bool (in_progress_leaf c.task)) ] )
+          in
+          ({ m with assign = None }, cmds)
+      | _ -> (m, []))
   | Written (what, Ok w) ->
       let ctx =
         match (m.ctx, w.task) with
@@ -312,6 +361,7 @@ let actions ~me (v : V1.Task_view.t) =
          [ (if v.readiness = Some "ready" then `Act Done else `Ask Force_done) ]
        else []);
       (if v.leaf && t.status = Task.Done then [ `Ask Reopen ] else []);
+      (if not terminal then [ `Assign ] else []);
       (if not terminal then [ `Ask Cancel ] else []);
     ]
 
@@ -324,6 +374,7 @@ let action_label = function
   | `Ask Force_done -> "Done (force)…"
   | `Ask Reopen -> "Reopen…"
   | `Ask Cancel -> "Cancel…"
+  | `Assign -> "Assign…"
 
 let action_title = function
   | `Act Claim -> "Become the owner and start it (claim)"
@@ -334,6 +385,7 @@ let action_title = function
   | `Ask Force_done -> "Some prerequisites are not satisfied: completing needs a reason"
   | `Ask Reopen -> "Back to todo; dependents are notified"
   | `Ask Cancel -> "Cancel it and every open task below it"
+  | `Assign -> "Make another member the owner"
 
 let reasoned_label = function Reopen -> "Reopen" | Cancel -> "Cancel the task" | Force_done -> "Complete anyway"
 
@@ -425,18 +477,18 @@ let edit_form m (f : form) =
         ];
     ]
 
-let actions_bar ~me m (v : V1.Task_view.t) =
+let rec actions_bar ~me m (v : V1.Task_view.t) =
   let buttons =
     List.map
       (fun a ->
-        let msg = match a with `Act x -> Act x | `Ask r -> Ask_reason r in
+        let msg = match a with `Act x -> Act x | `Ask r -> Ask_reason r | `Assign -> Ask_assign in
         Vdom.elt "button"
           ~a:
             [
               Vdom.type_button;
               Vdom.class_ "action";
               Vdom.attr "title" (action_title a);
-              Vdom.disabled (m.busy || m.reason <> None);
+              Vdom.disabled (m.busy || m.reason <> None || m.assign <> None);
               Vdom.onclick (fun _ -> msg);
             ]
           [ Vdom.text (action_label a) ])
@@ -449,8 +501,7 @@ let actions_bar ~me m (v : V1.Task_view.t) =
   Vdom.div
     ~a:[ Vdom.class_ "actions" ]
     (buttons
-    @
-    match m.reason with
+    @ (match m.reason with
     | None -> []
     | Some (r, s) ->
         [
@@ -471,6 +522,35 @@ let actions_bar ~me m (v : V1.Task_view.t) =
               Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Reason_cancel) ] [ Vdom.text "Back" ];
             ];
         ])
+    @ match m.assign with None -> [] | Some a -> [ assign_prompt v a ])
+
+and assign_prompt (v : V1.Task_view.t) a =
+  let back = Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Assign_cancel) ] [ Vdom.text "Back" ] in
+  match a.candidates with
+  | None -> Vdom.div ~a:[ Vdom.class_ "assign" ] [ Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "Loading the members…"; back ]
+  | Some (Error e) -> Vdom.div ~a:[ Vdom.class_ "assign" ] [ Vdom.txt_span ~a:[ Vdom.class_ "error" ] e; back ]
+  | Some (Ok []) ->
+      Vdom.div ~a:[ Vdom.class_ "assign" ]
+        [ Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "No other member can own tasks in this project."; back ]
+  | Some (Ok handles) ->
+      let option h = Vdom.elt "option" ~a:[ Vdom.value h; Vdom.bool_prop "selected" (h = a.pick) ] [ Vdom.text h ] in
+      Vdom.elt "form"
+        ~a:[ Vdom.class_ "assign"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Assign_confirm)) ]
+        ([
+           Vdom.elt "select"
+             ~a:[ Vdom.class_ "assign-owner"; Vdom.onchange (fun s -> Assign_pick s) ]
+             (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (a.pick = "") ] [ Vdom.text "New owner…" ]
+             :: List.map (fun h -> option (Handle.to_string h)) handles);
+           Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text "Assign" ];
+           back;
+         ]
+        @
+        if in_progress_leaf v then
+          [
+            Vdom.txt_span ~a:[ Vdom.class_ "muted" ]
+              (Handle.to_string v.task.owner ^ " has it in progress; they will be notified.");
+          ]
+        else [])
 
 let dl items = Vdom.elt "dl" (List.concat_map (fun (k, v) -> [ Vdom.elt "dt" [ Vdom.text k ]; Vdom.elt "dd" [ v ] ]) items)
 

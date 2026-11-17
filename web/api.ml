@@ -132,6 +132,7 @@ let whoami = get [ "whoami" ]
 let projects = get [ "projects" ]
 let tasks ?(query = []) p = get ~query [ "projects"; p; "tasks" ]
 let task p id = get [ "projects"; p; "tasks"; Id.to_string id ]
+let members p = get [ "projects"; p; "members" ]
 let context p id = get [ "projects"; p; "tasks"; Id.to_string id; "context" ]
 
 let patch ?etag p id (patch : Op.patch) =

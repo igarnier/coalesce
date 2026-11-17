@@ -208,6 +208,9 @@ let server (r : Api.request) : Api.response =
   | Api.GET, [ "projects" ] -> json 200 projects
   | Api.GET, [ "projects"; "demo"; "tasks" ] -> json 200 (Lazy.force sample_json)
   | Api.GET, [ "projects"; "other"; "tasks" ] -> json 200 "[]"
+  | Api.GET, [ "projects"; "demo"; "members" ] ->
+      json 200
+        {|[{"handle":"ilias","role":"admin"},{"handle":"agent-1","role":"member"},{"handle":"claude","role":"member"},{"handle":"guest","role":"viewer"}]|}
   | _ -> json 404 {|{"error":{"code":"not_found","message":"no such thing"}}|}
 
 let html h = Vdom.to_html (App.view h.model)
@@ -325,13 +328,13 @@ let test_task_actions () =
   let views = Lazy.force sample in
   let v i = List.find (fun (v : V1.Task_view.t) -> Id.equal v.task.id i) views in
   let labels ~me i = List.map Task_page.action_label (Task_page.actions ~me:(Handle.of_string_exn me) (v i)) in
-  Alcotest.check strings "d, mine, ready" [ "Start"; "Done"; "Cancel…" ] (labels ~me:"ilias" d);
-  Alcotest.check strings "e, mine, blocked" [ "Start"; "Done (force)…"; "Cancel…" ] (labels ~me:"ilias" e);
-  Alcotest.check strings "b, not mine" [ "Claim"; "Take"; "Cancel…" ] (labels ~me:"ilias" b);
-  Alcotest.check strings "a, in progress elsewhere" [ "Steal"; "Cancel…" ] (labels ~me:"ilias" a);
-  Alcotest.check strings "a, mine" [ "Done"; "Cancel…" ] (labels ~me:"agent-1" a);
+  Alcotest.check strings "d, mine, ready" [ "Start"; "Done"; "Assign…"; "Cancel…" ] (labels ~me:"ilias" d);
+  Alcotest.check strings "e, mine, blocked" [ "Start"; "Done (force)…"; "Assign…"; "Cancel…" ] (labels ~me:"ilias" e);
+  Alcotest.check strings "b, not mine" [ "Claim"; "Take"; "Assign…"; "Cancel…" ] (labels ~me:"ilias" b);
+  Alcotest.check strings "a, in progress elsewhere" [ "Steal"; "Assign…"; "Cancel…" ] (labels ~me:"ilias" a);
+  Alcotest.check strings "a, mine" [ "Done"; "Assign…"; "Cancel…" ] (labels ~me:"agent-1" a);
   Alcotest.check strings "f, done" [ "Reopen…" ] (labels ~me:"ilias" (id "ffff0006"));
-  Alcotest.check strings "p, internal" [ "Cancel…" ] (labels ~me:"ilias" p)
+  Alcotest.check strings "p, internal" [ "Assign…"; "Cancel…" ] (labels ~me:"ilias" p)
 
 let test_task_edit () =
   let h = open_a () in
@@ -419,6 +422,32 @@ let test_task_operations () =
     (log h);
   Alcotest.(check bool) "prompt closed" true ((page h).reason = None);
   Alcotest.(check (option string)) "no error" None (page h).error
+
+(* Assign: a member other than the current owner; aaaa0001 is agent-1's
+   task in progress, so assigning it steals it. *)
+let test_task_assign () =
+  let h = open_a () in
+  Alcotest.(check int) "assign button" 1 (count (html h) ">Assign…<");
+  task_msg h Task_page.Ask_assign;
+  settle h;
+  Alcotest.check strings "members fetched" [ "GET /api/v1/projects/demo/members" ] (log h);
+  List.iter
+    (fun (who, n) -> Alcotest.(check int) ("candidate " ^ who) n (count (html h) (Printf.sprintf {|<option value="%s" selected|} who)))
+    [ ("ilias", 1); ("claude", 1); ("agent-1", 0) (* the owner *); ("guest", 0) (* a viewer *) ];
+  Alcotest.(check int) "steal warning" 1 (count (html h) "agent-1 has it in progress");
+  h.log <- [];
+  task_msg h Task_page.Assign_confirm;
+  Alcotest.(check (option string)) "choice required" (Some "Choose the new owner.") (page h).error;
+  task_msg h (Task_page.Assign_pick "claude");
+  task_msg h Task_page.Assign_confirm;
+  settle h;
+  Alcotest.check strings "assign"
+    [
+      {|POST /api/v1/projects/demo/tasks/aaaa0001/assign {"owner":"claude","steal":true}|};
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+    ]
+    (log h);
+  Alcotest.(check bool) "prompt closed" true ((page h).assign = None)
 
 let test_task_log () =
   let h = open_a () in
@@ -610,6 +639,7 @@ let () =
       ( "task page",
         [
           Alcotest.test_case "view" `Quick test_task_view;
+          Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "actions" `Quick test_task_actions;
           Alcotest.test_case "edit" `Quick test_task_edit;
           Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;

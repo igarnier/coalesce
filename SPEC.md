@@ -822,7 +822,11 @@ means the same thing to everyone:
   dependents and children as links, artifacts (download; upload a file
   under its name) and the timeline with a composer (any entry kind). The
   operations offered follow §4 for the caller (claim, steal, take, start,
-  done, done with force, reopen, cancel; the last three ask for a reason);
+  done, done with force, reopen, cancel; the last three ask for a reason).
+  Assign, offered while the task is not terminal, lets the caller choose
+  the new owner among the project's members and admins (not viewers); for
+  an `in_progress` leaf it says that its owner will be notified and sets
+  `steal`;
   the server's error, with its `409` reason, is shown as is. Editing
   covers title, description, priority, labels, due and acceptance, and
   sends only the changed fields with `If-Match`; on `412` the page reloads
