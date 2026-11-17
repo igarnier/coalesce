@@ -5,11 +5,11 @@
 (generate_opam_files true)
 
 (source
- (github username/reponame))
+ (github igarnier/coalesce))
 
-(authors "Author Name <author@example.com>")
+(authors "Ilias Garnier <igarnier@protonmail.com>")
 
-(maintainers "Maintainer Name <maintainer@example.com>")
+(maintainers "Ilias Garnier <igarnier@protonmail.com>")
 
 (license LICENSE)
 
