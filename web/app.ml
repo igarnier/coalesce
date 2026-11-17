@@ -42,6 +42,7 @@ type model = {
   ready_key : (string * bool) option;  (** project, everyone's *)
   ready_all : bool;  (** the scope chosen last *)
   inbox : V1.Notification.t list;
+  waiting : Waiting.t;  (** questions waiting on the caller, per project *)
   inbox_error : string option;
   live : live;
   live_failures : int;  (** consecutive failed connections *)
@@ -61,6 +62,7 @@ type msg =
   | Got_tasks of string * (V1.Task_view.t list, Api.error) result
   | Got_ready of (string * bool) * (V1.Task_view.t list, Api.error) result
   | Got_inbox of (V1.Notification.t list, Api.error) result
+  | Got_waiting of string * (V1.Task_view.t list, Api.error) result
   | Acked of string list option * (unit, Api.error) result  (** None: all *)
   | Select_project of string
   | Reload
@@ -102,6 +104,9 @@ let fetch_tasks p = http (Api.tasks p) (fun r -> Got_tasks (p, Api.decode tasks_
 
 let fetch_ready ~me p all =
   http (Api.tasks ~query:(Ready.query ~me ~all) p) (fun r -> Got_ready ((p, all), Api.decode tasks_decoder r))
+
+let fetch_waiting ~me p =
+  http (Api.tasks ~query:(Waiting.query ~me) p) (fun r -> Got_waiting (p, Api.decode tasks_decoder r))
 
 let fetch_inbox = http (Api.get [ "inbox" ]) (fun r -> Got_inbox (Api.decode (J.get_list V1.Notification.of_json) r))
 
@@ -153,6 +158,10 @@ let load m =
           let m = if m.ready_key = Some key then m else { m with ready = Loading; ready_key = Some key } in
           (m, fetch_ready ~me:me.handle p m.ready_all :: r)
       | Route.Inbox -> (m, [ fetch_inbox ])
+      | Route.Waiting -> (
+          match m.projects with
+          | Loaded ps -> (m, List.map (fun (p : Api.project) -> fetch_waiting ~me:me.handle p.id) ps)
+          | Loading | Failed _ -> (m, []))
       | Route.Unknown _ -> (m, []))
 
 let init flags =
@@ -170,6 +179,7 @@ let init flags =
       ready_key = None;
       ready_all = false;
       inbox = [];
+      waiting = Waiting.empty;
       inbox_error = None;
       live = Off;
       live_failures = 0;
@@ -249,9 +259,18 @@ and update_list m = function
       (m, (http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r)) :: cmds) @ [ live_open ])
   | Got_whoami (Error e) -> sign_out m ~error:(Api.describe e)
   | Got_projects (Ok ps) ->
-      (* Only the home route waits for the projects (to pick one). *)
+      (* The home route waits for the projects (to pick one); the waiting
+         count needs every project. *)
       let m = { m with projects = Loaded ps } in
-      if m.route = Route.Home then load m else (m, [])
+      let waiting =
+        match m.auth with
+        | Signed_in me -> List.map (fun (p : Api.project) -> fetch_waiting ~me:me.handle p.id) ps
+        | _ -> []
+      in
+      if m.route = Route.Home then
+        let m, cmds = load m in
+        (m, cmds @ waiting)
+      else (m, waiting)
   | Got_projects (Error e) -> ({ m with projects = Failed (Api.describe e) }, [])
   | Got_tasks (p, result) when m.tree_project = Some p -> (
       match (result, m.tree) with
@@ -268,6 +287,8 @@ and update_list m = function
   | Got_ready _ -> (m, [])
   | Got_inbox (Ok l) -> ({ m with inbox = Inbox.merge m.inbox l; inbox_error = None }, [])
   | Got_inbox (Error e) -> ({ m with inbox_error = Some (Api.describe e) }, [])
+  | Got_waiting (p, Ok l) -> ({ m with waiting = Waiting.set m.waiting p l }, [])
+  | Got_waiting (_, Error _) -> (m, [])
   | Inbox_msg (Inbox.Ack ids) ->
       (m, [ http (Inbox.request_ack (Some ids)) (fun r -> Acked (Some ids, Result.map ignore (Api.decode (fun _ -> ()) r))) ])
   | Inbox_msg Inbox.Ack_all ->
@@ -314,7 +335,14 @@ and update_list m = function
       let shown = Route.project m.route in
       let stale = m.stale in
       let m = { m with stale = [] } in
-      if (match shown with Some p -> List.mem p stale | None -> false) then load m else (m, [])
+      (* Any revision may ask or answer a question. *)
+      let waiting =
+        match m.auth with Signed_in me -> List.map (fetch_waiting ~me:me.handle) stale | _ -> []
+      in
+      if (match shown with Some p -> List.mem p stale | None -> false) then
+        let m, cmds = load m in
+        (m, cmds @ waiting)
+      else (m, waiting)
 
 (* ---------- View ---------- *)
 
@@ -370,6 +398,12 @@ let header m (p : V1.Principal.t) =
       ~extra:(if unread = 0 then [] else [ Vdom.text " "; Vdom.txt_span ~a:[ Vdom.class_ "count" ] (string_of_int unread) ])
       Route.Inbox "Inbox"
   in
+  let waiting = Waiting.count m.waiting in
+  let waiting_link =
+    nav_link ~current:m.route
+      ~extra:(if waiting = 0 then [] else [ Vdom.text " "; Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (string_of_int waiting) ])
+      Route.Waiting "Waiting"
+  in
   Vdom.elt "header"
     [
       Common.link ~cls:"brand" "#/" [ Vdom.text "coalesce" ];
@@ -390,8 +424,13 @@ let header m (p : V1.Principal.t) =
       Vdom.elt "nav"
         (match project with
         | Some proj ->
-            [ nav_link ~current:m.route (Route.Tree proj) "Tasks"; nav_link ~current:m.route (Route.Ready proj) "Ready"; inbox_link ]
-        | None -> [ inbox_link ]);
+            [
+              nav_link ~current:m.route (Route.Tree proj) "Tasks";
+              nav_link ~current:m.route (Route.Ready proj) "Ready";
+              waiting_link;
+              inbox_link;
+            ]
+        | None -> [ waiting_link; inbox_link ]);
       live_indicator m.live;
       Vdom.elt "span" ~a:[ Vdom.class_ "me" ]
         [
@@ -443,6 +482,7 @@ let page m =
       | Failed e -> Common.error_line (Some e)
       | Loaded _ | Loading -> loading)
   | Route.Inbox -> Vdom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
+  | Route.Waiting -> Waiting.view m.waiting
   | Route.Unknown h -> Vdom.elt "p" [ Vdom.text ("Unknown page " ^ h ^ ". "); Common.link "#/" [ Vdom.text "Home" ] ]
 
 let view m =

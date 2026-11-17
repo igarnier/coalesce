@@ -204,10 +204,14 @@ let start ?(token = Some "tok") ?(hash = "") server =
 let whoami = {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":true}|}
 let projects = {|[{"id":"demo","name":"Demo","role":"admin"},{"id":"other","name":"Other","role":"viewer"}]|}
 
+(* What GET .../tasks?waiting_on= answers: nothing, unless a test sets it. *)
+let waiting_json = ref "[]"
+
 let server (r : Api.request) : Api.response =
   match (r.meth, r.path) with
   | Api.GET, [ "whoami" ] -> json 200 whoami
   | Api.GET, [ "projects" ] -> json 200 projects
+  | Api.GET, [ "projects"; _; "tasks" ] when List.mem_assoc "waiting_on" r.query -> json 200 !waiting_json
   | Api.GET, [ "projects"; "demo"; "tasks" ] -> json 200 (Lazy.force sample_json)
   | Api.GET, [ "projects"; "other"; "tasks" ] -> json 200 "[]"
   | Api.GET, [ "projects"; "demo"; "members" ] ->
@@ -216,7 +220,12 @@ let server (r : Api.request) : Api.response =
   | _ -> json 404 {|{"error":{"code":"not_found","message":"no such thing"}}|}
 
 let html h = Vdom.to_html (App.view h.model)
-let log h = List.rev h.log
+(* The requests and effects so far. The fetches of the questions waiting
+   on the caller (made at sign-in and after revisions) are left out, except
+   with [~waiting:true]. *)
+let log ?(waiting = false) h =
+  List.rev h.log
+  |> List.filter (fun l -> waiting || not (String.ends_with ~suffix:"?waiting_on=ilias" l))
 
 let test_app_sign_in () =
   let h = start ~token:None server in
@@ -226,8 +235,19 @@ let test_app_sign_in () =
   Alcotest.(check (option string)) "token saved, trimmed" (Some "secret") h.token;
   settle h;
   Alcotest.check strings "requests"
-    [ "save token"; "GET /api/v1/whoami"; "GET /api/v1/projects"; "live open"; "route #/p/demo"; "GET /api/v1/projects/demo/tasks"; "remember demo" ]
-    (log h);
+    [
+      "save token";
+      "GET /api/v1/whoami";
+      "GET /api/v1/projects";
+      "live open";
+      "route #/p/demo";
+      "GET /api/v1/projects/demo/tasks";
+      "remember demo";
+      (* The questions waiting on ilias, for the header's count. *)
+      "GET /api/v1/projects/demo/tasks?waiting_on=ilias";
+      "GET /api/v1/projects/other/tasks?waiting_on=ilias";
+    ]
+    (log ~waiting:true h);
   let page = html h in
   Alcotest.(check int) "signed in" 1 (count page {|class="me">ilias|});
   Alcotest.(check int) "rows" 6 (count page {|<li class="row|});
@@ -549,6 +569,37 @@ let revision ?(project = "demo") rev =
 
 let hello heads = V1.Live.Hello (List.map (fun (project, revision) -> { V1.Live.project; revision }) heads)
 
+(* Questions waiting on ilias: the header's count, the Waiting view, the
+   badge in the tree; refetched after a revision of their project. *)
+let test_waiting () =
+  let waiting_task =
+    match sample_obj "aaaa0001" with
+    | `Assoc l ->
+        `Assoc (l @ [ ("waiting", `Assoc [ ("on", `List [ `String "ilias" ]); ("by", `String "agent-1"); ("since", `String "2026-11-17T21:00:00Z") ]) ])
+    | j -> j
+  in
+  waiting_json := Yojson.Safe.to_string (`List [ waiting_task ]);
+  Fun.protect ~finally:(fun () -> waiting_json := "[]") @@ fun () ->
+  let h = start ~hash:"#/p/demo" server in
+  settle h;
+  Alcotest.(check int) "count in the header" 1 (count (html h) {|<span class="count waiting-count">2</span>|});
+  (* The badge, as the tree and the task page show it. *)
+  let v = V1.Task_view.of_json waiting_task in
+  Alcotest.(check int) "badge" 1 (count (Vdom.to_html (Common.waiting_badge v)) ">waiting on ilias<");
+  (* Both projects answer with the same task here: two entries. *)
+  send h (App.Route_changed Route.Waiting);
+  settle h;
+  Alcotest.(check int) "rows" 2 (count (html h) {|class="row waiting-row"|});
+  Alcotest.(check int) "asked by" 2 (count (html h) {|<span class="owner">agent-1</span>|});
+  (* Answered: after the next revision, the count is gone. *)
+  waiting_json := "[]";
+  h.log <- [];
+  event h (revision "r9");
+  fire_timers h;
+  settle h;
+  Alcotest.check strings "refetched" [ "after 200"; "GET /api/v1/projects/demo/tasks?waiting_on=ilias" ] (log ~waiting:true h);
+  Alcotest.(check int) "one left (other project)" 1 (count (html h) {|class="row waiting-row"|})
+
 let test_live_refetch () =
   let inbox = ref [ notif 1 "task_ready" ] in
   let h = start ~hash:"#/p/demo" (live_server inbox) in
@@ -692,6 +743,7 @@ let () =
       ( "live",
         [
           Alcotest.test_case "refetch" `Quick test_live_refetch;
+          Alcotest.test_case "waiting" `Quick test_waiting;
           Alcotest.test_case "reconnect" `Quick test_live_reconnect;
           Alcotest.test_case "inbox" `Quick test_inbox;
           Alcotest.test_case "ready" `Quick test_ready;

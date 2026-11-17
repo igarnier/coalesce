@@ -156,7 +156,9 @@ function respond(method, url, init) {
   if (method === 'GET' && p === '/api/v1/projects') return [200, [{ id: 'demo', name: 'Demo', role: 'admin' }]];
   if (method === 'GET' && p === '/api/v1/projects/demo/tasks') {
     const readiness = u.searchParams.get('readiness'), owner = u.searchParams.get('owner');
-    return [200, server.tasks.filter((t) => (!readiness || t.readiness === readiness) && (!owner || t.owner === owner))];
+    const waitingOn = u.searchParams.get('waiting_on');
+    return [200, server.tasks.filter((t) => (!readiness || t.readiness === readiness) && (!owner || t.owner === owner)
+      && (!waitingOn || (t.waiting && t.waiting.on.includes(waitingOn))))];
   }
   if (method === 'GET' && p === '/api/v1/inbox') return [200, server.inbox];
   if (method === 'POST' && p === '/api/v1/inbox/ack') {
@@ -479,7 +481,9 @@ async function main() {
     stream.push(sse('revision', { project: 'demo', revision: 'r3', actor: 'claude', tasks: ['eeee0005'], project_changed: false }));
   });
   check(row('eeee0005').textContent.includes('live'), 'e title updated live');
-  check(requests.slice(fetches).map((r) => r.url).join() === '/api/v1/projects/demo/tasks', 'one refetch: ' + requests.slice(fetches).map((r) => r.url));
+  // One refetch of the tree, and of the questions waiting on ilias.
+  check(requests.slice(fetches).map((r) => r.url).join() === '/api/v1/projects/demo/tasks,/api/v1/projects/demo/tasks?waiting_on=ilias',
+    'one refetch: ' + requests.slice(fetches).map((r) => r.url));
 
   // The inbox: the notification, linked to its task; mark it read.
   window.location.hash = '#/inbox';

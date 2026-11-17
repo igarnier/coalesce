@@ -206,6 +206,7 @@ let row_view (r : row) =
       Common.link ~cls:"id" href [ Vdom.text id ];
       Common.link ~cls:"title" href [ Vdom.text t.title ];
       Common.labels t;
+      Common.waiting_badge v;
       Vdom.elt "span" ~a:[ Vdom.class_ "state" ]
         [ Common.status_badge v.effective_status; Common.readiness_badge v.readiness ];
       Vdom.txt_span ~a:[ Vdom.class_ "priority" ] (Common.priority t);

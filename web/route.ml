@@ -7,6 +7,7 @@
      #/p/P/tasks/ID/new      a form creating a subtask of ID
      #/p/P/ready             the caller's ready tasks in P
      #/inbox                 the caller's notifications, every project
+     #/waiting               the questions waiting on the caller, every project
 
    Project-scoped routes name the project, so a URL means the same thing to
    everyone. The server needs no route for them (SPEC §9.2, Web UI). *)
@@ -16,6 +17,7 @@ open Coalesce_core
 type t =
   | Home
   | Inbox
+  | Waiting
   | Tree of string
   | Task of string * Id.t
   | New_task of string * Id.t option  (** project, parent *)
@@ -28,6 +30,7 @@ let of_hash h =
   match segs with
   | [] -> Home
   | [ "inbox" ] -> Inbox
+  | [ "waiting" ] -> Waiting
   | [ "p"; p ] -> Tree p
   | [ "p"; p; "ready" ] -> Ready p
   | [ "p"; p; "new" ] -> New_task (p, None)
@@ -39,6 +42,7 @@ let of_hash h =
 let to_hash = function
   | Home -> "#/"
   | Inbox -> "#/inbox"
+  | Waiting -> "#/waiting"
   | Tree p -> "#/p/" ^ p
   | Task (p, id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id
   | Ready p -> "#/p/" ^ p ^ "/ready"
@@ -47,7 +51,7 @@ let to_hash = function
   | Unknown h -> h
 
 (** The project a route is about, if any. *)
-let project = function Tree p | Task (p, _) | Ready p | New_task (p, _) -> Some p | Home | Inbox | Unknown _ -> None
+let project = function Tree p | Task (p, _) | Ready p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Unknown _ -> None
 
 let equal a b =
   match (a, b) with

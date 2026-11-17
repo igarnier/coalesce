@@ -628,6 +628,7 @@ let view ~me m =
               Vdom.txt_span ~a:[ Vdom.class_ "id" ] (Id.to_string t.id);
               Common.status_badge v.effective_status;
               Common.readiness_badge v.readiness;
+              Common.waiting_badge v;
             ];
           actions_bar ~me m v;
           Common.error_line m.error;
@@ -710,7 +711,7 @@ let view ~me m =
                         ~a:[ Vdom.class_ "composer-kind"; Vdom.onchange (fun s -> Composer_kind s) ]
                         (List.map
                            (fun k -> Vdom.elt "option" ~a:[ Vdom.value k; Vdom.bool_prop "selected" (k = m.composer_kind) ] [ Vdom.text k ])
-                           [ "message"; "note"; "decision"; "handoff" ]);
+                           [ "message"; "question"; "note"; "decision"; "handoff" ]);
                       Vdom.elt "button"
                         ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary post"; Vdom.disabled (m.busy || String.trim m.composer = "") ]
                         [ Vdom.text "Post" ];

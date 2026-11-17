@@ -825,6 +825,7 @@ means the same thing to everyone:
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
+| `#/waiting` | the open questions waiting on the caller, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge in the tree and on their page |
 | `#/inbox` | the caller's notifications, all projects |
 
 - **Sign-in (temporary):** until web sessions exist (§1.2), the page asks for
