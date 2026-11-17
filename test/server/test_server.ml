@@ -199,7 +199,16 @@ let test_log_and_context () =
   let kinds =
     List.map (function V1.Timeline.Entry e -> Entry.kind_to_string e.kind | Revision r -> Option.value r.op ~default:"?") ctx.timeline
   in
-  Alcotest.(check (list string)) "timeline" [ "create"; "message"; "handoff" ] kinds
+  Alcotest.(check (list string)) "timeline" [ "create"; "message"; "handoff" ] kinds;
+  (* bob is ilias's agent: his messages reach ilias without ilias watching
+     anything, on a task or on the project log; a mention replaces it. *)
+  ignore (ok (C.ack admin `All));
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Message "Which database?"));
+  ignore (ok (C.post bob_c "demo" Entry.Project Message "Starting on the epic."));
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Message "@ilias please confirm."));
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "Just a note."));
+  Alcotest.(check (list string)) "sponsor hears" [ "mentioned"; "message_posted"; "message_posted" ]
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin))))
 
 let test_restart_catch_up () =
   let base = Filename.temp_dir "coalesce-restart" "" in

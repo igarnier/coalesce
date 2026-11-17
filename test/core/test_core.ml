@@ -424,7 +424,18 @@ let test_mentions () =
     Event.of_entry st (Entry.Task (id "a"))
       { author = bob; at = now; kind = Message; body = "@agent-1 please look" }
   in
-  Alcotest.(check (list string)) "entry events" [ "mentioned"; "message_posted" ] (event_names evs)
+  Alcotest.(check (list string)) "entry events" [ "mentioned"; "message_posted" ] (event_names evs);
+  (* An agent's message also goes to its sponsor, unless mentioned. *)
+  let sponsor h = if Handle.equal h agent then Some ilias else None in
+  let msg body = { Entry.author = agent; at = now; kind = Message; body } in
+  let to_ilias target body =
+    Event.of_entry ~sponsor st target (msg body)
+    |> List.filter (fun (e : Event.t) -> Handle.Set.mem ilias e.recipients)
+    |> event_names
+  in
+  Alcotest.(check (list string)) "sponsor, task" [ "message_posted" ] (to_ilias (Entry.Task (id "a")) "Question?");
+  Alcotest.(check (list string)) "sponsor, project" [ "message_posted" ] (to_ilias Entry.Project "Hello.");
+  Alcotest.(check (list string)) "sponsor mentioned" [ "mentioned" ] (to_ilias Entry.Project "@ilias hello.")
 
 (* ---------- Properties ---------- *)
 

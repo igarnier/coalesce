@@ -168,22 +168,20 @@ let diff ?(sponsor = fun _ -> None) ~actor before after =
     (State.tasks after);
   finalize ~actor (List.rev !events)
 
-(** Events caused by posting an entry. Only messages notify. *)
-let of_entry st target (e : Entry.t) =
+(** Events caused by posting an entry. Only messages notify. A message by an
+    agent also notifies its sponsor ([sponsor], as for [diff]), on a task or
+    on the project log, unless the sponsor is mentioned (SPEC §6.2). *)
+let of_entry ?(sponsor = fun _ -> None) st target (e : Entry.t) =
   match e.kind with
   | Note | Decision | Handoff -> []
   | Message ->
       let mentioned = Entry.mentions e.body in
+      let followers =
+        let base = match target with Entry.Task id -> interested st id | Entry.Project -> Handle.Set.empty in
+        Handle.Set.union base (Handle.Set.of_list (Option.to_list (sponsor e.author)))
+      in
       let posted =
-        match target with
-        | Entry.Task id ->
-            [
-              {
-                kind = Message_posted { target; author = e.author };
-                recipients = Handle.Set.diff (interested st id) mentioned;
-              };
-            ]
-        | Entry.Project -> []
+        [ { kind = Message_posted { target; author = e.author }; recipients = Handle.Set.diff followers mentioned } ]
       in
       let mentions =
         List.map

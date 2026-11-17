@@ -301,7 +301,7 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `task_edited` | `title`, `description`, `acceptance`, `priority`, `due` or `labels` change | Owner, watchers. Field `fields`: the changed field names, comma-separated |
 | `task_ready` | A task that existed in the previous revision is now a ready leaf and was not one before (unblocked, reopened, or lost its last child). Creating a task never triggers it. | Owner, watchers |
 | `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
-| `message_posted` | A `message` entry is posted on a task | Owner and watchers, except those mentioned (they get `mentioned`) |
+| `message_posted` | A `message` entry is posted on a task, or by an agent on the project log | Owner and watchers of the task, and the author's sponsor if the author is an agent; except those mentioned (they get `mentioned`) |
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
 | `store_invalid` | Invariants were found broken (§8.4) | Project admins |
 
