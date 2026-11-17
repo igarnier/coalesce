@@ -188,7 +188,17 @@ let of_entry ?(sponsor = fun _ -> None) st target (e : Entry.t) =
   | Message | Question ->
       let mentioned = Entry.mentions e.body in
       let followers =
-        let base = match target with Entry.Task id -> interested st id | Entry.Project -> Handle.Set.empty in
+        (* Watchers of an ancestor follow the conversation of its whole
+           subtree (SPEC §6.2). *)
+        let base =
+          match target with
+          | Entry.Task id ->
+              List.fold_left
+                (fun acc a ->
+                  match State.find st a with Some (at : Task.t) -> Handle.Set.union acc at.watchers | None -> acc)
+                (interested st id) (State.ancestors st id)
+          | Entry.Project -> Handle.Set.empty
+        in
         Handle.Set.union base (Handle.Set.of_list (Option.to_list (sponsor e.author)))
       in
       let posted =

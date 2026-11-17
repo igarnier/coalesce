@@ -467,7 +467,13 @@ let test_mentions () =
   in
   Alcotest.(check (list string)) "sponsor, task" [ "message_posted" ] (to_ilias (Entry.Task (id "a")) "Question?");
   Alcotest.(check (list string)) "sponsor, project" [ "message_posted" ] (to_ilias Entry.Project "Hello.");
-  Alcotest.(check (list string)) "sponsor mentioned" [ "mentioned" ] (to_ilias Entry.Project "@ilias hello.")
+  Alcotest.(check (list string)) "sponsor mentioned" [ "mentioned" ] (to_ilias Entry.Project "@ilias hello.");
+  (* Watchers of an ancestor follow messages in its subtree. *)
+  let st = build [ create "r"; create ~parent:"r" "c"; create ~parent:"c" "g" ] in
+  let watch = { Op.empty_patch with watchers = Some (Handle.Set.singleton bob) } in
+  let st = apply st (Op.Edit { task = id "r"; patch = watch }) in
+  let evs = Event.of_entry st (Entry.Task (id "g")) (msg "Progress.") in
+  Alcotest.(check (list string)) "subtree watcher" [ "bob"; "ilias" ] (recipients_of "message_posted" evs)
 
 (* ---------- Properties ---------- *)
 
