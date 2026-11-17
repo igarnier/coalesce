@@ -306,6 +306,9 @@ module Notification = struct
       | Prereq_reopened { prereq; dependent } ->
           [ ("task", s dependent); ("dependent", s dependent); ("prereq", s prereq) ]
       | Task_ready id -> [ ("task", s id) ]
+      | Task_done { task; owner } -> [ ("task", s task); ("owner", hs owner) ]
+      | Task_cancelled { task; via } -> ("task", s task) :: Option.to_list (Option.map (fun v -> ("via", s v)) via)
+      | Task_edited { task; fields } -> [ ("task", s task); ("fields", String.concat "," fields) ]
       | Owner_changed { task; previous; owner } ->
           [ ("task", s task); ("owner", hs owner) ]
           @ Option.to_list (Option.map (fun p -> ("previous", hs p)) previous)

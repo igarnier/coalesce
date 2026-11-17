@@ -44,6 +44,11 @@ let fail e = raise (Fail e)
 (** Turn revisions into notifications for project members, then advance the
     project's cursor (§9.3: notifications first, cursor second). Each
     revision and its notifications are also published to the live streams. *)
+let sponsor t h =
+  match Handle.Map.find_opt h t.registry.Registry.principals with
+  | Some { V1.Principal.kind = Agent; sponsor; _ } -> sponsor
+  | _ -> None
+
 let process t (project : Registry.project) (revs : Store.revision list) =
   List.iter
     (fun (r : Store.revision) ->
@@ -68,6 +73,7 @@ let process t (project : Registry.project) (revs : Store.revision list) =
     made while the server was down. *)
 let catch_up t (project : Registry.project) =
   let store = t.open_store ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
+  Store.set_sponsor store (sponsor t);
   Hashtbl.replace t.stores project.id store;
   let head = (Store.snapshot store).commit in
   match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
@@ -656,6 +662,7 @@ let handle_v1 t (req : request) ~via caller rest =
       let store =
         t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname } ~actor:caller.handle
       in
+      Store.set_sponsor store (sponsor t);
       Hashtbl.replace t.stores pid store;
       t.registry.projects <- t.registry.projects @ [ project ];
       Registry.save t.dd t.registry;

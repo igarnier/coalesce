@@ -296,6 +296,9 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `prereq_done` | `eff(P)` becomes `done` | Dependent recipients, for each non-terminal D with `P ∈ depends_on(D)` |
 | `prereq_cancelled` | `eff(P)` becomes `cancelled` | Dependent recipients, for each non-terminal D |
 | `prereq_reopened` | `eff(P)` stops being `done` | Dependent recipients, for every D (a done D may now raise W2) |
+| `task_done` | `eff(X)` becomes `done` (a leaf completed, or the last open task below an internal one) | Owner, watchers, and the owner's sponsor if the owner is an agent |
+| `task_cancelled` | `eff(X)` becomes `cancelled`, directly or because an ancestor was cancelled | Owner, watchers. A principal interested in several tasks of one cancelled subtree hears only about the topmost of them. Fields: `task`, `via` (the ancestor whose cancellation reached it) |
+| `task_edited` | `title`, `description`, `acceptance`, `priority`, `due` or `labels` change | Owner, watchers. Field `fields`: the changed field names, comma-separated |
 | `task_ready` | A task that existed in the previous revision is now a ready leaf and was not one before (unblocked, reopened, or lost its last child). Creating a task never triggers it. | Owner, watchers |
 | `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
 | `message_posted` | A `message` entry is posted on a task | Owner and watchers, except those mentioned (they get `mentioned`) |

@@ -180,7 +180,7 @@ let test_external_changes () =
   Alcotest.(check string) "commit" c r.commit;
   Alcotest.(check (option string)) "actor" (Some "bob") (Option.map Handle.to_string r.actor);
   (* ilias owns B: notified, since bob made the change. *)
-  Alcotest.(check (list string)) "events" [ "prereq_done"; "task_ready" ] (names (Some r));
+  Alcotest.(check (list string)) "events" [ "prereq_done"; "task_done"; "task_ready" ] (names (Some r));
   Alcotest.(check bool) "state updated" true
     (Eff.equal Eff.Done (State.eff (Store.snapshot store).state a.id));
   (* An external commit is also picked up by the next write. *)
@@ -279,7 +279,7 @@ let test_push_hook () =
   (match push repo store valid with Ok () -> () | Error e -> Alcotest.failf "valid push rejected:\n%s" e);
   Alcotest.(check (option string)) "branch moved" (Some valid) (branch_head store);
   let revs = Store.sync store in
-  Alcotest.(check (list string)) "events" [ "prereq_done"; "task_ready" ] (names (Some (List.hd revs)));
+  Alcotest.(check (list string)) "events" [ "prereq_done"; "task_done"; "task_ready" ] (names (Some (List.hd revs)));
   Alcotest.(check (list string)) "valid" [] (Store.problems (Store.snapshot store));
   (* Pushes must fast-forward, and the branch cannot be deleted. *)
   let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in

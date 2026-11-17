@@ -6,6 +6,9 @@ type kind =
   | Prereq_cancelled of { prereq : Id.t; dependent : Id.t }
   | Prereq_reopened of { prereq : Id.t; dependent : Id.t }
   | Task_ready of Id.t
+  | Task_done of { task : Id.t; owner : Handle.t }
+  | Task_cancelled of { task : Id.t; via : Id.t option }
+  | Task_edited of { task : Id.t; fields : string list }
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
   | Message_posted of { target : Entry.target; author : Handle.t }
   | Mentioned of { target : Entry.target; author : Handle.t }
@@ -17,6 +20,9 @@ let kind_name = function
   | Prereq_cancelled _ -> "prereq_cancelled"
   | Prereq_reopened _ -> "prereq_reopened"
   | Task_ready _ -> "task_ready"
+  | Task_done _ -> "task_done"
+  | Task_cancelled _ -> "task_cancelled"
+  | Task_edited _ -> "task_edited"
   | Owner_changed _ -> "owner_changed"
   | Message_posted _ -> "message_posted"
   | Mentioned _ -> "mentioned"
@@ -34,6 +40,10 @@ let pp_kind ppf k =
   | Prereq_reopened { prereq; dependent } ->
       f "%a: prerequisite %a was reopened" Id.pp dependent Id.pp prereq
   | Task_ready id -> f "%a is ready" Id.pp id
+  | Task_done { task; _ } -> f "%a is done" Id.pp task
+  | Task_cancelled { task; via = None } -> f "%a was cancelled" Id.pp task
+  | Task_cancelled { task; via = Some a } -> f "%a was cancelled (via %a)" Id.pp task Id.pp a
+  | Task_edited { task; fields } -> f "%a: %s changed" Id.pp task (String.concat ", " fields)
   | Owner_changed { task; previous = None; owner } -> f "%a is owned by %a" Id.pp task Handle.pp owner
   | Owner_changed { task; previous = Some p; owner } ->
       f "%a: owner changed from %a to %a" Id.pp task Handle.pp p Handle.pp owner
@@ -63,12 +73,38 @@ let finalize ~actor events =
       if Handle.Set.is_empty recipients then None else Some { e with recipients })
     events
 
+(* The user-editable fields whose change notifies (task_edited), by name. *)
+let edited_fields (a : Task.t) (b : Task.t) =
+  List.filter_map
+    (fun (name, same) -> if same then None else Some name)
+    [
+      ("title", String.equal a.title b.title);
+      ("description", String.equal a.description b.description);
+      ("acceptance", Option.equal String.equal a.acceptance b.acceptance);
+      ("priority", a.priority = b.priority);
+      ("due", Option.equal Date.equal a.due b.due);
+      ("labels", Task.String_set.equal a.labels b.labels);
+    ]
+
 (** Events for the transition from [before] to [after]. [actor] is the
-    principal who made the change (the commit author), if known. *)
-let diff ~actor before after =
+    principal who made the change (the commit author), if known.
+    [sponsor h] is the sponsor of [h] when [h] is an agent: it also receives
+    [task_done] for the agent's tasks (SPEC §6.2). Core knows no
+    principals; the server provides it. *)
+let diff ?(sponsor = fun _ -> None) ~actor before after =
   let events = ref [] in
   let emit kind recipients = events := { kind; recipients } :: !events in
   let readiness st id = if State.mem st id then State.readiness st id else None in
+  (* Tasks whose effective status becomes cancelled. Each principal hears
+     about the topmost of them it is interested in, not every descendant. *)
+  let newly_cancelled =
+    Id.Map.fold
+      (fun id _ acc ->
+        if State.mem before id && State.eff after id = Eff.Cancelled && State.eff before id <> Eff.Cancelled then
+          Id.Set.add id acc
+        else acc)
+      (State.tasks after) Id.Set.empty
+  in
   Id.Map.iter
     (fun id (t : Task.t) ->
       let old_task = State.find before id in
@@ -92,6 +128,27 @@ let diff ~actor before after =
           else if o = Eff.Done && n <> Eff.Done then
             to_dependents ~skip_terminal:false (fun d ->
                 Prereq_reopened { prereq = id; dependent = d }));
+      (* Completion and cancellation, of leaves and internal tasks. *)
+      (match old_task with
+      | None -> ()
+      | Some _ ->
+          let o = State.eff before id and n = State.eff after id in
+          if n = Eff.Done && o <> Eff.Done then
+            emit
+              (Task_done { task = id; owner = t.owner })
+              (Handle.Set.union (interested after id) (Handle.Set.of_list (Option.to_list (sponsor t.owner))))
+          else if Id.Set.mem id newly_cancelled then
+            let covered =
+              List.fold_left
+                (fun acc a -> if Id.Set.mem a newly_cancelled then Handle.Set.union acc (interested after a) else acc)
+                Handle.Set.empty (State.ancestors after id)
+            in
+            emit (Task_cancelled { task = id; via = t.cancelled_via }) (Handle.Set.diff (interested after id) covered));
+      (* Edits of the fields that describe the work. *)
+      (match old_task with
+      | Some o -> (
+          match edited_fields o t with [] -> () | fields -> emit (Task_edited { task = id; fields }) (interested after id))
+      | None -> ());
       (* Readiness. A newly created task does not trigger task_ready. *)
       (match (old_task, readiness after id) with
       | Some _, Some State.Readiness.Ready
@@ -135,3 +192,4 @@ let of_entry st target (e : Entry.t) =
           (Handle.Set.elements mentioned)
       in
       finalize ~actor:(Some e.author) (posted @ mentions)
+

@@ -136,7 +136,8 @@ let test_tasks_and_notifications () =
   in
   let notes, result = got in
   Alcotest.(check bool) "revision" true (result.revision <> None);
-  Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_ready" ]
+  (* ilias owns b (prereq_done, task_ready) and sponsors bob (task_done). *)
+  Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_done"; "task_ready" ]
     (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
   List.iter
     (fun (n : V1.Notification.t) ->
@@ -163,7 +164,17 @@ let test_tasks_and_notifications () =
   let r = ok (C.edit_task admin "demo" b patch) in
   let t = (Option.get r.task).task in
   Alcotest.(check (list (pair string string))) "fields" [ ("component", "core") ] (Task.String_map.bindings t.fields);
-  Alcotest.(check (option string)) "due" (Some "2026-12-24") (Option.map Date.to_string t.due)
+  Alcotest.(check (option string)) "due" (Some "2026-12-24") (Option.map Date.to_string t.due);
+  (* bob hears when ilias edits or cancels his tasks. *)
+  ignore (ok (C.ack bob_c `All));
+  let d = create admin "Doc" ~owner:bob in
+  ignore (ok (C.edit_task admin "demo" d { Op.empty_patch with description = Some "Rewritten." }));
+  ignore (ok (C.cancel admin "demo" d ~reason:"not needed"));
+  let notes = ok (C.inbox bob_c) in
+  Alcotest.(check (list string)) "bob: edit, cancel" [ "owner_changed"; "task_cancelled"; "task_edited" ]
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
+  let edited = List.find (fun (n : V1.Notification.t) -> n.kind = "task_edited") notes in
+  Alcotest.(check (option string)) "edited fields" (Some "description") (List.assoc_opt "fields" edited.fields)
 
 let test_log_and_context () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
@@ -217,7 +228,7 @@ let test_restart_catch_up () =
   with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
       let admin = client ~sw ~server !admin_token in
       let kinds = List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)) in
-      Alcotest.(check (list string)) "caught up" [ "prereq_done"; "task_ready" ] (List.sort compare kinds))
+      Alcotest.(check (list string)) "caught up" [ "prereq_done"; "task_done"; "task_ready" ] (List.sort compare kinds))
 
 (* Two agents claim the same todo task concurrently (O5b): exactly one wins,
    the other gets 409 steal_required, and the task ends up in progress with
@@ -417,7 +428,7 @@ let test_push () =
   in
   (* No request touches the project: the server's poller picks the push up. *)
   let notes = ok (C.inbox ~wait:10 admin) in
-  Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_ready" ]
+  Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_done"; "task_ready" ]
     (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
   List.iter (fun (n : V1.Notification.t) -> Alcotest.(check string) "revision" c n.revision) notes;
   ignore (ok (C.start admin "demo" b))

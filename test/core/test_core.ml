@@ -350,6 +350,68 @@ let test_events_internal () =
   let _, evs = step st (Op.Cancel { task = id "p"; reason = "no" }) in
   Alcotest.(check (list string)) "internal cancelled" [ "prereq_cancelled" ] (event_names evs)
 
+let recipients_of kind evs =
+  List.concat_map
+    (fun (e : Event.t) ->
+      if Event.kind_name e.kind = kind then List.map Handle.to_string (Handle.Set.elements e.recipients) else [])
+    evs
+  |> List.sort compare
+
+(* task_done, task_cancelled, task_edited (SPEC §6.2). *)
+let test_events_close_edit () =
+  (* p (bob) > x (agent-1), y (agent-1) > z (bob). *)
+  let st =
+    build
+      [
+        create ~owner:bob "p";
+        create ~owner:agent ~parent:"p" "x";
+        create ~owner:agent ~parent:"p" "y";
+        create ~owner:bob ~parent:"y" "z";
+      ]
+  in
+  (* Cancelling p: bob hears about p only (z is below it); agent-1 about x
+     and y, the topmost tasks it is interested in. Never the actor. *)
+  let _, evs = step st (Op.Cancel { task = id "p"; reason = "no" }) in
+  Alcotest.(check (list string)) "cancel subtree" [ "agent-1"; "agent-1"; "bob" ] (recipients_of "task_cancelled" evs);
+  (* Cancelling y alone: agent-1 for y; bob for z, since bob does not
+     follow y. *)
+  let _, evs = step st (Op.Cancel { task = id "y"; reason = "no" }) in
+  Alcotest.(check (list string)) "cancel y" [ "agent-1"; "bob" ] (recipients_of "task_cancelled" evs);
+  (* Completing x (by its owner) notifies nobody: no watchers yet. The
+     parent p is not done yet (y is open). *)
+  let _, evs = step ~actor:agent st (Op.Complete { task = id "x"; force = false; reason = None }) in
+  Alcotest.(check (list string)) "done, unwatched" [] (recipients_of "task_done" evs);
+  (* With ilias watching x, ilias hears. *)
+  let watch = { Op.empty_patch with watchers = Some (Handle.Set.singleton ilias) } in
+  let st = apply st (Op.Edit { task = id "x"; patch = watch }) in
+  let _, evs = step ~actor:agent st (Op.Complete { task = id "x"; force = false; reason = None }) in
+  Alcotest.(check (list string)) "done, watched" [ "ilias" ] (recipients_of "task_done" evs);
+  (* bob completes z, the last open leaf: y and p are done too. agent-1
+     hears about y; bob made the change, so nobody about p or z. *)
+  let st = apply ~actor:agent st (Op.Complete { task = id "x"; force = false; reason = None }) in
+  let _, evs = step ~actor:bob st (Op.Complete { task = id "z"; force = false; reason = None }) in
+  Alcotest.(check (list string)) "internal done" [ "agent-1" ] (recipients_of "task_done" evs);
+  (* The sponsor of an agent owner hears too: bob, as agent-1's sponsor,
+     besides ilias, who watches x. *)
+  let st' = apply ~actor:agent st (Op.Reopen { task = id "x"; reason = "again" }) in
+  let st'' = apply ~actor:agent st' (Op.Complete { task = id "x"; force = false; reason = None }) in
+  let sponsor h = if Handle.equal h agent then Some bob else None in
+  let evs = Event.diff ~sponsor ~actor:(Some agent) st' st'' in
+  Alcotest.(check (list string)) "sponsor" [ "bob"; "ilias" ] (recipients_of "task_done" evs);
+  (* Edits: the owner and watchers hear, with the changed fields; a
+     watchers-only change is not an edit. *)
+  let st = build [ create ~owner:agent "e" ] in
+  let patch = { Op.empty_patch with title = Some "New title"; priority = Some Task.P0 } in
+  let _, evs = step st (Op.Edit { task = id "e"; patch }) in
+  Alcotest.(check (list string)) "edited" [ "agent-1" ] (recipients_of "task_edited" evs);
+  (match List.find_opt (fun (e : Event.t) -> Event.kind_name e.kind = "task_edited") evs with
+  | Some { kind = Task_edited { fields; _ }; _ } -> Alcotest.(check (list string)) "fields" [ "title"; "priority" ] fields
+  | _ -> Alcotest.fail "no task_edited");
+  let _, evs = step st (Op.Edit { task = id "e"; patch = watch }) in
+  Alcotest.(check (list string)) "watchers only" [] (event_names evs);
+  let _, evs = step ~actor:agent st (Op.Edit { task = id "e"; patch }) in
+  Alcotest.(check (list string)) "own edit" [] (event_names evs)
+
 let test_mentions () =
   let m s = List.map Handle.to_string (Handle.Set.elements (Entry.mentions s)) in
   Alcotest.(check (list string)) "simple" [ "bob"; "ilias" ] (m "hey @bob and @ilias.");
@@ -530,6 +592,7 @@ let () =
       ( "events",
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
           Alcotest.test_case "internal transitions" `Quick test_events_internal;
+          Alcotest.test_case "close and edit" `Quick test_events_close_edit;
           Alcotest.test_case "mentions" `Quick test_mentions ] );
       ( "properties",
         [ Alcotest.test_case "cycle check = brute force" `Quick test_cycle_property;

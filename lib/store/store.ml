@@ -212,6 +212,7 @@ type t = {
   mutex : Eio.Mutex.t;
   rs : Random.State.t;
   mutable snap : snapshot;
+  mutable sponsor : Handle.t -> Handle.t option;  (** see [set_sponsor] *)
 }
 
 exception Invalid_store of string
@@ -232,7 +233,7 @@ let open_ git ~branch =
   | Some head -> (
       match load_snapshot git head with
       | Ok snap ->
-          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap }
+          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None) }
       | Error e -> raise (Invalid_store e))
 
 (** Create a bare repository holding an empty project. With [hook_exe],
@@ -261,8 +262,13 @@ let init ?hook_exe mgr ~git_dir ~branch (project : Project_file.t) ~actor =
     [paths] are the files the commit changed (added, modified or deleted). *)
 type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list; paths : string list }
 
-let events_of_step ~actor before after added =
-  Event.diff ~actor before.state after.state
+(** Who sponsors an agent, for the events that notify sponsors (SPEC §6.2).
+    The store knows no principals: the server sets this when it opens a
+    store. Default: nobody. *)
+let set_sponsor t f = t.sponsor <- f
+
+let events_of_step t ~actor before after added =
+  Event.diff ~sponsor:t.sponsor ~actor before.state after.state
   @ List.concat_map (fun { target; entry } -> Event.of_entry after.state target entry) added
 
 let actor_of_commit git commit =
@@ -283,7 +289,7 @@ let sync_unlocked t =
             let after, added, paths = advance t.git before commit in
             t.snap <- after;
             let actor = actor_of_commit t.git commit in
-            { commit; actor; events = events_of_step ~actor before after added; paths })
+            { commit; actor; events = events_of_step t ~actor before after added; paths })
           commits
       in
       (* A non-fast-forward move (should not happen: pushes must fast-forward)
@@ -309,7 +315,7 @@ let events_since t ~from =
           (fun (snap, acc) commit ->
             let after, added, paths = advance t.git snap commit in
             let actor = actor_of_commit t.git commit in
-            (after, { commit; actor; events = events_of_step ~actor snap after added; paths } :: acc))
+            (after, { commit; actor; events = events_of_step t ~actor snap after added; paths } :: acc))
           (start, []) commits
       in
       List.rev revs
@@ -385,7 +391,7 @@ let write t ~actor ~prepare =
                     {
                       commit;
                       actor = Some actor;
-                      events = events_of_step ~actor:(Some actor) snap after added;
+                      events = events_of_step t ~actor:(Some actor) snap after added;
                       paths = List.map fst changes;
                     }
                   in
