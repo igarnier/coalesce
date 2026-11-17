@@ -59,6 +59,10 @@ let link_rel_of_string = function
 type link = { rel : link_rel; target : string }
 type closure = { at : Timestamp.t; by : Handle.t }
 
+(** An open question on the task (SPEC §5.1): [by] asked it at [since] and
+    waits on [on], the principals expected to answer. *)
+type waiting = { on : Handle.Set.t; by : Handle.t; since : Timestamp.t }
+
 type t = {
   id : Id.t;
   title : string;
@@ -80,17 +84,18 @@ type t = {
   close_reason : string option;
   cancelled_via : Id.t option;
   forced_over : Id.Set.t;
+  waiting : waiting option;
 }
 
 let make ~id ~title ~description ~owner ~created_at ~created_by ?parent
     ?(depends_on = Id.Set.empty) ?(status = Todo) ?(priority = default_priority)
     ?(labels = String_set.empty) ?due ?(links = []) ?acceptance
     ?(watchers = Handle.Set.empty) ?(fields = String_map.empty) ?closed
-    ?close_reason ?cancelled_via ?(forced_over = Id.Set.empty) () =
+    ?close_reason ?cancelled_via ?(forced_over = Id.Set.empty) ?waiting () =
   {
     id; title; description; owner; parent; depends_on; status; priority; labels;
     due; links; acceptance; watchers; fields; created_at; created_by; closed;
-    close_reason; cancelled_via; forced_over;
+    close_reason; cancelled_via; forced_over; waiting;
   }
 
 let is_label_char = function
@@ -114,6 +119,12 @@ let equal_closure a b =
   | Some a, Some b -> Timestamp.equal a.at b.at && Handle.equal a.by b.by
   | _ -> false
 
+let equal_waiting a b =
+  match (a, b) with
+  | None, None -> true
+  | Some a, Some b -> Handle.Set.equal a.on b.on && Handle.equal a.by b.by && Timestamp.equal a.since b.since
+  | _ -> false
+
 let equal (a : t) (b : t) =
   Id.equal a.id b.id && String.equal a.title b.title
   && String.equal a.description b.description
@@ -133,3 +144,4 @@ let equal (a : t) (b : t) =
   && Option.equal String.equal a.close_reason b.close_reason
   && Option.equal Id.equal a.cancelled_via b.cancelled_via
   && Id.Set.equal a.forced_over b.forced_over
+  && equal_waiting a.waiting b.waiting

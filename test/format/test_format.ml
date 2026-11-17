@@ -159,6 +159,13 @@ let random_task rs =
     ?close_reason:(opt (fun () -> random_string rs pieces_multi 15))
     ?cancelled_via:(opt (fun () -> pick rs ids))
     ~forced_over:(Id.Set.of_list (set (fun () -> pick rs ids)))
+    ?waiting:
+      (opt (fun () ->
+           {
+             Task.on = Handle.Set.of_list (pick rs handles :: set (fun () -> pick rs handles));
+             by = pick rs handles;
+             since = pick rs stamps;
+           }))
     ()
 
 let test_roundtrip () =

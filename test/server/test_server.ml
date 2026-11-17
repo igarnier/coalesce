@@ -210,6 +210,32 @@ let test_log_and_context () =
   Alcotest.(check (list string)) "sponsor hears" [ "mentioned"; "message_posted"; "message_posted" ]
     (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin))))
 
+(* Questions (SPEC §5.1): bob, ilias's agent, asks; ilias sees it waiting
+   on him and answers; bob hears. *)
+let test_questions () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let a = create admin "Pick a database" ~owner:bob in
+  ignore (ok (C.ack bob_c `All));
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Question "Postgres or SQLite?"));
+  let waiting h = List.map (fun (v : V1.Task_view.t) -> v.task.id) (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some h })) in
+  Alcotest.(check (list string)) "waiting on ilias" [ Id.to_string a ] (List.map Id.to_string (waiting ilias));
+  Alcotest.(check int) "not on bob" 0 (List.length (waiting bob));
+  let v = ok (C.task admin "demo" a) in
+  Alcotest.(check (option string)) "asked by" (Some "bob") (Option.map (fun (w : Task.waiting) -> Handle.to_string w.by) v.task.waiting);
+  Alcotest.(check (list string)) "ilias notified" [ "message_posted" ]
+    (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)));
+  (* A note does not answer; a message does. *)
+  ignore (ok (C.post admin "demo" (Entry.Task a) Note "Thinking."));
+  Alcotest.(check int) "still waiting" 1 (List.length (waiting ilias));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "SQLite."));
+  Alcotest.(check int) "answered" 0 (List.length (waiting ilias));
+  Alcotest.(check (list string)) "bob hears" [ "answered"; "message_posted" ]
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox bob_c))));
+  (* Refused: on the project log, or with nobody to ask. *)
+  expect_api 400 (C.post bob_c "demo" Entry.Project Question "Anyone?");
+  expect_api 400 (C.post admin "demo" (Entry.Task (create admin "Mine")) Question "Me?")
+
 let test_restart_catch_up () =
   let base = Filename.temp_dir "coalesce-restart" "" in
   let data = Filename.concat base "data" in
@@ -739,6 +765,7 @@ let () =
           Alcotest.test_case "basics and auth" `Quick test_basics;
           Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;
           Alcotest.test_case "log and context" `Quick test_log_and_context;
+          Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;

@@ -105,6 +105,7 @@ Principals belong to the server, not to a project. A principal has:
 | `close_reason` | string | iff cancelled, or completed with force | user | |
 | `cancelled_via` | task id | no | server | Set on descendants that were cancelled because an ancestor was cancelled. |
 | `forced_over` | set of task ids | no | server | Prerequisites that were unsatisfied when the task was force-completed. |
+| `waiting` | `{on: set of handles (non-empty), by: handle, since: timestamp}` | no | server (via entries) | The open question on the task (§5.1): asked by `by` at `since`, waiting on `on`. Stored as `waiting_on`, `waiting_by`, `waiting_since`. Information only: it does not affect readiness. |
 
 Timestamps are UTC, RFC 3339.
 
@@ -235,7 +236,7 @@ the store.
 
 ### 5.1 Entries
 - **Kinds.** The kind says what the entry is for and who should read it.
-  `message` is the only kind that notifies anyone (§6.2). The others are
+  `message` and `question` are the only kinds that notify anyone (§6.2). The others are
   read when someone looks at the task, mostly through its context bundle
   (§5.3). The default kind is `note`.
 
@@ -244,7 +245,8 @@ the store.
   | `note` | A working log: progress, findings, commands run, dead ends. It can be terse. | The author, and anyone auditing the work later. | No one |
   | `decision` | A choice that constrains later work, with the alternatives considered and the reasons. It holds until a later `decision` overrides it. | Anyone working on the task or its subtree, now or later. | No one |
   | `handoff` | A snapshot of the task, meant to be read on its own without the rest of the log. Recommended sections: *State*, *Next steps*, *Pitfalls*. | Whoever takes over: posted before stopping mid-task, giving the task back, or reassigning it. The latest one supersedes earlier ones. | No one |
-  | `message` | Dialogue: a question, an answer, a request, a status ping. | Other principals, who should react. | The owner and watchers; `@handle` mentions |
+  | `message` | Dialogue: an answer, a request, a status ping. | Other principals, who should react. | The owner and watchers; the sponsor of an agent author; `@handle` mentions |
+  | `question` | A message that waits for an answer: the author needs input or a confirmation before going on. Tasks only. | The principals it waits on (below). | As `message` |
 
   When choosing a kind:
   - Use `decision` rather than `note` if a later reader should not reopen
@@ -253,8 +255,18 @@ the store.
     than when they next read the task.
   - A `handoff` restates what matters from earlier entries instead of
     pointing at them.
+- **Questions:** posting a `question` sets the task's `waiting` (§3.1) in
+  the same revision. It waits on the principals the question mentions;
+  without mentions, on the author's sponsor if the author is an agent;
+  otherwise on the task's owner. A question that would wait on nobody
+  (the owner asking without mentions) is rejected with `400`. The next
+  `message` or `question` on the task by one of the principals it waits
+  on answers it: `waiting` is cleared (or replaced by that new question)
+  and the asker gets `answered` (§6.2). A later question replaces an open
+  one. There are no threads: the answer is the next message from someone
+  the question waits on.
 - **Fields:** `author`, `at`, `kind`, and a markdown `body`.
-- **Mentions:** `@handle` in a `message` body creates a mention (§6). Mentions are parsed when the entry is read and are not stored separately.
+- **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6). Mentions are parsed when the entry is read and are not stored separately.
 - **Append-only:** entries are immutable. To correct one, post a new entry.
 - **Order:** entries are ordered by `at`, then by filename. Discussion is one linear stream per task and one for the project. There are no replies or threads in v1.
 - **Timeline:** when a timeline is read, the server merges the entries with system events taken from the git history (status changes, edits, dependency changes) into a single chronological view.
@@ -303,6 +315,7 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
 | `message_posted` | A `message` entry is posted on a task, or by an agent on the project log | Owner and watchers of the task, and the author's sponsor if the author is an agent; except those mentioned (they get `mentioned`) |
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
+| `answered` | The task's open question is answered (§5.1) | The asker. Field `author`: who answered |
 | `store_invalid` | Invariants were found broken (§8.4) | Project admins |
 
 The principal who caused an event doesn't receive it, except for `task_ready`.
@@ -644,7 +657,7 @@ page, served from the same origin (*Web UI* below):
 | `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role}` | Member |
 | `DELETE /api/v1/projects/{p}/members/{h}` | admin | | `{}` |
 | **Tasks** | | | |
-| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix) | `[Task]`, sorted by priority then id |
+| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question waits on it) | `[Task]`, sorted by priority then id |
 | `POST /api/v1/projects/{p}/tasks` | member | O1 fields: `title`, `description`, optional `owner`, `parent`, `depends_on`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields` | write result |
 | `GET /api/v1/projects/{p}/tasks/{id}` | viewer | | Task |
 | `PATCH /api/v1/projects/{p}/tasks/{id}` | member | O2 patch: any of `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers` (replace; `null` clears `due`/`acceptance`), `fields` (merge; a `null` value removes the key) | write result |
@@ -772,8 +785,9 @@ coalesce task claim T [--steal]                            # take and start in o
 coalesce task done T [--force --reason R] | reopen T --reason R | cancel T --reason R | delete T
 coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
 coalesce ready [--owner H | --all]                         # ready leaves, yours by default
+coalesce waiting [--for H] [--all-projects]                # open questions waiting on you (§5.1)
 coalesce log TARGET                                        # timeline of a task, or project entries
-coalesce post TARGET [--kind note|decision|handoff|message] (--body S | --body-file F|-)
+coalesce post TARGET [--kind note|decision|handoff|message|question] (--body S | --body-file F|-)
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
 coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3

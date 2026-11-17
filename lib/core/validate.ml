@@ -230,7 +230,8 @@ let warnings ?(known_principal = fun _ -> true) st =
       in
       check_principal "owner" t.owner;
       check_principal "created_by" t.created_by;
-      Handle.Set.iter (check_principal "watchers") t.watchers)
+      Handle.Set.iter (check_principal "watchers") t.watchers;
+      Option.iter (fun (w : Task.waiting) -> Handle.Set.iter (check_principal "waiting_on") w.on) t.waiting)
     (State.tasks st);
   (* W2: done leaves with an unsatisfied, non-forced prerequisite. Driven by
      the (few) unsatisfied edges rather than by the (many) done leaves. *)

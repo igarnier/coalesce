@@ -64,6 +64,13 @@ let show (v : Task_view.t) =
     t.closed;
   Option.iter (p "close reason") t.close_reason;
   if not (Id.Set.is_empty t.forced_over) then p "forced over" (ids (Id.Set.elements t.forced_over));
+  Option.iter
+    (fun (w : Task.waiting) ->
+      p "waiting on"
+        (Printf.sprintf "%s (question by %s, %s)"
+           (String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on)))
+           (Handle.to_string w.by) (Timestamp.to_string w.since)))
+    t.waiting;
   print_newline ();
   print_endline t.description;
   Option.iter (fun a -> print_endline "\nAcceptance criteria:\n"; print_endline a) t.acceptance

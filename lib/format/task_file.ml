@@ -27,6 +27,12 @@ let print (t : Task.t) =
   str_opt b "close_reason" t.close_reason;
   str_opt b "cancelled_via" (Option.map Id.to_string t.cancelled_via);
   str_list b "forced_over" (ids t.forced_over);
+  Option.iter
+    (fun (w : Task.waiting) ->
+      str_list b "waiting_on" (List.map Handle.to_string (Handle.Set.elements w.on));
+      str b "waiting_by" (Handle.to_string w.by);
+      raw b "waiting_since" (Timestamp.to_string w.since))
+    t.waiting;
   List.iter
     (fun (l : Task.link) ->
       array_section b "links";
@@ -68,6 +74,12 @@ let decode ~id toml body : Task.t =
   let close_reason = string_opt t "close_reason" in
   let cancelled_via = opt t "cancelled_via" task_id in
   let forced_over = Id.Set.of_list (list t "forced_over" task_id) in
+  let waiting =
+    match (list t "waiting_on" handle, opt t "waiting_by" handle, opt t "waiting_since" timestamp) with
+    | [], None, None -> None
+    | (_ :: _ as on), Some by, Some since -> Some { Task.on = Handle.Set.of_list on; by; since }
+    | _ -> fail "waiting_on (non-empty), waiting_by and waiting_since must be given together"
+  in
   let links =
     List.map
       (fun kvs ->
@@ -89,7 +101,7 @@ let decode ~id toml body : Task.t =
   finish t;
   Task.make ~id ~title ~description:(Text.normalize_body body) ~owner ~created_at ~created_by
     ?parent ~depends_on ~status ~priority ~labels ?due ~links ?acceptance ~watchers ~fields
-    ?closed ?close_reason ?cancelled_via ~forced_over ()
+    ?closed ?close_reason ?cancelled_via ~forced_over ?waiting ()
 
 let parse ~id src =
   match Front_matter.split src with

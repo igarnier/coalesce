@@ -9,6 +9,7 @@ type kind =
   | Task_done of { task : Id.t; owner : Handle.t }
   | Task_cancelled of { task : Id.t; via : Id.t option }
   | Task_edited of { task : Id.t; fields : string list }
+  | Answered of { task : Id.t; by : Handle.t option }  (** the question on [task] was answered by [by] *)
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
   | Message_posted of { target : Entry.target; author : Handle.t }
   | Mentioned of { target : Entry.target; author : Handle.t }
@@ -23,6 +24,7 @@ let kind_name = function
   | Task_done _ -> "task_done"
   | Task_cancelled _ -> "task_cancelled"
   | Task_edited _ -> "task_edited"
+  | Answered _ -> "answered"
   | Owner_changed _ -> "owner_changed"
   | Message_posted _ -> "message_posted"
   | Mentioned _ -> "mentioned"
@@ -44,6 +46,8 @@ let pp_kind ppf k =
   | Task_cancelled { task; via = None } -> f "%a was cancelled" Id.pp task
   | Task_cancelled { task; via = Some a } -> f "%a was cancelled (via %a)" Id.pp task Id.pp a
   | Task_edited { task; fields } -> f "%a: %s changed" Id.pp task (String.concat ", " fields)
+  | Answered { task; by = Some h } -> f "%a: %a answered your question" Id.pp task Handle.pp h
+  | Answered { task; by = None } -> f "%a: your question was answered" Id.pp task
   | Owner_changed { task; previous = None; owner } -> f "%a is owned by %a" Id.pp task Handle.pp owner
   | Owner_changed { task; previous = Some p; owner } ->
       f "%a: owner changed from %a to %a" Id.pp task Handle.pp p Handle.pp owner
@@ -149,6 +153,13 @@ let diff ?(sponsor = fun _ -> None) ~actor before after =
       | Some o -> (
           match edited_fields o t with [] -> () | fields -> emit (Task_edited { task = id; fields }) (interested after id))
       | None -> ());
+      (* A question answered (cleared, or replaced by the answerer's own
+         question): the asker hears. When the asker clears or replaces it,
+         the actor rule drops the event. *)
+      (match old_task with
+      | Some { waiting = Some w; _ } when not (Task.equal_waiting (Some w) t.waiting) ->
+          emit (Answered { task = id; by = actor }) (Handle.Set.singleton w.by)
+      | _ -> ());
       (* Readiness. A newly created task does not trigger task_ready. *)
       (match (old_task, readiness after id) with
       | Some _, Some State.Readiness.Ready
@@ -174,7 +185,7 @@ let diff ?(sponsor = fun _ -> None) ~actor before after =
 let of_entry ?(sponsor = fun _ -> None) st target (e : Entry.t) =
   match e.kind with
   | Note | Decision | Handoff -> []
-  | Message ->
+  | Message | Question ->
       let mentioned = Entry.mentions e.body in
       let followers =
         let base = match target with Entry.Task id -> interested st id | Entry.Project -> Handle.Set.empty in

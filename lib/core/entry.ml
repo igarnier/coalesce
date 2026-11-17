@@ -1,18 +1,20 @@
 (** Log entries (SPEC §5.1). *)
 
-type kind = Note | Decision | Handoff | Message
+type kind = Note | Decision | Handoff | Message | Question
 
 let kind_to_string = function
   | Note -> "note"
   | Decision -> "decision"
   | Handoff -> "handoff"
   | Message -> "message"
+  | Question -> "question"
 
 let kind_of_string = function
   | "note" -> Ok Note
   | "decision" -> Ok Decision
   | "handoff" -> Ok Handoff
   | "message" -> Ok Message
+  | "question" -> Ok Question
   | s -> Error (Printf.sprintf "invalid entry kind %S" s)
 
 type target = Task of Id.t | Project

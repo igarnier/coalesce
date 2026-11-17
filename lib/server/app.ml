@@ -314,6 +314,7 @@ let list_tasks (req : request) (snap : Store.snapshot) =
   let st = snap.state in
   let under = Option.map (fun s -> Id.Set.of_list (State.descendants st (parse_id s))) (query req "under") in
   let owner = Option.map parse_handle (query req "owner") in
+  let waiting_on = Option.map parse_handle (query req "waiting_on") in
   let keep id =
     let t = State.get st id in
     (match under with Some s -> Id.Set.mem id s | None -> true)
@@ -322,6 +323,12 @@ let list_tasks (req : request) (snap : Store.snapshot) =
     && (match query req "label" with Some l -> Task.String_set.mem l t.labels | None -> true)
     && (match query req "readiness" with
        | Some r -> Option.map State.Readiness.to_string (State.readiness st id) = Some r
+       | None -> true)
+    && (match waiting_on with
+       | Some h -> (
+           (* Open questions only: a closed task waits on nobody. *)
+           (not (Eff.is_terminal (State.eff st id)))
+           && match t.waiting with Some w -> Handle.Set.mem h w.on | None -> false)
        | None -> true)
     && (match query req "leaf" with Some b -> string_of_bool (State.is_leaf st id) = b | None -> true)
     && match query req "prefix" with Some p -> Id.has_prefix ~prefix:p id | None -> true

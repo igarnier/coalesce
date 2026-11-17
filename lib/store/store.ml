@@ -468,18 +468,39 @@ let post t ~actor ~now target kind body =
     else if body = "" then Error (Bad_request "empty entry")
     else
       let entry = { Entry.author = actor; at = now; kind; body } in
-      let dir = Layout.entries_dir target in
-      let existing =
-        List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit)
+      (* Questions and answers change the task's waiting state (§5.1), in
+         the same commit as the entry. *)
+      let task_change =
+        match target with
+        | Entry.Project when kind = Entry.Question -> Error (Bad_request "questions are posted on tasks")
+        | Entry.Project -> Ok None
+        | Entry.Task id -> (
+            let task = State.get snap.state id in
+            match Question.waiting_after ~sponsor:t.sponsor task entry with
+            | Error e -> Error (Bad_request e)
+            | Ok w when Task.equal_waiting w task.waiting -> Ok None
+            | Ok waiting -> Ok (Some { task with waiting }))
       in
-      let path = dir ^ "/" ^ Entry_file.filename ~existing entry t.rs in
-      let summary = Printf.sprintf "post: %s %s" (target_name target) (Entry.kind_to_string kind) in
-      Ok
-        (Some
-           ( [ (path, Some (Entry_file.print entry)) ],
-             snap.state,
-             [ { target; entry } ],
-             message ~summary ~op:"post" ~actor () ))
+      match task_change with
+      | Error e -> Error e
+      | Ok task_change ->
+          let dir = Layout.entries_dir target in
+          let existing =
+            List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit)
+          in
+          let path = dir ^ "/" ^ Entry_file.filename ~existing entry t.rs in
+          let summary = Printf.sprintf "post: %s %s" (target_name target) (Entry.kind_to_string kind) in
+          let changes, state =
+            match task_change with
+            | None -> ([], snap.state)
+            | Some task -> ([ (Layout.task_file task.id, Some (Task_file.print task)) ], State.add snap.state task)
+          in
+          Ok
+            (Some
+               ( (path, Some (Entry_file.print entry)) :: changes,
+                 state,
+                 [ { target; entry } ],
+                 message ~summary ~op:"post" ~actor () ))
   in
   write t ~actor ~prepare
 

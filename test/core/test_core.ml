@@ -412,6 +412,38 @@ let test_events_close_edit () =
   let _, evs = step ~actor:agent st (Op.Edit { task = id "e"; patch }) in
   Alcotest.(check (list string)) "own edit" [] (event_names evs)
 
+(* Questions (§5.1): who a question waits on, what answers it, and the
+   answered event. *)
+let test_questions () =
+  let st = build [ create ~owner:agent "a" ] in
+  let task = State.get st (id "a") in
+  let entry ?(author = agent) kind body = { Entry.author; at = now; kind; body } in
+  let sponsor h = if Handle.equal h agent then Some ilias else None in
+  let on = function
+    | Ok (Some (w : Task.waiting)) -> List.map Handle.to_string (Handle.Set.elements w.on)
+    | Ok None -> []
+    | Error e -> [ "error: " ^ e ]
+  in
+  let ask ?author body = Question.waiting_after ~sponsor task (entry ?author Question body) in
+  Alcotest.(check (list string)) "mentioned" [ "bob" ] (on (ask "@bob which DB?"));
+  Alcotest.(check (list string)) "agent: its sponsor" [ "ilias" ] (on (ask "Which DB?"));
+  Alcotest.(check (list string)) "human: the owner" [ "agent-1" ] (on (ask ~author:bob "Status?"));
+  Alcotest.(check bool) "nobody to ask" true
+    (match Question.waiting_after task (entry Question "Hm?") with Error _ -> true | Ok _ -> false);
+  (* Answering. *)
+  let asked = { task with waiting = Some { on = Handle.Set.singleton ilias; by = agent; since = now } } in
+  let after ?author kind = Question.waiting_after ~sponsor asked (entry ?author kind "Postgres.") in
+  Alcotest.(check (list string)) "answer" [] (on (after ~author:ilias Message));
+  Alcotest.(check (list string)) "someone else" [ "ilias" ] (on (after ~author:bob Message));
+  Alcotest.(check (list string)) "a note" [ "ilias" ] (on (after ~author:ilias Note));
+  Alcotest.(check (list string)) "asked back" [ "agent-1" ] (on (after ~author:ilias Question));
+  (* The answered event goes to the asker; not when the asker withdraws. *)
+  let st_asked = State.add st asked in
+  let st_answered = State.add st task in
+  let answered actor = recipients_of "answered" (Event.diff ~actor:(Some actor) st_asked st_answered) in
+  Alcotest.(check (list string)) "answered" [ "agent-1" ] (answered ilias);
+  Alcotest.(check (list string)) "withdrawn" [] (answered agent)
+
 let test_mentions () =
   let m s = List.map Handle.to_string (Handle.Set.elements (Entry.mentions s)) in
   Alcotest.(check (list string)) "simple" [ "bob"; "ilias" ] (m "hey @bob and @ilias.");
@@ -604,6 +636,7 @@ let () =
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
           Alcotest.test_case "internal transitions" `Quick test_events_internal;
           Alcotest.test_case "close and edit" `Quick test_events_close_edit;
+          Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "mentions" `Quick test_mentions ] );
       ( "properties",
         [ Alcotest.test_case "cycle check = brute force" `Quick test_cycle_property;

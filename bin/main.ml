@@ -426,6 +426,7 @@ let list_filter_t =
         readiness;
         leaf = (if leaf then Some true else None);
         prefix = None;
+        waiting_on = None;
       }
     in
     let l = ok (C.tasks client p f) in
@@ -449,6 +450,34 @@ let ready =
          let owner = if all then None else match owner_of client owner with Some h -> Some h | None -> Some (me client) in
          let l = ok (C.tasks client (project c) { C.no_filter with readiness = Some "ready"; owner }) in
          if c.json then print_json (J.list Task_view.to_json l) else Render.tasks l)
+
+let waiting =
+  cmd "waiting" ~doc:"List the open questions waiting on you (SPEC §5.1), in the current project or in all of yours."
+  @@ let+ c = common
+     and+ who = Arg.(value & opt (some string) None & info [ "for" ] ~docv:"HANDLE" ~doc:"Waiting on $(docv) instead.")
+     and+ all = Arg.(value & flag & info [ "all-projects" ] ~doc:"In every project of yours.") in
+     run @@ fun () ->
+     with_client c (fun client ->
+         let who = match owner_of client who with Some h -> h | None -> me client in
+         let projects =
+           if all then List.map (fun (p : C.project_entry) -> p.id) (ok (C.projects client)) else [ project c ]
+         in
+         let l =
+           List.concat_map
+             (fun p -> List.map (fun v -> (p, v)) (ok (C.tasks client p { C.no_filter with waiting_on = Some who })))
+             projects
+         in
+         if c.json then print_json (J.list (fun (_, v) -> Task_view.to_json v) l)
+         else
+           List.iter
+             (fun (p, (v : Task_view.t)) ->
+               let by, since =
+                 match v.task.waiting with
+                 | Some w -> (Handle.to_string w.by, Timestamp.to_string w.since)
+                 | None -> ("?", "")
+               in
+               Printf.printf "%s  %-12s asked by %-10s %s  %s\n" (Id.to_string v.task.id) p by since v.task.title)
+             l)
 
 let task_edit =
   cmd "edit" ~doc:"Edit a task's fields (O2)."
@@ -589,7 +618,7 @@ let post =
   @@ let+ c = common
      and+ t = target_arg ()
      and+ kind =
-       Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note) (default): a working log, which notifies no one. $(b,decision): a choice that constrains later work, with its reasons. $(b,handoff): a self-contained State / Next steps / Pitfalls summary for whoever takes over. $(b,message): dialogue, which notifies the owner and watchers, and anyone $(i,@mentioned). See SPEC §5.1.")
+       Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message); ("question", Entry.Question) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note) (default): a working log, which notifies no one. $(b,decision): a choice that constrains later work, with its reasons. $(b,handoff): a self-contained State / Next steps / Pitfalls summary for whoever takes over. $(b,message): dialogue, which notifies the owner and watchers, and anyone $(i,@mentioned). $(b,question): a message that waits for an answer from the principals it mentions (else the agent author's sponsor, else the task's owner), until one of them posts a message. See SPEC §5.1.")
      and+ body = text_arg ~name:"body" ~doc:"Entry text (markdown)." in
      run @@ fun () ->
      let body = match get_text body with Some b -> b | None -> usage "--body or --body-file is required" in
@@ -832,7 +861,7 @@ let main =
     (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
     [
-      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; log;
+      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; log;
       post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
     ]
 

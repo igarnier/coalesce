@@ -96,6 +96,15 @@ module Task_view = struct
           opt "close_reason" string t.close_reason;
           opt "cancelled_via" id t.cancelled_via;
           "forced_over" @: ids t.forced_over;
+          opt "waiting"
+            (fun (w : Task.waiting) ->
+              obj
+                [
+                  "on" @: list handle (Handle.Set.elements w.on);
+                  "by" @: handle w.by;
+                  "since" @: timestamp w.since;
+                ])
+            t.waiting;
           "etag" @: string v.etag;
         ]
 
@@ -139,6 +148,15 @@ module Task_view = struct
         ?close_reason:(opt_field "close_reason" get_string j)
         ?cancelled_via:(opt_field "cancelled_via" get_id j)
         ~forced_over:(Id.Set.of_list (list_field "forced_over" get_id j))
+        ?waiting:
+          (opt_field "waiting"
+             (fun w ->
+               {
+                 Task.on = Handle.Set.of_list (list_field "on" get_handle w);
+                 by = req "by" get_handle w;
+                 since = req "since" get_timestamp w;
+               })
+             j)
         ()
     in
     {
@@ -309,6 +327,7 @@ module Notification = struct
       | Task_done { task; owner } -> [ ("task", s task); ("owner", hs owner) ]
       | Task_cancelled { task; via } -> ("task", s task) :: Option.to_list (Option.map (fun v -> ("via", s v)) via)
       | Task_edited { task; fields } -> [ ("task", s task); ("fields", String.concat "," fields) ]
+      | Answered { task; by } -> ("task", s task) :: Option.to_list (Option.map (fun h -> ("author", hs h)) by)
       | Owner_changed { task; previous; owner } ->
           [ ("task", s task); ("owner", hs owner) ]
           @ Option.to_list (Option.map (fun p -> ("previous", hs p)) previous)

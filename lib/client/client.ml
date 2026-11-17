@@ -111,10 +111,11 @@ type filter = {
   readiness : string option;
   leaf : bool option;
   prefix : string option;
+  waiting_on : Handle.t option;  (** open questions waiting on this principal *)
 }
 
 let no_filter =
-  { under = None; owner = None; status = None; label = None; readiness = None; leaf = None; prefix = None }
+  { under = None; owner = None; status = None; label = None; readiness = None; leaf = None; prefix = None; waiting_on = None }
 
 let tasks t p f =
   let q k = Option.map (fun v -> (k, v)) in
@@ -126,6 +127,7 @@ let tasks t p f =
         q "status" f.status;
         q "label" f.label;
         q "readiness" f.readiness;
+        q "waiting_on" (Option.map h_s f.waiting_on);
         q "leaf" (Option.map string_of_bool f.leaf);
         q "prefix" f.prefix;
       ]
