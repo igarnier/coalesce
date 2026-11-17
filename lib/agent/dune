@@ -4,4 +4,18 @@
 (library
  (name coalesce_agent)
  (public_name coalesce.agent)
- (libraries coalesce.core coalesce.api coalesce.client eio uri unix))
+ (libraries coalesce.core coalesce.api coalesce.client eio eio.unix yojson uri unix))
+
+; The agent protocol (docs/agent-protocol.md), sent by the agent host at
+; the start of every session.
+
+(rule
+ (target protocol_text.ml)
+ (deps ../../docs/agent-protocol.md)
+ (action
+  (with-stdout-to
+   %{target}
+   (progn
+    (echo "let text = {coalesce_protocol|")
+    (cat %{deps})
+    (echo "|coalesce_protocol}\n")))))

@@ -762,6 +762,58 @@ let watch =
      | Ok { failed; _ } when failed > 0 && once -> raise (Exit_with 1)
      | Ok _ -> ()
 
+let agent_cmds =
+  let host =
+    cmd "host"
+      ~doc:
+        "Agent host (SPEC §10.4): run an ACP agent for your principal and drive it from your notifications. \
+         Assigning a ready task to you starts a session for it; messages, answers and edits reach the session \
+         as prompts; cancelling or reassigning the task ends it."
+    @@ let+ c = common
+       and+ exec =
+         Arg.(
+           required
+           & opt (some string) None
+           & info [ "exec" ] ~docv:"COMMAND"
+               ~doc:
+                 "Shell command starting the ACP agent, e.g. $(b,npx -y @agentclientprotocol/claude-agent-acp). It \
+                  gets $(b,COALESCE_SERVER), $(b,COALESCE_TOKEN) and $(b,COALESCE_PROJECT), so that its \
+                  $(b,coalesce) commands act as you.")
+       and+ repo =
+         Arg.(
+           value
+           & opt (some string) None
+           & info [ "repo" ] ~docv:"DIR"
+               ~doc:"Code repository: each session works in its own git worktree of it, on branch coalesce/TASK.")
+       and+ worktrees =
+         Arg.(value & opt (some string) None & info [ "worktrees" ] ~docv:"DIR" ~doc:"Where the worktrees go (default: REPO.worktrees).")
+       and+ allow_tools =
+         Arg.(
+           value & flag
+           & info [ "allow-tools" ]
+               ~doc:"Allow every tool call the agent asks permission for (default: reject them; the agent's own allow-list still applies).")
+       in
+       run @@ fun () ->
+       let p = project c in
+       let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
+       let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
+       let absolute d = if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d in
+       let repo = Option.map absolute repo in
+       let worktrees =
+         match (worktrees, repo) with
+         | Some w, _ -> absolute w
+         | None, Some r -> r ^ ".worktrees"
+         | None, None -> Sys.getcwd ()
+       in
+       Eio_main.run @@ fun env ->
+       Eio.Switch.run @@ fun sw ->
+       let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
+       Coalesce_agent.Host.run ~sw ~process_mgr:(Eio.Stdenv.process_mgr env) ~clock:(Eio.Stdenv.clock env) ~client ~token
+         ~server
+         { project = p; argv = [ "/bin/sh"; "-c"; exec ]; repo; worktrees; allow_tools; env = [] }
+  in
+  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host ]
+
 (* ---------- serve, admin ---------- *)
 
 let data_t = Arg.(required & opt (some string) None & info [ "data" ] ~docv:"DIR" ~doc:"Server data directory.")
@@ -861,7 +913,7 @@ let main =
     (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
     [
-      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; log;
+      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; agent_cmds; log;
       post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
     ]
 

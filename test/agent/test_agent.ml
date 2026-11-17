@@ -33,6 +33,10 @@ let coalesce_exe () =
 
 (* A server on an ephemeral port with project "demo", ilias (admin) and
    bob (agent, member). [f] gets both clients. *)
+(* The server URL and bob's token of the current [with_server], for the
+   agent host, which passes them to its agent. *)
+let last_server = ref ("", "")
+
 let with_server f =
   let env = env () in
   let tmp = Filename.temp_dir "coalesce-agent" "" in
@@ -54,6 +58,7 @@ let with_server f =
     ignore (ok (C.create_project admin ~id:"demo" ~name:"Demo"));
     ignore (ok (C.add_principal admin ~handle:bob ~kind:Agent ~display_name:"Bob" ~sponsor:ilias ()));
     let _, bob_token = ok (C.create_token admin bob ~name:"test" ()) in
+    last_server := (server, bob_token);
     ignore (ok (C.set_member admin "demo" bob V1.Role.Member));
     f ~tmp ~admin ~bob:(client bob_token)
   in
@@ -245,6 +250,83 @@ let test_unreachable () =
   | Error e -> Alcotest.failf "expected a transport error, got %a" C.pp_error e
   | Ok _ -> Alcotest.fail "expected an error"
 
+(* ---------- The agent host (§10.4) ---------- *)
+
+let absolute p = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p
+
+(* Wait up to [timeout] seconds for [cond]. *)
+let eventually ?(timeout = 20.) what cond =
+  let deadline = Unix.gettimeofday () +. timeout in
+  let rec go () =
+    if cond () then ()
+    else if Unix.gettimeofday () > deadline then Alcotest.failf "timed out waiting: %s" what
+    else (
+      Eio.Time.sleep (clock ()) 0.1;
+      go ())
+  in
+  go ()
+
+let contains s sub =
+  let n = String.length sub in
+  let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+  at 0
+
+(* The minimum loop, with a fake ACP agent: assigning a task to bob starts
+   a session; the agent's question waits on ilias, bob's sponsor; ilias's
+   answer reaches the agent, which completes the task. Cancelling a task
+   ends its session. *)
+let test_host () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let server, token = !last_server in
+  let log_file = Filename.concat tmp "fake-acp.log" in
+  let has sub = List.exists (fun l -> contains l sub) (read_lines log_file) in
+  let config =
+    {
+      Coalesce_agent.Host.project = "demo";
+      argv = [ absolute (Sys.getenv "FAKE_ACP") ];
+      repo = None;
+      worktrees = tmp;
+      allow_tools = false;
+      env =
+        [
+          ("FAKE_ACP_LOG", log_file);
+          ("COALESCE_EXE", coalesce_exe ());
+          ("COALESCE_CONFIG", Filename.concat tmp "none.toml");
+        ];
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      Coalesce_agent.Host.run ~log:quiet ~sw ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ())
+        ~client:bob_c ~token ~server config);
+  let a = create admin "Paint the shed" ~owner:bob in
+  let waiting_on_ilias () =
+    List.map
+      (fun (v : V1.Task_view.t) -> v.task.id)
+      (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias }))
+  in
+  eventually "the agent's question" (fun () -> List.mem a (waiting_on_ilias ()));
+  Alcotest.(check string) "claimed" "in_progress" (status admin a);
+  Alcotest.(check (option string)) "session recorded" (Some "fake-1")
+    (Task.String_map.find_opt "acp.session" (task admin a).task.fields);
+  Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  eventually "the agent completes the task" (fun () -> status admin a = "done");
+  Alcotest.(check bool) "the answer was quoted" true (has "Blue.");
+  eventually "transcript" (fun () ->
+      match C.artifacts admin "demo" (Entry.Task a) with
+      | Ok l -> List.mem "transcripts/fake-1.md" l
+      | Error _ -> false);
+  (* Cancelling ends the session. *)
+  let b = create admin "Paint the fence" ~owner:bob in
+  eventually "second session" (fun () -> has "session fake-2");
+  eventually "second question" (fun () -> List.mem b (waiting_on_ilias ()));
+  ignore (ok (C.cancel admin "demo" b ~reason:"no fence"));
+  eventually "the agent is told to stop" (fun () -> has "cancel fake-2" && has "Stop working");
+  eventually "handoff" (fun () -> entries_with admin b ~sub:"Stopped." <> []);
+  (* Everything delivered is acknowledged. *)
+  eventually "inbox drained" (fun () -> ok (C.inbox ~project:"demo" bob_c) = [])
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -258,4 +340,5 @@ let () =
           Alcotest.test_case "stop" `Quick test_stop;
           Alcotest.test_case "unreachable server" `Quick test_unreachable;
         ] );
+      ("host", [ Alcotest.test_case "minimum loop" `Quick test_host ]);
     ]

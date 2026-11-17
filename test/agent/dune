@@ -1,9 +1,16 @@
-; The agent dispatcher (coalesce watch, SPEC §10.3) against a real server.
-; COALESCE_EXE: the CLI, run by the dispatched commands and by the stores'
-; pre-receive hooks.
+; The agent dispatcher (coalesce watch, SPEC §10.3) and the agent host
+; (coalesce agent host, §10.4) against a real server.
+; COALESCE_EXE: the CLI, run by the dispatched commands, by the fake ACP
+; agent and by the stores' pre-receive hooks. FAKE_ACP: the fake agent.
+
+(executable
+ (name fake_acp)
+ (modules fake_acp)
+ (libraries yojson))
 
 (test
  (name test_agent)
+ (modules test_agent)
  (libraries
   coalesce.core
   coalesce.api
@@ -17,4 +24,7 @@
   (setenv
    COALESCE_EXE
    %{bin:coalesce}
-   (run %{test}))))
+   (setenv
+    FAKE_ACP
+    %{exe:fake_acp.exe}
+    (run %{test})))))

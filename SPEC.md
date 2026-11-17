@@ -914,6 +914,49 @@ beyond §9.2.
   tasks (which stay `in_progress`), and exits with code 130. A second signal
   exits at once.
 
+### 10.4 Agent host (`coalesce agent host`)
+
+`coalesce agent host --exec CMD [--repo DIR] [--worktrees DIR] [--allow-tools]`
+runs one agent process for the caller (an agent principal) and drives it
+from the caller's notifications in the selected project. With it, a human
+works with an agent only through coalesce: assigning a task is the
+instruction to work on it; questions and answers go through the board
+(§5.1).
+
+- **Protocol:** the host is an Agent Client Protocol client
+  (agentclientprotocol.com, v1: JSON-RPC 2.0, one message per line, over
+  the agent's stdio). `CMD` starts the agent, e.g. Claude Code's ACP
+  adapter (`npx -y @agentclientprotocol/claude-agent-acp`). The client
+  declares no file-system or terminal capability: the agent uses its own
+  tools. The agent gets `COALESCE_SERVER`, `COALESCE_TOKEN` and
+  `COALESCE_PROJECT`, so its `coalesce` commands act as the caller.
+- **Sessions:** one ACP session per task. It works in a git worktree of
+  `--repo` on branch `coalesce/<task>` (default location `<repo>.worktrees/<task>`),
+  or in the host's directory without `--repo`. The session id is recorded
+  in the task's field `acp.session`. The first prompt is the agent protocol
+  (docs/agent-protocol.md, with the task, project, principal and sponsor
+  filled in).
+- **Notifications to prompts:**
+
+  | Notification (to the caller) | The host |
+  |---|---|
+  | `owner_changed` (to the caller), the task ready or in progress | claims it if todo, starts a session |
+  | `owner_changed` (to the caller), the task blocked | nothing yet; `task_ready` starts it |
+  | `task_ready` for a task without a session | starts a session |
+  | `owner_changed` away from the caller, `task_cancelled` | `session/cancel`, then a last prompt asking for a handoff; the session ends |
+  | anything else about the task or a task below it | a prompt describing it; messages, mentions and answers quote the entry |
+
+- **Delivery:** one turn at a time per session; notifications arriving
+  during a turn are delivered together as the next prompt. A notification
+  is acknowledged once the turn that delivered it ends (at least once).
+- **Transcript:** the agent's messages are kept as the task artifact
+  `transcripts/<session>.md` (the last 256 KiB), updated after each turn.
+- **Permissions:** permission requests from the agent are rejected, or
+  allowed with `--allow-tools`; the agent's own allow-list applies first.
+- **Not yet:** resuming a session after a restart (`session/load`),
+  routing permission requests through the board, one host per principal
+  (a lease), scoped tokens.
+
 ## 11. Out of scope for v1
 - MCP server
 - Interactive human TUI

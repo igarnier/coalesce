@@ -3,12 +3,12 @@ opam-version: "2.0"
 synopsis: "Hierarchical task tracking with dependencies, versioned in git"
 description:
   "A server tracking engineering work as a hierarchy of tasks with dependency constraints, with a web UI and an agent-friendly CLI. All state is stored as plain files in git."
-maintainer: ["Maintainer Name <maintainer@example.com>"]
-authors: ["Author Name <author@example.com>"]
+maintainer: ["Ilias Garnier <igarnier@protonmail.com>"]
+authors: ["Ilias Garnier <igarnier@protonmail.com>"]
 license: "LICENSE"
-homepage: "https://github.com/username/reponame"
+homepage: "https://github.com/igarnier/coalesce"
 doc: "https://url/to/documentation"
-bug-reports: "https://github.com/username/reponame/issues"
+bug-reports: "https://github.com/igarnier/coalesce/issues"
 depends: [
   "dune" {>= "3.24"}
   "ocaml" {>= "5.3"}
@@ -38,5 +38,5 @@ build: [
     "@doc" {with-doc}
   ]
 ]
-dev-repo: "git+https://github.com/username/reponame.git"
+dev-repo: "git+https://github.com/igarnier/coalesce.git"
 x-maintenance-intent: ["(latest)"]

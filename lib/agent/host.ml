@@ -1,0 +1,317 @@
+(* The agent host (SPEC §10.4), behind [coalesce agent host]: one ACP agent
+   process working for one agent principal, driven by that principal's
+   notifications. Assigning a ready task to the principal starts a session
+   for it (claimed, in its own git worktree); what happens on the board then
+   reaches the session as prompts: messages, answers, edits, prerequisites;
+   cancelling or reassigning the task ends the session.
+
+   Minimal version (task pyqk31sy): no session/load after a restart (a new
+   session is started, primed by the task's log), and permission requests
+   are answered by a fixed policy, not routed through the board. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+module C = Coalesce_client.Client
+
+type config = {
+  project : string;
+  argv : string list;  (** the ACP agent command *)
+  repo : string option;  (** the code repository: a git worktree per task *)
+  worktrees : string;  (** where worktrees go *)
+  allow_tools : bool;  (** answer permission requests with "allow" *)
+  env : (string * string) list;  (** added to the agent's environment *)
+}
+
+(* A queued prompt, and the notifications it delivers (acknowledged once
+   the turn that delivered them ends). *)
+type item = { text : string; acks : string list; close : bool }
+
+type session = {
+  task : Id.t;
+  sid : string;
+  queue : item Eio.Stream.t;
+  transcript : Buffer.t;
+}
+
+type t = {
+  config : config;
+  client : C.t;
+  me : Principal.t;
+  acp : Acp.t;
+  sessions : (Id.t, session) Hashtbl.t;
+  by_sid : (string, session) Hashtbl.t;
+  in_flight : (string, unit) Hashtbl.t;  (** notifications being delivered *)
+  sw : Eio.Switch.t;
+  git : string list -> (unit, string) result;  (** run git with these arguments *)
+  log : string -> unit;
+}
+
+let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
+let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
+let ack t ids = if ids <> [] then ignore (errors t "ack" (C.ack t.client (`Ids ids)))
+
+(* ---------- Prompts ---------- *)
+
+(** The agent protocol (docs/agent-protocol.md), below its "---" line, with
+    its placeholders filled. *)
+let protocol t task =
+  let text = Protocol_text.text in
+  let body =
+    match Str_split.after_rule text with Some b -> b | None -> text
+  in
+  let sponsor = match t.me.sponsor with Some s -> Handle.to_string s | None -> "your sponsor" in
+  List.fold_left
+    (fun s (k, v) -> Str_split.replace_all s ~sub:("{{" ^ k ^ "}}") ~by:v)
+    body
+    [ ("TASK", Id.to_string task); ("PROJECT", t.config.project); ("ME", Handle.to_string t.me.handle); ("SPONSOR", sponsor) ]
+
+(* The latest entry by [author] on [task], to quote in the prompt. *)
+let latest_entry t task author =
+  match errors t "entries" (C.entries t.client t.config.project (Entry.Task task)) with
+  | Some l -> List.find_opt (fun (e : Entry.t) -> Handle.to_string e.author = author) (List.rev l)
+  | None -> None
+
+let describe t (n : Notification.t) =
+  let field k = List.assoc_opt k n.fields in
+  let quote =
+    match (n.kind, field "task", field "author") with
+    | ("message_posted" | "mentioned" | "answered"), Some task, Some author -> (
+        match latest_entry t (Id.of_string_exn task) author with
+        | Some e -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" author (Entry.kind_to_string e.kind) e.body
+        | None -> "")
+    | "task_edited", Some task, _ -> Printf.sprintf "\n\nRe-read it: coalesce task show %s" task
+    | _ -> ""
+  in
+  Printf.sprintf "[coalesce] %s%s" n.message quote
+
+(* ---------- Sessions ---------- *)
+
+let git t args = t.git args
+
+(* The session's working directory: a worktree of the code repository on
+   branch coalesce/<task>, reused if it exists. *)
+let workdir t task =
+  match t.config.repo with
+  | None -> Ok (Sys.getcwd ())
+  | Some repo ->
+      let dir = Filename.concat t.config.worktrees (Id.to_string task) in
+      if Sys.file_exists dir then Ok dir
+      else
+        let branch = "coalesce/" ^ Id.to_string task in
+        match git t [ "-C"; repo; "worktree"; "add"; "-b"; branch; dir ] with
+        | Ok () -> Ok dir
+        | Error _ -> Result.map (fun () -> dir) (git t [ "-C"; repo; "worktree"; "add"; dir; branch ])
+
+let max_transcript = 256 * 1024
+
+let save_transcript t s =
+  let content = Buffer.contents s.transcript in
+  let content =
+    if String.length content <= max_transcript then content
+    else "…\n" ^ String.sub content (String.length content - max_transcript) max_transcript
+  in
+  ignore
+    (errors t "transcript"
+       (C.put_artifact t.client t.config.project (Entry.Task s.task) ("transcripts/" ^ s.sid ^ ".md") content))
+
+(* One fiber per session: one turn at a time; what arrived meanwhile is
+   delivered together as the next prompt. *)
+let run_session t s =
+  let rec loop () =
+    let first = Eio.Stream.take s.queue in
+    let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
+    let items = drain [ first ] in
+    let text = String.concat "\n\n---\n\n" (List.map (fun i -> i.text) items) in
+    let acks = List.concat_map (fun i -> i.acks) items in
+    Buffer.add_string s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
+    (match Acp.prompt t.acp ~session:s.sid text with
+    | stop -> t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop)
+    | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message));
+    save_transcript t s;
+    ack t acks;
+    List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
+    if List.exists (fun i -> i.close) items then begin
+      Hashtbl.remove t.sessions s.task;
+      Hashtbl.remove t.by_sid s.sid;
+      t.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
+    end
+    else loop ()
+  in
+  loop ()
+
+let enqueue s item = Eio.Stream.add s.queue item
+
+(** Start a session for [task]: claim it if it is still todo, then prompt
+    with the protocol. [acks] are delivered by that first turn. *)
+let start_session t task ~acks =
+  let p = t.config.project in
+  match errors t "task" (C.task t.client p task) with
+  | None -> ack t acks
+  | Some v when not (Handle.equal v.task.owner t.me.handle) -> ack t acks
+  | Some v -> (
+      let claimed =
+        match v.task.status with
+        | Task.Todo when v.leaf -> Option.is_some (errors t "claim" (C.claim t.client p task ~steal:false))
+        | _ -> true
+      in
+      if not claimed then ack t acks
+      else
+        match workdir t task with
+        | Error e ->
+            t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
+            ack t acks
+        | Ok cwd -> (
+            match Acp.new_session t.acp ~cwd with
+            | exception Acp.Rpc_error { message; _ } ->
+                t.log (Printf.sprintf "%s: session/new failed: %s" (Id.to_string task) message);
+                ack t acks
+            | sid ->
+                t.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
+                ignore
+                  (errors t "record the session"
+                     (C.edit_task t.client p task { Op.empty_patch with set_fields = [ ("acp.session", sid) ] }));
+                let s = { task; sid; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096 } in
+                Hashtbl.replace t.sessions task s;
+                Hashtbl.replace t.by_sid sid s;
+                (* A daemon: it waits for prompts forever, and must not keep
+                   the host's switch from finishing. *)
+                Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
+                    run_session t s;
+                    `Stop_daemon);
+                enqueue s
+                  {
+                    text = protocol t task ^ Printf.sprintf "\n\nYour task: %s (%s). Begin." v.task.title (Id.to_string task);
+                    acks;
+                    close = false;
+                  }))
+
+(* The session working on [task] or on one of its ancestors (agents create
+   subtasks below their task). *)
+let rec session_for t task =
+  match Hashtbl.find_opt t.sessions task with
+  | Some s -> Some s
+  | None -> (
+      match errors t "task" (C.task t.client t.config.project task) with
+      | Some { task = { parent = Some p; _ }; _ } -> session_for t p
+      | _ -> None)
+
+let stop_session t s ~reason ~acks =
+  Acp.cancel t.acp ~session:s.sid;
+  enqueue s
+    {
+      text =
+        Printf.sprintf "[coalesce] %s. Stop working on it: post a short handoff on %s, then end your turn." reason
+          (Id.to_string s.task);
+      acks;
+      close = true;
+    }
+
+(* ---------- Notifications ---------- *)
+
+let handle t (n : Notification.t) =
+  let field k = List.assoc_opt k n.fields in
+  let me = Handle.to_string t.me.handle in
+  let task = Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)) in
+  let acks = [ n.id ] in
+  match (n.kind, task) with
+  | _, None -> ack t acks
+  | "owner_changed", Some id when field "owner" = Some me -> (
+      match Hashtbl.find_opt t.sessions id with
+      | Some _ -> ack t acks
+      | None -> (
+          match errors t "task" (C.task t.client t.config.project id) with
+          | Some v when v.readiness = Some "ready" || v.task.status = Task.In_progress -> start_session t id ~acks
+          | _ ->
+              (* Blocked (or not a leaf): task_ready will start it. *)
+              ack t acks))
+  | "owner_changed", Some id -> (
+      match Hashtbl.find_opt t.sessions id with
+      | Some s -> stop_session t s ~reason:(Printf.sprintf "%s was reassigned to %s" (Id.to_string id) (Option.value (field "owner") ~default:"someone else")) ~acks
+      | None -> ack t acks)
+  | "task_cancelled", Some id -> (
+      match Hashtbl.find_opt t.sessions id with
+      | Some s -> stop_session t s ~reason:(Id.to_string id ^ " was cancelled") ~acks
+      | None -> (
+          (* A subtask: tell the session working above it. *)
+          match session_for t id with
+          | Some s -> enqueue s { text = describe t n; acks; close = false }
+          | None -> ack t acks))
+  | "task_ready", Some id when not (Hashtbl.mem t.sessions id) && session_for t id = None ->
+      start_session t id ~acks
+  | _, Some id -> (
+      match session_for t id with
+      | Some s -> enqueue s { text = describe t n; acks; close = false }
+      | None -> ack t acks)
+
+(** Run until cancelled: wait for notifications (long-poll) and handle each
+    once; a notification stays in the inbox until the turn delivering it
+    ends. *)
+let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server config =
+  let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
+  let sessions = Hashtbl.create 8 and by_sid = Hashtbl.create 8 in
+  let on_update ~session = function
+    | Acp.Message_chunk s -> (
+        match Hashtbl.find_opt by_sid session with Some s' -> Buffer.add_string s'.transcript s | None -> ())
+    | Acp.Other _ -> ()
+  in
+  let on_permission ~session:_ (p : Acp.permission) =
+    let pick kinds = List.find_map (fun (id, kind) -> if List.mem kind kinds then Some id else None) p.options in
+    let choice = if config.allow_tools then pick [ "allow_once"; "allow_always" ] else pick [ "reject_once"; "reject_always" ] in
+    log (Printf.sprintf "permission %S: %s" p.title (if config.allow_tools then "allowed" else "rejected"));
+    choice
+  in
+  let env =
+    Watch.child_env
+      (config.env
+      @ [ ("COALESCE_SERVER", server); ("COALESCE_TOKEN", token); ("COALESCE_PROJECT", config.project) ])
+  in
+  let acp, _proc =
+    Acp.start ~sw ~process_mgr ~env ~on_update ~on_permission ~log:(fun m -> log ("agent: " ^ m)) config.argv
+  in
+  let info = Acp.initialize acp in
+  log
+    (Printf.sprintf "%s on %s, as %s (agent %s session/load)" config.project server (Handle.to_string me.handle)
+       (if info.load_session then "supports" else "without"));
+  let t =
+    {
+      config;
+      client;
+      me;
+      acp;
+      sessions;
+      by_sid;
+      in_flight = Hashtbl.create 16;
+      sw;
+      git =
+        (fun args ->
+          let out = Buffer.create 64 in
+          match
+            Eio.Process.run process_mgr ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink out) ("git" :: args)
+          with
+          | () -> Ok ()
+          | exception e -> Error (Printexc.to_string e ^ "\n" ^ Buffer.contents out));
+      log;
+    }
+  in
+  let rec loop backoff =
+    match C.inbox ~project:config.project ~wait:60 client with
+    | Error e ->
+        log (Format.asprintf "inbox: %a" C.pp_error e);
+        Eio.Time.sleep clock backoff;
+        loop (Float.min 60. (backoff *. 2.))
+    | Ok l ->
+        List.iter
+          (fun (n : Notification.t) ->
+            if not (Hashtbl.mem t.in_flight n.id) then begin
+              Hashtbl.replace t.in_flight n.id ();
+              handle t n
+            end)
+          l;
+        (* Everything still in the inbox is being delivered: wait for new
+           ones without spinning. *)
+        if l <> [] && List.for_all (fun (n : Notification.t) -> Hashtbl.mem t.in_flight n.id) l then
+          Eio.Time.sleep clock 1.;
+        loop 1.
+  in
+  loop 1.
