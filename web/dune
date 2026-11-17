@@ -6,7 +6,7 @@
 
 (library
  (name coalesce_web)
- (modules api route effects common tree task_page ready inbox app)
+ (modules api route effects common tree task_page new_task ready inbox app)
  (libraries coalesce.core coalesce.api vdom.base))
 
 (executable

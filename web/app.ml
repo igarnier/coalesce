@@ -37,6 +37,7 @@ type model = {
   tree : Tree.t remote;  (** of [tree_project] *)
   tree_project : string option;
   task_page : Task_page.t option;
+  new_task : New_task.t option;
   ready : Ready.t remote;
   ready_key : (string * bool) option;  (** project, everyone's *)
   ready_all : bool;  (** the scope chosen last *)
@@ -66,6 +67,7 @@ type msg =
   | Ready_scope of bool
   | Tree_msg of Tree.msg
   | Task_msg of Task_page.msg
+  | New_task_msg of New_task.msg
   | Inbox_msg of Inbox.msg
   | Live_event of V1.Live.t
   | Live_closed of Api.response
@@ -138,6 +140,13 @@ let load m =
           | _ ->
               let tp, cmds = Task_page.init ~project:p id in
               ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds @ r))
+      | Route.New_task (p, parent) -> (
+          let m, r = remember m p in
+          match m.new_task with
+          | Some nt when nt.project = p && Option.equal Id.equal nt.parent parent && nt.created = None -> (m, r)
+          | _ ->
+              let nt, cmds = New_task.init ~project:p parent in
+              ({ m with new_task = Some nt }, lift (fun x -> New_task_msg x) cmds @ r))
       | Route.Ready p ->
           let m, r = remember m p in
           let key = (p, m.ready_all) in
@@ -156,6 +165,7 @@ let init flags =
       tree = Loading;
       tree_project = None;
       task_page = None;
+      new_task = None;
       ready = Loading;
       ready_key = None;
       ready_all = false;
@@ -279,6 +289,15 @@ and update_list m = function
           let tp, cmds = Task_page.update tp tm in
           ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds)
       | None -> (m, []))
+  | New_task_msg x -> (
+      match m.new_task with
+      | Some nt -> (
+          let nt, cmds = New_task.update nt x in
+          let cmds = lift (fun x -> New_task_msg x) cmds in
+          match nt.created with
+          | Some id -> ({ m with new_task = None }, cmds @ [ Effects.Set_route (Route.Task (nt.project, id)) ])
+          | None -> ({ m with new_task = Some nt }, cmds))
+      | None -> (m, []))
   | Live_event e -> if m.live = Off then (m, []) else live_event m e
   | Live_closed r when r.status = 401 ->
       sign_out { m with live = Off } ~error:"The server rejected the token (unknown, expired or revoked). Paste a valid one."
@@ -401,6 +420,7 @@ let page m =
                   Vdom.elt "button"
                     ~a:[ Vdom.type_button; Vdom.class_ "reload"; Vdom.onclick (fun _ -> Reload) ]
                     [ Vdom.text "Reload" ];
+                  Common.link ~cls:"button new-task-link" (Route.to_hash (Route.New_task (p, None))) [ Vdom.text "New task" ];
                 ];
               Vdom.map (fun tm -> Tree_msg tm) (Tree.view t);
             ]
@@ -410,6 +430,11 @@ let page m =
       match (m.task_page, m.auth) with
       | Some tp, Signed_in me when tp.project = p && Id.equal tp.id id ->
           Vdom.map (fun x -> Task_msg x) (Task_page.view ~me:me.handle tp)
+      | _ -> loading)
+  | Route.New_task (p, parent) -> (
+      match (m.new_task, m.auth) with
+      | Some nt, Signed_in me when nt.project = p && Option.equal Id.equal nt.parent parent ->
+          Vdom.map (fun x -> New_task_msg x) (New_task.view ~me:me.handle nt)
       | _ -> loading)
   | Route.Ready p -> (
       match m.ready with

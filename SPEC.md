@@ -806,6 +806,7 @@ means the same thing to everyone:
 | `#/` | the tree of the last project opened (or the first one) |
 | `#/p/{p}` | the task tree of project `p` |
 | `#/p/{p}/tasks/{id}` | a task page |
+| `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
 | `#/inbox` | the caller's notifications, all projects |
 

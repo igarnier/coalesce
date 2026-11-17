@@ -47,6 +47,8 @@ let test_routes () =
   check "#/p/demo" (Route.Tree "demo");
   check "#/p/demo/ready" (Route.Ready "demo");
   check "#/p/demo/tasks/aaaa0001" (Route.Task ("demo", a));
+  check "#/p/demo/new" (Route.New_task ("demo", None));
+  check "#/p/demo/tasks/aaaa0001/new" (Route.New_task ("demo", Some a));
   Alcotest.(check bool) "empty" true (Route.of_hash "" = Route.Home);
   Alcotest.(check bool) "bad id" true (Route.of_hash "#/p/demo/tasks/xyz" = Route.Unknown "#/p/demo/tasks/xyz")
 
@@ -295,6 +297,7 @@ let context_a =
 let task_server ?(writes = fun (_ : Api.request) -> json 200 {|{"revision":"r2","task":null}|}) (r : Api.request) =
   match (r.meth, r.path) with
   | Api.GET, [ "projects"; "demo"; "tasks"; "aaaa0001"; "context" ] -> json 200 (Lazy.force context_a)
+  | Api.GET, [ "projects"; "demo"; "tasks"; "aaaa0001" ] -> json 200 (Yojson.Safe.to_string (sample_obj "aaaa0001"))
   | Api.GET, _ -> server r
   | _ -> writes r
 
@@ -448,6 +451,45 @@ let test_task_assign () =
     ]
     (log h);
   Alcotest.(check bool) "prompt closed" true ((page h).assign = None)
+
+(* Creating a subtask of a: the form, its checks, the request, then the
+   new task's page. *)
+let test_new_task () =
+  let created = {|{"revision":"r9","task":|} ^ Yojson.Safe.to_string (sample_obj "bbbb0002") ^ "}" in
+  let h = open_a ~writes:(fun _ -> json 201 created) () in
+  Alcotest.(check int) "add subtask link" 1 (count (html h) {|href="#/p/demo/tasks/aaaa0001/new"|});
+  send h (App.Route_changed (Route.New_task ("demo", Some a)));
+  settle h;
+  Alcotest.check strings "parent fetched" [ "GET /api/v1/projects/demo/tasks/aaaa0001" ] (log h);
+  Alcotest.(check int) "form" 1 (count (html h) "New subtask");
+  Alcotest.(check int) "parent title" 1 (count (html h) ">Spike: ocaml-vdom</a>");
+  let nt () = match h.model.new_task with Some nt -> nt | None -> Alcotest.fail "no form" in
+  let msg x = send h (App.New_task_msg x) in
+  h.log <- [];
+  msg New_task.Submit;
+  Alcotest.(check (option string)) "title required" (Some "A title is required.") (nt ()).error;
+  msg (New_task.Set (Title, "  Write tests "));
+  msg New_task.Submit;
+  Alcotest.(check (option string)) "description required" (Some "A description is required.") (nt ()).error;
+  msg (New_task.Set (Description, "Unit tests for the spike."));
+  msg (New_task.Set (Owner, "claude"));
+  msg New_task.Submit;
+  settle h;
+  Alcotest.check strings "created, then its page"
+    [
+      {|POST /api/v1/projects/demo/tasks {"title":"Write tests","description":"Unit tests for the spike.","priority":"p2","parent":"aaaa0001","owner":"claude"}|};
+      "route #/p/demo/tasks/bbbb0002";
+      "GET /api/v1/projects/demo/tasks/bbbb0002/context";
+    ]
+    (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
+  Alcotest.(check bool) "form dropped" true (h.model.new_task = None);
+  (* At the root, from the tree. *)
+  let h = start ~hash:"#/p/demo" server in
+  settle h;
+  Alcotest.(check int) "new task link" 1 (count (html h) {|href="#/p/demo/new"|});
+  send h (App.Route_changed (Route.New_task ("demo", None)));
+  settle h;
+  Alcotest.(check int) "root form" 1 (count (html h) "At the root of demo")
 
 let test_task_log () =
   let h = open_a () in
@@ -640,6 +682,7 @@ let () =
         [
           Alcotest.test_case "view" `Quick test_task_view;
           Alcotest.test_case "assign" `Quick test_task_assign;
+          Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "actions" `Quick test_task_actions;
           Alcotest.test_case "edit" `Quick test_task_edit;
           Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;

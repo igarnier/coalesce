@@ -494,9 +494,18 @@ let rec actions_bar ~me m (v : V1.Task_view.t) =
           [ Vdom.text (action_label a) ])
       (actions ~me v)
     @
-    if m.form = None then
-      [ Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "action edit-button"; Vdom.onclick (fun _ -> Edit) ] [ Vdom.text "Edit" ] ]
-    else []
+    (if m.form = None then
+       [ Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "action edit-button"; Vdom.onclick (fun _ -> Edit) ] [ Vdom.text "Edit" ] ]
+     else [])
+    @
+    (* O1: the parent is not effectively cancelled and not a done leaf. *)
+    if v.effective_status = Eff.Cancelled || (v.leaf && v.task.status = Task.Done) then []
+    else
+      [
+        Common.link ~cls:"button add-subtask"
+          (Route.to_hash (Route.New_task (m.project, Some m.id)))
+          [ Vdom.text "Add subtask" ];
+      ]
   in
   Vdom.div
     ~a:[ Vdom.class_ "actions" ]
