@@ -3,7 +3,8 @@
    COALESCE_* variables), and records what it receives in $FAKE_ACP_LOG:
 
    - first prompt of a session ("... (ID). Begin."): asks a question on ID;
-   - a prompt quoting a message ("wrote (message)"): completes the task;
+   - a prompt quoting a message ("wrote (message)"): writes ANSWER.md in
+     the session's directory, then completes the task;
    - "Stop working": posts a handoff. *)
 
 let log_file = Sys.getenv "FAKE_ACP_LOG"
@@ -39,6 +40,7 @@ let task_of_begin text =
   | _ -> ""
 
 let tasks = Hashtbl.create 4 (* session id -> task id *)
+let cwds = Hashtbl.create 4 (* session id -> working directory *)
 let next = ref 0
 
 let () =
@@ -61,6 +63,7 @@ let () =
           incr next;
           let sid = Printf.sprintf "fake-%d" !next in
           log "session %s in %s" sid (str (member "cwd" params));
+          Hashtbl.replace cwds sid (str (member "cwd" params));
           respond id (`Assoc [ ("sessionId", `String sid) ])
       | "session/prompt" ->
           let sid = str (member "sessionId" params) in
@@ -91,7 +94,13 @@ let () =
                ]);
           if contains text "Stop working" then coalesce [ "post"; task; "--kind"; "handoff"; "--body"; "Stopped." ]
           else if contains text "Begin." then coalesce [ "post"; task; "--kind"; "question"; "--body"; "Which colour?" ]
-          else if contains text "wrote (message)" then coalesce [ "task"; "done"; task ];
+          else if contains text "wrote (message)" then begin
+            (* Some work in the session's directory, left uncommitted. *)
+            (match Hashtbl.find_opt cwds sid with
+            | Some dir -> Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)
+            | None -> ());
+            coalesce [ "task"; "done"; task ]
+          end;
           respond id (`Assoc [ ("stopReason", `String "end_turn") ])
       | "session/cancel" -> log "cancel %s" (str (member "sessionId" params))
       | m -> log "unexpected %s" m

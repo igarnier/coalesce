@@ -280,12 +280,19 @@ let test_host () =
   let server, token = !last_server in
   let log_file = Filename.concat tmp "fake-acp.log" in
   let has sub = List.exists (fun l -> contains l sub) (read_lines log_file) in
+  (* A code repository: each session gets a worktree of it. *)
+  let repo = Filename.concat tmp "repo" in
+  let sh cmd = if Sys.command cmd <> 0 then Alcotest.failf "failed: %s" cmd in
+  sh
+    (Printf.sprintf
+       "git init -q -b main %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"
+       (Filename.quote repo) (Filename.quote repo));
   let config =
     {
       Coalesce_agent.Host.project = "demo";
       argv = [ absolute (Sys.getenv "FAKE_ACP") ];
-      repo = None;
-      worktrees = tmp;
+      repo = Some repo;
+      worktrees = Filename.concat tmp "worktrees";
       allow_tools = false;
       env =
         [
@@ -313,6 +320,16 @@ let test_host () =
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
   eventually "the agent completes the task" (fun () -> status admin a = "done");
   Alcotest.(check bool) "the answer was quoted" true (has "Blue.");
+  (* The work left in the worktree is committed on the task's branch,
+     linked from the task, with a note on how to merge it. *)
+  let branch = "coalesce/" ^ Id.to_string a in
+  eventually "work linked" (fun () ->
+      List.exists
+        (fun (l : Task.link) -> l.rel = Task.Commit && String.starts_with ~prefix:(branch ^ "@") l.target)
+        (task admin a).task.links);
+  sh (Printf.sprintf "git -C %s show --stat %s | grep -q ANSWER.md" (Filename.quote repo) branch);
+  sh (Printf.sprintf "git -C %s log -1 --format=%%an %s | grep -qx bob" (Filename.quote repo) branch);
+  Alcotest.(check bool) "merge note" true (entries_with admin a ~sub:("git merge " ^ branch) <> []);
   eventually "transcript" (fun () ->
       match C.artifacts admin "demo" (Entry.Task a) with
       | Ok l -> List.mem "transcripts/fake-1.md" l

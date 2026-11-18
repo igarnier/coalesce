@@ -43,7 +43,7 @@ type t = {
   by_sid : (string, session) Hashtbl.t;
   in_flight : (string, unit) Hashtbl.t;  (** notifications being delivered *)
   sw : Eio.Switch.t;
-  git : string list -> (unit, string) result;  (** run git with these arguments *)
+  git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   log : string -> unit;
 }
 
@@ -88,6 +88,8 @@ let describe t (n : Notification.t) =
 (* ---------- Sessions ---------- *)
 
 let git t args = t.git args
+let worktree t task = Filename.concat t.config.worktrees (Id.to_string task)
+let branch task = "coalesce/" ^ Id.to_string task
 
 (* The session's working directory: a worktree of the code repository on
    branch coalesce/<task>, reused if it exists. *)
@@ -95,13 +97,12 @@ let workdir t task =
   match t.config.repo with
   | None -> Ok (Sys.getcwd ())
   | Some repo ->
-      let dir = Filename.concat t.config.worktrees (Id.to_string task) in
+      let dir = worktree t task in
       if Sys.file_exists dir then Ok dir
       else
-        let branch = "coalesce/" ^ Id.to_string task in
-        match git t [ "-C"; repo; "worktree"; "add"; "-b"; branch; dir ] with
-        | Ok () -> Ok dir
-        | Error _ -> Result.map (fun () -> dir) (git t [ "-C"; repo; "worktree"; "add"; dir; branch ])
+        match git t [ "-C"; repo; "worktree"; "add"; "-b"; branch task; dir ] with
+        | Ok _ -> Ok dir
+        | Error _ -> Result.map (fun _ -> dir) (git t [ "-C"; repo; "worktree"; "add"; dir; branch task ])
 
 let max_transcript = 256 * 1024
 
@@ -114,6 +115,50 @@ let save_transcript t s =
   ignore
     (errors t "transcript"
        (C.put_artifact t.client t.config.project (Entry.Task s.task) ("transcripts/" ^ s.sid ^ ".md") content))
+
+(** Once the session's task is done (SPEC §10.4): commit what the agent left
+    in the worktree on its branch, under the agent's name, link the branch's
+    head from the task and say how to merge it. *)
+let integrate t s (v : Task_view.t) =
+  match t.config.repo with
+  | None -> ()
+  | Some repo -> (
+      let dir = worktree t s.task and me = Handle.to_string t.me.handle in
+      let p = t.config.project in
+      let ( let* ) = Result.bind in
+      let result =
+        let* _ = git t [ "-C"; dir; "add"; "-A" ] in
+        let staged = Result.is_error (git t [ "-C"; dir; "diff"; "--cached"; "--quiet" ]) in
+        let* _ =
+          if staged then
+            git t
+              [
+                "-C"; dir; "-c"; "user.name=" ^ me; "-c"; "user.email=" ^ me ^ "@coalesce"; "commit"; "-q"; "-m";
+                Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title (Id.to_string s.task);
+              ]
+          else Ok ""
+        in
+        let* sha = git t [ "-C"; dir; "rev-parse"; "--short"; "HEAD" ] in
+        let* count = git t [ "-C"; repo; "rev-list"; "--count"; "HEAD.." ^ branch s.task ] in
+        Ok (String.trim sha, int_of_string_opt (String.trim count) |> Option.value ~default:0)
+      in
+      match result with
+      | Error e -> t.log (Printf.sprintf "%s: cannot commit the work: %s" (Id.to_string s.task) e)
+      | Ok (_, 0) ->
+          ignore
+            (errors t "note"
+               (C.post t.client p (Entry.Task s.task) Note
+                  (Printf.sprintf "No changes to the code repository: branch %s has nothing to merge." (branch s.task))))
+      | Ok (sha, n) ->
+          let link = { Task.rel = Task.Commit; target = branch s.task ^ "@" ^ sha } in
+          let links = List.filter (fun (l : Task.link) -> l.rel <> Task.Commit || not (String.starts_with ~prefix:(branch s.task ^ "@") l.target)) v.task.links in
+          ignore (errors t "link the work" (C.edit_task t.client p s.task { Op.empty_patch with links = Some (links @ [ link ]) }));
+          ignore
+            (errors t "note"
+               (C.post t.client p (Entry.Task s.task) Note
+                  (Printf.sprintf
+                     "The work is on branch %s (%d commit%s, head %s), in the worktree %s. To review and merge, in %s:\n\n    git log -p HEAD..%s\n    git merge %s"
+                     (branch s.task) n (if n = 1 then "" else "s") sha dir repo (branch s.task) (branch s.task)))))
 
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
@@ -131,9 +176,23 @@ let run_session t s =
     save_transcript t s;
     ack t acks;
     List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
-    if List.exists (fun i -> i.close) items then begin
+    (* The agent completing its task notifies nobody it would hear from:
+       look after each turn. *)
+    let finished =
+      match errors t "task" (C.task t.client t.config.project s.task) with
+      | Some v when v.effective_status = Eff.Done ->
+          integrate t s v;
+          true
+      | _ -> false
+    in
+    if finished || List.exists (fun i -> i.close) items then begin
       Hashtbl.remove t.sessions s.task;
       Hashtbl.remove t.by_sid s.sid;
+      (* What was still queued will not be delivered: acknowledge it. *)
+      let rest = drain [] in
+      let acks = List.concat_map (fun i -> i.acks) rest in
+      ack t acks;
+      List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
       t.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
     end
     else loop ()
@@ -285,12 +344,12 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
       sw;
       git =
         (fun args ->
-          let out = Buffer.create 64 in
+          let out = Buffer.create 64 and err = Buffer.create 64 in
           match
-            Eio.Process.run process_mgr ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink out) ("git" :: args)
+            Eio.Process.run process_mgr ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink err) ("git" :: args)
           with
-          | () -> Ok ()
-          | exception e -> Error (Printexc.to_string e ^ "\n" ^ Buffer.contents out));
+          | () -> Ok (Buffer.contents out)
+          | exception e -> Error (Printexc.to_string e ^ "\n" ^ Buffer.contents err));
       log;
     }
   in

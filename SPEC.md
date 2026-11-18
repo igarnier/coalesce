@@ -949,6 +949,13 @@ instruction to work on it; questions and answers go through the board
 - **Delivery:** one turn at a time per session; notifications arriving
   during a turn are delivered together as the next prompt. A notification
   is acknowledged once the turn that delivered it ends (at least once).
+- **Integration:** after each turn the host looks at the session's task.
+  Once it is done (`eff = done`, including through subtasks), the host
+  commits whatever is left in the worktree on `coalesce/<task>`, under the
+  agent's name (trailer `Coalesce-Task: <task>`), links the branch's head
+  from the task (`links`, `rel = commit`, target `coalesce/<task>@<sha>`),
+  posts a note saying how to review and merge it, and ends the session.
+  Merging stays with humans. Without `--repo`, nothing is committed.
 - **Transcript:** the agent's messages are kept as the task artifact
   `transcripts/<session>.md` (the last 256 KiB), updated after each turn.
 - **Permissions:** permission requests from the agent are rejected, or
