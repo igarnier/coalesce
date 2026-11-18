@@ -51,10 +51,10 @@ takes over:
 `coalesce task done {{TASK}}` (or the subtask's id). Your working
 directory is a git worktree on your own branch: when {{TASK}} is done,
 what you leave there is committed for you on that branch and linked from
-the task for review. You may commit along the way; never push or merge. Record follow-ups as
-tasks, not in prose. If you cannot finish (missing access, conflicting
-requirements, out of scope), ask a question or post a handoff, and say
-so plainly. Never mark a task done that is not.
+the task for review. You may commit along the way; never push or merge.
+Record follow-ups as tasks, not in prose. If you cannot finish (missing
+access, conflicting requirements, out of scope), ask a question or post a
+handoff, and say so plainly. Never mark a task done that is not.
 
 **Stopping.** If a prompt tells you the task was cancelled or reassigned,
 post a short handoff and stop working on it.
