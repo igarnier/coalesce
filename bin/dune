@@ -8,6 +8,7 @@
   coalesce.server
   coalesce.client
   coalesce.agent
+  coalesce.mcp
   cmdliner
   eio_main
   otoml))

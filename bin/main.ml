@@ -767,6 +767,27 @@ let watch =
      | Ok { failed; _ } when failed > 0 && once -> raise (Exit_with 1)
      | Ok _ -> ()
 
+let mcp =
+  cmd "mcp"
+    ~doc:
+      "Serve the coalesce tools to an agent as an MCP server over stdio (SPEC §10.5), with your credentials: for \
+       agents run outside an agent host, e.g. in Claude Code's MCP configuration."
+  @@ let+ c = common
+     and+ task =
+       Arg.(
+         value
+         & opt (some string) None
+         & info [ "task" ] ~docv:"TASK" ~doc:"Default task of the tools; writes are confined to its subtree.") in
+     run @@ fun () ->
+     let p = project c in
+     let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
+     Eio_main.run @@ fun env ->
+     Eio.Switch.run @@ fun sw ->
+     let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ?token:c.conf.token () in
+     let scope = Option.map (fun t -> ok (C.resolve client p t)) task in
+     let tools = Coalesce_mcp.Tools.server { client; project = p; scope; on_event = (fun _ -> ()) } in
+     Coalesce_mcp.Mcp.serve_stdio tools ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env)
+
 let agent_cmds =
   let host =
     cmd "host"
@@ -922,7 +943,7 @@ let main =
     (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
     [
-      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; agent_cmds; log;
+      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; agent_cmds; mcp; log;
       post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
     ]
 

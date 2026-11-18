@@ -1037,9 +1037,13 @@ typed client.
   errors (`isError`) with the error's message.
 - **Events:** the toolset reports `ask` and `complete` to its user (the
   agent host), which reacts without waiting for notifications.
+- **Standalone:** `coalesce mcp [--task T]` serves the toolset over stdio
+  with the caller's own credentials, scoped to `T` when given, for agents
+  run outside an agent host (e.g. as a stdio MCP server in Claude Code's
+  configuration). Unlike in a host, the agent then has the caller's
+  rights, with the scope as its only limit.
 
 ## 11. Out of scope for v1
-- MCP server
 - Interactive human TUI
 - Threaded or nested discussions
 - OIDC/SSO

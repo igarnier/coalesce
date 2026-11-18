@@ -315,6 +315,27 @@ A revoked token is rejected.
   coalesce: invalid or expired token
   [6]
 
+MCP
+---
+
+`coalesce mcp` serves the coalesce tools over stdio, with the caller's
+credentials; with `--task`, writes are confined to that task's subtree.
+
+  $ printf '%s\n' \
+  >   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+  >   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  >   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"post","arguments":{"kind":"note","body":"From MCP."}}}' \
+  >   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"post\",\"arguments\":{\"kind\":\"note\",\"body\":\"x\",\"task\":\"$B\"}}}" \
+  >   | coalesce mcp --task $A > mcp.out
+  $ grep -c '"jsonrpc"' mcp.out
+  3
+  $ grep -o '"protocolVersion":"[^"]*"' mcp.out
+  "protocolVersion":"2025-06-18"
+  $ grep -o 'Posted a note on [a-z0-9]*' mcp.out | norm
+  Posted a note on <A>
+  $ grep -o '[a-z0-9]* is outside your subtree' mcp.out | norm
+  <B> is outside your subtree
+
 Shutdown
 --------
 
