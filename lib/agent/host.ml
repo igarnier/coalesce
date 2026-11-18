@@ -52,6 +52,10 @@ type t = {
   sw : Eio.Switch.t;
   load_session : bool;  (** the agent supports session/load *)
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
+  mcp_mode : [ `Acp | `Http of string | `None ];
+      (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
+          base URL, or not at all *)
+  mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
   log : string -> unit;
 }
 
@@ -229,9 +233,39 @@ let fail_session t task what = function
   | Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string task) what message)
   | e -> raise e
 
+(* The MCP server through which the session of [task] uses coalesce
+   (SPEC §10.4, §10.5): the toolset scoped to [task], declared to the agent
+   as an "acp" server (MCP over ACP) or at a secret local URL. *)
+let mcp_servers_for t task : Yojson.Safe.t list =
+  let module Mcp = Coalesce_mcp.Mcp in
+  let module Tools = Coalesce_mcp.Tools in
+  let on_event = function
+    | Tools.Asked id -> t.log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
+    | Tools.Completed id -> t.log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
+  in
+  let server = Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; on_event } in
+  match t.mcp_mode with
+  | `None -> []
+  | `Acp ->
+      let id = "coalesce:" ^ Id.to_string task in
+      Hashtbl.replace t.mcp_servers id server;
+      [ `Assoc [ ("type", `String "acp"); ("name", `String "coalesce"); ("serverId", `String id) ] ]
+  | `Http base ->
+      let secret = String.init 32 (fun _ -> "0123456789abcdef".[Random.int 16]) in
+      Hashtbl.replace t.mcp_servers secret server;
+      [
+        `Assoc
+          [
+            ("type", `String "http");
+            ("name", `String "coalesce");
+            ("url", `String (base ^ "/mcp/" ^ secret));
+            ("headers", `List []);
+          ];
+      ]
+
 (* A new ACP session for [task], recorded in its field acp.session. *)
 let open_session t task ~cwd =
-  match Acp.new_session t.acp ~cwd with
+  match Acp.new_session ~mcp_servers:(mcp_servers_for t task) t.acp ~cwd with
   | exception e ->
       fail_session t task "session/new" e;
       None
@@ -297,7 +331,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | Some sid when t.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
-            match Acp.load_session t.acp ~session:sid ~cwd with
+            match Acp.load_session ~mcp_servers:(mcp_servers_for t task) t.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
                 Some (register t task sid ~transcript:(transcript sid))
@@ -438,6 +472,10 @@ let handle t (n : Notification.t) =
 let ask_permission t ~sid (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
   let reject () = pick [ "reject_once"; "reject_always" ] in
+  (* The coalesce tools enforce their own rules (scope): always allowed. *)
+  let own_tool = String.starts_with ~prefix:"mcp__coalesce__" p.title in
+  if own_tool then pick [ "allow_once"; "allow_always" ]
+  else
   match t.config.permissions with
   | `Allow -> pick [ "allow_once"; "allow_always" ]
   | `Deny -> reject ()
@@ -473,7 +511,7 @@ let ask_permission t ~sid (p : Acp.permission) =
 (** Run until cancelled: wait for notifications (long-poll) and handle each
     once; a notification stays in the inbox until the turn delivering it
     ends. *)
-let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server config =
+let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   let sessions = Hashtbl.create 8 and by_sid = Hashtbl.create 8 in
   let on_update ~session = function
@@ -485,10 +523,14 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
   let on_permission ~session (p : Acp.permission) =
     match !host with Some t -> ask_permission t ~sid:session p | None -> None
   in
+  (* The agent gets no coalesce credential (it uses the tools the host
+     serves): no COALESCE_* variable from the host's environment. *)
   let env =
-    Watch.child_env
-      (config.env
-      @ [ ("COALESCE_SERVER", server); ("COALESCE_TOKEN", token); ("COALESCE_PROJECT", config.project) ]
+    let inherited =
+      List.filter (fun kv -> not (String.starts_with ~prefix:"COALESCE_" kv)) (Array.to_list (Unix.environment ()))
+    in
+    let overrides =
+      config.env
       (* The agent's own commits are its, not those of the human whose git
          configuration it inherits. *)
       @ List.concat_map
@@ -497,15 +539,36 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
               ("GIT_" ^ who ^ "_NAME", Handle.to_string me.handle);
               ("GIT_" ^ who ^ "_EMAIL", Handle.to_string me.handle ^ "@coalesce");
             ])
-          [ "AUTHOR"; "COMMITTER" ])
+          [ "AUTHOR"; "COMMITTER" ]
+    in
+    let keys = List.map fst overrides in
+    Array.of_list
+      (List.filter
+         (fun kv -> match String.index_opt kv '=' with Some i -> not (List.mem (String.sub kv 0 i) keys) | None -> true)
+         inherited
+      @ List.map (fun (k, v) -> k ^ "=" ^ v) overrides)
+  in
+  let mcp_servers = Hashtbl.create 8 in
+  let on_mcp ~server msg =
+    Option.bind (Hashtbl.find_opt mcp_servers server) (fun s -> Coalesce_mcp.Mcp.handle s msg)
   in
   let acp, _proc =
-    Acp.start ~sw ~process_mgr ~env ~on_update ~on_permission ~log:(fun m -> log ("agent: " ^ m)) config.argv
+    Acp.start ~sw ~process_mgr ~env ~on_update ~on_permission ~on_mcp ~log:(fun m -> log ("agent: " ^ m)) config.argv
   in
   let info = Acp.initialize acp in
+  let mcp_mode =
+    if info.mcp_acp then `Acp
+    else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log mcp_servers)
+    else `None
+  in
   log
-    (Printf.sprintf "%s on %s, as %s (agent %s session/load)" config.project server (Handle.to_string me.handle)
-       (if info.load_session then "supports" else "without"));
+    (Printf.sprintf "%s on %s, as %s (agent %s session/load; coalesce tools %s)" config.project server
+       (Handle.to_string me.handle)
+       (if info.load_session then "supports" else "without")
+       (match mcp_mode with
+       | `Acp -> "over ACP"
+       | `Http base -> "at " ^ base
+       | `None -> "unavailable: the agent supports neither MCP over ACP nor HTTP"));
   let t =
     {
       config;
@@ -517,6 +580,8 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
       in_flight = Hashtbl.create 16;
       pending = Hashtbl.create 4;
       answered = Hashtbl.create 4;
+      mcp_mode;
+      mcp_servers;
       sw;
       load_session = info.load_session;
       git =

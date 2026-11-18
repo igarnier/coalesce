@@ -272,7 +272,7 @@ let contains s sub =
   at 0
 
 (* The host's configuration for the fake agent, and a check on its log. *)
-let fake_host ~tmp ?(load = false) () =
+let fake_host ~tmp ?(load = false) ?(mcp = "acp") () =
   let log_file = Filename.concat tmp "fake-acp.log" in
   let repo = Filename.concat tmp "repo" in
   if not (Sys.file_exists repo) then
@@ -292,8 +292,7 @@ let fake_host ~tmp ?(load = false) () =
         [
           ("FAKE_ACP_LOG", log_file);
           ("FAKE_ACP_LOAD", if load then "1" else "0");
-          ("COALESCE_EXE", coalesce_exe ());
-          ("COALESCE_CONFIG", Filename.concat tmp "none.toml");
+          ("FAKE_ACP_MCP", mcp);
         ];
     }
   in
@@ -302,13 +301,13 @@ let fake_host ~tmp ?(load = false) () =
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
 let run_host ~sw ~client config stop =
-  let server, token = !last_server in
+  let server, _ = !last_server in
   Eio.Fiber.fork ~sw (fun () ->
       Eio.Switch.run @@ fun hsw ->
       Eio.Fiber.first
         (fun () ->
-          Coalesce_agent.Host.run ~log:quiet ~sw:hsw ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ())
-            ~client ~token ~server config)
+          Coalesce_agent.Host.run ~log:quiet ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+            ~clock:(clock ()) ~client ~server config)
         (fun () -> Eio.Promise.await stop))
 
 (* A host restarted while its agent waits for an answer reattaches to the
@@ -347,37 +346,14 @@ let test_host_resume () =
    a session; the agent's question waits on ilias, bob's sponsor; ilias's
    answer reaches the agent, which completes the task. Cancelling a task
    ends its session. *)
-let test_host () =
+let test_host ~mcp () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let server, token = !last_server in
-  let log_file = Filename.concat tmp "fake-acp.log" in
-  let has sub = List.exists (fun l -> contains l sub) (read_lines log_file) in
-  (* A code repository: each session gets a worktree of it. *)
-  let repo = Filename.concat tmp "repo" in
+  let config, _, has = fake_host ~tmp ~mcp () in
+  let repo = Option.get config.repo in
   let sh cmd = if Sys.command cmd <> 0 then Alcotest.failf "failed: %s" cmd in
-  sh
-    (Printf.sprintf
-       "git init -q -b main %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"
-       (Filename.quote repo) (Filename.quote repo));
-  let config =
-    {
-      Coalesce_agent.Host.project = "demo";
-      argv = [ absolute (Sys.getenv "FAKE_ACP") ];
-      repo = Some repo;
-      worktrees = Filename.concat tmp "worktrees";
-      permissions = `Ask;
-      env =
-        [
-          ("FAKE_ACP_LOG", log_file);
-          ("COALESCE_EXE", coalesce_exe ());
-          ("COALESCE_CONFIG", Filename.concat tmp "none.toml");
-        ];
-    }
-  in
   Eio.Switch.run @@ fun sw ->
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-      Coalesce_agent.Host.run ~log:quiet ~sw ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ())
-        ~client:bob_c ~token ~server config);
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
   let a = create admin "Paint the shed" ~owner:bob in
   let waiting_on_ilias () =
     List.map
@@ -390,6 +366,7 @@ let test_host () =
     (Task.String_map.find_opt "acp.session" (task admin a).task.fields);
   Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
   Alcotest.(check bool) "git identity of the agent" true (has "git author bob");
+  Alcotest.(check bool) "no coalesce credential" true (has "coalesce env: none");
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
   (* The agent asks permission to commit: a question to ilias, with the
      options as choices; ilias picks one, and the agent gets it. *)
@@ -425,7 +402,8 @@ let test_host () =
   eventually "the agent is told to stop" (fun () -> has "cancel fake-2" && has "Stop working");
   eventually "handoff" (fun () -> entries_with admin b ~sub:"Stopped." <> []);
   (* Everything delivered is acknowledged. *)
-  eventually "inbox drained" (fun () -> ok (C.inbox ~project:"demo" bob_c) = [])
+  eventually "inbox drained" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
+  Eio.Promise.resolve stopper ()
 
 let () =
   Eio_main.run @@ fun env ->
@@ -441,5 +419,9 @@ let () =
           Alcotest.test_case "unreachable server" `Quick test_unreachable;
         ] );
       ( "host",
-        [ Alcotest.test_case "minimum loop" `Quick test_host; Alcotest.test_case "resume" `Quick test_host_resume ] );
+        [
+          Alcotest.test_case "minimum loop, MCP over ACP" `Quick (test_host ~mcp:"acp");
+          Alcotest.test_case "minimum loop, MCP over HTTP" `Quick (test_host ~mcp:"http");
+          Alcotest.test_case "resume" `Quick test_host_resume;
+        ] );
     ]

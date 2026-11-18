@@ -932,10 +932,23 @@ instruction to work on it; questions and answers go through the board
   the agent's stdio). `CMD` starts the agent, e.g. Claude Code's ACP
   adapter (`npx -y @agentclientprotocol/claude-agent-acp`). The client
   declares no file-system or terminal capability: the agent uses its own
-  tools. The agent gets `COALESCE_SERVER`, `COALESCE_TOKEN` and
-  `COALESCE_PROJECT`, so its `coalesce` commands act as the caller, and
-  `GIT_AUTHOR_NAME`/`EMAIL` and `GIT_COMMITTER_NAME`/`EMAIL` set to the
-  caller (`<handle>`, `<handle>@coalesce`), so its commits are its own.
+  tools for the code.
+- **Coalesce tools:** the agent acts on coalesce only through the MCP
+  toolset (§10.5), which the host serves to each session, scoped to the
+  session's task, and declares in `session/new` and `session/load`:
+  - as a server of type `acp` (`serverId` `coalesce:<task>`), whose MCP
+    messages travel over the ACP connection as `mcp/message` (ACP RFD "MCP
+    over ACP"), when the agent advertises `mcpCapabilities.acp`;
+  - otherwise as an `http` server at a secret URL on 127.0.0.1
+    (`/mcp/<secret>`, a POSTed message answered with JSON), when the agent
+    advertises `mcpCapabilities.http`;
+  - otherwise not at all (logged): the agent can then only report through
+    its transcript.
+
+  The tools run in the host with its credentials. The agent's environment
+  holds no `COALESCE_*` variable (they are removed from what it inherits).
+  It gets `GIT_AUTHOR_NAME`/`EMAIL` and `GIT_COMMITTER_NAME`/`EMAIL` set to
+  the caller (`<handle>`, `<handle>@coalesce`), so its commits are its own.
 - **Sessions:** one ACP session per task. It works in a git worktree of
   `--repo` on branch `coalesce/<task>` (default location `<repo>.worktrees/<task>`),
   or in the host's directory without `--repo`. The session id is recorded
@@ -972,7 +985,9 @@ instruction to work on it; questions and answers go through the board
   the agent as the option of that name; any other answer, a cancellation
   or the end of the session rejects. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`
-  and `deny` answer at once.
+  and `deny` answer at once. Requests for the coalesce tools themselves
+  (titles starting with `mcp__coalesce__`) are always allowed: the tools
+  enforce their own scope.
 - **Restarts:** sessions outlive the host through the task's
   `acp.session` field. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task

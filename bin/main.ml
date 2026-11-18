@@ -817,8 +817,8 @@ let agent_cmds =
        Eio_main.run @@ fun env ->
        Eio.Switch.run @@ fun sw ->
        let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
-       Coalesce_agent.Host.run ~sw ~process_mgr:(Eio.Stdenv.process_mgr env) ~clock:(Eio.Stdenv.clock env) ~client ~token
-         ~server
+       Coalesce_agent.Host.run ~sw ~net:(Eio.Stdenv.net env) ~process_mgr:(Eio.Stdenv.process_mgr env)
+         ~clock:(Eio.Stdenv.clock env) ~client ~server
          { project = p; argv = [ "/bin/sh"; "-c"; exec ]; repo; worktrees; permissions; env = [] }
   in
   Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host ]

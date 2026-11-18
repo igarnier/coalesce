@@ -1,15 +1,19 @@
-(* A fake ACP agent (JSON-RPC over stdio) for the agent host's tests. It
-   works through the real CLI ($COALESCE_EXE, configured by the host's
-   COALESCE_* variables), and records what it receives in $FAKE_ACP_LOG:
+(* A fake ACP agent (JSON-RPC over stdio) for the agent host's tests. It acts
+   on coalesce only through the MCP tools the host declares for each session
+   (over ACP with mcp/message when FAKE_ACP_MCP=acp, over HTTP when
+   FAKE_ACP_MCP=http), and records what it receives in $FAKE_ACP_LOG:
 
-   - first prompt of a session ("... (ID). Begin."): asks a question on ID;
-   - a prompt quoting a message ("wrote (message)"): writes ANSWER.md in
-     the session's directory, then completes the task;
-   - "Stop working": posts a handoff. *)
+   - first prompt of a session ("Begin."): asks a question (tool ask);
+   - a prompt quoting a message ("wrote (message)"): asks permission for a
+     commit, writes ANSWER.md in the session's directory, completes the
+     task (tool complete);
+   - "Stop working": posts a handoff (tool post).
+
+   FAKE_ACP_LOAD=1 makes it support session/load. *)
 
 let log_file = Sys.getenv "FAKE_ACP_LOG"
 let can_load = Sys.getenv_opt "FAKE_ACP_LOAD" = Some "1"
-let exe = Sys.getenv "COALESCE_EXE"
+let mcp_mode = Option.value (Sys.getenv_opt "FAKE_ACP_MCP") ~default:"acp"
 
 let log fmt =
   Printf.ksprintf
@@ -29,61 +33,118 @@ let contains s sub =
   let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
   at 0
 
-let coalesce args =
-  let cmd = Filename.quote_command exe args in
-  let code = Sys.command (cmd ^ " >/dev/null 2>&1") in
-  log "ran coalesce %s: %d" (String.concat " " args) code
+let next_id = ref 1000
 
-(* The task id in "Your task: TITLE (ID). Begin." *)
-let task_of_begin text =
-  match String.rindex_opt text '(' with
-  | Some i when i + 9 < String.length text -> String.sub text (i + 1) 8
-  | _ -> ""
-
-(* Ask the client for permission and wait for its answer: the outcome, as
-   "selected <optionId>" or "cancelled". *)
-let request_permission sid title =
-  let id = 1000 in
-  send
-    (`Assoc
-       [
-         ("jsonrpc", `String "2.0");
-         ("id", `Int id);
-         ("method", `String "session/request_permission");
-         ( "params",
-           `Assoc
-             [
-               ("sessionId", `String sid);
-               ("toolCall", `Assoc [ ("toolCallId", `String "call-1"); ("title", `String title) ]);
-               ( "options",
-                 `List
-                   [
-                     `Assoc [ ("optionId", `String "allow-once"); ("name", `String "Allow once"); ("kind", `String "allow_once") ];
-                     `Assoc [ ("optionId", `String "reject-once"); ("name", `String "Reject"); ("kind", `String "reject_once") ];
-                   ] );
-             ] );
-       ]);
+(* Send a request to the client and wait for its response, logging what
+   arrives meanwhile. *)
+let call_client meth params =
+  incr next_id;
+  let id = !next_id in
+  send (`Assoc [ ("jsonrpc", `String "2.0"); ("id", `Int id); ("method", `String meth); ("params", params) ]);
   let rec wait () =
     let j = Yojson.Safe.from_string (input_line stdin) in
-    match (member "id" j, member "result" j) with
-    | Some (`Int i), Some r when i = id -> (
-        match member "outcome" r with
-        | Some o -> (
-            match str (member "outcome" o) with
-            | "selected" -> "selected " ^ str (member "optionId" o)
-            | other -> other)
-        | None -> "no outcome")
+    match member "id" j with
+    | Some (`Int i) when i = id -> j
     | _ ->
-        log "while waiting for permission: %s" (Yojson.Safe.to_string j);
+        log "while waiting: %s" (Yojson.Safe.to_string j);
         wait ()
   in
   wait ()
 
-let tasks = Hashtbl.create 4 (* session id -> task id *)
+(* ---------- The coalesce tools ---------- *)
+
+type mcp = Acp of string (* serverId *) | Http of string (* URL *)
+
+let servers = Hashtbl.create 4 (* session id -> how to reach its coalesce tools *)
+
+let record_server sid params =
+  match member "mcpServers" params with
+  | Some (`List l) ->
+      List.iter
+        (fun s ->
+          if str (member "name" s) = "coalesce" then
+            match str (member "type" s) with
+            | "acp" -> Hashtbl.replace servers sid (Acp (str (member "serverId" s)))
+            | "http" -> Hashtbl.replace servers sid (Http (str (member "url" s)))
+            | t -> log "unexpected MCP server type %s" t)
+        l
+  | _ -> ()
+
+(* POST a JSON body to http://127.0.0.1:PORT/PATH; the response body. *)
+let http_post url body =
+  let rest = String.sub url 7 (String.length url - 7) in
+  let slash = String.index rest '/' in
+  let hostport = String.sub rest 0 slash and path = String.sub rest slash (String.length rest - slash) in
+  let port = int_of_string (List.nth (String.split_on_char ':' hostport) 1) in
+  let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.connect s (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+  let oc = Unix.out_channel_of_descr s and ic = Unix.in_channel_of_descr s in
+  Printf.fprintf oc
+    "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+    path hostport (String.length body) body;
+  flush oc;
+  let response = In_channel.input_all ic in
+  Unix.close s;
+  match String.index_opt response '{' with
+  | Some i -> String.sub response i (String.length response - i)
+  | None -> failwith ("no JSON in the response: " ^ response)
+
+(* Call a coalesce tool; its text, and whether it is an error. *)
+let tool sid name (args : Yojson.Safe.t) =
+  let params = `Assoc [ ("name", `String name); ("arguments", args) ] in
+  let result =
+    match Hashtbl.find_opt servers sid with
+    | Some (Acp server_id) ->
+        let r =
+          call_client "mcp/message"
+            (`Assoc [ ("serverId", `String server_id); ("method", `String "tools/call"); ("params", params) ])
+        in
+        Option.bind (member "result" r) (member "result")
+    | Some (Http url) ->
+        let reply =
+          http_post url
+            (Yojson.Safe.to_string (`Assoc [ ("jsonrpc", `String "2.0"); ("id", `Int 1); ("method", `String "tools/call"); ("params", params) ]))
+        in
+        member "result" (Yojson.Safe.from_string reply)
+    | None -> None
+  in
+  let text =
+    match Option.bind result (member "content") with Some (`List (c :: _)) -> str (member "text" c) | _ -> "no result"
+  in
+  let is_error = Option.bind result (member "isError") = Some (`Bool true) in
+  log "tool %s: %s%s" name (if is_error then "ERROR " else "") text
+
+(* ---------- Permissions ---------- *)
+
+let request_permission sid title =
+  let r =
+    call_client "session/request_permission"
+      (`Assoc
+         [
+           ("sessionId", `String sid);
+           ("toolCall", `Assoc [ ("toolCallId", `String "call-1"); ("title", `String title) ]);
+           ( "options",
+             `List
+               [
+                 `Assoc [ ("optionId", `String "allow-once"); ("name", `String "Allow once"); ("kind", `String "allow_once") ];
+                 `Assoc [ ("optionId", `String "reject-once"); ("name", `String "Reject"); ("kind", `String "reject_once") ];
+               ] );
+         ])
+  in
+  match Option.bind (member "result" r) (member "outcome") with
+  | Some o -> ( match str (member "outcome" o) with "selected" -> "selected " ^ str (member "optionId" o) | other -> other)
+  | None -> "no outcome"
+
+(* ---------- Main loop ---------- *)
+
 let cwds = Hashtbl.create 4 (* session id -> working directory *)
 let next = ref 0
 
 let () =
+  let coalesce_vars =
+    List.filter (fun kv -> String.starts_with ~prefix:"COALESCE_" kv) (Array.to_list (Unix.environment ()))
+  in
+  log "coalesce env: %s" (if coalesce_vars = [] then "none" else String.concat " " coalesce_vars);
   try
     while true do
       let line = input_line stdin in
@@ -96,7 +157,12 @@ let () =
             (`Assoc
                [
                  ("protocolVersion", `Int 1);
-                 ("agentCapabilities", `Assoc [ ("loadSession", `Bool can_load) ]);
+                 ( "agentCapabilities",
+                   `Assoc
+                     [
+                       ("loadSession", `Bool can_load);
+                       ("mcpCapabilities", `Assoc [ ("acp", `Bool (mcp_mode = "acp")); ("http", `Bool (mcp_mode = "http")) ]);
+                     ] );
                  ("authMethods", `List []);
                ])
       | "session/new" ->
@@ -105,20 +171,20 @@ let () =
           log "session %s in %s" sid (str (member "cwd" params));
           log "git author %s" (Option.value (Sys.getenv_opt "GIT_AUTHOR_NAME") ~default:"unset");
           Hashtbl.replace cwds sid (str (member "cwd" params));
+          record_server sid params;
           respond id (`Assoc [ ("sessionId", `String sid) ])
+      | "session/load" ->
+          let sid = str (member "sessionId" params) in
+          log "load %s in %s" sid (str (member "cwd" params));
+          Hashtbl.replace cwds sid (str (member "cwd" params));
+          record_server sid params;
+          respond id (`Assoc [])
       | "session/prompt" ->
           let sid = str (member "sessionId" params) in
           let text =
-            match member "prompt" params with
-            | Some (`List (b :: _)) -> str (member "text" b)
-            | _ -> ""
+            match member "prompt" params with Some (`List (b :: _)) -> str (member "text" b) | _ -> ""
           in
-          if contains text "Begin." then Hashtbl.replace tasks sid (task_of_begin text)
-          else if (not (Hashtbl.mem tasks sid)) && String.length text >= 19 && String.sub text 0 11 = "[coalesce] " then
-            (* A reattached session: the task is in the notification. *)
-            Hashtbl.replace tasks sid (String.sub text 11 8);
-          let task = Option.value (Hashtbl.find_opt tasks sid) ~default:"" in
-          log "prompt %s %s: %s" sid task (if contains text "Begin." then "begin" else String.escaped text);
+          log "prompt %s: %s" sid (if contains text "Begin." then "begin" else String.escaped text);
           send
             (`Assoc
                [
@@ -136,22 +202,16 @@ let () =
                            ] );
                      ] );
                ]);
-          if contains text "Stop working" then coalesce [ "post"; task; "--kind"; "handoff"; "--body"; "Stopped." ]
-          else if contains text "Begin." then coalesce [ "post"; task; "--kind"; "question"; "--body"; "Which colour?" ]
+          if contains text "Stop working" then tool sid "post" (`Assoc [ ("kind", `String "handoff"); ("body", `String "Stopped.") ])
+          else if contains text "Begin." then tool sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
           else if contains text "wrote (message)" then begin
             log "permission %s" (request_permission sid "git commit -m work");
-            (* Some work in the session's directory, left uncommitted. *)
             (match Hashtbl.find_opt cwds sid with
             | Some dir -> Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)
             | None -> ());
-            coalesce [ "task"; "done"; task ]
+            tool sid "complete" (`Assoc [])
           end;
           respond id (`Assoc [ ("stopReason", `String "end_turn") ])
-      | "session/load" ->
-          let sid = str (member "sessionId" params) in
-          log "load %s in %s" sid (str (member "cwd" params));
-          Hashtbl.replace cwds sid (str (member "cwd" params));
-          respond id (`Assoc [])
       | "session/cancel" -> log "cancel %s" (str (member "sessionId" params))
       | m -> log "unexpected %s" m
     done

@@ -6,7 +6,7 @@
 (executable
  (name fake_acp)
  (modules fake_acp)
- (libraries yojson))
+ (libraries yojson unix))
 
 (test
  (name test_agent)

@@ -25,6 +25,9 @@ type t = {
   mutable next_id : int;
   on_update : session:string -> update -> unit;
   on_permission : session:string -> permission -> string option;
+  on_mcp : server:string -> json -> json option;
+      (** an MCP message for the client's server [server] (MCP over ACP):
+          the MCP reply, if any *)
   log : string -> unit;
 }
 
@@ -93,6 +96,27 @@ let handle_permission t id params =
   in
   respond t id (`Assoc [ ("outcome", outcome) ])
 
+(* An mcp/message: unwrap the MCP message, hand it to the client's server,
+   wrap the reply ({result: <MCP result>} or the carrier's error). *)
+let handle_mcp t id params =
+  let server = str (member "serverId" params) in
+  let inner =
+    `Assoc
+      ([ ("jsonrpc", `String "2.0"); ("method", Option.value (member "method" params) ~default:`Null) ]
+      @ (match member "params" params with Some p -> [ ("params", p) ] | None -> [])
+      @ match id with Some _ -> [ ("id", `Int 0) ] | None -> [])
+  in
+  match (id, t.on_mcp ~server inner) with
+  | None, _ -> ()
+  | Some id, None -> respond_error t id (-32603) ("no MCP server " ^ server)
+  | Some id, Some reply -> (
+      match (member "result" reply, member "error" reply) with
+      | Some r, _ -> respond t id (`Assoc [ ("result", r) ])
+      | None, Some e ->
+          let code = match member "code" e with Some (`Int c) -> c | _ -> -32603 in
+          respond_error t id code (str (member "message" e))
+      | None, None -> respond_error t id (-32603) "empty MCP reply")
+
 (* One line from the agent: a response, a request or a notification. *)
 let dispatch t ~sw line =
   match Yojson.Safe.from_string line with
@@ -103,6 +127,11 @@ let dispatch t ~sw line =
           (* It may wait on a human: answer in its own fiber, so that the
              stream keeps flowing meanwhile. *)
           Eio.Fiber.fork ~sw (fun () -> handle_permission t id (Option.value (member "params" j) ~default:`Null))
+      | id, Some (`String "mcp/message") ->
+          (* MCP over ACP (RFD "MCP over ACP"): the agent calls a server the
+             client declared with type "acp". It may block on the board:
+             its own fiber. *)
+          Eio.Fiber.fork ~sw (fun () -> handle_mcp t id (Option.value (member "params" j) ~default:`Null))
       | Some id, Some (`String m) -> respond_error t id (-32601) ("method not supported by this client: " ^ m)
       | None, Some (`String "session/update") -> handle_update t (Option.value (member "params" j) ~default:`Null)
       | None, Some _ -> ()
@@ -122,7 +151,7 @@ let dispatch t ~sw line =
 (** Start [argv] (with [env]) as an ACP agent and run the client
     until [sw] ends. [on_update] and [on_permission] are called from the
     reader fiber; [on_permission] may block (the agent waits for it). *)
-let start ~sw ~process_mgr ~env ~on_update ~on_permission ~log argv =
+let start ~sw ~process_mgr ~env ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> None) ~log argv =
   let child_in, to_child = Eio_unix.pipe sw in
   let from_child, child_out = Eio_unix.pipe sw in
   let proc =
@@ -138,6 +167,7 @@ let start ~sw ~process_mgr ~env ~on_update ~on_permission ~log argv =
       next_id = 0;
       on_update;
       on_permission;
+      on_mcp;
       log;
     }
   in
@@ -157,7 +187,11 @@ let start ~sw ~process_mgr ~env ~on_update ~on_permission ~log argv =
 
 (* ---------- The methods ---------- *)
 
-type agent_info = { load_session : bool }
+type agent_info = {
+  load_session : bool;
+  mcp_acp : bool;  (** MCP servers of type "acp" (MCP over ACP) *)
+  mcp_http : bool;  (** MCP servers over HTTP *)
+}
 
 let initialize t =
   let res =
@@ -171,10 +205,15 @@ let initialize t =
          ])
   in
   let caps = Option.value (member "agentCapabilities" res) ~default:`Null in
-  { load_session = member "loadSession" caps = Some (`Bool true) }
+  let mcp = Option.value (member "mcpCapabilities" caps) ~default:`Null in
+  {
+    load_session = member "loadSession" caps = Some (`Bool true);
+    mcp_acp = member "acp" mcp = Some (`Bool true);
+    mcp_http = member "http" mcp = Some (`Bool true);
+  }
 
-let new_session t ~cwd =
-  let res = request t "session/new" (`Assoc [ ("cwd", `String cwd); ("mcpServers", `List []) ]) in
+let new_session ?(mcp_servers = []) t ~cwd =
+  let res = request t "session/new" (`Assoc [ ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ]) in
   match member "sessionId" res with
   | Some (`String s) -> s
   | _ -> raise (Rpc_error { code = 0; message = "session/new returned no sessionId" })
@@ -192,8 +231,8 @@ let cancel t ~session = notify t "session/cancel" (`Assoc [ ("sessionId", `Strin
 
 (** Reattach to an earlier session; the agent replays it as updates first.
     Only when [initialize] reported [load_session]. *)
-let load_session t ~session ~cwd =
+let load_session ?(mcp_servers = []) t ~session ~cwd =
   ignore
     (request t "session/load"
-       (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List []) ]))
+       (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ]))
 

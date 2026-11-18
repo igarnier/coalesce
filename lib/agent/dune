@@ -4,7 +4,7 @@
 (library
  (name coalesce_agent)
  (public_name coalesce.agent)
- (libraries coalesce.core coalesce.api coalesce.client eio eio.unix yojson uri unix))
+ (libraries coalesce.core coalesce.api coalesce.client coalesce.mcp eio eio.unix cohttp-eio http yojson uri unix))
 
 ; The agent protocol (docs/agent-protocol.md), sent by the agent host at
 ; the start of every session.
