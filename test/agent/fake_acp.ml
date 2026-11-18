@@ -8,6 +8,7 @@
    - "Stop working": posts a handoff. *)
 
 let log_file = Sys.getenv "FAKE_ACP_LOG"
+let can_load = Sys.getenv_opt "FAKE_ACP_LOAD" = Some "1"
 let exe = Sys.getenv "COALESCE_EXE"
 
 let log fmt =
@@ -95,7 +96,7 @@ let () =
             (`Assoc
                [
                  ("protocolVersion", `Int 1);
-                 ("agentCapabilities", `Assoc [ ("loadSession", `Bool false) ]);
+                 ("agentCapabilities", `Assoc [ ("loadSession", `Bool can_load) ]);
                  ("authMethods", `List []);
                ])
       | "session/new" ->
@@ -112,7 +113,10 @@ let () =
             | Some (`List (b :: _)) -> str (member "text" b)
             | _ -> ""
           in
-          if contains text "Begin." then Hashtbl.replace tasks sid (task_of_begin text);
+          if contains text "Begin." then Hashtbl.replace tasks sid (task_of_begin text)
+          else if (not (Hashtbl.mem tasks sid)) && String.length text >= 19 && String.sub text 0 11 = "[coalesce] " then
+            (* A reattached session: the task is in the notification. *)
+            Hashtbl.replace tasks sid (String.sub text 11 8);
           let task = Option.value (Hashtbl.find_opt tasks sid) ~default:"" in
           log "prompt %s %s: %s" sid task (if contains text "Begin." then "begin" else String.escaped text);
           send
@@ -143,6 +147,11 @@ let () =
             coalesce [ "task"; "done"; task ]
           end;
           respond id (`Assoc [ ("stopReason", `String "end_turn") ])
+      | "session/load" ->
+          let sid = str (member "sessionId" params) in
+          log "load %s in %s" sid (str (member "cwd" params));
+          Hashtbl.replace cwds sid (str (member "cwd" params));
+          respond id (`Assoc [])
       | "session/cancel" -> log "cancel %s" (str (member "sessionId" params))
       | m -> log "unexpected %s" m
     done

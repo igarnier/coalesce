@@ -271,6 +271,78 @@ let contains s sub =
   let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
   at 0
 
+(* The host's configuration for the fake agent, and a check on its log. *)
+let fake_host ~tmp ?(load = false) () =
+  let log_file = Filename.concat tmp "fake-acp.log" in
+  let repo = Filename.concat tmp "repo" in
+  if not (Sys.file_exists repo) then
+    ignore
+      (Sys.command
+         (Printf.sprintf
+            "git init -q -b main %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"
+            (Filename.quote repo) (Filename.quote repo)));
+  let config =
+    {
+      Coalesce_agent.Host.project = "demo";
+      argv = [ absolute (Sys.getenv "FAKE_ACP") ];
+      repo = Some repo;
+      worktrees = Filename.concat tmp "worktrees";
+      permissions = `Ask;
+      env =
+        [
+          ("FAKE_ACP_LOG", log_file);
+          ("FAKE_ACP_LOAD", if load then "1" else "0");
+          ("COALESCE_EXE", coalesce_exe ());
+          ("COALESCE_CONFIG", Filename.concat tmp "none.toml");
+        ];
+    }
+  in
+  let lines () = read_lines log_file in
+  (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
+
+(* Run a host until [stop] is resolved; its agent process ends with it. *)
+let run_host ~sw ~client config stop =
+  let server, token = !last_server in
+  Eio.Fiber.fork ~sw (fun () ->
+      Eio.Switch.run @@ fun hsw ->
+      Eio.Fiber.first
+        (fun () ->
+          Coalesce_agent.Host.run ~log:quiet ~sw:hsw ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ())
+            ~client ~token ~server config)
+        (fun () -> Eio.Promise.await stop))
+
+(* A host restarted while its agent waits for an answer reattaches to the
+   session (session/load) without prompting it; the answer then reaches
+   the reattached session, which completes the task. *)
+let test_host_resume () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, lines, has = fake_host ~tmp ~load:true () in
+  let count sub = List.length (List.filter (fun l -> contains l sub) (lines ())) in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let waiting () =
+    List.map
+      (fun (v : V1.Task_view.t) -> v.task.id)
+      (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias }))
+  in
+  eventually "the agent's question" (fun () -> List.mem a (waiting ()));
+  Eio.Promise.resolve stopper1 ();
+  (* A new host, a new agent process: it reattaches, without a prompt. *)
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  eventually "session reattached" (fun () -> has "load fake-1");
+  Alcotest.(check int) "not prompted while waiting" 1 (count "prompt fake-1");
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  eventually "the permission question" (fun () -> List.mem a (waiting ()));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "completed in the reattached session" (fun () -> status admin a = "done");
+  Alcotest.(check bool) "the answer reached it" true (has "permission selected allow-once");
+  let transcript = ok (C.artifact admin "demo" (Entry.Task a) "transcripts/fake-1.md") in
+  Alcotest.(check bool) "transcript continued" true (contains transcript "Begin." && contains transcript "Blue.");
+  Eio.Promise.resolve stopper2 ()
+
 (* The minimum loop, with a fake ACP agent: assigning a task to bob starts
    a session; the agent's question waits on ilias, bob's sponsor; ilias's
    answer reaches the agent, which completes the task. Cancelling a task
@@ -368,5 +440,6 @@ let () =
           Alcotest.test_case "stop" `Quick test_stop;
           Alcotest.test_case "unreachable server" `Quick test_unreachable;
         ] );
-      ("host", [ Alcotest.test_case "minimum loop" `Quick test_host ]);
+      ( "host",
+        [ Alcotest.test_case "minimum loop" `Quick test_host; Alcotest.test_case "resume" `Quick test_host_resume ] );
     ]

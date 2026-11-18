@@ -189,3 +189,11 @@ let prompt t ~session text =
   str (member "stopReason" res)
 
 let cancel t ~session = notify t "session/cancel" (`Assoc [ ("sessionId", `String session) ])
+
+(** Reattach to an earlier session; the agent replays it as updates first.
+    Only when [initialize] reported [load_session]. *)
+let load_session t ~session ~cwd =
+  ignore
+    (request t "session/load"
+       (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List []) ]))
+

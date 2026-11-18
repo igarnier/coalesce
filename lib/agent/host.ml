@@ -50,6 +50,7 @@ type t = {
       (** (task, author) of an answer to a permission question, whose
           message_posted is not delivered to the session *)
   sw : Eio.Switch.t;
+  load_session : bool;  (** the agent supports session/load *)
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   log : string -> unit;
 }
@@ -210,6 +211,39 @@ let enqueue s item = Eio.Stream.add s.queue item
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. *)
+(* Register a session and start its fiber; [transcript] continues an
+   earlier one. *)
+let register t task sid ~transcript =
+  let s = { task; sid; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096 } in
+  Buffer.add_string s.transcript transcript;
+  Hashtbl.replace t.sessions task s;
+  Hashtbl.replace t.by_sid sid s;
+  (* A daemon: it waits for prompts forever, and must not keep the host's
+     switch from finishing. *)
+  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
+      run_session t s;
+      `Stop_daemon);
+  s
+
+let fail_session t task what = function
+  | Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string task) what message)
+  | e -> raise e
+
+(* A new ACP session for [task], recorded in its field acp.session. *)
+let open_session t task ~cwd =
+  match Acp.new_session t.acp ~cwd with
+  | exception e ->
+      fail_session t task "session/new" e;
+      None
+  | sid ->
+      t.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
+      ignore
+        (errors t "record the session"
+           (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ ("acp.session", sid) ] }));
+      Some sid
+
+(** Start a session for [task]: claim it if it is still todo, then prompt
+    with the protocol. [acks] are delivered by that first turn. *)
 let start_session t task ~acks =
   let p = t.config.project in
   match errors t "task" (C.task t.client p task) with
@@ -228,29 +262,90 @@ let start_session t task ~acks =
             t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
             ack t acks
         | Ok cwd -> (
-            match Acp.new_session t.acp ~cwd with
-            | exception Acp.Rpc_error { message; _ } ->
-                t.log (Printf.sprintf "%s: session/new failed: %s" (Id.to_string task) message);
-                ack t acks
-            | sid ->
-                t.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
-                ignore
-                  (errors t "record the session"
-                     (C.edit_task t.client p task { Op.empty_patch with set_fields = [ ("acp.session", sid) ] }));
-                let s = { task; sid; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096 } in
-                Hashtbl.replace t.sessions task s;
-                Hashtbl.replace t.by_sid sid s;
-                (* A daemon: it waits for prompts forever, and must not keep
-                   the host's switch from finishing. *)
-                Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
-                    run_session t s;
-                    `Stop_daemon);
+            match open_session t task ~cwd with
+            | None -> ack t acks
+            | Some sid ->
+                let s = register t task sid ~transcript:"" in
                 enqueue s
                   {
                     text = protocol t task ^ Printf.sprintf "\n\nYour task: %s (%s). Begin." v.task.title (Id.to_string task);
                     acks;
                     close = false;
                   }))
+
+(** Resume the session of [v] (SPEC §10.4), after a restart of the host:
+    reattach to it with session/load when the agent supports it, else start
+    a new one primed to read the task's log. [prompt] is delivered first
+    (with [acks]); without it, the session is told to carry on, unless its
+    task waits for an answer. *)
+let resume_session t (v : Task_view.t) ~prompt ~acks =
+  let task = v.task.id in
+  let previous = Task.String_map.find_opt "acp.session" v.task.fields in
+  match workdir t task with
+  | Error e ->
+      t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
+      ack t acks;
+      None
+  | Ok cwd -> (
+      let transcript sid =
+        match C.artifact t.client t.config.project (Entry.Task task) ("transcripts/" ^ sid ^ ".md") with
+        | Ok s -> s
+        | Error _ -> ""
+      in
+      let loaded =
+        match previous with
+        | Some sid when t.load_session -> (
+            (* Updates during the load replay the conversation: the session
+               is registered afterwards, so that they are not recorded twice. *)
+            match Acp.load_session t.acp ~session:sid ~cwd with
+            | () ->
+                t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
+                Some (register t task sid ~transcript:(transcript sid))
+            | exception e ->
+                fail_session t task "session/load" e;
+                None)
+        | _ -> None
+      in
+      let session, fresh =
+        match loaded with
+        | Some s -> (Some s, false)
+        | None -> (Option.map (fun sid -> register t task sid ~transcript:"") (open_session t task ~cwd), true)
+      in
+      match session with
+      | None ->
+          ack t acks;
+          None
+      | Some s ->
+          let restart =
+            if fresh then
+              protocol t task
+              ^ Printf.sprintf
+                  "\n\nYour task: %s (%s). You are taking over from an earlier session that was lost: read the task's \
+                   log, especially the latest handoff, then continue."
+                  v.task.title (Id.to_string task)
+            else "[coalesce] The agent host restarted; this session was reattached."
+          in
+          let waiting = match v.task.waiting with Some w -> Handle.equal w.by t.me.handle | None -> false in
+          (match prompt with
+          | Some p -> enqueue s { text = restart ^ "\n\n" ^ p; acks; close = false }
+          | None when fresh || not waiting ->
+              enqueue s { text = restart ^ (if fresh then "" else " Continue where you left off."); acks; close = false }
+          | None -> ack t acks);
+          Some s)
+
+(* The task, among [task] and its ancestors, whose session (recorded in
+   acp.session) should handle what happens to [task]: owned by the host's
+   principal and not closed. *)
+let rec resumable t task =
+  match errors t "task" (C.task t.client t.config.project task) with
+  | None -> None
+  | Some v ->
+      if
+        Handle.equal v.task.owner t.me.handle
+        && (not (Eff.is_terminal v.effective_status))
+        && Task.String_map.mem "acp.session" v.task.fields
+      then Some v
+      else match v.task.parent with Some p -> resumable t p | None -> None
 
 (* The session working on [task] or on one of its ancestors (agents create
    subtasks below their task). *)
@@ -329,7 +424,12 @@ let handle t (n : Notification.t) =
   | _, Some id -> (
       match session_for t id with
       | Some s -> enqueue s { text = describe t n; acks; close = false }
-      | None -> ack t acks)
+      | None -> (
+          (* No live session (the host restarted): resume the one that owns
+             this task, if any, and deliver it there. *)
+          match resumable t id with
+          | Some v -> ignore (resume_session t v ~prompt:(Some (describe t n)) ~acks)
+          | None -> ack t acks))
 
 (** A permission request from the session [sid] (SPEC §10.4): with [`Ask],
     a question on its task whose choices are the request's options, asked
@@ -418,6 +518,7 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
       pending = Hashtbl.create 4;
       answered = Hashtbl.create 4;
       sw;
+      load_session = info.load_session;
       git =
         (fun args ->
           let out = Buffer.create 64 and err = Buffer.create 64 in
@@ -430,6 +531,19 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
     }
   in
   host := Some t;
+  (* Sessions of an earlier run: the tasks this principal has in progress
+     with a recorded session. *)
+  (match
+     C.tasks client config.project
+       { C.no_filter with owner = Some me.handle; status = Some "in_progress" }
+   with
+  | Error e -> log (Format.asprintf "listing tasks in progress: %a" C.pp_error e)
+  | Ok l ->
+      List.iter
+        (fun (v : Task_view.t) ->
+          if Task.String_map.mem "acp.session" v.task.fields && not (Hashtbl.mem t.sessions v.task.id) then
+            ignore (resume_session t v ~prompt:None ~acks:[]))
+        l);
   let rec loop backoff =
     match C.inbox ~project:config.project ~wait:60 client with
     | Error e ->

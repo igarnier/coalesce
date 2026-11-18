@@ -973,8 +973,16 @@ instruction to work on it; questions and answers go through the board
   or the end of the session rejects. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`
   and `deny` answer at once.
-- **Not yet:** resuming a session after a restart (`session/load`), one
-  host per principal (a lease), scoped tokens.
+- **Restarts:** sessions outlive the host through the task's
+  `acp.session` field. At startup, and when a notification concerns a task
+  with no live session, the host resumes the session of the nearest task
+  among it and its ancestors that the caller owns, is not closed and has
+  `acp.session`: with `session/load` when the agent supports it (the
+  conversation continues; the transcript artifact too), else with a new
+  session told to take over from the task's log. A resumed session is told
+  the host restarted and to carry on, unless its task waits for an answer
+  to the agent's question: then the answer resumes it.
+- **Not yet:** one host per principal (a lease), scoped tokens.
 
 ## 11. Out of scope for v1
 - MCP server
