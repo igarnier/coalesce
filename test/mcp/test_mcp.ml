@@ -140,7 +140,10 @@ let test_tools () =
   in
   (* The schemas. *)
   Alcotest.(check (list string)) "tools"
-    [ "context"; "post"; "ask"; "create_subtask"; "complete"; "edit"; "add_dependency"; "list" ]
+    [
+      "context"; "post"; "ask"; "create_subtask"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
+      "list_artifacts"; "list";
+    ]
     (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
   List.iter
     (fun (t : Mcp.tool) ->
@@ -165,6 +168,16 @@ let test_tools () =
     (expect_ok "add_dependency"
        (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
   Alcotest.(check bool) "listed" true (contains (expect_ok "list" "{}") "Paint the front door");
+  (* Artifacts: attached in the subtree, read anywhere. *)
+  Alcotest.(check bool) "none yet" true (contains (expect_ok "list_artifacts" "{}") "No files");
+  ignore (expect_ok "put_artifact" {|{"path":"notes/plan.md","content":"# Plan\n\nRed door."}|});
+  Alcotest.(check string) "listed" "notes/plan.md" (expect_ok "list_artifacts" "{}");
+  Alcotest.(check string) "read back" "# Plan\n\nRed door." (expect_ok "get_artifact" {|{"path":"notes/plan.md"}|});
+  expect_error "put_artifact" (Printf.sprintf {|{"path":"x.md","content":"x","task":"%s"}|} (Id.to_string outside)) "outside your subtree";
+  ignore (ok (C.put_artifact admin "demo" (Entry.Task outside) "readme.md" "Lawn notes."));
+  Alcotest.(check string) "read elsewhere" "Lawn notes."
+    (expect_ok "get_artifact" (Printf.sprintf {|{"path":"readme.md","task":"%s"}|} (Id.to_string outside)));
+  expect_error "get_artifact" {|{"path":"missing.md"}|} "get_artifact";
   (* Questions. *)
   let asked = expect_ok "ask" {|{"body":"Which red?","choices":["Crimson","Scarlet"]}|} in
   Alcotest.(check bool) "waits on the sponsor" true (contains asked "waits on ilias");

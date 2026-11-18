@@ -156,6 +156,8 @@ let task_prop = ("task", prop "Task id or unique prefix (at least 4 characters);
 
 (* ---------- The tools ---------- *)
 
+let max_artifact = 1024 * 1024
+
 let tools cfg : Mcp.tool list =
   let tool name description ?required props call =
     {
@@ -306,6 +308,39 @@ let tools cfg : Mcp.tool list =
         writable cfg dependent;
         ignore (api "add dependency" (C.dep_add cfg.client p ~dependent ~prereq));
         Mcp.ok (Printf.sprintf "%s now waits for %s." (id dependent) (id prereq)));
+    tool "put_artifact"
+      "Attach a text file to a task in your subtree (default: your task), or replace it: a report, a design note, a \
+       diagram source. People see it on the task page. Code belongs in your git worktree instead."
+      ~required:[ "path"; "content" ]
+      [
+        ("path", prop "File name, may contain directories (e.g. notes/design.md)");
+        ("content", prop "The whole text of the file (at most 1 MiB)");
+        task_prop;
+      ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        let path = str args "path" and content = match member "content" args with Some (`String s) -> s | _ -> refuse "argument content is required" in
+        if String.length content > max_artifact then refuse "content: at most %d bytes" max_artifact;
+        ignore (api "put_artifact" (C.put_artifact cfg.client p (Entry.Task t) path content));
+        Mcp.ok (Printf.sprintf "Attached %s to %s (%d bytes)." path (id t) (String.length content)));
+    tool "get_artifact"
+      "Read a file attached to a task (default: your task), anywhere in the project."
+      ~required:[ "path" ]
+      [ ("path", prop "File name, as list_artifacts gives it"); task_prop ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        let content = api "get_artifact" (C.artifact cfg.client p (Entry.Task t) (str args "path")) in
+        if String.is_valid_utf_8 content then Mcp.ok content
+        else Mcp.error (Printf.sprintf "%s is a binary file (%d bytes): not shown" (str args "path") (String.length content)));
+    tool "list_artifacts"
+      "List the files attached to a task (default: your task)."
+      [ task_prop ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        match api "list_artifacts" (C.artifacts cfg.client p (Entry.Task t)) with
+        | [] -> Mcp.ok (Printf.sprintf "No files attached to %s." (id t))
+        | l -> Mcp.ok (String.concat "\n" l));
     tool "list"
       "List tasks, sorted by priority: by default those below your task. One line each: id, status, title, owner."
       [

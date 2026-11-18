@@ -1028,6 +1028,9 @@ typed client.
   | `complete` | `task?`, `force?`, `reason?` | O7 |
   | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?` | O2 |
   | `add_dependency` | `dependent`, `prerequisite` | O4; the prerequisite may be anywhere |
+  | `put_artifact` | `path`, `content` (text, at most 1 MiB), `task?` | creates or replaces an artifact (§5.2) |
+  | `get_artifact` | `path`, `task?` | reads an artifact, anywhere in the project (text only) |
+  | `list_artifacts` | `task?` | the task's artifacts |
   | `list` | `under?`, `status?` | the tasks below the scope (or `under`) |
 
   Tasks are named by id or unique prefix. API errors are returned as tool

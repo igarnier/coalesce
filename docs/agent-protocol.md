@@ -45,6 +45,11 @@ of yours, takes over:
 - `handoff`: before you stop without finishing, a summary that can be
   read on its own: *State*, *Next steps*, *Pitfalls*.
 
+**Files.** Code goes in your git worktree. To give people a document on
+the task itself (a report, a design note, a diagram's source), attach it
+with `put_artifact`. `list_artifacts` and `get_artifact` read attached
+files, on any task.
+
 **Finishing.** When the acceptance criteria hold, use `complete` (for a
 subtask, with its id). Your working directory is a git worktree on your
 own branch. When {{TASK}} is done, what you leave there is committed for
