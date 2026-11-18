@@ -405,6 +405,18 @@ let test_host ~mcp () =
   eventually "inbox drained" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
   Eio.Promise.resolve stopper ()
 
+(* Permission options become valid choices (§5.1), however long. *)
+let test_choice_labels () =
+  let o name = { Coalesce_agent.Acp.option_id = name; kind = "allow_once"; name } in
+  let long = "Yes, and don't ask again for `git commit` commands in " ^ String.make 120 'x' ^ "\nsecond line" in
+  let accents = "Rejeter définitivement l'accès à ce répertoire " ^ String.concat "" (List.init 40 (fun _ -> "é")) in
+  let options = [ o "Allow once"; o long; o long; o accents; o "" ] in
+  let labels = Coalesce_agent.Host.choice_labels options in
+  Alcotest.(check int) "one label per option" (List.length options) (List.length labels);
+  (match Entry.check_choices Question (List.map fst labels) with Ok () -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check string) "short names kept" "Allow once" (fst (List.hd labels));
+  List.iter (fun (l, _) -> Alcotest.(check bool) ("valid UTF-8: " ^ l) true (String.is_valid_utf_8 l)) labels
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -423,5 +435,6 @@ let () =
           Alcotest.test_case "minimum loop, MCP over ACP" `Quick (test_host ~mcp:"acp");
           Alcotest.test_case "minimum loop, MCP over HTTP" `Quick (test_host ~mcp:"http");
           Alcotest.test_case "resume" `Quick test_host_resume;
+          Alcotest.test_case "permission choices" `Quick test_choice_labels;
         ] );
     ]

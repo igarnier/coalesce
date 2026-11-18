@@ -465,6 +465,30 @@ let handle t (n : Notification.t) =
           | Some v -> ignore (resume_session t v ~prompt:(Some (describe t n)) ~acks)
           | None -> ack t acks))
 
+(** Choice labels for permission options (SPEC §5.1 limits): the option's
+    name on one line, cut to fit (at a UTF-8 character boundary, with "…"),
+    numbered when two would collide; at most [Entry.max_choices]. *)
+let choice_labels (options : Acp.option_ list) =
+  let max = Entry.max_choice_length in
+  let one_line s = String.trim (String.map (function '\n' | '\r' | '\t' -> ' ' | c -> c) s) in
+  let cut s n =
+    if String.length s <= n then s
+    else
+      (* Back up to the start of a UTF-8 character. *)
+      let rec start i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then start (i - 1) else i in
+      String.sub s 0 (start (n - 3)) ^ "…"
+  in
+  let used = Hashtbl.create 8 in
+  List.filteri (fun i _ -> i < Entry.max_choices) options
+  |> List.mapi (fun i (o : Acp.option_) ->
+         let base = match one_line o.name with "" -> "Option " ^ string_of_int (i + 1) | n -> n in
+         let label = cut base max in
+         let label =
+           if Hashtbl.mem used label then cut base (max - 5) ^ Printf.sprintf " (%d)" (i + 1) else label
+         in
+         Hashtbl.replace used label ();
+         (label, o))
+
 (** A permission request from the session [sid] (SPEC §10.4): with [`Ask],
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
@@ -483,11 +507,16 @@ let ask_permission t ~sid (p : Acp.permission) =
       match Hashtbl.find_opt t.by_sid sid with
       | None -> reject ()
       | Some s -> (
-          let choices = List.sort_uniq compare (List.map (fun (o : Acp.option_) -> o.name) p.options) in
-          let choices = List.filteri (fun i _ -> i < Entry.max_choices) choices in
+          (* Each option as a valid choice (§5.1: one line, at most 100
+             bytes, distinct); the answer is matched back through [labels]. *)
+          let labels = choice_labels p.options in
+          let choices = List.map fst labels in
+          let long = List.filter (fun ((l, o) : string * Acp.option_) -> l <> o.name) labels in
           let body =
-            Printf.sprintf "The agent asks permission to run:\n\n    %s\n\nAnswer with one of the choices (anything else rejects)."
+            Printf.sprintf "The agent asks permission to run:\n\n    %s\n\nAnswer with one of the choices (anything else rejects).%s"
               (String.concat "\n    " (String.split_on_char '\n' p.title))
+              (String.concat ""
+                 (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in
           let promise, resolver = Eio.Promise.create () in
           Hashtbl.replace t.pending s.task resolver;
@@ -502,8 +531,8 @@ let ask_permission t ~sid (p : Acp.permission) =
               | None -> None
               | Some answer -> (
                   let norm x = String.lowercase_ascii (String.trim x) in
-                  match List.find_opt (fun (o : Acp.option_) -> norm o.name = norm answer) p.options with
-                  | Some o ->
+                  match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
+                  | Some (_, o) ->
                       t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) o.name);
                       Some o.option_id
                   | None -> reject ()))))
