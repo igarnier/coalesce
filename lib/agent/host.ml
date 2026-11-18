@@ -92,7 +92,7 @@ let describe t (n : Notification.t) =
         match latest_entry t (Id.of_string_exn task) author with
         | Some e -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" author (Entry.kind_to_string e.kind) e.body
         | None -> "")
-    | "task_edited", Some task, _ -> Printf.sprintf "\n\nRe-read it: coalesce task show %s" task
+    | "task_edited", Some task, _ -> Printf.sprintf "\n\nRe-read it with the context tool (task %s)." task
     | _ -> ""
   in
   Printf.sprintf "[coalesce] %s%s" n.message quote

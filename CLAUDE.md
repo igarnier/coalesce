@@ -13,7 +13,9 @@ token, server and project). The binary is `_opam/bin/coalesce`.
 
 How to work through coalesce (scope, asking with questions, logging,
 finishing) is in docs/agent-protocol.md, the instructions the agent host
-gives every agent. In this repository, in addition:
+gives every agent: it names MCP tools, and its CLI equivalents are
+`coalesce task context`, `post --kind …` (`question` with `--choice`),
+`task new --parent`, and `task done`. In this repository, in addition:
 
 - `coalesce ready` lists your ready tasks; `coalesce inbox` your
   notifications; `coalesce waiting --for ilias` what waits on the human.
