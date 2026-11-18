@@ -1,0 +1,321 @@
+(* The coalesce toolset (SPEC §10.5): what an agent may do on the board, as
+   MCP tools over the typed client. Every tool defaults to the [scope] task
+   (the session's task); writes outside the scope's subtree are refused,
+   reads are allowed in the whole project. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+module C = Coalesce_client.Client
+
+(** Signals for the agent host: the agent asked a question, or completed a
+    task. *)
+type event = Asked of Id.t | Completed of Id.t
+
+type config = {
+  client : C.t;
+  project : string;
+  scope : Id.t option;  (** the subtree the agent works on; [None]: the whole project *)
+  on_event : event -> unit;
+}
+
+exception Refused of string
+
+let refuse fmt = Printf.ksprintf (fun s -> raise (Refused s)) fmt
+let api what = function Ok x -> x | Error e -> refuse "%s: %s" what (Format.asprintf "%a" C.pp_error e)
+
+(* ---------- Arguments ---------- *)
+
+let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
+
+let str_opt args k =
+  match member k args with
+  | Some (`String s) when String.trim s <> "" -> Some s
+  | None | Some `Null | Some (`String _) -> None
+  | Some _ -> refuse "argument %s: expected a string" k
+
+let str args k = match str_opt args k with Some s -> s | None -> refuse "argument %s is required" k
+
+let bool_opt args k =
+  match member k args with Some (`Bool b) -> Some b | None | Some `Null -> None | Some _ -> refuse "argument %s: expected a boolean" k
+
+let strings args k =
+  match member k args with
+  | Some (`List l) -> List.map (function `String s -> s | _ -> refuse "argument %s: expected strings" k) l
+  | None | Some `Null -> []
+  | Some _ -> refuse "argument %s: expected an array of strings" k
+
+(* ---------- Tasks and the scope ---------- *)
+
+let resolve cfg s = api ("task " ^ s) (C.resolve cfg.client cfg.project s)
+
+(** The task named by argument [k], or else the scope task. *)
+let task_arg cfg args k =
+  match (str_opt args k, cfg.scope) with
+  | Some s, _ -> resolve cfg s
+  | None, Some t -> t
+  | None, None -> refuse "argument %s is required (this session has no task of its own)" k
+
+(* [task] is the scope or below it. *)
+let in_scope cfg task =
+  match cfg.scope with
+  | None -> true
+  | Some root ->
+      let rec up id =
+        Id.equal id root
+        ||
+        match (api "task" (C.task cfg.client cfg.project id)).task.parent with Some p -> up p | None -> false
+      in
+      up task
+
+let writable cfg task =
+  if not (in_scope cfg task) then
+    refuse "%s is outside your subtree (%s): you may only change tasks there" (Id.to_string task)
+      (match cfg.scope with Some r -> Id.to_string r | None -> "")
+
+(* ---------- Rendering ---------- *)
+
+let id = Id.to_string
+
+let task_line (v : Task_view.t) =
+  Printf.sprintf "- %s [%s%s] %s (owner %s)" (id v.task.id) (Eff.to_string v.effective_status)
+    (match v.readiness with Some r when r <> "ready" -> ", " ^ r | _ -> "")
+    v.task.title (Handle.to_string v.task.owner)
+
+(** The context bundle (SPEC §5.3) as markdown. *)
+let render_context (c : Context.t) =
+  let b = Buffer.create 4096 in
+  let pf fmt = Printf.bprintf b fmt in
+  let t = c.task.task in
+  pf "# %s (%s)\n\n" t.title (id t.id);
+  pf "- Status: %s%s\n- Owner: %s\n- Priority: %s\n" (Eff.to_string c.task.effective_status)
+    (match c.task.readiness with Some r -> " (" ^ r ^ ")" | None -> "")
+    (Handle.to_string t.owner) (Task.priority_to_string t.priority);
+  Option.iter
+    (fun (w : Task.waiting) ->
+      pf "- Waiting on: %s (question by %s)\n"
+        (String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on)))
+        (Handle.to_string w.by))
+    t.waiting;
+  pf "\n%s\n" t.description;
+  Option.iter (pf "\n## Acceptance criteria\n\n%s\n") t.acceptance;
+  if c.ancestors <> [] then begin
+    pf "\n## Enclosing tasks, from the root\n";
+    List.iter (fun (v : Task_view.t) -> pf "\n### %s (%s)\n\n%s\n" v.task.title (id v.task.id) v.task.description) c.ancestors
+  end;
+  let section title l =
+    if l <> [] then begin
+      pf "\n## %s\n\n" title;
+      List.iter (fun v -> pf "%s\n" (task_line v)) l
+    end
+  in
+  section "Prerequisites" c.prerequisites;
+  section "Dependents" c.dependents;
+  section "Subtasks" c.children;
+  if c.timeline <> [] then begin
+    pf "\n## Log\n";
+    List.iter
+      (function
+        | Timeline.Entry (e : Entry.t) ->
+            pf "\n--- %s %s (%s)\n%s\n" (Timestamp.to_string e.at) (Handle.to_string e.author) (Entry.kind_to_string e.kind) e.body;
+            if e.choices <> [] then pf "Choices: %s\n" (String.concat " | " e.choices)
+        | Timeline.Revision r -> pf "\n--- %s %s: %s\n" (Timestamp.to_string r.at) r.actor r.summary)
+      c.timeline
+  end;
+  if c.artifacts <> [] then begin
+    pf "\n## Artifacts\n";
+    List.iter
+      (fun (path, content) ->
+        match content with
+        | None -> pf "\n- %s\n" path
+        | Some s -> pf "\n### %s\n\n```\n%s\n```\n" path (Text.normalize_body s))
+      c.artifacts
+  end;
+  Buffer.contents b
+
+(* ---------- Schemas ---------- *)
+
+let prop ?(kind = "string") ?enum description : Yojson.Safe.t =
+  `Assoc
+    ([ ("type", `String kind); ("description", `String description) ]
+    @ match enum with Some l -> [ ("enum", `List (List.map (fun s -> `String s) l)) ] | None -> [])
+
+let strings_prop description : Yojson.Safe.t =
+  `Assoc [ ("type", `String "array"); ("items", `Assoc [ ("type", `String "string") ]); ("description", `String description) ]
+
+let schema ?(required = []) props : Yojson.Safe.t =
+  `Assoc
+    [
+      ("type", `String "object");
+      ("properties", `Assoc props);
+      ("required", `List (List.map (fun s -> `String s) required));
+      ("additionalProperties", `Bool false);
+    ]
+
+let task_prop = ("task", prop "Task id or unique prefix (at least 4 characters); default: your task")
+
+(* ---------- The tools ---------- *)
+
+let tools cfg : Mcp.tool list =
+  let tool name description ?required props call =
+    {
+      Mcp.name;
+      description;
+      input_schema = schema ?required props;
+      call = (fun args -> match call args with r -> r | exception Refused m -> Mcp.error m);
+    }
+  in
+  let p = cfg.project in
+  [
+    tool "context"
+      "Everything about a task: description, acceptance criteria, enclosing tasks, prerequisites, subtasks, the whole \
+       log (including handoffs and answers) and the artifacts. Read it before working on a task."
+      [ task_prop ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        Mcp.ok (render_context (api "context" (C.context ~inline:true cfg.client p t))));
+    tool "post"
+      "Append an entry to a task's log. note: progress and findings. decision: a choice that constrains later work, \
+       with its reasons. message: something people should see now (it notifies them) but that needs no answer. \
+       handoff: before stopping without finishing, a summary readable on its own (State, Next steps, Pitfalls). To \
+       ask something, use ask."
+      ~required:[ "kind"; "body" ]
+      [
+        ("kind", prop ~enum:[ "note"; "decision"; "message"; "handoff" ] "The kind of entry");
+        ("body", prop "Markdown text");
+        task_prop;
+      ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        let kind =
+          match str args "kind" with
+          | "note" -> Entry.Note
+          | "decision" -> Entry.Decision
+          | "message" -> Entry.Message
+          | "handoff" -> Entry.Handoff
+          | k -> refuse "kind %s: expected note, decision, message or handoff (use ask for questions)" k
+        in
+        ignore (api "post" (C.post cfg.client p (Entry.Task t) kind (str args "body")));
+        Mcp.ok (Printf.sprintf "Posted a %s on %s." (Entry.kind_to_string kind) (id t)));
+    tool "ask"
+      "Ask a question that needs an answer before you can go on (information, a choice, a confirmation). It goes to \
+       your sponsor, or to the people you mention. After asking, end your turn: you will be resumed with the answer. \
+       Offer choices when the answer is one of a few options."
+      ~required:[ "body" ]
+      [
+        ("body", prop "The question, with the options you see and your recommendation");
+        ("choices", strings_prop "Suggested answers (at most 10, one line each), offered as buttons");
+        ("mention", strings_prop "Handles of the people to ask, instead of your sponsor");
+        task_prop;
+      ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        let mentions = strings args "mention" in
+        let body =
+          match mentions with [] -> str args "body" | l -> String.concat " " (List.map (fun h -> "@" ^ h) l) ^ "\n\n" ^ str args "body"
+        in
+        ignore (api "ask" (C.post ~choices:(strings args "choices") cfg.client p (Entry.Task t) Question body));
+        cfg.on_event (Asked t);
+        let v = api "task" (C.task cfg.client p t) in
+        let on =
+          match v.task.waiting with
+          | Some w -> String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on))
+          | None -> "?"
+        in
+        Mcp.ok
+          (Printf.sprintf "Asked on %s; it waits on %s. End your turn now: you will be resumed with the answer." (id t) on));
+    tool "create_subtask"
+      "Create a task under one of yours (default: your task), owned by you. Use it to structure large work; order \
+       subtasks with depends_on."
+      ~required:[ "title"; "description" ]
+      [
+        ("title", prop "One line, at most 200 characters");
+        ("description", prop "Markdown: what to do");
+        ("acceptance", prop "Markdown: when it is done");
+        ("depends_on", strings_prop "Tasks that must be done first (ids or prefixes)");
+        ("parent", prop "Parent task (id or prefix); default: your task");
+      ]
+      (fun args ->
+        let parent = task_arg cfg args "parent" in
+        writable cfg parent;
+        let depends_on = Id.Set.of_list (List.map (resolve cfg) (strings args "depends_on")) in
+        let c =
+          Op.create ~id:(Id.of_string_exn "00000000") ~title:(str args "title") ~description:(str args "description")
+            ~parent ~depends_on ?acceptance:(str_opt args "acceptance") ()
+        in
+        match (api "create" (C.create_task cfg.client p c)).task with
+        | Some v -> Mcp.ok (Printf.sprintf "Created %s under %s: %s" (id v.task.id) (id parent) v.task.title)
+        | None -> Mcp.ok "Created.");
+    tool "complete"
+      "Mark a task of yours done (default: your task), once its acceptance criteria hold. A task with unfinished \
+       prerequisites needs force and a reason."
+      [ task_prop; ("force", prop ~kind:"boolean" "Complete despite unfinished prerequisites"); ("reason", prop "Why, when forcing") ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        let force = Option.value (bool_opt args "force") ~default:false in
+        ignore (api "complete" (C.complete cfg.client p t ~force ?reason:(str_opt args "reason") ()));
+        cfg.on_event (Completed t);
+        Mcp.ok (Printf.sprintf "%s is done." (id t)));
+    tool "edit"
+      "Change fields of a task in your subtree (default: your task). Only the fields given change."
+      [
+        task_prop;
+        ("title", prop "New title");
+        ("description", prop "New description (markdown)");
+        ("acceptance", prop "New acceptance criteria (markdown)");
+        ("priority", prop ~enum:[ "p0"; "p1"; "p2"; "p3" ] "New priority");
+        ("labels", strings_prop "Replace the labels");
+        ("due", prop "Due date, YYYY-MM-DD");
+      ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        let priority =
+          Option.map
+            (fun s -> match Task.priority_of_string s with Ok p -> p | Error e -> refuse "%s" e)
+            (str_opt args "priority")
+        in
+        let due =
+          Option.map
+            (fun s -> match Date.of_string s with Ok d -> Some d | Error e -> refuse "due: %s" e)
+            (str_opt args "due")
+        in
+        let labels = match member "labels" args with None | Some `Null -> None | Some _ -> Some (Task.String_set.of_list (strings args "labels")) in
+        let patch =
+          {
+            Op.empty_patch with
+            title = str_opt args "title";
+            description = str_opt args "description";
+            acceptance = Option.map Option.some (str_opt args "acceptance");
+            priority;
+            labels;
+            due;
+          }
+        in
+        ignore (api "edit" (C.edit_task cfg.client p t patch));
+        Mcp.ok (Printf.sprintf "Edited %s." (id t)));
+    tool "add_dependency"
+      "Make a task in your subtree wait for another task (anywhere in the project) to be done."
+      ~required:[ "dependent"; "prerequisite" ]
+      [ ("dependent", prop "The task that waits (id or prefix)"); ("prerequisite", prop "The task to finish first (id or prefix)") ]
+      (fun args ->
+        let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
+        writable cfg dependent;
+        ignore (api "add dependency" (C.dep_add cfg.client p ~dependent ~prereq));
+        Mcp.ok (Printf.sprintf "%s now waits for %s." (id dependent) (id prereq)));
+    tool "list"
+      "List tasks, sorted by priority: by default those below your task. One line each: id, status, title, owner."
+      [
+        ("under", prop "Only tasks below this one (id or prefix); default: your task, or the whole project");
+        ("status", prop ~enum:[ "todo"; "in_progress"; "done"; "cancelled" ] "Effective status");
+      ]
+      (fun args ->
+        let under = match str_opt args "under" with Some s -> Some (resolve cfg s) | None -> cfg.scope in
+        let l = api "list" (C.tasks cfg.client p { C.no_filter with under; status = str_opt args "status" }) in
+        Mcp.ok (match l with [] -> "No tasks." | l -> String.concat "\n" (List.map task_line l)));
+  ]
+
+let server ?(name = "coalesce") cfg = Mcp.make ~name ~version:"1" (tools cfg)

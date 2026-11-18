@@ -984,6 +984,38 @@ instruction to work on it; questions and answers go through the board
   to the agent's question: then the answer resumes it.
 - **Not yet:** one host per principal (a lease), scoped tokens.
 
+### 10.5 MCP toolset
+
+Agents act on coalesce through Model Context Protocol tools. The agent host
+serves them to each session (§10.4), so the agent holds no coalesce
+credential (design: task 86m0ak55, artifact `design.md`). The library
+`coalesce.mcp` provides the protocol, independent of the transport
+(`initialize`, `ping`, `tools/list`, `tools/call`; stdio, one message per
+line; HTTP, a POSTed message answered in the body), and the toolset over the
+typed client.
+
+- **Scope:** a toolset has a scope task, the session's task. Tools default
+  to it. Writes to tasks outside its subtree (the task and its
+  descendants) are refused as tool errors; reads are allowed in the whole
+  project. Without a scope, the whole project is allowed.
+- **Tools:**
+
+  | Tool | Arguments | Does |
+  |---|---|---|
+  | `context` | `task?` | the context bundle (§5.3) as markdown, artifacts inlined |
+  | `post` | `kind` (note, decision, message, handoff), `body`, `task?` | appends an entry |
+  | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn |
+  | `create_subtask` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller |
+  | `complete` | `task?`, `force?`, `reason?` | O7 |
+  | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?` | O2 |
+  | `add_dependency` | `dependent`, `prerequisite` | O4; the prerequisite may be anywhere |
+  | `list` | `under?`, `status?` | the tasks below the scope (or `under`) |
+
+  Tasks are named by id or unique prefix. API errors are returned as tool
+  errors (`isError`) with the error's message.
+- **Events:** the toolset reports `ask` and `complete` to its user (the
+  agent host), which reacts without waiting for notifications.
+
 ## 11. Out of scope for v1
 - MCP server
 - Interactive human TUI

@@ -1,0 +1,193 @@
+(* The MCP protocol core and the coalesce toolset (SPEC §10.5). *)
+
+open Coalesce_core
+open Coalesce_api
+open Coalesce_server
+module C = Coalesce_client.Client
+module Mcp = Coalesce_mcp.Mcp
+module Tools = Coalesce_mcp.Tools
+
+let h = Handle.of_string_exn
+let ilias = h "ilias"
+let bob = h "bob"
+let env_ref = ref None
+let env () = Option.get !env_ref
+let ok = function Ok x -> x | Error e -> Alcotest.failf "unexpected error: %a" C.pp_error e
+
+let rec rm_rf path =
+  match Sys.is_directory path with
+  | true ->
+      Array.iter (fun f -> rm_rf (Filename.concat path f)) (Sys.readdir path);
+      Sys.rmdir path
+  | false -> Sys.remove path
+  | exception Sys_error _ -> ()
+
+let coalesce_exe () =
+  match Sys.getenv_opt "COALESCE_EXE" with
+  | Some e when Filename.is_relative e -> Filename.concat (Sys.getcwd ()) e
+  | Some e -> e
+  | None -> Alcotest.fail "COALESCE_EXE is not set"
+
+let contains s sub =
+  let n = String.length sub in
+  let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+  at 0
+
+(* A server with project "demo", ilias (admin) and bob (agent sponsored by
+   ilias, member). *)
+let with_server f =
+  let env = env () in
+  let tmp = Filename.temp_dir "coalesce-mcp" "" in
+  let data = Filename.concat tmp "data" in
+  Fun.protect ~finally:(fun () -> rm_rf tmp) @@ fun () ->
+  let token = Http_server.admin_init ~data ~handle:ilias ~display_name:"Ilias" in
+  Eio.Switch.run @@ fun sw ->
+  let dd = Datadir.v data in
+  Datadir.lock dd;
+  let app = Http_server.make_app env dd ~hook_exe:(coalesce_exe ()) in
+  let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let server = Printf.sprintf "http://127.0.0.1:%d" port in
+  let client token = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
+  let result =
+    Eio.Switch.run @@ fun inner ->
+    Eio.Fiber.fork_daemon ~sw:inner (fun () -> Http_server.serve env ~sw:inner app socket);
+    let admin = client token in
+    ignore (ok (C.create_project admin ~id:"demo" ~name:"Demo"));
+    ignore (ok (C.add_principal admin ~handle:bob ~kind:Agent ~display_name:"Bob" ~sponsor:ilias ()));
+    let _, bob_token = ok (C.create_token admin bob ~name:"test" ()) in
+    ignore (ok (C.set_member admin "demo" bob V1.Role.Member));
+    f ~admin ~bob:(client bob_token)
+  in
+  Datadir.unlock dd;
+  result
+
+(* ---------- Protocol ---------- *)
+
+let echo =
+  {
+    Mcp.name = "echo";
+    description = "Echo";
+    input_schema = `Assoc [ ("type", `String "object") ];
+    call = (fun args -> Mcp.ok (Yojson.Safe.to_string args));
+  }
+
+let rpc server s = Option.map Yojson.Safe.from_string (Mcp.handle_string server s)
+let field path j = List.fold_left (fun j k -> match j with Some (`Assoc l) -> List.assoc_opt k l | _ -> None) (Some j) path
+
+let test_protocol () =
+  let server = Mcp.make ~name:"t" ~version:"1" [ echo ] in
+  let init v = Option.get (rpc server (Printf.sprintf {|{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"%s"}}|} v)) in
+  Alcotest.(check (option string)) "known version" (Some "2025-03-26")
+    (Option.map Yojson.Safe.Util.to_string (field [ "result"; "protocolVersion" ] (init "2025-03-26")));
+  Alcotest.(check (option string)) "unknown version: newest" (Some (List.hd Mcp.versions))
+    (Option.map Yojson.Safe.Util.to_string (field [ "result"; "protocolVersion" ] (init "1999-01-01")));
+  Alcotest.(check bool) "notification: no reply" true (rpc server {|{"jsonrpc":"2.0","method":"notifications/initialized"}|} = None);
+  let code s = Option.bind (rpc server s) (fun j -> Option.map Yojson.Safe.Util.to_int (field [ "error"; "code" ] j)) in
+  Alcotest.(check (option int)) "unknown method" (Some (-32601)) (code {|{"jsonrpc":"2.0","id":2,"method":"resources/list"}|});
+  Alcotest.(check (option int)) "parse error" (Some (-32700)) (code "{nope");
+  Alcotest.(check (option int)) "unknown tool" (Some (-32602))
+    (code {|{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope","arguments":{}}}|});
+  let call = Option.get (rpc server {|{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{"x":1}}}|}) in
+  Alcotest.(check (option string)) "call" (Some {|{"x":1}|})
+    (match field [ "result"; "content" ] call with
+    | Some (`List [ c ]) -> Option.map Yojson.Safe.Util.to_string (field [ "text" ] c)
+    | _ -> None);
+  (* HTTP: a request is answered in the body, a notification accepted. *)
+  let status, _, body = Mcp.http_post server ~body:{|{"jsonrpc":"2.0","id":7,"method":"ping"}|} in
+  Alcotest.(check (pair int string)) "http request" (200, {|{"jsonrpc":"2.0","id":7,"result":{}}|}) (status, body);
+  let status, _, _ = Mcp.http_post server ~body:{|{"jsonrpc":"2.0","method":"notifications/initialized"}|} in
+  Alcotest.(check int) "http notification" 202 status;
+  (* Two requests, over stdio. *)
+  let out = Buffer.create 64 in
+  Mcp.serve_stdio server
+    ~stdin:(Eio.Flow.string_source "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n\n{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}\n")
+    ~stdout:(Eio.Flow.buffer_sink out);
+  let lines = List.filter (( <> ) "") (String.split_on_char '\n' (Buffer.contents out)) in
+  Alcotest.(check int) "two replies" 2 (List.length lines);
+  Alcotest.(check bool) "tools listed" true (contains (List.nth lines 1) {|"name":"echo"|})
+
+(* ---------- The toolset ---------- *)
+
+let create c ?parent ?owner title =
+  let r =
+    ok
+      (C.create_task c "demo"
+         (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:("About " ^ title) ?owner ?parent ()))
+  in
+  (Option.get r.task).task.id
+
+let test_tools () =
+  with_server @@ fun ~admin ~bob:bob_c ->
+  let root = create admin "Paint the house" ~owner:bob in
+  let outside = create admin "Mow the lawn" in
+  let events = ref [] in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = (fun e -> events := e :: !events) } in
+  let server = Tools.server cfg in
+  let call name args =
+    let tool = List.find (fun (t : Mcp.tool) -> t.name = name) server.tools in
+    tool.call (Yojson.Safe.from_string args)
+  in
+  let expect_ok name args =
+    let r = call name args in
+    if r.is_error then Alcotest.failf "%s failed: %s" name r.text;
+    r.text
+  in
+  let expect_error name args sub =
+    let r = call name args in
+    Alcotest.(check bool) (name ^ " refused") true r.is_error;
+    if not (contains r.text sub) then Alcotest.failf "%s: %S does not mention %S" name r.text sub
+  in
+  (* The schemas. *)
+  Alcotest.(check (list string)) "tools"
+    [ "context"; "post"; "ask"; "create_subtask"; "complete"; "edit"; "add_dependency"; "list" ]
+    (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
+  List.iter
+    (fun (t : Mcp.tool) ->
+      Alcotest.(check (option string)) (t.name ^ " schema") (Some "object")
+        (Option.map Yojson.Safe.Util.to_string (field [ "type" ] t.input_schema)))
+    server.tools;
+  (* Reads, defaulting to the scope. *)
+  Alcotest.(check bool) "context" true (contains (expect_ok "context" "{}") "# Paint the house");
+  Alcotest.(check bool) "context elsewhere" true
+    (contains (expect_ok "context" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string outside))) "Mow the lawn");
+  (* Writes in the subtree. *)
+  ignore (expect_ok "post" {|{"kind":"note","body":"Bought the paint."}|});
+  expect_error "post" {|{"kind":"question","body":"?"}|} "use ask";
+  expect_error "post" {|{"body":"no kind"}|} "kind is required";
+  let created = expect_ok "create_subtask" {|{"title":"Paint the door","description":"Red."}|} in
+  let child = Id.of_string_exn (String.sub created 8 8) in
+  Alcotest.(check (option string)) "child's parent" (Some (Id.to_string root))
+    (Option.map Id.to_string (ok (C.task admin "demo" child)).task.parent);
+  ignore (expect_ok "edit" (Printf.sprintf {|{"task":"%s","title":"Paint the front door","priority":"p1"}|} (Id.to_string child)));
+  Alcotest.(check string) "edited" "Paint the front door" (ok (C.task admin "demo" child)).task.title;
+  ignore
+    (expect_ok "add_dependency"
+       (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
+  Alcotest.(check bool) "listed" true (contains (expect_ok "list" "{}") "Paint the front door");
+  (* Questions. *)
+  let asked = expect_ok "ask" {|{"body":"Which red?","choices":["Crimson","Scarlet"]}|} in
+  Alcotest.(check bool) "waits on the sponsor" true (contains asked "waits on ilias");
+  Alcotest.(check bool) "asked event" true (List.mem (Tools.Asked root) !events);
+  (* Outside the subtree: refused, however named. *)
+  let o = Id.to_string outside in
+  expect_error "post" (Printf.sprintf {|{"kind":"note","task":"%s","body":"x"}|} o) "outside your subtree";
+  expect_error "complete" (Printf.sprintf {|{"task":"%s"}|} o) "outside your subtree";
+  expect_error "edit" (Printf.sprintf {|{"task":"%s","title":"x"}|} (String.sub o 0 5)) "outside your subtree";
+  expect_error "add_dependency" (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} o (Id.to_string child)) "outside your subtree";
+  expect_error "create_subtask" (Printf.sprintf {|{"title":"t","description":"d","parent":"%s"}|} o) "outside your subtree";
+  (* API errors come back as tool errors: the child waits for its prerequisite. *)
+  expect_error "complete" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string child)) "not ready";
+  ignore (ok (C.complete admin "demo" outside ~force:false ()));
+  ignore (expect_ok "complete" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string child)));
+  Alcotest.(check bool) "completed event" true (List.mem (Tools.Completed child) !events);
+  Alcotest.(check string) "root done" "done" (Eff.to_string (ok (C.task admin "demo" root)).effective_status)
+
+let () =
+  Eio_main.run @@ fun env ->
+  env_ref := Some env;
+  Alcotest.run ~and_exit:false "coalesce.mcp"
+    [
+      ("protocol", [ Alcotest.test_case "messages and stdio" `Quick test_protocol ]);
+      ("tools", [ Alcotest.test_case "toolset and scope" `Quick test_tools ]);
+    ]

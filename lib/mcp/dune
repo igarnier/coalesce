@@ -1,0 +1,8 @@
+; MCP (Model Context Protocol) server: coalesce as tools for agents (SPEC
+; §10.5). mcp.ml is the protocol, independent of coalesce and of the
+; transport; tools.ml the coalesce toolset over the typed client.
+
+(library
+ (name coalesce_mcp)
+ (public_name coalesce.mcp)
+ (libraries coalesce.core coalesce.api coalesce.client eio yojson))
