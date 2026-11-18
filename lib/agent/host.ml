@@ -530,7 +530,10 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       List.filter (fun kv -> not (String.starts_with ~prefix:"COALESCE_" kv)) (Array.to_list (Unix.environment ()))
     in
     let overrides =
-      config.env
+      (* Nor through the CLI's default configuration file, which may hold
+         the token of the human running the host. *)
+      [ ("COALESCE_CONFIG", "/dev/null") ]
+      @ config.env
       (* The agent's own commits are its, not those of the human whose git
          configuration it inherits. *)
       @ List.concat_map

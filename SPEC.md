@@ -946,7 +946,11 @@ instruction to work on it; questions and answers go through the board
     its transcript.
 
   The tools run in the host with its credentials. The agent's environment
-  holds no `COALESCE_*` variable (they are removed from what it inherits).
+  holds no `COALESCE_*` variable (they are removed from what it inherits)
+  except `COALESCE_CONFIG=/dev/null`, so that the CLI cannot fall back to
+  the default configuration file. This does not isolate the agent from
+  files of the Unix user running the host: run the host as a dedicated
+  user, or the agent in a sandbox, for that.
   It gets `GIT_AUTHOR_NAME`/`EMAIL` and `GIT_COMMITTER_NAME`/`EMAIL` set to
   the caller (`<handle>`, `<handle>@coalesce`), so its commits are its own.
 - **Sessions:** one ACP session per task. It works in a git worktree of

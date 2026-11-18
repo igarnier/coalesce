@@ -366,7 +366,7 @@ let test_host ~mcp () =
     (Task.String_map.find_opt "acp.session" (task admin a).task.fields);
   Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
   Alcotest.(check bool) "git identity of the agent" true (has "git author bob");
-  Alcotest.(check bool) "no coalesce credential" true (has "coalesce env: none");
+  Alcotest.(check bool) "no coalesce credential" true (has "coalesce env: COALESCE_CONFIG=/dev/null");
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
   (* The agent asks permission to commit: a question to ilias, with the
      options as choices; ilias picks one, and the agent gets it. *)

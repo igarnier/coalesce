@@ -144,7 +144,7 @@ let () =
   let coalesce_vars =
     List.filter (fun kv -> String.starts_with ~prefix:"COALESCE_" kv) (Array.to_list (Unix.environment ()))
   in
-  log "coalesce env: %s" (if coalesce_vars = [] then "none" else String.concat " " coalesce_vars);
+  log "coalesce env: %s" (if coalesce_vars = [] then "none" else String.concat " " (List.sort compare coalesce_vars));
   try
     while true do
       let line = input_line stdin in
