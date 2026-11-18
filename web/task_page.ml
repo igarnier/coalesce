@@ -67,6 +67,7 @@ type msg =
   | Composer_input of string
   | Composer_kind of string
   | Post
+  | Answer of string  (** post this choice as the answer to the open question *)
   | Posted of (unit, Api.error) result
   | Download of string
   | Downloaded of string * Api.response
@@ -324,6 +325,13 @@ let update m = function
               ( Api.post_entry m.project m.id m.composer_kind m.composer,
                 fun r -> Posted (Result.map ignore (Api.decode (fun _ -> ()) r)) );
           ] )
+  | Answer choice ->
+      ( { m with busy = true; error = None },
+        [
+          Api.Http
+            ( Api.post_entry m.project m.id "message" choice,
+              fun r -> Posted (Result.map ignore (Api.decode (fun _ -> ()) r)) );
+        ] )
   | Posted (Ok ()) -> ({ m with busy = false; composer = "" }, [ refetch m ])
   | Posted (Error e) -> ({ m with busy = false; error = Some ("Cannot post: " ^ Api.describe e) }, [])
   | Download path ->
@@ -428,6 +436,9 @@ let timeline_item (item : V1.Timeline.item) =
               Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time e.at);
             ];
           text_block "body" e.body;
+          (match e.choices with
+          | [] -> Vdom.text ""
+          | l -> Vdom.elt "p" ~a:[ Vdom.class_ "choices muted" ] [ Vdom.text ("Choices: " ^ String.concat " · " l) ]);
         ]
   | Revision r ->
       Vdom.elt "li"
@@ -437,6 +448,33 @@ let timeline_item (item : V1.Timeline.item) =
           Vdom.txt_span ~a:[ Vdom.class_ "author" ] r.actor;
           Vdom.txt_span ~a:[ Vdom.class_ "summary" ] r.summary;
         ]
+
+(* The open question's choices as buttons, for whom it waits on (§5.1). *)
+let answer_box ~me m (c : V1.Context.t) =
+  let open_question =
+    match c.task.task.waiting with
+    | Some w when Handle.Set.mem me w.on && not (Eff.is_terminal c.task.effective_status) ->
+        List.find_map
+          (function
+            | V1.Timeline.Entry (e : Entry.t)
+              when e.kind = Entry.Question && Handle.equal e.author w.by && Timestamp.equal e.at w.since && e.choices <> [] ->
+                Some e
+            | _ -> None)
+          (List.rev c.timeline)
+    | _ -> None
+  in
+  match open_question with
+  | None -> Vdom.text ""
+  | Some e ->
+      Vdom.div
+        ~a:[ Vdom.class_ "answer" ]
+        (Vdom.txt_span ~a:[ Vdom.class_ "muted" ] ("Answer " ^ Handle.to_string e.author ^ ":")
+        :: List.map
+             (fun choice ->
+               Vdom.elt "button"
+                 ~a:[ Vdom.type_button; Vdom.class_ "choice"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Answer choice) ]
+                 [ Vdom.text choice ])
+             e.choices)
 
 let field_input ?(tag = "input") ~cls ~label value field =
   Vdom.elt "label"
@@ -691,6 +729,7 @@ let view ~me m =
           section "Timeline"
             [
               Vdom.elt "ol" ~a:[ Vdom.class_ "timeline" ] (List.map (fun i -> Vdom.memo timeline_item i) c.timeline);
+              answer_box ~me m c;
               Vdom.elt "form"
                 ~a:[ Vdom.class_ "composer"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Post)) ]
                 [

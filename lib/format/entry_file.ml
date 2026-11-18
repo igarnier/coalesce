@@ -8,6 +8,7 @@ let print (e : Entry.t) =
   str b "author" (Handle.to_string e.author);
   raw b "at" (Timestamp.to_string e.at);
   str b "kind" (Entry.kind_to_string e.kind);
+  str_list b "choices" e.choices;
   Front_matter.join ~toml:(contents b) ~body:e.body
 
 let parse src =
@@ -20,8 +21,9 @@ let parse src =
         let author = req t "author" handle in
         let at = req t "at" timestamp in
         let kind = req t "kind" (fun k v -> check k (Entry.kind_of_string (string_value k v))) in
+        let choices = list t "choices" string_value in
         finish t;
-        { Entry.author; at; kind; body = Text.normalize_body body }
+        { Entry.author; at; kind; body = Text.normalize_body body; choices }
       with
       | e -> Ok e
       | exception Toml_in.Error e -> Error e)

@@ -461,13 +461,15 @@ let target_exists snap = function
 let target_name = function Entry.Project -> "project" | Entry.Task id -> Id.to_string id
 
 (** Append an entry to a task's or the project's log (SPEC §5.1). *)
-let post t ~actor ~now target kind body =
+let post ?(choices = []) t ~actor ~now target kind body =
   let body = Text.normalize_body body in
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
     else if body = "" then Error (Bad_request "empty entry")
+    else if Result.is_error (Entry.check_choices kind choices) then
+      Error (Bad_request (Result.get_error (Entry.check_choices kind choices)))
     else
-      let entry = { Entry.author = actor; at = now; kind; body } in
+      let entry = { Entry.author = actor; at = now; kind; body; choices } in
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =

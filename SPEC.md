@@ -265,7 +265,11 @@ the store.
   and the asker gets `answered` (§6.2). A later question replaces an open
   one. There are no threads: the answer is the next message from someone
   the question waits on.
-- **Fields:** `author`, `at`, `kind`, and a markdown `body`.
+- **Choices:** a question may suggest answers (`choices`: up to 10
+  distinct one-line strings, at most 100 bytes each; only questions have
+  them). They are stored in the entry (`choices = [...]` in its front
+  matter) and offered as buttons by the web UI; any message still answers.
+- **Fields:** `author`, `at`, `kind`, a markdown `body`, and for a question its `choices`.
 - **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6). Mentions are parsed when the entry is read and are not stored separately.
 - **Append-only:** entries are immutable. To correct one, post a new entry.
 - **Order:** entries are ordered by `at`, then by filename. Discussion is one linear stream per task and one for the project. There are no replies or threads in v1.
@@ -675,7 +679,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
 | **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
 | `GET /api/v1/projects/{p}/{t}/entries` | viewer | | `[Entry]` |
-| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body}` | `{revision}` (O11) |
+| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?}` (`choices`: questions only, §5.1) | `{revision}` (O11) |
 | `GET /api/v1/projects/{p}/{t}/artifacts` | viewer | | `[string]` paths |
 | `GET /api/v1/projects/{p}/{t}/artifacts/{path…}` | viewer | | raw bytes |
 | `PUT /api/v1/projects/{p}/{t}/artifacts/{path…}` | member | raw bytes | `{revision}` (O12) |
@@ -787,7 +791,7 @@ coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
 coalesce ready [--owner H | --all]                         # ready leaves, yours by default
 coalesce waiting [--for H] [--all-projects]                # open questions waiting on you (§5.1)
 coalesce log TARGET                                        # timeline of a task, or project entries
-coalesce post TARGET [--kind note|decision|handoff|message|question] (--body S | --body-file F|-)
+coalesce post TARGET [--kind note|decision|handoff|message|question] [--choice ANSWER]… (--body S | --body-file F|-)
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
 coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3
@@ -825,7 +829,7 @@ means the same thing to everyone:
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
-| `#/waiting` | the open questions waiting on the caller, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge in the tree and on their page |
+| `#/waiting` | the open questions waiting on the caller, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge in the tree and on their page. On the task page, an open question with choices that waits on the caller shows them as buttons, each posting that choice as the answering message |
 | `#/inbox` | the caller's notifications, all projects |
 
 - **Sign-in (temporary):** until web sessions exist (§1.2), the page asks for
@@ -958,11 +962,17 @@ instruction to work on it; questions and answers go through the board
   Merging stays with humans. Without `--repo`, nothing is committed.
 - **Transcript:** the agent's messages are kept as the task artifact
   `transcripts/<session>.md` (the last 256 KiB), updated after each turn.
-- **Permissions:** permission requests from the agent are rejected, or
-  allowed with `--allow-tools`; the agent's own allow-list applies first.
-- **Not yet:** resuming a session after a restart (`session/load`),
-  routing permission requests through the board, one host per principal
-  (a lease), scoped tokens.
+- **Permissions** (`--permissions ask|allow|deny`, default `ask`): a
+  permission request from the agent (`session/request_permission`, for
+  tool calls its own allow-list does not cover) becomes, with `ask`, a
+  `question` on the session's task, asked of the agent's sponsor, whose
+  choices are the request's options (by name). The answer goes back to
+  the agent as the option of that name; any other answer, a cancellation
+  or the end of the session rejects. The answer is not also delivered to
+  the session as a prompt. There is no timeout: the question waits. `allow`
+  and `deny` answer at once.
+- **Not yet:** resuming a session after a restart (`session/load`), one
+  host per principal (a lease), scoped tokens.
 
 ## 11. Out of scope for v1
 - MCP server

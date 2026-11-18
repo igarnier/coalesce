@@ -209,10 +209,18 @@ let entries t p target =
 
 let revision_of_json j = J.opt_field "revision" J.get_string j
 
-let post t p target kind body =
+let post ?(choices = []) t p target kind body =
   call t `POST
     ([ "projects"; p ] @ target_segments target @ [ "entries" ])
-    ~body:(J.to_string (J.obj J.[ "kind" @: string (Entry.kind_to_string kind); "body" @: string body ]))
+    ~body:
+      (J.to_string
+         (J.obj
+            J.
+              [
+                "kind" @: string (Entry.kind_to_string kind);
+                "body" @: string body;
+                (if choices = [] then None else "choices" @: list string choices);
+              ]))
     revision_of_json
 
 let artifacts t p target =

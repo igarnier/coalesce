@@ -417,7 +417,7 @@ let test_events_close_edit () =
 let test_questions () =
   let st = build [ create ~owner:agent "a" ] in
   let task = State.get st (id "a") in
-  let entry ?(author = agent) kind body = { Entry.author; at = now; kind; body } in
+  let entry ?(author = agent) kind body = { Entry.author; at = now; kind; body; choices = [] } in
   let sponsor h = if Handle.equal h agent then Some ilias else None in
   let on = function
     | Ok (Some (w : Task.waiting)) -> List.map Handle.to_string (Handle.Set.elements w.on)
@@ -454,12 +454,12 @@ let test_mentions () =
   let st = build [ create "a" ] in
   let evs =
     Event.of_entry st (Entry.Task (id "a"))
-      { author = bob; at = now; kind = Message; body = "@agent-1 please look" }
+      { author = bob; at = now; kind = Message; body = "@agent-1 please look"; choices = [] }
   in
   Alcotest.(check (list string)) "entry events" [ "mentioned"; "message_posted" ] (event_names evs);
   (* An agent's message also goes to its sponsor, unless mentioned. *)
   let sponsor h = if Handle.equal h agent then Some ilias else None in
-  let msg body = { Entry.author = agent; at = now; kind = Message; body } in
+  let msg body = { Entry.author = agent; at = now; kind = Message; body; choices = [] } in
   let to_ilias target body =
     Event.of_entry ~sponsor st target (msg body)
     |> List.filter (fun (e : Event.t) -> Handle.Set.mem ilias e.recipients)

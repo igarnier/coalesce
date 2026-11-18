@@ -293,7 +293,7 @@ let test_host () =
       argv = [ absolute (Sys.getenv "FAKE_ACP") ];
       repo = Some repo;
       worktrees = Filename.concat tmp "worktrees";
-      allow_tools = false;
+      permissions = `Ask;
       env =
         [
           ("FAKE_ACP_LOG", log_file);
@@ -318,7 +318,17 @@ let test_host () =
     (Task.String_map.find_opt "acp.session" (task admin a).task.fields);
   Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  (* The agent asks permission to commit: a question to ilias, with the
+     options as choices; ilias picks one, and the agent gets it. *)
+  eventually "the permission question" (fun () ->
+      List.exists
+        (fun (e : Entry.t) -> e.kind = Question && e.choices = [ "Allow once"; "Reject" ])
+        (ok (C.entries admin "demo" (Entry.Task a)))
+      && List.mem a (waiting_on_ilias ()));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "the agent got the permission" (fun () -> has "permission selected allow-once");
   eventually "the agent completes the task" (fun () -> status admin a = "done");
+  Alcotest.(check bool) "the answer is not a prompt" false (has "Allow once");
   Alcotest.(check bool) "the answer was quoted" true (has "Blue.");
   (* The work left in the worktree is committed on the task's branch,
      linked from the task, with a note on how to merge it. *)

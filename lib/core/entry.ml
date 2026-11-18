@@ -19,7 +19,29 @@ let kind_of_string = function
 
 type target = Task of Id.t | Project
 
-type t = { author : Handle.t; at : Timestamp.t; kind : kind; body : string }
+type t = {
+  author : Handle.t;
+  at : Timestamp.t;
+  kind : kind;
+  body : string;
+  choices : string list;  (** a question's suggested answers (SPEC §5.1); [] otherwise *)
+}
+
+let max_choices = 10
+let max_choice_length = 100
+
+(** A question may suggest up to [max_choices] distinct answers, each one
+    non-empty line; other kinds none. *)
+let check_choices kind choices =
+  match (kind, choices) with
+  | _, [] -> Ok ()
+  | Question, l when List.length l > max_choices -> Error (Printf.sprintf "at most %d choices" max_choices)
+  | Question, l ->
+      if List.exists (fun c -> String.trim c = "" || String.contains c '\n' || String.length c > max_choice_length) l then
+        Error (Printf.sprintf "each choice must be one non-empty line of at most %d bytes" max_choice_length)
+      else if List.length (List.sort_uniq compare l) <> List.length l then Error "choices must be distinct"
+      else Ok ()
+  | _, _ :: _ -> Error "only questions have choices"
 
 (* Characters that, right before '@', mean this is not a mention (e-mail
    addresses, paths, package names). *)

@@ -183,9 +183,15 @@ let test_roundtrip () =
 (* ---------- Entries, project file, layout ---------- *)
 
 let test_entry () =
-  let e = { Entry.author = h "bob"; at = ts "2026-11-11T15:37:00Z"; kind = Message; body = "Hello @ilias\n\n```\ncode\n```" } in
+  let e =
+    { Entry.author = h "bob"; at = ts "2026-11-11T15:37:00Z"; kind = Message; body = "Hello @ilias\n\n```\ncode\n```"; choices = [] }
+  in
   (match Entry_file.parse (Entry_file.print e) with
   | Ok e' -> Alcotest.(check bool) "entry round trip" true (e = e')
+  | Error err -> Alcotest.fail err);
+  let q = { e with kind = Question; choices = [ "Allow"; "Deny \"for now\"" ] } in
+  (match Entry_file.parse (Entry_file.print q) with
+  | Ok q' -> Alcotest.(check (list string)) "choices round trip" q.choices q'.choices
   | Error err -> Alcotest.fail err);
   let f = Entry_file.filename e (Random.State.make [| 1 |]) in
   Alcotest.(check bool) "filename prefix" true (String.starts_with ~prefix:"20261111T153700Z-" f);

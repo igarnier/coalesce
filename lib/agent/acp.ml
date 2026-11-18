@@ -12,9 +12,11 @@ type update =
   | Message_chunk of string  (** agent_message_chunk, text *)
   | Other of string  (** any other [sessionUpdate] kind, by name *)
 
-(** A permission request: the tool call's title, and the options as
-    (optionId, kind). The answer is [Some optionId] or [None] (cancelled). *)
-type permission = { title : string; options : (string * string) list }
+(** A permission request: the tool call's title, and the options. The
+    answer is [Some optionId] or [None] (cancelled). *)
+type option_ = { option_id : string; kind : string; name : string }
+
+type permission = { title : string; options : option_ list }
 
 type t = {
   write_lock : Eio.Mutex.t;
@@ -75,7 +77,13 @@ let handle_permission t id params =
   in
   let options =
     match member "options" params with
-    | Some (`List l) -> List.map (fun o -> (str (member "optionId" o), str (member "kind" o))) l
+    | Some (`List l) ->
+        List.map
+          (fun o ->
+            let option_id = str (member "optionId" o) in
+            let name = match str (member "name" o) with "" -> option_id | n -> n in
+            { option_id; kind = str (member "kind" o); name })
+          l
     | _ -> []
   in
   let outcome =

@@ -619,12 +619,17 @@ let post =
      and+ t = target_arg ()
      and+ kind =
        Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message); ("question", Entry.Question) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note) (default): a working log, which notifies no one. $(b,decision): a choice that constrains later work, with its reasons. $(b,handoff): a self-contained State / Next steps / Pitfalls summary for whoever takes over. $(b,message): dialogue, which notifies the owner and watchers, and anyone $(i,@mentioned). $(b,question): a message that waits for an answer from the principals it mentions (else the agent author's sponsor, else the task's owner), until one of them posts a message. See SPEC §5.1.")
-     and+ body = text_arg ~name:"body" ~doc:"Entry text (markdown)." in
+     and+ body = text_arg ~name:"body" ~doc:"Entry text (markdown)."
+     and+ choices =
+       Arg.(
+         value & opt_all string []
+         & info [ "choice" ] ~docv:"ANSWER"
+             ~doc:"A suggested answer to a $(b,question) (repeatable): the web UI offers each as a button.") in
      run @@ fun () ->
      let body = match get_text body with Some b -> b | None -> usage "--body or --body-file is required" in
      with_client c (fun client ->
          let p = project c in
-         print_revision c (ok (C.post client p (resolve_target client p t) kind body)))
+         print_revision c (ok (C.post ~choices client p (resolve_target client p t) kind body)))
 
 let artifact_cmds =
   let path_t = Arg.(required & pos 1 (some string) None & info [] ~docv:"PATH") in
@@ -787,11 +792,15 @@ let agent_cmds =
                ~doc:"Code repository: each session works in its own git worktree of it, on branch coalesce/TASK.")
        and+ worktrees =
          Arg.(value & opt (some string) None & info [ "worktrees" ] ~docv:"DIR" ~doc:"Where the worktrees go (default: REPO.worktrees).")
-       and+ allow_tools =
+       and+ permissions =
          Arg.(
-           value & flag
-           & info [ "allow-tools" ]
-               ~doc:"Allow every tool call the agent asks permission for (default: reject them; the agent's own allow-list still applies).")
+           value
+           & opt (enum [ ("ask", `Ask); ("allow", `Allow); ("deny", `Deny) ]) `Ask
+           & info [ "permissions" ] ~docv:"POLICY"
+               ~doc:
+                 "How to answer the tool calls the agent asks permission for (its own allow-list applies first): \
+                  $(b,ask) posts a question with the options as choices on the task, for your sponsor to answer \
+                  on the board; $(b,allow) and $(b,deny) answer at once.")
        in
        run @@ fun () ->
        let p = project c in
@@ -810,7 +819,7 @@ let agent_cmds =
        let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
        Coalesce_agent.Host.run ~sw ~process_mgr:(Eio.Stdenv.process_mgr env) ~clock:(Eio.Stdenv.clock env) ~client ~token
          ~server
-         { project = p; argv = [ "/bin/sh"; "-c"; exec ]; repo; worktrees; allow_tools; env = [] }
+         { project = p; argv = [ "/bin/sh"; "-c"; exec ]; repo; worktrees; permissions; env = [] }
   in
   Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host ]
 

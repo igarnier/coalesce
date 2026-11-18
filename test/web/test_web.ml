@@ -518,6 +518,53 @@ let test_new_task () =
   settle h;
   Alcotest.(check int) "root form" 1 (count (html h) "At the root of demo")
 
+(* An open question with choices, waiting on ilias: its choices are buttons
+   that post the answer. *)
+let test_answer_box () =
+  let task =
+    match sample_obj "aaaa0001" with
+    | `Assoc l ->
+        `Assoc
+          (l
+          @ [ ("waiting", `Assoc [ ("on", `List [ `String "ilias" ]); ("by", `String "agent-1"); ("since", `String "2026-11-11T10:00:00Z") ]) ])
+    | j -> j
+  in
+  let question =
+    {|{"type":"entry","entry":{"author":"agent-1","at":"2026-11-11T10:00:00Z","kind":"question","body":"May I run git commit?","choices":["Allow once","Reject"]}}|}
+  in
+  let context =
+    Yojson.Safe.to_string
+      (`Assoc
+         [
+           ("task", task);
+           ("ancestors", `List []);
+           ("prerequisites", `List []);
+           ("dependents", `List []);
+           ("children", `List []);
+           ("timeline", `List [ Yojson.Safe.from_string question ]);
+           ("artifacts", `List []);
+         ])
+  in
+  let server (r : Api.request) =
+    match (r.meth, r.path) with
+    | Api.GET, [ "projects"; "demo"; "tasks"; "aaaa0001"; "context" ] -> json 200 context
+    | Api.GET, _ -> server r
+    | _ -> json 200 {|{"revision":"r2","task":null}|}
+  in
+  let h = start ~hash:"#/p/demo/tasks/aaaa0001" server in
+  settle h;
+  Alcotest.(check int) "choices listed" 1 (count (html h) "Choices: Allow once · Reject");
+  Alcotest.(check int) "buttons" 2 (count (html h) {|class="choice"|});
+  h.log <- [];
+  task_msg h (Task_page.Answer "Allow once");
+  settle h;
+  Alcotest.check strings "answer posted"
+    [
+      {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"message","body":"Allow once"}|};
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+    ]
+    (log h)
+
 let test_task_log () =
   let h = open_a () in
   let timeline () = match (page h).ctx with Some c -> c.timeline | None -> [] in
@@ -741,6 +788,7 @@ let () =
           Alcotest.test_case "view" `Quick test_task_view;
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "new task" `Quick test_new_task;
+          Alcotest.test_case "answer box" `Quick test_answer_box;
           Alcotest.test_case "actions" `Quick test_task_actions;
           Alcotest.test_case "edit" `Quick test_task_edit;
           Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;

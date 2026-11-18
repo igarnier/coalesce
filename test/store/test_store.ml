@@ -187,7 +187,7 @@ let test_external_changes () =
   let _ =
     external_commit store ~author:"bob"
       [ (Layout.entries_dir (Entry.Task a.id) ^ "/20261112T100000Z-abcd.md",
-         Some (Entry_file.print { author = bob; at = now; kind = Message; body = "@ilias done" })) ]
+         Some (Entry_file.print { author = bob; at = now; kind = Message; body = "@ilias done"; choices = [] })) ]
   in
   let pending, own = apply store (Op.Start (id "bbbbbbbb")) in
   Alcotest.(check (list string)) "pending revision events" [ "mentioned" ] (names (Some (List.hd pending)));

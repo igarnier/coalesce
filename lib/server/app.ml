@@ -432,12 +432,13 @@ let handle_log t (req : request) caller pid prefix tail =
   | `POST, [ "entries" ] ->
       let p, _, store = write () in
       let target = log_target store pid prefix in
-      let kind, body =
+      let kind, body, choices =
         decode_body req (fun j ->
             ( J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j,
-              J.req "body" J.get_string j ))
+              J.req "body" J.get_string j,
+              J.list_field "choices" J.get_string j ))
       in
-      revision_response t p (Store.post store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
+      revision_response t p (Store.post ~choices store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
   | `GET, [ "artifacts" ] ->
       let _, _, store = read () in
       json (J.list J.string (Store.artifacts store (log_target store pid prefix)))

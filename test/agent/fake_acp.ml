@@ -39,6 +39,45 @@ let task_of_begin text =
   | Some i when i + 9 < String.length text -> String.sub text (i + 1) 8
   | _ -> ""
 
+(* Ask the client for permission and wait for its answer: the outcome, as
+   "selected <optionId>" or "cancelled". *)
+let request_permission sid title =
+  let id = 1000 in
+  send
+    (`Assoc
+       [
+         ("jsonrpc", `String "2.0");
+         ("id", `Int id);
+         ("method", `String "session/request_permission");
+         ( "params",
+           `Assoc
+             [
+               ("sessionId", `String sid);
+               ("toolCall", `Assoc [ ("toolCallId", `String "call-1"); ("title", `String title) ]);
+               ( "options",
+                 `List
+                   [
+                     `Assoc [ ("optionId", `String "allow-once"); ("name", `String "Allow once"); ("kind", `String "allow_once") ];
+                     `Assoc [ ("optionId", `String "reject-once"); ("name", `String "Reject"); ("kind", `String "reject_once") ];
+                   ] );
+             ] );
+       ]);
+  let rec wait () =
+    let j = Yojson.Safe.from_string (input_line stdin) in
+    match (member "id" j, member "result" j) with
+    | Some (`Int i), Some r when i = id -> (
+        match member "outcome" r with
+        | Some o -> (
+            match str (member "outcome" o) with
+            | "selected" -> "selected " ^ str (member "optionId" o)
+            | other -> other)
+        | None -> "no outcome")
+    | _ ->
+        log "while waiting for permission: %s" (Yojson.Safe.to_string j);
+        wait ()
+  in
+  wait ()
+
 let tasks = Hashtbl.create 4 (* session id -> task id *)
 let cwds = Hashtbl.create 4 (* session id -> working directory *)
 let next = ref 0
@@ -95,6 +134,7 @@ let () =
           if contains text "Stop working" then coalesce [ "post"; task; "--kind"; "handoff"; "--body"; "Stopped." ]
           else if contains text "Begin." then coalesce [ "post"; task; "--kind"; "question"; "--body"; "Which colour?" ]
           else if contains text "wrote (message)" then begin
+            log "permission %s" (request_permission sid "git commit -m work");
             (* Some work in the session's directory, left uncommitted. *)
             (match Hashtbl.find_opt cwds sid with
             | Some dir -> Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)

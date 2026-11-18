@@ -34,7 +34,9 @@ question and then **end your turn**:
 
 Without `@mentions`, the question goes to {{SPONSOR}}; mention someone to
 ask them instead. Ask one clear question at a time, with the options you
-see and your recommendation. You will be resumed with the answer as a new
+see and your recommendation; when the answer is one of a few options,
+offer them with `--choice` (repeatable), which the web UI shows as
+buttons. You will be resumed with the answer as a new
 prompt. Do not wait in a loop, and do not poll `coalesce inbox`.
 
 **Logging.** The log is how anyone, including a later session of yours,

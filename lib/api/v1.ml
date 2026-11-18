@@ -244,6 +244,7 @@ module Entry_json = struct
           "at" @: timestamp e.at;
           "kind" @: string (Entry.kind_to_string e.kind);
           "body" @: string e.body;
+          (if e.choices = [] then None else "choices" @: list string e.choices);
         ]
 
   let of_json j : Entry.t =
@@ -252,6 +253,7 @@ module Entry_json = struct
       at = J.req "at" J.get_timestamp j;
       kind = J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j;
       body = J.req "body" J.get_string j;
+      choices = J.list_field "choices" J.get_string j;
     }
 end
 

@@ -19,7 +19,9 @@ type config = {
   argv : string list;  (** the ACP agent command *)
   repo : string option;  (** the code repository: a git worktree per task *)
   worktrees : string;  (** where worktrees go *)
-  allow_tools : bool;  (** answer permission requests with "allow" *)
+  permissions : [ `Ask | `Allow | `Deny ];
+      (** how permission requests are answered: by asking the sponsor on the
+          board, or always allowed, or always rejected *)
   env : (string * string) list;  (** added to the agent's environment *)
 }
 
@@ -42,6 +44,11 @@ type t = {
   sessions : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;
   in_flight : (string, unit) Hashtbl.t;  (** notifications being delivered *)
+  pending : (Id.t, string option Eio.Promise.u) Hashtbl.t;
+      (** permission questions waiting for an answer, by task *)
+  answered : (Id.t * string, unit) Hashtbl.t;
+      (** (task, author) of an answer to a permission question, whose
+          message_posted is not delivered to the session *)
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   log : string -> unit;
@@ -255,7 +262,15 @@ let rec session_for t task =
       | Some { task = { parent = Some p; _ }; _ } -> session_for t p
       | _ -> None)
 
+let resolve_pending t task answer =
+  match Hashtbl.find_opt t.pending task with
+  | Some r ->
+      Hashtbl.remove t.pending task;
+      Eio.Promise.resolve r answer
+  | None -> ()
+
 let stop_session t s ~reason ~acks =
+  resolve_pending t s.task None;
   Acp.cancel t.acp ~session:s.sid;
   enqueue s
     {
@@ -275,6 +290,19 @@ let handle t (n : Notification.t) =
   let acks = [ n.id ] in
   match (n.kind, task) with
   | _, None -> ack t acks
+  | "answered", Some id when Hashtbl.mem t.pending id ->
+      (* The answer to a permission question: back to the agent, not as a
+         prompt. *)
+      let author = field "author" in
+      let body =
+        Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body)
+      in
+      Option.iter (fun a -> Hashtbl.replace t.answered (id, a) ()) author;
+      resolve_pending t id body;
+      ack t acks
+  | "message_posted", Some id when (match field "author" with Some a -> Hashtbl.mem t.answered (id, a) | None -> false) ->
+      Hashtbl.remove t.answered (id, Option.get (field "author"));
+      ack t acks
   | "owner_changed", Some id when field "owner" = Some me -> (
       match Hashtbl.find_opt t.sessions id with
       | Some _ -> ack t acks
@@ -303,6 +331,45 @@ let handle t (n : Notification.t) =
       | Some s -> enqueue s { text = describe t n; acks; close = false }
       | None -> ack t acks)
 
+(** A permission request from the session [sid] (SPEC §10.4): with [`Ask],
+    a question on its task whose choices are the request's options, asked
+    of the sponsor; the answer, matched to an option by name, goes back to
+    the agent. Any other answer rejects. *)
+let ask_permission t ~sid (p : Acp.permission) =
+  let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
+  let reject () = pick [ "reject_once"; "reject_always" ] in
+  match t.config.permissions with
+  | `Allow -> pick [ "allow_once"; "allow_always" ]
+  | `Deny -> reject ()
+  | `Ask -> (
+      match Hashtbl.find_opt t.by_sid sid with
+      | None -> reject ()
+      | Some s -> (
+          let choices = List.sort_uniq compare (List.map (fun (o : Acp.option_) -> o.name) p.options) in
+          let choices = List.filteri (fun i _ -> i < Entry.max_choices) choices in
+          let body =
+            Printf.sprintf "The agent asks permission to run:\n\n    %s\n\nAnswer with one of the choices (anything else rejects)."
+              (String.concat "\n    " (String.split_on_char '\n' p.title))
+          in
+          let promise, resolver = Eio.Promise.create () in
+          Hashtbl.replace t.pending s.task resolver;
+          match C.post ~choices t.client t.config.project (Entry.Task s.task) Question body with
+          | Error e ->
+              Hashtbl.remove t.pending s.task;
+              t.log (Format.asprintf "permission question: %a" C.pp_error e);
+              reject ()
+          | Ok _ -> (
+              t.log (Printf.sprintf "%s: permission asked: %s" (Id.to_string s.task) p.title);
+              match Eio.Promise.await promise with
+              | None -> None
+              | Some answer -> (
+                  let norm x = String.lowercase_ascii (String.trim x) in
+                  match List.find_opt (fun (o : Acp.option_) -> norm o.name = norm answer) p.options with
+                  | Some o ->
+                      t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) o.name);
+                      Some o.option_id
+                  | None -> reject ()))))
+
 (** Run until cancelled: wait for notifications (long-poll) and handle each
     once; a notification stays in the inbox until the turn delivering it
     ends. *)
@@ -314,11 +381,9 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
         match Hashtbl.find_opt by_sid session with Some s' -> Buffer.add_string s'.transcript s | None -> ())
     | Acp.Other _ -> ()
   in
-  let on_permission ~session:_ (p : Acp.permission) =
-    let pick kinds = List.find_map (fun (id, kind) -> if List.mem kind kinds then Some id else None) p.options in
-    let choice = if config.allow_tools then pick [ "allow_once"; "allow_always" ] else pick [ "reject_once"; "reject_always" ] in
-    log (Printf.sprintf "permission %S: %s" p.title (if config.allow_tools then "allowed" else "rejected"));
-    choice
+  let host = ref None in
+  let on_permission ~session (p : Acp.permission) =
+    match !host with Some t -> ask_permission t ~sid:session p | None -> None
   in
   let env =
     Watch.child_env
@@ -341,6 +406,8 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
       sessions;
       by_sid;
       in_flight = Hashtbl.create 16;
+      pending = Hashtbl.create 4;
+      answered = Hashtbl.create 4;
       sw;
       git =
         (fun args ->
@@ -353,6 +420,7 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
       log;
     }
   in
+  host := Some t;
   let rec loop backoff =
     match C.inbox ~project:config.project ~wait:60 client with
     | Error e ->
