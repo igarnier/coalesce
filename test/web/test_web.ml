@@ -480,7 +480,14 @@ let test_new_task () =
   Alcotest.(check int) "add subtask link" 1 (count (html h) {|href="#/p/demo/tasks/aaaa0001/new"|});
   send h (App.Route_changed (Route.New_task ("demo", Some a)));
   settle h;
-  Alcotest.check strings "parent fetched" [ "GET /api/v1/projects/demo/tasks/aaaa0001" ] (log h);
+  Alcotest.check strings "parent and members fetched"
+    [ "GET /api/v1/projects/demo/members"; "GET /api/v1/projects/demo/tasks/aaaa0001" ]
+    (log h);
+  (* Owners: the members and admins, not viewers; "" (the default) is you. *)
+  List.iter
+    (fun (value, n) ->
+      Alcotest.(check int) ("owner option " ^ value) n (count (html h) (Printf.sprintf {|<option value="%s" selected|} value)))
+    [ ("", 1); ("agent-1", 1); ("claude", 1); ("ilias", 0) (* you: the "" option *); ("guest", 0) ];
   Alcotest.(check int) "form" 1 (count (html h) "New subtask");
   Alcotest.(check int) "parent title" 1 (count (html h) ">Spike: ocaml-vdom</a>");
   let nt () = match h.model.new_task with Some nt -> nt | None -> Alcotest.fail "no form" in

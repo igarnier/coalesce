@@ -17,6 +17,7 @@ type t = {
   acceptance : string;
   priority : string;
   owner : string;  (** "" : the creator *)
+  candidates : Handle.t list option;  (** possible owners: members and admins, once fetched *)
   busy : bool;
   error : string option;
   created : Id.t option;
@@ -24,6 +25,7 @@ type t = {
 
 type msg =
   | Got_parent of (V1.Task_view.t, Api.error) result
+  | Got_members of (V1.Member.t list, Api.error) result
   | Set of field * string
   | Submit
   | Created of (V1.Write_result.t, Api.error) result
@@ -38,13 +40,16 @@ let init ~project parent =
       acceptance = "";
       priority = "p2";
       owner = "";
+      candidates = None;
       busy = false;
       error = None;
       created = None;
     },
-    match parent with
+    Api.Http (Api.members project, fun r -> Got_members (Api.decode (J.get_list V1.Member.of_json) r))
+    ::
+    (match parent with
     | None -> []
-    | Some id -> [ Api.Http (Api.task project id, fun r -> Got_parent (Api.decode V1.Task_view.of_json r)) ] )
+    | Some id -> [ Api.Http (Api.task project id, fun r -> Got_parent (Api.decode V1.Task_view.of_json r)) ]) )
 
 (** The body of POST /projects/{p}/tasks, or what is missing. *)
 let request m =
@@ -69,6 +74,14 @@ let request m =
 let update m = function
   | Got_parent (Ok v) -> ({ m with parent_title = Some v.task.title }, [])
   | Got_parent (Error e) -> ({ m with error = Some ("Cannot load the parent: " ^ Api.describe e) }, [])
+  | Got_members (Ok l) ->
+      (* Viewers cannot own tasks (SPEC §1.3). *)
+      let candidates =
+        List.filter_map (fun (x : V1.Member.t) -> if x.role = V1.Role.Viewer then None else Some x.handle) l
+        |> List.sort Handle.compare
+      in
+      ({ m with candidates = Some candidates }, [])
+  | Got_members (Error _) -> (m, []) (* keep the free-text field *)
   | Set (f, v) -> (
       ( (match f with
         | Title -> { m with title = v }
@@ -139,7 +152,26 @@ let view ~(me : Handle.t) m =
                          Vdom.elt "option" ~a:[ Vdom.value p; Vdom.bool_prop "selected" (p = m.priority) ] [ Vdom.text p ])
                        [ "p0"; "p1"; "p2"; "p3" ]);
                 ];
-              field ~cls:"edit-owner" ~label:"Owner" ~placeholder:(Handle.to_string me) m.owner Owner;
+              (match m.candidates with
+              | Some (_ :: _ as handles) ->
+                  let me_s = Handle.to_string me in
+                  let option value label =
+                    Vdom.elt "option" ~a:[ Vdom.value value; Vdom.bool_prop "selected" (value = m.owner) ] [ Vdom.text label ]
+                  in
+                  Vdom.elt "label"
+                    ~a:[ Vdom.class_ "field" ]
+                    [
+                      Vdom.txt_span "Owner";
+                      Vdom.elt "select"
+                        ~a:[ Vdom.class_ "edit-owner"; Vdom.onchange (fun s -> Set (Owner, s)) ]
+                        (option "" (me_s ^ " (you)")
+                        :: List.filter_map
+                             (fun h ->
+                               let h = Handle.to_string h in
+                               if h = me_s then None else Some (option h h))
+                             handles);
+                    ]
+              | _ -> field ~cls:"edit-owner" ~label:"Owner" ~placeholder:(Handle.to_string me) m.owner Owner);
             ];
           Vdom.div
             ~a:[ Vdom.class_ "buttons" ]
