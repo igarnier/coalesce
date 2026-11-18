@@ -388,7 +388,16 @@ let run ?(log = default_log) ~sw ~process_mgr ~clock ~client ~token ~server conf
   let env =
     Watch.child_env
       (config.env
-      @ [ ("COALESCE_SERVER", server); ("COALESCE_TOKEN", token); ("COALESCE_PROJECT", config.project) ])
+      @ [ ("COALESCE_SERVER", server); ("COALESCE_TOKEN", token); ("COALESCE_PROJECT", config.project) ]
+      (* The agent's own commits are its, not those of the human whose git
+         configuration it inherits. *)
+      @ List.concat_map
+          (fun who ->
+            [
+              ("GIT_" ^ who ^ "_NAME", Handle.to_string me.handle);
+              ("GIT_" ^ who ^ "_EMAIL", Handle.to_string me.handle ^ "@coalesce");
+            ])
+          [ "AUTHOR"; "COMMITTER" ])
   in
   let acp, _proc =
     Acp.start ~sw ~process_mgr ~env ~on_update ~on_permission ~log:(fun m -> log ("agent: " ^ m)) config.argv

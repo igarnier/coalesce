@@ -933,7 +933,9 @@ instruction to work on it; questions and answers go through the board
   adapter (`npx -y @agentclientprotocol/claude-agent-acp`). The client
   declares no file-system or terminal capability: the agent uses its own
   tools. The agent gets `COALESCE_SERVER`, `COALESCE_TOKEN` and
-  `COALESCE_PROJECT`, so its `coalesce` commands act as the caller.
+  `COALESCE_PROJECT`, so its `coalesce` commands act as the caller, and
+  `GIT_AUTHOR_NAME`/`EMAIL` and `GIT_COMMITTER_NAME`/`EMAIL` set to the
+  caller (`<handle>`, `<handle>@coalesce`), so its commits are its own.
 - **Sessions:** one ACP session per task. It works in a git worktree of
   `--repo` on branch `coalesce/<task>` (default location `<repo>.worktrees/<task>`),
   or in the host's directory without `--repo`. The session id is recorded

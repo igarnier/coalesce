@@ -102,6 +102,7 @@ let () =
           incr next;
           let sid = Printf.sprintf "fake-%d" !next in
           log "session %s in %s" sid (str (member "cwd" params));
+          log "git author %s" (Option.value (Sys.getenv_opt "GIT_AUTHOR_NAME") ~default:"unset");
           Hashtbl.replace cwds sid (str (member "cwd" params));
           respond id (`Assoc [ ("sessionId", `String sid) ])
       | "session/prompt" ->
