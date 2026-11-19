@@ -361,6 +361,12 @@ let test_host ~mcp () =
       (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias }))
   in
   eventually "the agent's question" (fun () -> List.mem a (waiting_on_ilias ()));
+  (* Over ACP, the agent sends its ask twice with the same requestId (a
+     replay): asked once (idempotency keys, SPEC §9.2). *)
+  if mcp = "acp" then
+    Alcotest.(check int) "asked once" 1
+      (List.length
+         (List.filter (fun (e : Entry.t) -> e.body = "Which colour?") (ok (C.entries admin "demo" (Entry.Task a)))));
   Alcotest.(check string) "claimed" "in_progress" (status admin a);
   Alcotest.(check (option string)) "session recorded" (Some "fake-1")
     (Task.String_map.find_opt "acp.session" (task admin a).task.fields);

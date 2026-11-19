@@ -597,11 +597,25 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       @ List.map (fun (k, v) -> k ^ "=" ^ v) overrides)
   in
   let mcp_servers = Hashtbl.create 8 in
+  (* This agent process's connection, in the idempotency keys of its tool
+     calls: a request replayed on the same connection (same requestId)
+     writes nothing twice (SPEC §9.2). *)
+  let connection = String.init 16 (fun _ -> "0123456789abcdef".[Random.int 16]) in
   let on_mcp ~server msg =
     (* MCP over ACP speaks the stateless revision only (the RFD's binding). *)
     match Hashtbl.find_opt mcp_servers server with
     | None -> `No_server
-    | Some s -> ( match Coalesce_mcp.Mcp.handle ~era:Coalesce_mcp.Mcp.Modern s msg with Some r -> `Reply r | None -> `No_reply)
+    | Some s -> (
+        let handle () = Coalesce_mcp.Mcp.handle ~era:Coalesce_mcp.Mcp.Modern s msg in
+        let reply =
+          match msg with
+          | `Assoc l -> (
+              match List.assoc_opt "id" l with
+              | Some (`String rid) -> C.with_idempotency (String.concat ":" [ connection; server; rid ]) handle
+              | _ -> handle ())
+          | _ -> handle ()
+        in
+        match reply with Some r -> `Reply r | None -> `No_reply)
   in
   let acp, _proc =
     Acp.start ~sw ~process_mgr ~env ~on_update ~on_permission ~on_mcp ~log:(fun m -> log ("agent: " ^ m)) config.argv

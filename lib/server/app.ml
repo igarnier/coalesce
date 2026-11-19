@@ -10,6 +10,8 @@ open V1
 
 let server_version = "0.1.0"
 
+type response = { status : int; headers : (string * string) list; body : string }
+
 type t = {
   dd : Datadir.t;
   registry : Registry.t;
@@ -23,6 +25,7 @@ type t = {
   open_store : git_dir:string -> branch:string -> Store.t;
   timeout : float -> (unit -> unit) -> unit;
       (** [timeout secs f] runs [f], cancelling it after [secs] seconds *)
+  idempotency : response Idempotency.t;  (** responses to writes by key (§9.2) *)
 }
 
 type request = {
@@ -33,7 +36,6 @@ type request = {
   body : string;
 }
 
-type response = { status : int; headers : (string * string) list; body : string }
 
 exception Fail of Api_error.t
 
@@ -120,6 +122,7 @@ let create ?session_ttl ?(secure_cookies = false) ~dd ~registry ~init_store ~ope
       init_store;
       open_store;
       timeout;
+      idempotency = Idempotency.v ();
     }
   in
   List.iter (catch_up t) registry.projects;
@@ -475,6 +478,35 @@ let handle_log t (req : request) caller pid prefix tail =
       revision_response t p (Store.put_artifact store ~actor:caller.handle target (String.concat "/" path) content)
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
+(* Writes with an Idempotency-Key header (§9.2): a repeat of the same
+   request gets the first response, marked with Idempotent-Replayed; the
+   same key with another request is refused. Server errors are not
+   recorded. *)
+let idempotent t (req : request) caller pid f =
+  let run () = try f () with Fail e -> error_response e in
+  match (req.meth, req.header "idempotency-key") with
+  | (`POST | `PUT | `PATCH | `DELETE), Some key -> (
+      if not (Idempotency.valid key) then
+        fail (Api_error.bad_request ~field:"Idempotency-Key" "Idempotency-Key: 1 to 255 visible ASCII characters");
+      let fingerprint =
+        Digest.to_hex
+          (Digest.string
+             (String.concat "\000" [ Http.Method.to_string req.meth; String.concat "/" req.path; req.body ]))
+      in
+      match
+        Idempotency.run t.idempotency
+          ~scope:(pid ^ "\000" ^ Handle.to_string caller.Principal.handle)
+          ~key ~fingerprint
+          ~keep:(fun (r : response) -> r.status < 500)
+          run
+      with
+      | `Fresh r -> r
+      | `Replayed r -> { r with headers = ("idempotent-replayed", "true") :: r.headers }
+      | `Reused ->
+          error_response
+            (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
+  | _ -> f ()
+
 let handle_project t (req : request) caller pid rest =
   match split_log_route rest with
   | Some (prefix, tail) -> handle_log t req caller pid prefix tail
@@ -697,7 +729,7 @@ let handle_v1 t (req : request) ~via caller rest =
       Registry.save t.dd t.registry;
       Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
-  | _, "projects" :: pid :: rest -> handle_project t req caller pid rest
+  | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> handle_project t req caller pid rest)
   | `GET, [ "inbox" ] ->
       let project = query req "project" in
       let wait =

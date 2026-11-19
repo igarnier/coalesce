@@ -91,7 +91,7 @@ let http_post url body =
   | None -> failwith ("no JSON in the response: " ^ response)
 
 (* Call a coalesce tool; its text, and whether it is an error. *)
-let tool sid name (args : Yojson.Safe.t) =
+let tool ?(replay = false) sid name (args : Yojson.Safe.t) =
   let params = `Assoc [ ("name", `String name); ("arguments", args) ] in
   let result =
     match Hashtbl.find_opt servers sid with
@@ -114,7 +114,7 @@ let tool sid name (args : Yojson.Safe.t) =
                   ])
           | p -> p
         in
-        let r =
+        let call () =
           call_client "mcp/message"
             (`Assoc
                [
@@ -124,6 +124,10 @@ let tool sid name (args : Yojson.Safe.t) =
                  ("params", params);
                ])
         in
+        (* [replay]: the same request again, as a relay resends an
+           unanswered one to a new host: it must act once. *)
+        if replay then ignore (call ());
+        let r = call () in
         (match Option.bind (member "result" r) (member "result") with
         | Some res when member "resultType" res <> Some (`String "complete") -> log "tool %s: no resultType" name
         | _ -> ());
@@ -231,7 +235,7 @@ let () =
                      ] );
                ]);
           if contains text "Stop working" then tool sid "post" (`Assoc [ ("kind", `String "handoff"); ("body", `String "Stopped.") ])
-          else if contains text "Begin." then tool sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
+          else if contains text "Begin." then tool ~replay:true sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
           else if contains text "wrote (message)" then begin
             log "permission %s" (request_permission sid "git commit -m work");
             (match Hashtbl.find_opt cwds sid with

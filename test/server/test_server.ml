@@ -606,6 +606,66 @@ let new_task_body = {|{"title": "From the browser", "description": "Made with a 
 
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
+(* Idempotency keys (§9.2): a write repeated with its key acts once and
+   gets the first response; the same key with another request is refused;
+   keys are per principal. *)
+let test_idempotency () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let a = create admin "Idempotent" ~owner:bob in
+  let entries () = List.length (ok (C.entries admin "demo" (Entry.Task a))) in
+  let post key body =
+    request ~sw ~meth:`POST
+      ~headers:[ ("authorization", "Bearer " ^ Option.get token); ("content-type", "application/json"); ("idempotency-key", key) ]
+      ~body:(Printf.sprintf {|{"kind":"note","body":"%s"}|} body)
+      (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/entries" server (Id.to_string a))
+  in
+  let ((_, header1, body1) as first) = post "k-1" "Once." in
+  status_is "first" 200 first;
+  Alcotest.(check (option string)) "first: not replayed" None (header1 "idempotent-replayed");
+  let ((_, header2, body2) as again) = post "k-1" "Once." in
+  status_is "again" 200 again;
+  Alcotest.(check (option string)) "again: replayed" (Some "true") (header2 "idempotent-replayed");
+  Alcotest.(check string) "the same response" body1 body2;
+  Alcotest.(check int) "posted once" 1 (entries ());
+  status_is "another request, same key" 422 (post "k-1" "Twice?");
+  status_is "an invalid key" 400 (post "with space" "x");
+  status_is "another key" 200 (post "k-2" "Once.");
+  Alcotest.(check int) "posted again" 2 (entries ());
+  (* Through the client: a block of writes run twice with the same base. *)
+  let run () =
+    C.with_idempotency "tool-call-7" (fun () ->
+        ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "First write."));
+        ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "Second write.")))
+  in
+  run ();
+  run ();
+  Alcotest.(check int) "each write once" 4 (entries ());
+  (* Keys are per principal: the same key by ilias is another write. *)
+  C.with_idempotency "tool-call-7" (fun () -> ignore (ok (C.post admin "demo" (Entry.Task a) Note "First write.")));
+  Alcotest.(check int) "per principal" 5 (entries ());
+  (* A repeat while the first attempt runs waits for its response; server
+     errors are not recorded. *)
+  let module I = Coalesce_server.Idempotency in
+  let t = I.v () in
+  let runs = ref 0 and gate, open_gate = Eio.Promise.create () in
+  let slow () =
+    incr runs;
+    Eio.Promise.await gate;
+    200
+  in
+  let keep s = s < 500 in
+  let show = function `Fresh s -> Printf.sprintf "fresh %d" s | `Replayed s -> Printf.sprintf "replayed %d" s | `Reused -> "reused" in
+  let first = Eio.Fiber.fork_promise ~sw (fun () -> I.run t ~scope:"p" ~key:"k" ~fingerprint:"f" ~keep slow) in
+  let second = Eio.Fiber.fork_promise ~sw (fun () -> I.run t ~scope:"p" ~key:"k" ~fingerprint:"f" ~keep slow) in
+  Alcotest.(check string) "another request meanwhile" "reused" (show (I.run t ~scope:"p" ~key:"k" ~fingerprint:"g" ~keep slow));
+  Eio.Promise.resolve open_gate ();
+  Alcotest.(check (pair string string)) "one run, one replay" ("fresh 200", "replayed 200")
+    (show (Eio.Promise.await_exn first), show (Eio.Promise.await_exn second));
+  Alcotest.(check int) "ran once" 1 !runs;
+  ignore (I.run t ~scope:"p" ~key:"e" ~fingerprint:"f" ~keep (fun () -> 503));
+  Alcotest.(check string) "a server error runs again" "fresh 200" (show (I.run t ~scope:"p" ~key:"e" ~fingerprint:"f" ~keep (fun () -> 200)))
+
 let test_web_sessions () =
   with_server @@ fun ~sw ~server ~token ~data ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -779,6 +839,7 @@ let () =
           Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "questions" `Quick test_questions;
+          Alcotest.test_case "idempotency keys" `Quick test_idempotency;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;

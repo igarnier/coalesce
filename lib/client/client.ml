@@ -28,9 +28,33 @@ let make ~sw ~net ~server ?token () =
 
 let ( let* ) = Result.bind
 
+(* Idempotency keys (SPEC §9.2): within {!with_idempotency}, each write
+   carries the key "<base>:<n>", n counting the writes from 0, so that
+   running the same code again with the same base acts only once. *)
+type idempotency = { prefix : string; mutable n : int }
+
+let idempotency_key : idempotency Eio.Fiber.key = Eio.Fiber.create_key ()
+
+(** Run [f] with idempotency keys derived from [base] on its writes. [base]
+    must identify one logical operation: running it again (a replay) with
+    the same base gets the first run's responses. *)
+let with_idempotency base f =
+  (* Keys are at most 255 characters: a long base is hashed. *)
+  let prefix = if String.length base > 200 then Digest.to_hex (Digest.string base) else base in
+  Eio.Fiber.with_binding idempotency_key { prefix; n = 0 } f
+
+let idempotency_header meth =
+  match (meth, Eio.Fiber.get idempotency_key) with
+  | (`POST | `PUT | `PATCH | `DELETE), Some ctx ->
+      let n = ctx.n in
+      ctx.n <- n + 1;
+      [ ("idempotency-key", Printf.sprintf "%s:%d" ctx.prefix n) ]
+  | _ -> []
+
 (** Raw request. [path] segments are joined with '/'; each may itself
     contain '/' (artifact paths). *)
 let raw t meth ?(query = []) ?(headers = []) ?body segments =
+  let headers = idempotency_header meth @ headers in
   let path = "/" ^ String.concat "/" segments in
   let uri = Uri.with_query' (Uri.with_path t.base path) query in
   let headers =

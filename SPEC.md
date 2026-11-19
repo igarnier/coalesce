@@ -496,6 +496,22 @@ validated like any other write. This is the only way to un-cancel a task.
   the new revision (`null` for a no-op, §4) and the subject task after the
   operation (`null` once deleted). Entry and artifact writes return
   `{"revision": …}`.
+- **Idempotency:** a write under `/api/v1/projects/{p}/` (`POST`, `PUT`,
+  `PATCH`, `DELETE`) may carry `Idempotency-Key: <key>` (1 to 255 visible
+  ASCII characters; otherwise `400`).
+  - A repeat of the same request (method, path and body) with the same key
+    by the same principal on the same project does not act again: it gets
+    the first response, with the header `Idempotent-Replayed: true`.
+  - A repeat that arrives while the first attempt is still running waits
+    for it.
+  - The same key with another request gets `422 idempotency_key_reused`.
+  - Server errors (`5xx`) are not recorded, so a repeat runs again.
+  - Keys are kept in memory for 24 hours, at most 100,000 of them, so not
+    across server restarts.
+  - The agent host derives keys for the writes of each MCP tool call
+    (§10.4) from the agent's connection, the `serverId` and the
+    `requestId`, numbering the call's writes. A tool call the relay
+    replays to the host therefore writes nothing twice.
 
 #### Errors
 Errors are `{"error": {"code": …, "message": …, "details": {…}}}`. `code`
@@ -510,6 +526,7 @@ is extensible.
 | 409 | `conflict` | Operation precondition failed (§4) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`; `owner`, `unsatisfied: [{id, state}]` |
 | 412 | `precondition_failed` | `If-Match` does not match | `etag` (current) |
 | 422 | `invariant_violation` | The write would break an invariant (§3.6) | `violations: [{invariant, code, message}]` |
+| 422 | `idempotency_key_reused` | The `Idempotency-Key` went with another request (*Conventions*) | |
 | 423 | `read_only` | The store has problems (§8.4) | `problems: [string]` |
 | 429 | `rate_limited` | Too many failed password checks (*Web sessions*); also a `Retry-After` header | `retry_after` (seconds) |
 | 503 | `busy` | Lost the compare-and-swap race repeatedly (§8.2) | |
