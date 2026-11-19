@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
     --restart) restart=1; shift ;;
     --keep) keep=1; shift ;;
     --keep-volumes) keep_volumes=1; keep=1; shift ;;
-    -h | --help) sed -n "2,/^set -euo/p" "$0" | sed "$d"; exit 0 ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
