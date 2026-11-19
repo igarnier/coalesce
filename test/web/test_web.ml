@@ -781,6 +781,31 @@ let test_linkify () =
   Alcotest.(check string) "longer word" "kbk549c0x xkbk549c0 kbk549c" (html "kbk549c0x xkbk549c0 kbk549c");
   Alcotest.(check string) "uppercase" "KBK549C0" (html "KBK549C0")
 
+(* Minimal markdown (r052cqgd): blocks, inline marks, links, no HTML. *)
+let test_markdown () =
+  let md s = String.concat "" (List.map Vdom.to_html (Markdown.render ~text:(fun t -> [ Vdom.text t ]) s)) in
+  let check name expected s = Alcotest.(check string) name expected (md s) in
+  check "paragraphs and breaks" "<p>one<br/>two</p><p>three</p>" "one\ntwo\n\nthree";
+  check "lists" "<p>Steps:</p><ul><li>a</li><li>b <code>c</code></li></ul><ol><li>x</li><li>y</li></ol>"
+    "Steps:\n- a\n- b `c`\n\n1. x\n2. y";
+  check "marks" "<p><strong>bold</strong>, <em>it</em>, <em>it</em>, snake_case_name, 2 * 3 * 4</p>"
+    "**bold**, *it*, _it_, snake_case_name, 2 * 3 * 4";
+  check "code block" "<pre><code>let x = 1\n\n*not* markup</code></pre>" "```ocaml\nlet x = 1\n\n*not* markup\n```";
+  check "heading and quote" {|<h4 class="md-h">State</h4><blockquote>quoted</blockquote>|} "# State\n> quoted";
+  check "links"
+    {|<p><a href="https://x.org/a" rel="noopener noreferrer" target="_blank">site</a> and <a href="https://y.org/b" rel="noopener noreferrer" target="_blank">https://y.org/b</a>.</p>|}
+    "[site](https://x.org/a) and https://y.org/b.";
+  check "unsafe link stays text" "<p>[x](javascript:alert(1))</p>" "[x](javascript:alert(1))";
+  (* Markup in the source stays inside text nodes (wrapped in <t> here; the
+     native to_html does not escape them, the browser's text nodes are inert). *)
+  let marked s = String.concat "" (List.map Vdom.to_html (Markdown.render ~text:(fun t -> [ Vdom.elt "t" [ Vdom.text t ] ]) s)) in
+  Alcotest.(check string) "no html" "<p><t><script>alert(1)</script> <b></t></p>" (marked "<script>alert(1)</script> <b>");
+  check "unclosed marks" "<p>**open `tick [link</p>" "**open `tick [link";
+  (* Task ids link through [text], but not inside code. *)
+  let html = String.concat "" (List.map Vdom.to_html (Markdown.render ~text:(Common.linkify "demo") "see kbk549c0, `kbk549c0`")) in
+  Alcotest.(check string) "ids"
+    {|<p>see <a href="#/p/demo/tasks/kbk549c0" class="id-ref">kbk549c0</a>, <code>kbk549c0</code></p>|} html
+
 let () =
   Alcotest.run "web"
     [
@@ -818,5 +843,6 @@ let () =
           Alcotest.test_case "inbox" `Quick test_inbox;
           Alcotest.test_case "ready" `Quick test_ready;
           Alcotest.test_case "task ids link" `Quick test_linkify;
+          Alcotest.test_case "markdown" `Quick test_markdown;
         ] );
     ]

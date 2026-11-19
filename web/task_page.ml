@@ -440,7 +440,9 @@ let reasoned_label = function Reopen -> "Reopen" | Cancel -> "Cancel the task" |
 (* ---------- View ---------- *)
 
 let text_block refs cls s =
-  Vdom.elt "div" ~a:[ Vdom.class_ ("text " ^ cls) ] (Common.linkify ~known:refs.known refs.r_project s)
+  Vdom.elt "div"
+    ~a:[ Vdom.class_ ("text md " ^ cls) ]
+    (Markdown.render ~text:(Common.linkify ~known:refs.known refs.r_project) s)
 
 let task_line project (v : V1.Task_view.t) extra =
   let t = v.task in

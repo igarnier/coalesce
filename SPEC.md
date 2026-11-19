@@ -848,7 +848,11 @@ means the same thing to everyone:
   dependents and children as links, artifacts (download; upload a file
   under its name) and the timeline with a composer (any entry kind). The
   operations offered follow §4 for the caller (claim, steal, take, start,
-  done, done with force, reopen, cancel; the last three ask for a reason).
+  give back, done, done with force, reopen, cancel; the last three ask for
+  a reason). Descriptions, acceptance criteria and entry bodies render a
+  small markdown subset (paragraphs and line breaks, headings, lists,
+  quotes, fenced code, inline code, bold, italic, http(s) links and bare
+  URLs), never raw HTML; task ids in their text link to the tasks.
   Assign, offered while the task is not terminal, lets the caller choose
   the new owner among the project's members and admins (not viewers); for
   an `in_progress` leaf it says that its owner will be notified and sets
