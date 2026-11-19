@@ -11,7 +11,7 @@
 #
 # It spends Claude quota. Usage:
 #
-#   scripts/e2e_sandbox.sh --claude-token-file FILE [--auto] [--restart] [--keep]
+#   scripts/e2e_sandbox.sh --claude-token-file FILE [--auto] [--restart] [--keep] [--keep-volumes]
 #
 #   --claude-token-file FILE  the token from `claude setup-token`
 #   --auto      answer the questions automatically (the first choice; the
@@ -20,6 +20,8 @@
 #   --restart   restart the host while the first permission question is
 #               pending (the agent in the middle of a turn)
 #   --keep      leave the scratch directory (logs, data) in place
+#   --keep-volumes  leave the sandboxes' volumes (and the control plane's
+#               state) for inspection; the cleanup commands are printed
 #
 # Environment: ABSCIND_DIR (default ~/sources/experiments, abscind's tree;
 # its control plane must be built: ./opam-exec dune build), COALESCE_BIN
@@ -36,14 +38,15 @@ PORT_CONTROL=${PORT_CONTROL:-8195}
 TIMEOUT=${TIMEOUT:-900}
 CONTROL_BIN=$ABSCIND_DIR/_build/default/sandbox/control/control.exe
 
-token_file="" auto=0 restart=0 keep=0
+token_file="" auto=0 restart=0 keep=0 keep_volumes=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --claude-token-file) token_file=$2; shift 2 ;;
     --auto) auto=1; shift ;;
     --restart) restart=1; shift ;;
     --keep) keep=1; shift ;;
-    -h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+    --keep-volumes) keep_volumes=1; keep=1; shift ;;
+    -h | --help) sed -n "2,/^set -euo/p" "$0" | sed "$d"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -63,7 +66,13 @@ cleanup() {
   say "cleaning up"
   [ -n "${host_pid:-}" ] && kill "$host_pid" 2>/dev/null && wait "$host_pid" 2>/dev/null
   [ -n "${tail_pid:-}" ] && kill "$tail_pid" 2>/dev/null
-  if [ -s "$W/control/token" ]; then
+  if [ "$keep_volumes" = 1 ]; then
+    echo "volumes kept; to remove them, with a control plane on this state dir:"
+    echo "  $CONTROL_BIN --port $PORT_CONTROL --state-dir $W/control &"
+    for id in $(ctl "http://127.0.0.1:$PORT_CONTROL/v1/volumes?label=coalesce.project=shed" | jq -r '.volumes[].id' | sort -u); do
+      echo "  curl -s -X DELETE -H \"Authorization: Bearer \$(cat $W/control/token)\" http://127.0.0.1:$PORT_CONTROL/v1/sandboxes/$id"
+    done
+  elif [ -s "$W/control/token" ]; then
     # Sandboxes and their kept volumes (a DELETE without keepVolume removes both).
     for id in $(ctl "http://127.0.0.1:$PORT_CONTROL/v1/volumes?label=coalesce.project=shed" | jq -r '.volumes[].id' | sort -u) \
               $(ctl "http://127.0.0.1:$PORT_CONTROL/v1/sandboxes?label=coalesce.project=shed" | jq -r '.sandboxes[].id'); do
@@ -188,6 +197,15 @@ echo "$(grep -c "permission asked" "$W/host.log") permission question(s) on the 
 [ "$restart" = 1 ] && check "restart: session still live" "still live in its agent"
 co log "$task" | grep -q "^--- .* claude (note)" && echo "ok    note by claude" || echo "MISSING note by claude"
 co task show "$task" | grep -q "status: *done" && echo "ok    task done" || echo "MISSING task done"
+# Claude's own record: resuming continues one transcript; a fresh session
+# would have started a second one (on the agent volume, read with a
+# throwaway container of the same image).
+image=$(jq -r .image <<<"$info")
+for id in $(ctl "http://127.0.0.1:$PORT_CONTROL/v1/volumes?label=coalesce.project=shed" | jq -r '.volumes[].id' | sort -u); do
+  files=$(podman run --rm --entrypoint sh -v "$id-claude:/c:ro" "$image" -c 'ls /c/projects/-workspace/*.jsonl 2>/dev/null | wc -l' 2>/dev/null || echo "?")
+  if [ "$files" = 1 ]; then echo "ok    one Claude transcript in $id (the conversation continued)"
+  else echo "NOTE  $files Claude transcripts in $id (1 expected if resumed)"; fi
+done
 sleep 5
 [ -z "$(ctl "http://127.0.0.1:$PORT_CONTROL/v1/sandboxes?label=coalesce.project=shed" | jq -r '.sandboxes[].id')" ] \
   && echo "ok    sandbox removed after the session closed" || echo "NOTE  sandbox still there (removed at cleanup)"
