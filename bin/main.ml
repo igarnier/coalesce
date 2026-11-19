@@ -452,7 +452,10 @@ let ready =
          if c.json then print_json (J.list Task_view.to_json l) else Render.tasks l)
 
 let waiting =
-  cmd "waiting" ~doc:"List the open questions waiting on you (SPEC §5.1), in the current project or in all of yours."
+  cmd "waiting"
+    ~doc:
+      "List the open questions whose turn is yours (SPEC §5.1): asked of you, or yours and replied to; in the current \
+       project or in all of yours."
   @@ let+ c = common
      and+ who = Arg.(value & opt (some string) None & info [ "for" ] ~docv:"HANDLE" ~doc:"Waiting on $(docv) instead.")
      and+ all = Arg.(value & flag & info [ "all-projects" ] ~doc:"In every project of yours.") in
@@ -471,12 +474,14 @@ let waiting =
          else
            List.iter
              (fun (p, (v : Task_view.t)) ->
-               let by, since =
+               let by, since, replied =
                  match v.task.waiting with
-                 | Some w -> (Handle.to_string w.by, Timestamp.to_string w.since)
-                 | None -> ("?", "")
+                 | Some w -> (Handle.to_string w.by, Timestamp.to_string w.since, w.turn = Task.By)
+                 | None -> ("?", "", false)
                in
-               Printf.printf "%s  %-12s asked by %-10s %s  %s\n" (Id.to_string v.task.id) p by since v.task.title)
+               Printf.printf "%s  %-12s question by %-10s %s%s  %s\n" (Id.to_string v.task.id) p by since
+                 (if replied then " (replied)" else "")
+                 v.task.title)
              l)
 
 let task_edit =
@@ -622,18 +627,24 @@ let post =
   @@ let+ c = common
      and+ t = target_arg ()
      and+ kind =
-       Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message); ("question", Entry.Question) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note) (default): a working log, which notifies no one. $(b,decision): a choice that constrains later work, with its reasons. $(b,handoff): a self-contained State / Next steps / Pitfalls summary for whoever takes over. $(b,message): dialogue, which notifies the owner and watchers, and anyone $(i,@mentioned). $(b,question): a message that waits for an answer from the principals it mentions (else the agent author's sponsor, else the task's owner), until one of them posts a message. See SPEC §5.1.")
+       Arg.(value & opt (enum [ ("note", Entry.Note); ("decision", Entry.Decision); ("handoff", Entry.Handoff); ("message", Entry.Message); ("question", Entry.Question) ]) Entry.Note & info [ "k"; "kind" ] ~doc:"$(b,note) (default): a working log, which notifies no one. $(b,decision): a choice that constrains later work, with its reasons. $(b,handoff): a self-contained State / Next steps / Pitfalls summary for whoever takes over. $(b,message): dialogue, which notifies the owner and watchers, and anyone $(i,@mentioned). $(b,question): opens a discussion that waits on the principals it mentions (else the agent author's sponsor, else the task's owner); replies pass the turn between them and the asker until one of its choices is picked or its asker or the task's owner closes it ($(b,--resolve)). See SPEC §5.1.")
      and+ body = text_arg ~name:"body" ~doc:"Entry text (markdown)."
      and+ choices =
        Arg.(
          value & opt_all string []
          & info [ "choice" ] ~docv:"ANSWER"
-             ~doc:"A suggested answer to a $(b,question) (repeatable): the web UI offers each as a button.") in
+             ~doc:"A suggested answer to a $(b,question) (repeatable): the web UI offers each as a button.")
+     and+ resolve =
+       Arg.(
+         value & flag
+         & info [ "resolve" ]
+             ~doc:
+               "Close the task's open question with this entry (SPEC §5.1): only its asker or the task's owner can.                 Picking one of its choices closes it too.") in
      run @@ fun () ->
      let body = match get_text body with Some b -> b | None -> usage "--body or --body-file is required" in
      with_client c (fun client ->
          let p = project c in
-         print_revision c (ok (C.post ~choices client p (resolve_target client p t) kind body)))
+         print_revision c (ok (C.post ~choices ~resolve client p (resolve_target client p t) kind body)))
 
 let artifact_cmds =
   let path_t = Arg.(required & pos 1 (some string) None & info [] ~docv:"PATH") in

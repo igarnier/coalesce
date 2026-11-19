@@ -419,37 +419,61 @@ let test_events_close_edit () =
   let _, evs = step ~actor:agent st (Op.Edit { task = id "e"; patch }) in
   Alcotest.(check (list string)) "own edit" [] (event_names evs)
 
-(* Questions (§5.1): who a question waits on, what answers it, and the
-   answered event. *)
+(* Questions (§5.1): who a question waits on, how replies pass the turn,
+   what closes it, and the answered event. *)
 let test_questions () =
   let st = build [ create ~owner:agent "a" ] in
   let task = State.get st (id "a") in
-  let entry ?(author = agent) kind body = { Entry.author; at = now; kind; body; choices = [] } in
+  let entry ?(author = agent) ?(choices = []) ?(resolves = false) kind body =
+    { Entry.author; at = now; kind; body; choices; resolves }
+  in
   let sponsor h = if Handle.equal h agent then Some ilias else None in
-  let on = function
-    | Ok (Some (w : Task.waiting)) -> List.map Handle.to_string (Handle.Set.elements w.on)
-    | Ok None -> []
-    | Error e -> [ "error: " ^ e ]
+  let hs s = List.map Handle.to_string (Handle.Set.elements s) in
+  let show = function
+    | Ok (Some (w : Task.waiting)) ->
+        Printf.sprintf "%s asked %s; turn %s" (Handle.to_string w.by) (String.concat "," (hs w.on)) (String.concat "," (hs (Task.waiting_for w)))
+    | Ok None -> "closed"
+    | Error (`Bad e) -> "error: " ^ e
+    | Error (`Question_open h) -> "open by " ^ Handle.to_string h
   in
   let ask ?author body = Question.waiting_after ~sponsor task (entry ?author Question body) in
-  Alcotest.(check (list string)) "mentioned" [ "bob" ] (on (ask "@bob which DB?"));
-  Alcotest.(check (list string)) "agent: its sponsor" [ "ilias" ] (on (ask "Which DB?"));
-  Alcotest.(check (list string)) "human: the owner" [ "agent-1" ] (on (ask ~author:bob "Status?"));
-  Alcotest.(check bool) "nobody to ask" true
-    (match Question.waiting_after task (entry Question "Hm?") with Error _ -> true | Ok _ -> false);
-  (* Answering. *)
-  let asked = { task with waiting = Some { on = Handle.Set.singleton ilias; by = agent; since = now } } in
-  let after ?author kind = Question.waiting_after ~sponsor asked (entry ?author kind "Postgres.") in
-  Alcotest.(check (list string)) "answer" [] (on (after ~author:ilias Message));
-  Alcotest.(check (list string)) "someone else" [ "ilias" ] (on (after ~author:bob Message));
-  Alcotest.(check (list string)) "a note" [ "ilias" ] (on (after ~author:ilias Note));
-  Alcotest.(check (list string)) "asked back" [ "agent-1" ] (on (after ~author:ilias Question));
-  (* The answered event goes to the asker; not when the asker withdraws. *)
+  let check what expected r = Alcotest.(check string) what expected (show r) in
+  check "mentioned" "agent-1 asked bob; turn bob" (ask "@bob which DB?");
+  check "agent: its sponsor" "agent-1 asked ilias; turn ilias" (ask "Which DB?");
+  check "human: the owner" "bob asked agent-1; turn agent-1" (ask ~author:bob "Status?");
+  check "nobody to ask" "error: a question needs someone to answer it: mention them (@handle)"
+    (Question.waiting_after task (entry Question "Hm?"));
+  (* A discussion: replies pass the turn; it stays open. *)
+  let asked =
+    { task with waiting = Some { on = Handle.Set.singleton ilias; by = agent; since = now; turn = On; choices = [ "Postgres"; "SQLite" ] } }
+  in
+  let after ?(t = asked) ?author ?resolves kind body = Question.waiting_after ~sponsor t (entry ?author ?resolves kind body) in
+  check "a reply: the asker's turn" "agent-1 asked ilias; turn agent-1" (after ~author:ilias Message "Which is lighter?");
+  check "a follow-up question: the same" "agent-1 asked ilias; turn agent-1" (after ~author:ilias Question "Why ask?");
+  let replied = { asked with waiting = Option.map (fun w -> { w with Task.turn = Task.By }) asked.waiting } in
+  check "the asker replies: their turn" "agent-1 asked ilias; turn ilias" (after ~t:replied Message "SQLite is.");
+  check "a choice closes it" "closed" (after ~author:ilias Message " postgres ");
+  check "someone else's message: unchanged" "agent-1 asked ilias; turn ilias" (after ~author:bob Message "Hi");
+  check "a note: unchanged" "agent-1 asked ilias; turn ilias" (after ~author:ilias Note "thinking");
+  check "someone else's question: refused" "open by agent-1" (after ~author:bob Question "@ilias and mine?");
+  check "the asker asks again: replaced" "agent-1 asked bob; turn bob" (after Question "@bob then?");
+  (* Closing. *)
+  check "by the asker" "closed" (after ~resolves:true Decision "SQLite.");
+  let owned = { asked with owner = bob } in
+  check "by the task's owner" "closed" (after ~t:owned ~author:bob ~resolves:true Message "Settled: SQLite.");
+  check "not by the one asked" "error: only the asker or the task's owner can close its question"
+    (after ~t:owned ~author:ilias ~resolves:true Message "SQLite.");
+  check "nothing to close" "error: there is no open question to close" (after ~t:task ~resolves:true Note "x");
+  (* A closed task's question is no longer open. *)
+  check "closed task" "bob asked agent-1; turn agent-1"
+    (Question.waiting_after ~sponsor ~closed:true asked (entry ~author:bob Question "Why?"));
+  (* The answered event goes to the asker when the turn comes back, or
+     someone else closes it; not for the asker's own moves. *)
   let st_asked = State.add st asked in
-  let st_answered = State.add st task in
-  let answered actor = recipients_of "answered" (Event.diff ~actor:(Some actor) st_asked st_answered) in
-  Alcotest.(check (list string)) "answered" [ "agent-1" ] (answered ilias);
-  Alcotest.(check (list string)) "withdrawn" [] (answered agent)
+  let answered ~actor after = recipients_of "answered" (Event.diff ~actor:(Some actor) st_asked (State.add st after)) in
+  Alcotest.(check (list string)) "replied" [ "agent-1" ] (answered ~actor:ilias replied);
+  Alcotest.(check (list string)) "closed by a choice" [ "agent-1" ] (answered ~actor:ilias task);
+  Alcotest.(check (list string)) "withdrawn" [] (answered ~actor:agent task)
 
 let test_mentions () =
   let m s = List.map Handle.to_string (Handle.Set.elements (Entry.mentions s)) in
@@ -461,12 +485,12 @@ let test_mentions () =
   let st = build [ create "a" ] in
   let evs =
     Event.of_entry st (Entry.Task (id "a"))
-      { author = bob; at = now; kind = Message; body = "@agent-1 please look"; choices = [] }
+      { author = bob; at = now; kind = Message; body = "@agent-1 please look"; choices = []; resolves = false }
   in
   Alcotest.(check (list string)) "entry events" [ "mentioned"; "message_posted" ] (event_names evs);
   (* An agent's message also goes to its sponsor, unless mentioned. *)
   let sponsor h = if Handle.equal h agent then Some ilias else None in
-  let msg body = { Entry.author = agent; at = now; kind = Message; body; choices = [] } in
+  let msg body = { Entry.author = agent; at = now; kind = Message; body; choices = []; resolves = false } in
   let to_ilias target body =
     Event.of_entry ~sponsor st target (msg body)
     |> List.filter (fun (e : Event.t) -> Handle.Set.mem ilias e.recipients)

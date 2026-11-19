@@ -527,7 +527,17 @@ let test_answer_box () =
     | `Assoc l ->
         `Assoc
           (l
-          @ [ ("waiting", `Assoc [ ("on", `List [ `String "ilias" ]); ("by", `String "agent-1"); ("since", `String "2026-11-11T10:00:00Z") ]) ])
+          @ [
+              ( "waiting",
+                `Assoc
+                  [
+                    ("on", `List [ `String "ilias" ]);
+                    ("by", `String "agent-1");
+                    ("since", `String "2026-11-11T10:00:00Z");
+                    ("turn", `String "on");
+                    ("choices", `List [ `String "Allow once"; `String "Reject" ]);
+                  ] );
+            ])
     | j -> j
   in
   let question =
@@ -556,12 +566,63 @@ let test_answer_box () =
   settle h;
   Alcotest.(check int) "choices listed" 1 (count (html h) "Choices: Allow once · Reject");
   Alcotest.(check int) "buttons" 2 (count (html h) {|class="choice"|});
+  Alcotest.(check int) "whose turn" 1 (count (html h) "Question by agent-1, open since 2026-11-11 10:00 UTC; your turn.");
+  (* ilias neither asked nor owns the task: no closing it. *)
+  Alcotest.(check int) "no post and close" 0 (count (html h) "Post and close");
   h.log <- [];
   task_msg h (Task_page.Answer "Allow once");
   settle h;
   Alcotest.check strings "answer posted"
     [
       {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"message","body":"Allow once"}|};
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+    ]
+    (log h)
+
+(* The asker (or the task's owner) can post and close the question. *)
+let test_post_and_close () =
+  let task =
+    match sample_obj "aaaa0001" with
+    | `Assoc l ->
+        `Assoc
+          (l
+          @ [
+              ( "waiting",
+                `Assoc
+                  [
+                    ("on", `List [ `String "agent-1" ]);
+                    ("by", `String "ilias");
+                    ("since", `String "2026-11-11T10:00:00Z");
+                    ("turn", `String "by");
+                  ] );
+            ])
+    | j -> j
+  in
+  let context =
+    Yojson.Safe.to_string
+      (`Assoc
+         [
+           ("task", task); ("ancestors", `List []); ("prerequisites", `List []); ("dependents", `List []);
+           ("children", `List []); ("timeline", `List []); ("artifacts", `List []);
+         ])
+  in
+  let server (r : Api.request) =
+    match (r.meth, r.path) with
+    | Api.GET, [ "projects"; "demo"; "tasks"; "aaaa0001"; "context" ] -> json 200 context
+    | Api.GET, _ -> server r
+    | _ -> json 200 {|{"revision":"r2","task":null}|}
+  in
+  let h = start ~hash:"#/p/demo/tasks/aaaa0001" server in
+  settle h;
+  Alcotest.(check int) "replied: ilias's turn" 1 (count (html h) "Question by ilias, open since 2026-11-11 10:00 UTC; your turn.");
+  Alcotest.(check int) "post and close offered" 1 (count (html h) "Post and close");
+  h.log <- [];
+  task_msg h (Task_page.Composer_input "Thanks, settled.");
+  task_msg h Task_page.Post_and_close;
+  settle h;
+  Alcotest.check strings "posted, closing"
+    [
+      {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"message","body":"Thanks, settled.","resolve":true}|};
       "GET /api/v1/projects/demo/tasks/aaaa0001/context";
     ]
     (log h)
@@ -829,6 +890,7 @@ let () =
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "answer box" `Quick test_answer_box;
+          Alcotest.test_case "post and close" `Quick test_post_and_close;
           Alcotest.test_case "actions" `Quick test_task_actions;
           Alcotest.test_case "edit" `Quick test_task_edit;
           Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;

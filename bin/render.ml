@@ -67,9 +67,10 @@ let show (v : Task_view.t) =
   Option.iter
     (fun (w : Task.waiting) ->
       p "waiting on"
-        (Printf.sprintf "%s (question by %s, %s)"
-           (String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on)))
-           (Handle.to_string w.by) (Timestamp.to_string w.since)))
+        (Printf.sprintf "%s (question by %s, %s%s)"
+           (String.concat ", " (List.map Handle.to_string (Handle.Set.elements (Task.waiting_for w))))
+           (Handle.to_string w.by) (Timestamp.to_string w.since)
+           (match w.turn with Task.On -> "" | Task.By -> ", replied")))
     t.waiting;
   print_newline ();
   print_endline t.description;

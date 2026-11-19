@@ -1,30 +1,66 @@
 (* Questions (SPEC §5.1): how posting an entry changes a task's [waiting]
-   state. Pure; the store applies it in the same commit as the entry. *)
+   state. Pure; the store applies it in the same commit as the entry.
 
-(** The task's [waiting] state after [e] is posted on it. A [question] waits
-    on the principals it mentions; otherwise on the author's sponsor, when
-    the author is an agent ([sponsor]); otherwise on the task's owner. A
-    [message] or [question] by a principal the task waits on answers the
-    open question (a question replaces it). Other entries change nothing. *)
-let waiting_after ?(sponsor = fun _ -> None) (t : Task.t) (e : Entry.t) : (Task.waiting option, string) result =
-  let answered =
-    match (t.waiting, e.kind) with
-    | Some w, (Entry.Message | Entry.Question) when Handle.Set.mem e.author w.on -> None
-    | w, _ -> w
-  in
-  match e.kind with
-  | Entry.Question ->
-      let on =
-        let mentioned = Handle.Set.remove e.author (Entry.mentions e.body) in
-        if not (Handle.Set.is_empty mentioned) then mentioned
-        else
-          match sponsor e.author with
-          | Some s when not (Handle.equal s e.author) -> Handle.Set.singleton s
-          | _ ->
-              if Handle.equal t.owner e.author then Handle.Set.empty else Handle.Set.singleton t.owner
-      in
-      if Handle.Set.is_empty on then
-        Error "a question needs someone to answer it: mention them (@handle)"
-      else Ok (Some { Task.on; by = e.author; since = e.at })
-  | Entry.Message -> Ok answered
-  | Entry.Note | Entry.Decision | Entry.Handoff -> Ok t.waiting
+   A question opens a discussion, which stays open until it is closed:
+   replies pass the turn between the asker and those it waits on, and a
+   follow-up question from them is one more reply, not a new question. At
+   most one question is open on a task. *)
+
+(* A reply that is one of the question's choices (case and surrounding
+   blanks aside). *)
+let is_choice (w : Task.waiting) body =
+  let norm s = String.lowercase_ascii (String.trim s) in
+  List.exists (fun c -> norm c = norm body) w.choices
+
+(* Whom a new question by [e.author] waits on: the principals it mentions;
+   otherwise the author's sponsor, when the author is an agent; otherwise
+   the task's owner. *)
+let addressees ~sponsor (t : Task.t) (e : Entry.t) =
+  let mentioned = Handle.Set.remove e.author (Entry.mentions e.body) in
+  if not (Handle.Set.is_empty mentioned) then mentioned
+  else
+    match sponsor e.author with
+    | Some s when not (Handle.equal s e.author) -> Handle.Set.singleton s
+    | _ -> if Handle.equal t.owner e.author then Handle.Set.empty else Handle.Set.singleton t.owner
+
+let ask ~sponsor t (e : Entry.t) =
+  let on = addressees ~sponsor t e in
+  if Handle.Set.is_empty on then Error (`Bad "a question needs someone to answer it: mention them (@handle)")
+  else Ok (Some { Task.on; by = e.author; since = e.at; turn = On; choices = e.choices })
+
+(** The task's [waiting] state after [e] is posted on it ([closed]: the task
+    is done or cancelled, which closes its question).
+
+    - No open question: a [question] opens one, waiting on {!addressees}.
+    - An open question:
+      - an entry that [resolves] closes it, if its author asked it or owns
+        the task;
+      - a [question] by the asker replaces it (the discussion goes on,
+        with the new question and choices);
+      - a [message] or [question] by one of those it waits on passes the
+        turn to the asker, or closes it if it is one of the choices;
+      - a [message] by the asker passes the turn back to them;
+      - a [question] by anyone else is refused: one question at a time;
+      - anything else leaves it as it is. *)
+let waiting_after ?(sponsor = fun _ -> None) ?(closed = false) (t : Task.t) (e : Entry.t) :
+    (Task.waiting option, [ `Bad of string | `Question_open of Handle.t ]) result =
+  let current = if closed then None else t.waiting in
+  match current with
+  | None ->
+      if e.resolves then Error (`Bad "there is no open question to close")
+      else if e.kind = Entry.Question then ask ~sponsor t e
+      else (* A closed task's stale question stays as it was. *)
+        Ok t.waiting
+  | Some w ->
+      let asker = Handle.equal e.author w.by and asked = Handle.Set.mem e.author w.on in
+      if e.resolves then
+        if asker || Handle.equal e.author t.owner then Ok None
+        else Error (`Bad "only the asker or the task's owner can close its question")
+      else (
+        match e.kind with
+        | Entry.Question when asker -> ask ~sponsor t e
+        | (Entry.Message | Entry.Question) when asked ->
+            if e.kind = Entry.Message && is_choice w e.body then Ok None else Ok (Some { w with turn = By })
+        | Entry.Message when asker -> Ok (Some { w with turn = On })
+        | Entry.Question -> Error (`Question_open w.by)
+        | _ -> Ok (Some w))

@@ -25,6 +25,7 @@ type t = {
   kind : kind;
   body : string;
   choices : string list;  (** a question's suggested answers (SPEC §5.1); [] otherwise *)
+  resolves : bool;  (** closes the task's open question (SPEC §5.1) *)
 }
 
 let max_choices = 10

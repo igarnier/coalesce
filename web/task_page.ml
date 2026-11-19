@@ -78,6 +78,7 @@ type msg =
   | Composer_kind of string
   | Post
   | Answer of string  (** post this choice as the answer to the open question *)
+  | Post_and_close  (** post the composer's text, closing the open question *)
   | Posted of (unit, Api.error) result
   | Download of string
   | Downloaded of string * Api.response
@@ -362,6 +363,15 @@ let update m = function
               ( Api.post_entry m.project m.id m.composer_kind m.composer,
                 fun r -> Posted (Result.map ignore (Api.decode (fun _ -> ()) r)) );
           ] )
+  | Post_and_close ->
+      if String.trim m.composer = "" then (m, [])
+      else
+        ( { m with busy = true; error = None },
+          [
+            Api.Http
+              ( Api.post_entry ~resolve:true m.project m.id m.composer_kind m.composer,
+                fun r -> Posted (Result.map ignore (Api.decode (fun _ -> ()) r)) );
+          ] )
   | Answer choice ->
       ( { m with busy = true; error = None },
         [
@@ -492,32 +502,40 @@ let timeline_item ((refs, item) : refs * V1.Timeline.item) =
           Vdom.elt "span" ~a:[ Vdom.class_ "summary" ] (Common.linkify ~known:refs.known refs.r_project r.summary);
         ]
 
-(* The open question's choices as buttons, for whom it waits on (§5.1). *)
+(* The open question (§5.1): who asked, whose turn it is, and its choices
+   as buttons for those it was asked of (picking one closes it). *)
+let open_question (c : V1.Context.t) =
+  match c.task.task.waiting with
+  | Some w when not (Eff.is_terminal c.task.effective_status) -> Some w
+  | _ -> None
+
+(* The asker and the task's owner may close it (from the composer). *)
+let can_close ~me (c : V1.Context.t) =
+  match open_question c with
+  | Some w -> Handle.equal me w.by || Handle.equal me c.task.task.owner
+  | None -> false
+
 let answer_box ~me m (c : V1.Context.t) =
-  let open_question =
-    match c.task.task.waiting with
-    | Some w when Handle.Set.mem me w.on && not (Eff.is_terminal c.task.effective_status) ->
-        List.find_map
-          (function
-            | V1.Timeline.Entry (e : Entry.t)
-              when e.kind = Entry.Question && Handle.equal e.author w.by && Timestamp.equal e.at w.since && e.choices <> [] ->
-                Some e
-            | _ -> None)
-          (List.rev c.timeline)
-    | _ -> None
-  in
-  match open_question with
+  match open_question c with
   | None -> Vdom.text ""
-  | Some e ->
-      Vdom.div
-        ~a:[ Vdom.class_ "answer" ]
-        (Vdom.txt_span ~a:[ Vdom.class_ "muted" ] ("Answer " ^ Handle.to_string e.author ^ ":")
-        :: List.map
-             (fun choice ->
-               Vdom.elt "button"
-                 ~a:[ Vdom.type_button; Vdom.class_ "choice"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Answer choice) ]
-                 [ Vdom.text choice ])
-             e.choices)
+  | Some w ->
+      let names s = String.concat ", " (List.map Handle.to_string (Handle.Set.elements s)) in
+      let turn = Task.waiting_for w in
+      let status =
+        Printf.sprintf "Question by %s, open since %s; %s." (Handle.to_string w.by) (Common.time w.since)
+          (if Handle.Set.mem me turn then "your turn" else "waiting on " ^ names turn)
+      in
+      let buttons =
+        if Handle.Set.mem me w.on && w.choices <> [] then
+          List.map
+            (fun choice ->
+              Vdom.elt "button"
+                ~a:[ Vdom.type_button; Vdom.class_ "choice"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Answer choice) ]
+                [ Vdom.text choice ])
+            w.choices
+        else []
+      in
+      Vdom.div ~a:[ Vdom.class_ "answer" ] (Vdom.txt_span ~a:[ Vdom.class_ "muted" ] status :: buttons)
 
 let field_input ?(tag = "input") ~cls ~label value field =
   Vdom.elt "label"
@@ -808,6 +826,18 @@ let view ~me m =
                       Vdom.elt "button"
                         ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary post"; Vdom.disabled (m.busy || String.trim m.composer = "") ]
                         [ Vdom.text "Post" ];
+                      (if can_close ~me c then
+                         Vdom.elt "button"
+                           ~a:
+                             [
+                               Vdom.type_button;
+                               Vdom.class_ "post-close";
+                               Vdom.attr "title" "Post, and close the open question";
+                               Vdom.disabled (m.busy || String.trim m.composer = "");
+                               Vdom.onclick (fun _ -> Post_and_close);
+                             ]
+                           [ Vdom.text "Post and close" ]
+                       else Vdom.text "");
                     ];
                 ];
             ];

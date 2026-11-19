@@ -31,7 +31,9 @@ let print (t : Task.t) =
     (fun (w : Task.waiting) ->
       str_list b "waiting_on" (List.map Handle.to_string (Handle.Set.elements w.on));
       str b "waiting_by" (Handle.to_string w.by);
-      raw b "waiting_since" (Timestamp.to_string w.since))
+      raw b "waiting_since" (Timestamp.to_string w.since);
+      if w.turn <> Task.On then str b "waiting_turn" (Task.turn_to_string w.turn);
+      str_list b "waiting_choices" w.choices)
     t.waiting;
   List.iter
     (fun (l : Task.link) ->
@@ -77,7 +79,11 @@ let decode ~id toml body : Task.t =
   let waiting =
     match (list t "waiting_on" handle, opt t "waiting_by" handle, opt t "waiting_since" timestamp) with
     | [], None, None -> None
-    | (_ :: _ as on), Some by, Some since -> Some { Task.on = Handle.Set.of_list on; by; since }
+    | (_ :: _ as on), Some by, Some since ->
+        let turn =
+          Option.value ~default:Task.On (opt t "waiting_turn" (fun k v -> check k (Task.turn_of_string (string_value k v))))
+        in
+        Some { Task.on = Handle.Set.of_list on; by; since; turn; choices = list t "waiting_choices" string_value }
     | _ -> fail "waiting_on (non-empty), waiting_by and waiting_since must be given together"
   in
   let links =

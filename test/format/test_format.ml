@@ -165,6 +165,8 @@ let random_task rs =
              Task.on = Handle.Set.of_list (pick rs handles :: set (fun () -> pick rs handles));
              by = pick rs handles;
              since = pick rs stamps;
+             turn = pick rs [| Task.On; Task.By |];
+             choices = set (fun () -> pick rs [| "Yes"; "No"; "Later, maybe" |]) |> List.sort_uniq compare;
            }))
     ()
 
@@ -184,10 +186,13 @@ let test_roundtrip () =
 
 let test_entry () =
   let e =
-    { Entry.author = h "bob"; at = ts "2026-11-11T15:37:00Z"; kind = Message; body = "Hello @ilias\n\n```\ncode\n```"; choices = [] }
+    { Entry.author = h "bob"; at = ts "2026-11-11T15:37:00Z"; kind = Message; body = "Hello @ilias\n\n```\ncode\n```"; choices = []; resolves = false }
   in
   (match Entry_file.parse (Entry_file.print e) with
   | Ok e' -> Alcotest.(check bool) "entry round trip" true (e = e')
+  | Error err -> Alcotest.fail err);
+  (match Entry_file.parse (Entry_file.print { e with resolves = true }) with
+  | Ok e' -> Alcotest.(check bool) "resolves round trip" true e'.resolves
   | Error err -> Alcotest.fail err);
   let q = { e with kind = Question; choices = [ "Allow"; "Deny \"for now\"" ] } in
   (match Entry_file.parse (Entry_file.print q) with

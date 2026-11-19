@@ -359,7 +359,11 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
                   v.task.title (Id.to_string task)
             else "[coalesce] The agent host restarted; this session was reattached."
           in
-          let waiting = match v.task.waiting with Some w -> Handle.equal w.by t.me.handle | None -> false in
+          (* Its own question still waiting on someone else: the reply will
+             resume it. *)
+          let waiting =
+            match v.task.waiting with Some w -> Handle.equal w.by t.me.handle && w.turn = Task.On | None -> false
+          in
           (match prompt with
           | Some p -> enqueue s { text = restart ^ "\n\n" ^ p; acks; close = false }
           | None when fresh || not waiting ->
@@ -533,9 +537,19 @@ let ask_permission t ~sid (p : Acp.permission) =
                   let norm x = String.lowercase_ascii (String.trim x) in
                   match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
                   | Some (_, o) ->
+                      (* A choice: that closed the question. *)
                       t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) o.name);
                       Some o.option_id
-                  | None -> reject ()))))
+                  | None ->
+                      (* Any other reply rejects, and the host, which asked,
+                         closes the question (§5.1). *)
+                      (match
+                         C.post ~resolve:true t.client t.config.project (Entry.Task s.task) Note
+                           "Permission rejected: the reply was not one of the choices."
+                       with
+                      | Ok _ -> ()
+                      | Error e -> t.log (Format.asprintf "closing the permission question: %a" C.pp_error e));
+                      reject ()))))
 
 (** Run until cancelled: wait for notifications (long-poll) and handle each
     once; a notification stays in the inbox until the turn delivering it

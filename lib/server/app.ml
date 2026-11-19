@@ -182,6 +182,7 @@ let store_error (e : Store.error) =
       Api_error.make 412 "precondition_failed" msg
         ~details:(match actual with Some a -> [ ("etag", J.string a) ] | None -> [])
   | Bad_request m -> Api_error.bad_request m
+  | Question_open by -> conflict "question_open" ~details:[ ("asker", J.handle by) ] msg
   | Busy -> Api_error.make 503 "busy" msg
 
 (* ---------- Request decoding ---------- *)
@@ -346,7 +347,7 @@ let list_tasks (req : request) (snap : Store.snapshot) =
        | Some h -> (
            (* Open questions only: a closed task waits on nobody. *)
            (not (Eff.is_terminal (State.eff st id)))
-           && match t.waiting with Some w -> Handle.Set.mem h w.on | None -> false)
+           && match t.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false)
        | None -> true)
     && (match query req "leaf" with Some b -> string_of_bool (State.is_leaf st id) = b | None -> true)
     && match query req "prefix" with Some p -> Id.has_prefix ~prefix:p id | None -> true
@@ -451,13 +452,14 @@ let handle_log t (req : request) caller pid prefix tail =
   | `POST, [ "entries" ] ->
       let p, _, store = write () in
       let target = log_target store pid prefix in
-      let kind, body, choices =
+      let kind, body, choices, resolves =
         decode_body req (fun j ->
             ( J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j,
               J.req "body" J.get_string j,
-              J.list_field "choices" J.get_string j ))
+              J.list_field "choices" J.get_string j,
+              Option.value ~default:false (J.opt_field "resolve" J.get_bool j) ))
       in
-      revision_response t p (Store.post ~choices store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
+      revision_response t p (Store.post ~choices ~resolves store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
   | `GET, [ "artifacts" ] ->
       let _, _, store = read () in
       json (J.list J.string (Store.artifacts store (log_target store pid prefix)))

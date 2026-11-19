@@ -34,7 +34,11 @@ worked on it before. Use `list` to see your subtree.
 a new prompt. Never wait or poll for it. The question goes to {{SPONSOR}}
 unless you name others in `mention`. Ask one clear question at a time,
 with the options you see and your recommendation. When the answer is one
-of a few options, list them in `choices`: people answer with one click.
+of a few options, list them in `choices`: people answer with one click,
+which also closes the question. Otherwise the question stays open across
+replies: a reply may be a question back to you. Answer it with `post`
+(kind `message`) and end your turn again. Once you have what you need,
+close it with `resolve`, saying what was settled.
 
 **Logging** with `post`. The log is how anyone, including a later session
 of yours, takes over:

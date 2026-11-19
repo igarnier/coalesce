@@ -141,7 +141,7 @@ let test_tools () =
   (* The schemas. *)
   Alcotest.(check (list string)) "tools"
     [
-      "context"; "post"; "ask"; "create_subtask"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
+      "context"; "post"; "ask"; "resolve"; "create_subtask"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
       "list_artifacts"; "list";
     ]
     (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
@@ -182,6 +182,16 @@ let test_tools () =
   let asked = expect_ok "ask" {|{"body":"Which red?","choices":["Crimson","Scarlet"]}|} in
   Alcotest.(check bool) "waits on the sponsor" true (contains asked "waits on ilias");
   Alcotest.(check bool) "asked event" true (List.mem (Tools.Asked root) !events);
+  (* A reply that is not a choice keeps it open, the turn back to the
+     agent; the agent closes it. *)
+  ignore (ok (C.post admin "demo" (Entry.Task root) Message "What is it for?"));
+  let w () = (ok (C.task admin "demo" root)).task.waiting in
+  Alcotest.(check bool) "still open, the agent's turn" true
+    (match w () with Some w -> w.turn = Task.By | None -> false);
+  ignore (expect_ok "post" {|{"kind":"message","body":"The front door."}|});
+  ignore (expect_ok "resolve" {|{"body":"Crimson, for the front door."}|});
+  Alcotest.(check bool) "closed" true (w () = None);
+  expect_error "resolve" {|{"body":"again"}|} "no open question";
   (* Outside the subtree: refused, however named. *)
   let o = Id.to_string outside in
   expect_error "post" (Printf.sprintf {|{"kind":"note","task":"%s","body":"x"}|} o) "outside your subtree";

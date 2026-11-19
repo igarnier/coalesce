@@ -28,7 +28,7 @@ let row project (v : V1.Task_view.t) =
   let href = Common.task_href project t.id in
   let by, since =
     match t.waiting with
-    | Some w -> (Handle.to_string w.by, Common.time w.since)
+    | Some w -> (Handle.to_string w.by ^ (if w.turn = Task.By then " (replied)" else ""), Common.time w.since)
     | None -> ("", "")
   in
   Vdom.elt "li" ~key:(project ^ "/" ^ Id.to_string t.id)

@@ -59,9 +59,20 @@ let link_rel_of_string = function
 type link = { rel : link_rel; target : string }
 type closure = { at : Timestamp.t; by : Handle.t }
 
-(** An open question on the task (SPEC §5.1): [by] asked it at [since] and
-    waits on [on], the principals expected to answer. *)
-type waiting = { on : Handle.Set.t; by : Handle.t; since : Timestamp.t }
+(** Whose turn it is in an open discussion: those it waits on ([On]), or
+    its asker ([By]). *)
+type turn = On | By
+
+(** An open question on the task (SPEC §5.1), the start of a discussion:
+    [by] asked it at [since], of [on], offering [choices]. Replies pass the
+    [turn] between [on] and [by] until the question is closed. *)
+type waiting = { on : Handle.Set.t; by : Handle.t; since : Timestamp.t; turn : turn; choices : string list }
+
+(** The principals whose turn it is. *)
+let waiting_for w = match w.turn with On -> w.on | By -> Handle.Set.singleton w.by
+
+let turn_to_string = function On -> "on" | By -> "by"
+let turn_of_string = function "on" -> Ok On | "by" -> Ok By | s -> Error (Printf.sprintf "invalid turn %S" s)
 
 type t = {
   id : Id.t;
@@ -122,7 +133,9 @@ let equal_closure a b =
 let equal_waiting a b =
   match (a, b) with
   | None, None -> true
-  | Some a, Some b -> Handle.Set.equal a.on b.on && Handle.equal a.by b.by && Timestamp.equal a.since b.since
+  | Some a, Some b ->
+      Handle.Set.equal a.on b.on && Handle.equal a.by b.by && Timestamp.equal a.since b.since && a.turn = b.turn
+      && a.choices = b.choices
   | _ -> false
 
 let equal (a : t) (b : t) =

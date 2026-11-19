@@ -328,6 +328,7 @@ type error =
   | Precondition_failed of { task : Id.t; expected : string; actual : string option }
       (** etag mismatch (§8.3) *)
   | Bad_request of string
+  | Question_open of Handle.t  (** a question by this principal is open on the task (§5.1) *)
   | Busy  (** lost the compare-and-swap race too many times *)
 
 let pp_error ppf = function
@@ -336,6 +337,8 @@ let pp_error ppf = function
       Format.fprintf ppf "the store is read-only until fixed: %s" (String.concat "; " ps)
   | Precondition_failed { task; _ } -> Format.fprintf ppf "%a was modified concurrently" Id.pp task
   | Bad_request msg -> Format.pp_print_string ppf msg
+  | Question_open by ->
+      Format.fprintf ppf "a question by %a is open on this task: reply in it, or wait until it is closed" Handle.pp by
   | Busy -> Format.pp_print_string ppf "too many concurrent updates; retry"
 
 let max_attempts = 5
@@ -461,7 +464,7 @@ let target_exists snap = function
 let target_name = function Entry.Project -> "project" | Entry.Task id -> Id.to_string id
 
 (** Append an entry to a task's or the project's log (SPEC §5.1). *)
-let post ?(choices = []) t ~actor ~now target kind body =
+let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
   let body = Text.normalize_body body in
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
@@ -469,17 +472,20 @@ let post ?(choices = []) t ~actor ~now target kind body =
     else if Result.is_error (Entry.check_choices kind choices) then
       Error (Bad_request (Result.get_error (Entry.check_choices kind choices)))
     else
-      let entry = { Entry.author = actor; at = now; kind; body; choices } in
+      let entry = { Entry.author = actor; at = now; kind; body; choices; resolves } in
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =
         match target with
         | Entry.Project when kind = Entry.Question -> Error (Bad_request "questions are posted on tasks")
+        | Entry.Project when resolves -> Error (Bad_request "questions are posted on tasks")
         | Entry.Project -> Ok None
         | Entry.Task id -> (
             let task = State.get snap.state id in
-            match Question.waiting_after ~sponsor:t.sponsor task entry with
-            | Error e -> Error (Bad_request e)
+            let closed = Eff.is_terminal (State.eff snap.state id) in
+            match Question.waiting_after ~sponsor:t.sponsor ~closed task entry with
+            | Error (`Bad e) -> Error (Bad_request e)
+            | Error (`Question_open by) -> Error (Question_open by)
             | Ok w when Task.equal_waiting w task.waiting -> Ok None
             | Ok waiting -> Ok (Some { task with waiting }))
       in

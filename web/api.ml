@@ -141,9 +141,12 @@ let patch ?etag p id (patch : Op.patch) =
 (** POST /projects/{p}/tasks/{id}/{action} (start, claim, complete, ...). *)
 let action p id name fields = request POST [ "projects"; p; "tasks"; Id.to_string id; name ] ~body:(Json (`Assoc fields))
 
-let post_entry p id kind body =
+let post_entry ?(resolve = false) p id kind body =
   request POST [ "projects"; p; "tasks"; Id.to_string id; "entries" ]
-    ~body:(Json (`Assoc [ ("kind", `String kind); ("body", `String body) ]))
+    ~body:
+      (Json
+         (`Assoc
+           ([ ("kind", `String kind); ("body", `String body) ] @ if resolve then [ ("resolve", `Bool true) ] else [])))
 
 let artifact_path p id path = [ "projects"; p; "tasks"; Id.to_string id; "artifacts"; path ]
 let put_artifact p id path file = request PUT (artifact_path p id path) ~body:(Blob file)

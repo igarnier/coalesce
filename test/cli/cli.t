@@ -311,6 +311,42 @@ Alice no longer owns C, so she cannot complete it.
   coalesce: only the owner of <C> (bob) can do this; take the task first
   [4]
 
+Questions open a discussion (SPEC §5.1). Bob asks his sponsor, alice;
+her follow-up question passes the turn back to him instead of answering;
+nobody else can ask meanwhile; a choice closes it.
+
+  $ coalesce post $C --kind question --choice Yes --choice No --body "Ship it?" --token $BOB > /dev/null
+  $ run coalesce waiting
+  <C>  demo         question by bob        <time>  C
+  $ coalesce post $C --kind question --body "Which build?" > /dev/null
+  $ run coalesce waiting
+  $ run coalesce waiting --token $BOB
+  <C>  demo         question by bob        <time> (replied)  C
+  $ coalesce principal add carol --kind human --name Carol > /dev/null
+  $ coalesce member set carol member
+  $ CAROL=$(coalesce token create --for carol)
+  $ run coalesce post $C --kind question --body "@alice and mine?" --token $CAROL
+  coalesce: a question by bob is open on this task: reply in it, or wait until it is closed
+  [4]
+  $ run coalesce post $C --kind note --resolve --body "Settled." --token $CAROL
+  coalesce: only the asker or the task's owner can close its question
+  [2]
+  $ coalesce post $C --kind message --body "The nightly one." --token $BOB > /dev/null
+  $ coalesce post $C --kind message --body "yes" > /dev/null
+  $ run coalesce waiting --token $BOB
+  $ coalesce task show $C | grep -c "waiting on"
+  0
+  [1]
+
+The asker, or the task's owner, closes it otherwise.
+
+  $ coalesce post $C --kind question --body "Tag it too?" --token $BOB > /dev/null
+  $ coalesce post $C --kind message --body "What tag?" > /dev/null
+  $ coalesce post $C --kind decision --resolve --body "No tag." --token $BOB > /dev/null
+  $ coalesce task show $C | grep -c "waiting on"
+  0
+  [1]
+
 A revoked token is rejected.
 
   $ TID=$(coalesce token ls --for bob --json | sed -n 's/.*"id": "\([^"]*\)".*/\1/p')

@@ -105,7 +105,7 @@ Principals belong to the server, not to a project. A principal has:
 | `close_reason` | string | iff cancelled, or completed with force | user | |
 | `cancelled_via` | task id | no | server | Set on descendants that were cancelled because an ancestor was cancelled. |
 | `forced_over` | set of task ids | no | server | Prerequisites that were unsatisfied when the task was force-completed. |
-| `waiting` | `{on: set of handles (non-empty), by: handle, since: timestamp}` | no | server (via entries) | The open question on the task (§5.1): asked by `by` at `since`, waiting on `on`. Stored as `waiting_on`, `waiting_by`, `waiting_since`. Information only: it does not affect readiness. |
+| `waiting` | `{on: set of handles (non-empty), by: handle, since: timestamp, turn: on\|by, choices: list of strings}` | no | server (via entries) | The open question on the task (§5.1): asked by `by` at `since`, of `on`, offering `choices`; `turn` says whether it waits on `on` (`on`) or on its asker (`by`, after a reply). Stored as `waiting_on`, `waiting_by`, `waiting_since`, `waiting_turn` (absent: `on`), `waiting_choices`. The JSON adds `waiting_for`, the principals whose turn it is. Information only: it does not affect readiness. |
 
 Timestamps are UTC, RFC 3339.
 
@@ -256,21 +256,38 @@ the store.
     than when they next read the task.
   - A `handoff` restates what matters from earlier entries instead of
     pointing at them.
-- **Questions:** posting a `question` sets the task's `waiting` (§3.1) in
-  the same revision. It waits on the principals the question mentions;
-  without mentions, on the author's sponsor if the author is an agent;
-  otherwise on the task's owner. A question that would wait on nobody
-  (the owner asking without mentions) is rejected with `400`. The next
-  `message` or `question` on the task by one of the principals it waits
-  on answers it: `waiting` is cleared (or replaced by that new question)
-  and the asker gets `answered` (§6.2). A later question replaces an open
-  one. There are no threads: the answer is the next message from someone
-  the question waits on.
+- **Questions open discussions.** Posting a `question` on a task with no
+  open question sets its `waiting` (§3.1) in the same revision. It waits on
+  the principals the question mentions; without mentions, on the author's
+  sponsor if the author is an agent; otherwise on the task's owner. A
+  question that would wait on nobody (the owner asking without mentions) is
+  rejected with `400`. The question stays open until it is closed: replies
+  do not close it, so a follow-up question ("what do you mean by X?") is
+  part of the same discussion.
+- **Turns.** While a question is open, a `message` or `question` by one of
+  the principals it waits on passes the turn to the asker (`turn = by`), and
+  the asker gets `answered` (§6.2); a `message` by the asker passes it back
+  (`turn = on`). A `question` by the asker replaces the open one (new text,
+  choices and addressees; the turn goes to them). At most one question is
+  open on a task: a `question` by anyone else is rejected with `409`
+  (`reason = question_open`, `details.asker`). Entries by others, and
+  notes, decisions and handoffs, leave it as it is.
+- **Closing.** A question is closed (`waiting` cleared) when:
+  - one of those it waits on replies with a `message` that is one of its
+    choices (case and surrounding blanks aside);
+  - its asker, or the task's owner, posts an entry with `resolve` (any
+    kind; stored as `resolves = true`; anyone else gets `400`, and so does
+    `resolve` with no open question);
+  - the task is done or cancelled: a closed task's question is no longer
+    open (a new question may be asked).
+  The asker gets `answered` when someone else closes it. Who else may
+  close questions is left to a later rights model.
 - **Choices:** a question may suggest answers (`choices`: up to 10
   distinct one-line strings, at most 100 bytes each; only questions have
   them). They are stored in the entry (`choices = [...]` in its front
-  matter) and offered as buttons by the web UI; any message still answers.
-- **Fields:** `author`, `at`, `kind`, a markdown `body`, and for a question its `choices`.
+  matter) and in the task's `waiting`, and offered as buttons by the web
+  UI; any other reply keeps the discussion going.
+- **Fields:** `author`, `at`, `kind`, a markdown `body`, for a question its `choices`, and `resolves` when it closed the task's question.
 - **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6). Mentions are parsed when the entry is read and are not stored separately.
 - **Append-only:** entries are immutable. To correct one, post a new entry.
 - **Order:** entries are ordered by `at`, then by filename. Discussion is one linear stream per task and one for the project. There are no replies or threads in v1.
@@ -320,7 +337,7 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
 | `message_posted` | A `message` or `question` entry is posted on a task, or by an agent on the project log | Owner and watchers of the task, watchers of its ancestors (watching a task follows the conversation of its whole subtree), and the author's sponsor if the author is an agent; except those mentioned (they get `mentioned`) |
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
-| `answered` | The task's open question is answered (§5.1) | The asker. Field `author`: who answered |
+| `answered` | The task's open question is replied to (the turn comes back to its asker) or closed by someone else (§5.1) | The asker. Field `author`: who replied |
 | `store_invalid` | Invariants were found broken (§8.4) | Project admins |
 
 The principal who caused an event doesn't receive it, except for `task_ready`.
@@ -663,7 +680,7 @@ page, served from the same origin (*Web UI* below):
 | `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role}` | Member |
 | `DELETE /api/v1/projects/{p}/members/{h}` | admin | | `{}` |
 | **Tasks** | | | |
-| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question waits on it) | `[Task]`, sorted by priority then id |
+| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question it has the turn in) | `[Task]`, sorted by priority then id |
 | `POST /api/v1/projects/{p}/tasks` | member | O1 fields: `title`, `description`, optional `owner`, `parent`, `depends_on`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields` | write result |
 | `GET /api/v1/projects/{p}/tasks/{id}` | viewer | | Task |
 | `PATCH /api/v1/projects/{p}/tasks/{id}` | member | O2 patch: any of `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers` (replace; `null` clears `due`/`acceptance`), `fields` (merge; a `null` value removes the key) | write result |
@@ -682,7 +699,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
 | **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
 | `GET /api/v1/projects/{p}/{t}/entries` | viewer | | `[Entry]` |
-| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?}` (`choices`: questions only, §5.1) | `{revision}` (O11) |
+| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1) | `{revision}` (O11) |
 | `GET /api/v1/projects/{p}/{t}/artifacts` | viewer | | `[string]` paths |
 | `GET /api/v1/projects/{p}/{t}/artifacts/{path…}` | viewer | | raw bytes |
 | `PUT /api/v1/projects/{p}/{t}/artifacts/{path…}` | member | raw bytes | `{revision}` (O12) |
@@ -792,9 +809,9 @@ coalesce task claim T [--steal]                            # take and start in o
 coalesce task done T [--force --reason R] | reopen T --reason R | cancel T --reason R | delete T
 coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
 coalesce ready [--owner H | --all]                         # ready leaves, yours by default
-coalesce waiting [--for H] [--all-projects]                # open questions waiting on you (§5.1)
+coalesce waiting [--for H] [--all-projects]                # open questions whose turn is yours (§5.1)
 coalesce log TARGET                                        # timeline of a task, or project entries
-coalesce post TARGET [--kind note|decision|handoff|message|question] [--choice ANSWER]… (--body S | --body-file F|-)
+coalesce post TARGET [--kind note|decision|handoff|message|question] [--choice ANSWER]… [--resolve] (--body S | --body-file F|-)
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
 coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3
@@ -832,7 +849,7 @@ means the same thing to everyone:
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
-| `#/waiting` | the open questions waiting on the caller, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge in the tree and on their page. On the task page, an open question with choices that waits on the caller shows them as buttons, each posting that choice as the answering message |
+| `#/waiting` | the open questions whose turn is the caller's, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge (whose turn it is) in the tree and on their page. On the task page, an open question says who asked it, since when and whose turn it is; if it was asked of the caller, its choices are buttons, each posting that choice as the closing reply; its asker and the task's owner also get "Post and close" next to the composer's "Post" |
 | `#/inbox` | the caller's notifications, all projects |
 
 - **Sign-in (temporary):** until web sessions exist (§1.2), the page asks for
@@ -994,8 +1011,9 @@ instruction to work on it; questions and answers go through the board
   tool calls its own allow-list does not cover) becomes, with `ask`, a
   `question` on the session's task, asked of the agent's sponsor, whose
   choices are the request's options (by name). The answer goes back to
-  the agent as the option of that name; any other answer, a cancellation
-  or the end of the session rejects. The answer is not also delivered to
+  the agent as the option of that name (picking it closes the question);
+  any other reply, a cancellation or the end of the session rejects, and
+  the host then closes the question with a note (`resolve`). The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`
   and `deny` answer at once. Requests for the coalesce tools themselves
   (titles starting with `mcp__coalesce__`) are always allowed: the tools
@@ -1071,7 +1089,8 @@ typed client.
   |---|---|---|
   | `context` | `task?` | the context bundle (§5.3) as markdown, artifacts inlined |
   | `post` | `kind` (note, decision, message, handoff), `body`, `task?` | appends an entry |
-  | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn |
+  | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn, and to close it with `resolve` once settled |
+  | `resolve` | `body`, `task?` | closes the task's open question (§5.1) with a `decision` saying what was settled |
   | `create_subtask` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller |
   | `complete` | `task?`, `force?`, `reason?` | O7 |
   | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?` | O2 |

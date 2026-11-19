@@ -196,12 +196,13 @@ type desired = Running | Suspended | Absent
 (** What [me]'s sandbox for task [v] should be: running while the task is a
     ready leaf of [me]'s (in progress included), suspended while its open
     question waits on someone else, absent otherwise (not [me]'s, closed,
-    blocked, or with subtasks). *)
+    blocked, or with subtasks). Suspended means the turn in its open
+    question is someone else's (§5.1). *)
 let desired ~me (v : Task_view.t) =
   if Eff.is_terminal v.effective_status || not (Handle.equal v.task.owner me) then Absent
   else
     match v.task.waiting with
-    | Some w when not (Handle.Set.mem me w.on) -> Suspended
+    | Some w when not (Handle.Set.mem me (Task.waiting_for w)) -> Suspended
     | _ -> if v.leaf && v.readiness = Some "ready" then Running else Absent
 
 (* ---------- Plan ---------- *)

@@ -103,6 +103,9 @@ module Task_view = struct
                   "on" @: list handle (Handle.Set.elements w.on);
                   "by" @: handle w.by;
                   "since" @: timestamp w.since;
+                  "turn" @: string (Task.turn_to_string w.turn);
+                  "waiting_for" @: list handle (Handle.Set.elements (Task.waiting_for w));
+                  (if w.choices = [] then None else "choices" @: list string w.choices);
                 ])
             t.waiting;
           "etag" @: string v.etag;
@@ -155,6 +158,10 @@ module Task_view = struct
                  Task.on = Handle.Set.of_list (list_field "on" get_handle w);
                  by = req "by" get_handle w;
                  since = req "since" get_timestamp w;
+                 turn =
+                   Option.value ~default:Task.On
+                     (opt_field "turn" (fun v -> of_result (Task.turn_of_string (get_string v))) w);
+                 choices = list_field "choices" get_string w;
                })
              j)
         ()
@@ -245,6 +252,7 @@ module Entry_json = struct
           "kind" @: string (Entry.kind_to_string e.kind);
           "body" @: string e.body;
           (if e.choices = [] then None else "choices" @: list string e.choices);
+          (if e.resolves then "resolves" @: bool true else None);
         ]
 
   let of_json j : Entry.t =
@@ -254,6 +262,7 @@ module Entry_json = struct
       kind = J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j;
       body = J.req "body" J.get_string j;
       choices = J.list_field "choices" J.get_string j;
+      resolves = Option.value ~default:false (J.opt_field "resolves" J.get_bool j);
     }
 end
 

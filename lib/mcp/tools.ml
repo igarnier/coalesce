@@ -93,9 +93,9 @@ let render_context (c : Context.t) =
     (Handle.to_string t.owner) (Task.priority_to_string t.priority);
   Option.iter
     (fun (w : Task.waiting) ->
-      pf "- Waiting on: %s (question by %s)\n"
+      pf "- Open question by %s, asked of %s; waiting on: %s\n" (Handle.to_string w.by)
         (String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on)))
-        (Handle.to_string w.by))
+        (String.concat ", " (List.map Handle.to_string (Handle.Set.elements (Task.waiting_for w)))))
     t.waiting;
   pf "\n%s\n" t.description;
   Option.iter (pf "\n## Acceptance criteria\n\n%s\n") t.acceptance;
@@ -227,7 +227,21 @@ let tools cfg : Mcp.tool list =
           | None -> "?"
         in
         Mcp.ok
-          (Printf.sprintf "Asked on %s; it waits on %s. End your turn now: you will be resumed with the answer." (id t) on));
+          (Printf.sprintf
+             "Asked on %s; it waits on %s. End your turn now: you will be resumed with each reply. Once you have what \
+              you need, close the question with resolve."
+             (id t) on));
+    tool "resolve"
+      "Close the open question on a task, once you have what you need: replies otherwise keep it open (a reply may \
+       be a question back to you; answer it with post, kind message). Only the question's asker or the task's owner \
+       can close it. Picking one of its choices closes it already."
+      ~required:[ "body" ]
+      [ ("body", prop "Markdown: what was settled, in a sentence or two (posted as a decision)"); task_prop ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        ignore (api "resolve" (C.post ~resolve:true cfg.client p (Entry.Task t) Entry.Decision (str args "body")));
+        Mcp.ok (Printf.sprintf "Closed the question on %s." (id t)));
     tool "create_subtask"
       "Create a task under one of yours (default: your task), owned by you. Use it to structure large work; order \
        subtasks with depends_on."
