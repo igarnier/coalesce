@@ -567,8 +567,8 @@ let test_answer_box () =
   Alcotest.(check int) "choices listed" 1 (count (html h) "Choices: Allow once · Reject");
   Alcotest.(check int) "buttons" 2 (count (html h) {|class="choice"|});
   Alcotest.(check int) "whose turn" 1 (count (html h) "Question by agent-1, open since 2026-11-11 10:00 UTC; your turn.");
-  (* ilias neither asked nor owns the task: no closing it. *)
-  Alcotest.(check int) "no post and close" 0 (count (html h) "Post and close");
+  (* ilias is asked: may close it in their own words. *)
+  Alcotest.(check int) "post and close" 1 (count (html h) "Post and close");
   h.log <- [];
   task_msg h (Task_page.Answer "Allow once");
   settle h;

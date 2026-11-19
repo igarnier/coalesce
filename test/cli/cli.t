@@ -329,7 +329,7 @@ nobody else can ask meanwhile; a choice closes it.
   coalesce: a question by bob is open on this task: reply in it, or wait until it is closed
   [4]
   $ run coalesce post $C --kind note --resolve --body "Settled." --token $CAROL
-  coalesce: only the asker or the task's owner can close its question
+  coalesce: only the asker, those it waits on, or the task's owner can close its question
   [2]
   $ coalesce post $C --kind message --body "The nightly one." --token $BOB > /dev/null
   $ coalesce post $C --kind message --body "yes" > /dev/null
@@ -338,11 +338,23 @@ nobody else can ask meanwhile; a choice closes it.
   0
   [1]
 
-The asker, or the task's owner, closes it otherwise.
+The asker, those it waits on, or the task's owner close it otherwise.
+The asker hears whether a reply left it open or closed it.
 
   $ coalesce post $C --kind question --body "Tag it too?" --token $BOB > /dev/null
   $ coalesce post $C --kind message --body "What tag?" > /dev/null
   $ coalesce post $C --kind decision --resolve --body "No tag." --token $BOB > /dev/null
+  $ coalesce task show $C | grep -c "waiting on"
+  0
+  [1]
+  $ coalesce inbox ack --all --token $BOB > /dev/null
+  $ coalesce post $C --kind question --choice Now --choice Later --body "Release now?" --token $BOB > /dev/null
+  $ coalesce post $C --kind message --body "Which branch?" > /dev/null
+  $ coalesce inbox --token $BOB | grep -o 'alice replied.*'
+  alice replied to your question (still open)
+  $ coalesce post $C --kind message --resolve --body "Now for main, later for the rest." > /dev/null
+  $ coalesce inbox --token $BOB | grep -o 'alice closed.*'
+  alice closed your question
   $ coalesce task show $C | grep -c "waiting on"
   0
   [1]

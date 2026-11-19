@@ -9,7 +9,11 @@ type kind =
   | Task_done of { task : Id.t; owner : Handle.t }
   | Task_cancelled of { task : Id.t; via : Id.t option }
   | Task_edited of { task : Id.t; fields : string list }
-  | Answered of { task : Id.t; by : Handle.t option }  (** the question on [task] was answered by [by] *)
+  | Replied of { task : Id.t; by : Handle.t option }
+      (** [by] replied to the open question on [task]: the turn is back with its asker, the question
+          is still open *)
+  | Closed of { task : Id.t; by : Handle.t option; choice : string option }
+      (** [by] closed the question on [task], picking [choice] if it was one of its choices *)
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
   | Message_posted of { target : Entry.target; author : Handle.t }
   | Mentioned of { target : Entry.target; author : Handle.t }
@@ -24,7 +28,8 @@ let kind_name = function
   | Task_done _ -> "task_done"
   | Task_cancelled _ -> "task_cancelled"
   | Task_edited _ -> "task_edited"
-  | Answered _ -> "answered"
+  | Replied _ -> "replied"
+  | Closed _ -> "closed"
   | Owner_changed _ -> "owner_changed"
   | Message_posted _ -> "message_posted"
   | Mentioned _ -> "mentioned"
@@ -46,8 +51,12 @@ let pp_kind ppf k =
   | Task_cancelled { task; via = None } -> f "%a was cancelled" Id.pp task
   | Task_cancelled { task; via = Some a } -> f "%a was cancelled (via %a)" Id.pp task Id.pp a
   | Task_edited { task; fields } -> f "%a: %s changed" Id.pp task (String.concat ", " fields)
-  | Answered { task; by = Some h } -> f "%a: %a answered your question" Id.pp task Handle.pp h
-  | Answered { task; by = None } -> f "%a: your question was answered" Id.pp task
+  | Replied { task; by = Some h } -> f "%a: %a replied to your question (still open)" Id.pp task Handle.pp h
+  | Replied { task; by = None } -> f "%a: your question has a reply (still open)" Id.pp task
+  | Closed { task; by; choice } ->
+      f "%a: %s your question%s" Id.pp task
+        (match by with Some h -> Handle.to_string h ^ " closed" | None -> "closed")
+        (match choice with Some c -> Printf.sprintf ", choosing \"%s\"" c | None -> "")
   | Owner_changed { task; previous = None; owner } -> f "%a is owned by %a" Id.pp task Handle.pp owner
   | Owner_changed { task; previous = Some p; owner } ->
       f "%a: owner changed from %a to %a" Id.pp task Handle.pp p Handle.pp owner
@@ -95,7 +104,7 @@ let edited_fields (a : Task.t) (b : Task.t) =
     [sponsor h] is the sponsor of [h] when [h] is an agent: it also receives
     [task_done] for the agent's tasks (SPEC §6.2). Core knows no
     principals; the server provides it. *)
-let diff ?(sponsor = fun _ -> None) ~actor before after =
+let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
   let events = ref [] in
   let emit kind recipients = events := { kind; recipients } :: !events in
   let readiness st id = if State.mem st id then State.readiness st id else None in
@@ -153,12 +162,24 @@ let diff ?(sponsor = fun _ -> None) ~actor before after =
       | Some o -> (
           match edited_fields o t with [] -> () | fields -> emit (Task_edited { task = id; fields }) (interested after id))
       | None -> ());
-      (* A question answered (cleared, or replaced by the answerer's own
-         question): the asker hears. When the asker clears or replaces it,
-         the actor rule drops the event. *)
-      (match old_task with
-      | Some { waiting = Some w; _ } when not (Task.equal_waiting (Some w) t.waiting) ->
-          emit (Answered { task = id; by = actor }) (Handle.Set.singleton w.by)
+      (* The open question (SPEC §5.1): its asker hears when the turn comes
+         back (replied) and when someone else closes it (closed, with the
+         choice picked, read from the entry that closed it). What the asker
+         does itself, the actor rule drops. *)
+      (match (old_task, t.waiting) with
+      | Some { waiting = Some w; _ }, Some w' when w.turn = Task.On && w'.turn = Task.By && Handle.equal w'.by w.by ->
+          emit (Replied { task = id; by = actor }) (Handle.Set.singleton w.by)
+      | Some { waiting = Some w; _ }, None ->
+          let choice =
+            List.fold_left
+              (fun acc (target, (e : Entry.t)) ->
+                match target with
+                | Entry.Task tid when Id.equal tid id && e.kind = Entry.Message -> (
+                    match Question.choice w e.body with Some c -> Some c | None -> acc)
+                | _ -> acc)
+              None entries
+          in
+          emit (Closed { task = id; by = actor; choice }) (Handle.Set.singleton w.by)
       | _ -> ());
       (* Readiness. A newly created task does not trigger task_ready. *)
       (match (old_task, readiness after id) with

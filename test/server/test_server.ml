@@ -243,7 +243,7 @@ let test_questions () =
   Alcotest.(check int) "still waiting" 1 (List.length (waiting ilias));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "SQLite."));
   Alcotest.(check int) "answered" 0 (List.length (waiting ilias));
-  Alcotest.(check (list string)) "bob hears" [ "answered"; "message_posted" ]
+  Alcotest.(check (list string)) "bob hears" [ "message_posted"; "replied" ]
     (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox bob_c))));
   (* Refused: on the project log, or with nobody to ask. *)
   expect_api 400 (C.post bob_c "demo" Entry.Project Question "Anyone?");

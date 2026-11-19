@@ -461,19 +461,33 @@ let test_questions () =
   check "by the asker" "closed" (after ~resolves:true Decision "SQLite.");
   let owned = { asked with owner = bob } in
   check "by the task's owner" "closed" (after ~t:owned ~author:bob ~resolves:true Message "Settled: SQLite.");
-  check "not by the one asked" "error: only the asker or the task's owner can close its question"
-    (after ~t:owned ~author:ilias ~resolves:true Message "SQLite.");
+  check "by the one asked, in their own words" "closed" (after ~t:owned ~author:ilias ~resolves:true Message "SQLite, and 3 too.");
+  check "not by anyone else" "error: only the asker, those it waits on, or the task's owner can close its question"
+    (after ~author:bob ~resolves:true Message "SQLite.");
   check "nothing to close" "error: there is no open question to close" (after ~t:task ~resolves:true Note "x");
   (* A closed task's question is no longer open. *)
   check "closed task" "bob asked agent-1; turn agent-1"
     (Question.waiting_after ~sponsor ~closed:true asked (entry ~author:bob Question "Why?"));
-  (* The answered event goes to the asker when the turn comes back, or
-     someone else closes it; not for the asker's own moves. *)
+  (* The asker hears when the turn comes back (replied: still open), and
+     when someone else closes it (closed, with the choice picked); not of
+     its own moves. *)
   let st_asked = State.add st asked in
-  let answered ~actor after = recipients_of "answered" (Event.diff ~actor:(Some actor) st_asked (State.add st after)) in
-  Alcotest.(check (list string)) "replied" [ "agent-1" ] (answered ~actor:ilias replied);
-  Alcotest.(check (list string)) "closed by a choice" [ "agent-1" ] (answered ~actor:ilias task);
-  Alcotest.(check (list string)) "withdrawn" [] (answered ~actor:agent task)
+  let events ?entries ~actor after = Event.diff ?entries ~actor:(Some actor) st_asked (State.add st after) in
+  let names evs = List.map (fun (e : Event.t) -> Event.kind_name e.kind) evs in
+  Alcotest.(check (list string)) "replied" [ "agent-1" ] (recipients_of "replied" (events ~actor:ilias replied));
+  Alcotest.(check (list string)) "a reply does not close" [] (recipients_of "closed" (events ~actor:ilias replied));
+  let closed_by ?entries actor =
+    List.filter_map
+      (fun (e : Event.t) -> match e.kind with Event.Closed { by; choice; _ } -> Some (Option.map Handle.to_string by, choice) | _ -> None)
+      (events ?entries ~actor task)
+  in
+  Alcotest.(check (list (pair (option string) (option string))))
+    "closed by a choice" [ (Some "ilias", Some "SQLite") ]
+    (closed_by ~entries:[ (Entry.Task (id "a"), entry ~author:ilias Message " sqlite ") ] ilias);
+  Alcotest.(check (list (pair (option string) (option string))))
+    "closed in their own words" [ (Some "ilias", None) ]
+    (closed_by ~entries:[ (Entry.Task (id "a"), entry ~author:ilias ~resolves:true Message "Both.") ] ilias);
+  Alcotest.(check (list string)) "withdrawn" [] (names (events ~actor:agent task))
 
 let test_mentions () =
   let m s = List.map Handle.to_string (Handle.Set.elements (Entry.mentions s)) in

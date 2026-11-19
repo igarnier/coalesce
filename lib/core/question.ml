@@ -8,9 +8,11 @@
 
 (* A reply that is one of the question's choices (case and surrounding
    blanks aside). *)
-let is_choice (w : Task.waiting) body =
+let choice (w : Task.waiting) body =
   let norm s = String.lowercase_ascii (String.trim s) in
-  List.exists (fun c -> norm c = norm body) w.choices
+  List.find_opt (fun c -> norm c = norm body) w.choices
+
+let is_choice w body = Option.is_some (choice w body)
 
 (* Whom a new question by [e.author] waits on: the principals it mentions;
    otherwise the author's sponsor, when the author is an agent; otherwise
@@ -33,8 +35,8 @@ let ask ~sponsor t (e : Entry.t) =
 
     - No open question: a [question] opens one, waiting on {!addressees}.
     - An open question:
-      - an entry that [resolves] closes it, if its author asked it or owns
-        the task;
+      - an entry that [resolves] closes it, if its author asked it, is one
+        of those it waits on, or owns the task;
       - a [question] by the asker replaces it (the discussion goes on,
         with the new question and choices);
       - a [message] or [question] by one of those it waits on passes the
@@ -54,8 +56,8 @@ let waiting_after ?(sponsor = fun _ -> None) ?(closed = false) (t : Task.t) (e :
   | Some w ->
       let asker = Handle.equal e.author w.by and asked = Handle.Set.mem e.author w.on in
       if e.resolves then
-        if asker || Handle.equal e.author t.owner then Ok None
-        else Error (`Bad "only the asker or the task's owner can close its question")
+        if asker || asked || Handle.equal e.author t.owner then Ok None
+        else Error (`Bad "only the asker, those it waits on, or the task's owner can close its question")
       else (
         match e.kind with
         | Entry.Question when asker -> ask ~sponsor t e

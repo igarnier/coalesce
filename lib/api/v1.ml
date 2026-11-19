@@ -338,7 +338,10 @@ module Notification = struct
       | Task_done { task; owner } -> [ ("task", s task); ("owner", hs owner) ]
       | Task_cancelled { task; via } -> ("task", s task) :: Option.to_list (Option.map (fun v -> ("via", s v)) via)
       | Task_edited { task; fields } -> [ ("task", s task); ("fields", String.concat "," fields) ]
-      | Answered { task; by } -> ("task", s task) :: Option.to_list (Option.map (fun h -> ("author", hs h)) by)
+      | Replied { task; by } -> ("task", s task) :: Option.to_list (Option.map (fun h -> ("author", hs h)) by)
+      | Closed { task; by; choice } ->
+          (("task", s task) :: Option.to_list (Option.map (fun h -> ("author", hs h)) by))
+          @ Option.to_list (Option.map (fun c -> ("choice", c)) choice)
       | Owner_changed { task; previous; owner } ->
           [ ("task", s task); ("owner", hs owner) ]
           @ Option.to_list (Option.map (fun p -> ("previous", hs p)) previous)

@@ -228,13 +228,14 @@ let tools cfg : Mcp.tool list =
         in
         Mcp.ok
           (Printf.sprintf
-             "Asked on %s; it waits on %s. End your turn now: you will be resumed with each reply. Once you have what \
-              you need, close the question with resolve."
+             "Asked on %s; it waits on %s. End your turn now: you will be resumed with each reply (\"replied\": still \
+              open, nothing decided yet) and when it is closed (\"closed\": decided). Once you have what you need \
+              from replies, close the question with resolve."
              (id t) on));
     tool "resolve"
       "Close the open question on a task, once you have what you need: replies otherwise keep it open (a reply may \
-       be a question back to you; answer it with post, kind message). Only the question's asker or the task's owner \
-       can close it. Picking one of its choices closes it already."
+       be a question back to you; answer it with post, kind message). The question's asker, those it waits on, and \
+       the task's owner can close it. Picking one of its choices closes it already."
       ~required:[ "body" ]
       [ ("body", prop "Markdown: what was settled, in a sentence or two (posted as a decision)"); task_prop ]
       (fun args ->

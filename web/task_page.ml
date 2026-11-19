@@ -512,7 +512,7 @@ let open_question (c : V1.Context.t) =
 (* The asker and the task's owner may close it (from the composer). *)
 let can_close ~me (c : V1.Context.t) =
   match open_question c with
-  | Some w -> Handle.equal me w.by || Handle.equal me c.task.task.owner
+  | Some w -> Handle.equal me w.by || Handle.Set.mem me w.on || Handle.equal me c.task.task.owner
   | None -> false
 
 let answer_box ~me m (c : V1.Context.t) =

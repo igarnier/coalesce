@@ -44,7 +44,9 @@ type t = {
   sessions : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;
   in_flight : (string, unit) Hashtbl.t;  (** notifications being delivered *)
-  pending : (Id.t, string option Eio.Promise.u) Hashtbl.t;
+  pending : (Id.t, (string * bool) option Eio.Promise.u) Hashtbl.t;
+      (** permission questions waiting for their answer: the reply's body,
+          and whether it closed the question *)
       (** permission questions waiting for an answer, by task *)
   answered : (Id.t * string, unit) Hashtbl.t;
       (** (task, author) of an answer to a permission question, whose
@@ -88,7 +90,7 @@ let describe t (n : Notification.t) =
   let field k = List.assoc_opt k n.fields in
   let quote =
     match (n.kind, field "task", field "author") with
-    | ("message_posted" | "mentioned" | "answered"), Some task, Some author -> (
+    | ("message_posted" | "mentioned" | "replied" | "closed"), Some task, Some author -> (
         match latest_entry t (Id.of_string_exn task) author with
         | Some e -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" author (Entry.kind_to_string e.kind) e.body
         | None -> "")
@@ -423,7 +425,7 @@ let handle t (n : Notification.t) =
   let acks = [ n.id ] in
   match (n.kind, task) with
   | _, None -> ack t acks
-  | "answered", Some id when Hashtbl.mem t.pending id ->
+  | ("replied" | "closed"), Some id when Hashtbl.mem t.pending id ->
       (* The answer to a permission question: back to the agent, not as a
          prompt. *)
       let author = field "author" in
@@ -431,7 +433,7 @@ let handle t (n : Notification.t) =
         Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body)
       in
       Option.iter (fun a -> Hashtbl.replace t.answered (id, a) ()) author;
-      resolve_pending t id body;
+      resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
       ack t acks
   | "message_posted", Some id when (match field "author" with Some a -> Hashtbl.mem t.answered (id, a) | None -> false) ->
       Hashtbl.remove t.answered (id, Option.get (field "author"));
@@ -533,7 +535,7 @@ let ask_permission t ~sid (p : Acp.permission) =
               t.log (Printf.sprintf "%s: permission asked: %s" (Id.to_string s.task) p.title);
               match Eio.Promise.await promise with
               | None -> None
-              | Some answer -> (
+              | Some (answer, closed) -> (
                   let norm x = String.lowercase_ascii (String.trim x) in
                   match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
                   | Some (_, o) ->
@@ -542,9 +544,9 @@ let ask_permission t ~sid (p : Acp.permission) =
                       Some o.option_id
                   | None ->
                       (* Any other reply rejects, and the host, which asked,
-                         closes the question (§5.1). *)
+                         closes the question (§5.1), unless the reply did. *)
                       (match
-                         C.post ~resolve:true t.client t.config.project (Entry.Task s.task) Note
+                         C.post ~resolve:(not closed) t.client t.config.project (Entry.Task s.task) Note
                            "Permission rejected: the reply was not one of the choices."
                        with
                       | Ok _ -> ()

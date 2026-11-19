@@ -268,7 +268,9 @@ type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t li
 let set_sponsor t f = t.sponsor <- f
 
 let events_of_step t ~actor before after added =
-  Event.diff ~sponsor:t.sponsor ~actor before.state after.state
+  Event.diff ~sponsor:t.sponsor
+    ~entries:(List.map (fun { target; entry } -> (target, entry)) added)
+    ~actor before.state after.state
   @ List.concat_map (fun { target; entry } -> Event.of_entry ~sponsor:t.sponsor after.state target entry) added
 
 let actor_of_commit git commit =

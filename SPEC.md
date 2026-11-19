@@ -266,7 +266,7 @@ the store.
   part of the same discussion.
 - **Turns.** While a question is open, a `message` or `question` by one of
   the principals it waits on passes the turn to the asker (`turn = by`), and
-  the asker gets `answered` (§6.2); a `message` by the asker passes it back
+  the asker gets `replied` (§6.2); a `message` by the asker passes it back
   (`turn = on`). A `question` by the asker replaces the open one (new text,
   choices and addressees; the turn goes to them). At most one question is
   open on a task: a `question` by anyone else is rejected with `409`
@@ -275,12 +275,14 @@ the store.
 - **Closing.** A question is closed (`waiting` cleared) when:
   - one of those it waits on replies with a `message` that is one of its
     choices (case and surrounding blanks aside);
-  - its asker, or the task's owner, posts an entry with `resolve` (any
-    kind; stored as `resolves = true`; anyone else gets `400`, and so does
-    `resolve` with no open question);
+  - its asker, one of those it waits on, or the task's owner posts an
+    entry with `resolve` (any kind; stored as `resolves = true`; anyone
+    else gets `400`, and so does `resolve` with no open question). For one
+    of those asked, this is answering in their own words: the entry is the
+    decision, recorded as theirs;
   - the task is done or cancelled: a closed task's question is no longer
     open (a new question may be asked).
-  The asker gets `answered` when someone else closes it. Who else may
+  The asker gets `closed` when someone else closes it. Who else may
   close questions is left to a later rights model.
 - **Choices:** a question may suggest answers (`choices`: up to 10
   distinct one-line strings, at most 100 bytes each; only questions have
@@ -337,7 +339,8 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
 | `message_posted` | A `message` or `question` entry is posted on a task, or by an agent on the project log | Owner and watchers of the task, watchers of its ancestors (watching a task follows the conversation of its whole subtree), and the author's sponsor if the author is an agent; except those mentioned (they get `mentioned`) |
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
-| `answered` | The task's open question is replied to (the turn comes back to its asker) or closed by someone else (§5.1) | The asker. Field `author`: who replied |
+| `replied` | A reply to the task's open question passes the turn back to its asker; the question is still open and nothing is decided (§5.1) | The asker. Field `author`: who replied |
+| `closed` | Someone other than its asker closes the task's open question (§5.1) | The asker. Fields `author`: who closed it; `choice`: the choice picked, when the closing reply was one (otherwise the closing entry, by `author`, says what was decided) |
 | `store_invalid` | Invariants were found broken (§8.4) | Project admins |
 
 The principal who caused an event doesn't receive it, except for `task_ready`.
@@ -849,7 +852,7 @@ means the same thing to everyone:
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
-| `#/waiting` | the open questions whose turn is the caller's, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge (whose turn it is) in the tree and on their page. On the task page, an open question says who asked it, since when and whose turn it is; if it was asked of the caller, its choices are buttons, each posting that choice as the closing reply; its asker and the task's owner also get "Post and close" next to the composer's "Post" |
+| `#/waiting` | the open questions whose turn is the caller's, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge (whose turn it is) in the tree and on their page. On the task page, an open question says who asked it, since when and whose turn it is; if it was asked of the caller, its choices are buttons, each posting that choice as the closing reply; its asker, those it was asked of, and the task's owner also get "Post and close" next to the composer's "Post" |
 | `#/inbox` | the caller's notifications, all projects |
 
 - **Sign-in (temporary):** until web sessions exist (§1.2), the page asks for
@@ -1013,7 +1016,8 @@ instruction to work on it; questions and answers go through the board
   choices are the request's options (by name). The answer goes back to
   the agent as the option of that name (picking it closes the question);
   any other reply, a cancellation or the end of the session rejects, and
-  the host then closes the question with a note (`resolve`). The answer is not also delivered to
+  the host then closes the question with a note (`resolve`), unless the
+  reply closed it already. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`
   and `deny` answer at once. Requests for the coalesce tools themselves
   (titles starting with `mcp__coalesce__`) are always allowed: the tools
@@ -1089,7 +1093,7 @@ typed client.
   |---|---|---|
   | `context` | `task?` | the context bundle (§5.3) as markdown, artifacts inlined |
   | `post` | `kind` (note, decision, message, handoff), `body`, `task?` | appends an entry |
-  | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn, and to close it with `resolve` once settled |
+  | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn: it is resumed on `replied` (still open) and `closed` (decided), and closes the question itself with `resolve` once settled |
   | `resolve` | `body`, `task?` | closes the task's open question (§5.1) with a `decision` saying what was settled |
   | `create_subtask` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller |
   | `complete` | `task?`, `force?`, `reason?` | O7 |
