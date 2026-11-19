@@ -152,6 +152,43 @@ let delete c ~keep_volume id =
   let* status, text = request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") in
   if status = 204 || status = 200 || status = 404 then Ok () else Error (error_of status text)
 
+(** Follow the control plane's event stream (GET /v1/events) for the
+    sandboxes carrying [labels], calling [f] with each event's kind
+    ("snapshot", "synced", "start", "died", "remove", "update", …) until the
+    stream ends. Events carry the current record, but the reconciler only
+    uses them as wake-ups: it lists again. *)
+let events c ~labels f =
+  let query = String.concat "&" (List.map (fun (k, v) -> "label=" ^ enc (k ^ "=" ^ v)) labels) in
+  let uri = Uri.of_string (c.base ^ "/v1/events?" ^ query) in
+  let headers = Http.Header.of_list [ ("authorization", "Bearer " ^ c.token); ("accept", "text/event-stream") ] in
+  match
+    Eio.Switch.run @@ fun sw ->
+    let resp, body = Cohttp_eio.Client.call c.http ~sw ~headers `GET uri in
+    let status = Http.Status.to_int (Http.Response.status resp) in
+    if status <> 200 then Error (error_of status (Eio.Buf_read.(parse_exn take_all) body ~max_size:(1024 * 1024)))
+    else
+      let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
+      let rec loop () =
+        match Eio.Flow.single_read body buf with
+        | n ->
+            List.iter
+              (fun (e : Sse.event) ->
+                let kind =
+                  match json e.data with
+                  | Ok (`Assoc l) -> ( match List.assoc_opt "event" l with Some (`String k) -> k | _ -> "update")
+                  | _ -> "update"
+                in
+                f kind)
+              (Sse.feed decoder (Cstruct.to_string ~len:n buf));
+            loop ()
+        | exception End_of_file -> Ok ()
+      in
+      loop ()
+  with
+  | r -> r
+  | exception (Eio.Io _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
+  | exception (Unix.Unix_error _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
+
 (* ---------- Desired state ---------- *)
 
 type desired = Running | Suspended | Absent
@@ -416,6 +453,22 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ~sw ~clock ~clie
           Eio.Time.sleep clock 5.;
           poke ();
           follow ()
+        in
+        follow ());
+    (* The control plane's changes too (a sandbox that dies), when it
+       streams them; the timer covers those that do not. *)
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        let labels = [ (label_project, config.project); (label_principal, Handle.to_string me) ] in
+        let rec follow () =
+          match events control ~labels (fun _ -> poke ()) with
+          | Error e when String.starts_with ~prefix:"control plane: 404" e ->
+              log "the control plane has no event stream: relying on the timer";
+              `Stop_daemon
+          | r ->
+              (match r with Error e -> log e | Ok () -> ());
+              Eio.Time.sleep clock 5.;
+              poke ();
+              follow ()
         in
         follow ());
     Eio.Fiber.fork_daemon ~sw (fun () ->

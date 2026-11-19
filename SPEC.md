@@ -1022,9 +1022,10 @@ next step, after which the agent host runs its sessions there.
 - **Level-triggered:** a pass reads the board (the project's tasks) and the
   control plane (the sandboxes labelled `coalesce.project` = the project and
   `coalesce.principal` = the caller), and acts on the difference. A pass
-  runs at startup, after every revision of the project, and every
-  `--interval` seconds (default 30): a missed event delays convergence,
-  never loses it.
+  runs at startup, after every revision of the project, after every event
+  of the control plane's stream (`GET /v1/events`, filtered by those
+  labels; used as a wake-up only), and every `--interval` seconds (default
+  300): a missed event delays convergence, never loses it.
 - **Desired state** of a task's sandbox: *running* while the task is a
   ready leaf owned by the caller (`in_progress` included); *suspended*
   while its open question (§5.1) waits on someone other than the caller;

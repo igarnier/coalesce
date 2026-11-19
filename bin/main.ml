@@ -882,7 +882,7 @@ let agent_cmds =
            & info [ "allow-open-egress" ]
                ~doc:"Accept sandboxes whose network egress is open (not limited to an allow-list).")
        and+ interval =
-         Arg.(value & opt float 30. & info [ "interval" ] ~docv:"SECONDS" ~doc:"Seconds between passes without events.")
+         Arg.(value & opt float 300. & info [ "interval" ] ~docv:"SECONDS" ~doc:"Seconds between passes without events (a safety net: passes also follow the board's and the control plane's events).")
        and+ once = Arg.(value & flag & info [ "once" ] ~doc:"Run a single pass, then exit.")
        and+ dry_run = Arg.(value & flag & info [ "dry-run" ] ~doc:"Only say what a pass would do.") in
        run @@ fun () ->
