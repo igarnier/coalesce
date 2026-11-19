@@ -1031,6 +1031,16 @@ instruction to work on it; questions and answers go through the board
 - **Delivery:** one turn at a time per session; notifications arriving
   during a turn are delivered together as the next prompt. A notification
   is acknowledged once the turn that delivered it ends (at least once).
+  - **One answer, one delivery.** A reply to the agent's question, or its
+    closing, comes as `replied` or `closed` plus the entry's
+    `message_posted` (and `mentioned`), all from the same commit. Only the
+    first is delivered; it quotes the entry. The others are acknowledged.
+  - **A restart in a turn.** With sandboxes, the notifications a turn
+    delivers are recorded with its prompt in flight (*Sessions in
+    sandboxes*). If the host restarts during that turn, the new host does
+    not deliver them again. It acknowledges them when that turn ends, and
+    handles them again only if the turn was lost (another agent, or the
+    timeout).
 - **Integration:** after each turn the host looks at the session's task.
   Once it is done (`eff = done`, including through subtasks), the host
   commits whatever is left in the worktree on `coalesce/<task>`, under the

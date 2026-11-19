@@ -352,7 +352,7 @@ let test_host_resume ~resume () =
    ends its session. *)
 let test_host ~mcp () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let config, _, has = fake_host ~tmp ~mcp () in
+  let config, lines, has = fake_host ~tmp ~mcp () in
   let repo = Option.get config.repo in
   let sh cmd = if Sys.command cmd <> 0 then Alcotest.failf "failed: %s" cmd in
   Eio.Switch.run @@ fun sw ->
@@ -389,6 +389,15 @@ let test_host ~mcp () =
   eventually "the agent got the permission" (fun () -> has "permission selected allow-once");
   eventually "the agent completes the task" (fun () -> status admin a = "done");
   Alcotest.(check bool) "the answer is not a prompt" false (has "Allow once");
+  (* Its reply and its message are one answer (two notifications of one
+     commit): quoted once. *)
+  let occurrences sub l =
+    let n = String.length sub in
+    let rec go i acc = if i + n > String.length l then acc else go (i + 1) (if String.sub l i n = sub then acc + 1 else acc) in
+    go 0 0
+  in
+  Alcotest.(check int) "the reply delivered once" 1
+    (List.fold_left (fun acc l -> if contains l "prompt fake-" then acc + occurrences "Blue." l else acc) 0 (lines ()));
   Alcotest.(check bool) "the answer was quoted" true (has "Blue.");
   (* The work left in the worktree is committed on the task's branch,
      linked from the task, with a note on how to merge it. *)

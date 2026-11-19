@@ -31,7 +31,12 @@ type sandboxes = {
 
 (* That state, per task. [prompt]: the id (JSON text) of the session/prompt
    in flight. *)
-type agent_state = { channel : string; session : string; prompt : string option }
+type agent_state = {
+  channel : string;
+  session : string;
+  prompt : string option;
+  acks : string list;  (** the notifications the prompt in flight delivers *)
+}
 
 type config = {
   project : string;
@@ -89,7 +94,14 @@ type t = {
   sessions : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
   in_flight : (string, Notification.t) Hashtbl.t;  (** notifications being delivered *)
-  held : (string, unit) Hashtbl.t;
+  mutable held : string list;
+  answers : (string * Id.t, unit) Hashtbl.t;
+      (** (commit, task) of a reply to, or the closing of, the agent's
+          question: that entry's message_posted or mentioned (same commit)
+          is the same answer, not delivered again *)
+  delivered : (string, Id.t) Hashtbl.t;
+      (** notifications (and their task) that a turn an earlier run left
+          running delivered: not handled again while it may still end *)
       (** notifications (in [in_flight]) for a task without an agent now (its
           sandbox suspended or not yet running): handled again later *)
   pending : (Id.t, (string * bool) option Eio.Promise.u) Hashtbl.t;
@@ -107,6 +119,13 @@ type t = {
 
 let sid_key (l : link) sid = l.conn ^ "\n" ^ sid
 
+(* Held notifications keep their order. *)
+let hold t id = if not (List.mem id t.held) then t.held <- id :: t.held
+
+(* A notification id is <commit>-<index>: the events of one revision share
+   the commit. *)
+let commit_of id = match String.rindex_opt id '-' with Some i -> String.sub id 0 i | None -> id
+
 (* ---------- State across runs (with sandboxes) ---------- *)
 
 let load_state file =
@@ -117,7 +136,16 @@ let load_state file =
         (fun (id, v) ->
           let str k = match v with `Assoc l -> ( match List.assoc_opt k l with Some (`String s) -> Some s | _ -> None) | _ -> None in
           match (Id.of_string id, str "channel", str "session") with
-          | Ok id, Some channel, Some session -> Hashtbl.replace tbl id { channel; session; prompt = str "prompt" }
+          | Ok id, Some channel, Some session ->
+              let acks =
+                match v with
+                | `Assoc l -> (
+                    match List.assoc_opt "acks" l with
+                    | Some (`List a) -> List.filter_map (function `String s -> Some s | _ -> None) a
+                    | _ -> [])
+                | _ -> []
+              in
+              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks }
           | _ -> ())
         tasks
   | _ -> ()
@@ -135,7 +163,8 @@ let save_state t =
                ( Id.to_string id,
                  `Assoc
                    ([ ("channel", `String a.channel); ("session", `String a.session) ]
-                   @ match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> []) )
+                   @ (match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> [])
+                   @ if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ]) )
                :: acc)
              t.state [])
       in
@@ -154,12 +183,25 @@ let set_state t task f =
     save_state t
   end
 
+let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
+let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
+let ack t ids = if ids <> [] then ignore (errors t "ack" (C.ack t.client (`Ids ids)))
+
+(* The notifications the turn an earlier run left running on [task]
+   delivered: acknowledged once it ends ([~ended:true]), or handled again
+   when it was lost. *)
+let settle_delivered t task ~ended =
+  let ids = Hashtbl.fold (fun id task' acc -> if Id.equal task task' then id :: acc else acc) t.delivered [] in
+  List.iter (Hashtbl.remove t.delivered) ids;
+  if ended then ack t ids
+
 (* The turn an earlier run left running on [task], if any: done once its
    stale response comes, or the agent goes. *)
 let stale_turn t task =
   Hashtbl.fold (fun _ (task', p, _) acc -> if Id.equal task task' then Some p else acc) t.stale None
 
 let end_stale t task =
+  settle_delivered t task ~ended:false;
   Hashtbl.filter_map_inplace
     (fun _ ((task', p, u) as e) ->
       if Id.equal task task' then (
@@ -168,9 +210,6 @@ let end_stale t task =
       else Some e)
     t.stale
 
-let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
-let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
-let ack t ids = if ids <> [] then ignore (errors t "ack" (C.ack t.client (`Ids ids)))
 
 (* ---------- Prompts ---------- *)
 
@@ -309,7 +348,7 @@ let run_session t s =
       (* The agent is gone (its sandbox stopped or was suspended): what was
          queued is not delivered: held, it is handled again later, which
          resumes the task with a new agent. *)
-      List.iter (fun i -> List.iter (fun id -> Hashtbl.replace t.held id ()) i.acks) items;
+      List.iter (fun i -> List.iter (fun id -> hold t id) i.acks) items;
       forget_session t s;
       t.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
     end
@@ -320,12 +359,12 @@ let run_session t s =
     (* While a turn runs, its sandbox is not suspended (the agent may be
        waiting for a permission). *)
     Hashtbl.replace t.busy s.task ();
-    let on_id id = set_state t s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id) })) in
+    let on_id id = set_state t s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
     | stop -> t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop)
     | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message));
     Hashtbl.remove t.busy s.task;
-    set_state t s.task (Option.map (fun a -> { a with prompt = None }));
+    set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     save_transcript t s;
     ack t acks;
     List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
@@ -362,7 +401,7 @@ let run_session t s =
       | Error `Timeout -> t.log (Printf.sprintf "%s: that turn did not end; going on" (Id.to_string s.task)));
       end_stale t s.task;
       Hashtbl.remove t.busy s.task;
-      set_state t s.task (Option.map (fun a -> { a with prompt = None }));
+      set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
       save_transcript t s;
       let finished =
         match errors t "task" (C.task t.client t.config.project s.task) with
@@ -392,7 +431,7 @@ let register t link task sid ~transcript =
      channel stays recorded. *)
   set_state t task (function
     | Some a when a.channel = link.conn && a.session = sid -> Some a
-    | _ -> Some { channel = link.conn; session = sid; prompt = None });
+    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = [] });
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
@@ -476,7 +515,7 @@ let start_session t task ~acks =
             ack t acks
         | _, None ->
             t.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
-            List.iter (fun id -> Hashtbl.replace t.held id ()) acks
+            List.iter (fun id -> hold t id) acks
         | Ok cwd, Some link -> (
             match open_session t link task ~cwd with
             | None -> ack t acks
@@ -507,7 +546,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       (* No agent now (its sandbox is not running): the notifications stay
          in the inbox for a later look. *)
       t.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
-      List.iter (fun id -> Hashtbl.replace t.held id ()) acks;
+      List.iter (fun id -> hold t id) acks;
       None
   | Ok cwd, Some link -> (
       let transcript sid =
@@ -634,8 +673,14 @@ let handle t (n : Notification.t) =
   let me = Handle.to_string t.me.handle in
   let task = Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)) in
   let acks = [ n.id ] in
+  (match (n.kind, task) with
+  | ("replied" | "closed"), Some id -> Hashtbl.replace t.answers (commit_of n.id, id) ()
+  | _ -> ());
   match (n.kind, task) with
   | _, None -> ack t acks
+  | ("message_posted" | "mentioned"), Some id when Hashtbl.mem t.answers (commit_of n.id, id) ->
+      (* The entry that answered: delivered with the reply or closing. *)
+      ack t acks
   | ("replied" | "closed"), Some id when Hashtbl.mem t.pending id ->
       (* The answer to a permission question: back to the agent, not as a
          prompt. *)
@@ -827,7 +872,9 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       sessions;
       by_sid;
       in_flight = Hashtbl.create 16;
-      held = Hashtbl.create 8;
+      held = [];
+      delivered = Hashtbl.create 4;
+      answers = Hashtbl.create 8;
       pending = Hashtbl.create 4;
       answered = Hashtbl.create 4;
       mcp_servers;
@@ -916,11 +963,12 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       (* The turns an earlier run left running: their responses will come
          to us, as stale ones (perhaps as soon as we attach). *)
       Hashtbl.iter
-        (fun task a ->
+        (fun task (a : agent_state) ->
           Option.iter
             (fun prompt ->
               let p, u = Eio.Promise.create () in
-              Hashtbl.replace t.stale prompt (task, p, u))
+              Hashtbl.replace t.stale prompt (task, p, u);
+              List.iter (fun id -> Hashtbl.replace t.delivered id task) a.acks)
             a.prompt)
         t.state;
       let on_stale ~task id (msg : Yojson.Safe.t) =
@@ -935,6 +983,7 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
               | _ -> "?"
             in
             log (Printf.sprintf "%s: the turn an earlier run started ended (%s)" (Id.to_string task) stop);
+            settle_delivered t task ~ended:true;
             if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u ();
             Hashtbl.remove t.stale (Yojson.Safe.to_string id)
         | None -> log (Printf.sprintf "%s: response to unknown request %s" (Id.to_string task) (Yojson.Safe.to_string id))
@@ -1052,8 +1101,8 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec retry () =
         Eio.Time.sleep clock 15.;
-        let ids = Hashtbl.fold (fun id () acc -> id :: acc) t.held [] in
-        Hashtbl.reset t.held;
+        let ids = List.rev t.held in
+        t.held <- [];
         List.iter (fun id -> Option.iter (handle t) (Hashtbl.find_opt t.in_flight id)) (List.rev ids);
         retry ()
       in
@@ -1067,14 +1116,14 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
     | Ok l ->
         List.iter
           (fun (n : Notification.t) ->
-            if not (Hashtbl.mem t.in_flight n.id) then begin
+            if not (Hashtbl.mem t.in_flight n.id || Hashtbl.mem t.delivered n.id) then begin
               Hashtbl.replace t.in_flight n.id n;
               handle t n
             end)
           l;
         (* Everything still in the inbox is being delivered: wait for new
            ones without spinning. *)
-        if l <> [] && List.for_all (fun (n : Notification.t) -> Hashtbl.mem t.in_flight n.id) l then
+        if l <> [] && List.for_all (fun (n : Notification.t) -> Hashtbl.mem t.in_flight n.id || Hashtbl.mem t.delivered n.id) l then
           Eio.Time.sleep clock 1.;
         loop 1.
   in
