@@ -931,6 +931,13 @@ let agent_cmds =
                   {
                     control = Coalesce_agent.Sandbox.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
                     spec = sandbox_options ~project:p ~relay:true;
+                    state_file =
+                      Filename.concat
+                        (match Sys.getenv_opt "XDG_STATE_HOME" with
+                        | Some d when d <> "" -> d
+                        | _ -> Filename.concat (Sys.getenv "HOME") ".local/state")
+                        (* One per server, principal (token) and project. *)
+                        (Printf.sprintf "coalesce/host-%s-%s.json" (Digest.to_hex (Digest.string (server ^ "\n" ^ token))) p);
                   }
               else None);
            repo;

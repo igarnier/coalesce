@@ -475,7 +475,8 @@ type relay_agent = {
   kill : unit -> unit;
   channel : string;
   mutable seq : int;
-  mutable last_host : int;
+  mutable epoch : int;
+  mutable last_host : int;  (** within [epoch] *)
 }
 
 let with_control ?(egress = "allowlist") ?(announce = true) ?agent f =
@@ -515,6 +516,7 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent f =
             kill = (fun () -> try Eio.Process.signal proc Sys.sigkill with _ -> ());
             channel = Printf.sprintf "channel-%s-%d" id (Random.int 1_000_000);
             seq = 0;
+            epoch = 0;
             last_host = 0;
           }
         in
@@ -621,6 +623,12 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent f =
           | None -> respond 426 None
           | Some key ->
               let a = spawn id in
+              (* A new host (higher epoch) numbers its frames again. *)
+              (match Option.bind (Uri.get_query_param uri "epoch") int_of_string_opt with
+              | Some e when e > a.epoch ->
+                  a.epoch <- e;
+                  a.last_host <- 0
+              | _ -> ());
               `Expert
                 ( Http.Response.make ~status:`Switching_protocols
                     ~headers:
@@ -748,7 +756,7 @@ let test_host_sandboxes () =
   let base, _, has = fake_host ~tmp () in
   let agent = (base.argv, base.env) in
   with_control ~agent @@ fun fake control ->
-  let config = { base with sandboxes = Some { control; spec = sandbox_config }; repo = None } in
+  let config = { base with sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json" }; repo = None } in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop;
@@ -779,6 +787,49 @@ let test_host_sandboxes () =
   eventually "removed once the session closed" (fun () -> not (List.mem_assoc key fake.sandboxes));
   Alcotest.(check int) "two sessions" 2 (List.length (List.filter (fun l -> contains l "session fake-" && contains l "in /workspace") (read_lines (List.assoc "FAKE_ACP_LOG" base.env))));
   Eio.Promise.resolve stopper ()
+
+
+(* A host restarted in the middle of a turn (SPEC §10.4, Sessions in
+   sandboxes): the new host finds the session still live in the same agent
+   (no session/load, no new session), sends no prompt while the turn runs,
+   and takes its end from the stale response to the earlier host's prompt;
+   the agent's tool calls meanwhile reach it. *)
+let test_host_sandboxes_restart () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, has = fake_host ~tmp () in
+  let agent = (base.argv, ("FAKE_ACP_SLOW", "4") :: base.env) in
+  with_control ~agent @@ fun fake control ->
+  let config =
+    {
+      base with
+      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json" };
+      repo = None;
+      permissions = `Allow;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a in
+  eventually "the agent's question" (fun () -> has "begin");
+  eventually "suspended while it waits" (fun () -> not (List.mem_assoc key fake.sandboxes));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  eventually "the slow turn started" (fun () -> has "slow turn");
+  (* The host goes, the agent stays in its turn; another host comes. *)
+  Eio.Promise.resolve stopper1 ();
+  Eio.Time.sleep (clock ()) 0.5;
+  let prompts () = List.length (List.filter (fun l -> contains l "prompt fake-") (lines ())) in
+  let before = prompts () in
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  eventually "the agent completes the task" (fun () -> status admin a = "done");
+  eventually "removed once the session closed" (fun () -> not (List.mem_assoc key fake.sandboxes));
+  Alcotest.(check int) "no prompt meanwhile" before (prompts ());
+  Alcotest.(check bool) "no session/load" false (has "load fake-");
+  Alcotest.(check int) "no third session" 2
+    (List.length (List.filter (fun l -> contains l "session fake-" && contains l "in /workspace") (lines ())));
+  Eio.Promise.resolve stopper2 ()
 
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the
@@ -999,6 +1050,10 @@ let () =
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
-      ("host in sandboxes", [ Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes ]);
+      ( "host in sandboxes",
+        [
+          Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
+          Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
+        ] );
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

@@ -35,6 +35,32 @@ let contains s sub =
 
 let next_id = ref 1000
 
+(* Lines from stdin, with an optional deadline (a real agent keeps reading
+   while it works: a host may attach and send requests meanwhile). *)
+let inbuf = Buffer.create 4096
+
+let rec read_line ?deadline () =
+  let contents = Buffer.contents inbuf in
+  match String.index_opt contents '\n' with
+  | Some i ->
+      Buffer.clear inbuf;
+      Buffer.add_string inbuf (String.sub contents (i + 1) (String.length contents - i - 1));
+      Some (String.sub contents 0 i)
+  | None -> (
+      let timeout = match deadline with Some d -> Float.max 0. (d -. Unix.gettimeofday ()) | None -> -1. in
+      match Unix.select [ Unix.stdin ] [] [] timeout with
+      | [], _, _ -> None
+      | _ ->
+          let b = Bytes.create 65536 in
+          let n = Unix.read Unix.stdin b 0 65536 in
+          if n = 0 then raise End_of_file;
+          Buffer.add_subbytes inbuf b 0 n;
+          read_line ?deadline ())
+
+(* Handling of a message from the client, set below: also used for what
+   comes while the agent waits or works. *)
+let dispatch : (Yojson.Safe.t -> unit) ref = ref (fun _ -> ())
+
 (* Send a request to the client and wait for its response, logging what
    arrives meanwhile. *)
 let call_client meth params =
@@ -42,9 +68,12 @@ let call_client meth params =
   let id = !next_id in
   send (`Assoc [ ("jsonrpc", `String "2.0"); ("id", `Int id); ("method", `String meth); ("params", params) ]);
   let rec wait () =
-    let j = Yojson.Safe.from_string (input_line stdin) in
-    match member "id" j with
-    | Some (`Int i) when i = id -> j
+    let j = Yojson.Safe.from_string (Option.get (read_line ())) in
+    match (member "id" j, member "method" j) with
+    | Some (`Int i), None when i = id -> j
+    | _, Some _ ->
+        !dispatch j;
+        wait ()
     | _ ->
         log "while waiting: %s" (Yojson.Safe.to_string j);
         wait ()
@@ -178,9 +207,7 @@ let () =
   in
   log "coalesce env: %s" (if coalesce_vars = [] then "none" else String.concat " " (List.sort compare coalesce_vars));
   try
-    while true do
-      let line = input_line stdin in
-      let j = Yojson.Safe.from_string line in
+    let handle j =
       let id = Option.value (member "id" j) ~default:`Null in
       let params = Option.value (member "params" j) ~default:`Null in
       match str (member "method" j) with
@@ -237,6 +264,21 @@ let () =
           if contains text "Stop working" then tool sid "post" (`Assoc [ ("kind", `String "handoff"); ("body", `String "Stopped.") ])
           else if contains text "Begin." then tool ~replay:true sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
           else if contains text "wrote (message)" then begin
+            (* FAKE_ACP_SLOW: a long turn (seconds), e.g. to restart the
+               host in the middle of it. *)
+            (match Option.bind (Sys.getenv_opt "FAKE_ACP_SLOW") float_of_string_opt with
+            | Some secs ->
+                log "slow turn";
+                let deadline = Unix.gettimeofday () +. secs in
+                let rec work () =
+                  match read_line ~deadline () with
+                  | Some l ->
+                      !dispatch (Yojson.Safe.from_string l);
+                      work ()
+                  | None -> ()
+                in
+                work ()
+            | None -> ());
             log "permission %s" (request_permission sid "git commit -m work");
             (match Hashtbl.find_opt cwds sid with
             | Some dir -> (
@@ -248,5 +290,9 @@ let () =
           respond id (`Assoc [ ("stopReason", `String "end_turn") ])
       | "session/cancel" -> log "cancel %s" (str (member "sessionId" params))
       | m -> log "unexpected %s" m
+    in
+    dispatch := handle;
+    while true do
+      handle (Yojson.Safe.from_string (Option.get (read_line ())))
     done
   with End_of_file -> ()

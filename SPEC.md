@@ -1184,6 +1184,21 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     log.
   - A restarted host reattaches with a higher epoch, which takes over from
     the earlier host's connection.
+- **A restart of the host in the middle of a turn:** the agent carries on,
+  but the new host does not know it, since ACP cannot tell. So the host
+  keeps a state file (in `$XDG_STATE_HOME/coalesce/`, one per server,
+  principal and project) holding, for each task, the relay's channel, the
+  session, and the id of the `session/prompt` in flight.
+  - On the next run, a task whose agent is reached on the same channel
+    still holds its session: it is registered as it is, without
+    `session/load` or a new session.
+  - If its prompt was in flight, nothing is prompted, and the sandbox is
+    not suspended, until that turn ends. The end comes as the response to
+    the earlier host's prompt, an id of an earlier epoch, which the relay
+    delivers to the new host. It also ends if the agent goes, or after 30
+    minutes.
+  - Then the session goes on as after any turn.
+  - Another channel means another agent: the recorded turn is over.
 - **Working directory:** `/workspace`, the sandbox's workspace volume.
   - Nothing is cloned into it yet.
   - The work is not exported when the task is done: a note says it stays

@@ -21,7 +21,17 @@ module C = Coalesce_client.Client
 (** Sessions in sandboxes (SPEC §10.4, Sandboxes): each task's agent runs
     in its own relay-mode sandbox on [control], reached over the attach
     transport; the host keeps the sandboxes too ([spec]). *)
-type sandboxes = { control : Sandbox.control; spec : Sandbox.config }
+type sandboxes = {
+  control : Sandbox.control;
+  spec : Sandbox.config;
+  state_file : string;
+      (** where the host keeps, per task, its agent's channel, session and
+          prompt in flight, for its next run (a restart while a turn runs) *)
+}
+
+(* That state, per task. [prompt]: the id (JSON text) of the session/prompt
+   in flight. *)
+type agent_state = { channel : string; session : string; prompt : string option }
 
 type config = {
   project : string;
@@ -69,6 +79,11 @@ type t = {
       (** the agent connection for a task's session: the local agent, or
           its sandbox's (attached on demand) *)
   busy : (Id.t, unit) Hashtbl.t;  (** tasks whose session is in a turn *)
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  state : (Id.t, agent_state) Hashtbl.t;  (** with sandboxes: see {!sandboxes} *)
+  stale : (string, Id.t * unit Eio.Promise.t * unit Eio.Promise.u) Hashtbl.t;
+      (** turns an earlier run of the host started and did not see end, by
+          prompt id: resolved when their response comes (as stale) *)
   mutable poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   sessions : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
@@ -90,6 +105,67 @@ type t = {
 }
 
 let sid_key (l : link) sid = l.conn ^ "\n" ^ sid
+
+(* ---------- State across runs (with sandboxes) ---------- *)
+
+let load_state file =
+  let tbl = Hashtbl.create 8 in
+  (match Yojson.Safe.from_file file with
+  | `Assoc tasks ->
+      List.iter
+        (fun (id, v) ->
+          let str k = match v with `Assoc l -> ( match List.assoc_opt k l with Some (`String s) -> Some s | _ -> None) | _ -> None in
+          match (Id.of_string id, str "channel", str "session") with
+          | Ok id, Some channel, Some session -> Hashtbl.replace tbl id { channel; session; prompt = str "prompt" }
+          | _ -> ())
+        tasks
+  | _ -> ()
+  | exception (Sys_error _ | Yojson.Json_error _) -> ());
+  tbl
+
+let save_state t =
+  match t.config.sandboxes with
+  | None -> ()
+  | Some sb -> (
+      let json =
+        `Assoc
+          (Hashtbl.fold
+             (fun id a acc ->
+               ( Id.to_string id,
+                 `Assoc
+                   ([ ("channel", `String a.channel); ("session", `String a.session) ]
+                   @ match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> []) )
+               :: acc)
+             t.state [])
+      in
+      let tmp = sb.state_file ^ ".tmp" in
+      try
+        (try Sys.mkdir (Filename.dirname sb.state_file) 0o700 with Sys_error _ -> ());
+        Yojson.Safe.to_file tmp json;
+        Sys.rename tmp sb.state_file
+      with Sys_error e -> t.log ("saving the host's state: " ^ e))
+
+let set_state t task f =
+  if t.config.sandboxes <> None then begin
+    (match f (Hashtbl.find_opt t.state task) with
+    | Some a -> Hashtbl.replace t.state task a
+    | None -> Hashtbl.remove t.state task);
+    save_state t
+  end
+
+(* The turn an earlier run left running on [task], if any: done once its
+   stale response comes, or the agent goes. *)
+let stale_turn t task =
+  Hashtbl.fold (fun _ (task', p, _) acc -> if Id.equal task task' then Some p else acc) t.stale None
+
+let end_stale t task =
+  Hashtbl.filter_map_inplace
+    (fun _ ((task', p, u) as e) ->
+      if Id.equal task task' then (
+        if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u ();
+        None)
+      else Some e)
+    t.stale
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
@@ -217,8 +293,11 @@ let integrate t s (v : Task_view.t) =
 let forget_session t s =
   Hashtbl.remove t.sessions s.task;
   Hashtbl.remove t.by_sid (sid_key s.link s.sid);
+  set_state t s.task (fun _ -> None);
   (* Its sandbox may go now. *)
   t.poke ()
+
+let stale_timeout = 1800.
 
 let run_session t s =
   let rec loop () =
@@ -240,10 +319,12 @@ let run_session t s =
     (* While a turn runs, its sandbox is not suspended (the agent may be
        waiting for a permission). *)
     Hashtbl.replace t.busy s.task ();
-    (match Acp.prompt s.link.acp ~session:s.sid text with
+    let on_id id = set_state t s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id) })) in
+    (match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
     | stop -> t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop)
     | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message));
     Hashtbl.remove t.busy s.task;
+    set_state t s.task (Option.map (fun a -> { a with prompt = None }));
     save_transcript t s;
     ack t acks;
     List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
@@ -267,7 +348,33 @@ let run_session t s =
     end
     else loop ()
   in
-  loop ()
+  (* A turn an earlier run of the host started and did not see end: the
+     agent is still in it. Nothing is prompted until it ends (its response
+     comes, as stale) or the agent goes; at most [stale_timeout]. *)
+  match stale_turn t s.task with
+  | None -> loop ()
+  | Some ended ->
+      t.log (Printf.sprintf "%s: waiting for the turn an earlier run started" (Id.to_string s.task));
+      Hashtbl.replace t.busy s.task ();
+      (match Eio.Time.with_timeout t.clock stale_timeout (fun () -> Ok (Eio.Promise.await ended)) with
+      | Ok () -> ()
+      | Error `Timeout -> t.log (Printf.sprintf "%s: that turn did not end; going on" (Id.to_string s.task)));
+      end_stale t s.task;
+      Hashtbl.remove t.busy s.task;
+      set_state t s.task (Option.map (fun a -> { a with prompt = None }));
+      save_transcript t s;
+      let finished =
+        match errors t "task" (C.task t.client t.config.project s.task) with
+        | Some v when v.effective_status = Eff.Done ->
+            integrate t s v;
+            true
+        | _ -> false
+      in
+      if finished then begin
+        forget_session t s;
+        t.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
+      end
+      else loop ()
 
 let enqueue s item = Eio.Stream.add s.queue item
 
@@ -280,6 +387,11 @@ let register t link task sid ~transcript =
   Buffer.add_string s.transcript transcript;
   Hashtbl.replace t.sessions task s;
   Hashtbl.replace t.by_sid (sid_key link sid) s;
+  (* Recorded for a later run; a prompt in flight on this same session and
+     channel stays recorded. *)
+  set_state t task (function
+    | Some a when a.channel = link.conn && a.session = sid -> Some a
+    | _ -> Some { channel = link.conn; session = sid; prompt = None });
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
@@ -401,9 +513,20 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | Ok s -> s
         | Error _ -> ""
       in
+      (* The same agent, still holding the session (a restart of the host,
+         not of its sandbox): nothing to load. *)
+      let live =
+        match (previous, Hashtbl.find_opt t.state task) with
+        | Some sid, Some a when a.channel = link.conn && a.session = sid -> Some sid
+        | _ -> None
+      in
       let loaded =
-        match previous with
-        | Some sid when link.load_session -> (
+        match (previous, live) with
+        | _, Some sid ->
+            t.log (Printf.sprintf "%s: session %s still live in its agent" (Id.to_string task) sid);
+            register_mcp t task;
+            Some (register t link task sid ~transcript:(transcript sid))
+        | Some sid, None when link.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
             match Acp.load_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~session:sid ~cwd with
@@ -413,7 +536,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
             | exception e ->
                 fail_session t task "session/load" e;
                 None)
-        | _ -> None
+        | _, None -> None
       in
       let session, fresh =
         match loaded with
@@ -439,8 +562,11 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           let waiting =
             match v.task.waiting with Some w -> Handle.equal w.by t.me.handle && w.turn = Task.On | None -> false
           in
+          (* In a turn an earlier run started: it carries on by itself. *)
+          let in_turn = (not fresh) && stale_turn t task <> None in
           (match prompt with
           | Some p -> enqueue s { text = restart ^ "\n\n" ^ p; acks; close = false }
+          | None when in_turn -> ack t acks
           | None when fresh || not waiting ->
               enqueue s { text = restart ^ (if fresh then "" else " Continue where you left off."); acks; close = false }
           | None -> ack t acks);
@@ -672,6 +798,9 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       me;
       link_for = (fun _ -> None);
       busy = Hashtbl.create 8;
+      clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+      state = (match config.sandboxes with Some sb -> load_state sb.state_file | None -> Hashtbl.create 1);
+      stale = Hashtbl.create 4;
       poke = ignore;
       sessions;
       by_sid;
@@ -759,6 +888,32 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
           `Stop_daemon);
       (* Higher than any earlier host's: milliseconds. *)
       let epoch = int_of_float (Unix.gettimeofday () *. 1000.) in
+      (* The turns an earlier run left running: their responses will come
+         to us, as stale ones (perhaps as soon as we attach). *)
+      Hashtbl.iter
+        (fun task a ->
+          Option.iter
+            (fun prompt ->
+              let p, u = Eio.Promise.create () in
+              Hashtbl.replace t.stale prompt (task, p, u))
+            a.prompt)
+        t.state;
+      let on_stale ~task id (msg : Yojson.Safe.t) =
+        match Hashtbl.find_opt t.stale (Yojson.Safe.to_string id) with
+        | Some (_, p, u) ->
+            let stop =
+              match msg with
+              | `Assoc l -> (
+                  match List.assoc_opt "result" l with
+                  | Some (`Assoc r) -> ( match List.assoc_opt "stopReason" r with Some (`String s) -> s | _ -> "?")
+                  | _ -> "failed")
+              | _ -> "?"
+            in
+            log (Printf.sprintf "%s: the turn an earlier run started ended (%s)" (Id.to_string task) stop);
+            if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u ();
+            Hashtbl.remove t.stale (Yojson.Safe.to_string id)
+        | None -> log (Printf.sprintf "%s: response to unknown request %s" (Id.to_string task) (Yojson.Safe.to_string id))
+      in
       let links : (Id.t, link) Hashtbl.t = Hashtbl.create 8 in
       let labels task =
         [
@@ -804,9 +959,14 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                 None
             | Ok a -> (
                 let conn = Option.value (Attach.channel a) ~default:(random_hex 16) in
+                (* Another agent than the one an earlier run left in a turn:
+                   that turn is over. *)
+                (match Hashtbl.find_opt t.state task with
+                | Some st when st.channel <> conn -> end_stale t task
+                | _ -> ());
                 register_mcp t task;
                 let acp =
-                  Acp.over ~id_prefix:(string_of_int epoch) ~sw ~send:(Attach.send a)
+                  Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send:(Attach.send a)
                     ~receive:(fun () -> Attach.receive a)
                     ~on_update:(on_update ~conn) ~on_permission:(on_permission ~conn)
                     ~on_mcp:(on_mcp mcp_servers ~conn)
@@ -833,6 +993,7 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                           | Attach.Lost why -> why
                         in
                         link.alive <- false;
+                        end_stale t task;
                         (match Hashtbl.find_opt links task with Some l when l == link -> Hashtbl.remove links task | _ -> ());
                         log (Printf.sprintf "%s: %s" (Id.to_string task) why);
                         (* Wake its session, which then ends. *)

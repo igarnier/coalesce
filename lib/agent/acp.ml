@@ -31,6 +31,9 @@ type t = {
   on_update : session:string -> update -> unit;
   on_permission : session:string -> permission -> string option;
   mcp_active : (string, unit) Hashtbl.t;  (** active (serverId, requestId) *)
+  on_stale : (json -> json -> unit) option;
+      (** a response to a request that is not this client's (its id, the
+          message): an earlier host's, on an attach channel *)
   on_mcp : server:string -> json -> [ `Reply of json | `No_reply | `No_server | `Failed of string ];
       (** an MCP message for the client's server [server] (MCP over ACP):
           the MCP reply, if any *)
@@ -53,11 +56,13 @@ let respond_error t id code message =
          ("error", `Assoc [ ("code", `Int code); ("message", `String message) ]);
        ])
 
-(** Send a request and wait for its result. *)
-let request t meth params =
+(** Send a request and wait for its result. [on_id] learns its id before
+    it is sent. *)
+let request ?(on_id = ignore) t meth params =
   let n = t.next_id in
   t.next_id <- n + 1;
   let id = match t.id_prefix with Some p -> `String (Printf.sprintf "%s:%d" p n) | None -> `Int n in
+  on_id id;
   let p, r = Eio.Promise.create () in
   Hashtbl.replace t.pending (Yojson.Safe.to_string id) r;
   send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("method", `String meth); ("params", params) ]);
@@ -160,7 +165,12 @@ let dispatch t ~sw (j : json) =
       | Some ((`Int _ | `String _) as id), None -> (
           let id = Yojson.Safe.to_string id in
           match Hashtbl.find_opt t.pending id with
-          | None -> t.log (Printf.sprintf "response to unknown request %s" id)
+          | None -> (
+              (* Not ours: an earlier host's (another epoch), on an attach
+                 channel, or simply unknown. *)
+              match t.on_stale with
+              | Some f -> f (Yojson.Safe.from_string id) j
+              | None -> t.log (Printf.sprintf "response to unknown request %s" id))
           | Some r -> (
               Hashtbl.remove t.pending id;
               match (member "result" j, member "error" j) with
@@ -175,7 +185,7 @@ let dispatch t ~sw (j : json) =
     (the agent is gone) or [sw] ends. [on_update] and [on_permission] are
     called from the reader fiber; [on_permission] may block (the agent
     waits for it). *)
-let over ?id_prefix ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> `No_server) ~log () =
+let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> `No_server) ~log () =
   let t =
     {
       transmit = send;
@@ -186,6 +196,7 @@ let over ?id_prefix ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun 
       on_permission;
       on_mcp;
       mcp_active = Hashtbl.create 8;
+      on_stale;
       log;
     }
   in
@@ -270,9 +281,9 @@ let new_session ?(mcp_servers = []) t ~cwd =
 
 (** Send a prompt and wait for the end of the turn: the stop reason
     (end_turn, max_tokens, max_turn_requests, refusal, cancelled). *)
-let prompt t ~session text =
+let prompt ?on_id t ~session text =
   let res =
-    request t "session/prompt"
+    request ?on_id t "session/prompt"
       (`Assoc [ ("sessionId", `String session); ("prompt", `List [ `Assoc [ ("type", `String "text"); ("text", `String text) ] ]) ])
   in
   str (member "stopReason" res)
