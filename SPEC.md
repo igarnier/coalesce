@@ -1011,6 +1011,41 @@ instruction to work on it; questions and answers go through the board
   to the agent's question: then the answer resumes it.
 - **Not yet:** one host per principal (a lease), scoped tokens.
 
+#### Sandboxes (lifecycle only)
+
+`coalesce agent sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S] [--once] [--dry-run]`
+keeps one sandbox per task of the caller's on a sandbox control plane
+(abscind's API v1: `PUT`/`GET`/`DELETE /v1/sandboxes`). No agent runs in
+them yet: attaching to them (ACP over the control plane's channel) is the
+next step, after which the agent host runs its sessions there.
+
+- **Level-triggered:** a pass reads the board (the project's tasks) and the
+  control plane (the sandboxes labelled `coalesce.project` = the project and
+  `coalesce.principal` = the caller), and acts on the difference. A pass
+  runs at startup, after every revision of the project, and every
+  `--interval` seconds (default 30): a missed event delays convergence,
+  never loses it.
+- **Desired state** of a task's sandbox: *running* while the task is a
+  ready leaf owned by the caller (`in_progress` included); *suspended*
+  while its open question (§5.1) waits on someone other than the caller;
+  *absent* otherwise (closed, blocked, with subtasks, or not the caller's).
+- **Actions:** a missing sandbox that should run is created
+  (`PUT /v1/sandboxes/<project>/<task>`, idempotent; labels `coalesce.task`
+  too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the
+  `--credential` variables, by default `CLAUDE_CODE_OAUTH_TOKEN` for the
+  `claude` agent, supplied by the control plane). One that stopped while it
+  should run is deleted and recreated, with a note on the task. Suspending
+  is deleting while keeping the volumes, which a recreated sandbox reuses.
+  A sandbox that should be absent, or whose task is unknown, is deleted,
+  also keeping its volumes: they hold the agent's work until it is pushed
+  (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox
+  of the key with another spec) is left to a person.
+- **Egress:** a sandbox whose egress is not `allowlist` is deleted as soon
+  as it is created, unless `--allow-open-egress`: the task gets a note
+  saying so, and the command creates no more sandboxes until restarted.
+- **State on the task:** field `sandbox` = `running`, `suspended`,
+  `refused`, `conflict` or `failed`, unset once the sandbox is gone.
+
 ### 10.5 MCP toolset
 
 Agents act on coalesce through Model Context Protocol tools. The agent host

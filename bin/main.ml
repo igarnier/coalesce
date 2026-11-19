@@ -846,7 +846,71 @@ let agent_cmds =
          ~clock:(Eio.Stdenv.clock env) ~client ~server
          { project = p; argv = [ "/bin/sh"; "-c"; exec ]; repo; worktrees; permissions; env = [] }
   in
-  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host ]
+  let sandboxes =
+    cmd "sandboxes"
+      ~doc:
+        "Keep one sandbox per ready task of yours on a sandbox control plane (SPEC §10.4, Sandboxes): created \
+         when the task is ready, suspended while its question waits on someone else, removed once it is \
+         closed, blocked or no longer yours. Lifecycle only: no agent runs in them yet."
+    @@ let+ c = common
+       and+ control =
+         Arg.(
+           value
+           & opt string "http://127.0.0.1:8100"
+           & info [ "control" ] ~docv:"URL" ~doc:"The control plane's base URL (abscind's control).")
+       and+ token_file =
+         Arg.(
+           value
+           & opt (some string) None
+           & info [ "control-token-file" ] ~docv:"FILE"
+               ~doc:"File holding the control plane's token (default: ~/.local/state/abscind/control/token).")
+       and+ agent =
+         Arg.(value & opt string "claude" & info [ "agent" ] ~docv:"KIND" ~doc:"Agent kind in the sandboxes: claude or mock.")
+       and+ image =
+         Arg.(value & opt (some string) None & info [ "image" ] ~docv:"IMAGE" ~doc:"Image (default: the control plane's).")
+       and+ credentials =
+         Arg.(
+           value
+           & opt_all string []
+           & info [ "credential" ] ~docv:"VAR"
+               ~doc:
+                 "A credential the control plane supplies to each sandbox from its own environment (repeatable; \
+                  default for the claude agent: CLAUDE_CODE_OAUTH_TOKEN).")
+       and+ allow_open_egress =
+         Arg.(
+           value & flag
+           & info [ "allow-open-egress" ]
+               ~doc:"Accept sandboxes whose network egress is open (not limited to an allow-list).")
+       and+ interval =
+         Arg.(value & opt float 30. & info [ "interval" ] ~docv:"SECONDS" ~doc:"Seconds between passes without events.")
+       and+ once = Arg.(value & flag & info [ "once" ] ~doc:"Run a single pass, then exit.")
+       and+ dry_run = Arg.(value & flag & info [ "dry-run" ] ~doc:"Only say what a pass would do.") in
+       run @@ fun () ->
+       let p = project c in
+       let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
+       let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
+       let token_file =
+         match token_file with
+         | Some f -> f
+         | None -> Filename.concat (Sys.getenv "HOME") ".local/state/abscind/control/token"
+       in
+       let control_token =
+         match In_channel.with_open_bin token_file In_channel.input_all with
+         | s -> String.trim s
+         | exception Sys_error e -> usage "control plane token: %s" e
+       in
+       let credentials =
+         match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l
+       in
+       Eio_main.run @@ fun env ->
+       Eio.Switch.run @@ fun sw ->
+       let net = Eio.Stdenv.net env in
+       let client = C.make ~sw ~net ~server ~token () in
+       let control = Coalesce_agent.Sandbox.control ~sw ~net ~base:control ~token:control_token in
+       Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
+         { project = p; agent; image; credentials; allow_open_egress; interval }
+  in
+  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes ]
 
 (* ---------- serve, admin ---------- *)
 

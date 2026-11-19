@@ -19,6 +19,11 @@
   coalesce.agent
   eio_main
   alcotest
+  cohttp-eio
+  http
+  uri
+  yojson
+  fmt
   unix)
  (action
   (setenv

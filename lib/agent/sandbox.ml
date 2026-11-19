@@ -1,0 +1,390 @@
+(* Sandboxes for the agent host (SPEC §10.4, "Sandboxes"): a client of a
+   sandbox control plane's API v1 (abscind's), and a level-triggered
+   reconciler that keeps one sandbox per task of the principal that should
+   have one.
+
+   Lifecycle only, for now: the sandboxes are created, suspended (deleted,
+   keeping their volumes) and deleted as the board says, but nothing is
+   attached to them yet, so no agent runs in them (task kbk549c0).
+
+   The board gives the desired state of each task's sandbox ([desired]), the
+   control plane the actual one ([list]); [plan] compares them, purely, and
+   [pass] carries the plan out. A pass runs at startup, on every revision of
+   the project and every [interval] seconds, so a missed event delays
+   convergence but never loses it. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+module C = Coalesce_client.Client
+
+(* ---------- Records ---------- *)
+
+(** A sandbox as the control plane reports it. [state] is an open set:
+    "creating", "running", "paused", "exited", "deleting", … *)
+type record = {
+  id : string;
+  key : string option;
+  state : string;
+  detail : string;
+  exit_status : int option;
+  egress : string;  (** "open" or "allowlist" *)
+  labels : (string * string) list;
+}
+
+let record_of_json (j : Yojson.Safe.t) =
+  let open Yojson.Safe.Util in
+  try
+    Ok
+      {
+        id = j |> member "id" |> to_string;
+        key = j |> member "key" |> to_string_option;
+        state = j |> member "state" |> to_string;
+        detail = (match j |> member "detail" with `String s -> s | _ -> "");
+        exit_status = j |> member "exitStatus" |> to_int_option;
+        egress = (match j |> member "egress" with `String s -> s | _ -> "open");
+        labels =
+          (match j |> member "labels" with
+          | `Assoc l -> List.filter_map (function k, `String v -> Some (k, v) | _ -> None) l
+          | _ -> []);
+      }
+  with Type_error (m, _) -> Error ("invalid sandbox record: " ^ m)
+
+let label_project = "coalesce.project"
+let label_task = "coalesce.task"
+let label_principal = "coalesce.principal"
+
+(** The task a record is the sandbox of, from its label. *)
+let task_of (r : record) =
+  Option.bind (List.assoc_opt label_task r.labels) (fun s -> Result.to_option (Id.of_string s))
+
+(** The control plane's key for [task]'s sandbox. *)
+let key ~project task = project ^ "/" ^ Id.to_string task
+
+(* ---------- Control plane client ---------- *)
+
+type control = { http : Cohttp_eio.Client.t; sw : Eio.Switch.t; base : string; token : string }
+
+let control ~sw ~net ~base ~token =
+  let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
+  { http = Cohttp_eio.Client.make ~https:None net; sw; base; token }
+
+(* [path] is already encoded. *)
+let request c meth ?body path =
+  let uri = Uri.of_string (c.base ^ path) in
+  let headers =
+    Http.Header.of_list
+      (("authorization", "Bearer " ^ c.token)
+      :: (match body with Some _ -> [ ("content-type", "application/json") ] | None -> []))
+  in
+  match
+    let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
+    let resp, rbody = Cohttp_eio.Client.call c.http ~sw:c.sw ~headers ?body meth uri in
+    let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
+    (Http.Status.to_int (Http.Response.status resp), text)
+  with
+  | r -> Ok r
+  | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
+  | exception (Unix.Unix_error _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
+  | exception Failure m -> Error ("control plane: " ^ m)
+
+let json text = try Ok (Yojson.Safe.from_string text) with Yojson.Json_error m -> Error ("invalid JSON: " ^ m)
+let ( let* ) = Result.bind
+
+let error_of status text =
+  let m =
+    match json text with
+    | Ok (`Assoc l) -> ( match List.assoc_opt "error" l with Some (`String s) -> s | _ -> text)
+    | _ -> text
+  in
+  Printf.sprintf "control plane: %d %s" status m
+
+let enc = Uri.pct_encode ~component:`Authority
+
+(** The sandboxes carrying all of [labels]. *)
+let list c ~labels =
+  let query = String.concat "&" (List.map (fun (k, v) -> "label=" ^ enc (k ^ "=" ^ v)) labels) in
+  let* status, text = request c `GET ("/v1/sandboxes?" ^ query) in
+  if status <> 200 then Error (error_of status text)
+  else
+    let* j = json text in
+    match j with
+    | `Assoc l -> (
+        match List.assoc_opt "sandboxes" l with
+        | Some (`List rs) ->
+            List.fold_right
+              (fun r acc ->
+                let* acc = acc in
+                let* r = record_of_json r in
+                Ok (r :: acc))
+              rs (Ok [])
+        | _ -> Error "control plane: no sandboxes in the answer")
+    | _ -> Error "control plane: unexpected answer"
+
+type put_result = Created of record | Existing of record | Conflict of string
+
+(** Create the sandbox of [key] unless it exists (idempotent). *)
+let put c ~key spec =
+  let* status, text = request c `PUT ("/v1/sandboxes/" ^ enc key) ~body:spec in
+  match status with
+  | 200 | 201 ->
+      let* j = json text in
+      let* r = record_of_json j in
+      Ok (if status = 201 then Created r else Existing r)
+  | 409 -> Ok (Conflict (error_of status text))
+  | _ -> Error (error_of status text)
+
+(** Delete a sandbox (idempotent), keeping its volumes if [keep_volume]: a
+    sandbox recreated for the same key reuses them. *)
+let delete c ~keep_volume id =
+  let* status, text = request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") in
+  if status = 204 || status = 200 || status = 404 then Ok () else Error (error_of status text)
+
+(* ---------- Desired state ---------- *)
+
+type desired = Running | Suspended | Absent
+
+(** What [me]'s sandbox for task [v] should be: running while the task is a
+    ready leaf of [me]'s (in progress included), suspended while its open
+    question waits on someone else, absent otherwise (not [me]'s, closed,
+    blocked, or with subtasks). *)
+let desired ~me (v : Task_view.t) =
+  if Eff.is_terminal v.effective_status || not (Handle.equal v.task.owner me) then Absent
+  else
+    match v.task.waiting with
+    | Some w when not (Handle.Set.mem me w.on) -> Suspended
+    | _ -> if v.leaf && v.readiness = Some "ready" then Running else Absent
+
+(* ---------- Plan ---------- *)
+
+type action =
+  | Create of Id.t
+  | Recreate of Id.t * record  (** it stopped while it should run *)
+  | Suspend of Id.t * record
+  | Remove of record  (** not wanted, or of no task we know *)
+
+let pp_action ppf = function
+  | Create t -> Format.fprintf ppf "create %a" Id.pp t
+  | Recreate (t, r) -> Format.fprintf ppf "recreate %a (%s: %s)" Id.pp t r.state r.detail
+  | Suspend (t, r) -> Format.fprintf ppf "suspend %a (%s)" Id.pp t r.id
+  | Remove r ->
+      Format.fprintf ppf "remove %s%s" r.id
+        (match task_of r with Some t -> " (" ^ Id.to_string t ^ ")" | None -> "")
+
+let live r = r.state = "running" || r.state = "creating"
+
+(** The actions that make [records] (the actual sandboxes) match [tasks]
+    (the desired state by task; missing tasks are [Absent]). Nothing is
+    created unless [can_create]. A sandbox being deleted is left alone. *)
+let plan ~can_create ~(tasks : (Id.t * desired) list) (records : record list) =
+  let want t = Option.value (List.assoc_opt t tasks) ~default:Absent in
+  let for_records =
+    List.filter_map
+      (fun r ->
+        if r.state = "deleting" then None
+        else
+          match task_of r with
+          | None -> Some (Remove r)
+          | Some t -> (
+              match want t with
+              | Running when live r -> None
+              | Running -> if can_create then Some (Recreate (t, r)) else None
+              | Suspended -> Some (Suspend (t, r))
+              | Absent -> Some (Remove r)))
+      records
+  in
+  let has t = List.exists (fun r -> task_of r = Some t) records in
+  let creates =
+    if not can_create then []
+    else List.filter_map (fun (t, d) -> if d = Running && not (has t) then Some (Create t) else None) tasks
+  in
+  for_records @ creates
+
+(* ---------- Carrying a plan out ---------- *)
+
+type config = {
+  project : string;
+  agent : string;  (** the control plane's agent kind: "claude", "mock" *)
+  image : string option;  (** the control plane's default if absent *)
+  credentials : string list;  (** variables the control plane supplies as secrets *)
+  allow_open_egress : bool;
+      (** keep sandboxes whose egress is not limited to an allow-list *)
+  interval : float;  (** seconds between passes without events *)
+}
+
+(** The spec sent for [task]'s sandbox. It is the same on every pass (the
+    control plane compares specs as sent). *)
+let spec config ~me task : Yojson.Safe.t =
+  let s x = `String x and h = Handle.to_string me in
+  `Assoc
+    ([ ("agent", s config.agent) ]
+    @ (match config.image with Some i -> [ ("image", s i) ] | None -> [])
+    @ [
+        ( "labels",
+          `Assoc
+            [ (label_project, s config.project); (label_task, s (Id.to_string task)); (label_principal, s h) ] );
+        ( "env",
+          `Assoc
+            [
+              ("GIT_AUTHOR_NAME", s h);
+              ("GIT_AUTHOR_EMAIL", s (h ^ "@coalesce"));
+              ("GIT_COMMITTER_NAME", s h);
+              ("GIT_COMMITTER_EMAIL", s (h ^ "@coalesce"));
+            ] );
+        ("secrets", `Assoc (List.map (fun v -> (v, `Assoc [ ("from", s "control") ])) config.credentials));
+      ])
+
+type t = {
+  config : config;
+  client : C.t;
+  control : control;
+  me : Handle.t;
+  mutable refused : string option;
+      (** why nothing is created any more (the control plane's egress is
+          open and that is not allowed) *)
+  log : string -> unit;
+}
+
+(** The task field showing the state of its sandbox. *)
+let field = "sandbox"
+
+let set_field t (v : Task_view.t) value =
+  let current = Task.String_map.find_opt field v.task.fields in
+  if current <> value then
+    let patch =
+      match value with
+      | Some x -> { Op.empty_patch with set_fields = [ (field, x) ] }
+      | None -> { Op.empty_patch with unset_fields = [ field ] }
+    in
+    match C.edit_task t.client t.config.project v.task.id patch with
+    | Ok _ -> ()
+    | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e)
+
+let note t task body =
+  match C.post t.client t.config.project (Entry.Task task) Entry.Note body with
+  | Ok _ -> ()
+  | Error e -> t.log (Format.asprintf "%a: note: %a" Id.pp task C.pp_error e)
+
+let egress_ok t (r : record) = t.config.allow_open_egress || r.egress = "allowlist"
+
+let create t (v : Task_view.t) =
+  let key = key ~project:t.config.project v.task.id in
+  match put t.control ~key (spec t.config ~me:t.me v.task.id) with
+  | Error e ->
+      t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
+      set_field t v (Some "failed")
+  | Ok (Conflict e) ->
+      (* A sandbox of this key with another spec: ours from an earlier
+         configuration, or someone else's. Left to a person. *)
+      t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
+      set_field t v (Some "conflict")
+  | Ok (Created r | Existing r) when not (egress_ok t r) ->
+      let why =
+        Printf.sprintf
+          "the control plane gives sandboxes egress %S, not an allow-list (run with --allow-open-egress to accept it)"
+          r.egress
+      in
+      ignore (delete t.control ~keep_volume:true r.id);
+      t.refused <- Some why;
+      t.log why;
+      note t v.task.id ("**Sandbox refused:** " ^ why ^ ".");
+      set_field t v (Some "refused")
+  | Ok (Created r | Existing r) ->
+      t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id r.state);
+      set_field t v (Some "running")
+
+let remove t ?(why = "removed") (r : record) =
+  match delete t.control ~keep_volume:true r.id with
+  | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
+  | Error e -> t.log (Printf.sprintf "%s: %s" r.id e)
+
+let execute t views = function
+  | Create task -> Option.iter (create t) (Id.Map.find_opt task views)
+  | Recreate (task, r) ->
+      let status = match r.exit_status with Some c -> Printf.sprintf ", exit status %d" c | None -> "" in
+      note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." r.state status r.detail);
+      remove t ~why:"stopped, recreating" r;
+      Option.iter (create t) (Id.Map.find_opt task views)
+  | Suspend (task, r) ->
+      remove t ~why:"suspended (volumes kept)" r;
+      Option.iter (fun v -> set_field t v (Some "suspended")) (Id.Map.find_opt task views)
+  | Remove r ->
+      remove t r;
+      Option.iter (fun task -> Option.iter (fun v -> set_field t v None) (Id.Map.find_opt task views)) (task_of r)
+
+(** One pass: read both states, compare, act. With [dry_run], only says
+    what it would do. *)
+let pass ?(dry_run = false) t =
+  match
+    ( C.tasks t.client t.config.project C.no_filter,
+      list t.control ~labels:[ (label_project, t.config.project); (label_principal, Handle.to_string t.me) ] )
+  with
+  | Error e, _ -> t.log (Format.asprintf "tasks: %a" C.pp_error e)
+  | _, Error e -> t.log e
+  | Ok views, Ok records ->
+      let tasks = List.map (fun (v : Task_view.t) -> (v.task.id, desired ~me:t.me v)) views in
+      let actions = plan ~can_create:(t.refused = None) ~tasks records in
+      let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
+      if dry_run then List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions
+      else begin
+        List.iter (execute t views) actions;
+        (* A task whose sandbox went away for a reason no action covers
+           (its task was reassigned and the record is gone) keeps no stale
+           state. *)
+        Id.Map.iter
+          (fun id (v : Task_view.t) ->
+            if
+              Task.String_map.mem field v.task.fields
+              && desired ~me:t.me v = Absent
+              && Handle.equal v.task.owner t.me
+              && not (List.exists (fun r -> task_of r = Some id) records)
+            then set_field t v None)
+          views
+      end
+
+let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
+
+(** Reconcile until killed (or once, with [once]). *)
+let run ?(log = default_log) ?(once = false) ?(dry_run = false) ~sw ~clock ~client ~control config =
+  let me =
+    match C.whoami client with
+    | Ok p -> p.Principal.handle
+    | Error e -> failwith (Format.asprintf "whoami: %a" C.pp_error e)
+  in
+  let t = { config; client; control; me; refused = None; log } in
+  if once then pass ~dry_run t
+  else begin
+    (* Wake-ups: revisions of the project, and a timer. One pending wake-up
+       is enough: a pass reads the whole state. *)
+    let wake = Eio.Stream.create 1 in
+    let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        let rec follow () =
+          (match
+             C.events ~projects:[ config.project ] client (function
+               | Live.Revision _ ->
+                   poke ();
+                   `Continue
+               | _ -> `Continue)
+           with
+          | Ok () -> ()
+          | Error e -> log (Format.asprintf "events: %a" C.pp_error e));
+          Eio.Time.sleep clock 5.;
+          poke ();
+          follow ()
+        in
+        follow ());
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        let rec tick () =
+          Eio.Time.sleep clock config.interval;
+          poke ();
+          tick ()
+        in
+        tick ());
+    let rec loop () =
+      pass ~dry_run t;
+      Eio.Stream.take wake;
+      loop ()
+    in
+    loop ()
+  end

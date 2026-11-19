@@ -417,6 +417,195 @@ let test_choice_labels () =
   Alcotest.(check string) "short names kept" "Allow once" (fst (List.hd labels));
   List.iter (fun (l, _) -> Alcotest.(check bool) ("valid UTF-8: " ^ l) true (String.is_valid_utf_8 l)) labels
 
+(* ---------- Sandboxes (§10.4) ---------- *)
+
+module S = Coalesce_agent.Sandbox
+
+let rec_ ?(state = "running") ?(egress = "allowlist") ?task id =
+  {
+    S.id; key = None; state; detail = ""; exit_status = None; egress;
+    labels = (match task with Some t -> [ (S.label_task, t) ] | None -> []);
+  }
+
+let actions =
+  Alcotest.testable (Fmt.of_to_string (fun l -> String.concat "; " (List.map (Format.asprintf "%a" S.pp_action) l))) ( = )
+
+(* The plan, purely: each desired state against each actual one. *)
+let test_plan () =
+  let i = Id.of_string_exn in
+  let a = i "aaaaaaa1" and b = i "bbbbbbb2" and c = i "ccccccc3" and d = i "ddddddd4" in
+  let ra = rec_ ~task:"aaaaaaa1" "sa" and rb = rec_ ~task:"bbbbbbb2" "sb" in
+  let rc = rec_ ~state:"exited" ~task:"ccccccc3" "sc" in
+  let orphan = rec_ ~task:"eeeeeee5" "se" and foreign = rec_ "sf" and gone = rec_ ~state:"deleting" ~task:"ddddddd4" "sd" in
+  let tasks = [ (a, S.Running); (b, S.Suspended); (c, S.Running); (d, S.Running) ] in
+  Alcotest.check actions "plan"
+    [ S.Suspend (b, rb); S.Recreate (c, rc); S.Remove orphan; S.Remove foreign ]
+    (S.plan ~can_create:true ~tasks [ ra; rb; rc; orphan; foreign; gone ]);
+  Alcotest.check actions "creates what is missing" [ S.Create a; S.Create d ]
+    (S.plan ~can_create:true ~tasks:[ (a, S.Running); (b, S.Absent); (d, S.Running) ] []);
+  Alcotest.check actions "refused: nothing created or recreated, the rest still applies" [ S.Suspend (b, rb) ]
+    (S.plan ~can_create:false ~tasks [ rb; rc ]);
+  Alcotest.check actions "absent" [ S.Remove ra ] (S.plan ~can_create:true ~tasks:[ (a, S.Absent) ] [ ra ])
+
+(* A control plane in memory, as abscind's API v1 describes it (sandbox
+   README): records by key, created running with egress [egress]. *)
+type fake = {
+  mutable sandboxes : (string * (Yojson.Safe.t * (string * Yojson.Safe.t) list)) list;
+      (** key -> spec sent, record fields *)
+  mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
+}
+
+let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
+
+let with_control ?(egress = "allowlist") f =
+  let env = env () in
+  let fake = { sandboxes = []; calls = [] } in
+  Eio.Switch.run @@ fun sw ->
+  let socket =
+    Eio.Net.listen ~sw ~backlog:16 ~reuse_addr:true (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
+  in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let respond status j =
+    Cohttp_eio.Server.respond_string ~status:(Http.Status.of_int status)
+      ~body:(match j with Some j -> Yojson.Safe.to_string j | None -> "") ()
+  in
+  let id_of key = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
+  let callback _conn req body =
+    let uri = Uri.of_string (Http.Request.resource req) in
+    let segs = String.split_on_char '/' (Uri.path uri) |> List.filter (( <> ) "") |> List.map Uri.pct_decode in
+    if Http.Header.get (Http.Request.headers req) "authorization" <> Some "Bearer control-token" then
+      respond 401 (Some (`Assoc [ ("error", `String "token") ]))
+    else
+      match (Http.Request.meth req, segs) with
+      | `GET, [ "v1"; "sandboxes" ] ->
+          let filters =
+            List.concat_map
+              (function
+                | "label", vs ->
+                    List.map (fun v -> match String.index_opt v '=' with Some i -> (String.sub v 0 i, String.sub v (i + 1) (String.length v - i - 1)) | None -> (v, "")) vs
+                | _ -> [])
+              (Uri.query uri)
+          in
+          let ok (spec, _) =
+            let labels = match Yojson.Safe.Util.member "labels" spec with `Assoc l -> l | _ -> [] in
+            List.for_all (fun (k, v) -> List.assoc_opt k labels = Some (`String v)) filters
+          in
+          respond 200
+            (Some
+               (`Assoc
+                 [
+                   ( "sandboxes",
+                     `List
+                       (List.filter_map
+                          (fun (k, ((spec, fields) as s)) ->
+                            if ok s then
+                              Some (fake_record k (("labels", Yojson.Safe.Util.member "labels" spec) :: fields))
+                            else None)
+                          fake.sandboxes) );
+                 ]))
+      | `PUT, [ "v1"; "sandboxes"; key ] -> (
+          let spec = Yojson.Safe.from_string (Eio.Buf_read.(parse_exn take_all) body ~max_size:1_000_000) in
+          fake.calls <- ("PUT " ^ key) :: fake.calls;
+          let record fields = fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields) in
+          match List.assoc_opt key fake.sandboxes with
+          | Some (s, fields) when Yojson.Safe.equal s spec -> respond 200 (Some (record fields))
+          | Some _ -> respond 409 (Some (`Assoc [ ("error", `String "another spec") ]))
+          | None ->
+              let fields =
+                [ ("id", `String (id_of key)); ("state", `String "running"); ("detail", `String "Up"); ("exitStatus", `Null); ("egress", `String egress) ]
+              in
+              fake.sandboxes <- (key, (spec, fields)) :: fake.sandboxes;
+              respond 201 (Some (record fields)))
+      | `DELETE, [ "v1"; "sandboxes"; id ] ->
+          let keep = Uri.get_query_param uri "keepVolume" = Some "1" in
+          fake.calls <- Printf.sprintf "DELETE %s%s" id (if keep then " keep" else "") :: fake.calls;
+          fake.sandboxes <- List.filter (fun (k, _) -> id_of k <> id) fake.sandboxes;
+          respond 204 None
+      | _ -> respond 404 (Some (`Assoc [ ("error", `String "no such route") ]))
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      Cohttp_eio.Server.run socket (Cohttp_eio.Server.make ~callback ()) ~on_error:raise);
+  let control =
+    S.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"control-token"
+  in
+  f fake control
+
+let sandbox_config =
+  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; interval = 30. }
+
+let field c id = Task.String_map.find_opt S.field (task c id).task.fields
+let keys fake = List.sort compare (List.map fst fake.sandboxes)
+
+(* One pass at a time against the fake: creation, suspension while a
+   question waits on the sponsor, resumption, recreation after an exit,
+   removal once done, and leftovers removed. *)
+let test_sandboxes () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let a = create admin ~owner:bob "a" in
+  let b = create admin ~owner:bob ~deps:[ a ] "b" in
+  let _mine = create admin "c, ilias's" in
+  let ka = "demo/" ^ Id.to_string a and kb = "demo/" ^ Id.to_string b in
+  pass ();
+  Alcotest.(check (list string)) "the ready task of bob's only" [ ka ] (keys fake);
+  Alcotest.(check (option string)) "state on the task" (Some "running") (field admin a);
+  let spec = fst (List.assoc ka fake.sandboxes) in
+  Alcotest.(check string) "labels"
+    (Printf.sprintf {|{"coalesce.project":"demo","coalesce.task":"%s","coalesce.principal":"bob"}|} (Id.to_string a))
+    (Yojson.Safe.to_string (Yojson.Safe.Util.member "labels" spec));
+  pass ();
+  Alcotest.(check (list string)) "stable: the same spec again" [ "PUT " ^ ka ] fake.calls;
+  (* A question to the sponsor suspends it, keeping the volumes. *)
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
+  pass ();
+  Alcotest.(check (list string)) "suspended" [] (keys fake);
+  Alcotest.(check string) "volumes kept" ("DELETE abscind-demo-" ^ Id.to_string a ^ " keep") (List.hd fake.calls);
+  Alcotest.(check (option string)) "shown suspended" (Some "suspended") (field admin a);
+  ignore (ok (C.post admin "demo" (Entry.Task a) Entry.Message "Green."));
+  pass ();
+  Alcotest.(check (list string)) "resumed" [ ka ] (keys fake);
+  Alcotest.(check (option string)) "running again" (Some "running") (field admin a);
+  (* It exits: recreated, and said so on the task. *)
+  fake.sandboxes <-
+    List.map
+      (fun (k, (s, f)) ->
+        (k, (s, List.map (function "state", _ -> ("state", `String "exited") | "exitStatus", _ -> ("exitStatus", `Int 137) | x -> x) f)))
+      fake.sandboxes;
+  pass ();
+  Alcotest.(check (list string)) "recreated" [ ka ] (keys fake);
+  Alcotest.(check int) "said so" 1 (List.length (entries_with admin a ~sub:"exit status 137"));
+  (* Done: removed; its dependent becomes ready and gets one. A leftover of
+     a task we do not know is removed too. *)
+  fake.sandboxes <-
+    ("demo/zzzzzzz9", (`Assoc [ ("labels", `Assoc [ (S.label_project, `String "demo"); (S.label_task, `String "zzzzzzz9"); (S.label_principal, `String "bob") ]) ], [ ("id", `String "abscind-demo-zzzzzzz9"); ("state", `String "running") ]))
+    :: fake.sandboxes;
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  pass ();
+  Alcotest.(check (list string)) "done removed, dependent created, leftover removed" [ kb ] (keys fake);
+  Alcotest.(check (option string)) "no state on a done task" None (field admin a);
+  Alcotest.(check bool) "volumes always kept" true
+    (List.for_all (fun c -> not (String.starts_with ~prefix:"DELETE" c) || String.ends_with ~suffix:" keep" c) fake.calls);
+  (* Reassigned away from bob: removed. *)
+  ignore (ok (C.assign admin "demo" b ~owner:ilias ~steal:false ()));
+  pass ();
+  Alcotest.(check (list string)) "reassigned" [] (keys fake)
+
+(* A control plane whose egress is open is refused unless allowed. *)
+let test_sandboxes_egress () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control ~egress:"open" @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  Alcotest.(check (list string)) "deleted at once" [] (keys fake);
+  Alcotest.(check (option string)) "shown refused" (Some "refused") (field admin a);
+  Alcotest.(check int) "explained" 1 (List.length (entries_with admin a ~sub:"allow-open-egress"));
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control { sandbox_config with allow_open_egress = true };
+  Alcotest.(check (list string)) "allowed" [ "demo/" ^ Id.to_string a ] (keys fake);
+  Alcotest.(check (option string)) "running" (Some "running") (field admin a)
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -436,5 +625,11 @@ let () =
           Alcotest.test_case "minimum loop, MCP over HTTP" `Quick (test_host ~mcp:"http");
           Alcotest.test_case "resume" `Quick test_host_resume;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
+        ] );
+      ( "sandboxes",
+        [
+          Alcotest.test_case "plan" `Quick test_plan;
+          Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
+          Alcotest.test_case "open egress refused" `Quick test_sandboxes_egress;
         ] );
     ]
