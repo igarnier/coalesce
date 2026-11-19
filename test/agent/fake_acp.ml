@@ -239,7 +239,9 @@ let () =
           else if contains text "wrote (message)" then begin
             log "permission %s" (request_permission sid "git commit -m work");
             (match Hashtbl.find_opt cwds sid with
-            | Some dir -> Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)
+            | Some dir -> (
+                try Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)
+                with Sys_error e -> log "cannot write ANSWER.md: %s" e)
             | None -> ());
             tool sid "complete" (`Assoc [])
           end;

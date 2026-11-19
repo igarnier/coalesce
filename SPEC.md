@@ -965,8 +965,9 @@ beyond §9.2.
 
 ### 10.4 Agent host (`coalesce agent host`)
 
-`coalesce agent host --exec CMD [--repo DIR] [--worktrees DIR] [--allow-tools]`
-runs one agent process for the caller (an agent principal) and drives it
+`coalesce agent host (--exec CMD [--repo DIR] [--worktrees DIR] | --sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S]) [--permissions ask|allow|deny]`
+runs one agent process for the caller (or, with `--sandboxes`, one per
+task, each in its sandbox: *Sessions in sandboxes* below) (an agent principal) and drives it
 from the caller's notifications in the selected project. With it, a human
 works with an agent only through coalesce: assigning a task is the
 instruction to work on it; questions and answers go through the board
@@ -1063,13 +1064,14 @@ instruction to work on it; questions and answers go through the board
   to the agent's question: then the answer resumes it.
 - **Not yet:** one host per principal (a lease), scoped tokens.
 
-#### Sandboxes (lifecycle only)
+#### Sandboxes
 
-`coalesce agent sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S] [--once] [--dry-run]`
+`coalesce agent sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S] [--relay] [--once] [--dry-run]`
 keeps one sandbox per task of the caller's on a sandbox control plane
-(abscind's API v1: `PUT`/`GET`/`DELETE /v1/sandboxes`). No agent runs in
-them yet: attaching to them (ACP over the control plane's channel) is the
-next step, after which the agent host runs its sessions there.
+(abscind's API v1: `PUT`/`GET`/`DELETE /v1/sandboxes`), lifecycle only:
+nothing drives their agents. `--relay` creates them in relay mode. The
+agent host with `--sandboxes` runs the same reconciler itself (*Sessions
+in sandboxes*), and then this command is not needed.
 
 - **Level-triggered:** a pass reads the board (the project's tasks) and the
   control plane (the sandboxes labelled `coalesce.project` = the project and
@@ -1105,12 +1107,11 @@ next step, after which the agent host runs its sessions there.
 
 #### Attach
 
-The transport by which the agent host will drive the agent of a sandbox
+The transport by which the agent host drives the agent of a sandbox
 created in relay mode (`"mode": "relay"` in its spec): ACP's JSON-RPC
 messages over the control plane's WebSocket
 `GET /v1/sandboxes/<id>/attach?epoch=N[&after=S&channel=C]` (bearer
-token), one frame per text message. Not yet used by the host or by
-`agent sandboxes`.
+token), one frame per text message.
 
 - **Frames from the relay:** `{"hello": {"channel", "lastHostSeq"}}`
   first, then `{"seq", "msg"}` numbered from 1 within the channel (one
@@ -1144,6 +1145,50 @@ checks the transport: it attaches to a relay-mode sandbox (by id), runs
 one prompt in a new session, prints the agent's reply, and answers its
 permission requests (rejecting them unless `--allow`). It exits with the
 agent's status if the agent exits.
+
+#### Sessions in sandboxes
+
+With `--sandboxes`, the agent host runs each task's session in its own
+relay-mode sandbox on the control plane (`--control`, with the options of
+`agent sandboxes`), instead of one local agent (`--exec`).
+
+- **Sandboxes:** the host runs the reconciler of *Sandboxes* itself, in
+  relay mode, with two exceptions, because it knows its sessions:
+  - a sandbox whose session is in a turn is not suspended (its agent may
+    be waiting for a permission answered on the board);
+  - a sandbox whose session is open is not removed, so that its last turn
+    runs: the handoff asked for when its task is cancelled or reassigned.
+    When the session closes, a pass follows.
+- **Agents:** a session's agent is its sandbox's, reached over *Attach*:
+  - The host attaches when it starts or resumes the session, once the
+    sandbox runs, waiting up to two minutes for the reconciler to create it.
+    It does not wait when the task's sandbox should not run (suspended,
+    absent).
+  - The epoch is the host's start time in milliseconds. JSON-RPC ids are
+    `"<epoch>:<n>"`.
+  - The host sends `initialize` on every attach, including to an agent
+    that an earlier host already initialized.
+  - The task's coalesce tools are registered under `coalesce:<task>`
+    before attaching, because the relay replays the agent's unanswered tool
+    calls at once.
+  - The relay's channel is the idempotency connection of its tool calls
+    (§9.2).
+  - Coalesce tools are offered only over ACP. A sandbox cannot reach the
+    host's HTTP endpoint.
+- **When the agent goes** (exit frame, refusal, or the sandbox suspended
+  or removed): its session ends. Notifications for the task that come
+  meanwhile are held, without being acknowledged, and handled again every
+  15 seconds.
+  - Once the sandbox runs again, the session resumes: `session/load` when
+    the agent supports it, otherwise a new session told to read the task's
+    log.
+  - A restarted host reattaches with a higher epoch, which takes over from
+    the earlier host's connection.
+- **Working directory:** `/workspace`, the sandbox's workspace volume.
+  - Nothing is cloned into it yet.
+  - The work is not exported when the task is done: a note says it stays
+    in the volume (task 7ger9fg9).
+  - `--repo` and `--worktrees` do not apply.
 
 ### 10.5 MCP toolset
 

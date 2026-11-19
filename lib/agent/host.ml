@@ -5,6 +5,10 @@
    reaches the session as prompts: messages, answers, edits, prerequisites;
    cancelling or reassigning the task ends the session.
 
+   The agent is one local process for every session, or (with sandboxes)
+   one per task, each in its relay-mode sandbox, reached over the attach
+   transport; the host then also keeps the sandboxes (Sandbox.run).
+
    Minimal version (task pyqk31sy): no session/load after a restart (a new
    session is started, primed by the task's log), and permission requests
    are answered by a fixed policy, not routed through the board. *)
@@ -14,9 +18,15 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
+(** Sessions in sandboxes (SPEC §10.4, Sandboxes): each task's agent runs
+    in its own relay-mode sandbox on [control], reached over the attach
+    transport; the host keeps the sandboxes too ([spec]). *)
+type sandboxes = { control : Sandbox.control; spec : Sandbox.config }
+
 type config = {
   project : string;
-  argv : string list;  (** the ACP agent command *)
+  argv : string list;  (** the ACP agent command (without [sandboxes]) *)
+  sandboxes : sandboxes option;
   repo : string option;  (** the code repository: a git worktree per task *)
   worktrees : string;  (** where worktrees go *)
   permissions : [ `Ask | `Allow | `Deny ];
@@ -29,9 +39,24 @@ type config = {
    the turn that delivered them ends). *)
 type item = { text : string; acks : string list; close : bool }
 
+(* A connection to an agent process: the one local agent (shared by every
+   session), or a task's agent in its sandbox (one per task). *)
+type link = {
+  conn : string;
+      (** identifies the connection: the relay's channel, or a random id for
+          a local agent; in the idempotency keys of tool calls (§9.2) *)
+  acp : Acp.t;
+  load_session : bool;  (** the agent supports session/load *)
+  mcp_mode : [ `Acp | `Http of string | `None ];
+      (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
+          base URL, or not at all *)
+  mutable alive : bool;
+}
+
 type session = {
   task : Id.t;
   sid : string;
+  link : link;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
 }
@@ -40,10 +65,17 @@ type t = {
   config : config;
   client : C.t;
   me : Principal.t;
-  acp : Acp.t;
+  mutable link_for : Id.t -> link option;
+      (** the agent connection for a task's session: the local agent, or
+          its sandbox's (attached on demand) *)
+  busy : (Id.t, unit) Hashtbl.t;  (** tasks whose session is in a turn *)
+  mutable poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   sessions : (Id.t, session) Hashtbl.t;
-  by_sid : (string, session) Hashtbl.t;
-  in_flight : (string, unit) Hashtbl.t;  (** notifications being delivered *)
+  by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
+  in_flight : (string, Notification.t) Hashtbl.t;  (** notifications being delivered *)
+  held : (string, unit) Hashtbl.t;
+      (** notifications (in [in_flight]) for a task without an agent now (its
+          sandbox suspended or not yet running): handled again later *)
   pending : (Id.t, (string * bool) option Eio.Promise.u) Hashtbl.t;
       (** permission questions waiting for their answer: the reply's body,
           and whether it closed the question *)
@@ -52,14 +84,12 @@ type t = {
       (** (task, author) of an answer to a permission question, whose
           message_posted is not delivered to the session *)
   sw : Eio.Switch.t;
-  load_session : bool;  (** the agent supports session/load *)
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
-  mcp_mode : [ `Acp | `Http of string | `None ];
-      (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
-          base URL, or not at all *)
   mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
   log : string -> unit;
 }
+
+let sid_key (l : link) sid = l.conn ^ "\n" ^ sid
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
@@ -108,9 +138,10 @@ let branch task = "coalesce/" ^ Id.to_string task
 (* The session's working directory: a worktree of the code repository on
    branch coalesce/<task>, reused if it exists. *)
 let workdir t task =
-  match t.config.repo with
-  | None -> Ok (Sys.getcwd ())
-  | Some repo ->
+  match (t.config.sandboxes, t.config.repo) with
+  | Some _, _ -> Ok "/workspace" (* the sandbox's workspace volume *)
+  | None, None -> Ok (Sys.getcwd ())
+  | None, Some repo ->
       let dir = worktree t task in
       if Sys.file_exists dir then Ok dir
       else
@@ -134,9 +165,16 @@ let save_transcript t s =
     in the worktree on its branch, under the agent's name, link the branch's
     head from the task and say how to merge it. *)
 let integrate t s (v : Task_view.t) =
-  match t.config.repo with
-  | None -> ()
-  | Some repo -> (
+  match (t.config.sandboxes, t.config.repo) with
+  | Some _, _ ->
+      (* Exporting the work from the sandbox's volume is not done yet
+         (task 7ger9fg9). *)
+      ignore
+        (errors t "note"
+           (C.post t.client t.config.project (Entry.Task s.task) Note
+              "The work is in the sandbox's workspace volume, which is kept; exporting it is not implemented yet."))
+  | None, None -> ()
+  | None, Some repo -> (
       let dir = worktree t s.task and me = Handle.to_string t.me.handle in
       let p = t.config.project in
       let ( let* ) = Result.bind in
@@ -176,17 +214,36 @@ let integrate t s (v : Task_view.t) =
 
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
+let forget_session t s =
+  Hashtbl.remove t.sessions s.task;
+  Hashtbl.remove t.by_sid (sid_key s.link s.sid);
+  (* Its sandbox may go now. *)
+  t.poke ()
+
 let run_session t s =
   let rec loop () =
     let first = Eio.Stream.take s.queue in
     let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
     let items = drain [ first ] in
+    if not s.link.alive then begin
+      (* The agent is gone (its sandbox stopped or was suspended): what was
+         queued is not delivered: held, it is handled again later, which
+         resumes the task with a new agent. *)
+      List.iter (fun i -> List.iter (fun id -> Hashtbl.replace t.held id ()) i.acks) items;
+      forget_session t s;
+      t.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
+    end
+    else
     let text = String.concat "\n\n---\n\n" (List.map (fun i -> i.text) items) in
     let acks = List.concat_map (fun i -> i.acks) items in
     Buffer.add_string s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
-    (match Acp.prompt t.acp ~session:s.sid text with
+    (* While a turn runs, its sandbox is not suspended (the agent may be
+       waiting for a permission). *)
+    Hashtbl.replace t.busy s.task ();
+    (match Acp.prompt s.link.acp ~session:s.sid text with
     | stop -> t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop)
     | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message));
+    Hashtbl.remove t.busy s.task;
     save_transcript t s;
     ack t acks;
     List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
@@ -200,8 +257,7 @@ let run_session t s =
       | _ -> false
     in
     if finished || List.exists (fun i -> i.close) items then begin
-      Hashtbl.remove t.sessions s.task;
-      Hashtbl.remove t.by_sid s.sid;
+      forget_session t s;
       (* What was still queued will not be delivered: acknowledge it. *)
       let rest = drain [] in
       let acks = List.concat_map (fun i -> i.acks) rest in
@@ -219,11 +275,11 @@ let enqueue s item = Eio.Stream.add s.queue item
     with the protocol. [acks] are delivered by that first turn. *)
 (* Register a session and start its fiber; [transcript] continues an
    earlier one. *)
-let register t task sid ~transcript =
-  let s = { task; sid; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096 } in
+let register t link task sid ~transcript =
+  let s = { task; sid; link; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096 } in
   Buffer.add_string s.transcript transcript;
   Hashtbl.replace t.sessions task s;
-  Hashtbl.replace t.by_sid sid s;
+  Hashtbl.replace t.by_sid (sid_key link sid) s;
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
@@ -236,25 +292,33 @@ let fail_session t task what = function
   | e -> raise e
 
 (* The MCP server through which the session of [task] uses coalesce
-   (SPEC §10.4, §10.5): the toolset scoped to [task], declared to the agent
-   as an "acp" server (MCP over ACP) or at a secret local URL. *)
-let mcp_servers_for t task : Yojson.Safe.t list =
-  let module Mcp = Coalesce_mcp.Mcp in
+   (SPEC §10.4, §10.5): the toolset scoped to [task]. Over ACP, under the
+   fixed serverId coalesce:<task>, registered before the agent is even
+   reached: a relay replays the agent's unanswered tool calls as soon as a
+   host attaches. *)
+let acp_server_id task = "coalesce:" ^ Id.to_string task
+
+let toolset t task =
   let module Tools = Coalesce_mcp.Tools in
   let on_event = function
     | Tools.Asked id -> t.log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
     | Tools.Completed id -> t.log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
   in
-  let server = Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; on_event } in
-  match t.mcp_mode with
+  Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
+
+let register_mcp t task = Hashtbl.replace t.mcp_servers (acp_server_id task) (toolset t task)
+
+(* The declarations of that server for session/new and session/load: an
+   "acp" server (MCP over ACP) or one at a secret local URL. *)
+let mcp_servers_for t (link : link) task : Yojson.Safe.t list =
+  match link.mcp_mode with
   | `None -> []
   | `Acp ->
-      let id = "coalesce:" ^ Id.to_string task in
-      Hashtbl.replace t.mcp_servers id server;
-      [ `Assoc [ ("type", `String "acp"); ("name", `String "coalesce"); ("serverId", `String id) ] ]
+      register_mcp t task;
+      [ `Assoc [ ("type", `String "acp"); ("name", `String "coalesce"); ("serverId", `String (acp_server_id task)) ] ]
   | `Http base ->
       let secret = String.init 32 (fun _ -> "0123456789abcdef".[Random.int 16]) in
-      Hashtbl.replace t.mcp_servers secret server;
+      Hashtbl.replace t.mcp_servers secret (toolset t task);
       [
         `Assoc
           [
@@ -266,8 +330,8 @@ let mcp_servers_for t task : Yojson.Safe.t list =
       ]
 
 (* A new ACP session for [task], recorded in its field acp.session. *)
-let open_session t task ~cwd =
-  match Acp.new_session ~mcp_servers:(mcp_servers_for t task) t.acp ~cwd with
+let open_session t link task ~cwd =
+  match Acp.new_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~cwd with
   | exception e ->
       fail_session t task "session/new" e;
       None
@@ -293,15 +357,18 @@ let start_session t task ~acks =
       in
       if not claimed then ack t acks
       else
-        match workdir t task with
-        | Error e ->
+        match (workdir t task, t.link_for task) with
+        | Error e, _ ->
             t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
             ack t acks
-        | Ok cwd -> (
-            match open_session t task ~cwd with
+        | _, None ->
+            t.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
+            List.iter (fun id -> Hashtbl.replace t.held id ()) acks
+        | Ok cwd, Some link -> (
+            match open_session t link task ~cwd with
             | None -> ack t acks
             | Some sid ->
-                let s = register t task sid ~transcript:"" in
+                let s = register t link task sid ~transcript:"" in
                 enqueue s
                   {
                     text = protocol t task ^ Printf.sprintf "\n\nYour task: %s (%s). Begin." v.task.title (Id.to_string task);
@@ -317,12 +384,18 @@ let start_session t task ~acks =
 let resume_session t (v : Task_view.t) ~prompt ~acks =
   let task = v.task.id in
   let previous = Task.String_map.find_opt "acp.session" v.task.fields in
-  match workdir t task with
-  | Error e ->
+  match (workdir t task, t.link_for task) with
+  | Error e, _ ->
       t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
       ack t acks;
       None
-  | Ok cwd -> (
+  | _, None ->
+      (* No agent now (its sandbox is not running): the notifications stay
+         in the inbox for a later look. *)
+      t.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
+      List.iter (fun id -> Hashtbl.replace t.held id ()) acks;
+      None
+  | Ok cwd, Some link -> (
       let transcript sid =
         match C.artifact t.client t.config.project (Entry.Task task) ("transcripts/" ^ sid ^ ".md") with
         | Ok s -> s
@@ -330,13 +403,13 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       in
       let loaded =
         match previous with
-        | Some sid when t.load_session -> (
+        | Some sid when link.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
-            match Acp.load_session ~mcp_servers:(mcp_servers_for t task) t.acp ~session:sid ~cwd with
+            match Acp.load_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
-                Some (register t task sid ~transcript:(transcript sid))
+                Some (register t link task sid ~transcript:(transcript sid))
             | exception e ->
                 fail_session t task "session/load" e;
                 None)
@@ -345,7 +418,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       let session, fresh =
         match loaded with
         | Some s -> (Some s, false)
-        | None -> (Option.map (fun sid -> register t task sid ~transcript:"") (open_session t task ~cwd), true)
+        | None -> (Option.map (fun sid -> register t link task sid ~transcript:"") (open_session t link task ~cwd), true)
       in
       match session with
       | None ->
@@ -406,7 +479,7 @@ let resolve_pending t task answer =
 
 let stop_session t s ~reason ~acks =
   resolve_pending t s.task None;
-  Acp.cancel t.acp ~session:s.sid;
+  if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
   enqueue s
     {
       text =
@@ -499,7 +572,7 @@ let choice_labels (options : Acp.option_ list) =
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
     the agent. Any other answer rejects. *)
-let ask_permission t ~sid (p : Acp.permission) =
+let ask_permission t ~key (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
   let reject () = pick [ "reject_once"; "reject_always" ] in
   (* The coalesce tools enforce their own rules (scope): always allowed. *)
@@ -510,7 +583,7 @@ let ask_permission t ~sid (p : Acp.permission) =
   | `Allow -> pick [ "allow_once"; "allow_always" ]
   | `Deny -> reject ()
   | `Ask -> (
-      match Hashtbl.find_opt t.by_sid sid with
+      match Hashtbl.find_opt t.by_sid key with
       | None -> reject ()
       | Some s -> (
           (* Each option as a valid choice (§5.1: one line, at most 100
@@ -553,102 +626,61 @@ let ask_permission t ~sid (p : Acp.permission) =
                       | Error e -> t.log (Format.asprintf "closing the permission question: %a" C.pp_error e));
                       reject ()))))
 
+(* A tool call over ACP, keyed for idempotency by the connection, the
+   server and the request (SPEC §9.2): replayed on the same connection, it
+   writes nothing twice. *)
+let on_mcp mcp_servers ~conn ~server msg =
+  (* MCP over ACP speaks the stateless revision only (the RFD's binding). *)
+  match Hashtbl.find_opt mcp_servers server with
+  | None -> `No_server
+  | Some s -> (
+      let handle () = Coalesce_mcp.Mcp.handle ~era:Coalesce_mcp.Mcp.Modern s msg in
+      let reply =
+        match msg with
+        | `Assoc l -> (
+            match List.assoc_opt "id" l with
+            | Some (`String rid) -> C.with_idempotency (String.concat ":" [ conn; server; rid ]) handle
+            | _ -> handle ())
+        | _ -> handle ()
+      in
+      match reply with Some r -> `Reply r | None -> `No_reply)
+
+let random_hex n = String.init n (fun _ -> "0123456789abcdef".[Random.int 16])
+
 (** Run until cancelled: wait for notifications (long-poll) and handle each
     once; a notification stays in the inbox until the turn delivering it
     ends. *)
 let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   let sessions = Hashtbl.create 8 and by_sid = Hashtbl.create 8 in
-  let on_update ~session = function
+  let on_update ~conn ~session = function
     | Acp.Message_chunk s -> (
-        match Hashtbl.find_opt by_sid session with Some s' -> Buffer.add_string s'.transcript s | None -> ())
+        match Hashtbl.find_opt by_sid (conn ^ "\n" ^ session) with
+        | Some s' -> Buffer.add_string s'.transcript s
+        | None -> ())
     | Acp.Other _ -> ()
   in
   let host = ref None in
-  let on_permission ~session (p : Acp.permission) =
-    match !host with Some t -> ask_permission t ~sid:session p | None -> None
-  in
-  (* The agent gets no coalesce credential (it uses the tools the host
-     serves): no COALESCE_* variable from the host's environment. *)
-  let env =
-    let inherited =
-      List.filter (fun kv -> not (String.starts_with ~prefix:"COALESCE_" kv)) (Array.to_list (Unix.environment ()))
-    in
-    let overrides =
-      (* Nor through the CLI's default configuration file, which may hold
-         the token of the human running the host. *)
-      [ ("COALESCE_CONFIG", "/dev/null") ]
-      @ config.env
-      (* The agent's own commits are its, not those of the human whose git
-         configuration it inherits. *)
-      @ List.concat_map
-          (fun who ->
-            [
-              ("GIT_" ^ who ^ "_NAME", Handle.to_string me.handle);
-              ("GIT_" ^ who ^ "_EMAIL", Handle.to_string me.handle ^ "@coalesce");
-            ])
-          [ "AUTHOR"; "COMMITTER" ]
-    in
-    let keys = List.map fst overrides in
-    Array.of_list
-      (List.filter
-         (fun kv -> match String.index_opt kv '=' with Some i -> not (List.mem (String.sub kv 0 i) keys) | None -> true)
-         inherited
-      @ List.map (fun (k, v) -> k ^ "=" ^ v) overrides)
+  let on_permission ~conn ~session (p : Acp.permission) =
+    match !host with Some t -> ask_permission t ~key:(conn ^ "\n" ^ session) p | None -> None
   in
   let mcp_servers = Hashtbl.create 8 in
-  (* This agent process's connection, in the idempotency keys of its tool
-     calls: a request replayed on the same connection (same requestId)
-     writes nothing twice (SPEC §9.2). *)
-  let connection = String.init 16 (fun _ -> "0123456789abcdef".[Random.int 16]) in
-  let on_mcp ~server msg =
-    (* MCP over ACP speaks the stateless revision only (the RFD's binding). *)
-    match Hashtbl.find_opt mcp_servers server with
-    | None -> `No_server
-    | Some s -> (
-        let handle () = Coalesce_mcp.Mcp.handle ~era:Coalesce_mcp.Mcp.Modern s msg in
-        let reply =
-          match msg with
-          | `Assoc l -> (
-              match List.assoc_opt "id" l with
-              | Some (`String rid) -> C.with_idempotency (String.concat ":" [ connection; server; rid ]) handle
-              | _ -> handle ())
-          | _ -> handle ()
-        in
-        match reply with Some r -> `Reply r | None -> `No_reply)
-  in
-  let acp, _proc =
-    Acp.start ~sw ~process_mgr ~env ~on_update ~on_permission ~on_mcp ~log:(fun m -> log ("agent: " ^ m)) config.argv
-  in
-  let info = Acp.initialize acp in
-  let mcp_mode =
-    if info.mcp_acp then `Acp
-    else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log mcp_servers)
-    else `None
-  in
-  log
-    (Printf.sprintf "%s on %s, as %s (agent %s session/load; coalesce tools %s)" config.project server
-       (Handle.to_string me.handle)
-       (if info.load_session then "supports" else "without")
-       (match mcp_mode with
-       | `Acp -> "over ACP"
-       | `Http base -> "at " ^ base
-       | `None -> "unavailable: the agent supports neither MCP over ACP nor HTTP"));
   let t =
     {
       config;
       client;
       me;
-      acp;
+      link_for = (fun _ -> None);
+      busy = Hashtbl.create 8;
+      poke = ignore;
       sessions;
       by_sid;
       in_flight = Hashtbl.create 16;
+      held = Hashtbl.create 8;
       pending = Hashtbl.create 4;
       answered = Hashtbl.create 4;
-      mcp_mode;
       mcp_servers;
       sw;
-      load_session = info.load_session;
       git =
         (fun args ->
           let out = Buffer.create 64 and err = Buffer.create 64 in
@@ -660,6 +692,162 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       log;
     }
   in
+  let describe_mode = function
+    | `Acp -> "over ACP"
+    | `Http base -> "at " ^ base
+    | `None -> "unavailable: the agent supports neither MCP over ACP nor HTTP"
+  in
+  (match config.sandboxes with
+  | None ->
+      (* One local agent process for every session. *)
+      (* The agent gets no coalesce credential (it uses the tools the host
+         serves): no COALESCE_* variable from the host's environment. *)
+      let env =
+        let inherited =
+          List.filter (fun kv -> not (String.starts_with ~prefix:"COALESCE_" kv)) (Array.to_list (Unix.environment ()))
+        in
+        let overrides =
+          (* Nor through the CLI's default configuration file, which may hold
+             the token of the human running the host. *)
+          [ ("COALESCE_CONFIG", "/dev/null") ]
+          @ config.env
+          (* The agent's own commits are its, not those of the human whose git
+             configuration it inherits. *)
+          @ List.concat_map
+              (fun who ->
+                [
+                  ("GIT_" ^ who ^ "_NAME", Handle.to_string me.handle);
+                  ("GIT_" ^ who ^ "_EMAIL", Handle.to_string me.handle ^ "@coalesce");
+                ])
+              [ "AUTHOR"; "COMMITTER" ]
+        in
+        let keys = List.map fst overrides in
+        Array.of_list
+          (List.filter
+             (fun kv -> match String.index_opt kv '=' with Some i -> not (List.mem (String.sub kv 0 i) keys) | None -> true)
+             inherited
+          @ List.map (fun (k, v) -> k ^ "=" ^ v) overrides)
+      in
+      let conn = random_hex 16 in
+      let acp, _proc =
+        Acp.start ~sw ~process_mgr ~env ~on_update:(on_update ~conn) ~on_permission:(on_permission ~conn)
+          ~on_mcp:(on_mcp mcp_servers ~conn) ~log:(fun m -> log ("agent: " ^ m)) config.argv
+      in
+      let info = Acp.initialize acp in
+      let mcp_mode =
+        if info.mcp_acp then `Acp
+        else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log mcp_servers)
+        else `None
+      in
+      log
+        (Printf.sprintf "%s on %s, as %s (agent %s session/load; coalesce tools %s)" config.project server
+           (Handle.to_string me.handle)
+           (if info.load_session then "supports" else "without")
+           (describe_mode mcp_mode));
+      let link = { conn; acp; load_session = info.load_session; mcp_mode; alive = true } in
+      t.link_for <- (fun _ -> Some link)
+  | Some sb ->
+      (* A sandbox per task, kept here (so that one is not suspended in the
+         middle of a turn), and an agent connection per sandbox. *)
+      let spec = { sb.spec with relay = true } in
+      let wake = Eio.Stream.create 1 in
+      (t.poke <- fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m)) ~busy:(Hashtbl.mem t.busy)
+            ~attached:(Hashtbl.mem t.sessions) ~wake ~sw ~clock ~client
+            ~control:sb.control spec;
+          `Stop_daemon);
+      (* Higher than any earlier host's: milliseconds. *)
+      let epoch = int_of_float (Unix.gettimeofday () *. 1000.) in
+      let links : (Id.t, link) Hashtbl.t = Hashtbl.create 8 in
+      let labels task =
+        [
+          (Sandbox.label_project, config.project);
+          (Sandbox.label_principal, Handle.to_string me.handle);
+          (Sandbox.label_task, Id.to_string task);
+        ]
+      in
+      (* The task's sandbox once running, if it should run: waits a while
+         for the reconciler to create it. *)
+      let running task =
+        let wanted () =
+          match errors t "task" (C.task client config.project task) with
+          | Some v -> Sandbox.desired ~busy:(Hashtbl.mem t.busy task) ~me:me.handle v = Sandbox.Running
+          | None -> false
+        in
+        let rec wait n =
+          match Sandbox.list sb.control ~labels:(labels task) with
+          | Ok rs when List.exists (fun (r : Sandbox.record) -> r.state = "running") rs ->
+              List.find_opt (fun (r : Sandbox.record) -> r.state = "running") rs
+          | r ->
+              (match r with Error e -> log e | Ok _ -> ());
+              if n = 0 then None
+              else (
+                Eio.Time.sleep clock 2.;
+                wait (n - 1))
+        in
+        if wanted () then wait 60 else None
+      in
+      let attach task =
+        match running task with
+        | None -> None
+        | Some r -> (
+            let cfg =
+              { Attach.base = Uri.of_string sb.control.base; token = sb.control.token; sandbox = r.id; epoch }
+            in
+            match Attach.connect ~log:(fun m -> log (Id.to_string task ^ ": " ^ m)) ~sw ~net ~clock cfg with
+            | Error (Attach.Lost why) ->
+                log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
+                None
+            | Error (Attach.Exited status) ->
+                log (Printf.sprintf "%s: the agent has exited (%s)" (Id.to_string task) (Yojson.Safe.to_string status));
+                None
+            | Ok a -> (
+                let conn = Option.value (Attach.channel a) ~default:(random_hex 16) in
+                register_mcp t task;
+                let acp =
+                  Acp.over ~id_prefix:(string_of_int epoch) ~sw ~send:(Attach.send a)
+                    ~receive:(fun () -> Attach.receive a)
+                    ~on_update:(on_update ~conn) ~on_permission:(on_permission ~conn)
+                    ~on_mcp:(on_mcp mcp_servers ~conn)
+                    ~log:(fun m -> log (Id.to_string task ^ ": agent: " ^ m))
+                    ()
+                in
+                match Acp.initialize acp with
+                | exception Acp.Rpc_error { message; _ } ->
+                    log (Printf.sprintf "%s: initialize: %s" (Id.to_string task) message);
+                    None
+                | info ->
+                    let mcp_mode = if info.mcp_acp then `Acp else `None in
+                    log
+                      (Printf.sprintf "%s: attached to sandbox %s (agent %s session/load; coalesce tools %s)"
+                         (Id.to_string task) r.id
+                         (if info.load_session then "supports" else "without")
+                         (describe_mode mcp_mode));
+                    let link = { conn; acp; load_session = info.load_session; mcp_mode; alive = true } in
+                    Hashtbl.replace links task link;
+                    Eio.Fiber.fork_daemon ~sw (fun () ->
+                        let why =
+                          match Eio.Promise.await (Attach.ending a) with
+                          | Attach.Exited status -> "the agent exited: " ^ Yojson.Safe.to_string status
+                          | Attach.Lost why -> why
+                        in
+                        link.alive <- false;
+                        (match Hashtbl.find_opt links task with Some l when l == link -> Hashtbl.remove links task | _ -> ());
+                        log (Printf.sprintf "%s: %s" (Id.to_string task) why);
+                        (* Wake its session, which then ends. *)
+                        Hashtbl.iter
+                          (fun _ s -> if s.link == link then enqueue s { text = ""; acks = []; close = false })
+                          sessions;
+                        `Stop_daemon);
+                    Some link))
+      in
+      t.link_for <-
+        (fun task ->
+          match Hashtbl.find_opt links task with Some l when l.alive -> Some l | _ -> attach task);
+      log
+        (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
+           (Handle.to_string me.handle) sb.control.base epoch));
   host := Some t;
   (* Sessions of an earlier run: the tasks this principal has in progress
      with a recorded session. *)
@@ -674,6 +862,16 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
           if Task.String_map.mem "acp.session" v.task.fields && not (Hashtbl.mem t.sessions v.task.id) then
             ignore (resume_session t v ~prompt:None ~acks:[]))
         l);
+  (* Held notifications, handled again from time to time. *)
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let rec retry () =
+        Eio.Time.sleep clock 15.;
+        let ids = Hashtbl.fold (fun id () acc -> id :: acc) t.held [] in
+        Hashtbl.reset t.held;
+        List.iter (fun id -> Option.iter (handle t) (Hashtbl.find_opt t.in_flight id)) (List.rev ids);
+        retry ()
+      in
+      retry ());
   let rec loop backoff =
     match C.inbox ~project:config.project ~wait:60 client with
     | Error e ->
@@ -684,7 +882,7 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
         List.iter
           (fun (n : Notification.t) ->
             if not (Hashtbl.mem t.in_flight n.id) then begin
-              Hashtbl.replace t.in_flight n.id ();
+              Hashtbl.replace t.in_flight n.id n;
               handle t n
             end)
           l;

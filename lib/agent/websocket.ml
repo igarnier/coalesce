@@ -58,7 +58,7 @@ type role = Client | Server
 
 type t = {
   role : role;
-  flow : Eio.Flow.two_way_ty Eio.Resource.t;
+  write : string -> unit;  (** bytes out, in order *)
   reader : Eio.Buf_read.t;
   write_lock : Eio.Mutex.t;
   max_message : int;
@@ -69,8 +69,17 @@ type message = Text of string | Binary of string
 
 exception Closed
 
-let make ?(max_message = 64 * 1024 * 1024) role flow reader =
-  { role; flow :> Eio.Flow.two_way_ty Eio.Resource.t; reader; write_lock = Eio.Mutex.create (); max_message; close_sent = false }
+(** A WebSocket over an upgraded connection: [reader] for what comes in,
+    [write] for what goes out. *)
+let make ?(max_message = 64 * 1024 * 1024) role ~reader ~write =
+  {
+    role;
+    write;
+    reader;
+    write_lock = Eio.Mutex.create ();
+    max_message;
+    close_sent = false;
+  }
 
 let write_frame t ~opcode payload =
   let len = String.length payload in
@@ -93,7 +102,7 @@ let write_frame t ~opcode payload =
     else payload
   in
   Eio.Mutex.use_rw ~protect:true t.write_lock (fun () ->
-      Eio.Flow.copy_string (Buffer.contents header ^ body) t.flow)
+      t.write (Buffer.contents header ^ body))
 
 let send_text t s = if t.close_sent then raise Closed else write_frame t ~opcode:1 s
 
@@ -192,7 +201,7 @@ let connect ?max_message flow ~host ~resource ~headers =
   match status with
   | Some 101 ->
       if List.assoc_opt "sec-websocket-accept" hs = Some (accept_key key) then
-        Ok (make ?max_message Client (flow :> Eio.Flow.two_way_ty Eio.Resource.t) r)
+        Ok (make ?max_message Client ~reader:r ~write:(fun s -> Eio.Flow.copy_string s flow))
       else Error (502, "the server's Sec-WebSocket-Accept does not match")
   | Some code ->
       let body =
@@ -218,7 +227,7 @@ let accept flow ~respond =
            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n"
            (accept_key key))
         flow;
-      Some (make Server (flow :> Eio.Flow.two_way_ty Eio.Resource.t) r)
+      Some (make Server ~reader:r ~write:(fun s -> Eio.Flow.copy_string s flow))
   | Ok (), None | Error _, _ ->
       let status, body = match answer with Error e -> e | Ok () -> (400, "not a WebSocket") in
       Eio.Flow.copy_string

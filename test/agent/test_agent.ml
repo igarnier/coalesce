@@ -285,6 +285,7 @@ let fake_host ~tmp ?(load = false) ?(mcp = "acp") () =
     {
       Coalesce_agent.Host.project = "demo";
       argv = [ absolute (Sys.getenv "FAKE_ACP") ];
+      sandboxes = None;
       repo = Some repo;
       worktrees = Filename.concat tmp "worktrees";
       permissions = `Ask;
@@ -463,10 +464,100 @@ type fake = {
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
 
-let with_control ?(egress = "allowlist") ?(announce = true) f =
+(* A fake relay-mode agent behind the fake control plane (abscind's relay
+   mode, simplified): per sandbox, an agent process (the fake ACP agent);
+   attaching relays its stdout lines as {seq, msg} frames after a hello,
+   and the host's {seq, msg} frames to its stdin; when the process ends
+   (its sandbox deleted), the exit frame. No replay: one attach at a time. *)
+type relay_agent = {
+  stdin : Eio.Flow.sink_ty Eio.Resource.t;
+  lines : string option Eio.Stream.t;
+  kill : unit -> unit;
+  channel : string;
+  mutable seq : int;
+  mutable last_host : int;
+}
+
+let with_control ?(egress = "allowlist") ?(announce = true) ?agent f =
   let env = env () in
   let fake = { sandboxes = []; calls = [] } in
   Eio.Switch.run @@ fun sw ->
+  let agents : (string, relay_agent) Hashtbl.t = Hashtbl.create 4 in
+  let spawn id =
+    match Hashtbl.find_opt agents id with
+    | Some a -> a
+    | None ->
+        let argv, extra_env = Option.get agent in
+        let child_in, to_child = Eio_unix.pipe sw and from_child, child_out = Eio_unix.pipe sw in
+        let env_arr =
+          Array.append (Unix.environment ()) (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) extra_env))
+        in
+        let proc =
+          Eio.Process.spawn ~sw (Eio.Stdenv.process_mgr env) ~env:env_arr ~stdin:child_in ~stdout:child_out
+            ~executable:(List.hd argv) argv
+        in
+        Eio.Flow.close child_in;
+        Eio.Flow.close child_out;
+        let lines = Eio.Stream.create max_int in
+        Eio.Fiber.fork_daemon ~sw (fun () ->
+            let r = Eio.Buf_read.of_flow from_child ~max_size:(16 * 1024 * 1024) in
+            (try
+               while true do
+                 Eio.Stream.add lines (Some (Eio.Buf_read.line r))
+               done
+             with End_of_file | Eio.Io _ -> ());
+            Eio.Stream.add lines None;
+            `Stop_daemon);
+        let a =
+          {
+            stdin = (to_child :> Eio.Flow.sink_ty Eio.Resource.t);
+            lines;
+            kill = (fun () -> try Eio.Process.signal proc Sys.sigkill with _ -> ());
+            channel = Printf.sprintf "channel-%s-%d" id (Random.int 1_000_000);
+            seq = 0;
+            last_host = 0;
+          }
+        in
+        Hashtbl.replace agents id a;
+        a
+  in
+  let relay_session (a : relay_agent) ic oc =
+    let module W = Coalesce_agent.Websocket in
+    let ws =
+      W.make W.Server ~reader:ic ~write:(fun s ->
+          Eio.Buf_write.string oc s;
+          Eio.Buf_write.flush oc)
+    in
+    let j = Yojson.Safe.to_string in
+    W.send_text ws (j (`Assoc [ ("hello", `Assoc [ ("channel", `String a.channel); ("lastHostSeq", `Int a.last_host) ]) ]));
+    Eio.Fiber.first
+      (fun () ->
+        let rec out () =
+          match Eio.Stream.take a.lines with
+          | Some line ->
+              a.seq <- a.seq + 1;
+              W.send_text ws (j (`Assoc [ ("seq", `Int a.seq); ("msg", Yojson.Safe.from_string line) ]));
+              out ()
+          | None ->
+              W.send_text ws (j (`Assoc [ ("exit", `Assoc [ ("status", `Assoc [ ("exitCode", `Int 0) ]) ]) ]));
+              W.close ws
+        in
+        try out () with _ -> ())
+      (fun () ->
+        let rec into () =
+          match W.receive ws with
+          | Ok (W.Text t) ->
+              let f = Yojson.Safe.from_string t in
+              (match (Yojson.Safe.Util.member "seq" f, Yojson.Safe.Util.member "msg" f) with
+              | `Int n, (`Assoc _ as msg) when n > a.last_host ->
+                  a.last_host <- n;
+                  Eio.Flow.copy_string (j msg ^ "\n") a.stdin
+              | _ -> ());
+              into ()
+          | _ -> ()
+        in
+        try into () with _ -> ())
+  in
   let socket =
     Eio.Net.listen ~sw ~backlog:16 ~reuse_addr:true (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
   in
@@ -476,7 +567,8 @@ let with_control ?(egress = "allowlist") ?(announce = true) f =
       ~body:(match j with Some j -> Yojson.Safe.to_string j | None -> "") ()
   in
   let id_of key = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
-  let callback _conn req body =
+  let callback _conn req body : Cohttp_eio.Server.response_action =
+    let respond status j = `Response (respond status j) in
     let uri = Uri.of_string (Http.Request.resource req) in
     let segs = String.split_on_char '/' (Uri.path uri) |> List.filter (( <> ) "") |> List.map Uri.pct_decode in
     if Http.Header.get (Http.Request.headers req) "authorization" <> Some "Bearer control-token" then
@@ -524,7 +616,29 @@ let with_control ?(egress = "allowlist") ?(announce = true) f =
               in
               fake.sandboxes <- (key, (spec, fields)) :: fake.sandboxes;
               respond 201 (Some (record fields)))
+      | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None -> (
+          match Http.Header.get (Http.Request.headers req) "sec-websocket-key" with
+          | None -> respond 426 None
+          | Some key ->
+              let a = spawn id in
+              `Expert
+                ( Http.Response.make ~status:`Switching_protocols
+                    ~headers:
+                      (Http.Header.of_list
+                         [
+                           ("upgrade", "websocket");
+                           ("connection", "Upgrade");
+                           ("sec-websocket-accept", Coalesce_agent.Websocket.accept_key key);
+                         ])
+                    (),
+                  fun ic oc -> relay_session a ic oc ))
       | `DELETE, [ "v1"; "sandboxes"; id ] ->
+          (* Its agent goes with it. *)
+          Option.iter
+            (fun a ->
+              a.kill ();
+              Hashtbl.remove agents id)
+            (Hashtbl.find_opt agents id);
           let keep = Uri.get_query_param uri "keepVolume" = Some "1" in
           fake.calls <- Printf.sprintf "DELETE %s%s" id (if keep then " keep" else "") :: fake.calls;
           fake.sandboxes <- List.filter (fun (k, _) -> id_of k <> id) fake.sandboxes;
@@ -532,14 +646,14 @@ let with_control ?(egress = "allowlist") ?(announce = true) f =
       | _ -> respond 404 (Some (`Assoc [ ("error", `String "no such route") ]))
   in
   Eio.Fiber.fork_daemon ~sw (fun () ->
-      Cohttp_eio.Server.run socket (Cohttp_eio.Server.make ~callback ()) ~on_error:raise);
+      Cohttp_eio.Server.run socket (Cohttp_eio.Server.make_response_action ~callback ()) ~on_error:(fun _ -> ()));
   let control =
     S.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"control-token"
   in
   f fake control
 
 let sandbox_config =
-  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; interval = 30. }
+  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; interval = 30.; relay = false }
 
 let field c id = Task.String_map.find_opt S.field (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
@@ -621,6 +735,50 @@ let test_sandboxes_egress ~announce () =
   pass { sandbox_config with allow_open_egress = true };
   Alcotest.(check (list string)) "allowed" [ "demo/" ^ Id.to_string a ] (keys fake);
   Alcotest.(check (option string)) "running" (Some "running") (field admin a)
+
+(* Sessions in sandboxes (SPEC §10.4): the host keeps a relay-mode sandbox
+   per task and drives its agent over the attach transport. The agent asks
+   (a tool call over MCP over ACP, through the relay); while the question
+   waits on ilias, the sandbox is suspended and the session ends with its
+   agent; ilias's reply brings the sandbox back, and a new session there
+   gets it; a permission asked mid-turn does not suspend it; the task done,
+   the sandbox goes once the session closes. *)
+let test_host_sandboxes () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  let agent = (base.argv, base.env) in
+  with_control ~agent @@ fun fake control ->
+  let config = { base with sandboxes = Some { control; spec = sandbox_config }; repo = None } in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a in
+  let id = "abscind-demo-" ^ Id.to_string a in
+  let waiting_on_ilias () =
+    List.map (fun (v : V1.Task_view.t) -> v.task.id) (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias }))
+  in
+  eventually "the agent's question" (fun () -> List.mem a (waiting_on_ilias ()));
+  Alcotest.(check bool) "in relay mode" true
+    (match List.assoc_opt key fake.sandboxes with
+    | Some (spec, _) -> Yojson.Safe.Util.member "mode" spec = `String "relay"
+    | None -> false);
+  Alcotest.(check int) "asked once, through the relay" 1
+    (List.length (List.filter (fun (e : Entry.t) -> e.body = "Which colour?") (ok (C.entries admin "demo" (Entry.Task a)))));
+  eventually "suspended while it waits" (fun () -> List.mem ("DELETE " ^ id ^ " keep") fake.calls);
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  eventually "recreated" (fun () -> List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) >= 2 && List.mem_assoc key fake.sandboxes);
+  eventually "the permission question" (fun () ->
+      List.exists
+        (fun (e : Entry.t) -> e.kind = Question && e.choices = [ "Allow once"; "Reject" ])
+        (ok (C.entries admin "demo" (Entry.Task a))));
+  Alcotest.(check bool) "not suspended mid-turn" true (List.mem_assoc key fake.sandboxes);
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "the agent completes the task" (fun () -> status admin a = "done");
+  Alcotest.(check bool) "the reply was quoted" true (has "Blue.");
+  eventually "removed once the session closed" (fun () -> not (List.mem_assoc key fake.sandboxes));
+  Alcotest.(check int) "two sessions" 2 (List.length (List.filter (fun l -> contains l "session fake-" && contains l "in /workspace") (read_lines (List.assoc "FAKE_ACP_LOG" base.env))));
+  Eio.Promise.resolve stopper ()
 
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the
@@ -841,5 +999,6 @@ let () =
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
+      ("host in sandboxes", [ Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes ]);
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

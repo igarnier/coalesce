@@ -88,7 +88,7 @@ let receive t = Eio.Stream.take t.incoming
 
 (* The hello: the relay has our frames up to [last_host]; send the rest
    again, in order, before anything new. *)
-let on_hello t ws hello =
+let handle_hello t ws hello =
   (match member "channel" hello with
   | Some (`String c) ->
       if t.channel <> None && t.channel <> Some c then (
@@ -106,7 +106,7 @@ let on_hello t ws hello =
       Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed)
 
 (* Frames until the connection ends: [`Exit] or [`Dropped]. *)
-let pump t ws =
+let pump ?(on_hello = ignore) t ws =
   let rec loop () =
     match Websocket.receive ws with
     | Error _ -> `Dropped
@@ -119,7 +119,8 @@ let pump t ws =
         | frame -> (
             match (member "hello" frame, member "seq" frame, member "exit" frame) with
             | Some h, _, _ ->
-                on_hello t ws h;
+                handle_hello t ws h;
+                on_hello ();
                 loop ()
             | None, Some (`Int seq), _ ->
                 if seq > t.last_seq then (
@@ -154,8 +155,8 @@ let run t ~first =
     else
       match (try t.connect () with exn -> Error (0, Printexc.to_string exn)) with
       | Ok (ws, release) -> (
-          resolve_first (Ok ());
-          let r = pump t ws in
+          (* Attached once the hello is in: the channel is known. *)
+          let r = pump t ws ~on_hello:(fun () -> resolve_first (Ok ())) in
           t.ws <- None;
           Websocket.close ws;
           release ();

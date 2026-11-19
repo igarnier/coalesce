@@ -830,6 +830,35 @@ let control_plane =
   in
   (control, token)
 
+(* What goes into each sandbox: the agent kind, image, credentials, and
+   whether open egress is accepted. *)
+let sandbox_options =
+  let+ agent =
+    Arg.(value & opt string "claude" & info [ "agent" ] ~docv:"KIND" ~doc:"Agent kind in the sandboxes: claude or mock.")
+  and+ image =
+    Arg.(value & opt (some string) None & info [ "image" ] ~docv:"IMAGE" ~doc:"Image (default: the control plane's).")
+  and+ credentials =
+    Arg.(
+      value
+      & opt_all string []
+      & info [ "credential" ] ~docv:"VAR"
+          ~doc:
+            "A credential the control plane supplies to each sandbox from its own environment (repeatable; \
+             default for the claude agent: CLAUDE_CODE_OAUTH_TOKEN).")
+  and+ allow_open_egress =
+    Arg.(
+      value & flag
+      & info [ "allow-open-egress" ] ~doc:"Accept sandboxes whose network egress is open (not limited to an allow-list).")
+  and+ interval =
+    Arg.(
+      value & opt float 300.
+      & info [ "interval" ] ~docv:"SECONDS"
+          ~doc:"Seconds between passes without events (a safety net: passes also follow the board's and the control plane's events).")
+  in
+  fun ~project ~relay ->
+    let credentials = match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l in
+    { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; interval; relay }
+
 let agent_cmds =
   let host =
     cmd "host"
@@ -838,9 +867,19 @@ let agent_cmds =
          Assigning a ready task to you starts a session for it; messages, answers and edits reach the session \
          as prompts; cancelling or reassigning the task ends it."
     @@ let+ c = common
+       and+ sandboxes =
+         Arg.(
+           value & flag
+           & info [ "sandboxes" ]
+               ~doc:
+                 "Run each task's session in its own sandbox on the control plane ($(b,--control)), reached over \
+                  the attach transport, instead of one local agent ($(b,--exec)); the host also keeps the \
+                  sandboxes, as $(b,coalesce agent sandboxes) does, in relay mode.")
+       and+ control, control_token = control_plane
+       and+ sandbox_options = sandbox_options
        and+ exec =
          Arg.(
-           required
+           value
            & opt (some string) None
            & info [ "exec" ] ~docv:"COMMAND"
                ~doc:
@@ -869,6 +908,7 @@ let agent_cmds =
        let p = project c in
        let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
        let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
+       if (not sandboxes) && exec = None then usage "give the agent with --exec, or run sessions in --sandboxes";
        let absolute d = if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d in
        let repo = Option.map absolute repo in
        let worktrees =
@@ -882,35 +922,38 @@ let agent_cmds =
        let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
        Coalesce_agent.Host.run ~sw ~net:(Eio.Stdenv.net env) ~process_mgr:(Eio.Stdenv.process_mgr env)
          ~clock:(Eio.Stdenv.clock env) ~client ~server
-         { project = p; argv = [ "/bin/sh"; "-c"; exec ]; repo; worktrees; permissions; env = [] }
+         {
+           project = p;
+           argv = (match exec with Some e -> [ "/bin/sh"; "-c"; e ] | None -> []);
+           sandboxes =
+             (if sandboxes then
+                Some
+                  {
+                    control = Coalesce_agent.Sandbox.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
+                    spec = sandbox_options ~project:p ~relay:true;
+                  }
+              else None);
+           repo;
+           worktrees;
+           permissions;
+           env = [];
+         }
   in
   let sandboxes =
     cmd "sandboxes"
       ~doc:
         "Keep one sandbox per ready task of yours on a sandbox control plane (SPEC §10.4, Sandboxes): created \
          when the task is ready, suspended while its question waits on someone else, removed once it is \
-         closed, blocked or no longer yours. Lifecycle only: no agent runs in them yet."
+         closed, blocked or no longer yours. Lifecycle only: nothing drives their agents (see $(b,agent host \
+         --sandboxes), which keeps the sandboxes itself)."
     @@ let+ c = common
        and+ control, control_token = control_plane
-       and+ agent =
-         Arg.(value & opt string "claude" & info [ "agent" ] ~docv:"KIND" ~doc:"Agent kind in the sandboxes: claude or mock.")
-       and+ image =
-         Arg.(value & opt (some string) None & info [ "image" ] ~docv:"IMAGE" ~doc:"Image (default: the control plane's).")
-       and+ credentials =
-         Arg.(
-           value
-           & opt_all string []
-           & info [ "credential" ] ~docv:"VAR"
-               ~doc:
-                 "A credential the control plane supplies to each sandbox from its own environment (repeatable; \
-                  default for the claude agent: CLAUDE_CODE_OAUTH_TOKEN).")
-       and+ allow_open_egress =
+       and+ sandbox_options = sandbox_options
+       and+ relay =
          Arg.(
            value & flag
-           & info [ "allow-open-egress" ]
-               ~doc:"Accept sandboxes whose network egress is open (not limited to an allow-list).")
-       and+ interval =
-         Arg.(value & opt float 300. & info [ "interval" ] ~docv:"SECONDS" ~doc:"Seconds between passes without events (a safety net: passes also follow the board's and the control plane's events).")
+           & info [ "relay" ]
+               ~doc:"Create the sandboxes in relay mode, for an agent host attaching to them (see $(b,agent host --sandboxes)).")
        and+ once = Arg.(value & flag & info [ "once" ] ~doc:"Run a single pass, then exit.")
        and+ dry_run = Arg.(value & flag & info [ "dry-run" ] ~doc:"Only say what a pass would do.") in
        run @@ fun () ->
@@ -918,16 +961,13 @@ let agent_cmds =
        let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
        let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
        let control_token = control_token () in
-       let credentials =
-         match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l
-       in
        Eio_main.run @@ fun env ->
        Eio.Switch.run @@ fun sw ->
        let net = Eio.Stdenv.net env in
        let client = C.make ~sw ~net ~server ~token () in
        let control = Coalesce_agent.Sandbox.control ~sw ~net ~base:control ~token:control_token in
        Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
-         { project = p; agent; image; credentials; allow_open_egress; interval }
+         (sandbox_options ~project:p ~relay)
   in
   let attach =
     cmd "attach"

@@ -198,11 +198,14 @@ type desired = Running | Suspended | Absent
     question waits on someone else, absent otherwise (not [me]'s, closed,
     blocked, or with subtasks). Suspended means the turn in its open
     question is someone else's (§5.1). *)
-let desired ~me (v : Task_view.t) =
-  if Eff.is_terminal v.effective_status || not (Handle.equal v.task.owner me) then Absent
+let desired ?(busy = false) ?(attached = false) ~me (v : Task_view.t) =
+  if Eff.is_terminal v.effective_status || not (Handle.equal v.task.owner me) then
+    (* A session still open on it (its last turn: a handoff when the task
+       was cancelled or reassigned) keeps it until it closes. *)
+    if attached then Running else Absent
   else
     match v.task.waiting with
-    | Some w when not (Handle.Set.mem me (Task.waiting_for w)) -> Suspended
+    | Some w when (not busy) && not (Handle.Set.mem me (Task.waiting_for w)) -> Suspended
     | _ -> if v.leaf && v.readiness = Some "ready" then Running else Absent
 
 (* ---------- Plan ---------- *)
@@ -260,6 +263,7 @@ type config = {
   allow_open_egress : bool;
       (** keep sandboxes whose egress is not limited to an allow-list *)
   interval : float;  (** seconds between passes without events *)
+  relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)
 }
 
 (** The spec sent for [task]'s sandbox. It is the same on every pass (the
@@ -268,6 +272,7 @@ let spec config ~me task : Yojson.Safe.t =
   let s x = `String x and h = Handle.to_string me in
   `Assoc
     ([ ("agent", s config.agent) ]
+    @ (if config.relay then [ ("mode", s "relay") ] else [])
     @ (match config.image with Some i -> [ ("image", s i) ] | None -> [])
     @ [
         ( "labels",
@@ -289,6 +294,8 @@ type t = {
   client : C.t;
   control : control;
   me : Handle.t;
+  busy : Id.t -> bool;  (** a session in a turn: not suspended meanwhile *)
+  attached : Id.t -> bool;  (** a session open on it: not removed meanwhile *)
   mutable refused : string option;
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
@@ -392,7 +399,7 @@ let pass ?(dry_run = false) t =
                 t.log e;
                 Some e)
       in
-      let tasks = List.map (fun (v : Task_view.t) -> (v.task.id, desired ~me:t.me v)) views in
+      let tasks = List.map (fun (v : Task_view.t) -> (v.task.id, desired ~busy:(t.busy v.task.id) ~attached:(t.attached v.task.id) ~me:t.me v)) views in
       let actions = plan ~can_create:(refused = None) ~tasks records in
       let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
       if dry_run then begin
@@ -405,8 +412,8 @@ let pass ?(dry_run = false) t =
         | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
             (* Tasks that should run and have no sandbox. *)
             Id.Map.iter
-              (fun id v ->
-                if desired ~me:t.me v = Running && not (List.exists (fun r -> task_of r = Some id) records) then
+              (fun id (v : Task_view.t) ->
+                if desired ~busy:(t.busy v.task.id) ~attached:(t.attached v.task.id) ~me:t.me v = Running && not (List.exists (fun r -> task_of r = Some id) records) then
                   refuse t v why)
               views
         | _ -> ());
@@ -417,7 +424,7 @@ let pass ?(dry_run = false) t =
           (fun id (v : Task_view.t) ->
             if
               Task.String_map.mem field v.task.fields
-              && desired ~me:t.me v = Absent
+              && desired ~busy:(t.busy v.task.id) ~attached:(t.attached v.task.id) ~me:t.me v = Absent
               && Handle.equal v.task.owner t.me
               && not (List.exists (fun r -> task_of r = Some id) records)
             then set_field t v None)
@@ -426,19 +433,21 @@ let pass ?(dry_run = false) t =
 
 let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 
-(** Reconcile until killed (or once, with [once]). *)
-let run ?(log = default_log) ?(once = false) ?(dry_run = false) ~sw ~clock ~client ~control config =
+(** Reconcile until killed (or once, with [once]). [wake] (capacity 1)
+    lets the caller ask for a pass; [busy] and [attached] say which tasks
+    have a session in a turn, or open (see {!desired}). *)
+let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?wake ~sw ~clock ~client ~control config =
   let me =
     match C.whoami client with
     | Ok p -> p.Principal.handle
     | Error e -> failwith (Format.asprintf "whoami: %a" C.pp_error e)
   in
-  let t = { config; client; control; me; refused = None; log } in
+  let t = { config; client; control; me; busy; attached; refused = None; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
        is enough: a pass reads the whole state. *)
-    let wake = Eio.Stream.create 1 in
+    let wake = match wake with Some w -> w | None -> Eio.Stream.create 1 in
     let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
     Eio.Fiber.fork_daemon ~sw (fun () ->
         let rec follow () =
