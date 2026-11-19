@@ -174,7 +174,20 @@ let test_tasks_and_notifications () =
   Alcotest.(check (list string)) "bob: edit, cancel" [ "owner_changed"; "task_cancelled"; "task_edited" ]
     (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
   let edited = List.find (fun (n : V1.Notification.t) -> n.kind = "task_edited") notes in
-  Alcotest.(check (option string)) "edited fields" (Some "description") (List.assoc_opt "fields" edited.fields)
+  Alcotest.(check (option string)) "edited fields" (Some "description") (List.assoc_opt "fields" edited.fields);
+  (* A task_ready about a task cancelled since is retired (§6.3). *)
+  let y = create admin "Prepare" ~owner:bob in
+  let x = create admin "Follow up" ~owner:bob ~deps:[ y ] in
+  ignore (ok (C.complete bob_c "demo" y ~force:false ()));
+  ignore (ok (C.cancel admin "demo" x ~reason:"later"));
+  ignore (ok (C.ack bob_c `All));
+  let y = create admin "Prepare again" ~owner:bob in
+  let x = create admin "Follow up again" ~owner:bob ~deps:[ y ] in
+  ignore (ok (C.complete bob_c "demo" y ~force:false ()));
+  let ready_about l = List.filter (fun (n : V1.Notification.t) -> n.kind = "task_ready") l in
+  Alcotest.(check int) "x is ready" 1 (List.length (ready_about (ok (C.inbox bob_c))));
+  ignore (ok (C.cancel admin "demo" x ~reason:"later"));
+  Alcotest.(check int) "retired" 0 (List.length (ready_about (ok (C.inbox bob_c))))
 
 let test_log_and_context () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->

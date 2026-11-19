@@ -49,6 +49,23 @@ let sponsor t h =
   | Some { V1.Principal.kind = Agent; sponsor; _ } -> sponsor
   | _ -> None
 
+(* Retire the task_ready notifications that the current state of the
+   project contradicts (§6.3), from its members' inboxes. *)
+let retire_stale t (project : Registry.project) =
+  match Hashtbl.find_opt t.stores project.id with
+  | None -> ()
+  | Some store ->
+      let st = (Store.snapshot store).state in
+      let ready id = State.mem st id && State.readiness st id = Some State.Readiness.Ready in
+      let removed =
+        Handle.Map.fold
+          (fun h _ n ->
+            if Registry.is_member t.registry project h then n + Notifier.retire_stale t.notifier ~project:project.id ~ready h
+            else n)
+          t.registry.principals 0
+      in
+      if removed > 0 then Eio.Condition.broadcast t.notifier.changed
+
 let process t (project : Registry.project) (revs : Store.revision list) =
   List.iter
     (fun (r : Store.revision) ->
@@ -67,7 +84,8 @@ let process t (project : Registry.project) (revs : Store.revision list) =
       Live_hub.publish t.live (Live_hub.revision_event ~project:project.id r);
       List.iter (fun (h, n) -> Live_hub.publish t.live (Live_hub.Notification (h, n))) pairs;
       Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (r.commit ^ "\n"))
-    revs
+    revs;
+  if revs <> [] then retire_stale t project
 
 (** On startup: open the store and deliver the notifications of revisions
     made while the server was down. *)
@@ -78,7 +96,7 @@ let catch_up t (project : Registry.project) =
   let head = (Store.snapshot store).commit in
   match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
   | Some c when String.trim c <> head -> process t project (Store.events_since store ~from:(String.trim c))
-  | Some _ -> ()
+  | Some _ -> retire_stale t project
   | None -> Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (head ^ "\n")
 
 let sync_project t (project : Registry.project) =

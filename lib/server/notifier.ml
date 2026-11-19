@@ -54,6 +54,22 @@ let deliver t pairs =
     by_recipient;
   if pairs <> [] then Eio.Condition.broadcast t.changed
 
+(** Drop the [task_ready] notifications of [project] in [h]'s inbox whose
+    task is no longer ready ([ready] says which are), e.g. done, cancelled,
+    started or blocked again since (SPEC §6.3). Returns how many. *)
+let retire_stale t ~project ~ready h =
+  let l = load t h in
+  let stale (n : Notification.t) =
+    n.project = project && n.kind = "task_ready"
+    && match Option.bind (List.assoc_opt "task" n.fields) (fun s -> Result.to_option (Id.of_string s)) with
+       | Some id -> not (ready id)
+       | None -> false
+  in
+  let keep = List.filter (fun n -> not (stale n)) l in
+  let removed = List.length l - List.length keep in
+  if removed > 0 then save t h keep;
+  removed
+
 let list ?project t h =
   let l = load t h in
   match project with None -> l | Some p -> List.filter (fun (n : Notification.t) -> n.project = p) l
