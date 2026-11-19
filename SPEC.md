@@ -1073,6 +1073,48 @@ next step, after which the agent host runs its sessions there.
 - **State on the task:** field `sandbox` = `running`, `suspended`,
   `refused`, `conflict` or `failed`, unset once the sandbox is gone.
 
+#### Attach
+
+The transport by which the agent host will drive the agent of a sandbox
+created in relay mode (`"mode": "relay"` in its spec): ACP's JSON-RPC
+messages over the control plane's WebSocket
+`GET /v1/sandboxes/<id>/attach?epoch=N[&after=S&channel=C]` (bearer
+token), one frame per text message. Not yet used by the host or by
+`agent sandboxes`.
+
+- **Frames from the relay:** `{"hello": {"channel", "lastHostSeq"}}`
+  first, then `{"seq", "msg"}` numbered from 1 within the channel (one
+  channel per agent process), and `{"exit": {"status"}}` once the agent
+  has exited (`{"exitCode": n}` or `{"signal": n}`), after which the
+  connection closes.
+- **Frames to it:** `{"seq", "msg"}` numbered from 1 within the host's
+  epoch, and `{"ack": n}` after each message received (the relay may then
+  forget it).
+- **Epochs:** each host start takes a higher epoch than any earlier one
+  (milliseconds since the epoch); a lower one is refused. JSON-RPC request
+  ids are strings `"<epoch>:<n>"`, so that answers to an earlier host's
+  requests, which the relay still delivers, are never taken for the new
+  host's.
+- **Reattaching:** when the connection drops, the host attaches again with
+  the same epoch, `after` = the highest seq it received and `channel`; the
+  relay then replays only what follows (another channel gets everything).
+  A message is delivered once: the relay sends the agent's unanswered
+  requests again on every attach, with their seq, and those already seen
+  are dropped. The host keeps its own frames until a hello's
+  `lastHostSeq` covers them, and sends the rest again, in order, before
+  anything new. Failures to connect are retried with backoff for two
+  minutes.
+- **Ending:** the exit frame ends the channel with the agent's status. A
+  refusal before the upgrade with the sandbox's record ends it too: with
+  its `exitStatus` when the agent has exited and agentd is gone; as lost
+  for a stale epoch, a sandbox not in relay mode, or an unknown sandbox.
+
+`coalesce agent attach SANDBOX [--control URL] [--control-token-file F] [--prompt TEXT] [--cwd DIR] [--allow]`
+checks the transport: it attaches to a relay-mode sandbox (by id), runs
+one prompt in a new session, prints the agent's reply, and answers its
+permission requests (rejecting them unless `--allow`). It exits with the
+agent's status if the agent exits.
+
 ### 10.5 MCP toolset
 
 Agents act on coalesce through Model Context Protocol tools. The agent host

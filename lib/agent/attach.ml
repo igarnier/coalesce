@@ -1,0 +1,227 @@
+(* The attach transport (abscind relay mode, A2): JSON-RPC messages with a
+   relay-mode sandbox's agent, through the control plane's
+   GET /v1/sandboxes/ID/attach WebSocket. SPEC §10.4.
+
+   Frames from the relay: {"hello": {"channel", "lastHostSeq"}} first, then
+   {"seq", "msg"} numbered within the channel, and {"exit": {"status"}}
+   when the agent has exited (then the connection closes). Frames to it:
+   {"seq", "msg"} numbered within our epoch, and {"ack": n}.
+
+   The connection is reopened when it drops, with the same epoch and
+   [after]/[channel], so that only what we have not seen is replayed;
+   frames the relay already has (its hello says up to which) are not sent
+   again. A message seen once is not delivered twice: the relay sends the
+   agent's unanswered requests again on every attach, with their seq. *)
+
+type json = Yojson.Safe.t
+
+type ending =
+  | Exited of json  (** The agent exited: {"exitCode": n} or {"signal": n}. *)
+  | Lost of string  (** Refused or unreachable: why. *)
+
+type config = {
+  base : Uri.t;  (** The control plane, http only. *)
+  token : string;
+  sandbox : string;  (** Its id or key. *)
+  epoch : int;  (** Higher than any earlier host's for this sandbox. *)
+}
+
+type t = {
+  config : config;
+  connect : unit -> (Websocket.t * (unit -> unit), int * string) result;
+      (** A WebSocket, and how to release its connection. *)
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  log : string -> unit;
+  patience : float;
+  send_lock : Eio.Mutex.t;
+  mutable ws : Websocket.t option;
+  mutable host_seq : int;
+  unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello confirms them. *)
+  mutable channel : string option;
+  mutable last_seq : int;  (** The highest seq received. *)
+  incoming : json option Eio.Stream.t;
+  ending : ending Eio.Promise.t * ending Eio.Promise.u;
+}
+
+let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
+
+let resource t =
+  (* A key holds "/": one path segment, as %2F. *)
+  let segment = String.concat "%2F" (String.split_on_char '/' (Uri.pct_encode ~component:`Path t.config.sandbox)) in
+  let path = Printf.sprintf "/v1/sandboxes/%s/attach" segment in
+  let query =
+    ("epoch", [ string_of_int t.config.epoch ])
+    :: (match t.channel with
+       | Some c -> [ ("after", [ string_of_int t.last_seq ]); ("channel", [ c ]) ]
+       | None -> [])
+  in
+  path ^ "?" ^ Uri.encoded_of_query query
+
+let ending t = fst t.ending
+let channel t = t.channel
+
+let finish t e =
+  if not (Eio.Promise.is_resolved (fst t.ending)) then (
+    Eio.Promise.resolve (snd t.ending) e;
+    Eio.Stream.add t.incoming None;
+    Option.iter (fun ws -> Websocket.close ws) t.ws;
+    t.ws <- None)
+
+(* Send [frame] if connected; it stays in [unconfirmed] either way when it
+   is one of ours ([seq]). *)
+let write t frame =
+  match t.ws with
+  | Some ws -> ( try Websocket.send_text ws frame with _ -> t.log "attach: send failed; will resend")
+  | None -> ()
+
+(** Send one message to the agent. *)
+let send t (msg : json) =
+  Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
+      t.host_seq <- t.host_seq + 1;
+      let frame = Yojson.Safe.to_string (`Assoc [ ("seq", `Int t.host_seq); ("msg", msg) ]) in
+      Queue.push (t.host_seq, frame) t.unconfirmed;
+      write t frame)
+
+(** The next message from the agent; [None] once the channel has ended
+    (see {!ending}). *)
+let receive t = Eio.Stream.take t.incoming
+
+(* The hello: the relay has our frames up to [last_host]; send the rest
+   again, in order, before anything new. *)
+let on_hello t ws hello =
+  (match member "channel" hello with
+  | Some (`String c) ->
+      if t.channel <> None && t.channel <> Some c then (
+        (* Another agent process: its seqs start again. *)
+        t.log "attach: a new channel";
+        t.last_seq <- 0);
+      t.channel <- Some c
+  | _ -> ());
+  let last_host = match member "lastHostSeq" hello with Some (`Int n) -> n | _ -> 0 in
+  Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
+      while (match Queue.peek_opt t.unconfirmed with Some (s, _) -> s <= last_host | None -> false) do
+        ignore (Queue.pop t.unconfirmed)
+      done;
+      t.ws <- Some ws;
+      Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed)
+
+(* Frames until the connection ends: [`Exit] or [`Dropped]. *)
+let pump t ws =
+  let rec loop () =
+    match Websocket.receive ws with
+    | Error _ -> `Dropped
+    | Ok (Websocket.Binary _) -> loop ()
+    | Ok (Websocket.Text text) -> (
+        match Yojson.Safe.from_string text with
+        | exception Yojson.Json_error e ->
+            t.log ("attach: invalid frame: " ^ e);
+            loop ()
+        | frame -> (
+            match (member "hello" frame, member "seq" frame, member "exit" frame) with
+            | Some h, _, _ ->
+                on_hello t ws h;
+                loop ()
+            | None, Some (`Int seq), _ ->
+                if seq > t.last_seq then (
+                  t.last_seq <- seq;
+                  Option.iter (fun m -> Eio.Stream.add t.incoming (Some m)) (member "msg" frame);
+                  Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
+                      write t (Yojson.Safe.to_string (`Assoc [ ("ack", `Int seq) ]))));
+                loop ()
+            | None, None, Some e -> `Exit (Option.value (member "status" e) ~default:`Null)
+            | _ -> loop ()))
+  in
+  loop ()
+
+(* A refusal before the upgrade: what it means for us. *)
+let refused t (status, body) =
+  let record = try member "sandbox" (Yojson.Safe.from_string body) with _ -> None in
+  let field k = Option.bind record (member k) in
+  match (status, field "state", field "exitStatus") with
+  | 409, _, Some s when s <> `Null -> `End (Exited s)
+  | 409, Some (`String ("exited" | "stopped")), _ -> `End (Exited `Null)
+  | (400 | 401 | 403 | 404 | 409 | 426), _, _ ->
+      ignore t;
+      `End (Lost (Printf.sprintf "attach refused (%d): %s" status (String.trim body)))
+  | _ -> `Retry (Printf.sprintf "attach failed (%d): %s" status (String.trim body))
+
+(* Attach, and reattach while the channel lasts. [first] is resolved once
+   the first attach succeeded or failed for good. *)
+let run t ~first =
+  let resolve_first r = if not (Eio.Promise.is_resolved (fst first)) then Eio.Promise.resolve (snd first) r in
+  let rec attempt ~since ~delay =
+    if Eio.Promise.is_resolved (fst t.ending) then ()
+    else
+      match (try t.connect () with exn -> Error (0, Printexc.to_string exn)) with
+      | Ok (ws, release) -> (
+          resolve_first (Ok ());
+          let r = pump t ws in
+          t.ws <- None;
+          Websocket.close ws;
+          release ();
+          match r with
+          | `Exit status -> finish t (Exited status)
+          | `Dropped ->
+              t.log "attach: the connection dropped; attaching again";
+              attempt ~since:(Eio.Time.now t.clock) ~delay:0.2)
+      | Error e -> (
+          match refused t e with
+          | `End ending ->
+              resolve_first (Error ending);
+              finish t ending
+          | `Retry why ->
+              if Eio.Time.now t.clock -. since > t.patience then (
+                let ending = Lost why in
+                resolve_first (Error ending);
+                finish t ending)
+              else (
+                t.log ("attach: " ^ why);
+                Eio.Time.sleep t.clock delay;
+                attempt ~since ~delay:(Float.min 5.0 (delay *. 2.))))
+  in
+  attempt ~since:(Eio.Time.now t.clock) ~delay:0.2
+
+(** Attach to [config.sandbox], returning once attached: [Error] when
+    refused (a stale epoch, not relay mode, the agent already exited, …) or
+    unreachable for [patience] seconds. The connection is kept, and
+    reopened, until the channel ends or [sw] does. *)
+let connect ?(log = ignore) ?(patience = 120.) ~sw ~net ~clock config =
+  let host = Option.value (Uri.host config.base) ~default:"127.0.0.1" in
+  let port = Option.value (Uri.port config.base) ~default:80 in
+  let rec t =
+    {
+      config;
+      connect;
+      clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+      log;
+      patience;
+      send_lock = Eio.Mutex.create ();
+      ws = None;
+      host_seq = 0;
+      unconfirmed = Queue.create ();
+      channel = None;
+      last_seq = 0;
+      incoming = Eio.Stream.create max_int;
+      ending = Eio.Promise.create ();
+    }
+  and connect () =
+    match Eio.Net.getaddrinfo_stream ~service:(string_of_int port) net host with
+    | [] -> Error (0, "cannot resolve " ^ host)
+    | addr :: _ ->
+        let flow = Eio.Net.connect ~sw net addr in
+        let r =
+          Websocket.connect flow ~host:(Printf.sprintf "%s:%d" host port) ~resource:(resource t)
+            ~headers:[ ("Authorization", "Bearer " ^ config.token) ]
+        in
+        let release () = try Eio.Flow.close flow with _ -> () in
+        match r with
+        | Error e ->
+            release ();
+            Error e
+        | Ok ws -> Ok (ws, release)
+  in
+  let first = Eio.Promise.create () in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      run t ~first;
+      `Stop_daemon);
+  match Eio.Promise.await (fst first) with Ok () -> Ok t | Error e -> Error e

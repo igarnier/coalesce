@@ -803,6 +803,33 @@ let mcp =
      let tools = Coalesce_mcp.Tools.server { client; project = p; scope; on_event = (fun _ -> ()) } in
      Coalesce_mcp.Mcp.serve_stdio tools ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env)
 
+(* The sandbox control plane (abscind's control): its URL, and its token,
+   read when needed. *)
+let control_plane =
+  let+ control =
+    Arg.(
+      value
+      & opt string "http://127.0.0.1:8100"
+      & info [ "control" ] ~docv:"URL" ~doc:"The control plane's base URL (abscind's control).")
+  and+ token_file =
+    Arg.(
+      value
+      & opt (some string) None
+      & info [ "control-token-file" ] ~docv:"FILE"
+          ~doc:"File holding the control plane's token (default: ~/.local/state/abscind/control/token).")
+  in
+  let token () =
+    let file =
+      match token_file with
+      | Some f -> f
+      | None -> Filename.concat (Sys.getenv "HOME") ".local/state/abscind/control/token"
+    in
+    match In_channel.with_open_bin file In_channel.input_all with
+    | s -> String.trim s
+    | exception Sys_error e -> usage "control plane token: %s" e
+  in
+  (control, token)
+
 let agent_cmds =
   let host =
     cmd "host"
@@ -864,17 +891,7 @@ let agent_cmds =
          when the task is ready, suspended while its question waits on someone else, removed once it is \
          closed, blocked or no longer yours. Lifecycle only: no agent runs in them yet."
     @@ let+ c = common
-       and+ control =
-         Arg.(
-           value
-           & opt string "http://127.0.0.1:8100"
-           & info [ "control" ] ~docv:"URL" ~doc:"The control plane's base URL (abscind's control).")
-       and+ token_file =
-         Arg.(
-           value
-           & opt (some string) None
-           & info [ "control-token-file" ] ~docv:"FILE"
-               ~doc:"File holding the control plane's token (default: ~/.local/state/abscind/control/token).")
+       and+ control, control_token = control_plane
        and+ agent =
          Arg.(value & opt string "claude" & info [ "agent" ] ~docv:"KIND" ~doc:"Agent kind in the sandboxes: claude or mock.")
        and+ image =
@@ -900,16 +917,7 @@ let agent_cmds =
        let p = project c in
        let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
        let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
-       let token_file =
-         match token_file with
-         | Some f -> f
-         | None -> Filename.concat (Sys.getenv "HOME") ".local/state/abscind/control/token"
-       in
-       let control_token =
-         match In_channel.with_open_bin token_file In_channel.input_all with
-         | s -> String.trim s
-         | exception Sys_error e -> usage "control plane token: %s" e
-       in
+       let control_token = control_token () in
        let credentials =
          match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l
        in
@@ -921,7 +929,72 @@ let agent_cmds =
        Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
          { project = p; agent; image; credentials; allow_open_egress; interval }
   in
-  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes ]
+  let attach =
+    cmd "attach"
+      ~doc:
+        "Attach to the agent of a relay-mode sandbox (SPEC §10.4, Attach) and run one prompt in a new session, \
+         printing the agent's reply: a check of the attach transport. Exits with the agent's status if it exits."
+    @@ let+ control, control_token = control_plane
+       and+ sandbox = Arg.(required & pos 0 (some string) None & info [] ~docv:"SANDBOX" ~doc:"Sandbox id or key.")
+       and+ prompt = Arg.(value & opt string "Hello." & info [ "prompt" ] ~docv:"TEXT" ~doc:"The prompt.")
+       and+ cwd = Arg.(value & opt string "/workspace" & info [ "cwd" ] ~docv:"DIR" ~doc:"The session's directory, in the sandbox.")
+       and+ allow =
+         Arg.(value & flag & info [ "allow" ] ~doc:"Allow what the agent asks permission for (default: reject).")
+       in
+       run @@ fun () ->
+       let token = control_token () in
+       Eio_main.run @@ fun env ->
+       Eio.Switch.run @@ fun sw ->
+       let clock = Eio.Stdenv.clock env in
+       let log m = prerr_endline ("coalesce: " ^ m) in
+       let config =
+         {
+           Coalesce_agent.Attach.base = Uri.of_string control;
+           token;
+           sandbox;
+           epoch = int_of_float (Eio.Time.now clock *. 1000.);
+         }
+       in
+       match Coalesce_agent.Attach.connect ~log ~sw ~net:(Eio.Stdenv.net env) ~clock config with
+       | Error (Coalesce_agent.Attach.Lost why) -> die 1 "%s" why
+       | Error (Exited status) -> die 1 "the agent has exited: %s" (Yojson.Safe.to_string status)
+       | Ok link ->
+           let module A = Coalesce_agent.Acp in
+           let acp =
+             A.over ~id_prefix:(string_of_int config.epoch) ~sw ~send:(Coalesce_agent.Attach.send link)
+               ~receive:(fun () -> Coalesce_agent.Attach.receive link)
+               ~on_update:(fun ~session:_ -> function A.Message_chunk s -> print_string s; flush stdout | A.Other _ -> ())
+               ~on_permission:(fun ~session:_ (p : A.permission) ->
+                 let pick kind = List.find_opt (fun (o : A.option_) -> String.starts_with ~prefix:kind o.kind) p.options in
+                 let choice = if allow then pick "allow" else pick "reject" in
+                 log (Printf.sprintf "permission: %s: %s" p.title (match choice with Some o -> o.name | None -> "cancelled"));
+                 Option.map (fun (o : A.option_) -> o.option_id) choice)
+               ~log ()
+           in
+           let outcome =
+             try
+               ignore (A.initialize acp);
+               let session = A.new_session acp ~cwd in
+               `Stopped (A.prompt acp ~session prompt)
+             with A.Rpc_error { message; _ } -> `Failed message
+           in
+           print_newline ();
+           let status_code = function
+             | `Assoc [ ("exitCode", `Int n) ] -> n
+             | `Assoc [ ("signal", `Int n) ] -> 128 + n
+             | _ -> 1
+           in
+           match outcome with
+           | `Stopped reason -> log ("stop reason: " ^ reason)
+           | `Failed m -> (
+               match Eio.Promise.peek (Coalesce_agent.Attach.ending link) with
+               | Some (Exited status) ->
+                   log ("the agent exited: " ^ Yojson.Safe.to_string status);
+                   raise (Exit_with (status_code status))
+               | Some (Lost why) -> die 1 "%s" why
+               | None -> die 1 "%s" m)
+  in
+  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach ]
 
 (* ---------- serve, admin ---------- *)
 

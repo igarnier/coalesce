@@ -1,5 +1,7 @@
 (* A minimal Agent Client Protocol client (agentclientprotocol.com, v1):
-   JSON-RPC 2.0 over the stdio of an agent process, one message per line.
+   JSON-RPC 2.0 over the stdio of an agent process, one message per line
+   ({!start}), or over any message transport ({!over}: the attach
+   transport, attach.ml).
    The client offers no file-system or terminal capability: the agent uses
    its own tools. Used by the agent host (host.ml, SPEC §10.4). *)
 
@@ -19,10 +21,13 @@ type option_ = { option_id : string; kind : string; name : string }
 type permission = { title : string; options : option_ list }
 
 type t = {
-  write_lock : Eio.Mutex.t;
-  sink : Eio.Flow.sink_ty Eio.Resource.t;
-  pending : (int, (json, exn) result Eio.Promise.u) Hashtbl.t;
+  transmit : json -> unit;
+  pending : (string, (json, exn) result Eio.Promise.u) Hashtbl.t;  (** by id, as JSON text *)
   mutable next_id : int;
+  id_prefix : string option;
+      (** Request ids are ["PREFIX:n"] strings, so that answers to an
+          earlier host's requests (an earlier epoch, on an attach channel)
+          are never taken for ours; plain integers otherwise. *)
   on_update : session:string -> update -> unit;
   on_permission : session:string -> permission -> string option;
   on_mcp : server:string -> json -> json option;
@@ -34,9 +39,7 @@ type t = {
 let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
 let str = function Some (`String s) -> s | _ -> ""
 
-let send t (j : json) =
-  let line = Yojson.Safe.to_string j ^ "\n" in
-  Eio.Mutex.use_rw ~protect:true t.write_lock (fun () -> Eio.Flow.copy_string line t.sink)
+let send t (j : json) = t.transmit j
 
 let respond t id result = send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("result", result) ])
 
@@ -51,11 +54,12 @@ let respond_error t id code message =
 
 (** Send a request and wait for its result. *)
 let request t meth params =
-  let id = t.next_id in
-  t.next_id <- id + 1;
+  let n = t.next_id in
+  t.next_id <- n + 1;
+  let id = match t.id_prefix with Some p -> `String (Printf.sprintf "%s:%d" p n) | None -> `Int n in
   let p, r = Eio.Promise.create () in
-  Hashtbl.replace t.pending id r;
-  send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", `Int id); ("method", `String meth); ("params", params) ]);
+  Hashtbl.replace t.pending (Yojson.Safe.to_string id) r;
+  send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("method", `String meth); ("params", params) ]);
   match Eio.Promise.await p with Ok j -> j | Error e -> raise e
 
 let notify t meth params =
@@ -117,11 +121,9 @@ let handle_mcp t id params =
           respond_error t id code (str (member "message" e))
       | None, None -> respond_error t id (-32603) "empty MCP reply")
 
-(* One line from the agent: a response, a request or a notification. *)
-let dispatch t ~sw line =
-  match Yojson.Safe.from_string line with
-  | exception Yojson.Json_error e -> t.log ("not JSON from the agent: " ^ e)
-  | j -> (
+(* One message from the agent: a response, a request or a notification. *)
+let dispatch t ~sw (j : json) =
+  let line () = Yojson.Safe.to_string j in
       match (member "id" j, member "method" j) with
       | Some id, Some (`String "session/request_permission") ->
           (* It may wait on a human: answer in its own fiber, so that the
@@ -135,9 +137,10 @@ let dispatch t ~sw line =
       | Some id, Some (`String m) -> respond_error t id (-32601) ("method not supported by this client: " ^ m)
       | None, Some (`String "session/update") -> handle_update t (Option.value (member "params" j) ~default:`Null)
       | None, Some _ -> ()
-      | Some (`Int id), None -> (
+      | Some ((`Int _ | `String _) as id), None -> (
+          let id = Yojson.Safe.to_string id in
           match Hashtbl.find_opt t.pending id with
-          | None -> t.log (Printf.sprintf "response to unknown request %d" id)
+          | None -> t.log (Printf.sprintf "response to unknown request %s" id)
           | Some r -> (
               Hashtbl.remove t.pending id;
               match (member "result" j, member "error" j) with
@@ -146,12 +149,32 @@ let dispatch t ~sw line =
                   Eio.Promise.resolve r (Error (Rpc_error { code; message = str (member "message" e) }))
               | Some res, None -> Eio.Promise.resolve r (Ok res)
               | None, None -> Eio.Promise.resolve r (Ok `Null)))
-      | _ -> t.log ("unexpected message from the agent: " ^ line))
+      | _ -> t.log ("unexpected message from the agent: " ^ line ())
 
-(** Start [argv] (with [env]) as an ACP agent and run the client
-    until [sw] ends. [on_update] and [on_permission] are called from the
-    reader fiber; [on_permission] may block (the agent waits for it). *)
-let start ~sw ~process_mgr ~env ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> None) ~log argv =
+(** Run a client over a message transport until [receive] returns [None]
+    (the agent is gone) or [sw] ends. [on_update] and [on_permission] are
+    called from the reader fiber; [on_permission] may block (the agent
+    waits for it). *)
+let over ?id_prefix ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> None) ~log () =
+  let t = { transmit = send; pending = Hashtbl.create 16; next_id = 0; id_prefix; on_update; on_permission; on_mcp; log } in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let rec loop () =
+        match receive () with
+        | Some j ->
+            dispatch t ~sw j;
+            loop ()
+        | None -> ()
+      in
+      loop ();
+      let e = Rpc_error { code = -1; message = "the agent exited" } in
+      Hashtbl.iter (fun _ r -> Eio.Promise.resolve r (Error e)) t.pending;
+      Hashtbl.reset t.pending;
+      `Stop_daemon);
+  t
+
+(** Start [argv] (with [env]) as an ACP agent and run the client over its
+    stdio until [sw] ends. *)
+let start ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
   let child_in, to_child = Eio_unix.pipe sw in
   let from_child, child_out = Eio_unix.pipe sw in
   let proc =
@@ -159,31 +182,26 @@ let start ~sw ~process_mgr ~env ~on_update ~on_permission ?(on_mcp = fun ~server
   in
   Eio.Flow.close child_in;
   Eio.Flow.close child_out;
-  let t =
-    {
-      write_lock = Eio.Mutex.create ();
-      sink = (to_child :> Eio.Flow.sink_ty Eio.Resource.t);
-      pending = Hashtbl.create 16;
-      next_id = 0;
-      on_update;
-      on_permission;
-      on_mcp;
-      log;
-    }
+  let write_lock = Eio.Mutex.create () in
+  let send j =
+    let line = Yojson.Safe.to_string j ^ "\n" in
+    Eio.Mutex.use_rw ~protect:true write_lock (fun () -> Eio.Flow.copy_string line to_child)
   in
-  Eio.Fiber.fork_daemon ~sw (fun () ->
-      let r = Eio.Buf_read.of_flow from_child ~max_size:(64 * 1024 * 1024) in
-      (try
-         while true do
-           let line = Eio.Buf_read.line r in
-           if String.trim line <> "" then dispatch t ~sw line
-         done
-       with End_of_file -> log "the agent closed its output");
-      let e = Rpc_error { code = -1; message = "the agent exited" } in
-      Hashtbl.iter (fun _ r -> Eio.Promise.resolve r (Error e)) t.pending;
-      Hashtbl.reset t.pending;
-      `Stop_daemon);
-  (t, proc)
+  let r = Eio.Buf_read.of_flow from_child ~max_size:(64 * 1024 * 1024) in
+  let rec receive () =
+    match Eio.Buf_read.line r with
+    | exception End_of_file ->
+        log "the agent closed its output";
+        None
+    | line when String.trim line = "" -> receive ()
+    | line -> (
+        match Yojson.Safe.from_string line with
+        | j -> Some j
+        | exception Yojson.Json_error e ->
+            log ("not JSON from the agent: " ^ e);
+            receive ())
+  in
+  (over ~sw ~send ~receive ~on_update ~on_permission ?on_mcp ~log (), proc)
 
 (* ---------- The methods ---------- *)
 

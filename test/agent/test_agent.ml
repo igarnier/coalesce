@@ -616,6 +616,109 @@ let test_sandboxes_egress ~announce () =
   Alcotest.(check (list string)) "allowed" [ "demo/" ^ Id.to_string a ] (keys fake);
   Alcotest.(check (option string)) "running" (Some "running") (field admin a)
 
+(* The attach transport (SPEC §10.4, Attach) against a fake relay: the
+   connection drops mid-turn; reattaching resumes after what was seen, the
+   relay's duplicate is not delivered twice, our unconfirmed frame is sent
+   again; the exit frame ends the channel; refusals before the upgrade. *)
+let test_attach () =
+  let env = env () in
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let j = Yojson.Safe.from_string and s = Yojson.Safe.to_string in
+  let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
+  let requests = ref [] in
+  (* Accept one connection; [answer] decides from the request line. *)
+  let accept answer =
+    let flow, _ = Eio.Net.accept ~sw socket in
+    let ws =
+      W.accept flow ~respond:(fun line headers ->
+          requests := line :: !requests;
+          if List.assoc_opt "authorization" headers <> Some "Bearer t0k" then Error (401, "{}") else answer line)
+    in
+    (flow, ws)
+  in
+  let frame seq msg = s (`Assoc [ ("seq", `Int seq); ("msg", msg) ]) in
+  let rpc fields = `Assoc (("jsonrpc", `String "2.0") :: fields) in
+  let ask = rpc [ ("id", `String "p1"); ("method", `String "session/request_permission") ] in
+  (* Host frames with a seq, skipping acks, until one satisfies [stop]. *)
+  let rec until ws stop =
+    match W.receive ws with
+    | Ok (W.Text t) ->
+        let f = j t in
+        if member "seq" f <> `Null && stop f then f else until ws stop
+    | _ -> Alcotest.fail "the host's connection ended"
+  in
+  let relay =
+    Eio.Fiber.fork_promise ~sw (fun () ->
+        (* 1. Attach; a request and its answer; the agent asks; the
+           connection drops. *)
+        let flow, ws = accept (fun _ -> Ok ()) in
+        let ws = Option.get ws in
+        W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c1"); ("lastHostSeq", `Int 0) ]) ]));
+        let init = until ws (fun _ -> true) in
+        Alcotest.(check int) "host seq 1" 1 (match member "seq" init with `Int n -> n | _ -> 0);
+        W.send_text ws (frame 1 (rpc [ ("id", member "id" (member "msg" init)); ("result", `Assoc []) ]));
+        W.send_text ws (frame 2 ask);
+        Eio.Time.sleep clock 0.1;
+        Eio.Flow.close flow;
+        (* 2. Reattach after 2 on c1; we have host seq 1 only: the answer
+           to the request comes again, the request is sent again. *)
+        let flow, ws = accept (fun _ -> Ok ()) in
+        let ws = Option.get ws in
+        W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c1"); ("lastHostSeq", `Int 1) ]) ]));
+        W.send_text ws (frame 2 ask);
+        let answer = until ws (fun _ -> true) in
+        W.send_text ws (frame 3 (rpc [ ("method", `String "session/update") ]));
+        W.send_text ws (s (`Assoc [ ("exit", `Assoc [ ("status", `Assoc [ ("exitCode", `Int 3) ]) ]) ]));
+        W.close ws;
+        Eio.Time.sleep clock 0.1;
+        Eio.Flow.close flow;
+        answer)
+  in
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 7 } in
+  let link = match A.connect ~sw ~net ~clock config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  A.send link (rpc [ ("id", `String "7:0"); ("method", `String "initialize") ]);
+  let next () = Eio.Time.with_timeout_exn clock 10. (fun () -> A.receive link) in
+  Alcotest.(check (option string)) "the answer" (Some {|"7:0"|}) (Option.map (fun m -> s (member "id" m)) (next ()));
+  Alcotest.(check (option string)) "the agent's request" (Some {|"p1"|}) (Option.map (fun m -> s (member "id" m)) (next ()));
+  (* Answered while the connection is gone, or just going. *)
+  Eio.Time.sleep clock 0.2;
+  A.send link (rpc [ ("id", `String "p1"); ("result", `Assoc []) ]);
+  Alcotest.(check (option string)) "no duplicate, the next message" (Some {|"session/update"|})
+    (Option.map (fun m -> s (member "method" m)) (next ()));
+  Alcotest.(check bool) "then the end" true (next () = None);
+  (match Eio.Promise.await (A.ending link) with
+  | A.Exited status -> Alcotest.(check string) "exit status" {|{"exitCode":3}|} (s status)
+  | A.Lost why -> Alcotest.fail why);
+  let answer = Eio.Time.with_timeout_exn clock 10. (fun () -> Eio.Promise.await_exn relay) in
+  Alcotest.(check string) "our answer, sent again as seq 2" {|2 "p1"|}
+    (Printf.sprintf "%s %s" (s (member "seq" answer)) (s (member "id" (member "msg" answer))));
+  (match !requests with
+  | [ second; first ] ->
+      let has sub str =
+        let n = String.length sub in
+        let rec at i = i + n <= String.length str && (String.sub str i n = sub || at (i + 1)) in
+        at 0
+      in
+      Alcotest.(check bool) "first: the epoch only" true (has "epoch=7" first && not (has "after=" first));
+      Alcotest.(check bool) "second: after what we saw" true (has "after=2" second && has "channel=c1" second)
+  | l -> Alcotest.failf "%d attaches" (List.length l));
+  (* Refusals before the upgrade: the agent has exited, or a newer host. *)
+  let refuse body =
+    Eio.Fiber.fork ~sw (fun () -> ignore (accept (fun _ -> Error (409, body))));
+    A.connect ~sw ~net ~clock { config with epoch = 6 }
+  in
+  (match refuse {|{"error":"the sandbox is exited","sandbox":{"state":"exited","exitStatus":{"exitCode":0}}}|} with
+  | Error (A.Exited status) -> Alcotest.(check string) "exited" {|{"exitCode":0}|} (s status)
+  | _ -> Alcotest.fail "expected Exited");
+  match refuse {|{"error":"epoch 6 is stale: 7 has attached","sandbox":{"state":"running"}}|} with
+  | Error (A.Lost why) -> Alcotest.(check bool) "stale" true (String.length why > 0)
+  | _ -> Alcotest.fail "expected Lost"
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -643,4 +746,5 @@ let () =
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
         ] );
+      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
     ]
