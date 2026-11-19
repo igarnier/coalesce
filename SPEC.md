@@ -1040,9 +1040,13 @@ next step, after which the agent host runs its sessions there.
   also keeping its volumes: they hold the agent's work until it is pushed
   (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox
   of the key with another spec) is left to a person.
-- **Egress:** a sandbox whose egress is not `allowlist` is deleted as soon
-  as it is created, unless `--allow-open-egress`: the task gets a note
-  saying so, and the command creates no more sandboxes until restarted.
+- **Egress** (an open set: any value but `allowlist` counts as open): unless
+  `--allow-open-egress`, nothing is created while the control plane's
+  `GET /v1/info` says its egress is open (checked on every pass); each task
+  that should have a sandbox gets the field `refused` and one note saying
+  why. A control plane that does not say is learnt from its first sandbox,
+  which is then deleted at once, and the command creates no more sandboxes
+  until restarted.
 - **State on the task:** field `sandbox` = `running`, `suspended`,
   `refused`, `conflict` or `failed`, unset once the sandbox is gone.
 

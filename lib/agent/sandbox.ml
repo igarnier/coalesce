@@ -121,6 +121,18 @@ let list c ~labels =
         | _ -> Error "control plane: no sandboxes in the answer")
     | _ -> Error "control plane: unexpected answer"
 
+(** The control plane's egress policy (GET /v1/info): an open set, where
+    only "allowlist" limits egress. [None] if the control plane does not
+    say (older versions): then it is learnt from the first record. *)
+let egress c =
+  let* status, text = request c `GET "/v1/info" in
+  if status <> 200 then Error (error_of status text)
+  else
+    let* j = json text in
+    match j with
+    | `Assoc l -> Ok (match List.assoc_opt "egress" l with Some (`String e) -> Some e | _ -> None)
+    | _ -> Error "control plane: unexpected answer"
+
 type put_result = Created of record | Existing of record | Conflict of string
 
 (** Create the sandbox of [key] unless it exists (idempotent). *)
@@ -240,8 +252,8 @@ type t = {
   control : control;
   me : Handle.t;
   mutable refused : string option;
-      (** why nothing is created any more (the control plane's egress is
-          open and that is not allowed) *)
+      (** why nothing is created any more: a sandbox came with open egress,
+          which the control plane had not announced *)
   log : string -> unit;
 }
 
@@ -265,7 +277,18 @@ let note t task body =
   | Ok _ -> ()
   | Error e -> t.log (Format.asprintf "%a: note: %a" Id.pp task C.pp_error e)
 
-let egress_ok t (r : record) = t.config.allow_open_egress || r.egress = "allowlist"
+let egress_ok t e = t.config.allow_open_egress || e = "allowlist"
+
+let refusal e =
+  Printf.sprintf
+    "the control plane gives sandboxes egress %S, not an allow-list (run with --allow-open-egress to accept it)" e
+
+(* A task that should have a sandbox but will not get one: said once. *)
+let refuse t (v : Task_view.t) why =
+  if Task.String_map.find_opt field v.task.fields <> Some "refused" then begin
+    note t v.task.id ("**Sandbox refused:** " ^ why ^ ".");
+    set_field t v (Some "refused")
+  end
 
 let create t (v : Task_view.t) =
   let key = key ~project:t.config.project v.task.id in
@@ -278,17 +301,13 @@ let create t (v : Task_view.t) =
          configuration, or someone else's. Left to a person. *)
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
       set_field t v (Some "conflict")
-  | Ok (Created r | Existing r) when not (egress_ok t r) ->
-      let why =
-        Printf.sprintf
-          "the control plane gives sandboxes egress %S, not an allow-list (run with --allow-open-egress to accept it)"
-          r.egress
-      in
+  | Ok (Created r | Existing r) when not (egress_ok t r.egress) ->
+      (* The control plane did not say beforehand (GET /v1/info). *)
+      let why = refusal r.egress in
       ignore (delete t.control ~keep_volume:true r.id);
       t.refused <- Some why;
       t.log why;
-      note t v.task.id ("**Sandbox refused:** " ^ why ^ ".");
-      set_field t v (Some "refused")
+      refuse t v why
   | Ok (Created r | Existing r) ->
       t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id r.state);
       set_field t v (Some "running")
@@ -322,12 +341,37 @@ let pass ?(dry_run = false) t =
   | Error e, _ -> t.log (Format.asprintf "tasks: %a" C.pp_error e)
   | _, Error e -> t.log e
   | Ok views, Ok records ->
+      (* Refused before creating anything when the control plane says its
+         egress is open; checked on every pass, as it may change. *)
+      let refused =
+        match t.refused with
+        | Some _ as r -> r
+        | None -> (
+            match egress t.control with
+            | Ok (Some e) when not (egress_ok t e) -> Some (refusal e)
+            | Ok _ -> None
+            | Error e ->
+                t.log e;
+                Some e)
+      in
       let tasks = List.map (fun (v : Task_view.t) -> (v.task.id, desired ~me:t.me v)) views in
-      let actions = plan ~can_create:(t.refused = None) ~tasks records in
+      let actions = plan ~can_create:(refused = None) ~tasks records in
       let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
-      if dry_run then List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions
+      if dry_run then begin
+        Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
+        List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions
+      end
       else begin
         List.iter (execute t views) actions;
+        (match refused with
+        | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
+            (* Tasks that should run and have no sandbox. *)
+            Id.Map.iter
+              (fun id v ->
+                if desired ~me:t.me v = Running && not (List.exists (fun r -> task_of r = Some id) records) then
+                  refuse t v why)
+              views
+        | _ -> ());
         (* A task whose sandbox went away for a reason no action covers
            (its task was reassigned and the record is gone) keeps no stale
            state. *)

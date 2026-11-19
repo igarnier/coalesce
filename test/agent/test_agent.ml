@@ -457,7 +457,7 @@ type fake = {
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
 
-let with_control ?(egress = "allowlist") f =
+let with_control ?(egress = "allowlist") ?(announce = true) f =
   let env = env () in
   let fake = { sandboxes = []; calls = [] } in
   Eio.Switch.run @@ fun sw ->
@@ -477,6 +477,8 @@ let with_control ?(egress = "allowlist") f =
       respond 401 (Some (`Assoc [ ("error", `String "token") ]))
     else
       match (Http.Request.meth req, segs) with
+      | `GET, [ "v1"; "info" ] when announce -> respond 200 (Some (`Assoc [ ("egress", `String egress); ("image", `String "x") ]))
+      | `GET, [ "v1"; "info" ] -> respond 200 (Some (`Assoc [ ("image", `String "x") ]))
       | `GET, [ "v1"; "sandboxes" ] ->
           let filters =
             List.concat_map
@@ -592,17 +594,25 @@ let test_sandboxes () =
   pass ();
   Alcotest.(check (list string)) "reassigned" [] (keys fake)
 
-(* A control plane whose egress is open is refused unless allowed. *)
-let test_sandboxes_egress () =
+(* A control plane whose egress is open is refused unless allowed: before
+   creating anything when it says so in /v1/info, else once the first
+   sandbox shows it. *)
+let test_sandboxes_egress ~announce () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  with_control ~egress:"open" @@ fun fake control ->
+  with_control ~egress:"open" ~announce @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
   let a = create admin ~owner:bob "a" in
-  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
-  Alcotest.(check (list string)) "deleted at once" [] (keys fake);
+  let pass c = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control c in
+  pass sandbox_config;
+  Alcotest.(check (list string)) "none left" [] (keys fake);
+  Alcotest.(check int) "created only when not announced" (if announce then 0 else 1) (List.length (List.filter (String.starts_with ~prefix:"PUT") fake.calls));
   Alcotest.(check (option string)) "shown refused" (Some "refused") (field admin a);
-  Alcotest.(check int) "explained" 1 (List.length (entries_with admin a ~sub:"allow-open-egress"));
-  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control { sandbox_config with allow_open_egress = true };
+  if announce then begin
+    pass sandbox_config;
+    Alcotest.(check int) "explained once" 1 (List.length (entries_with admin a ~sub:"allow-open-egress"))
+  end
+  else Alcotest.(check int) "explained" 1 (List.length (entries_with admin a ~sub:"allow-open-egress"));
+  pass { sandbox_config with allow_open_egress = true };
   Alcotest.(check (list string)) "allowed" [ "demo/" ^ Id.to_string a ] (keys fake);
   Alcotest.(check (option string)) "running" (Some "running") (field admin a)
 
@@ -630,6 +640,7 @@ let () =
         [
           Alcotest.test_case "plan" `Quick test_plan;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
-          Alcotest.test_case "open egress refused" `Quick test_sandboxes_egress;
+          Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
+          Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
         ] );
     ]
