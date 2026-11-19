@@ -183,6 +183,7 @@ say "summary"
 check() { if grep -q "$2" "$W/host.log"; then echo "ok    $1"; else echo "MISSING $1"; fi; }
 check "sandbox created and attached" "attached to sandbox"
 check "suspended while the question waited" "suspended (volumes kept)"
+check "the same conversation resumed after the suspension" "session .* resumed"
 echo "$(grep -c "permission asked" "$W/host.log") permission question(s) on the board (2 expected), $(grep -c "permission answered" "$W/host.log") answered"
 [ "$restart" = 1 ] && check "restart: session still live" "still live in its agent"
 co log "$task" | grep -q "^--- .* claude (note)" && echo "ok    note by claude" || echo "MISSING note by claude"
