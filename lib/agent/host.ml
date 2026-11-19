@@ -698,7 +698,7 @@ let choice_labels (options : Acp.option_ list) =
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
     the agent. Any other answer rejects. *)
-let ask_permission t ~key (p : Acp.permission) =
+let ask_permission ?task t ~key (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
   let reject () = pick [ "reject_once"; "reject_always" ] in
   (* The coalesce tools enforce their own rules (scope): always allowed. *)
@@ -709,7 +709,17 @@ let ask_permission t ~key (p : Acp.permission) =
   | `Allow -> pick [ "allow_once"; "allow_always" ]
   | `Deny -> reject ()
   | `Ask -> (
-      match Hashtbl.find_opt t.by_sid key with
+      (* A request the relay replays as soon as a new host attaches comes
+         before the session is registered again: give it a moment. *)
+      let rec session n =
+        match (Hashtbl.find_opt t.by_sid key, task) with
+        | Some s, _ -> Some s
+        | None, Some _ when n > 0 ->
+            Eio.Time.sleep t.clock 0.5;
+            session (n - 1)
+        | None, _ -> None
+      in
+      match session 60 with
       | None -> reject ()
       | Some s -> (
           (* Each option as a valid choice (§5.1: one line, at most 100
@@ -787,8 +797,8 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
     | Acp.Other _ -> ()
   in
   let host = ref None in
-  let on_permission ~conn ~session (p : Acp.permission) =
-    match !host with Some t -> ask_permission t ~key:(conn ^ "\n" ^ session) p | None -> None
+  let on_permission ~task ~conn ~session (p : Acp.permission) =
+    match !host with Some t -> ask_permission ?task t ~key:(conn ^ "\n" ^ session) p | None -> None
   in
   let mcp_servers = Hashtbl.create 8 in
   let t =
@@ -859,7 +869,7 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       in
       let conn = random_hex 16 in
       let acp, _proc =
-        Acp.start ~sw ~process_mgr ~env ~on_update:(on_update ~conn) ~on_permission:(on_permission ~conn)
+        Acp.start ~sw ~process_mgr ~env ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:None ~conn)
           ~on_mcp:(on_mcp mcp_servers ~conn) ~log:(fun m -> log ("agent: " ^ m)) config.argv
       in
       let info = Acp.initialize acp in
@@ -968,7 +978,7 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                 let acp =
                   Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send:(Attach.send a)
                     ~receive:(fun () -> Attach.receive a)
-                    ~on_update:(on_update ~conn) ~on_permission:(on_permission ~conn)
+                    ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
                     ~on_mcp:(on_mcp mcp_servers ~conn)
                     ~log:(fun m -> log (Id.to_string task ^ ": agent: " ^ m))
                     ()
