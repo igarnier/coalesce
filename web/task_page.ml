@@ -30,6 +30,9 @@ type action = Claim | Steal | Take | Start | Done
     and the chosen handle ("" until one is chosen). *)
 type assign = { candidates : (Handle.t list, string) result option; pick : string }
 
+(** What text on the page needs to link task ids: see {!Common.linkify}. *)
+type refs = { r_project : string; known : Id.Set.t }
+
 type t = {
   project : string;
   id : Id.t;
@@ -44,6 +47,12 @@ type t = {
   composer : string;
   composer_kind : string;
   upload : string option;  (** status line of the last upload or download *)
+  project_ids : Id.Set.t;
+      (** Every task of the project, fetched once, so that any id in text
+          links, including those without a digit. *)
+  rows : (refs * V1.Timeline.item) list;
+      (** The timeline as [Vdom.memo] arguments: physically unchanged while
+          neither the item nor the page's known ids change. *)
 }
 
 type msg =
@@ -60,6 +69,7 @@ type msg =
   | Reason_cancel
   | Ask_assign
   | Got_members of (V1.Member.t list, Api.error) result
+  | Got_ids of (V1.Task_view.t list, Api.error) result  (** the project's tasks *)
   | Assign_pick of string
   | Assign_confirm
   | Assign_cancel
@@ -89,8 +99,13 @@ let init ~project id =
       composer = "";
       composer_kind = "message";
       upload = None;
+      rows = [];
+      project_ids = Id.Set.empty;
     },
-    [ Api.Http (Api.context project id, fun r -> Loaded (Api.decode V1.Context.of_json r)) ] )
+    [
+      Api.Http (Api.context project id, fun r -> Loaded (Api.decode V1.Context.of_json r));
+      Api.Http (Api.tasks project, fun r -> Got_ids (Api.decode (J.get_list V1.Task_view.of_json) r));
+    ] )
 
 let refetch m = Api.Http (Api.context m.project m.id, fun r -> Loaded (Api.decode V1.Context.of_json r))
 
@@ -116,6 +131,22 @@ let merge_context (old : V1.Context.t option) (c : V1.Context.t) : V1.Context.t 
         task = Common.merge_view (Some o.task) c.task;
         timeline = reuse ~equal:timeline_equal o.timeline c.timeline;
       }
+
+(* The ids a context shows, so that text naming them links even without a
+   digit in them. *)
+let known_ids m (c : V1.Context.t) =
+  let ids (l : V1.Task_view.t list) = List.map (fun (v : V1.Task_view.t) -> v.task.id) l in
+  Id.Set.union m.project_ids
+    (Id.Set.of_list (c.task.task.id :: List.concat [ ids c.ancestors; ids c.children; ids c.prerequisites; ids c.dependents ]))
+
+let rows_of m (c : V1.Context.t) =
+  let refs = { r_project = m.project; known = known_ids m c } in
+  let refs =
+    match m.rows with
+    | (r, _) :: _ when r.r_project = refs.r_project && Id.Set.equal r.known refs.known -> r
+    | _ -> refs
+  in
+  reuse ~equal:(fun (r1, i1) (r2, i2) -> r1 == r2 && i1 == i2) m.rows (List.map (fun i -> (refs, i)) c.timeline)
 
 let form_of_task (t : Task.t) =
   {
@@ -207,7 +238,8 @@ let rebase ~base ~fresh (f : form) =
 
 let update m = function
   | Loaded (Ok c) ->
-      let m = { m with ctx = Some (merge_context m.ctx c); load_error = None } in
+      let c = merge_context m.ctx c in
+      let m = { m with ctx = Some c; rows = rows_of m c; load_error = None } in
       let fresh = form_of_task c.task.task in
       let m =
         match m.form with
@@ -216,6 +248,10 @@ let update m = function
       in
       (m, [])
   | Loaded (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
+  | Got_ids (Ok l) ->
+      let m = { m with project_ids = Id.Set.of_list (List.map (fun (v : V1.Task_view.t) -> v.task.id) l) } in
+      ((match m.ctx with Some c -> { m with rows = rows_of m c } | None -> m), [])
+  | Got_ids (Error _) -> (m, [])  (* ids without a digit then stay plain text *)
   | Refresh -> (m, [ refetch m ])
   | Edit -> (
       match m.ctx with
@@ -399,7 +435,8 @@ let reasoned_label = function Reopen -> "Reopen" | Cancel -> "Cancel the task" |
 
 (* ---------- View ---------- *)
 
-let text_block cls s = Vdom.elt "div" ~a:[ Vdom.class_ ("text " ^ cls) ] [ Vdom.text s ]
+let text_block refs cls s =
+  Vdom.elt "div" ~a:[ Vdom.class_ ("text " ^ cls) ] (Common.linkify ~known:refs.known refs.r_project s)
 
 let task_line project (v : V1.Task_view.t) extra =
   let t = v.task in
@@ -421,7 +458,7 @@ let task_list ?(empty = "None.") items =
 
 let section title children = Vdom.elt "section" (Vdom.elt "h3" [ Vdom.text title ] :: children)
 
-let timeline_item (item : V1.Timeline.item) =
+let timeline_item ((refs, item) : refs * V1.Timeline.item) =
   match item with
   | Entry e ->
       let kind = Entry.kind_to_string e.kind in
@@ -435,7 +472,7 @@ let timeline_item (item : V1.Timeline.item) =
               Vdom.txt_span ~a:[ Vdom.class_ "badge kind" ] kind;
               Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time e.at);
             ];
-          text_block "body" e.body;
+          text_block refs "body" e.body;
           (match e.choices with
           | [] -> Vdom.text ""
           | l -> Vdom.elt "p" ~a:[ Vdom.class_ "choices muted" ] [ Vdom.text ("Choices: " ^ String.concat " · " l) ]);
@@ -446,7 +483,7 @@ let timeline_item (item : V1.Timeline.item) =
         [
           Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time r.at);
           Vdom.txt_span ~a:[ Vdom.class_ "author" ] r.actor;
-          Vdom.txt_span ~a:[ Vdom.class_ "summary" ] r.summary;
+          Vdom.elt "span" ~a:[ Vdom.class_ "summary" ] (Common.linkify ~known:refs.known refs.r_project r.summary);
         ]
 
 (* The open question's choices as buttons, for whom it waits on (§5.1). *)
@@ -617,7 +654,14 @@ let details project (v : V1.Task_view.t) =
          opt "Reason" txt t.close_reason;
          opt "Cancelled via" (fun i -> Common.link (Common.task_href project i) [ txt (Id.to_string i) ]) t.cancelled_via;
          (if Id.Set.is_empty t.forced_over then []
-          else [ ("Forced over", txt (String.concat ", " (List.map Id.to_string (Id.Set.elements t.forced_over)))) ]);
+          else
+            [
+              ( "Forced over",
+                Vdom.elt "span"
+                  (List.concat_map
+                     (fun i -> [ Vdom.text " "; Common.link ~cls:"id-ref" (Common.task_href project i) [ txt (Id.to_string i) ] ])
+                     (Id.Set.elements t.forced_over)) );
+            ]);
          (if Handle.Set.is_empty t.watchers then []
           else [ ("Watchers", txt (String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.watchers)))) ]);
          (match t.links with
@@ -633,11 +677,14 @@ let details project (v : V1.Task_view.t) =
                             Vdom.text (Task.link_rel_to_string k.rel ^ ": ");
                             (if String.starts_with ~prefix:"http://" k.target || String.starts_with ~prefix:"https://" k.target
                              then Vdom.elt "a" ~a:[ Vdom.attr "href" k.target; Vdom.attr "rel" "noopener noreferrer" ] [ txt k.target ]
-                             else txt k.target);
+                             else
+                               match Id.of_string k.target with
+                               | Ok i -> Common.link ~cls:"id-ref" (Common.task_href project i) [ txt k.target ]
+                               | Error _ -> txt k.target);
                           ])
                       l) );
              ]);
-         List.map (fun (k, x) -> (k, txt x)) (Task.String_map.bindings t.fields);
+         List.map (fun (k, x) -> (k, Vdom.elt "span" (Common.linkify project x))) (Task.String_map.bindings t.fields);
        ])
 
 let view ~me m =
@@ -649,6 +696,7 @@ let view ~me m =
       let project = m.project in
       let direct = t.depends_on in
       let state_of id = Option.value (List.assoc_opt id v.prerequisites) ~default:"" in
+      let refs = { r_project = project; known = known_ids m c } in
       Vdom.div
         ~a:[ Vdom.class_ "task-page" ]
         [
@@ -672,8 +720,8 @@ let view ~me m =
           Common.error_line m.error;
           (match m.form with Some f -> edit_form m f | None -> Vdom.text "");
           details project v;
-          section "Description" [ text_block "description" t.description ];
-          (match t.acceptance with Some a -> section "Acceptance" [ text_block "acceptance" a ] | None -> Vdom.text "");
+          section "Description" [ text_block refs "description" t.description ];
+          (match t.acceptance with Some a -> section "Acceptance" [ text_block refs "acceptance" a ] | None -> Vdom.text "");
           section "Prerequisites"
             [
               task_list
@@ -728,7 +776,7 @@ let view ~me m =
             ];
           section "Timeline"
             [
-              Vdom.elt "ol" ~a:[ Vdom.class_ "timeline" ] (List.map (fun i -> Vdom.memo timeline_item i) c.timeline);
+              Vdom.elt "ol" ~a:[ Vdom.class_ "timeline" ] (List.map (fun r -> Vdom.memo timeline_item r) m.rows);
               answer_box ~me m c;
               Vdom.elt "form"
                 ~a:[ Vdom.class_ "composer"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Post)) ]

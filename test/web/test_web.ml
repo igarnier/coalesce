@@ -338,7 +338,7 @@ let test_task_view () =
   Alcotest.(check int) "prerequisite, satisfied" 1 (count html {|prereq-satisfied|});
   Alcotest.(check int) "dependents" 2 (count html {|<li class="task-line st-|} - 1);
   Alcotest.(check int) "timeline entry" 1 (count html "Spike works.");
-  Alcotest.(check int) "timeline revision" 1 (count html "create: aaaa0001");
+  Alcotest.(check int) "timeline revision" 1 (count html {|create: <a href="#/p/demo/tasks/aaaa0001" class="id-ref">aaaa0001</a>|});
   Alcotest.(check int) "artifact" 1 (count html "notes/result.md");
   (* ilias does not own a, which agent-1 has in progress. *)
   Alcotest.(check int) "steal" 1 (count html ">Steal<");
@@ -507,6 +507,7 @@ let test_new_task () =
       {|POST /api/v1/projects/demo/tasks {"title":"Write tests","description":"Unit tests for the spike.","priority":"p2","parent":"aaaa0001","owner":"claude"}|};
       "route #/p/demo/tasks/bbbb0002";
       "GET /api/v1/projects/demo/tasks/bbbb0002/context";
+      "GET /api/v1/projects/demo/tasks";
     ]
     (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
   Alcotest.(check bool) "form dropped" true (h.model.new_task = None);
@@ -766,6 +767,20 @@ let test_ready () =
   fire_timers h;
   Alcotest.check strings "live" [ "after 200"; "GET /api/v1/projects/demo/tasks?readiness=ready" ] (log h)
 
+(* Task ids in text link to their pages: ids with a digit always, words
+   that merely look like ids ("strength") only when the page knows them. *)
+let test_linkify () =
+  let html ?known t = String.concat "" (List.map Vdom.to_html (Common.linkify ?known "demo" t)) in
+  Alcotest.(check string) "with a digit"
+    {|see <a href="#/p/demo/tasks/kbk549c0" class="id-ref">kbk549c0</a>, then|}
+    (html "see kbk549c0, then");
+  Alcotest.(check string) "plain word" "strength abcdefgh" (html "strength abcdefgh");
+  Alcotest.(check string) "known word"
+    {|<a href="#/p/demo/tasks/abcdefgh" class="id-ref">abcdefgh</a>|}
+    (html ~known:(Coalesce_core.Id.Set.singleton (Coalesce_core.Id.of_string_exn "abcdefgh")) "abcdefgh");
+  Alcotest.(check string) "longer word" "kbk549c0x xkbk549c0 kbk549c" (html "kbk549c0x xkbk549c0 kbk549c");
+  Alcotest.(check string) "uppercase" "KBK549C0" (html "KBK549C0")
+
 let () =
   Alcotest.run "web"
     [
@@ -802,5 +817,6 @@ let () =
           Alcotest.test_case "reconnect" `Quick test_live_reconnect;
           Alcotest.test_case "inbox" `Quick test_inbox;
           Alcotest.test_case "ready" `Quick test_ready;
+          Alcotest.test_case "task ids link" `Quick test_linkify;
         ] );
     ]

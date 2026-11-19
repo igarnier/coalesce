@@ -29,6 +29,34 @@ let task_href project id = Route.to_hash (Route.Task (project, id))
 let link ?(cls = "") href children =
   Vdom.elt "a" ~a:((Vdom.attr "href" href :: if cls = "" then [] else [ Vdom.class_ cls ])) children
 
+(** [text] with the task ids in it as links to their pages in [project]. An
+    id is a word of exactly {!Id.length} id characters. Many English words
+    are such words too ("strength"), so a word is taken for an id only if it
+    holds a digit or is in [known] (ids the page already knows exist). *)
+let linkify ?(known = Id.Set.empty) project text =
+  let n = String.length text in
+  let is_word_char c = match c with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true | _ -> false in
+  let as_id w =
+    match Id.of_string w with
+    | Ok i when String.exists (function '0' .. '9' -> true | _ -> false) w || Id.Set.mem i known -> Some i
+    | _ -> None
+  in
+  (* Scan words; [start] is where the pending plain text begins. *)
+  let rec go acc start i =
+    if i >= n then List.rev (if start < n then Vdom.text (String.sub text start (n - start)) :: acc else acc)
+    else if not (is_word_char text.[i]) then go acc start (i + 1)
+    else
+      let j = ref i in
+      while !j < n && is_word_char text.[!j] do incr j done;
+      let w = String.sub text i (!j - i) in
+      match as_id w with
+      | Some id ->
+          let acc = if start < i then Vdom.text (String.sub text start (i - start)) :: acc else acc in
+          go (link ~cls:"id-ref" (task_href project id) [ Vdom.text w ] :: acc) !j !j
+      | None -> go acc start !j
+  in
+  go [] 0 0
+
 (** Class of an element showing a task with effective status [s], e.g.
     ["st-done"]: the stylesheet strikes the titles of done tasks. *)
 let status_class (s : Eff.t) = "st-" ^ Eff.to_string s
