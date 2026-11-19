@@ -250,6 +250,7 @@ let start ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
 
 type agent_info = {
   load_session : bool;
+  resume_session : bool;  (** session/resume: reopening without a replay *)
   mcp_acp : bool;  (** MCP servers of type "acp" (MCP over ACP) *)
   mcp_http : bool;  (** MCP servers over HTTP *)
 }
@@ -267,8 +268,10 @@ let initialize t =
   in
   let caps = Option.value (member "agentCapabilities" res) ~default:`Null in
   let mcp = Option.value (member "mcpCapabilities" caps) ~default:`Null in
+  let session_caps = Option.value (member "sessionCapabilities" caps) ~default:`Null in
   {
     load_session = member "loadSession" caps = Some (`Bool true);
+    resume_session = (match member "resume" session_caps with Some (`Assoc _) -> true | _ -> false);
     mcp_acp = member "acp" mcp = Some (`Bool true);
     mcp_http = member "http" mcp = Some (`Bool true);
   }
@@ -297,3 +300,10 @@ let load_session ?(mcp_servers = []) t ~session ~cwd =
     (request t "session/load"
        (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ]))
 
+
+(** Reopen an earlier session without its history being replayed. Only
+    when [initialize] reported [resume_session]. *)
+let resume_session ?(mcp_servers = []) t ~session ~cwd =
+  ignore
+    (request t "session/resume"
+       (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ]))

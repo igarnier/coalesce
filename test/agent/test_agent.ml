@@ -272,7 +272,7 @@ let contains s sub =
   at 0
 
 (* The host's configuration for the fake agent, and a check on its log. *)
-let fake_host ~tmp ?(load = false) ?(mcp = "acp") () =
+let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   let log_file = Filename.concat tmp "fake-acp.log" in
   let repo = Filename.concat tmp "repo" in
   if not (Sys.file_exists repo) then
@@ -293,6 +293,7 @@ let fake_host ~tmp ?(load = false) ?(mcp = "acp") () =
         [
           ("FAKE_ACP_LOG", log_file);
           ("FAKE_ACP_LOAD", if load then "1" else "0");
+          ("FAKE_ACP_RESUME", if resume then "1" else "0");
           ("FAKE_ACP_MCP", mcp);
         ];
     }
@@ -314,9 +315,10 @@ let run_host ~sw ~client config stop =
 (* A host restarted while its agent waits for an answer reattaches to the
    session (session/load) without prompting it; the answer then reaches
    the reattached session, which completes the task. *)
-let test_host_resume () =
+let test_host_resume ~resume () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let config, lines, has = fake_host ~tmp ~load:true () in
+  (* With both, session/resume is preferred: no replay. *)
+  let config, lines, has = fake_host ~tmp ~load:true ~resume () in
   let count sub = List.length (List.filter (fun l -> contains l sub) (lines ())) in
   Eio.Switch.run @@ fun sw ->
   let stop1, stopper1 = Eio.Promise.create () in
@@ -332,7 +334,8 @@ let test_host_resume () =
   (* A new host, a new agent process: it reattaches, without a prompt. *)
   let stop2, stopper2 = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop2;
-  eventually "session reattached" (fun () -> has "load fake-1");
+  eventually "session reattached" (fun () -> has ((if resume then "resume" else "load") ^ " fake-1"));
+  Alcotest.(check bool) "not loaded when resumable" (not resume) (has "load fake-1");
   Alcotest.(check int) "not prompted while waiting" 1 (count "prompt fake-1");
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
   eventually "the permission question" (fun () -> List.mem a (waiting ()));
@@ -1039,7 +1042,8 @@ let () =
         [
           Alcotest.test_case "minimum loop, MCP over ACP" `Quick (test_host ~mcp:"acp");
           Alcotest.test_case "minimum loop, MCP over HTTP" `Quick (test_host ~mcp:"http");
-          Alcotest.test_case "resume" `Quick test_host_resume;
+          Alcotest.test_case "reattach with session/load" `Quick (test_host_resume ~resume:false);
+          Alcotest.test_case "reattach with session/resume" `Quick (test_host_resume ~resume:true);
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
         ] );
       ( "sandboxes",

@@ -9,10 +9,12 @@
      task (tool complete);
    - "Stop working": posts a handoff (tool post).
 
-   FAKE_ACP_LOAD=1 makes it support session/load. *)
+   FAKE_ACP_LOAD=1 makes it support session/load, FAKE_ACP_RESUME=1
+   session/resume. *)
 
 let log_file = Sys.getenv "FAKE_ACP_LOG"
 let can_load = Sys.getenv_opt "FAKE_ACP_LOAD" = Some "1"
+let can_resume = Sys.getenv_opt "FAKE_ACP_RESUME" = Some "1"
 let mcp_mode = Option.value (Sys.getenv_opt "FAKE_ACP_MCP") ~default:"acp"
 
 let log fmt =
@@ -220,6 +222,7 @@ let () =
                    `Assoc
                      [
                        ("loadSession", `Bool can_load);
+                       ("sessionCapabilities", `Assoc (if can_resume then [ ("resume", `Assoc []) ] else []));
                        ("mcpCapabilities", `Assoc [ ("acp", `Bool (mcp_mode = "acp")); ("http", `Bool (mcp_mode = "http")) ]);
                      ] );
                  ("authMethods", `List []);
@@ -232,6 +235,12 @@ let () =
           Hashtbl.replace cwds sid (str (member "cwd" params));
           record_server sid params;
           respond id (`Assoc [ ("sessionId", `String sid) ])
+      | "session/resume" ->
+          let sid = str (member "sessionId" params) in
+          log "resume %s in %s" sid (str (member "cwd" params));
+          Hashtbl.replace cwds sid (str (member "cwd" params));
+          record_server sid params;
+          respond id (`Assoc [])
       | "session/load" ->
           let sid = str (member "sessionId" params) in
           log "load %s in %s" sid (str (member "cwd" params));

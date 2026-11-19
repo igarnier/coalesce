@@ -57,6 +57,7 @@ type link = {
           a local agent; in the idempotency keys of tool calls (§9.2) *)
   acp : Acp.t;
   load_session : bool;  (** the agent supports session/load *)
+  resume_session : bool;  (** the agent supports session/resume (preferred: no replay) *)
   mcp_mode : [ `Acp | `Http of string | `None ];
       (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
           base URL, or not at all *)
@@ -489,7 +490,8 @@ let start_session t task ~acks =
                   }))
 
 (** Resume the session of [v] (SPEC §10.4), after a restart of the host:
-    reattach to it with session/load when the agent supports it, else start
+    reattach to it with session/resume (no replay) or else session/load
+    when the agent supports them, else start
     a new one primed to read the task's log. [prompt] is delivered first
     (with [acks]); without it, the session is told to carry on, unless its
     task waits for an answer. *)
@@ -526,6 +528,16 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
             t.log (Printf.sprintf "%s: session %s still live in its agent" (Id.to_string task) sid);
             register_mcp t task;
             Some (register t link task sid ~transcript:(transcript sid))
+        | Some sid, None when link.resume_session -> (
+            (* Reopened without a replay: this host keeps its own record of
+               the conversation (the transcript artifact). *)
+            match Acp.resume_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~session:sid ~cwd with
+            | () ->
+                t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
+                Some (register t link task sid ~transcript:(transcript sid))
+            | exception e ->
+                fail_session t task "session/resume" e;
+                None)
         | Some sid, None when link.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
@@ -831,6 +843,9 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       log;
     }
   in
+  let reopening (info : Acp.agent_info) =
+    if info.resume_session then "sessions resumed" else if info.load_session then "sessions loaded" else "no reopening"
+  in
   let describe_mode = function
     | `Acp -> "over ACP"
     | `Http base -> "at " ^ base
@@ -879,11 +894,11 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
         else `None
       in
       log
-        (Printf.sprintf "%s on %s, as %s (agent %s session/load; coalesce tools %s)" config.project server
+        (Printf.sprintf "%s on %s, as %s (agent: %s; coalesce tools %s)" config.project server
            (Handle.to_string me.handle)
-           (if info.load_session then "supports" else "without")
+           (reopening info)
            (describe_mode mcp_mode));
-      let link = { conn; acp; load_session = info.load_session; mcp_mode; alive = true } in
+      let link = { conn; acp; load_session = info.load_session; resume_session = info.resume_session; mcp_mode; alive = true } in
       t.link_for <- (fun _ -> Some link)
   | Some sb ->
       (* A sandbox per task, kept here (so that one is not suspended in the
@@ -990,11 +1005,11 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                 | info ->
                     let mcp_mode = if info.mcp_acp then `Acp else `None in
                     log
-                      (Printf.sprintf "%s: attached to sandbox %s (agent %s session/load; coalesce tools %s)"
+                      (Printf.sprintf "%s: attached to sandbox %s (agent: %s; coalesce tools %s)"
                          (Id.to_string task) r.id
-                         (if info.load_session then "supports" else "without")
+                         (reopening info)
                          (describe_mode mcp_mode));
-                    let link = { conn; acp; load_session = info.load_session; mcp_mode; alive = true } in
+                    let link = { conn; acp; load_session = info.load_session; resume_session = info.resume_session; mcp_mode; alive = true } in
                     Hashtbl.replace links task link;
                     Eio.Fiber.fork_daemon ~sw (fun () ->
                         let why =

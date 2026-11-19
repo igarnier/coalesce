@@ -981,7 +981,7 @@ instruction to work on it; questions and answers go through the board
   tools for the code.
 - **Coalesce tools:** the agent acts on coalesce only through the MCP
   toolset (§10.5), which the host serves to each session, scoped to the
-  session's task, and declares in `session/new` and `session/load`:
+  session's task, and declares in `session/new`, `session/resume` and `session/load`:
   - as a server of type `acp` (`serverId` `coalesce:<task>`), whose MCP
     messages travel over the ACP connection as `mcp/message` (ACP RFD "MCP
     over ACP": https://agentclientprotocol.com/rfds/mcp-over-acp), when the
@@ -1057,9 +1057,18 @@ instruction to work on it; questions and answers go through the board
   `acp.session` field. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task
   among it and its ancestors that the caller owns, is not closed and has
-  `acp.session`: with `session/load` when the agent supports it (the
-  conversation continues; the transcript artifact too), else with a new
-  session told to take over from the task's log. A resumed session is told
+  `acp.session`.
+  - **With `session/resume`** when the agent advertises it
+    (`agentCapabilities.sessionCapabilities.resume`): the conversation
+    continues without being replayed. This is preferred: the host keeps its
+    own record, the transcript artifact, which continues too.
+  - **Else with `session/load`** when the agent supports it. The agent
+    replays the conversation as updates before answering. The host
+    registers the session only afterwards, so the replay is not recorded a
+    second time.
+  - **Else with a new session** told to take over from the task's log.
+
+  A resumed session is told
   the host restarted and to carry on, unless its task waits for an answer
   to the agent's question: then the answer resumes it.
 - **Not yet:** one host per principal (a lease), scoped tokens.
@@ -1179,9 +1188,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   or removed): its session ends. Notifications for the task that come
   meanwhile are held, without being acknowledged, and handled again every
   15 seconds.
-  - Once the sandbox runs again, the session resumes: `session/load` when
-    the agent supports it, otherwise a new session told to read the task's
-    log.
+  - Once the sandbox runs again, the session resumes, as after a restart
+    (*Restarts*): `session/resume` or else `session/load` when the agent
+    supports them, otherwise a new session told to read the task's log.
   - A restarted host reattaches with a higher epoch, which takes over from
     the earlier host's connection.
 - **A restart of the host in the middle of a turn:** the agent carries on,
