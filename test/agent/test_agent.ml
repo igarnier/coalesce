@@ -719,6 +719,94 @@ let test_attach () =
   | Error (A.Lost why) -> Alcotest.(check bool) "stale" true (String.length why > 0)
   | _ -> Alcotest.fail "expected Lost"
 
+(* MCP over ACP (the RFD): the requestId is the inner MCP id; the answer is
+   a successful ACP response carrying the MCP outcome, MCP errors included;
+   ACP errors are the binding's own (malformed, duplicate active, no such
+   server). The binding speaks MCP 2026-07-28 only. *)
+let test_mcp_over_acp () =
+  let module A = Coalesce_agent.Acp in
+  let module Mcp = Coalesce_mcp.Mcp in
+  Eio.Switch.run @@ fun sw ->
+  let echo =
+    { Mcp.name = "echo"; description = "echo"; input_schema = `Assoc [ ("type", `String "object") ]; call = (fun a -> Mcp.ok (Yojson.Safe.to_string a)) }
+  in
+  let server = Mcp.make ~name:"t" ~version:"1" [ echo ] in
+  let to_agent = Eio.Stream.create max_int and from_agent = Eio.Stream.create max_int in
+  let inner_ids = ref [] in
+  let slow, release = Eio.Promise.create () in
+  let on_mcp ~server:sid msg =
+    (match msg with `Assoc l -> inner_ids := Option.value (List.assoc_opt "id" l) ~default:`Null :: !inner_ids | _ -> ());
+    match sid with
+    | "s1" -> ( match Mcp.handle ~era:Mcp.Modern server msg with Some r -> `Reply r | None -> `No_reply)
+    | "slow" ->
+        Eio.Promise.await slow;
+        `Reply (`Assoc [ ("result", `Assoc []) ])
+    | _ -> `No_server
+  in
+  let _acp =
+    A.over ~sw ~send:(Eio.Stream.add to_agent) ~receive:(fun () -> Eio.Stream.take from_agent)
+      ~on_update:(fun ~session:_ _ -> ()) ~on_permission:(fun ~session:_ _ -> None) ~on_mcp ~log:ignore ()
+  in
+  let meta =
+    `Assoc
+      [
+        ("io.modelcontextprotocol/protocolVersion", `String "2026-07-28");
+        ("io.modelcontextprotocol/clientCapabilities", `Assoc []);
+      ]
+  in
+  let message ?(meta = Some meta) ?(fields = []) id server request_id tool =
+    Eio.Stream.add from_agent
+      (Some
+         (`Assoc
+           [
+             ("jsonrpc", `String "2.0");
+             ("id", `Int id);
+             ("method", `String "mcp/message");
+             ( "params",
+               `Assoc
+                 (( [ ("serverId", `String server); ("method", `String "tools/call") ]
+                  @ (match request_id with Some r -> [ ("requestId", `String r) ] | None -> []) )
+                 @ [
+                     ( "params",
+                       `Assoc
+                         ([ ("name", `String tool); ("arguments", `Assoc [ ("x", `Int 1) ]) ]
+                         @ match meta with Some m -> [ ("_meta", m) ] | None -> []) );
+                   ]
+                 @ fields) );
+           ]))
+  in
+  let answers = Hashtbl.create 8 in
+  let rec answer id =
+    match Hashtbl.find_opt answers id with
+    | Some a -> a
+    | None -> (
+        match Eio.Time.with_timeout_exn (clock ()) 5. (fun () -> Eio.Stream.take to_agent) with
+        | `Assoc l as a ->
+            (match List.assoc_opt "id" l with Some (`Int i) -> Hashtbl.replace answers i a | _ -> ());
+            answer id
+        | _ -> answer id)
+  in
+  let at path j = List.fold_left (fun j k -> match j with Some (`Assoc l) -> List.assoc_opt k l | _ -> None) (Some j) path in
+  let show path j = match at path j with Some v -> Yojson.Safe.to_string v | None -> "-" in
+  message 1 "s1" (Some "r-1") "echo";
+  Alcotest.(check string) "the result, in the carrier" {|"complete"|} (show [ "result"; "result"; "resultType" ] (answer 1));
+  Alcotest.(check string) "the requestId is the inner id" {|"r-1"|} (Yojson.Safe.to_string (List.hd !inner_ids));
+  message 2 "s1" (Some "r-2") "nope";
+  Alcotest.(check string) "an MCP error, in the carrier" "-32602" (show [ "result"; "error"; "code" ] (answer 2));
+  Alcotest.(check string) "not an ACP error" "-" (show [ "error" ] (answer 2));
+  message ~meta:None 3 "s1" (Some "r-3") "echo";
+  Alcotest.(check string) "legacy MCP: refused inside the carrier" "-32602" (show [ "result"; "error"; "code" ] (answer 3));
+  message 4 "elsewhere" (Some "r-4") "echo";
+  Alcotest.(check string) "no such server" "-33001" (show [ "error"; "code" ] (answer 4));
+  message 5 "s1" None "echo";
+  Alcotest.(check string) "no requestId" "-32602" (show [ "error"; "code" ] (answer 5));
+  message 6 "slow" (Some "r-6") "echo";
+  message 7 "slow" (Some "r-6") "echo";
+  Alcotest.(check string) "a duplicate active request" "-32602" (show [ "error"; "code" ] (answer 7));
+  Eio.Promise.resolve release ();
+  Alcotest.(check string) "the first completes" "{}" (show [ "result"; "result" ] (answer 6));
+  Eio.Stream.add from_agent None
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -747,4 +835,5 @@ let () =
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
+      ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

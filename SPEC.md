@@ -966,7 +966,20 @@ instruction to work on it; questions and answers go through the board
   session's task, and declares in `session/new` and `session/load`:
   - as a server of type `acp` (`serverId` `coalesce:<task>`), whose MCP
     messages travel over the ACP connection as `mcp/message` (ACP RFD "MCP
-    over ACP"), when the agent advertises `mcpCapabilities.acp`;
+    over ACP": https://agentclientprotocol.com/rfds/mcp-over-acp), when the
+    agent advertises `mcpCapabilities.acp`:
+    - the agent's request carries `serverId`, `requestId` (the inner MCP
+      message's id), `method` and `params`;
+    - the answer is a successful ACP response holding the MCP outcome,
+      `{"result": …}` or `{"error": …}`. An MCP error is never an ACP
+      error;
+    - ACP errors are the binding's own: `-32602` for a malformed envelope or
+      a duplicate active (`serverId`, `requestId`), `-33001` for an unknown
+      `serverId`, `-33002` when there is no MCP outcome;
+    - the binding speaks MCP 2026-07-28 only (§10.5): a request without its
+      `_meta` is refused inside the carrier;
+    - server ids are fixed per task, so that a host attaching again to the
+      same agent (§10.4, Attach) serves the ids the agent already holds;
   - otherwise as an `http` server at a secret URL on 127.0.0.1
     (`/mcp/<secret>`, a POSTed message answered with JSON), when the agent
     advertises `mcpCapabilities.http`;
@@ -1120,10 +1133,28 @@ agent's status if the agent exits.
 Agents act on coalesce through Model Context Protocol tools. The agent host
 serves them to each session (§10.4), so the agent holds no coalesce
 credential (design: task 86m0ak55, artifact `design.md`). The library
-`coalesce.mcp` provides the protocol, independent of the transport
-(`initialize`, `ping`, `tools/list`, `tools/call`; stdio, one message per
-line; HTTP, a POSTed message answered in the body), and the toolset over the
-typed client.
+`coalesce.mcp` provides the protocol, independent of the transport, and the
+toolset over the typed client. It serves two eras of MCP:
+
+- **Legacy** (2025-06-18, 2025-03-26, 2024-11-05): an `initialize`
+  handshake, then `ping`, `tools/list` and `tools/call`.
+- **Modern** (2026-07-28, stateless): no handshake. Every request carries
+  `_meta` with `io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`. A missing field gets
+  `-32602`; another version gets `-32022` with `data.supported`.
+  `server/discover` reports the supported versions, the `tools` capability
+  and the server's identity. Every result carries `resultType: "complete"`
+  and `_meta.io.modelcontextprotocol/serverInfo`. `tools/list` and
+  `server/discover` carry `ttlMs` and `cacheScope: "private"`, since the
+  tools depend on the caller's scope.
+
+Which era a transport serves:
+
+- **stdio** (one message per line) serves both, chosen per request: a
+  request with the modern `_meta` is served statelessly.
+- **HTTP** (a POSTed message answered in the body) serves legacy only. The
+  modern HTTP binding's required headers are not implemented.
+- **MCP over ACP** (§10.4) serves modern only.
 
 - **Scope:** a toolset has a scope task, the session's task. Tools default
   to it. Writes to tasks outside its subtree (the task and its

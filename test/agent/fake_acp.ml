@@ -56,6 +56,7 @@ let call_client meth params =
 type mcp = Acp of string (* serverId *) | Http of string (* URL *)
 
 let servers = Hashtbl.create 4 (* session id -> how to reach its coalesce tools *)
+let mcp_requests = ref 0
 
 let record_server sid params =
   match member "mcpServers" params with
@@ -95,10 +96,37 @@ let tool sid name (args : Yojson.Safe.t) =
   let result =
     match Hashtbl.find_opt servers sid with
     | Some (Acp server_id) ->
+        (* The RFD's envelope; the stateless MCP revision, with its _meta. *)
+        incr mcp_requests;
+        let params =
+          match params with
+          | `Assoc l ->
+              `Assoc
+                (l
+                @ [
+                    ( "_meta",
+                      `Assoc
+                        [
+                          ("io.modelcontextprotocol/protocolVersion", `String "2026-07-28");
+                          ("io.modelcontextprotocol/clientCapabilities", `Assoc []);
+                          ("io.modelcontextprotocol/clientInfo", `Assoc [ ("name", `String "fake_acp"); ("version", `String "1") ]);
+                        ] );
+                  ])
+          | p -> p
+        in
         let r =
           call_client "mcp/message"
-            (`Assoc [ ("serverId", `String server_id); ("method", `String "tools/call"); ("params", params) ])
+            (`Assoc
+               [
+                 ("serverId", `String server_id);
+                 ("requestId", `String (Printf.sprintf "fake-mcp-%d" !mcp_requests));
+                 ("method", `String "tools/call");
+                 ("params", params);
+               ])
         in
+        (match Option.bind (member "result" r) (member "result") with
+        | Some res when member "resultType" res <> Some (`String "complete") -> log "tool %s: no resultType" name
+        | _ -> ());
         Option.bind (member "result" r) (member "result")
     | Some (Http url) ->
         let reply =

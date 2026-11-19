@@ -17,6 +17,7 @@
   coalesce.server
   coalesce.client
   coalesce.agent
+  coalesce.mcp
   eio_main
   alcotest
   cohttp-eio

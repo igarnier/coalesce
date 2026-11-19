@@ -30,7 +30,8 @@ type t = {
           are never taken for ours; plain integers otherwise. *)
   on_update : session:string -> update -> unit;
   on_permission : session:string -> permission -> string option;
-  on_mcp : server:string -> json -> json option;
+  mcp_active : (string, unit) Hashtbl.t;  (** active (serverId, requestId) *)
+  on_mcp : server:string -> json -> [ `Reply of json | `No_reply | `No_server | `Failed of string ];
       (** an MCP message for the client's server [server] (MCP over ACP):
           the MCP reply, if any *)
   log : string -> unit;
@@ -100,26 +101,45 @@ let handle_permission t id params =
   in
   respond t id (`Assoc [ ("outcome", outcome) ])
 
-(* An mcp/message: unwrap the MCP message, hand it to the client's server,
-   wrap the reply ({result: <MCP result>} or the carrier's error). *)
+(* An mcp/message (the "MCP over ACP" RFD): one MCP operation for the
+   client's server [serverId], identified by [requestId], which is also the
+   inner MCP message's id. The answer is a successful ACP response carrying
+   the MCP outcome, {"result": <MCP result>} or {"error": <MCP error>}: an
+   MCP error is never an ACP error. ACP errors are the binding's own:
+   -32602 (a malformed envelope, or a duplicate active request), -33001 (no
+   such server), -33002 (no MCP outcome). Notifications (no outer id) carry
+   an MCP notification and get no answer. *)
 let handle_mcp t id params =
-  let server = str (member "serverId" params) in
-  let inner =
-    `Assoc
-      ([ ("jsonrpc", `String "2.0"); ("method", Option.value (member "method" params) ~default:`Null) ]
-      @ (match member "params" params with Some p -> [ ("params", p) ] | None -> [])
-      @ match id with Some _ -> [ ("id", `Int 0) ] | None -> [])
-  in
-  match (id, t.on_mcp ~server inner) with
-  | None, _ -> ()
-  | Some id, None -> respond_error t id (-32603) ("no MCP server " ^ server)
-  | Some id, Some reply -> (
-      match (member "result" reply, member "error" reply) with
-      | Some r, _ -> respond t id (`Assoc [ ("result", r) ])
-      | None, Some e ->
-          let code = match member "code" e with Some (`Int c) -> c | _ -> -32603 in
-          respond_error t id code (str (member "message" e))
-      | None, None -> respond_error t id (-32603) "empty MCP reply")
+  let string k = match member k params with Some (`String s) -> Some s | _ -> None in
+  let fail code message = Option.iter (fun id -> respond_error t id code message) id in
+  match (string "serverId", string "requestId", string "method", member "params" params) with
+  | None, _, _, _ | _, None, _, _ | _, _, None, _ -> fail (-32602) "mcp/message needs string serverId, requestId and method"
+  | _, _, _, Some (`List _ | `String _ | `Int _ | `Intlit _ | `Float _ | `Bool _) -> fail (-32602) "mcp/message: params must be an object"
+  | Some server, Some request_id, Some meth, inner_params -> (
+      let inner =
+        `Assoc
+          ([ ("jsonrpc", `String "2.0"); ("method", `String meth) ]
+          @ (match inner_params with Some (`Assoc _ as p) -> [ ("params", p) ] | _ -> [])
+          @ match id with Some _ -> [ ("id", `String request_id) ] | None -> [])
+      in
+      let key = server ^ "\000" ^ request_id in
+      match id with
+      | None -> ignore (t.on_mcp ~server inner)
+      | Some id when Hashtbl.mem t.mcp_active key ->
+          respond_error t id (-32602) ("duplicate active MCP request " ^ request_id)
+      | Some id -> (
+          Hashtbl.replace t.mcp_active key ();
+          let outcome = try t.on_mcp ~server inner with e -> `Failed (Printexc.to_string e) in
+          Hashtbl.remove t.mcp_active key;
+          match outcome with
+          | `No_server -> respond_error t id (-33001) ("no MCP server " ^ server)
+          | `Failed m -> respond_error t id (-33002) ("the MCP server failed: " ^ m)
+          | `Reply reply -> (
+              match (member "result" reply, member "error" reply) with
+              | Some r, _ -> respond t id (`Assoc [ ("result", r) ])
+              | None, Some (`Assoc _ as e) -> respond t id (`Assoc [ ("error", e) ])
+              | _ -> respond_error t id (-33002) "the MCP server gave no outcome")
+          | `No_reply -> respond_error t id (-33002) "the MCP server gave no outcome"))
 
 (* One message from the agent: a response, a request or a notification. *)
 let dispatch t ~sw (j : json) =
@@ -155,8 +175,20 @@ let dispatch t ~sw (j : json) =
     (the agent is gone) or [sw] ends. [on_update] and [on_permission] are
     called from the reader fiber; [on_permission] may block (the agent
     waits for it). *)
-let over ?id_prefix ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> None) ~log () =
-  let t = { transmit = send; pending = Hashtbl.create 16; next_id = 0; id_prefix; on_update; on_permission; on_mcp; log } in
+let over ?id_prefix ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> `No_server) ~log () =
+  let t =
+    {
+      transmit = send;
+      pending = Hashtbl.create 16;
+      next_id = 0;
+      id_prefix;
+      on_update;
+      on_permission;
+      on_mcp;
+      mcp_active = Hashtbl.create 8;
+      log;
+    }
+  in
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec loop () =
         match receive () with

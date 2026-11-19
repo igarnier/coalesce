@@ -107,6 +107,42 @@ let test_protocol () =
   Alcotest.(check int) "two replies" 2 (List.length lines);
   Alcotest.(check bool) "tools listed" true (contains (List.nth lines 1) {|"name":"echo"|})
 
+(* The modern, stateless revision (2026-07-28): per-request _meta, no
+   handshake, server/discover, resultType; dual-era by default, modern only
+   for MCP over ACP. *)
+let test_modern () =
+  let server = Mcp.make ~name:"t" ~version:"1" [ echo ] in
+  let meta = {|"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}|} in
+  let ask ?(era = Mcp.Dual) s = Option.get (Mcp.handle ~era server (Yojson.Safe.from_string s)) in
+  let str path j = Option.map Yojson.Safe.to_string (field path j) in
+  let discover = ask (Printf.sprintf {|{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{%s}}|} meta) in
+  Alcotest.(check (option string)) "discover: versions, dual-era" (Some {|["2026-07-28","2025-06-18","2025-03-26","2024-11-05"]|})
+    (str [ "result"; "supportedVersions" ] discover);
+  Alcotest.(check (option string)) "resultType" (Some {|"complete"|}) (str [ "result"; "resultType" ] discover);
+  Alcotest.(check (option string)) "serverInfo" (Some {|{"name":"t","version":"1"}|})
+    (str [ "result"; "_meta"; "io.modelcontextprotocol/serverInfo" ] discover);
+  let modern_only = ask ~era:Mcp.Modern (Printf.sprintf {|{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{%s}}|} meta) in
+  Alcotest.(check (option string)) "discover: modern only" (Some {|["2026-07-28"]|}) (str [ "result"; "supportedVersions" ] modern_only);
+  let list = ask (Printf.sprintf {|{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{%s}}|} meta) in
+  Alcotest.(check (option string)) "list: private cache" (Some {|"private"|}) (str [ "result"; "cacheScope" ] list);
+  let call =
+    ask (Printf.sprintf {|{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"x":1},%s}}|} meta)
+  in
+  Alcotest.(check (option string)) "call: complete" (Some {|"complete"|}) (str [ "result"; "resultType" ] call);
+  Alcotest.(check (option string)) "call: isError" (Some "false") (str [ "result"; "isError" ] call);
+  let code ?era s = str [ "error"; "code" ] (ask ?era s) in
+  Alcotest.(check (option string)) "another version" (Some "-32022")
+    (code {|{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2030-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}|});
+  Alcotest.(check (option string)) "no capabilities" (Some "-32602")
+    (code {|{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}|});
+  Alcotest.(check (option string)) "no handshake in the modern revision" (Some "-32601")
+    (code (Printf.sprintf {|{"jsonrpc":"2.0","id":5,"method":"initialize","params":{%s}}|} meta));
+  (* Modern only (MCP over ACP): a legacy request is refused, never served. *)
+  Alcotest.(check (option string)) "legacy initialize refused" (Some "-32602")
+    (code ~era:Mcp.Modern {|{"jsonrpc":"2.0","id":6,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}|});
+  Alcotest.(check (option string)) "legacy call refused" (Some "-32602")
+    (code ~era:Mcp.Modern {|{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{}}}|})
+
 (* ---------- The toolset ---------- *)
 
 let create c ?parent ?owner title =
@@ -211,6 +247,10 @@ let () =
   env_ref := Some env;
   Alcotest.run ~and_exit:false "coalesce.mcp"
     [
-      ("protocol", [ Alcotest.test_case "messages and stdio" `Quick test_protocol ]);
+      ( "protocol",
+        [
+          Alcotest.test_case "messages and stdio" `Quick test_protocol;
+          Alcotest.test_case "modern revision" `Quick test_modern;
+        ] );
       ("tools", [ Alcotest.test_case "toolset and scope" `Quick test_tools ]);
     ]
