@@ -205,6 +205,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O4 dep_add**(x, y) / **dep_rm**(x, y) | For `dep_add`: `eff(x)` is not terminal. | `depends_on(x)` updated. |
 | **O5 start**(id) | Leaf, status `todo`. Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
 | **O5b claim**(id, steal?) | Leaf, status `todo` or `in_progress`. Actor is a project member. If the task is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := actor` and status `in_progress`, in one revision: `take` then `start` as a single operation. Readiness is not required. A no-op if the actor already has it in progress. Of several concurrent claims of a `todo` task, exactly one succeeds; the others fail with `steal_required` (§8.2). |
+| **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, for example after a dispatched command failed (§10.3), so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Becomes `done`. Sets `closed_*`. With `force`, records the unsatisfied prerequisites in `forced_over`. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
@@ -671,6 +672,7 @@ page, served from the same origin (*Web UI* below):
 | `PUT /api/v1/projects/{p}/tasks/{id}/deps/{prereq}` | member | | write result (O4 add) |
 | `DELETE /api/v1/projects/{p}/tasks/{id}/deps/{prereq}` | member | | write result (O4 remove) |
 | `POST /api/v1/projects/{p}/tasks/{id}/start` | member | | write result (O5) |
+| `POST /api/v1/projects/{p}/tasks/{id}/release` | member | | write result (O5c) |
 | `POST /api/v1/projects/{p}/tasks/{id}/claim` | member | `{steal}` | write result (O5b) |
 | `POST /api/v1/projects/{p}/tasks/{id}/assign` | member | `{owner, steal}`; `owner` defaults to the caller (take) | write result (O6) |
 | `POST /api/v1/projects/{p}/tasks/{id}/complete` | member | `{force, reason}` | write result (O7) |
@@ -785,7 +787,7 @@ coalesce task edit T [--title] [--description…] [--priority] [--labels L1,L2] 
                  [--acceptance…|--no-acceptance] [--watchers H1,H2] [--link…|--no-links]
                  [--set K=V]… [--unset K]…
 coalesce task move T (--parent T | --root)
-coalesce task take T [--steal] | assign T HANDLE [--steal] | start T
+coalesce task take T [--steal] | assign T HANDLE [--steal] | start T | release T
 coalesce task claim T [--steal]                            # take and start in one operation (O5b)
 coalesce task done T [--force --reason R] | reopen T --reason R | cancel T --reason R | delete T
 coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
@@ -897,7 +899,8 @@ beyond §9.2.
   the task again on its own: a task the command left `in_progress` is not
   selected again (except by `--resume`). On a non-zero status or a signal, it
   posts a `note` entry on the task saying so; it also posts one when the
-  command succeeded but left the task non-terminal.
+  command succeeded but left the task non-terminal. To have it retried, its owner
+  gives it back (`coalesce task release`, O5c) or runs `--resume`.
 - **Waking up:** the dispatcher rescans when a command ends, when its inbox
   receives a notification for the project of kind `task_ready`,
   `prereq_done`, or `owner_changed` making it the owner, and at least every

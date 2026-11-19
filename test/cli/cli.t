@@ -149,6 +149,10 @@ Claim and complete A; B becomes ready, and the epic is done once B is.
   <rev> <A>  in_progress          p1  alice      Write code
   $ run coalesce task claim $A
   no change: <A>  in_progress          p1  alice      Write code
+  $ run coalesce task release $A
+  <rev> <A>  todo                 p1  alice      Write code
+  $ run coalesce task claim $A
+  <rev> <A>  in_progress          p1  alice      Write code
   $ run coalesce task done $A
   <rev> <A>  done                 p1  alice      Write code
   $ run coalesce ready

@@ -59,6 +59,7 @@ type t =
   | Dep_add of { dependent : Id.t; prereq : Id.t }
   | Dep_rm of { dependent : Id.t; prereq : Id.t }
   | Start of Id.t
+  | Release of Id.t  (** O5c: give back a started task, in_progress -> todo. *)
   | Assign of { task : Id.t; owner : Handle.t; steal : bool }
   | Claim of { task : Id.t; steal : bool }
       (** O5b: assign to the actor and start, atomically. *)
@@ -74,6 +75,7 @@ let name = function
   | Dep_add _ -> "dep_add"
   | Dep_rm _ -> "dep_rm"
   | Start _ -> "start"
+  | Release _ -> "release"
   | Assign _ -> "assign"
   | Claim _ -> "claim"
   | Complete _ -> "complete"
@@ -93,7 +95,7 @@ let subject = function
   | Cancel { task; _ } ->
       task
   | Dep_add { dependent; _ } | Dep_rm { dependent; _ } -> dependent
-  | Start id | Delete id -> id
+  | Start id | Release id | Delete id -> id
 
 type error =
   | Not_found of Id.t
@@ -286,6 +288,15 @@ let run ctx st op =
       in
       let* () = check_owner ctx t in
       Ok (put tx { t with status = In_progress })
+  | Release id ->
+      let* t = get st id in
+      let* () = check_leaf st t in
+      let* () =
+        if t.status = In_progress then Ok ()
+        else precondition id ("cannot give back a task that is " ^ Task.status_to_string t.status)
+      in
+      let* () = check_owner ctx t in
+      Ok (put tx { t with status = Todo })
   | Assign { task; owner; steal } ->
       let* t = get st task in
       let* () = check_not_terminal st task "assign" in
@@ -391,7 +402,7 @@ let run ctx st op =
 let may_create_cycle = function
   | Create { parent = None; depends_on; _ } -> not (Id.Set.is_empty depends_on)
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
-  | Edit _ | Dep_rm _ | Start _ | Assign _ | Claim _ | Complete _ | Reopen _ | Cancel _ -> false
+  | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Reopen _ | Cancel _ -> false
 
 let apply ctx st op =
   let* tx = run ctx st op in

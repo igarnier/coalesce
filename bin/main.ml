@@ -541,6 +541,10 @@ let task_assign =
 
 let task_start = task_write "start" ~doc:"Start a task you own (O5)." unit_t (fun client p ?etag id () -> C.start ?etag client p id)
 
+let task_release =
+  task_write "release" ~doc:"Give back a task you have in progress: back to todo, still yours (O5c)." unit_t
+    (fun client p ?etag id () -> C.release ?etag client p id)
+
 let task_claim =
   task_write "claim" ~doc:"Become the owner of a task and start it, in one operation (O5b)." steal_t
     (fun client p ?etag id steal -> C.claim ?etag client p id ~steal)
@@ -583,7 +587,7 @@ let task_context =
 
 let task_cmds =
   Cmd.group (Cmd.info "task" ~doc:"Create, inspect and update tasks.")
-    [ task_new; task_show; task_ls; task_edit; task_move; task_take; task_assign; task_start; task_claim; task_done; task_reopen; task_cancel; task_delete; task_context ]
+    [ task_new; task_show; task_ls; task_edit; task_move; task_take; task_assign; task_start; task_release; task_claim; task_done; task_reopen; task_cancel; task_delete; task_context ]
 
 let dep_cmds =
   let mk name ~doc f =

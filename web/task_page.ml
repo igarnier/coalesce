@@ -24,7 +24,7 @@ type form_field = Title | Description | Priority | Labels | Due | Acceptance
 (** Operations that need a reason. *)
 type reasoned = Reopen | Cancel | Force_done
 
-type action = Claim | Steal | Take | Start | Done
+type action = Claim | Steal | Take | Start | Release | Done
 
 (** The assign prompt: the project's possible owners (None while loading),
     and the chosen handle ("" until one is chosen). *)
@@ -211,6 +211,7 @@ let action_request m (a : action) =
   | Steal -> ("steal", Api.action p id "claim" [ ("steal", `Bool true) ])
   | Take -> ("take", Api.action p id "assign" [ ("steal", `Bool false) ])
   | Start -> ("start", Api.action p id "start" [])
+  | Release -> ("release", Api.action p id "release" [])
   | Done -> ("done", Api.action p id "complete" [ ("force", `Bool false) ])
 
 let reasoned_request m r reason =
@@ -404,6 +405,7 @@ let actions ~me (v : V1.Task_view.t) =
       (if v.leaf && (not terminal) && mine then
          [ (if v.readiness = Some "ready" then `Act Done else `Ask Force_done) ]
        else []);
+      (if v.leaf && t.status = Task.In_progress && mine then [ `Act Release ] else []);
       (if v.leaf && t.status = Task.Done then [ `Ask Reopen ] else []);
       (if not terminal then [ `Assign ] else []);
       (if not terminal then [ `Ask Cancel ] else []);
@@ -414,6 +416,7 @@ let action_label = function
   | `Act Steal -> "Steal"
   | `Act Take -> "Take"
   | `Act Start -> "Start"
+  | `Act Release -> "Give back"
   | `Act Done -> "Done"
   | `Ask Force_done -> "Done (force)…"
   | `Ask Reopen -> "Reopen…"
@@ -425,6 +428,7 @@ let action_title = function
   | `Act Steal -> "Take it from its owner, who has it in progress, and start it"
   | `Act Take -> "Become the owner"
   | `Act Start -> "Mark it in progress"
+  | `Act Release -> "Stop working on it: back to todo, still yours"
   | `Act Done -> "Mark it done"
   | `Ask Force_done -> "Some prerequisites are not satisfied: completing needs a reason"
   | `Ask Reopen -> "Back to todo; dependents are notified"

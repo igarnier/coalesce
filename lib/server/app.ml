@@ -411,6 +411,7 @@ let task_action t (req : request) caller project store id action =
     match (action, req.meth) with
     | "move", `POST -> Op.Move { task = id; parent = J.opt_field "parent" J.get_id (body_json req) }
     | "start", `POST -> Op.Start id
+    | "release", `POST -> Op.Release id
     | "assign", `POST ->
         let j = body_json req in
         Op.Assign

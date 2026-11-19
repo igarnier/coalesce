@@ -355,7 +355,7 @@ let test_task_actions () =
   Alcotest.check strings "e, mine, blocked" [ "Start"; "Done (force)…"; "Assign…"; "Cancel…" ] (labels ~me:"ilias" e);
   Alcotest.check strings "b, not mine" [ "Claim"; "Take"; "Assign…"; "Cancel…" ] (labels ~me:"ilias" b);
   Alcotest.check strings "a, in progress elsewhere" [ "Steal"; "Assign…"; "Cancel…" ] (labels ~me:"ilias" a);
-  Alcotest.check strings "a, mine" [ "Done"; "Assign…"; "Cancel…" ] (labels ~me:"agent-1" a);
+  Alcotest.check strings "a, mine" [ "Done"; "Give back"; "Assign…"; "Cancel…" ] (labels ~me:"agent-1" a);
   Alcotest.check strings "f, done" [ "Reopen…" ] (labels ~me:"ilias" (id "ffff0006"));
   Alcotest.check strings "p, internal" [ "Assign…"; "Cancel…" ] (labels ~me:"ilias" p)
 

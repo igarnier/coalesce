@@ -185,6 +185,13 @@ let test_ownership () =
   | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
   let st = apply ~actor:bob st (Op.Assign { task = id "a"; owner = bob; steal = false }) in
   let st = apply ~actor:bob st (Op.Start (id "a")) in
+  (* Release (O5c): only the owner, only in progress; back to todo, still bob's. *)
+  (match expect_error ~actor:agent st (Op.Release (id "a")) with
+  | Op.Not_owner _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  let released = apply ~actor:bob st (Op.Release (id "a")) in
+  check_status released "a" Todo;
+  ignore (expect_error ~actor:bob released (Op.Release (id "a")));
   (* In progress for bob: the agent must steal. *)
   (match expect_error ~actor:agent st (Op.Assign { task = id "a"; owner = agent; steal = false }) with
   | Op.Steal_required _ -> ()

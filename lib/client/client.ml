@@ -175,6 +175,7 @@ let move ?etag t p id parent =
   action ?etag t p id "move" (`Assoc [ ("parent", match parent with Some x -> J.id x | None -> `Null) ])
 
 let start ?etag t p id = action ?etag t p id "start" (`Assoc [])
+let release ?etag t p id = action ?etag t p id "release" (`Assoc [])
 
 let assign ?etag t p id ?owner ~steal () =
   action ?etag t p id "assign" (J.obj J.[ opt "owner" handle owner; "steal" @: bool steal ])
