@@ -203,6 +203,13 @@ while :; do
 done
 
 # ---------- what happened ----------
+# The host exports and pushes a done task's work after the turn in which
+# it was completed ends: wait for that (or its failure) before checking.
+for _ in $(seq 120); do
+  grep -qE "pushed coalesce/$task|$task: export|Push failed|Export failed" "$W/host.log" && break
+  co log "$task" 2>/dev/null | grep -qE "The work is pushed|No work to push|Push failed|Export failed" && break
+  sleep 1
+done
 say "summary"
 check() { if grep -q "$2" "$W/host.log"; then echo "ok    $1"; else echo "MISSING $1"; fi; }
 check "sandbox created and attached" "attached to sandbox"
