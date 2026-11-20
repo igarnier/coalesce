@@ -471,7 +471,7 @@ let mcp_servers_for t (link : link) task : Yojson.Safe.t list =
       register_mcp t task;
       [ `Assoc [ ("type", `String "acp"); ("name", `String "coalesce"); ("serverId", `String (acp_server_id task)) ] ]
   | `Http base ->
-      let secret = String.init 32 (fun _ -> "0123456789abcdef".[Random.int 16]) in
+      let secret = Secret.hex 32 in
       Hashtbl.replace t.mcp_servers secret (toolset t task);
       [
         `Assoc
@@ -840,7 +840,7 @@ let on_mcp mcp_servers ~conn ~server msg =
       in
       match reply with Some r -> `Reply r | None -> `No_reply)
 
-let random_hex n = String.init n (fun _ -> "0123456789abcdef".[Random.int 16])
+let random_hex = Secret.hex
 
 (** Run until cancelled: wait for notifications (long-poll) and handle each
     once; a notification stays in the inbox until the turn delivering it
@@ -853,7 +853,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
      taken before anything else, renewed every third of its lifetime, and
      released when the host stops. While it holds it, the principal shows
      online. *)
-  let holder = String.init 16 (fun _ -> "0123456789abcdef".[Random.int 16]) in
+  let holder = Secret.hex 16 in
   let host = Printf.sprintf "%s (pid %d)" (Unix.gethostname ()) (Unix.getpid ()) in
   (* A lease held by a host of this machine whose process is gone (a
      crash, which releases nothing): taken over, rather than waiting for it

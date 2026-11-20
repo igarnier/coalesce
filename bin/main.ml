@@ -959,7 +959,16 @@ let agent_cmds =
        Eio_main.run @@ fun env ->
        Eio.Switch.run @@ fun sw ->
        let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
-       Coalesce_agent.Host.run ~sw ~net:(Eio.Stdenv.net env) ~fs:(Eio.Stdenv.fs env) ~process_mgr:(Eio.Stdenv.process_mgr env)
+       (* SIGINT and SIGTERM stop the host cleanly: its own switch ends, which
+          releases its lease (§9.2), so that its principal shows offline at
+          once rather than when the lease lapses. *)
+       let interrupted = Eio.Condition.create () in
+       let on_signal = Sys.Signal_handle (fun _ -> Eio.Condition.broadcast interrupted) in
+       Sys.set_signal Sys.sigint on_signal;
+       Sys.set_signal Sys.sigterm on_signal;
+       Eio.Fiber.first (fun () -> Eio.Condition.await_no_mutex interrupted) @@ fun () ->
+       Eio.Switch.run @@ fun hsw ->
+       Coalesce_agent.Host.run ~sw:hsw ~net:(Eio.Stdenv.net env) ~fs:(Eio.Stdenv.fs env) ~process_mgr:(Eio.Stdenv.process_mgr env)
          ~clock:(Eio.Stdenv.clock env) ~client ~server
          {
            project = p;

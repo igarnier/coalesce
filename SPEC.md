@@ -1135,6 +1135,7 @@ instruction to work on it; questions and answers go through the board
     taken over at once.
   - A host that loses its lease (it lapsed, and another host took it)
     stops.
+  - SIGINT and SIGTERM stop the host cleanly, releasing its lease.
 - **Not yet:** scoped tokens.
 
 #### Sandboxes

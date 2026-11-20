@@ -967,10 +967,11 @@ let test_host_code () =
   Alcotest.(check bool) "the committed work and the rest" true (contains files "colour" && contains files "NOTES");
   Alcotest.(check bool) "the task's trailer" true
     (contains (out (Printf.sprintf "git -C %s log -1 --format=%%B refs/heads/%s" (q origin) branch)) ("Coalesce-Task: " ^ Id.to_string a));
-  let v = task admin a in
-  Alcotest.(check bool) "linked" true
-    (List.exists (fun (l : Task.link) -> l.rel = Task.Commit && String.starts_with ~prefix:(branch ^ "@") l.target) v.task.links);
-  Alcotest.(check bool) "said so" true (entries_with admin a ~sub:"The work is pushed" <> []);
+  eventually "linked" (fun () ->
+      List.exists
+        (fun (l : Task.link) -> l.rel = Task.Commit && String.starts_with ~prefix:(branch ^ "@") l.target)
+        (task admin a).task.links);
+  eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
   Eio.Promise.resolve stopper ()
 
 (* A host restarted in the middle of a turn (SPEC §10.4, Sessions in

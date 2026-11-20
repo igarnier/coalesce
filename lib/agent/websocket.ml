@@ -96,7 +96,7 @@ let write_frame t ~opcode payload =
     Buffer.add_int64_be header (Int64.of_int len));
   let body =
     if masked then (
-      let key = String.init 4 (fun _ -> Char.chr (Random.int 256)) in
+      let key = Secret.bytes 4 in
       Buffer.add_string header key;
       String.mapi (fun i c -> Char.chr (Char.code c lxor Char.code key.[i land 3])) payload)
     else payload
@@ -179,7 +179,7 @@ let read_headers r =
 (** Open a WebSocket on [flow] (a connection to [host]) for [resource].
     [Error (status, body)] when the server answers without upgrading. *)
 let connect ?max_message flow ~host ~resource ~headers =
-  let key = Base64.encode_string (String.init 16 (fun _ -> Char.chr (Random.int 256))) in
+  let key = Base64.encode_string (Secret.bytes 16) in
   let request =
     String.concat ""
       ([
