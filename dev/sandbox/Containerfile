@@ -1,0 +1,46 @@
+# A sandbox image for agents working on coalesce itself: abscind's agent
+# image plus the toolchain coalesce builds and tests with, preinstalled,
+# since a sandbox's egress does not reach opam's repositories. Build it with
+# dev/sandbox/build.sh, which pins the base (abscind's pipeline retags
+# :latest on every rebuild), then run the host with
+# `--image localhost/abscind-coalesce-dev:latest`. Rebuild when
+# coalesce.opam.locked or abscind's image changes.
+#
+# What a derived image must keep (abscind's agent, 2026-11-20): /opt/agent
+# (agentd, the adapters, claude), CLAUDE_BIN, DISABLE_AUTOUPDATER, PATH with
+# /opt/agent/bin; the user agent (uid 1000, home /home/agent); git, sh and
+# cat (import/export); ca-certificates. Never set HTTPS_PROXY, https_proxy
+# or NODE_EXTRA_CA_CERTS here: control sets them per sandbox.
+
+ARG BASE=localhost/abscind-agent:latest
+FROM ${BASE}
+ARG BASE
+LABEL abscind.base=${BASE}
+
+USER root
+
+# Build tools, opam, node (the web UI's DOM tests), libargon2 (passwords).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential pkg-config opam nodejs libargon2-dev ca-certificates curl unzip bubblewrap \
+ && rm -rf /var/lib/apt/lists/*
+
+# One opam root for everyone, read-only for the agent: OCaml 5.3 and
+# coalesce's locked dependencies, test ones included.
+ENV OPAMROOT=/opt/opam OPAMYES=1 OPAMCOLOR=never
+COPY coalesce.opam coalesce.opam.locked /tmp/coalesce/
+RUN opam init --bare --disable-sandboxing --no-setup \
+ && opam switch create default ocaml-base-compiler.5.3.0 \
+ && cd /tmp/coalesce && opam install . --deps-only --with-test --locked \
+ && opam clean -a -c -s --logs \
+ && rm -rf /tmp/coalesce \
+ && chmod -R a+rX "$OPAMROOT"
+
+# The switch on PATH for every process (no `opam env` needed).
+ENV PATH=/opt/opam/default/bin:$PATH \
+    OPAM_SWITCH_PREFIX=/opt/opam/default \
+    CAML_LD_LIBRARY_PATH=/opt/opam/default/lib/stublibs:/opt/opam/default/lib/ocaml/stublibs:/opt/opam/default/lib/ocaml \
+    OCAML_TOPLEVEL_PATH=/opt/opam/default/lib/toplevel
+
+# Back to the base image's user; its entrypoint and command are inherited.
+USER agent

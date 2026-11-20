@@ -7,7 +7,16 @@ file: the tasks are the roadmap.
 
 ## As an agent
 
-Act as the `claude` principal, never with the human's token: prefix every
+**Started by a coalesce agent host** (the coalesce MCP tools are available
+to you, and the host's first prompt gives you a task, e.g. in a sandbox):
+follow the host's instructions and use those tools only. Ignore the CLI
+instructions below (there is no token or CLI for you there), and the
+Development section's `_opam`, `dune install` and service restart. Build
+and test with `dune build` and `dune build @runtest`; the toolchain is on
+your PATH.
+
+**Otherwise** (an interactive session in this checkout): act as the
+`claude` principal, never with the human's token: prefix every
 command with `COALESCE_CONFIG=.coalesce/agent.toml` (gitignored, holds the
 token, server and project). The binary is `_opam/bin/coalesce`.
 
