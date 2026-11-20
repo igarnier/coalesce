@@ -1347,6 +1347,20 @@ let test_host_lease () =
       List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle bob && p.online && contains p.host (Printf.sprintf "(pid %d)" (Unix.getpid ()))) (ok (C.presence admin)));
   Eio.Promise.resolve stopper ()
 
+(* A client lives as long as its process (the agent host, `coalesce mcp`):
+   its requests must not keep their connections (one leaked per request
+   crashed the server with EMFILE after 24 minutes of a real host). *)
+let test_client_closes_connections () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:_ ->
+  let fds () = Array.length (Sys.readdir "/proc/self/fd") in
+  ignore (ok (C.tasks admin "demo" C.no_filter));
+  let before = fds () in
+  for _ = 1 to 100 do ignore (ok (C.tasks admin "demo" C.no_filter)) done;
+  (* Closed connections may take a moment on the server's side. *)
+  Eio.Time.sleep (clock ()) 0.5;
+  let grown = fds () - before in
+  if grown > 10 then Alcotest.failf "%d descriptors more after 100 requests" grown
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -1355,6 +1369,7 @@ let () =
       ( "watch",
         [
           Alcotest.test_case "once, through the CLI" `Quick test_once_cli;
+          Alcotest.test_case "the client closes its connections" `Quick test_client_closes_connections;
           Alcotest.test_case "failing command" `Quick test_failure;
           Alcotest.test_case "inbox wake-up" `Quick test_wakeup;
           Alcotest.test_case "stop" `Quick test_stop;

@@ -77,8 +77,11 @@ let request c meth ?body path =
       :: (match body with Some _ -> [ ("content-type", "application/json") ] | None -> []))
   in
   match
+    (* A switch per request, which closes its connection (one on [c.sw]
+       would stay open as long as the host: see Client.raw). *)
+    Eio.Switch.run @@ fun sw ->
     let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
-    let resp, rbody = Cohttp_eio.Client.call c.http ~sw:c.sw ~headers ?body meth uri in
+    let resp, rbody = Cohttp_eio.Client.call c.http ~sw ~headers ?body meth uri in
     let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
     (Http.Status.to_int (Http.Response.status resp), text)
   with

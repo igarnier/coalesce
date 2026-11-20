@@ -64,8 +64,13 @@ let raw t meth ?(query = []) ?(headers = []) ?body segments =
       @ headers)
   in
   match
+    (* A switch per request: cohttp-eio closes a connection only when its
+       switch ends, so one on [t.sw] (as long as the client) leaked a
+       connection per request in long-running processes (the agent host,
+       `coalesce mcp`) until the server ran out of descriptors. *)
+    Eio.Switch.run @@ fun sw ->
     let body = Option.map Cohttp_eio.Body.of_string body in
-    let resp, rbody = Cohttp_eio.Client.call t.http ~sw:t.sw ~headers ?body meth uri in
+    let resp, rbody = Cohttp_eio.Client.call t.http ~sw ~headers ?body meth uri in
     let content = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(256 * 1024 * 1024) in
     (Http.Status.to_int (Http.Response.status resp), Http.Response.headers resp, content)
   with
