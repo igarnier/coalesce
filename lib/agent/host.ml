@@ -796,7 +796,9 @@ let ask_permission ?task t ~key (p : Acp.permission) =
           let long = List.filter (fun ((l, o) : string * Acp.option_) -> l <> o.name) labels in
           let body =
             Printf.sprintf "The agent asks permission to run:\n\n    %s\n\nAnswer with one of the choices (anything else rejects).%s"
-              (String.concat "\n    " (String.split_on_char '\n' p.title))
+              (* The full command when the request has it: Claude's title
+                 is a summary, cut short for long commands. *)
+              (String.concat "\n    " (String.split_on_char '\n' (Option.value p.command ~default:p.title)))
               (String.concat ""
                  (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in

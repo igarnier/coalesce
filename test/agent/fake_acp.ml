@@ -185,7 +185,15 @@ let request_permission sid title =
       (`Assoc
          [
            ("sessionId", `String sid);
-           ("toolCall", `Assoc [ ("toolCallId", `String "call-1"); ("title", `String title) ]);
+           ( "toolCall",
+             (* As Claude's adapter does: a title cut short, the whole
+                command in rawInput. *)
+             `Assoc
+               [
+                 ("toolCallId", `String "call-1");
+                 ("title", `String (if String.length title > 12 then String.sub title 0 9 ^ "..." else title));
+                 ("rawInput", `Assoc [ ("command", `String title) ]);
+               ] );
            ( "options",
              `List
                [

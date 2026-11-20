@@ -1098,7 +1098,10 @@ instruction to work on it; questions and answers go through the board
   permission request from the agent (`session/request_permission`, for
   tool calls its own allow-list does not cover) becomes, with `ask`, a
   `question` on the session's task, asked of the agent's sponsor, whose
-  choices are the request's options (by name). The answer goes back to
+  choices are the request's options (by name). Its body shows what the
+  tool call would do: the full command when the request carries one
+  (`toolCall.rawInput.command`, for shell tools), otherwise the tool call's
+  title, which Claude cuts short for long commands. The answer goes back to
   the agent as the option of that name (picking it closes the question);
   any other reply, a cancellation or the end of the session rejects, and
   the host then closes the question with a note (`resolve`), unless the

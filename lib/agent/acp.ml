@@ -21,6 +21,9 @@ type option_ = { option_id : string; kind : string; name : string }
 type permission = {
   title : string;
   options : option_ list;
+  command : string option;
+      (** the full command of a shell tool call (its [rawInput.command]),
+          when the title is only a summary or cut short *)
   request_id : string;
       (** the request's JSON-RPC id, as JSON text: the same when a relay sends
           the request again *)
@@ -94,6 +97,14 @@ let handle_permission t id params =
   let title =
     match member "toolCall" params with Some tc -> str (member "title" tc) | None -> ""
   in
+  let command =
+    match member "toolCall" params with
+    | Some tc -> (
+        match member "rawInput" tc with
+        | Some ri -> ( match member "command" ri with Some (`String c) when String.trim c <> "" -> Some c | _ -> None)
+        | None -> None)
+    | None -> None
+  in
   let options =
     match member "options" params with
     | Some (`List l) ->
@@ -106,7 +117,7 @@ let handle_permission t id params =
     | _ -> []
   in
   let outcome =
-    match t.on_permission ~session { title; options; request_id = Yojson.Safe.to_string id } with
+    match t.on_permission ~session { title; options; command; request_id = Yojson.Safe.to_string id } with
     | Some option_id -> `Assoc [ ("outcome", `String "selected"); ("optionId", `String option_id) ]
     | None -> `Assoc [ ("outcome", `String "cancelled") ]
   in
