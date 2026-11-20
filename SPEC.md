@@ -1252,11 +1252,25 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     minutes.
   - Then the session goes on as after any turn.
   - Another channel means another agent: the recorded turn is over.
-- **Working directory:** `/workspace`, the sandbox's workspace volume.
-  - Nothing is cloned into it yet.
-  - The work is not exported when the task is done: a note says it stays
-    in the volume (task 7ger9fg9).
-  - `--repo` and `--worktrees` do not apply.
+- **Working directory:** `/workspace`, the sandbox's workspace volume,
+  where the code is. `--repo` and `--worktrees` do not apply.
+- **Code in:** when the project names a repository (§7), the host keeps a
+  bare mirror of it in its state directory (`mirrors/`). It fetches the
+  mirror with this machine's git environment (its ssh agent, its
+  credential helper); the sandbox and the control plane never hold a forge
+  credential.
+  - **Seeding:** when the host attaches to a workstream's sandbox, before
+    any session starts there, it brings the sandbox's copy of the base
+    branch up to date (abscind A3 import). It sends a complete bundle of
+    the base branch to a sandbox without a repository, which then starts
+    on branch `coalesce/<root task>`. Otherwise it sends an incremental
+    bundle since the sandbox's `upstream/<base>`, or a complete one if the
+    mirror does not have that commit.
+  - **Following:** every 120 seconds the host fetches the mirror, and the
+    live sandboxes' `upstream/<base>` follow. An import only changes
+    upstream refs, never the agent's branches or working tree.
+  - **Not yet:** telling the agent that upstream moved; exporting and
+    pushing a done task's branch (task 7ger9fg9).
 
 ### 10.5 MCP toolset
 

@@ -87,6 +87,35 @@ let request c meth ?body path =
   | exception (Unix.Unix_error _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
   | exception Failure m -> Error ("control plane: " ^ m)
 
+(* A request whose body is the file [upload] (a git bundle), or whose
+   successful answer goes to the file [download]: bundles can be large. *)
+let request_file c meth ?upload ?download path =
+  let uri = Uri.of_string (c.base ^ path) in
+  match
+    Eio.Switch.run @@ fun sw ->
+    let headers, body =
+      match upload with
+      | None -> ([], None)
+      | Some (fs, file) ->
+          let size = (Unix.stat file).Unix.st_size in
+          let src = Eio.Path.open_in ~sw Eio.Path.(fs / file) in
+          ( [ ("content-type", "application/x-git-bundle"); ("content-length", string_of_int size) ],
+            Some (src :> Eio.Flow.source_ty Eio.Resource.t) )
+    in
+    let headers = Http.Header.of_list (("authorization", "Bearer " ^ c.token) :: headers) in
+    let resp, rbody = Cohttp_eio.Client.call c.http ~sw ~headers ?body meth uri in
+    let status = Http.Status.to_int (Http.Response.status resp) in
+    match download with
+    | Some (fs, file) when status = 200 ->
+        Eio.Path.with_open_out ~create:(`Or_truncate 0o600) Eio.Path.(fs / file) (fun out -> Eio.Flow.copy rbody out);
+        (status, "")
+    | _ -> (status, Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024))
+  with
+  | r -> Ok r
+  | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
+  | exception (Unix.Unix_error _ as e) -> Error ("control plane: " ^ Printexc.to_string e)
+  | exception Failure m -> Error ("control plane: " ^ m)
+
 let json text = try Ok (Yojson.Safe.from_string text) with Yojson.Json_error m -> Error ("invalid JSON: " ^ m)
 let ( let* ) = Result.bind
 
@@ -191,6 +220,55 @@ let events c ~labels f =
 (* ---------- Desired state ---------- *)
 
 type desired = Running | Suspended | Absent
+
+(* ---------- Code (abscind A3) ---------- *)
+
+(* An error's machine-readable reason, if any. *)
+let reason_of text =
+  match json text with
+  | Ok (`Assoc l) -> ( match List.assoc_opt "reason" l with Some (`String r) -> Some r | _ -> None)
+  | _ -> None
+
+(** The sandbox's repository: [None] before any import, else its upstream
+    refs (branch, sha). *)
+let git_status c id =
+  let* status, text = request c `GET ("/v1/sandboxes/" ^ enc id ^ "/git") in
+  if status <> 200 then Error (error_of status text)
+  else
+    let* j = json text in
+    let member k = Yojson.Safe.Util.member k j in
+    match member "repository" with
+    | `Bool false -> Ok None
+    | _ ->
+        let pairs = function `Assoc l -> List.filter_map (fun (k, v) -> match v with `String s -> Some (k, s) | _ -> None) l | _ -> [] in
+        Ok (Some (pairs (member "upstream")))
+
+(** Load a git bundle into the sandbox: only its upstream refs change; the
+    first import creates the repository, on branch [start]. *)
+let import c ~fs id ~branch ?start bundle =
+  let query =
+    "branch=" ^ Uri.pct_encode ~component:`Query_value branch
+    ^ match start with Some s -> "&start=" ^ Uri.pct_encode ~component:`Query_value s | None -> ""
+  in
+  let* status, text = request_file c `PUT ~upload:(fs, bundle) ("/v1/sandboxes/" ^ enc id ^ "/import?" ^ query) in
+  if status = 200 then Ok () else Error (error_of status text)
+
+(** The work on [ref_] since [base], as a bundle written to [file];
+    [commit_dirty] commits what is not yet (with [message]) when HEAD is on
+    [ref_]. [Error (reason, message)]: reason "turn_in_progress",
+    "not_on_ref", "nothing_to_export", "not_running", … *)
+let export c ~fs id ~ref_ ?base ?(commit_dirty = false) ?(message = "") file =
+  let q k v = k ^ "=" ^ Uri.pct_encode ~component:`Query_value v in
+  let query =
+    String.concat "&"
+      ([ q "ref" ref_ ]
+      @ (match base with Some b -> [ q "base" b ] | None -> [])
+      @ if commit_dirty then [ "commitDirty=1"; q "message" message ] else [])
+  in
+  match request_file c `GET ~download:(fs, file) ("/v1/sandboxes/" ^ enc id ^ "/export?" ^ query) with
+  | Error e -> Error ("unreachable", e)
+  | Ok (200, _) -> Ok ()
+  | Ok (status, text) -> Error (Option.value (reason_of text) ~default:(string_of_int status), error_of status text)
 
 (* ---------- Workstreams ---------- *)
 

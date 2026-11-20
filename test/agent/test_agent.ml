@@ -308,7 +308,7 @@ let run_host ~sw ~client config stop =
       Eio.Switch.run @@ fun hsw ->
       Eio.Fiber.first
         (fun () ->
-          Coalesce_agent.Host.run ~log:quiet ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () -> Eio.Promise.await stop))
 
@@ -491,10 +491,39 @@ type relay_agent = {
   mutable last_host : int;  (** within [epoch] *)
 }
 
-let with_control ?(egress = "allowlist") ?(announce = true) ?agent f =
+let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f =
   let env = env () in
   let fake = { sandboxes = []; calls = [] } in
   Eio.Switch.run @@ fun sw ->
+  (* Each sandbox's workspace, a real git repository (abscind's A3 import,
+     simplified): in [workspaces]/<id>. *)
+  let sh cmd = Sys.command (cmd ^ " >/dev/null 2>&1") = 0 in
+  let ws id = Filename.concat (Option.get workspaces) id in
+  let git_status id =
+    let dir = ws id in
+    if not (Sys.file_exists (Filename.concat dir ".git")) then `Assoc [ ("repository", `Bool false) ]
+    else
+      let out = Filename.temp_file "refs" "" in
+      ignore
+        (Sys.command
+           (Printf.sprintf "git -C %s for-each-ref --format='%%(refname:lstrip=3) %%(objectname)' refs/remotes/upstream/ > %s"
+              (Filename.quote dir) (Filename.quote out)));
+      let refs =
+        List.filter_map
+          (fun l -> match String.split_on_char ' ' l with [ b; sha ] -> Some (b, `String sha) | _ -> None)
+          (read_lines out)
+      in
+      `Assoc [ ("repository", `Bool true); ("upstream", `Assoc refs) ]
+  in
+  let import id ~branch ~start bundle =
+    let dir = ws id in
+    let q = Filename.quote in
+    let fresh = not (Sys.file_exists (Filename.concat dir ".git")) in
+    (fresh = false || sh (Printf.sprintf "mkdir -p %s && git -C %s init -q --initial-branch %s" (q dir) (q dir) (q start)))
+    && sh (Printf.sprintf "git -C %s bundle verify -q %s" (q dir) (q bundle))
+    && sh (Printf.sprintf "git -C %s fetch -q --no-tags %s '+refs/heads/*:refs/remotes/upstream/*'" (q dir) (q bundle))
+    && (not fresh || sh (Printf.sprintf "git -C %s checkout -q -B %s refs/remotes/upstream/%s" (q dir) (q start) (q branch)))
+  in
   let agents : (string, relay_agent) Hashtbl.t = Hashtbl.create 4 in
   let spawn id =
     match Hashtbl.find_opt agents id with
@@ -630,6 +659,15 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent f =
               in
               fake.sandboxes <- (key, (spec, fields)) :: fake.sandboxes;
               respond 201 (Some (record fields)))
+      | `GET, [ "v1"; "sandboxes"; id; "git" ] when workspaces <> None -> respond 200 (Some (git_status id))
+      | `PUT, [ "v1"; "sandboxes"; id; "import" ] when workspaces <> None ->
+          let file = Filename.temp_file "import" ".bundle" in
+          Out_channel.with_open_bin file (fun oc ->
+              output_string oc (Eio.Buf_read.(parse_exn take_all) body ~max_size:(64 * 1024 * 1024)));
+          let branch = Option.value (Uri.get_query_param uri "branch") ~default:"main" in
+          let start = Option.value (Uri.get_query_param uri "start") ~default:branch in
+          fake.calls <- ("IMPORT " ^ id) :: fake.calls;
+          if import id ~branch ~start file then respond 200 (Some (`Assoc [])) else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
       | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None -> (
           match Http.Header.get (Http.Request.headers req) "sec-websocket-key" with
           | None -> respond 426 None
@@ -789,7 +827,7 @@ let test_host_sandboxes () =
   let base, _, has = fake_host ~tmp () in
   let agent = (base.argv, base.env) in
   with_control ~agent @@ fun fake control ->
-  let config = { base with sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json" }; repo = None } in
+  let config = { base with sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None } in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop;
@@ -822,6 +860,66 @@ let test_host_sandboxes () =
   Eio.Promise.resolve stopper ()
 
 
+(* The code in workstream sandboxes (SPEC §10.4, Code): the host mirrors
+   the project's repository and seeds a new sandbox with its base branch,
+   the agent's branch coalesce/<task> checked out; when the base branch
+   moves, the sandbox's upstream follows, the agent's branch untouched. *)
+let test_host_code () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  (* The project's repository, with one commit on main. *)
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let commit msg = sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m %s && git -C %s push -q origin main" (q work) (q msg) (q work)) in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  commit "init";
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
+  ignore _fake;
+  let config =
+    {
+      base with
+      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
+  eventually "the agent's question" (fun () -> has "begin");
+  Alcotest.(check string) "the agent's branch" ("coalesce/" ^ Id.to_string a) (out (Printf.sprintf "git -C %s symbolic-ref --short HEAD" (q dir)));
+  let tip () = out (Printf.sprintf "git -C %s rev-parse main" (q origin)) in
+  let upstream () = out (Printf.sprintf "git -C %s rev-parse refs/remotes/upstream/main" (q dir)) in
+  Alcotest.(check string) "seeded with main" (tip ()) (upstream ());
+  let head () = out (Printf.sprintf "git -C %s rev-parse HEAD" (q dir)) in
+  let head_before = head () in
+  (* Main moves while the sandbox is suspended (the question waits on
+     ilias): brought up to date when the agent is reattached. *)
+  eventually "suspended" (fun () -> has "begin" && not (List.mem_assoc ("demo/" ^ Id.to_string a) _fake.sandboxes));
+  commit "moved";
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  eventually "updated on reattaching" (fun () -> upstream () = tip ());
+  (* Main moves while the agent waits for a permission (mid-turn: the
+     sandbox stays): followed. *)
+  let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
+  eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
+  commit "moved again";
+  eventually "followed while running" (fun () -> upstream () = tip ());
+  Alcotest.(check string) "the agent's branch untouched" head_before (head ());
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "done" (fun () -> status admin a = "done");
+  Eio.Promise.resolve stopper ()
+
 (* A host restarted in the middle of a turn (SPEC §10.4, Sessions in
    sandboxes): the new host finds the session still live in the same agent
    (no session/load, no new session), sends no prompt while the turn runs,
@@ -835,7 +933,7 @@ let test_host_sandboxes_restart () =
   let config =
     {
       base with
-      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json" };
+      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
       repo = None;
       permissions = `Allow;
     }
@@ -1088,6 +1186,7 @@ let () =
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
+          Alcotest.test_case "the code in, following main" `Quick test_host_code;
         ] );
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

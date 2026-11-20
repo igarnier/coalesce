@@ -950,7 +950,7 @@ let agent_cmds =
        Eio_main.run @@ fun env ->
        Eio.Switch.run @@ fun sw ->
        let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
-       Coalesce_agent.Host.run ~sw ~net:(Eio.Stdenv.net env) ~process_mgr:(Eio.Stdenv.process_mgr env)
+       Coalesce_agent.Host.run ~sw ~net:(Eio.Stdenv.net env) ~fs:(Eio.Stdenv.fs env) ~process_mgr:(Eio.Stdenv.process_mgr env)
          ~clock:(Eio.Stdenv.clock env) ~client ~server
          {
            project = p;
@@ -961,6 +961,7 @@ let agent_cmds =
                   {
                     control = Coalesce_agent.Sandbox.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
                     spec = sandbox_options ~project:p ~relay:true;
+                    follow = 120.;
                     state_file =
                       Filename.concat
                         (match Sys.getenv_opt "XDG_STATE_HOME" with

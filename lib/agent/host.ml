@@ -25,6 +25,7 @@ type sandboxes = {
   control : Sandbox.control;
   spec : Sandbox.config;
   state_file : string;
+  follow : float;  (** seconds between looks at the project's base branch (a fetch) *)
       (** where the host keeps, per task, its agent's channel, session and
           prompt in flight, for its next run (a restart while a turn runs) *)
 }
@@ -844,7 +845,7 @@ let random_hex n = String.init n (fun _ -> "0123456789abcdef".[Random.int 16])
 (** Run until cancelled: wait for notifications (long-poll) and handle each
     once; a notification stays in the inbox until the turn delivering it
     ends. *)
-let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   let sessions = Hashtbl.create 8 and by_sid = Hashtbl.create 8 in
   let on_update ~conn ~session = function
@@ -1033,6 +1034,63 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
         in
         if wanted () then wait 60 else None
       in
+      (* The project's code (SPEC §10.4, Code): a mirror of its repository,
+         and the sandboxes' copies of the base branch kept up to date. *)
+      let mirrors = Filename.concat (Filename.dirname sb.state_file) "mirrors" in
+      let code = ref None in
+      let get_code () =
+        match !code with
+        | Some _ as c -> c
+        | None -> (
+            match errors t "project" (C.project client config.project) with
+            | Some { repository = Some r; _ } -> (
+                (try Sys.mkdir (Filename.dirname sb.state_file) 0o700 with Sys_error _ -> ());
+                (try Sys.mkdir mirrors 0o700 with Sys_error _ -> ());
+                let dir =
+                  Filename.concat mirrors (Filename.remove_extension (Filename.basename sb.state_file) ^ ".git")
+                in
+                match Code.mirror ~git:t.git ~dir ~url:r.url ~branch:r.branch with
+                | Ok c ->
+                    code := Some c;
+                    !code
+                | Error e ->
+                    log ("the project's repository: " ^ e);
+                    None)
+            | Some { repository = None; _ } -> None
+            | None -> None)
+      in
+      let seed_sandbox ~root id =
+        match get_code () with
+        | None -> ()
+        | Some c -> (
+            let result =
+              let ( let* ) = Result.bind in
+              let* () = Code.fetch c in
+              let* upstream = Sandbox.git_status sb.control id in
+              Code.seed c ~upstream ~start:("coalesce/" ^ Id.to_string root)
+                ~import:(fun ~branch ?start file -> Sandbox.import sb.control ~fs id ~branch ?start file)
+            in
+            match result with
+            | Ok `Created -> log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))
+            | Ok `Updated -> log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) c.branch)
+            | Ok `Up_to_date -> ()
+            | Error e -> log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e))
+      in
+      (* The base branch moving: the live sandboxes follow (only their
+         upstream refs; the agent's work is never touched). *)
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          let rec follow () =
+            Eio.Time.sleep clock sb.follow;
+            Hashtbl.iter
+              (fun root (l : link) ->
+                if l.alive then
+                  match Sandbox.list sb.control ~labels:(labels root) with
+                  | Ok (r :: _) when r.state = "running" -> seed_sandbox ~root r.id
+                  | _ -> ())
+              (Hashtbl.copy links);
+            follow ()
+          in
+          follow ());
       let attach task =
         match running task with
         | None -> None
@@ -1096,6 +1154,8 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                       }
                     in
                     Hashtbl.replace links task link;
+                    (* The code, before any session starts in it. *)
+                    seed_sandbox ~root:task r.id;
                     Eio.Fiber.fork_daemon ~sw (fun () ->
                         let why =
                           match Eio.Promise.await (Attach.ending a) with
