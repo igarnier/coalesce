@@ -631,6 +631,31 @@ and keeps the response open: a stream of server-sent events (the WHATWG
   server may also end a stream that falls too far behind; the client then
   reconnects.
 
+#### Leases and presence
+
+An agent host (§10.4) holds a **lease** on its principal while it runs, so
+that one host at a time drives a principal's agents. The principal is
+**online** while its lease is held.
+
+- **Taking it:** `POST /api/v1/principals/{h}/lease`, with
+  `{holder, host, ttl?, force?}`. Only `h` itself may take its lease.
+  - `holder` is the host's own random id; `host` describes it as
+    `<machine> (pid <n>)`.
+  - `ttl` is the lease's lifetime in seconds: 60 by default, from 10 to
+    300.
+  - The same call by the same holder renews it.
+  - While another holder's lease is live, the call gets
+    `409 conflict` (`reason = lease_held`, `details.host`,
+    `details.since`). `force` takes it anyway; the host does this only for
+    a holder on its own machine whose process is gone.
+- **Releasing it:** `DELETE /api/v1/principals/{h}/lease` with
+  `{holder}`. The principal goes offline at once.
+- **Presence:** `GET /api/v1/presence` lists every principal that has had
+  a lease since the server started: `[{handle, online, host, since,
+  last_seen}]`.
+- **In memory:** a server restart forgets leases, and hosts take them
+  again at their next renewal.
+
 #### Web sessions
 Humans use the web UI with a password (§1.2) and a session cookie instead of
 an API token. The CLI and agents keep using tokens. The contract for the
@@ -745,6 +770,9 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/events` | any | query: `project` (comma-separated ids) | `text/event-stream` (*Live updates* above) |
 | **Principals and tokens** | | | |
 | `GET /api/v1/principals` | any | | `[Principal]` |
+| `GET /api/v1/presence` | any | | `[{handle, online, host, since, last_seen}]` (*Leases and presence*) |
+| `POST /api/v1/principals/{h}/lease` | `h` itself | `{holder, host, ttl?, force?}` | `{ttl}`; `409` while another host holds it |
+| `DELETE /api/v1/principals/{h}/lease` | `h` itself | `{holder}` | `{}` |
 | `POST /api/v1/principals` | server admin | `{handle, kind, display_name, sponsor}` | Principal |
 | `POST /api/v1/principals/{h}/tokens` | self or server admin | `{name, expires_at}` | `{id, token}`; the token is shown only here |
 | `GET /api/v1/principals/{h}/tokens` | self or server admin | | `[{id, name, created_at, expires_at}]` |
@@ -880,7 +908,7 @@ means the same thing to everyone:
 | Fragment | View |
 |---|---|
 | `#/` | the tree of the last project opened (or the first one) |
-| `#/p/{p}` | the task tree of project `p` |
+| `#/p/{p}` | the task tree of project `p`. A task in progress by an agent whose host is not running (§9.2, *Leases and presence*; fetched at sign-in and every 30 seconds) shows its owner as "offline", and so does its page, so that taking it over is an informed decision |
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
@@ -1096,7 +1124,18 @@ instruction to work on it; questions and answers go through the board
   A resumed session is told
   the host restarted and to carry on, unless its task waits for an answer
   to the agent's question: then the answer resumes it.
-- **Not yet:** one host per principal (a lease), scoped tokens.
+- **One host per principal:** the host takes its principal's lease (§9.2,
+  *Leases and presence*) before anything else, with a lifetime of 60 s,
+  renewed every 20 s, and released when it stops.
+  - A second host for the same principal fails to start, naming the host
+    that holds the lease.
+  - A host killed without releasing it leaves its principal offline within
+    a minute.
+  - A host of the same machine whose process is gone, after a crash, is
+    taken over at once.
+  - A host that loses its lease (it lapsed, and another host took it)
+    stops.
+- **Not yet:** scoped tokens.
 
 #### Sandboxes
 

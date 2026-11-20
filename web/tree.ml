@@ -28,6 +28,7 @@ type row = {
   depth : int;
   toggle : toggle;
   dim : bool;  (** shown for context only: does not match the filters *)
+  offline : bool;  (** in progress, by an agent whose host is not running *)
 }
 
 type t = {
@@ -40,6 +41,7 @@ type t = {
   rows : row list;  (** derived from the fields above *)
   matching : int;
   cache : row Id.Map.t;  (** rows of the previous computation, by id *)
+  offline : Handle.Set.t;  (** agents whose host is not running (§9.2, presence) *)
 }
 
 type field = Text | Owner | Label | Status | Readiness
@@ -75,6 +77,7 @@ let matches f (v : V1.Task_view.t) =
 
 let same_row (a : row) (b : row) =
   a.view == b.view && a.depth = b.depth && a.toggle = b.toggle && a.dim = b.dim && a.project = b.project
+  && a.offline = b.offline
 
 let compute_rows m =
   let by_id = Hashtbl.create 256 in
@@ -115,7 +118,8 @@ let compute_rows m =
       let toggle =
         if kids = [] then No_children else if Id.Set.mem v.task.id m.collapsed then Collapsed else Expanded
       in
-      let r = { project = m.project; view = v; depth; toggle; dim } in
+      let offline = v.task.status = Task.In_progress && Handle.Set.mem v.task.owner m.offline in
+      let r = { project = m.project; view = v; depth; toggle; dim; offline } in
       let r = match Id.Map.find_opt v.task.id m.cache with Some o when same_row o r -> o | _ -> r in
       rows := r :: !rows;
       cache := Id.Map.add v.task.id r !cache;
@@ -134,9 +138,13 @@ let set_tasks m tasks =
   in
   compute_rows { m with tasks = Common.merge_views m.tasks tasks; owners; labels }
 
-let init ~project tasks =
+(** The agents now offline (presence): their tasks in progress say so. *)
+let set_offline m offline = if Handle.Set.equal offline m.offline then m else compute_rows { m with offline }
+
+let init ?(offline = Handle.Set.empty) ~project tasks =
   set_tasks
     {
+      offline;
       project;
       tasks = [];
       filter = default_filter;
@@ -210,7 +218,11 @@ let row_view (r : row) =
       Vdom.elt "span" ~a:[ Vdom.class_ "state" ]
         [ Common.status_badge v.effective_status; Common.readiness_badge v.readiness ];
       Vdom.txt_span ~a:[ Vdom.class_ "priority" ] (Common.priority t);
-      Vdom.txt_span ~a:[ Vdom.class_ "owner" ] (Handle.to_string t.owner);
+      (if r.offline then
+         Vdom.txt_span
+           ~a:[ Vdom.class_ "owner offline"; Vdom.attr "title" "In progress by an agent whose host is not running" ]
+           (Handle.to_string t.owner ^ " · offline")
+       else Vdom.txt_span ~a:[ Vdom.class_ "owner" ] (Handle.to_string t.owner));
     ]
 
 let select ~cls ~label value options f =

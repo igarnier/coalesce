@@ -26,6 +26,7 @@ type t = {
   timeout : float -> (unit -> unit) -> unit;
       (** [timeout secs f] runs [f], cancelling it after [secs] seconds *)
   idempotency : response Idempotency.t;  (** responses to writes by key (§9.2) *)
+  leases : Lease.t;  (** agent hosts' leases on their principals (§9.2) *)
 }
 
 type request = {
@@ -123,6 +124,7 @@ let create ?session_ttl ?(secure_cookies = false) ~dd ~registry ~init_store ~ope
       open_store;
       timeout;
       idempotency = Idempotency.v ();
+      leases = Lease.v ();
     }
   in
   List.iter (catch_up t) registry.projects;
@@ -801,6 +803,37 @@ let handle_v1 t (req : request) ~via caller rest =
             if J.default "all" J.get_bool false j then `All else `Ids (J.list_field "ids" J.get_string j))
       in
       json (J.obj J.[ "acked" @: int (Notifier.ack t.notifier caller.handle which) ])
+  | `GET, [ "presence" ] ->
+      let now = Unix.gettimeofday () in
+      json
+        (J.list Presence.to_json
+           (List.map
+              (fun (handle, (l : Lease.lease)) ->
+                { Presence.handle; online = Lease.online l ~now; host = l.host; since = l.since; last_seen = l.renewed })
+              (List.sort (fun (a, _) (b, _) -> Handle.compare a b) (Lease.bindings t.leases))))
+  | (`POST | `DELETE), [ "principals"; h; "lease" ] -> (
+      (* A principal's own lease: only it takes, renews or releases it. *)
+      let h = parse_handle h in
+      if not (Handle.equal h caller.handle) then
+        fail (Api_error.make 403 "forbidden" "only a principal itself holds its lease");
+      let j = body_json req in
+      let holder = J.req "holder" J.get_string j in
+      if req.meth = `DELETE then begin
+        Lease.release t.leases h ~holder ~stamp:(Store.now ());
+        ok_empty ()
+      end
+      else
+        let ttl = float_of_int (min 300 (max 10 (J.default "ttl" J.get_int 60 j))) in
+        let host = J.default "host" J.get_string "" j in
+        let force = J.default "force" J.get_bool false j in
+        match Lease.take ~force t.leases h ~holder ~host ~ttl ~now:(Unix.gettimeofday ()) ~stamp:(Store.now ()) with
+        | Ok _ -> json (J.obj J.[ "ttl" @: int (int_of_float ttl) ])
+        | Error l ->
+            error_response
+              (Api_error.make 409 "conflict"
+                 ~details:[ ("reason", J.string "lease_held"); ("host", J.string l.host); ("since", J.timestamp l.since) ]
+                 (Printf.sprintf "another agent host holds %s's lease: %s, since %s" (Handle.to_string h) l.host
+                    (Timestamp.to_string l.since))))
   | `GET, [ "principals" ] ->
       json (J.list Principal.to_json (List.map snd (Handle.Map.bindings t.registry.principals)))
   | `POST, [ "principals" ] ->

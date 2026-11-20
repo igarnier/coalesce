@@ -495,6 +495,33 @@ module Principal = struct
     }
 end
 
+(** A principal's presence (§9.2, "Leases and presence"): whether an agent
+    host holds its lease, which one ([host], as the host describes itself),
+    since when, and when it was last renewed. *)
+module Presence = struct
+  type t = { handle : Handle.t; online : bool; host : string; since : Timestamp.t; last_seen : Timestamp.t }
+
+  let to_json p =
+    J.obj
+      J.
+        [
+          "handle" @: handle p.handle;
+          "online" @: bool p.online;
+          "host" @: string p.host;
+          "since" @: timestamp p.since;
+          "last_seen" @: timestamp p.last_seen;
+        ]
+
+  let of_json j =
+    {
+      handle = J.req "handle" J.get_handle j;
+      online = J.req "online" J.get_bool j;
+      host = J.default "host" J.get_string "" j;
+      since = J.req "since" J.get_timestamp j;
+      last_seen = J.req "last_seen" J.get_timestamp j;
+    }
+end
+
 (** A web session (§9.2, "Web sessions"): the body of POST and GET
     /api/v1/session. The session id itself travels only in the cookie. *)
 module Session = struct

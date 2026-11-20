@@ -53,6 +53,7 @@ type t = {
   rows : (refs * V1.Timeline.item) list;
       (** The timeline as [Vdom.memo] arguments: physically unchanged while
           neither the item nor the page's known ids change. *)
+  offline : Handle.Set.t;  (** agents whose host is not running (presence) *)
 }
 
 type msg =
@@ -85,6 +86,9 @@ type msg =
   | Upload of string * Vdom.js_object  (** file name, File *)
   | Uploaded of string * (unit, Api.error) result
 
+(** The agents now offline (presence). *)
+let set_offline m offline = if Handle.Set.equal offline m.offline then m else { m with offline }
+
 let init ~project id =
   ( {
       project;
@@ -101,6 +105,7 @@ let init ~project id =
       composer_kind = "message";
       upload = None;
       rows = [];
+      offline = Handle.Set.empty;
       project_ids = Id.Set.empty;
     },
     [
@@ -662,14 +667,20 @@ and assign_prompt (v : V1.Task_view.t) a =
 
 let dl items = Vdom.elt "dl" (List.concat_map (fun (k, v) -> [ Vdom.elt "dt" [ Vdom.text k ]; Vdom.elt "dd" [ v ] ]) items)
 
-let details project (v : V1.Task_view.t) =
+let details ?(offline = Handle.Set.empty) project (v : V1.Task_view.t) =
   let t = v.task in
   let opt k f = function Some x -> [ (k, f x) ] | None -> [] in
   let txt s = Vdom.text s in
   dl
     (List.concat
        [
-         [ ("Owner", txt (Handle.to_string t.owner)); ("Priority", txt (Task.priority_to_string t.priority)) ];
+         [
+           ( "Owner",
+             if t.status = Task.In_progress && Handle.Set.mem t.owner offline then
+               txt (Handle.to_string t.owner ^ " (offline: its agent host is not running)")
+             else txt (Handle.to_string t.owner) );
+           ("Priority", txt (Task.priority_to_string t.priority));
+         ];
          (if Task.String_set.is_empty t.labels then [] else [ ("Labels", Common.labels t) ]);
          opt "Due" (fun d -> txt (Date.to_string d)) t.due;
          (if v.leaf then [] else [ ("Stored status", txt (Task.status_to_string t.status)) ]);
@@ -743,7 +754,7 @@ let view ~me m =
           actions_bar ~me m v;
           Common.error_line m.error;
           (match m.form with Some f -> edit_form m f | None -> Vdom.text "");
-          details project v;
+          details ~offline:m.offline project v;
           section "Description" [ text_block refs "description" t.description ];
           (match t.acceptance with Some a -> section "Acceptance" [ text_block refs "acceptance" a ] | None -> Vdom.text "");
           section "Prerequisites"

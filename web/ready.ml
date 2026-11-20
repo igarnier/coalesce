@@ -17,7 +17,7 @@ let set m tasks =
       (fun (v : V1.Task_view.t) ->
         match Id.Map.find_opt v.task.id old with
         | Some r when r.view == v -> r
-        | _ -> { Tree.project = m.project; view = v; depth = 0; toggle = No_children; dim = false })
+        | _ -> { Tree.project = m.project; view = v; depth = 0; toggle = No_children; dim = false; offline = false })
       tasks
   in
   { m with tasks; rows }

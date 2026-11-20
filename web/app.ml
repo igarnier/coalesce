@@ -49,6 +49,7 @@ type model = {
   heads : (string * string) list;  (** last revision seen, per project *)
   stale : string list;  (** projects with revisions not refetched yet *)
   refetch_scheduled : bool;
+  offline : Handle.Set.t;  (** agents whose host is not running (§9.2, presence) *)
 }
 
 type msg =
@@ -62,6 +63,8 @@ type msg =
   | Got_tasks of string * (V1.Task_view.t list, Api.error) result
   | Got_ready of (string * bool) * (V1.Task_view.t list, Api.error) result
   | Got_inbox of (V1.Notification.t list, Api.error) result
+  | Presence_tick  (** look at who is online, every 30 s *)
+  | Got_presence of (V1.Presence.t list, Api.error) result
   | Got_waiting of string * (V1.Task_view.t list, Api.error) result
   | Acked of string list option * (unit, Api.error) result  (** None: all *)
   | Select_project of string
@@ -109,6 +112,7 @@ let fetch_waiting ~me p =
   http (Api.tasks ~query:(Waiting.query ~me) p) (fun r -> Got_waiting (p, Api.decode tasks_decoder r))
 
 let fetch_inbox = http (Api.get [ "inbox" ]) (fun r -> Got_inbox (Api.decode (J.get_list V1.Notification.of_json) r))
+let fetch_presence = http (Api.get [ "presence" ]) (fun r -> Got_presence (Api.decode (J.get_list V1.Presence.of_json) r))
 
 let remember (m : model) p =
   if m.last_project = Some p then (m, []) else ({ m with last_project = Some p }, [ Effects.Remember_project p ])
@@ -144,7 +148,7 @@ let load m =
               ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds @ r)
           | _ ->
               let tp, cmds = Task_page.init ~project:p id in
-              ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds @ r))
+              ({ m with task_page = Some (Task_page.set_offline tp m.offline) }, lift (fun x -> Task_msg x) cmds @ r))
       | Route.New_task (p, parent) -> (
           let m, r = remember m p in
           match m.new_task with
@@ -186,6 +190,7 @@ let init flags =
       heads = [];
       stale = [];
       refetch_scheduled = false;
+      offline = Handle.Set.empty;
     }
   in
   let cmds =
@@ -256,7 +261,9 @@ and update_list m = function
   | Sign_out -> sign_out m
   | Got_whoami (Ok p) ->
       let m, cmds = load { m with auth = Signed_in p; live = Connecting } in
-      (m, (http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r)) :: cmds) @ [ live_open ])
+      ( m,
+        (http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r)) :: cmds)
+        @ [ live_open; fetch_presence ] )
   | Got_whoami (Error e) -> sign_out m ~error:(Api.describe e)
   | Got_projects (Ok ps) ->
       (* The home route waits for the projects (to pick one); the waiting
@@ -275,7 +282,7 @@ and update_list m = function
   | Got_tasks (p, result) when m.tree_project = Some p -> (
       match (result, m.tree) with
       | Ok tasks, Loaded t -> ({ m with tree = Loaded (Tree.set_tasks t tasks) }, [])
-      | Ok tasks, _ -> ({ m with tree = Loaded (Tree.init ~project:p tasks) }, [])
+      | Ok tasks, _ -> ({ m with tree = Loaded (Tree.init ~offline:m.offline ~project:p tasks) }, [])
       | Error e, _ -> ({ m with tree = Failed (Api.describe e) }, []))
   | Got_tasks _ -> (m, [])
   | Got_ready (key, result) when m.ready_key = Some key -> (
@@ -286,6 +293,23 @@ and update_list m = function
       | Error e, _ -> ({ m with ready = Failed (Api.describe e) }, []))
   | Got_ready _ -> (m, [])
   | Got_inbox (Ok l) -> ({ m with inbox = Inbox.merge m.inbox l; inbox_error = None }, [])
+  | Presence_tick -> (m, [ fetch_presence ])
+  | Got_presence r ->
+      let m =
+        match r with
+        | Ok l ->
+            let offline =
+              Handle.Set.of_list (List.filter_map (fun (p : V1.Presence.t) -> if p.online then None else Some p.handle) l)
+            in
+            {
+              m with
+              offline;
+              tree = (match m.tree with Loaded t -> Loaded (Tree.set_offline t offline) | x -> x);
+              task_page = Option.map (fun p -> Task_page.set_offline p offline) m.task_page;
+            }
+        | Error _ -> m
+      in
+      (m, [ Effects.After (30_000, Presence_tick) ])
   | Got_inbox (Error e) -> ({ m with inbox_error = Some (Api.describe e) }, [])
   | Got_waiting (p, Ok l) -> ({ m with waiting = Waiting.set m.waiting p l }, [])
   | Got_waiting (_, Error _) -> (m, [])

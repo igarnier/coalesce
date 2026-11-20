@@ -308,11 +308,20 @@ let principal_cmds =
            let l = ok (C.principals client) in
            if c.json then print_json (J.list Principal.to_json l)
            else
+             (* With presence (§9.2): which agent hosts run, where. *)
+             let presence = match C.presence client with Ok l -> l | Error _ -> [] in
              List.iter
                (fun (p : Principal.t) ->
-                 Printf.printf "%-20s %-6s %s%s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
+                 let where =
+                   match List.find_opt (fun (x : Presence.t) -> Handle.equal x.handle p.handle) presence with
+                   | Some x when x.online -> Printf.sprintf " [online: %s]" x.host
+                   | Some x -> Printf.sprintf " [offline since %s]" (Timestamp.to_string x.last_seen)
+                   | None -> ""
+                 in
+                 Printf.printf "%-20s %-6s %s%s%s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
                    p.display_name
-                   (if p.disabled then " (disabled)" else ""))
+                   (if p.disabled then " (disabled)" else "")
+                   where)
                l)
   in
   let add =

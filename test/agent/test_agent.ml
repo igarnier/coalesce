@@ -312,6 +312,11 @@ let run_host ~sw ~client config stop =
             ~clock:(clock ()) ~client ~server config)
         (fun () -> Eio.Promise.await stop))
 
+(* Wait until [h]'s agent host has released its lease (a stopped host). *)
+let released admin h =
+  eventually "the host's lease released" (fun () ->
+      not (List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle h && p.online) (ok (C.presence admin))))
+
 (* A host restarted while its agent waits for an answer reattaches to the
    session (session/load) without prompting it; the answer then reaches
    the reattached session, which completes the task. *)
@@ -331,6 +336,7 @@ let test_host_resume ~resume () =
   in
   eventually "the agent's question" (fun () -> List.mem a (waiting ()));
   Eio.Promise.resolve stopper1 ();
+  released admin bob;
   (* A new host, a new agent process: it reattaches, without a prompt. *)
   let stop2, stopper2 = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop2;
@@ -996,7 +1002,7 @@ let test_host_sandboxes_restart () =
   eventually "the slow turn started" (fun () -> has "slow turn");
   (* The host goes, the agent stays in its turn; another host comes. *)
   Eio.Promise.resolve stopper1 ();
-  Eio.Time.sleep (clock ()) 0.5;
+  released admin bob;
   let prompts () = List.length (List.filter (fun l -> contains l "prompt fake-") (lines ())) in
   let before = prompts () in
   let stop2, stopper2 = Eio.Promise.create () in
@@ -1200,6 +1206,36 @@ let test_mcp_over_acp () =
   Alcotest.(check string) "the first completes" "{}" (show [ "result"; "result" ] (answer 6));
   Eio.Stream.add from_agent None
 
+(* One host per principal (SPEC §9.2, "Leases and presence"): a second
+   host for bob fails to start, saying which host holds the lease; bob shows
+   online while the first runs, offline once it stops. *)
+let test_host_lease () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, _ = fake_host ~tmp () in
+  let online () = List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle bob && p.online) (ok (C.presence admin)) in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  eventually "online" online;
+  let server, _ = !last_server in
+  (match
+     Eio.Switch.run (fun hsw ->
+         Coalesce_agent.Host.run ~log:quiet ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ()))
+           ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) ~client:bob_c ~server config)
+   with
+  | exception Failure m -> Alcotest.(check bool) "refused, naming the host" true (contains m "another agent host holds bob's lease")
+  | _ -> Alcotest.fail "a second host started");
+  Eio.Promise.resolve stopper ();
+  eventually "offline once stopped" (fun () -> not (online ()));
+  (* A host of this machine that crashed (its process gone, its lease not
+     released): the next one takes the lease over instead of waiting. *)
+  ok (C.lease bob_c bob ~holder:"crashed" ~host:(Printf.sprintf "%s (pid 999999999)" (Unix.gethostname ())) ~ttl:300);
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  eventually "taken over" (fun () ->
+      List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle bob && p.online && contains p.host (Printf.sprintf "(pid %d)" (Unix.getpid ()))) (ok (C.presence admin)));
+  Eio.Promise.resolve stopper ()
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -1220,6 +1256,7 @@ let () =
           Alcotest.test_case "reattach with session/load" `Quick (test_host_resume ~resume:false);
           Alcotest.test_case "reattach with session/resume" `Quick (test_host_resume ~resume:true);
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
+          Alcotest.test_case "one host per principal" `Quick test_host_lease;
         ] );
       ( "sandboxes",
         [

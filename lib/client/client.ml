@@ -340,6 +340,18 @@ let events ?(projects = []) t (f : Live.t -> [ `Continue | `Stop ]) =
 
 let principals t = call t `GET [ "principals" ] (J.get_list Principal.of_json)
 
+(** Take or renew [h]'s lease as [holder] (an agent host, §9.2) for [ttl]
+    seconds; a conflict when another host holds it, unless [force]. *)
+let lease ?(force = false) t h ~holder ~host ~ttl =
+  let body = J.obj J.[ "holder" @: string holder; "host" @: string host; "ttl" @: int ttl; "force" @: bool force ] in
+  call t `POST [ "principals"; Handle.to_string h; "lease" ] ~body:(J.to_string body) ignore_body
+
+let release_lease t h ~holder =
+  call t `DELETE [ "principals"; Handle.to_string h; "lease" ] ~body:(J.to_string (J.obj J.[ "holder" @: string holder ])) ignore_body
+
+(** Who is online: the principals whose agent host holds their lease. *)
+let presence t = call t `GET [ "presence" ] (J.get_list Presence.of_json)
+
 let add_principal t ~handle:who ~kind ?display_name ?sponsor () =
   call t `POST [ "principals" ]
     ~body:

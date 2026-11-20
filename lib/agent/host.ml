@@ -845,8 +845,52 @@ let random_hex n = String.init n (fun _ -> "0123456789abcdef".[Random.int 16])
 (** Run until cancelled: wait for notifications (long-poll) and handle each
     once; a notification stays in the inbox until the turn delivering it
     ends. *)
-let run ?(log = default_log) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+exception Lease_lost of string
+
+let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
+  (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
+     taken before anything else, renewed every third of its lifetime, and
+     released when the host stops. While it holds it, the principal shows
+     online. *)
+  let holder = String.init 16 (fun _ -> "0123456789abcdef".[Random.int 16]) in
+  let host = Printf.sprintf "%s (pid %d)" (Unix.gethostname ()) (Unix.getpid ()) in
+  (* A lease held by a host of this machine whose process is gone (a
+     crash, which releases nothing): taken over, rather than waiting for it
+     to lapse. *)
+  let gone_here (details : (string * Yojson.Safe.t) list) =
+    match List.assoc_opt "host" details with
+    | Some (`String h) -> (
+        match Scanf.sscanf_opt h "%s@ (pid %d)" (fun m p -> (m, p)) with
+        | Some (m, pid) when m = Unix.gethostname () && pid <> Unix.getpid () -> (
+            match Unix.kill pid 0 with () -> false | exception Unix.Unix_error (Unix.ESRCH, _, _) -> true | exception _ -> false)
+        | _ -> false)
+    | _ -> false
+  in
+  (match C.lease client me.handle ~holder ~host ~ttl:lease_ttl with
+  | Ok () -> ()
+  | Error (C.Api { status = 409; details; _ }) when gone_here details -> (
+      log "taking over the lease of a host of this machine that is gone";
+      match C.lease ~force:true client me.handle ~holder ~host ~ttl:lease_ttl with
+      | Ok () -> ()
+      | Error e -> failwith (Format.asprintf "taking %s's lease: %a" (Handle.to_string me.handle) C.pp_error e))
+  | Error (C.Api { status = 409; message; _ }) -> failwith message
+  | Error e -> failwith (Format.asprintf "taking %s's lease: %a" (Handle.to_string me.handle) C.pp_error e));
+  Eio.Switch.on_release sw (fun () ->
+      Eio.Cancel.protect (fun () -> try ignore (C.release_lease client me.handle ~holder) with _ -> ()));
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let rec renew () =
+        Eio.Time.sleep clock (float_of_int lease_ttl /. 3.);
+        (match C.lease client me.handle ~holder ~host ~ttl:lease_ttl with
+        | Ok () -> ()
+        | Error (C.Api { status = 409; message; _ }) ->
+            (* Another host took it while ours had lapsed: this one stops. *)
+            log ("lease lost: " ^ message);
+            raise (Lease_lost message)
+        | Error e -> log (Format.asprintf "renewing the lease: %a" C.pp_error e));
+        renew ()
+      in
+      renew ());
   let sessions = Hashtbl.create 8 and by_sid = Hashtbl.create 8 in
   let on_update ~conn ~session = function
     | Acp.Message_chunk s -> (

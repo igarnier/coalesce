@@ -90,6 +90,17 @@ let test_tree_default () =
   let all = Tree.update t (Tree.Set_filter (Status, "")) in
   Alcotest.(check int) "any status" 7 (List.length all.rows)
 
+(* Presence (§9.2): a task in progress by an agent whose host is not
+   running says so; the others do not. *)
+let test_tree_offline () =
+  let t = tree () in
+  let offline_rows t = List.filter (fun (r : Tree.row) -> r.offline) t.Tree.rows in
+  Alcotest.(check int) "nobody offline" 0 (List.length (offline_rows t));
+  let t = Tree.set_offline t (Handle.Set.singleton (Handle.of_string_exn "agent-1")) in
+  Alcotest.(check (list string)) "agent-1's task in progress" [ "aaaa0001" ]
+    (List.map (fun (r : Tree.row) -> Id.to_string r.view.task.id) (offline_rows t));
+  Alcotest.(check int) "shown" 1 (count (Vdom.to_html (Tree.view t)) "agent-1 · offline")
+
 let test_tree_filters () =
   let t = tree () in
   let f field v = Tree.update t (Tree.Set_filter (field, v)) in
@@ -226,6 +237,8 @@ let html h = Vdom.to_html (App.view h.model)
 let log ?(waiting = false) h =
   List.rev h.log
   |> List.filter (fun l -> waiting || not (String.ends_with ~suffix:"?waiting_on=ilias" l))
+  (* Presence is fetched at sign-in and every 30 s (§9.2): not shown here. *)
+  |> List.filter (fun l -> l <> "GET /api/v1/presence" && l <> "after 30000")
 
 let test_app_sign_in () =
   let h = start ~token:None server in
@@ -874,6 +887,7 @@ let () =
       ( "tree",
         [
           Alcotest.test_case "default" `Quick test_tree_default;
+          Alcotest.test_case "offline agents" `Quick test_tree_offline;
           Alcotest.test_case "filters" `Quick test_tree_filters;
           Alcotest.test_case "toggle" `Quick test_tree_toggle;
           Alcotest.test_case "reuse" `Quick test_tree_reuse;

@@ -265,6 +265,32 @@ let test_repository () =
   let p = ok (C.set_repository admin "demo" None) in
   Alcotest.(check bool) "removed" true (p.repository = None)
 
+(* Leases and presence (§9.2): one agent host per principal; online while
+   its lease is held; only the principal itself takes its lease. *)
+let test_leases () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  ok (C.lease bob_c bob ~holder:"h1" ~host:"laptop (pid 1)" ~ttl:60);
+  ok (C.lease bob_c bob ~holder:"h1" ~host:"laptop (pid 1)" ~ttl:60);
+  (match C.lease bob_c bob ~holder:"h2" ~host:"desk (pid 2)" ~ttl:60 with
+  | Error (C.Api { status = 409; message; _ }) ->
+      let has sub = let n = String.length sub in let rec at i = i + n <= String.length message && (String.sub message i n = sub || at (i + 1)) in at 0 in
+      Alcotest.(check bool) "says which host" true (has "laptop (pid 1)")
+  | _ -> Alcotest.fail "a second holder was not refused");
+  expect_api 403 (C.lease admin bob ~holder:"h3" ~host:"x" ~ttl:60);
+  let online h = List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle h && p.online) (ok (C.presence admin)) in
+  Alcotest.(check bool) "online" true (online bob);
+  ok (C.release_lease bob_c bob ~holder:"h1");
+  Alcotest.(check bool) "offline once released" false (online bob);
+  ok (C.lease bob_c bob ~holder:"h2" ~host:"desk (pid 2)" ~ttl:60);
+  Alcotest.(check bool) "another host then" true (online bob);
+  (* Expiry, on the table itself (a lease lives 10 s at least over HTTP). *)
+  let module L = Coalesce_server.Lease in
+  let t = L.v () and stamp = Coalesce_core.Timestamp.of_string_exn "2026-11-20T10:00:00Z" in
+  ignore (L.take t bob ~holder:"a" ~host:"a" ~ttl:60. ~now:0. ~stamp);
+  Alcotest.(check bool) "held" true (Result.is_error (L.take t bob ~holder:"b" ~host:"b" ~ttl:60. ~now:30. ~stamp));
+  Alcotest.(check bool) "lapsed: taken over" true (Result.is_ok (L.take t bob ~holder:"b" ~host:"b" ~ttl:60. ~now:61. ~stamp))
+
 let test_restart_catch_up () =
   let base = Filename.temp_dir "coalesce-restart" "" in
   let data = Filename.concat base "data" in
@@ -857,6 +883,7 @@ let () =
           Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "idempotency keys" `Quick test_idempotency;
           Alcotest.test_case "project repository" `Quick test_repository;
+          Alcotest.test_case "leases and presence" `Quick test_leases;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
