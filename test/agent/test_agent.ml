@@ -478,6 +478,7 @@ type fake = {
   mutable sandboxes : (string * (Yojson.Safe.t * (string * Yojson.Safe.t) list)) list;
       (** key -> spec sent, record fields *)
   mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
+  mutable starting : string list;  (** keys whose sandbox stays "creating" *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -499,7 +500,7 @@ type relay_agent = {
 
 let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f =
   let env = env () in
-  let fake = { sandboxes = []; calls = [] } in
+  let fake = { sandboxes = []; calls = []; starting = [] } in
   Eio.Switch.run @@ fun sw ->
   (* Each sandbox's workspace, a real git repository (abscind's A3 import,
      simplified): in [workspaces]/<id>. *)
@@ -648,6 +649,11 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
                        (List.filter_map
                           (fun (k, ((spec, fields) as s)) ->
                             if ok s then
+                              let fields =
+                                if List.mem k fake.starting then
+                                  List.map (function "state", _ -> ("state", `String "creating") | x -> x) fields
+                                else fields
+                              in
                               Some (fake_record k (("labels", Yojson.Safe.Util.member "labels" spec) :: fields))
                             else None)
                           fake.sandboxes) );
@@ -974,6 +980,36 @@ let test_host_code () =
   eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
   Eio.Promise.resolve stopper ()
 
+(* One workstream's sandbox slow to start does not hold up the others
+   (ygjg581g): the host attaches in the background, holding that
+   workstream's notifications meanwhile, and goes on once it runs. *)
+let test_host_slow_sandbox () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let config =
+    {
+      base with
+      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let slow = create admin "Slow" ~owner:bob in
+  fake.starting <- [ "demo/" ^ Id.to_string slow ];
+  let fast = create admin "Fast" ~owner:bob in
+  let began task = List.exists (fun l -> contains l "prompt fake-" && contains l "begin") (lines ()) && status admin task = "in_progress" in
+  let asked task =
+    List.exists (fun (e : Entry.t) -> e.kind = Question) (ok (C.entries admin "demo" (Entry.Task task)))
+  in
+  eventually "the other workstream goes on" (fun () -> began fast && asked fast);
+  Alcotest.(check bool) "the slow one waits" false (asked slow);
+  fake.starting <- [];
+  eventually "the slow one too, once its sandbox runs" (fun () -> asked slow);
+  Eio.Promise.resolve stopper ()
+
 (* A host restarted in the middle of a turn (SPEC §10.4, Sessions in
    sandboxes): the new host finds the session still live in the same agent
    (no session/load, no new session), sends no prompt while the turn runs,
@@ -1274,6 +1310,7 @@ let () =
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
           Alcotest.test_case "the code in, following main" `Quick test_host_code;
+          Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
         ] );
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

@@ -1259,6 +1259,12 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     sandbox runs, waiting up to two minutes for the reconciler to create it.
     It does not wait when the task's sandbox should not run (suspended,
     absent).
+  - **Attaching runs in the background,** one at a time per workstream:
+    waiting for the sandbox, connecting, initializing, seeding the code.
+    Meanwhile that workstream's notifications are held, and the earlier
+    run's sessions wait for it. Both are handled again as soon as the
+    agent is reachable, and otherwise every 15 seconds. Other workstreams'
+    notifications are not held up.
   - The epoch is the host's start time in milliseconds. JSON-RPC ids are
     `"<epoch>:<n>"`.
   - The host sends `initialize` on every attach, including to an agent

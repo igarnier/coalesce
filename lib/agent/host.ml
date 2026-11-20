@@ -100,6 +100,9 @@ type t = {
   by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
   in_flight : (string, Notification.t) Hashtbl.t;  (** notifications being delivered *)
   mutable held : string list;
+  retry_now : Eio.Condition.t;  (** handle the held notifications now (an agent became reachable) *)
+  pending_resume : (Id.t, Task_view.t) Hashtbl.t;
+      (** sessions of an earlier run waiting for their agent (sandbox) *)
   answers : (string * Id.t, unit) Hashtbl.t;
       (** (commit, task) of a reply to, or the closing of, the agent's
           question: that entry's message_posted or mentioned (same commit)
@@ -549,6 +552,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
          in the inbox for a later look. *)
       t.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
       List.iter (fun id -> hold t id) acks;
+      if prompt = None && acks = [] then Hashtbl.replace t.pending_resume task v;
       None
   | Ok cwd, Some link -> (
       let transcript sid =
@@ -920,6 +924,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
       by_sid;
       in_flight = Hashtbl.create 16;
       held = [];
+      retry_now = Eio.Condition.create ();
+      pending_resume = Hashtbl.create 4;
       delivered = Hashtbl.create 4;
       answers = Hashtbl.create 8;
       pending = Hashtbl.create 4;
@@ -1294,10 +1300,29 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
                         `Stop_daemon);
                     Some link))
       in
+      (* Attaching (waiting for the sandbox, connecting, seeding the code)
+         happens in the background, one at a time per workstream, so that
+         the notification loop never waits on it: meanwhile the
+         workstream's notifications are held, and handled again as soon as
+         the agent is reachable. *)
+      let attaching : (Id.t, unit) Hashtbl.t = Hashtbl.create 4 in
       t.link_for <-
         (fun task ->
           let root = root_of task in
-          match Hashtbl.find_opt links root with Some l when l.alive -> Some l | _ -> attach root);
+          match Hashtbl.find_opt links root with
+          | Some l when l.alive -> Some l
+          | _ ->
+              if not (Hashtbl.mem attaching root) then begin
+                Hashtbl.replace attaching root ();
+                Eio.Fiber.fork_daemon ~sw (fun () ->
+                    (match attach root with
+                    | Some _ -> Eio.Condition.broadcast t.retry_now
+                    | None -> ()
+                    | exception e -> log (Printf.sprintf "%s: attaching: %s" (Id.to_string root) (Printexc.to_string e)));
+                    Hashtbl.remove attaching root;
+                    `Stop_daemon)
+              end;
+              None);
       log
         (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
            (Handle.to_string me.handle) sb.control.base epoch));
@@ -1318,7 +1343,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
   (* Held notifications, handled again from time to time. *)
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec retry () =
-        Eio.Time.sleep clock 15.;
+        (* Every 15 seconds, or as soon as an agent becomes reachable. *)
+        ignore (Eio.Time.with_timeout clock 15. (fun () -> Ok (Eio.Condition.await_no_mutex t.retry_now)));
+        (* Sessions of an earlier run whose agent was not reachable yet. *)
+        let pending = Hashtbl.fold (fun task v acc -> (task, v) :: acc) t.pending_resume [] in
+        Hashtbl.reset t.pending_resume;
+        List.iter
+          (fun (task, v) -> if not (Hashtbl.mem t.sessions task) then ignore (resume_session t v ~prompt:None ~acks:[]))
+          pending;
         let ids = List.rev t.held in
         t.held <- [];
         List.iter (fun id -> Option.iter (handle t) (Hashtbl.find_opt t.in_flight id)) (List.rev ids);
