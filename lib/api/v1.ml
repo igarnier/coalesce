@@ -525,13 +525,22 @@ module Member = struct
 end
 
 module Project_info = struct
+  (** The project's code repository (SPEC §7). [kind]: "git". *)
+  type repository = { kind : string; url : string; branch : string }
+
   type t = {
     id : string;
     name : string;
     role : Role.t;
     revision : string option;
     problems : string list;
+    repository : repository option;
   }
+
+  let repository_to_json r = J.obj J.[ "kind" @: string r.kind; "url" @: string r.url; "branch" @: string r.branch ]
+
+  let repository_of_json j =
+    { kind = J.req "kind" J.get_string j; url = J.req "url" J.get_string j; branch = J.req "branch" J.get_string j }
 
   let to_json p =
     J.obj
@@ -542,6 +551,7 @@ module Project_info = struct
           "role" @: Role.to_json p.role;
           opt "revision" string p.revision;
           "problems" @: list string p.problems;
+          opt "repository" repository_to_json p.repository;
         ]
 
   let of_json j =
@@ -551,6 +561,7 @@ module Project_info = struct
       role = J.req "role" Role.of_json j;
       revision = J.opt_field "revision" J.get_string j;
       problems = J.list_field "problems" J.get_string j;
+      repository = J.opt_field "repository" repository_of_json j;
     }
 end
 

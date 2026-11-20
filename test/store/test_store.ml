@@ -33,7 +33,7 @@ let with_store ?hook_exe f =
     (fun () ->
       let store =
         Store.init ?hook_exe (get_mgr ()) ~git_dir:(Filename.concat dir "store.git") ~branch:"coalesce"
-          { Project_file.id = "demo"; name = "Demo" } ~actor:ilias
+          { Project_file.id = "demo"; name = "Demo"; repository = None } ~actor:ilias
       in
       f store)
 

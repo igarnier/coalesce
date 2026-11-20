@@ -390,7 +390,16 @@ let write t ~actor ~prepare =
                   (* The operation was validated against all invariants, and
                      the store had no problems before it. *)
                   let problems = if state == snap.state then snap.problems else lazy [] in
-                  let after = { snap with commit; state; etags; problems } in
+                  (* A rewritten coalesce.toml (set_project). *)
+                  let project =
+                    List.fold_left
+                      (fun p (path, content) ->
+                        match (Layout.classify path, content) with
+                        | Project_file, Some c -> ( match Project_file.parse c with Ok p' -> p' | Error _ -> p)
+                        | _ -> p)
+                      snap.project changes
+                  in
+                  let after = { snap with commit; state; etags; problems; project } in
                   t.snap <- after;
                   let rev =
                     {
@@ -528,6 +537,25 @@ let put_artifact t ~actor target path content =
           let op = if content = None then "artifact_rm" else "artifact_put" in
           let summary = Printf.sprintf "%s: %s %s" op (target_name target) path in
           Ok (Some ([ (full, content) ], snap.state, [], message ~summary ~op ~actor ()))
+  in
+  write t ~actor ~prepare
+
+(** Edit the project's own settings (coalesce.toml: its name, its
+    repository). [f] gets the current ones; returning them unchanged is a
+    no-op. *)
+let set_project t ~actor f =
+  let prepare snap =
+    match f snap.project with
+    | Error e -> Error (Bad_request e)
+    | Ok p when p = snap.project -> Ok None
+    | Ok p ->
+        let summary = Printf.sprintf "project_edit: %s" p.Project_file.id in
+        Ok
+          (Some
+             ( [ (Layout.project_file, Some (Project_file.print p)) ],
+               snap.state,
+               [],
+               message ~summary ~op:"project_edit" ~actor () ))
   in
   write t ~actor ~prepare
 

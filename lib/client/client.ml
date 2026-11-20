@@ -116,6 +116,11 @@ let create_project t ~id ~name =
     project_entry_of_json
 
 let project t p = call t `GET [ "projects"; p ] Project_info.of_json
+
+(** Set ([Some]) or remove ([None]) the project's repository (admins). *)
+let set_repository t p (r : Project_info.repository option) =
+  let body : J.t = `Assoc [ ("repository", match r with Some r -> Project_info.repository_to_json r | None -> `Null) ] in
+  call t `PATCH [ "projects"; p ] ~body:(J.to_string body) Project_info.of_json
 let members t p = call t `GET [ "projects"; p; "members" ] (J.get_list Member.of_json)
 
 let set_member t p h role =

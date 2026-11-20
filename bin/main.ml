@@ -236,13 +236,43 @@ let project_cmds =
            else begin
              Printf.printf "%s (%s), your role: %s, revision %s\n" p.id p.name (Role.to_string p.role)
                (Option.value p.revision ~default:"-");
+             Option.iter
+               (fun (r : Project_info.repository) -> Printf.printf "repository: %s (%s), branch %s\n" r.url r.kind r.branch)
+               p.repository;
              if p.problems <> [] then begin
                print_endline "The store is read-only until these problems are fixed:";
                List.iter (fun s -> print_endline ("  " ^ s)) p.problems
              end
            end)
   in
-  Cmd.group (Cmd.info "project" ~doc:"Manage projects.") [ ls; create; show ]
+  let set =
+    cmd "set" ~doc:"Set the current project's settings (project admins): its code repository (SPEC §7)."
+    @@ let+ c = common
+       and+ url =
+         Arg.(
+           value
+           & opt (some string) None
+           & info [ "repository" ] ~docv:"URL" ~doc:"The project's git repository, as git accepts it (https, ssh, scp-like).")
+       and+ branch =
+         Arg.(value & opt string "main" & info [ "branch" ] ~docv:"BRANCH" ~doc:"Its base branch (with $(b,--repository)).")
+       and+ none = Arg.(value & flag & info [ "no-repository" ] ~doc:"Remove the project's repository.") in
+       run @@ fun () ->
+       let r =
+         match (url, none) with
+         | Some _, true -> usage "--repository and --no-repository exclude each other"
+         | Some url, false -> Some { Project_info.kind = "git"; url; branch }
+         | None, true -> None
+         | None, false -> usage "nothing to set: give --repository URL [--branch B], or --no-repository"
+       in
+       with_client c (fun client ->
+           let p = ok (C.set_repository client (project c) r) in
+           if c.json then print_json (Project_info.to_json p)
+           else
+             match p.repository with
+             | Some r -> Printf.printf "%s: repository %s, branch %s\n" p.id r.url r.branch
+             | None -> Printf.printf "%s: no repository\n" p.id)
+  in
+  Cmd.group (Cmd.info "project" ~doc:"Manage projects.") [ ls; create; show; set ]
 
 let member_cmds =
   let ls =

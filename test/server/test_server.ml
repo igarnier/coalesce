@@ -249,6 +249,22 @@ let test_questions () =
   expect_api 400 (C.post bob_c "demo" Entry.Project Question "Anyone?");
   expect_api 400 (C.post admin "demo" (Entry.Task (create admin "Mine")) Question "Me?")
 
+(* The project's repository (§7): set and removed by its admins, kept in
+   coalesce.toml, refused when invalid or set by a member. *)
+let test_repository () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let r = { V1.Project_info.kind = "git"; url = "git@github.com:me/demo.git"; branch = "main" } in
+  let p = ok (C.set_repository admin "demo" (Some r)) in
+  Alcotest.(check (option string)) "set" (Some r.url) (Option.map (fun (r : V1.Project_info.repository) -> r.url) p.repository);
+  Alcotest.(check (option string)) "read back" (Some "main")
+    (Option.map (fun (r : V1.Project_info.repository) -> r.branch) (ok (C.project bob_c "demo")).repository);
+  expect_api 403 (C.set_repository bob_c "demo" None);
+  expect_api 400 (C.set_repository admin "demo" (Some { r with branch = "a..b" }));
+  expect_api 400 (C.set_repository admin "demo" (Some { r with kind = "hg" }));
+  let p = ok (C.set_repository admin "demo" None) in
+  Alcotest.(check bool) "removed" true (p.repository = None)
+
 let test_restart_catch_up () =
   let base = Filename.temp_dir "coalesce-restart" "" in
   let data = Filename.concat base "data" in
@@ -840,6 +856,7 @@ let () =
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "idempotency keys" `Quick test_idempotency;
+          Alcotest.test_case "project repository" `Quick test_repository;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;

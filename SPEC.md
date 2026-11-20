@@ -360,7 +360,7 @@ The principal who caused an event doesn't receive it, except for `task_ready`.
 
 ```
 <store root>/
-  coalesce.toml                         # format_version, project id, name
+  coalesce.toml                         # format_version, project id, name, [repository]
   project/
     entries/<ts>-<rand>.md
     artifacts/**
@@ -370,6 +370,20 @@ The principal who caused an event doesn't receive it, except for `task_ready`.
     artifacts/**
 ```
 
+- **`coalesce.toml`** holds the project's own settings:
+  - `format_version`, `id`, `name`;
+  - optionally a `[repository]` table, the project's code repository:
+    - `kind`: `"git"`, the only kind for now;
+    - `url`: anything git accepts (https, ssh, scp-like, a path), with no
+      blanks or control characters and not starting with `-`;
+    - `branch`: the base branch agents start from and propose their work
+      to. It must be a valid branch name: no `..`, no leading `-`, `/` or
+      `.`, no trailing `/` or `.lock`.
+
+  Project admins set it (`PATCH /api/v1/projects/{p}`, `coalesce project
+  set`); each change is a revision (`Coalesce-Op: project_edit`). The
+  agent host uses it to get the code into an agent's sandbox and to
+  propose its work (§10.4, not yet).
 - Task directories are grouped by the first two characters of the id. This keeps any one directory to a few thousand entries.
 - `<ts>` is a compact UTC timestamp (`20261111T153700Z`). `<rand>` is 4 base32 characters, random but greater than the suffix of any entry already posted in the same second. Sorting filenames lexicographically therefore gives posting order.
 - **Only the child or dependent side stores an edge** (`parent`, `depends_on`). Creating a subtask or a dependent therefore never modifies another task's file, which keeps merge conflicts local. Reverse indexes are built in memory.
@@ -695,7 +709,8 @@ page, served from the same origin (*Web UI* below):
 | **Projects** | | | |
 | `GET /api/v1/projects` | any | | `[{id, name, role}]`, projects the caller belongs to |
 | `POST /api/v1/projects` | server admin | `{id, name}` | `{id, name, role}`; the caller becomes its admin |
-| `GET /api/v1/projects/{p}` | viewer | | `{id, name, role, revision, problems: [string]}` |
+| `GET /api/v1/projects/{p}` | viewer | | `{id, name, role, revision, problems: [string], repository?: {kind, url, branch}}` |
+| `PATCH /api/v1/projects/{p}` | admin | `{repository: {kind, url, branch} \| null}` (`null` removes it; §7) | the project, as for `GET` |
 | `GET /api/v1/projects/{p}/members` | viewer | | `[Member]` |
 | `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role}` | Member |
 | `DELETE /api/v1/projects/{p}/members/{h}` | admin | | `{}` |
@@ -809,7 +824,7 @@ follow the subcommand. A log `TARGET` is a task id or prefix, or the word
 ```
 coalesce login --server URL --token TOKEN [--project P]   # check and save to the config file
 coalesce whoami
-coalesce project ls | create ID --name NAME | show
+coalesce project ls | create ID --name NAME | show | set (--repository URL [--branch B] | --no-repository)
 coalesce member ls | set HANDLE ROLE | rm HANDLE
 coalesce principal ls | add HANDLE [--kind human|agent] [--name N] [--sponsor H]
 coalesce token ls | create [--name N] | revoke ID          # [--for HANDLE]

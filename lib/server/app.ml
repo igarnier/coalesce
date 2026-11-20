@@ -507,6 +507,21 @@ let idempotent t (req : request) caller pid f =
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
 
+let project_info (p : Registry.project) role store : Project_info.t =
+  let snap = Store.snapshot store in
+  {
+    id = p.id;
+    name = p.name;
+    role;
+    revision = Some snap.commit;
+    problems = Store.problems snap;
+    repository =
+      Option.map
+        (fun (r : Project_file.repository) ->
+          { Project_info.kind = (match r.kind with `Git -> "git"); url = r.url; branch = r.branch })
+        snap.project.repository;
+  }
+
 let handle_project t (req : request) caller pid rest =
   match split_log_route rest with
   | Some (prefix, tail) -> handle_log t req caller pid prefix tail
@@ -519,10 +534,39 @@ let handle_project t (req : request) caller pid rest =
   match (req.meth, rest) with
   | `GET, [] ->
       let p, role, store = read () in
-      let snap = Store.snapshot store in
-      json
-        (Project_info.to_json
-           { id = p.id; name = p.name; role; revision = Some snap.commit; problems = Store.problems snap })
+      json (Project_info.to_json (project_info p role store))
+  | `PATCH, [] -> (
+      (* The project's settings (§7, coalesce.toml): for now its repository;
+         null removes it. *)
+      let p, role, store = project_for t caller pid ~required:Role.Admin in
+      let repository =
+        match body_json req with
+        | `Assoc l -> (
+            match List.assoc_opt "repository" l with
+            | None -> `Keep
+            | Some `Null -> `Remove
+            | Some j -> (
+                match J.decode Project_info.repository_of_json (Yojson.Safe.to_string j) with
+                | Ok r -> `Set r
+                | Error e -> fail (Api_error.bad_request ~field:"repository" e)))
+        | _ -> fail (Api_error.bad_request "a JSON object is expected")
+      in
+      let edit (pf : Project_file.t) =
+        match repository with
+        | `Keep -> Ok pf
+        | `Remove -> Ok { pf with repository = None }
+        | `Set (r : Project_info.repository) -> (
+            if r.kind <> "git" then Error "repository.kind: only \"git\" is supported"
+            else
+              match Project_file.check_repository { kind = `Git; url = r.url; branch = r.branch } with
+              | Ok repo -> Ok { pf with repository = Some repo }
+              | Error e -> Error e)
+      in
+      match Store.set_project store ~actor:caller.handle edit with
+      | Error e -> error_response (store_error e)
+      | Ok (pending, own) ->
+          process t p (pending @ Option.to_list own);
+          json (Project_info.to_json (project_info p role store)))
   | `GET, [ "members" ] ->
       let p, _, _ = read () in
       json (J.list (fun (handle, role) -> Member.to_json { handle; role }) (Handle.Map.bindings p.members))
@@ -721,7 +765,7 @@ let handle_v1 t (req : request) ~via caller rest =
       in
       Datadir.mkdir_p (Datadir.project_dir t.dd pid);
       let store =
-        t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname } ~actor:caller.handle
+        t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname; repository = None } ~actor:caller.handle
       in
       Store.set_sponsor store (sponsor t);
       Hashtbl.replace t.stores pid store;

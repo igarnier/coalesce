@@ -96,6 +96,18 @@ Projects
   $ run coalesce project show --project nope
   coalesce: no such project nope
   [3]
+
+A project names its code repository (SPEC §7): git only, for now.
+
+  $ coalesce project set --project demo --repository https://example.com/demo.git --branch trunk
+  demo: repository https://example.com/demo.git, branch trunk
+  $ coalesce project show --project demo | grep repository
+  repository: https://example.com/demo.git (git), branch trunk
+  $ run coalesce project set --project demo --repository=--upload-pack=x
+  coalesce: invalid repository url --upload-pack=x
+  [2]
+  $ coalesce project set --project demo --no-repository
+  demo: no repository
   $ run coalesce login --server $URL --token $(cat alice.token) --project demo
   logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
   $ coalesce project ls --json

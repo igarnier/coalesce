@@ -213,16 +213,31 @@ let test_entry () =
   Alcotest.(check int) "distinct" 200 (List.length (List.sort_uniq compare names))
 
 let test_project_file () =
-  let p = { Project_file.id = "coalesce"; name = "Coalesce \"tracker\"" } in
+  let p = { Project_file.id = "coalesce"; name = "Coalesce \"tracker\""; repository = None } in
   (match Project_file.parse (Project_file.print p) with
   | Ok p' -> Alcotest.(check bool) "project round trip" true (p = p')
   | Error e -> Alcotest.fail e);
   (match Project_file.parse "format_version = 2\nid = \"x1\"\nname = \"n\"\n" with
   | Error e -> Alcotest.(check bool) "version" true (contains ~sub:"format_version" e)
   | Ok _ -> Alcotest.fail "expected version error");
-  match Project_file.parse "format_version = 1\nid = \"Bad Id\"\nname = \"n\"\n" with
+  (match Project_file.parse "format_version = 1\nid = \"Bad Id\"\nname = \"n\"\n" with
   | Error _ -> ()
-  | Ok _ -> Alcotest.fail "expected id error"
+  | Ok _ -> Alcotest.fail "expected id error");
+  (* The repository (git only). *)
+  let r = { Project_file.kind = `Git; url = "git@github.com:me/coalesce.git"; branch = "main" } in
+  let p = { p with repository = Some r } in
+  (match Project_file.parse (Project_file.print p) with
+  | Ok p' -> Alcotest.(check bool) "repository round trip" true (p = p')
+  | Error e -> Alcotest.fail e);
+  let refused what toml =
+    match Project_file.parse ("format_version = 1\nid = \"x1\"\nname = \"n\"\n[repository]\n" ^ toml) with
+    | Error _ -> ()
+    | Ok _ -> Alcotest.failf "expected an error: %s" what
+  in
+  refused "kind" "kind = \"hg\"\nurl = \"u\"\nbranch = \"main\"\n";
+  refused "url" "kind = \"git\"\nurl = \"--upload-pack=x\"\nbranch = \"main\"\n";
+  refused "branch" "kind = \"git\"\nurl = \"u\"\nbranch = \"a..b\"\n";
+  refused "unknown key" "kind = \"git\"\nurl = \"u\"\nbranch = \"main\"\nfoo = 1\n"
 
 let test_layout () =
   let tid = id "k3m9x2qa" in
