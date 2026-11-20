@@ -1,13 +1,12 @@
 (* Sandboxes for the agent host (SPEC §10.4, "Sandboxes"): a client of a
    sandbox control plane's API v1 (abscind's), and a level-triggered
-   reconciler that keeps one sandbox per task of the principal that should
-   have one.
+   reconciler that keeps one sandbox per workstream of the principal (an
+   assigned task and the part of its subtree that stays the principal's)
+   that should have one. The agent host runs it and attaches to the
+   sandboxes (host.ml); `coalesce agent sandboxes` runs it alone.
 
-   Lifecycle only, for now: the sandboxes are created, suspended (deleted,
-   keeping their volumes) and deleted as the board says, but nothing is
-   attached to them yet, so no agent runs in them (task kbk549c0).
-
-   The board gives the desired state of each task's sandbox ([desired]), the
+   The board gives the desired state of each workstream's sandbox
+   ([workstreams], [desired_ws]), the
    control plane the actual one ([list]); [plan] compares them, purely, and
    [pass] carries the plan out. A pass runs at startup, on every revision of
    the project and every [interval] seconds, so a missed event delays
@@ -193,20 +192,58 @@ let events c ~labels f =
 
 type desired = Running | Suspended | Absent
 
-(** What [me]'s sandbox for task [v] should be: running while the task is a
-    ready leaf of [me]'s (in progress included), suspended while its open
-    question waits on someone else, absent otherwise (not [me]'s, closed,
-    blocked, or with subtasks). Suspended means the turn in its open
-    question is someone else's (§5.1). *)
-let desired ?(busy = false) ?(attached = false) ~me (v : Task_view.t) =
-  if Eff.is_terminal v.effective_status || not (Handle.equal v.task.owner me) then
-    (* A session still open on it (its last turn: a handoff when the task
-       was cancelled or reassigned) keeps it until it closes. *)
-    if attached then Running else Absent
-  else
-    match v.task.waiting with
-    | Some w when (not busy) && not (Handle.Set.mem me (Task.waiting_for w)) -> Suspended
-    | _ -> if v.leaf && v.readiness = Some "ready" then Running else Absent
+(* ---------- Workstreams ---------- *)
+
+(** A workstream (SPEC §10.4): a task assigned to the principal and the
+    part of its subtree that stays the principal's. One sandbox serves it,
+    and one agent session works in it. Its root: the topmost task, among a
+    task and its ancestors, owned by [me] and open, reached through tasks
+    owned by [me] and open. *)
+let open_ (v : Task_view.t) = not (Eff.is_terminal v.effective_status)
+
+let root_of ~me (views : Task_view.t Id.Map.t) id =
+  let mine (v : Task_view.t) = Handle.equal v.task.owner me && open_ v in
+  let rec up id =
+    match Id.Map.find_opt id views with
+    | Some ({ task = { parent = Some p; _ }; _ } : Task_view.t) -> (
+        match Id.Map.find_opt p views with Some pv when mine pv -> up p | _ -> id)
+    | _ -> id
+  in
+  up id
+
+(** The open workstreams: each root with its members (the root first). *)
+let workstreams ~me (views : Task_view.t Id.Map.t) =
+  let tbl = Hashtbl.create 8 in
+  Id.Map.iter
+    (fun id (v : Task_view.t) ->
+      if Handle.equal v.task.owner me && open_ v then begin
+        let r = root_of ~me views id in
+        let l = Option.value (Hashtbl.find_opt tbl r) ~default:[] in
+        Hashtbl.replace tbl r (if Id.equal r id then l @ [ v ] else v :: l)
+      end)
+    views;
+  Hashtbl.fold
+    (fun r members acc ->
+      (* The root first. *)
+      let root, rest = List.partition (fun (v : Task_view.t) -> Id.equal v.task.id r) members in
+      (r, root @ rest) :: acc)
+    tbl []
+
+(** The desired state of a workstream's sandbox:
+    - running while some member is workable (a ready leaf, in progress
+      included);
+    - suspended while some member's question waits on someone other than
+      [me], unless a turn runs ([busy]: the agent may wait for a permission);
+    - absent when nothing in it is workable, unless a session is still open
+      on it ([attached]: its last turn, e.g. a handoff). *)
+let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t list) =
+  let waiting_on_others (v : Task_view.t) =
+    match v.task.waiting with Some w -> not (Handle.Set.mem me (Task.waiting_for w)) | None -> false
+  in
+  let workable (v : Task_view.t) = v.leaf && v.readiness = Some "ready" in
+  if not (List.exists workable members) then if attached then Running else Absent
+  else if (not busy) && List.exists waiting_on_others members then Suspended
+  else Running
 
 (* ---------- Plan ---------- *)
 
@@ -399,9 +436,24 @@ let pass ?(dry_run = false) t =
                 t.log e;
                 Some e)
       in
-      let tasks = List.map (fun (v : Task_view.t) -> (v.task.id, desired ~busy:(t.busy v.task.id) ~attached:(t.attached v.task.id) ~me:t.me v)) views in
-      let actions = plan ~can_create:(refused = None) ~tasks records in
       let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
+      (* One sandbox per workstream, keyed by its root; a sandbox whose
+         root's session is still open stays, even with nothing open left. *)
+      let wanted =
+        List.map
+          (fun (r, members) -> (r, desired_ws ~busy:(t.busy r) ~attached:(t.attached r) ~me:t.me members))
+          (workstreams ~me:t.me views)
+      in
+      let tasks =
+        wanted
+        @ List.filter_map
+            (fun rec_ ->
+              match task_of rec_ with
+              | Some r when t.attached r && not (List.mem_assoc r wanted) -> Some (r, Running)
+              | _ -> None)
+            records
+      in
+      let actions = plan ~can_create:(refused = None) ~tasks records in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
         List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions
@@ -410,12 +462,12 @@ let pass ?(dry_run = false) t =
         List.iter (execute t views) actions;
         (match refused with
         | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
-            (* Tasks that should run and have no sandbox. *)
-            Id.Map.iter
-              (fun id (v : Task_view.t) ->
-                if desired ~busy:(t.busy v.task.id) ~attached:(t.attached v.task.id) ~me:t.me v = Running && not (List.exists (fun r -> task_of r = Some id) records) then
-                  refuse t v why)
-              views
+            (* Workstreams that should run and have no sandbox. *)
+            List.iter
+              (fun (r, d) ->
+                if d = Running && not (List.exists (fun rec_ -> task_of rec_ = Some r) records) then
+                  Option.iter (fun v -> refuse t v why) (Id.Map.find_opt r views))
+              tasks
         | _ -> ());
         (* A task whose sandbox went away for a reason no action covers
            (its task was reassigned and the record is gone) keeps no stale
@@ -424,7 +476,7 @@ let pass ?(dry_run = false) t =
           (fun id (v : Task_view.t) ->
             if
               Task.String_map.mem field v.task.fields
-              && desired ~busy:(t.busy v.task.id) ~attached:(t.attached v.task.id) ~me:t.me v = Absent
+              && Option.value (List.assoc_opt id tasks) ~default:Absent = Absent
               && Handle.equal v.task.owner t.me
               && not (List.exists (fun r -> task_of r = Some id) records)
             then set_field t v None)

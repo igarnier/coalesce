@@ -67,6 +67,7 @@ type link = {
       (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
           base URL, or not at all *)
   mutable alive : bool;
+  root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
 }
 
 type session = {
@@ -945,7 +946,9 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
            (Handle.to_string me.handle)
            (reopening info)
            (describe_mode mcp_mode));
-      let link = { conn; acp; load_session = info.load_session; resume_session = info.resume_session; mcp_mode; alive = true } in
+      let link =
+        { conn; acp; load_session = info.load_session; resume_session = info.resume_session; mcp_mode; alive = true; root = None }
+      in
       t.link_for <- (fun _ -> Some link)
   | Some sb ->
       (* A sandbox per task, kept here (so that one is not suspended in the
@@ -954,8 +957,12 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       let wake = Eio.Stream.create 1 in
       (t.poke <- fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
       Eio.Fiber.fork_daemon ~sw (fun () ->
-          Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m)) ~busy:(Hashtbl.mem t.busy)
-            ~attached:(Hashtbl.mem t.sessions) ~wake ~sw ~clock ~client
+          (* By workstream root: a session of the workstream in a turn, or open. *)
+          let on_root r f = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some r && f s)) sessions false in
+          Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
+            ~busy:(fun r -> on_root r (fun s -> Hashtbl.mem t.busy s.task))
+            ~attached:(fun r -> on_root r (fun _ -> true))
+            ~wake ~sw ~clock ~client
             ~control:sb.control spec;
           `Stop_daemon);
       (* Higher than any earlier host's: milliseconds. *)
@@ -998,10 +1005,19 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       in
       (* The task's sandbox once running, if it should run: waits a while
          for the reconciler to create it. *)
+      let views () =
+        match errors t "tasks" (C.tasks client config.project C.no_filter) with
+        | Some l -> List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l
+        | None -> Id.Map.empty
+      in
+      (* The workstream root of a task (one sandbox per workstream). *)
+      let root_of task = Sandbox.root_of ~me:me.handle (views ()) task in
       let running task =
         let wanted () =
-          match errors t "task" (C.task client config.project task) with
-          | Some v -> Sandbox.desired ~busy:(Hashtbl.mem t.busy task) ~me:me.handle v = Sandbox.Running
+          match List.assoc_opt task (Sandbox.workstreams ~me:me.handle (views ())) with
+          | Some members ->
+              let busy = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some task && Hashtbl.mem t.busy s.task)) sessions false in
+              Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
           | None -> false
         in
         let rec wait n =
@@ -1035,10 +1051,20 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                 let conn = Option.value (Attach.channel a) ~default:(random_hex 16) in
                 (* Another agent than the one an earlier run left in a turn:
                    that turn is over. *)
-                (match Hashtbl.find_opt t.state task with
-                | Some st when st.channel <> conn -> end_stale t task
-                | _ -> ());
-                register_mcp t task;
+                (* The sessions an earlier run had in this workstream: their
+                   tools first (the relay replays their unanswered calls),
+                   and their turns over if this is another agent. *)
+                let vs = views () in
+                let members =
+                  task :: Hashtbl.fold (fun st _ acc -> if Id.equal (Sandbox.root_of ~me:me.handle vs st) task then st :: acc else acc) t.state []
+                in
+                List.iter
+                  (fun st ->
+                    (match Hashtbl.find_opt t.state st with
+                    | Some a when a.channel <> conn -> end_stale t st
+                    | _ -> ());
+                    register_mcp t st)
+                  (List.sort_uniq Id.compare members);
                 let acp =
                   Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send:(Attach.send a)
                     ~receive:(fun () -> Attach.receive a)
@@ -1058,7 +1084,17 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                          (Id.to_string task) r.id
                          (reopening info)
                          (describe_mode mcp_mode));
-                    let link = { conn; acp; load_session = info.load_session; resume_session = info.resume_session; mcp_mode; alive = true } in
+                    let link =
+                      {
+                        conn;
+                        acp;
+                        load_session = info.load_session;
+                        resume_session = info.resume_session;
+                        mcp_mode;
+                        alive = true;
+                        root = Some task;
+                      }
+                    in
                     Hashtbl.replace links task link;
                     Eio.Fiber.fork_daemon ~sw (fun () ->
                         let why =
@@ -1067,6 +1103,7 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
                           | Attach.Lost why -> why
                         in
                         link.alive <- false;
+                        Hashtbl.iter (fun _ s -> if s.link == link then end_stale t s.task) sessions;
                         end_stale t task;
                         (match Hashtbl.find_opt links task with Some l when l == link -> Hashtbl.remove links task | _ -> ());
                         log (Printf.sprintf "%s: %s" (Id.to_string task) why);
@@ -1079,7 +1116,8 @@ let run ?(log = default_log) ~sw ~net ~process_mgr ~clock ~client ~server config
       in
       t.link_for <-
         (fun task ->
-          match Hashtbl.find_opt links task with Some l when l.alive -> Some l | _ -> attach task);
+          let root = root_of task in
+          match Hashtbl.find_opt links root with Some l when l.alive -> Some l | _ -> attach root);
       log
         (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
            (Handle.to_string me.handle) sb.control.base epoch));

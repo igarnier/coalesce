@@ -1101,7 +1101,7 @@ instruction to work on it; questions and answers go through the board
 #### Sandboxes
 
 `coalesce agent sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S] [--relay] [--once] [--dry-run]`
-keeps one sandbox per task of the caller's on a sandbox control plane
+keeps one sandbox per workstream of the caller's on a sandbox control plane
 (abscind's API v1: `PUT`/`GET`/`DELETE /v1/sandboxes`), lifecycle only:
 nothing drives their agents. `--relay` creates them in relay mode. The
 agent host with `--sandboxes` runs the same reconciler itself (*Sessions
@@ -1114,13 +1114,29 @@ in sandboxes*), and then this command is not needed.
   of the control plane's stream (`GET /v1/events`, filtered by those
   labels; used as a wake-up only), and every `--interval` seconds (default
   300): a missed event delays convergence, never loses it.
-- **Desired state** of a task's sandbox: *running* while the task is a
-  ready leaf owned by the caller (`in_progress` included); *suspended*
-  while its open question (§5.1) waits on someone other than the caller;
-  *absent* otherwise (closed, blocked, with subtasks, or not the caller's).
+- **Workstreams:** a workstream is a task assigned to the caller, plus the
+  part of its subtree that stays the caller's. One sandbox and one agent
+  session serve it.
+  - **Its root** is the topmost task, among a task and its ancestors, that
+    is the caller's and open, reached through tasks that are the caller's
+    and open.
+  - **Splitting:** an agent that splits its task into subtasks keeps its
+    sandbox.
+  - **Leaving:** a subtask given to someone else leaves the workstream.
+  - **Its own:** a task of the caller's below someone else's task is a
+    workstream of its own.
+- **Desired state** of a workstream's sandbox:
+  - *running* while some member is workable: a ready leaf, `in_progress`
+    included;
+  - *suspended* while some member's open question (§5.1) waits on someone
+    other than the caller;
+  - *absent* when nothing in it is workable.
+
+  With the agent host, a turn in progress prevents suspension, and an open
+  session prevents removal (*Sessions in sandboxes*).
 - **Actions:** a missing sandbox that should run is created
-  (`PUT /v1/sandboxes/<project>/<task>`, idempotent; labels `coalesce.task`
-  too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the
+  (`PUT /v1/sandboxes/<project>/<root task>`, idempotent; labels
+  `coalesce.task` = the root too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the
   `--credential` variables, by default `CLAUDE_CODE_OAUTH_TOKEN` for the
   `claude` agent, supplied by the control plane). One that stopped while it
   should run is deleted and recreated, with a note on the task. Suspending
@@ -1188,11 +1204,14 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 
 - **Sandboxes:** the host runs the reconciler of *Sandboxes* itself, in
   relay mode, with two exceptions, because it knows its sessions:
-  - a sandbox whose session is in a turn is not suspended (its agent may
-    be waiting for a permission answered on the board);
-  - a sandbox whose session is open is not removed, so that its last turn
-    runs: the handoff asked for when its task is cancelled or reassigned.
+  - a sandbox with a session in a turn is not suspended (its agent may be
+    waiting for a permission answered on the board);
+  - a sandbox with an open session is not removed, so that the last turn
+    runs: the handoff asked for when a task is cancelled or reassigned.
     When the session closes, a pass follows.
+  - Sessions are matched to their workstream's sandbox: the host attaches
+    to the sandbox of the session's workstream root, and sessions in the
+    same workstream share its agent.
 - **Agents:** a session's agent is its sandbox's, reached over *Attach*:
   - The host attaches when it starts or resumes the session, once the
     sandbox runs, waiting up to two minutes for the reconciler to create it.

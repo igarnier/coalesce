@@ -732,7 +732,28 @@ let test_sandboxes () =
   (* Reassigned away from bob: removed. *)
   ignore (ok (C.assign admin "demo" b ~owner:ilias ~steal:false ()));
   pass ();
-  Alcotest.(check (list string)) "reassigned" [] (keys fake)
+  Alcotest.(check (list string)) "reassigned" [] (keys fake);
+  (* Workstreams (bd9wsf8x): bob splits his task into subtasks; one sandbox
+     serves the task and the part of its subtree that stays his, keyed by
+     the task. A subtask given to someone else leaves it; a task of bob's
+     below someone else's is a workstream of its own. *)
+  let w = create admin ~owner:bob "w" in
+  let kw = "demo/" ^ Id.to_string w in
+  pass ();
+  Alcotest.(check (list string)) "a workstream" [ kw ] (keys fake);
+  let w1 = create bob_c ~parent:w ~owner:bob "w1" in
+  let _w2 = create bob_c ~parent:w ~owner:bob "w2" in
+  pass ();
+  Alcotest.(check (list string)) "split: still one, keyed by the task" [ kw ] (keys fake);
+  ignore (ok (C.assign bob_c "demo" w1 ~owner:ilias ~steal:false ()));
+  pass ();
+  Alcotest.(check (list string)) "a subtask given away leaves it" [ kw ] (keys fake);
+  let theirs = create admin "ilias's epic" in
+  let mine = create admin ~parent:theirs ~owner:bob "bob's part" in
+  pass ();
+  Alcotest.(check (list string)) "below someone else's: its own"
+    (List.sort compare [ kw; "demo/" ^ Id.to_string mine ])
+    (keys fake)
 
 (* A control plane whose egress is open is refused unless allowed: before
    creating anything when it says so in /v1/info, else once the first
