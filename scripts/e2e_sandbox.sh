@@ -11,7 +11,7 @@
 #
 # It spends Claude quota. Usage:
 #
-#   scripts/e2e_sandbox.sh --claude-token-file FILE [--auto] [--restart] [--keep] [--keep-volumes]
+#   scripts/e2e_sandbox.sh --claude-token-file FILE [--build] [--auto] [--restart] [--keep] [--keep-volumes]
 #
 #   --claude-token-file FILE  the token from `claude setup-token`
 #   --auto      answer the questions automatically (the first choice; the
@@ -20,6 +20,8 @@
 #   --restart   restart the host while the first permission question is
 #               pending (the agent in the middle of a turn)
 #   --keep      leave the scratch directory (logs, data) in place
+#   --build     build abscind's control plane first (./opam-exec dune build
+#               in ABSCIND_DIR)
 #   --keep-volumes  leave the sandboxes' volumes (and the control plane's
 #               state) for inspection; the cleanup commands are printed
 #
@@ -38,19 +40,24 @@ PORT_CONTROL=${PORT_CONTROL:-8195}
 TIMEOUT=${TIMEOUT:-900}
 CONTROL_BIN=$ABSCIND_DIR/_build/default/sandbox/control/control.exe
 
-token_file="" auto=0 restart=0 keep=0 keep_volumes=0
+token_file="" auto=0 restart=0 keep=0 keep_volumes=0 build=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --claude-token-file) token_file=$2; shift 2 ;;
     --auto) auto=1; shift ;;
     --restart) restart=1; shift ;;
     --keep) keep=1; shift ;;
+    --build) build=1; shift ;;
     --keep-volumes) keep_volumes=1; keep=1; shift ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$token_file" ] && [ -r "$token_file" ] || { echo "--claude-token-file FILE is required (and readable)" >&2; exit 2; }
+if [ "$build" = 1 ]; then
+  echo "== building abscind's control plane in $ABSCIND_DIR"
+  (cd "$ABSCIND_DIR" && ./opam-exec dune build ./sandbox/control/control.exe) || { echo "abscind's build failed" >&2; exit 2; }
+fi
 [ -x "$CONTROL_BIN" ] || { echo "no control plane at $CONTROL_BIN: build it in $ABSCIND_DIR (./opam-exec dune build)" >&2; exit 2; }
 [ -x "$COALESCE_BIN" ] || { echo "no coalesce at $COALESCE_BIN" >&2; exit 2; }
 for c in curl jq podman; do command -v $c >/dev/null || { echo "$c is needed" >&2; exit 2; }; done
@@ -126,7 +133,8 @@ egress_flag=()
 
 # ---------- the host ----------
 start_host() {
-  COALESCE_CONFIG=$W/agent.toml "$COALESCE_BIN" agent host --sandboxes \
+  # Its state and its mirror of the repository in the scratch directory too.
+  COALESCE_CONFIG=$W/agent.toml XDG_STATE_HOME=$W/state "$COALESCE_BIN" agent host --sandboxes \
     --control "http://127.0.0.1:$PORT_CONTROL" --control-token-file "$W/control/token" "${egress_flag[@]}" \
     >>"$W/host.log" 2>&1 &
   host_pid=$!
