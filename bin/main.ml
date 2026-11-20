@@ -48,8 +48,16 @@ let error_details = function
 let ok = function
   | Ok x -> x
   | Error e ->
-      prerr_endline (Format.asprintf "coalesce: %a" C.pp_error e);
-      List.iter prerr_endline (error_details e);
+      let summary = Format.asprintf "coalesce: %a" C.pp_error e in
+      prerr_endline summary;
+      (* Details already quoted in the summary line add nothing. *)
+      let contains line =
+        let line = String.trim line in
+        let n = String.length line and m = String.length summary in
+        let rec go i = i + n <= m && (String.sub summary i n = line || go (i + 1)) in
+        go 0
+      in
+      List.iter (fun l -> if not (contains l) then prerr_endline l) (error_details e);
       raise (Exit_with (exit_code e))
 
 let run f =

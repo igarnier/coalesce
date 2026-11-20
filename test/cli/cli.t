@@ -196,7 +196,6 @@ So does a dependency between a task and its ancestor.
   $ Q=$(coalesce task new -t "Child" --description "q" --parent $P --priority p2) && name Q $Q
   $ run coalesce dep add $Q $P
   coalesce: rejected, invariants would break: <Q> depends on <P>, its ancestor or descendant
-    <Q> depends on <P>, its ancestor or descendant
   [5]
   $ run coalesce task cancel $P --reason "not needed"
   <rev> <P>  cancelled            p2  alice      Parent
