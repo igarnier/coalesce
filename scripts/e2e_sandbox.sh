@@ -99,6 +99,13 @@ for _ in $(seq 50); do co whoami >/dev/null 2>&1 && break; sleep 0.2; done
 co project create shed --name "Shed (end-to-end)" >/dev/null
 co principal add claude --kind agent --name Claude --sponsor ilias >/dev/null
 co member set claude member >/dev/null
+# The project's repository: a bare one here, with a README on main. The
+# host mirrors it, seeds the sandbox, and pushes the agent's branch to it.
+git init -q --bare -b main "$W/origin.git"
+git clone -q "$W/origin.git" "$W/seed" 2>/dev/null
+(cd "$W/seed" && git checkout -q -b main && printf '# The shed\n' > README.md && git add README.md \
+  && git -c user.name=ilias -c user.email=ilias@example.com commit -qm "The shed" && git push -q origin main)
+co project set --repository "$W/origin.git" --branch main >/dev/null
 bot=$(co token create --for claude)
 printf 'server = "http://127.0.0.1:%s"\ntoken = "%s"\nproject = "shed"\n' "$PORT_COALESCE" "$bot" >"$W/agent.toml"
 chmod 600 "$W/agent.toml"
@@ -132,11 +139,11 @@ tail_pid=$!
 
 # ---------- the task ----------
 cat >"$W/task.md" <<'EOF'
-An end-to-end check of coalesce with Claude in an abscind sandbox. No code is needed.
+An end-to-end check of coalesce with Claude in an abscind sandbox.
 
 1. Ask your sponsor, with the `ask` tool, which colour the shed should be painted. Offer three colours as choices.
 2. Once answered, run these two commands in a shell, exactly as written (each needs a permission; COLOUR is the colour chosen, in lower case):
-   - `mkdir -p /workspace/shed && cd /workspace/shed && git init -q && printf '%s\n' COLOUR > colour && git add colour && git -c user.name=claude -c user.email=claude@coalesce commit -qm "Paint the shed" && git log --oneline | wc -l`
+   - `cd /workspace && printf '%s\n' COLOUR > colour.txt && git add colour.txt && git commit -qm "Paint the shed" && git log --oneline | wc -l`
    - `git ls-remote https://github.com/git/git HEAD | cut -c1-12`
    If one is rejected or fails, do not work around it: say so in the note.
 3. Post a note with the colour chosen and each command's output.
@@ -196,6 +203,11 @@ check "the same conversation resumed after the suspension" "session .* resumed"
 echo "$(grep -c "permission asked" "$W/host.log") permission question(s) on the board (2 expected), $(grep -c "permission answered" "$W/host.log") answered"
 [ "$restart" = 1 ] && check "restart: session still live" "still live in its agent"
 co log "$task" | grep -q "^--- .* claude (note)" && echo "ok    note by claude" || echo "MISSING note by claude"
+check "the code seeded in the sandbox" "the code is in its sandbox"
+if git -C "$W/origin.git" ls-tree --name-only "refs/heads/coalesce/$task" 2>/dev/null | grep -q colour.txt; then
+  echo "ok    branch coalesce/$task pushed, with colour.txt ($(git -C "$W/origin.git" show "refs/heads/coalesce/$task:colour.txt"))"
+else echo "MISSING branch coalesce/$task pushed with colour.txt"; fi
+co log "$task" | grep -q "The work is pushed" && echo "ok    push said on the task" || echo "MISSING push note on the task"
 co task show "$task" | grep -q "status: *done" && echo "ok    task done" || echo "MISSING task done"
 # Claude's own record: resuming continues one transcript; a fresh session
 # would have started a second one (on the agent volume, read with a
