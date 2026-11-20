@@ -1185,7 +1185,9 @@ in sandboxes*), and then this command is not needed.
   also keeping its volumes: they hold the agent's work until it is pushed
   (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox
   of the key with another spec) is left to a person.
-- **Egress** (an open set: any value but `allowlist` counts as open): unless
+- **Egress** (an open set: any value but `allowlist` counts as open,
+  including abscind's `hosts`, a host-name proxy that does not keep the
+  credential out of the sandbox): unless
   `--allow-open-egress`, nothing is created while the control plane's
   `GET /v1/info` says its egress is open (checked on every pass); each task
   that should have a sandbox gets the field `refused` and one note saying

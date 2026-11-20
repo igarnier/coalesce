@@ -834,9 +834,9 @@ let test_sandboxes () =
 (* A control plane whose egress is open is refused unless allowed: before
    creating anything when it says so in /v1/info, else once the first
    sandbox shows it. *)
-let test_sandboxes_egress ~announce () =
+let test_sandboxes_egress ?(egress = "open") ~announce () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  with_control ~egress:"open" ~announce @@ fun fake control ->
+  with_control ~egress ~announce @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
   let a = create admin ~owner:bob "a" in
   let pass c = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control c in
@@ -1265,6 +1265,8 @@ let () =
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
+          (* abscind's host-name proxy (A4 stage a): open, for us. *)
+          Alcotest.test_case "egress \"hosts\" refused" `Quick (test_sandboxes_egress ~egress:"hosts" ~announce:true);
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
       ( "host in sandboxes",
