@@ -741,6 +741,7 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
           match Http.Header.get (Http.Request.headers req) "sec-websocket-key" with
           | None -> respond 426 None
           | Some key ->
+              fake.calls <- ("ATTACH " ^ id) :: fake.calls;
               let a = spawn id in
               (* A new host (higher epoch) numbers its frames again. *)
               (match Option.bind (Uri.get_query_param uri "epoch") int_of_string_opt with
@@ -1064,8 +1065,13 @@ let test_host_restart_in_permission () =
   released admin bob;
   let suspensions () = List.length (List.filter (( = ) ("DELETE " ^ id ^ " keep")) fake.calls) in
   let before = suspensions () in
+  let attaches () = List.length (List.filter (( = ) ("ATTACH " ^ id)) fake.calls) in
+  let attached_before = attaches () in
   let stop2, stopper2 = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop2;
+  (* It attaches while the question still waits (the turn is the earlier
+     run's, in flight): only then can the relay give it the request. *)
+  eventually "the new host attached, before the answer" (fun () -> attaches () > attached_before);
   let online () = List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle bob && p.online) (ok (C.presence admin)) in
   eventually "the new host up" online;
   (* Long enough for its reconciler's passes and its attach. *)

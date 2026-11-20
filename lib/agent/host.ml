@@ -1084,6 +1084,21 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
       (* A sandbox per task, kept here (so that one is not suspended in the
          middle of a turn), and an agent connection per sandbox. *)
       let spec = { sb.spec with relay = true } in
+      let views () =
+        match errors t "tasks" (C.tasks client config.project C.no_filter) with
+        | Some l -> List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l
+        | None -> Id.Map.empty
+      in
+      (* The workstream root of a task (one sandbox per workstream). *)
+      let root_of task = Sandbox.root_of ~me:me.handle (views ()) task in
+      (* A turn an earlier run left running in the workstream of [r] (its
+         state file): the agent is in it, perhaps waiting for a permission,
+         before this run has even attached. The reconciler keeps such a
+         sandbox, and attaching goes ahead (the relay then sends the
+         permission request again). *)
+      let stale_turn_in r =
+        Hashtbl.fold (fun _ (task, p, _) acc -> acc || ((not (Eio.Promise.is_resolved p)) && Id.equal (root_of task) r)) t.stale false
+      in
       let wake = Eio.Stream.create 1 in
       (t.poke <- fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
       Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -1091,11 +1106,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
           let on_root r f = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some r && f s)) sessions false in
           Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
-              on_root r (fun s -> Hashtbl.mem t.busy s.task)
-              (* A turn an earlier run left running there (its state
-                 file): the agent is in it, perhaps waiting for a
-                 permission, before this run has even attached. *)
-              || Hashtbl.fold (fun _ (task, p, _) acc -> acc || (Id.equal task r && not (Eio.Promise.is_resolved p))) t.stale false)
+              on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~wake ~sw ~clock ~client
             ~control:sb.control spec;
@@ -1140,18 +1151,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
       in
       (* The task's sandbox once running, if it should run: waits a while
          for the reconciler to create it. *)
-      let views () =
-        match errors t "tasks" (C.tasks client config.project C.no_filter) with
-        | Some l -> List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l
-        | None -> Id.Map.empty
-      in
-      (* The workstream root of a task (one sandbox per workstream). *)
-      let root_of task = Sandbox.root_of ~me:me.handle (views ()) task in
       let running task =
         let wanted () =
           match List.assoc_opt task (Sandbox.workstreams ~me:me.handle (views ())) with
           | Some members ->
-              let busy = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some task && Hashtbl.mem t.busy s.task)) sessions false in
+              let busy =
+                Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some task && Hashtbl.mem t.busy s.task)) sessions false
+                || stale_turn_in task
+              in
               Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
           | None -> false
         in
