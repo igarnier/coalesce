@@ -298,6 +298,10 @@ let () =
             | None -> ());
             log "permission %s" (request_permission sid "dune build @runtest && git commit -m work");
             (match Hashtbl.find_opt cwds sid with
+            (* Never a real sandbox's workspace: these tests' sandboxes are
+               fakes, and when the tests themselves run in a sandbox,
+               /workspace is the code being worked on. *)
+            | Some "/workspace" -> ()
             | Some dir -> (
                 try Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)
                 with Sys_error e -> log "cannot write ANSWER.md: %s" e)

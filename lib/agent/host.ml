@@ -308,7 +308,11 @@ let integrate t s (v : Task_view.t) =
           if staged then
             git t
               [
-                "-C"; dir; "-c"; "user.name=" ^ me; "-c"; "user.email=" ^ me ^ "@coalesce"; "commit"; "-q"; "-m";
+                (* The agent as the author: --author, since GIT_AUTHOR_* in
+                   the host's environment (a sandbox's, say) would win over
+                   -c user.name. The committer is whoever runs the host. *)
+                "-C"; dir; "-c"; "user.name=" ^ me; "-c"; "user.email=" ^ me ^ "@coalesce"; "commit"; "-q";
+                "--author=" ^ me ^ " <" ^ me ^ "@coalesce>"; "-m";
                 Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title (Id.to_string s.task);
               ]
           else Ok ""
