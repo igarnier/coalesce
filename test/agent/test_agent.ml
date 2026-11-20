@@ -530,7 +530,17 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
           (fun l -> match String.split_on_char ' ' l with [ b; sha ] -> Some (b, `String sha) | _ -> None)
           (read_lines out)
       in
-      `Assoc [ ("repository", `Bool true); ("upstream", `Assoc refs) ]
+      let untracked = Filename.temp_file "untracked" "" in
+      ignore
+        (Sys.command
+           (Printf.sprintf "git -C %s ls-files --others --exclude-standard > %s" (Filename.quote dir) (Filename.quote untracked)));
+      `Assoc
+        [
+          ("repository", `Bool true);
+          ("upstream", `Assoc refs);
+          ("untracked", `List (List.map (fun f -> `String f) (List.filter (( <> ) "") (read_lines untracked))));
+          ("untrackedTruncated", `Bool false);
+        ]
   in
   let import id ~branch ~start bundle =
     let dir = ws id in
@@ -715,11 +725,12 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
             String.trim (In_channel.with_open_bin f In_channel.input_all)
           in
           fake.calls <- ("EXPORT " ^ id ^ " " ^ ref_) :: fake.calls;
-          let dirty = p "commitDirty" = Some "1" in
+          let add = match p "commitDirty" with Some "tracked" -> Some "-u" | Some ("all" | "1") -> Some "-A" | _ -> None in
+          let dirty = add <> None in
           if dirty && head <> ref_ then respond 409 (Some (`Assoc [ ("reason", `String "not_on_ref") ]))
           else begin
             if dirty then begin
-              ignore (sh (Printf.sprintf "git -C %s add -A" (q dir)));
+              ignore (sh (Printf.sprintf "git -C %s add %s" (q dir) (Option.get add)));
               if not (sh (Printf.sprintf "git -C %s diff --cached --quiet" (q dir))) then
                 ignore
                   (sh
@@ -986,17 +997,22 @@ let test_host_code () =
   commit "moved again";
   eventually "followed while running" (fun () -> upstream () = tip ());
   Alcotest.(check string) "the agent's branch untouched" head_before (head ());
-  (* The agent's work, as it would leave it: a commit on its branch, and a
-     file not committed yet. Once the task is done, both are exported,
-     checked and pushed to the repository, on coalesce/<task>. *)
+  (* The agent's work, as it would leave it: a commit on its branch, a
+     change to a tracked file not committed yet, and a new file it did not
+     commit. Once the task is done, the commit and the change are exported,
+     checked and pushed to the repository, on coalesce/<task>; the new file
+     is left out, and named in the note. *)
   sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
-  sh (Printf.sprintf "cd %s && echo done > NOTES" (q dir));
+  sh (Printf.sprintf "cd %s && echo navy > colour && echo done > NOTES" (q dir));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "done" (fun () -> status admin a = "done");
   let branch = "coalesce/" ^ Id.to_string a in
   eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
   let files = out (Printf.sprintf "git -C %s ls-tree --name-only refs/heads/%s" (q origin) branch) in
-  Alcotest.(check bool) "the committed work and the rest" true (contains files "colour" && contains files "NOTES");
+  Alcotest.(check bool) "the committed work" true (contains files "colour");
+  Alcotest.(check bool) "the tracked change" true
+    (contains (out (Printf.sprintf "git -C %s show refs/heads/%s:colour" (q origin) branch)) "navy");
+  Alcotest.(check bool) "not the untracked file" false (contains files "NOTES");
   Alcotest.(check bool) "the task's trailer" true
     (contains (out (Printf.sprintf "git -C %s log -1 --format=%%B refs/heads/%s" (q origin) branch)) ("Coalesce-Task: " ^ Id.to_string a));
   eventually "linked" (fun () ->
@@ -1004,6 +1020,8 @@ let test_host_code () =
         (fun (l : Task.link) -> l.rel = Task.Commit && String.starts_with ~prefix:(branch ^ "@") l.target)
         (task admin a).task.links);
   eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
+  Alcotest.(check bool) "the file left out, named" true
+    (List.exists (fun (e : Entry.t) -> contains e.body "The work is pushed" && contains e.body "- `NOTES`") (ok (C.entries admin "demo" (Entry.Task a))));
   Eio.Promise.resolve stopper ()
 
 (* One workstream's sandbox slow to start does not hold up the others

@@ -1339,9 +1339,14 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   After each turn, the host takes every done task of the workstream (the
   principal's, at or below its root) that has no `export` field yet:
   1. It exports `<upstream base>..coalesce/<task>` (abscind A3), committing
-     what is left uncommitted when HEAD is on that branch. The commit
-     message is the task's title plus a `Coalesce-Task:` trailer, under
-     the agent's identity.
+     the tracked files' changes left uncommitted when HEAD is on that
+     branch (`commitDirty=tracked`: `git add -u`). The commit message is
+     the task's title plus a `Coalesce-Task:` trailer, under the agent's
+     identity. New files the agent did not commit are left out: they may
+     be scratch files or outputs the project does not ignore, and the
+     host cannot tell. Their names, from the sandbox's git state read
+     just before (`untracked`, at most 20 shown), are listed in the note
+     of step 4, or in the "no work to push" note.
   2. In the mirror, it checks the bundle: `git bundle verify` (its
      prerequisites are commits the host gave), and its only head must be
      `refs/heads/coalesce/<task>`.

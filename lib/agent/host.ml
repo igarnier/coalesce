@@ -1211,7 +1211,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
             let result =
               let ( let* ) = Result.bind in
               let* () = Code.fetch c in
-              let* upstream = Sandbox.git_status sb.control id in
+              let* state = Sandbox.git_status sb.control id in
+              let upstream = Option.map (fun (g : Sandbox.git_state) -> g.upstream) state in
               Code.seed c ~upstream ~start:("coalesce/" ^ Id.to_string root)
                 ~import:(fun ~branch ?start file -> Sandbox.import sb.control ~fs id ~branch ?start file)
             in
@@ -1234,15 +1235,39 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
         let file = Code.temp c in
         let finally () = try Sys.remove file with Sys_error _ -> () in
         Fun.protect ~finally @@ fun () ->
-        let base = match Sandbox.git_status sb.control sandbox with Ok (Some up) -> List.assoc_opt c.branch up | _ -> None in
+        let state = match Sandbox.git_status sb.control sandbox with Ok (Some g) -> Some g | _ -> None in
+        let base = Option.bind state (fun (g : Sandbox.git_state) -> List.assoc_opt c.branch g.upstream) in
         let message = Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title id in
         let export commit_dirty = Sandbox.export sb.control ~fs sandbox ~ref_ ?base ~commit_dirty ~message file in
-        let exported = match export true with Error ("not_on_ref", _) -> export false | r -> r in
+        (* Only the tracked files' changes are committed for the agent: its
+           new files are its to commit, and what it leaves untracked
+           (scratch files, outputs nobody ignores) is listed for the
+           reviewer instead (2t0tjm76). Nothing is committed when another
+           branch is checked out. *)
+        let on_ref = ref true in
+        let exported =
+          match export `Tracked with
+          | Error ("not_on_ref", _) ->
+              on_ref := false;
+              export `No
+          | r -> r
+        in
+        let left_out =
+          match state with
+          | Some g when !on_ref && g.untracked <> [] ->
+              let shown = List.filteri (fun i _ -> i < 20) g.untracked in
+              let more = List.length g.untracked - List.length shown in
+              Printf.sprintf
+                "\n\nLeft out, not committed (files the agent created but did not commit):\n\n%s%s"
+                (String.concat "\n" (List.map (fun f -> "- `" ^ f ^ "`") shown))
+                (if more > 0 || g.untracked_truncated then "\n- and more" else "")
+          | _ -> ""
+        in
         match exported with
         | Error ("turn_in_progress", _) -> () (* after the turn running in the workstream *)
         | Error ("nothing_to_export", _) ->
             mark "none";
-            note (Printf.sprintf "No work to push: branch %s has no commits over %s." ref_ c.branch)
+            note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ c.branch left_out)
         | Error (("not_running" | "unreachable"), e) -> log (Printf.sprintf "%s: export: %s" id e)
         | Error (_, e) ->
             mark "failed";
@@ -1266,8 +1291,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
                         { Op.empty_patch with links = Some (links @ [ link ]); set_fields = [ ("export", short) ] }));
                 note
                   (Printf.sprintf
-                     "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD"
-                     ref_ n (if n = 1 then "" else "s") c.branch short c.url c.url ref_ c.branch);
+                     "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
+                     ref_ n (if n = 1 then "" else "s") c.branch short c.url c.url ref_ c.branch left_out);
                 log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root)))
       in
       t.export_done <-

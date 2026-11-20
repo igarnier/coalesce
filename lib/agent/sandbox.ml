@@ -232,8 +232,15 @@ let reason_of text =
   | Ok (`Assoc l) -> ( match List.assoc_opt "reason" l with Some (`String r) -> Some r | _ -> None)
   | _ -> None
 
-(** The sandbox's repository: [None] before any import, else its upstream
-    refs (branch, sha). *)
+type git_state = {
+  upstream : (string * string) list;  (** the upstream refs: (branch, sha) *)
+  untracked : string list;
+      (** files neither tracked nor ignored, which an export with
+          [`Tracked] leaves out (at most abscind's cap) *)
+  untracked_truncated : bool;  (** more than [untracked] lists *)
+}
+
+(** The sandbox's repository: [None] before any import. *)
 let git_status c id =
   let* status, text = request c `GET ("/v1/sandboxes/" ^ enc id ^ "/git") in
   if status <> 200 then Error (error_of status text)
@@ -244,7 +251,14 @@ let git_status c id =
     | `Bool false -> Ok None
     | _ ->
         let pairs = function `Assoc l -> List.filter_map (fun (k, v) -> match v with `String s -> Some (k, s) | _ -> None) l | _ -> [] in
-        Ok (Some (pairs (member "upstream")))
+        let untracked = match member "untracked" with `List l -> List.filter_map (function `String s -> Some s | _ -> None) l | _ -> [] in
+        Ok
+          (Some
+             {
+               upstream = pairs (member "upstream");
+               untracked;
+               untracked_truncated = member "untrackedTruncated" = `Bool true;
+             })
 
 (** Load a git bundle into the sandbox: only its upstream refs change; the
     first import creates the repository, on branch [start]. *)
@@ -258,15 +272,20 @@ let import c ~fs id ~branch ?start bundle =
 
 (** The work on [ref_] since [base], as a bundle written to [file];
     [commit_dirty] commits what is not yet (with [message]) when HEAD is on
-    [ref_]. [Error (reason, message)]: reason "turn_in_progress",
+    [ref_]: [`Tracked] the tracked files' changes only, [`All] untracked
+    files too. [Error (reason, message)]: reason "turn_in_progress",
     "not_on_ref", "nothing_to_export", "not_running", … *)
-let export c ~fs id ~ref_ ?base ?(commit_dirty = false) ?(message = "") file =
+let export c ~fs id ~ref_ ?base ?(commit_dirty = `No) ?(message = "") file =
   let q k v = k ^ "=" ^ Uri.pct_encode ~component:`Query_value v in
   let query =
     String.concat "&"
       ([ q "ref" ref_ ]
       @ (match base with Some b -> [ q "base" b ] | None -> [])
-      @ if commit_dirty then [ "commitDirty=1"; q "message" message ] else [])
+      @
+      match commit_dirty with
+      | `No -> []
+      | `Tracked -> [ "commitDirty=tracked"; q "message" message ]
+      | `All -> [ "commitDirty=all"; q "message" message ])
   in
   match request_file c `GET ~download:(fs, file) ("/v1/sandboxes/" ^ enc id ^ "/export?" ^ query) with
   | Error e -> Error ("unreachable", e)

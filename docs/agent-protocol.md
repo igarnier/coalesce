@@ -84,8 +84,11 @@ working on a subtask, create its branch from the base branch
 (`git switch -c coalesce/<id> upstream/<base>`), or from the branch of a
 task it depends on. Commit your work on the task's branch, then use
 `complete` (for a subtask, with its id) when the acceptance criteria hold.
-The host then exports that branch, checks it and pushes it for review;
-what is left uncommitted on the checked-out branch is committed for you.
+The host then exports that branch, checks it and pushes it for review.
+Changes to tracked files left uncommitted on the checked-out branch are
+committed for you, but new files are not: commit the new files you mean to
+keep, and remove your scratch files before `complete`. Files you leave
+untracked are not pushed; the reviewer sees their names.
 Never rewrite commits once their task is complete: corrections are new
 commits. You have no credential to push or merge, and need none. Record
 follow-ups as subtasks, not in prose. If you cannot finish (missing
