@@ -18,7 +18,13 @@ type update =
     answer is [Some optionId] or [None] (cancelled). *)
 type option_ = { option_id : string; kind : string; name : string }
 
-type permission = { title : string; options : option_ list }
+type permission = {
+  title : string;
+  options : option_ list;
+  request_id : string;
+      (** the request's JSON-RPC id, as JSON text: the same when a relay sends
+          the request again *)
+}
 
 type t = {
   transmit : json -> unit;
@@ -100,7 +106,7 @@ let handle_permission t id params =
     | _ -> []
   in
   let outcome =
-    match t.on_permission ~session { title; options } with
+    match t.on_permission ~session { title; options; request_id = Yojson.Safe.to_string id } with
     | Some option_id -> `Assoc [ ("outcome", `String "selected"); ("optionId", `String option_id) ]
     | None -> `Assoc [ ("outcome", `String "cancelled") ]
   in

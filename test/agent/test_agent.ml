@@ -304,10 +304,12 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
 let run_host ~sw ~client config stop =
   let server, _ = !last_server in
+  (* As the CLI does: stopping cancels the host's whole switch (every fiber
+     on it), then its lease is released. *)
   Eio.Fiber.fork ~sw (fun () ->
-      Eio.Switch.run @@ fun hsw ->
       Eio.Fiber.first
         (fun () ->
+          Eio.Switch.run @@ fun hsw ->
           Coalesce_agent.Host.run ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () -> Eio.Promise.await stop))
@@ -496,6 +498,9 @@ type relay_agent = {
   mutable seq : int;
   mutable epoch : int;
   mutable last_host : int;  (** within [epoch] *)
+  pending : (string, string) Hashtbl.t;
+      (** the agent's requests the host has not answered, by id: sent again
+          on every attach, as abscind's relay does *)
 }
 
 let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f =
@@ -566,6 +571,7 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
             seq = 0;
             epoch = 0;
             last_host = 0;
+            pending = Hashtbl.create 4;
           }
         in
         Hashtbl.replace agents id a;
@@ -580,13 +586,23 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
     in
     let j = Yojson.Safe.to_string in
     W.send_text ws (j (`Assoc [ ("hello", `Assoc [ ("channel", `String a.channel); ("lastHostSeq", `Int a.last_host) ]) ]));
+    let member k x = Yojson.Safe.Util.member k x in
+    Hashtbl.iter
+      (fun _ line ->
+        a.seq <- a.seq + 1;
+        W.send_text ws (j (`Assoc [ ("seq", `Int a.seq); ("msg", Yojson.Safe.from_string line) ])))
+      a.pending;
     Eio.Fiber.first
       (fun () ->
         let rec out () =
           match Eio.Stream.take a.lines with
           | Some line ->
               a.seq <- a.seq + 1;
-              W.send_text ws (j (`Assoc [ ("seq", `Int a.seq); ("msg", Yojson.Safe.from_string line) ]));
+              let msg = Yojson.Safe.from_string line in
+              (match (member "id" msg, member "method" msg) with
+              | `Null, _ | _, `Null -> ()
+              | id, _ -> Hashtbl.replace a.pending (j id) line);
+              W.send_text ws (j (`Assoc [ ("seq", `Int a.seq); ("msg", msg) ]));
               out ()
           | None ->
               W.send_text ws (j (`Assoc [ ("exit", `Assoc [ ("status", `Assoc [ ("exitCode", `Int 0) ]) ]) ]));
@@ -601,6 +617,10 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
               (match (Yojson.Safe.Util.member "seq" f, Yojson.Safe.Util.member "msg" f) with
               | `Int n, (`Assoc _ as msg) when n > a.last_host ->
                   a.last_host <- n;
+                  (* An answer to one of the agent's requests. *)
+                  (match (member "id" msg, member "method" msg) with
+                  | (`Int _ | `String _) as id, `Null -> Hashtbl.remove a.pending (j id)
+                  | _ -> ());
                   Eio.Flow.copy_string (j msg ^ "\n") a.stdin
               | _ -> ());
               into ()
@@ -1010,6 +1030,49 @@ let test_host_slow_sandbox () =
   eventually "the slow one too, once its sandbox runs" (fun () -> asked slow);
   Eio.Promise.resolve stopper ()
 
+(* A host restarted while the agent waits for a permission answered on the
+   board: the relay sends the request again to the new host, which keeps
+   the sandbox (a turn of the earlier run is in flight, so it is not
+   suspended for the question waiting on ilias) and reuses the open
+   question instead of asking twice. *)
+let test_host_restart_in_permission () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. }; repo = None }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let id = "abscind-demo-" ^ Id.to_string a in
+  eventually "the agent's question" (fun () -> has "begin");
+  eventually "suspended while it waits" (fun () -> List.mem ("DELETE " ^ id ^ " keep") fake.calls);
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  let permission_questions () =
+    List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
+  in
+  eventually "the permission question" (fun () -> permission_questions () = 1);
+  (* The host goes while the agent waits for the answer; another comes. *)
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  let suspensions () = List.length (List.filter (( = ) ("DELETE " ^ id ^ " keep")) fake.calls) in
+  let before = suspensions () in
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  let online () = List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle bob && p.online) (ok (C.presence admin)) in
+  eventually "the new host up" online;
+  (* Long enough for its reconciler's passes and its attach. *)
+  Eio.Time.sleep (clock ()) 4.;
+  Alcotest.(check bool) "its sandbox still there" true (List.mem_assoc ("demo/" ^ Id.to_string a) fake.sandboxes);
+  Alcotest.(check int) "not suspended mid-turn" before (suspensions ());
+  Alcotest.(check int) "not asked twice" 1 (permission_questions ());
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "completed" (fun () -> status admin a = "done");
+  Alcotest.(check int) "still not suspended" before (suspensions ());
+  Eio.Promise.resolve stopper2 ()
+
 (* A host restarted in the middle of a turn (SPEC §10.4, Sessions in
    sandboxes): the new host finds the session still live in the same agent
    (no session/load, no new session), sends no prompt while the turn runs,
@@ -1311,6 +1374,7 @@ let () =
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
           Alcotest.test_case "the code in, following main" `Quick test_host_code;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
+          Alcotest.test_case "restart while a permission waits" `Quick test_host_restart_in_permission;
         ] );
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

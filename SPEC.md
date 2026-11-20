@@ -1295,7 +1295,16 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     still holds its session: it is registered as it is, without
     `session/load` or a new session.
   - If its prompt was in flight, nothing is prompted, and the sandbox is
-    not suspended, until that turn ends. The end comes as the response to
+    not suspended, until that turn ends. This holds from the host's start,
+    before it has even attached. Otherwise a permission question of that
+    turn, waiting on the sponsor, would get the sandbox suspended and the
+    agent killed mid-turn.
+  - **A permission request the relay sends again** (same JSON-RPC id,
+    recorded in the state file when its question was asked) does not get
+    a second question. If the question is still open, the host waits for
+    the answer there. If it was already answered by one of its choices,
+    that answer is used. A new request, with another id, always gets its
+    own question, even with the same choices. The end comes as the response to
     the earlier host's prompt, an id of an earlier epoch, which the relay
     delivers to the new host. It also ends if the agent goes, or after 30
     minutes.

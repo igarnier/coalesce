@@ -37,6 +37,9 @@ type agent_state = {
   session : string;
   prompt : string option;
   acks : string list;  (** the notifications the prompt in flight delivers *)
+  permission : string option;
+      (** the request id of the permission question last asked: a request
+          with this id is the same one, sent again *)
 }
 
 type config = {
@@ -153,7 +156,7 @@ let load_state file =
                     | _ -> [])
                 | _ -> []
               in
-              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks }
+              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = str "permission" }
           | _ -> ())
         tasks
   | _ -> ()
@@ -172,7 +175,8 @@ let save_state t =
                  `Assoc
                    ([ ("channel", `String a.channel); ("session", `String a.session) ]
                    @ (match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> [])
-                   @ if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ]) )
+                   @ (if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ])
+                   @ match a.permission with Some p -> [ ("permission", `String p) ] | None -> []) )
                :: acc)
              t.state [])
       in
@@ -436,7 +440,7 @@ let register t link task sid ~transcript =
      channel stays recorded. *)
   set_state t task (function
     | Some a when a.channel = link.conn && a.session = sid -> Some a
-    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = [] });
+    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None });
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
@@ -798,13 +802,70 @@ let ask_permission ?task t ~key (p : Acp.permission) =
           in
           let promise, resolver = Eio.Promise.create () in
           Hashtbl.replace t.pending s.task resolver;
-          match C.post ~choices t.client t.config.project (Entry.Task s.task) Question body with
+          (* The same request again (a relay resends the agent's unanswered
+             requests to a new host): the question asked for it is still
+             open, with the same choices; it is answered there, not asked
+             twice. *)
+          (* The same request again (same id, recorded when it was asked)? *)
+          let resent =
+            match Hashtbl.find_opt t.state s.task with Some a -> a.permission = Some p.request_id | None -> false
+          in
+          let already_open =
+            resent
+            &&
+            match C.task t.client t.config.project s.task with
+            | Ok v -> (
+                match v.task.waiting with
+                | Some w -> Handle.equal w.by t.me.handle && w.turn = Task.On && w.choices = choices
+                | None -> false)
+            | Error _ -> false
+          in
+          (* Or it was already answered, before this host got the request
+             again: the latest such question of ours, closed by a choice. *)
+          let answered_before =
+            if already_open || not resent then None
+            else
+              match C.entries t.client t.config.project (Entry.Task s.task) with
+              | Error _ -> None
+              | Ok entries -> (
+                  let rec after_ours = function
+                    | [] -> None
+                    | (e : Entry.t) :: rest ->
+                        if e.kind = Question && Handle.equal e.author t.me.handle && e.choices = choices then
+                          match after_ours rest with Some _ as later -> later | None -> Some rest
+                        else after_ours rest
+                  in
+                  match after_ours entries with
+                  | None -> None
+                  | Some later ->
+                      let norm x = String.lowercase_ascii (String.trim x) in
+                      List.find_map
+                        (fun (e : Entry.t) ->
+                          if (not (Handle.equal e.author t.me.handle)) && e.kind = Message
+                             && List.exists (fun c -> norm c = norm e.body) choices
+                          then Some e.body
+                          else None)
+                        later)
+          in
+          match answered_before with
+          | Some answer ->
+              Hashtbl.remove t.pending s.task;
+              t.log (Printf.sprintf "%s: permission already answered: %s" (Id.to_string s.task) answer);
+              let norm x = String.lowercase_ascii (String.trim x) in
+              (match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
+              | Some ((_, o) : string * Acp.option_) -> Some o.option_id
+              | None -> reject ())
+          | None ->
+          set_state t s.task (Option.map (fun a -> { a with permission = Some p.request_id }));
+          match if already_open then Ok () else Result.map ignore (C.post ~choices t.client t.config.project (Entry.Task s.task) Question body) with
           | Error e ->
               Hashtbl.remove t.pending s.task;
               t.log (Format.asprintf "permission question: %a" C.pp_error e);
               reject ()
           | Ok _ -> (
-              t.log (Printf.sprintf "%s: permission asked: %s" (Id.to_string s.task) p.title);
+              t.log
+                (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
+                   (if already_open then "still asked" else "asked") p.title);
               match Eio.Promise.await promise with
               | None -> None
               | Some (answer, closed) -> (
@@ -1012,7 +1073,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
           (* By workstream root: a session of the workstream in a turn, or open. *)
           let on_root r f = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some r && f s)) sessions false in
           Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
-            ~busy:(fun r -> on_root r (fun s -> Hashtbl.mem t.busy s.task))
+            ~busy:(fun r ->
+              on_root r (fun s -> Hashtbl.mem t.busy s.task)
+              (* A turn an earlier run left running there (its state
+                 file): the agent is in it, perhaps waiting for a
+                 permission, before this run has even attached. *)
+              || Hashtbl.fold (fun _ (task, p, _) acc -> acc || (Id.equal task r && not (Eio.Promise.is_resolved p))) t.stale false)
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~wake ~sw ~clock ~client
             ~control:sb.control spec;
