@@ -93,6 +93,9 @@ type t = {
       (** turns an earlier run of the host started and did not see end, by
           prompt id: resolved when their response comes (as stale) *)
   mutable poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
+  mutable export_done : session -> unit;
+      (** with sandboxes, after each turn: export and push the work of the
+          session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
   in_flight : (string, Notification.t) Hashtbl.t;  (** notifications being delivered *)
@@ -222,6 +225,7 @@ let protocol t task =
   let body =
     match Str_split.after_rule text with Some b -> b | None -> text
   in
+  let body = Str_split.variant ~keep:(if t.config.sandboxes <> None then "sandbox" else "local") body in
   let sponsor = match t.me.sponsor with Some s -> Handle.to_string s | None -> "your sponsor" in
   List.fold_left
     (fun s (k, v) -> Str_split.replace_all s ~sub:("{{" ^ k ^ "}}") ~by:v)
@@ -284,13 +288,7 @@ let save_transcript t s =
     head from the task and say how to merge it. *)
 let integrate t s (v : Task_view.t) =
   match (t.config.sandboxes, t.config.repo) with
-  | Some _, _ ->
-      (* Exporting the work from the sandbox's volume is not done yet
-         (task 7ger9fg9). *)
-      ignore
-        (errors t "note"
-           (C.post t.client t.config.project (Entry.Task s.task) Note
-              "The work is in the sandbox's workspace volume, which is kept; exporting it is not implemented yet."))
+  | Some _, _ -> (* Exported and pushed after the turn (export_done). *) ()
   | None, None -> ()
   | None, Some repo -> (
       let dir = worktree t s.task and me = Handle.to_string t.me.handle in
@@ -368,6 +366,7 @@ let run_session t s =
     Hashtbl.remove t.busy s.task;
     set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     save_transcript t s;
+    t.export_done s;
     ack t acks;
     List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
     (* The agent completing its task notifies nobody it would hear from:
@@ -405,6 +404,7 @@ let run_session t s =
       Hashtbl.remove t.busy s.task;
       set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
       save_transcript t s;
+      t.export_done s;
       let finished =
         match errors t "task" (C.task t.client t.config.project s.task) with
         | Some v when v.effective_status = Eff.Done ->
@@ -871,6 +871,7 @@ let run ?(log = default_log) ~sw ~net ~fs ~process_mgr ~clock ~client ~server co
       state = (match config.sandboxes with Some sb -> load_state sb.state_file | None -> Hashtbl.create 1);
       stale = Hashtbl.create 4;
       poke = ignore;
+      export_done = ignore;
       sessions;
       by_sid;
       in_flight = Hashtbl.create 16;
@@ -1076,6 +1077,81 @@ let run ?(log = default_log) ~sw ~net ~fs ~process_mgr ~clock ~client ~server co
             | Ok `Up_to_date -> ()
             | Error e -> log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e))
       in
+      (* A done task's work out: export coalesce/<task> from the sandbox,
+         check it, fetch it into the mirror and push it; then link it from
+         the task and say so. The task's field [export] records it (the
+         head pushed, or why there is nothing), so that each task is
+         exported once. *)
+      let export_task c ~root ~sandbox (v : Task_view.t) =
+        let id = Id.to_string v.task.id in
+        let ref_ = "coalesce/" ^ id in
+        let mark value = ignore (errors t "export field" (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ ("export", value) ] })) in
+        let note body = ignore (errors t "note" (C.post client config.project (Entry.Task v.task.id) Note body)) in
+        let file = Code.temp c in
+        let finally () = try Sys.remove file with Sys_error _ -> () in
+        Fun.protect ~finally @@ fun () ->
+        let base = match Sandbox.git_status sb.control sandbox with Ok (Some up) -> List.assoc_opt c.branch up | _ -> None in
+        let message = Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title id in
+        let export commit_dirty = Sandbox.export sb.control ~fs sandbox ~ref_ ?base ~commit_dirty ~message file in
+        let exported = match export true with Error ("not_on_ref", _) -> export false | r -> r in
+        match exported with
+        | Error ("turn_in_progress", _) -> () (* after the turn running in the workstream *)
+        | Error ("nothing_to_export", _) ->
+            mark "none";
+            note (Printf.sprintf "No work to push: branch %s has no commits over %s." ref_ c.branch)
+        | Error (("not_running" | "unreachable"), e) -> log (Printf.sprintf "%s: export: %s" id e)
+        | Error (_, e) ->
+            mark "failed";
+            note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ e)
+        | Ok () -> (
+            match Code.receive c ~ref_ file with
+            | Error e ->
+                mark "failed";
+                note (Printf.sprintf "**Push failed** for branch %s: %s" ref_ e)
+            | Ok (sha, n) ->
+                let short = String.sub sha 0 (min 12 (String.length sha)) in
+                let link = { Task.rel = Task.Commit; target = ref_ ^ "@" ^ short } in
+                let links =
+                  List.filter
+                    (fun (l : Task.link) -> l.rel <> Task.Commit || not (String.starts_with ~prefix:(ref_ ^ "@") l.target))
+                    v.task.links
+                in
+                ignore
+                  (errors t "link the work"
+                     (C.edit_task client config.project v.task.id
+                        { Op.empty_patch with links = Some (links @ [ link ]); set_fields = [ ("export", short) ] }));
+                note
+                  (Printf.sprintf
+                     "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD"
+                     ref_ n (if n = 1 then "" else "s") c.branch short c.url c.url ref_ c.branch);
+                log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root)))
+      in
+      t.export_done <-
+        (fun s ->
+          match (s.link.root, get_code ()) with
+          | Some root, Some c -> (
+              match Sandbox.list sb.control ~labels:(labels root) with
+              | Ok (r :: _) when r.state = "running" ->
+                  (* The workstream's done tasks not exported yet: below the
+                     root (itself included), the principal's. *)
+                  let vs = views () in
+                  let rec under id =
+                    Id.equal id root
+                    || match Id.Map.find_opt id vs with Some { task = { parent = Some p; _ }; _ } -> under p | _ -> false
+                  in
+                  Id.Map.iter
+                    (fun id (v : Task_view.t) ->
+                      if
+                        Handle.equal v.task.owner me.handle
+                        && v.effective_status = Eff.Done
+                        && (not (Task.String_map.mem "export" v.task.fields))
+                        && under id
+                      then (
+                        ignore (Code.fetch c);
+                        export_task c ~root ~sandbox:r.id v))
+                    vs
+              | _ -> ())
+          | _ -> ());
       (* The base branch moving: the live sandboxes follow (only their
          upstream refs; the agent's work is never touched). *)
       Eio.Fiber.fork_daemon ~sw (fun () ->

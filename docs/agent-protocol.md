@@ -56,6 +56,7 @@ of yours, takes over:
 - `handoff`: before you stop without finishing, a summary that can be
   read on its own: *State*, *Next steps*, *Pitfalls*.
 
+<!-- local -->
 **Files.** Code goes in your git worktree. To give people a document on
 the task itself (a report, a design note, a diagram's source), attach it
 with `put_artifact`. `list_artifacts` and `get_artifact` read attached
@@ -69,6 +70,28 @@ along the way; never push or merge. Record follow-ups as subtasks, not in
 prose. If you cannot finish (missing access, conflicting requirements,
 out of scope), use `ask` or post a `handoff`, and say so plainly. Never
 complete a task that is not done.
+<!-- sandbox -->
+**Files.** The code is in `/workspace`, a git repository. The project's
+base branch is under `upstream/` (`git branch -r`), as the host last
+fetched it; it may move while you work. To give people a document on the
+task itself (a report, a design note, a diagram's source), attach it with
+`put_artifact`. `list_artifacts` and `get_artifact` read attached files,
+on any task.
+
+**Finishing.** Each task's work goes on its own branch,
+`coalesce/<task id>`. {{TASK}}'s is checked out when you start. Before
+working on a subtask, create its branch from the base branch
+(`git switch -c coalesce/<id> upstream/<base>`), or from the branch of a
+task it depends on. Commit your work on the task's branch, then use
+`complete` (for a subtask, with its id) when the acceptance criteria hold.
+The host then exports that branch, checks it and pushes it for review;
+what is left uncommitted on the checked-out branch is committed for you.
+Never rewrite commits once their task is complete: corrections are new
+commits. You have no credential to push or merge, and need none. Record
+follow-ups as subtasks, not in prose. If you cannot finish (missing
+access, conflicting requirements, out of scope), use `ask` or post a
+`handoff`, and say so plainly. Never complete a task that is not done.
+<!-- end -->
 
 **Stopping.** If a prompt tells you the task was cancelled or reassigned,
 post a short `handoff` and stop working on it.

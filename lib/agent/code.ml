@@ -71,3 +71,28 @@ let seed t ~(import : branch:string -> ?start:string -> string -> (unit, string)
       in
       (try Sys.remove file with Sys_error _ -> ());
       Result.map (fun () -> if upstream = None then `Created else `Updated) r
+
+(** Take a bundle a sandbox exported for branch [ref_] (e.g.
+    coalesce/<task>), and push it: [git bundle verify] in the mirror (its
+    prerequisites, commits the host gave, must be there), its only head must
+    be refs/heads/[ref_], then a fetch into the mirror (not forced: the
+    agent never rewrites what it exported) and a push to the repository
+    (not forced either). The branch's new tip, and how many commits it has
+    over the base branch. *)
+let receive t ~ref_ file =
+  let full = "refs/heads/" ^ ref_ in
+  let* _ = Result.map_error (fun e -> "the bundle does not check out: " ^ e) (git t [ "bundle"; "verify"; "--quiet"; file ]) in
+  let* heads = git t [ "bundle"; "list-heads"; file ] in
+  let heads =
+    String.split_on_char '\n' heads
+    |> List.filter_map (fun l -> match String.split_on_char ' ' (String.trim l) with [ _; r ] -> Some r | _ -> None)
+  in
+  let* () =
+    if heads = [ full ] then Ok ()
+    else Error (Printf.sprintf "the bundle carries %s, not only %s" (String.concat ", " heads) full)
+  in
+  let* _ = Result.map_error (fun e -> "fetching it: " ^ e) (git t [ "fetch"; "--quiet"; file; full ^ ":" ^ full ]) in
+  let* _ = Result.map_error (fun e -> "pushing it: " ^ e) (git t [ "push"; "--quiet"; "origin"; full ^ ":" ^ full ]) in
+  let* sha = tip ~branch:ref_ t in
+  let* count = git t [ "rev-list"; "--count"; t.branch ^ ".." ^ full ] in
+  Ok (sha, Option.value (int_of_string_opt (String.trim count)) ~default:0)

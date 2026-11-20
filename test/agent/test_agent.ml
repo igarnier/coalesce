@@ -668,6 +668,38 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
           let start = Option.value (Uri.get_query_param uri "start") ~default:branch in
           fake.calls <- ("IMPORT " ^ id) :: fake.calls;
           if import id ~branch ~start file then respond 200 (Some (`Assoc [])) else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
+      | `GET, [ "v1"; "sandboxes"; id; "export" ] when workspaces <> None -> (
+          let dir = ws id and q = Filename.quote in
+          let p k = Uri.get_query_param uri k in
+          let ref_ = Option.value (p "ref") ~default:"" in
+          let head =
+            let f = Filename.temp_file "head" "" in
+            ignore (Sys.command (Printf.sprintf "git -C %s symbolic-ref --short HEAD > %s 2>/dev/null" (q dir) (q f)));
+            String.trim (In_channel.with_open_bin f In_channel.input_all)
+          in
+          fake.calls <- ("EXPORT " ^ id ^ " " ^ ref_) :: fake.calls;
+          let dirty = p "commitDirty" = Some "1" in
+          if dirty && head <> ref_ then respond 409 (Some (`Assoc [ ("reason", `String "not_on_ref") ]))
+          else begin
+            if dirty then begin
+              ignore (sh (Printf.sprintf "git -C %s add -A" (q dir)));
+              if not (sh (Printf.sprintf "git -C %s diff --cached --quiet" (q dir))) then
+                ignore
+                  (sh
+                     (Printf.sprintf "git -C %s -c user.name=bob -c user.email=bob@coalesce commit -q -m %s" (q dir)
+                        (q (Option.value (p "message") ~default:"wip"))))
+            end;
+            let file = Filename.temp_file "export" ".bundle" in
+            let range = match p "base" with Some b -> b ^ ".." ^ ref_ | None -> ref_ in
+            let err = Filename.temp_file "err" "" in
+            if Sys.command (Printf.sprintf "git -C %s bundle create -q %s %s 2> %s" (q dir) (q file) (q range) (q err)) = 0 then
+              `Response
+                (Cohttp_eio.Server.respond_string ~status:`OK
+                   ~body:(In_channel.with_open_bin file In_channel.input_all) ())
+            else if contains (In_channel.with_open_bin err In_channel.input_all) "empty bundle" then
+              respond 409 (Some (`Assoc [ ("reason", `String "nothing_to_export") ]))
+            else respond 400 (Some (`Assoc [ ("reason", `String "git"); ("error", `String "bad ref") ]))
+          end)
       | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None -> (
           match Http.Header.get (Http.Request.headers req) "sec-websocket-key" with
           | None -> respond 426 None
@@ -916,8 +948,23 @@ let test_host_code () =
   commit "moved again";
   eventually "followed while running" (fun () -> upstream () = tip ());
   Alcotest.(check string) "the agent's branch untouched" head_before (head ());
+  (* The agent's work, as it would leave it: a commit on its branch, and a
+     file not committed yet. Once the task is done, both are exported,
+     checked and pushed to the repository, on coalesce/<task>. *)
+  sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
+  sh (Printf.sprintf "cd %s && echo done > NOTES" (q dir));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "done" (fun () -> status admin a = "done");
+  let branch = "coalesce/" ^ Id.to_string a in
+  eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
+  let files = out (Printf.sprintf "git -C %s ls-tree --name-only refs/heads/%s" (q origin) branch) in
+  Alcotest.(check bool) "the committed work and the rest" true (contains files "colour" && contains files "NOTES");
+  Alcotest.(check bool) "the task's trailer" true
+    (contains (out (Printf.sprintf "git -C %s log -1 --format=%%B refs/heads/%s" (q origin) branch)) ("Coalesce-Task: " ^ Id.to_string a));
+  let v = task admin a in
+  Alcotest.(check bool) "linked" true
+    (List.exists (fun (l : Task.link) -> l.rel = Task.Commit && String.starts_with ~prefix:(branch ^ "@") l.target) v.task.links);
+  Alcotest.(check bool) "said so" true (entries_with admin a ~sub:"The work is pushed" <> []);
   Eio.Promise.resolve stopper ()
 
 (* A host restarted in the middle of a turn (SPEC §10.4, Sessions in

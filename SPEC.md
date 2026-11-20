@@ -1269,8 +1269,32 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - **Following:** every 120 seconds the host fetches the mirror, and the
     live sandboxes' `upstream/<base>` follow. An import only changes
     upstream refs, never the agent's branches or working tree.
-  - **Not yet:** telling the agent that upstream moved; exporting and
-    pushing a done task's branch (task 7ger9fg9).
+- **Code out:** each task's work goes on its own branch,
+  `coalesce/<task>`. The agent instructions' sandbox variant says so:
+  create a subtask's branch from `upstream/<base>` or from a prerequisite's
+  branch, commit before `complete`, and never rewrite completed work.
+
+  After each turn, the host takes every done task of the workstream (the
+  principal's, at or below its root) that has no `export` field yet:
+  1. It exports `<upstream base>..coalesce/<task>` (abscind A3), committing
+     what is left uncommitted when HEAD is on that branch. The commit
+     message is the task's title plus a `Coalesce-Task:` trailer, under
+     the agent's identity.
+  2. In the mirror, it checks the bundle: `git bundle verify` (its
+     prerequisites are commits the host gave), and its only head must be
+     `refs/heads/coalesce/<task>`.
+  3. It fetches the bundle into the mirror and pushes the branch to the
+     repository, neither forced.
+  4. It links `coalesce/<task>@<sha>` from the task (`commit`), sets the
+     field `export` to that head, and posts a note on how to review it.
+
+  Other outcomes:
+  - *nothing to export*: `export = none`, and a note;
+  - a failure: `export = failed`, and a note with the error;
+  - a turn in progress: tried again after the next turn.
+
+  Opening pull requests and following reviews come later.
+- **Not yet:** telling the agent that upstream moved.
 
 ### 10.5 MCP toolset
 
