@@ -3,7 +3,9 @@
 
    - blocks: paragraphs (blank-line separated; single newlines are line
      breaks), headings (#…), bullet lists (dash or star), numbered lists (1.),
-     fenced code blocks (```), quotes (>);
+     fenced code blocks (```), quotes (>), tables (GitHub's: a header row,
+     a delimiter row of dashes with optional colons for alignment, body
+     rows; cells split on unescaped pipes outside `code`);
    - inline: `code`, **bold**, *italic* or _italic_, [text](url), bare
      http(s) URLs; the rest goes through [text] (task-id links).
 
@@ -151,6 +153,8 @@ type block =
   | Code of string list
   | List of bool * string list list  (** ordered?, items (their lines) *)
   | Quote of string list
+  | Table of [ `Left | `Center | `Right | `None ] list * string list * string list list
+      (** alignments, header cells, body rows *)
 
 let leading_spaces l =
   let n = String.length l in
@@ -186,6 +190,59 @@ let quote_line l =
     Some (String.sub t 1 (String.length t - 1) |> fun s -> if String.starts_with ~prefix:" " s then String.sub s 1 (String.length s - 1) else s)
   else None
 
+(* A table row's cells: outer pipes dropped, split on pipes that are
+   neither escaped (\|) nor inside `code`. *)
+let cells l =
+  let t = String.trim l in
+  if not (String.contains t '|') then None
+  else
+    let b = Buffer.create 32 and out = ref [] and code = ref false in
+    let n = String.length t in
+    let i = ref 0 in
+    while !i < n do
+      (match t.[!i] with
+      | '\\' when !i + 1 < n && t.[!i + 1] = '|' ->
+          Buffer.add_char b '|';
+          incr i
+      | '`' ->
+          code := not !code;
+          Buffer.add_char b '`'
+      | '|' when not !code ->
+          out := String.trim (Buffer.contents b) :: !out;
+          Buffer.clear b
+      | c -> Buffer.add_char b c);
+      incr i
+    done;
+    out := String.trim (Buffer.contents b) :: !out;
+    let l = List.rev !out in
+    (* A leading or trailing pipe leaves an empty cell at that end. *)
+    let l = match l with "" :: rest when String.starts_with ~prefix:"|" t -> rest | l -> l in
+    let l = match List.rev l with "" :: rest when String.ends_with ~suffix:"|" t -> List.rev rest | _ -> l in
+    Some l
+
+(* The delimiter row under a table's header: its columns' alignments. *)
+let delimiter l =
+  match cells l with
+  | Some cs when cs <> [] ->
+      let align c =
+        let n = String.length c in
+        if n = 0 then None
+        else
+          let left = c.[0] = ':' and right = c.[n - 1] = ':' in
+          let body = String.sub c (if left then 1 else 0) (n - (if left then 1 else 0) - if right && n > 1 then 1 else 0) in
+          if body <> "" && String.for_all (( = ) '-') body then
+            Some (match (left, right) with true, true -> `Center | true, false -> `Left | false, true -> `Right | _ -> `None)
+          else None
+      in
+      let aligns = List.map align cs in
+      if List.for_all Option.is_some aligns then Some (List.map Option.get aligns) else None
+  | _ -> None
+
+let table_start = function
+  | h :: d :: _ -> (
+      match (cells h, delimiter d) with Some hs, Some aligns -> List.length hs = List.length aligns | _ -> false)
+  | _ -> false
+
 let starts_block l = item l <> None || heading l <> None || is_fence l || quote_line l <> None
 
 let rec blocks acc = function
@@ -199,6 +256,19 @@ let rec blocks acc = function
       in
       let lines, rest = code [] rest in
       blocks (Code lines :: acc) rest
+  | (h :: d :: rest) as lines when table_start lines ->
+      let header = Option.get (cells h) and aligns = Option.get (delimiter d) in
+      let width = List.length aligns in
+      (* Body rows: as many cells as the header (missing ones empty, extra
+         ones dropped). *)
+      let fit row = List.filteri (fun i _ -> i < width) (row @ List.init (max 0 (width - List.length row)) (fun _ -> "")) in
+      let rec take rows = function
+        | x :: xs when (not (is_blank x)) && String.contains x '|' && not (starts_block x) -> (
+            match cells x with Some cs -> take (fit cs :: rows) xs | None -> (List.rev rows, x :: xs))
+        | xs -> (List.rev rows, xs)
+      in
+      let body, rest = take [] rest in
+      blocks (Table (aligns, header, body) :: acc) rest
   | l :: rest when heading l <> None ->
       let h, t = Option.get (heading l) in
       blocks (Heading (h, t) :: acc) rest
@@ -227,7 +297,7 @@ let rec blocks acc = function
       blocks (List (ordered, items) :: acc) rest
   | lines ->
       let rec take p = function
-        | x :: xs when (not (is_blank x)) && (p = [] || not (starts_block x)) -> take (x :: p) xs
+        | x :: xs when (not (is_blank x)) && (p = [] || not (starts_block x || table_start (x :: xs))) -> take (x :: p) xs
         | xs -> (List.rev p, xs)
       in
       let p, rest = take [] lines in
@@ -244,5 +314,16 @@ let render ~text s =
       | Code ls -> Vdom.elt "pre" [ Vdom.elt "code" [ Vdom.text (String.concat "\n" ls) ] ]
       | Quote ls -> Vdom.elt "blockquote" (inl ls)
       | List (ordered, items) ->
-          Vdom.elt (if ordered then "ol" else "ul") (List.map (fun it -> Vdom.elt "li" (inl it)) items))
+          Vdom.elt (if ordered then "ol" else "ul") (List.map (fun it -> Vdom.elt "li" (inl it)) items)
+      | Table (aligns, header, body) ->
+          let cell tag align c =
+            let a = match align with `Left -> [ Vdom.style "text-align" "left" ] | `Center -> [ Vdom.style "text-align" "center" ] | `Right -> [ Vdom.style "text-align" "right" ] | `None -> [] in
+            Vdom.elt tag ~a (inl [ c ])
+          in
+          let row tag cs = Vdom.elt "tr" (List.map2 (cell tag) aligns cs) in
+          Vdom.div ~a:[ Vdom.class_ "md-table" ]
+            [
+              Vdom.elt "table"
+                [ Vdom.elt "thead" [ row "th" header ]; Vdom.elt "tbody" (List.map (row "td") body) ];
+            ])
     (blocks [] lines)

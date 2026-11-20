@@ -871,6 +871,14 @@ let test_markdown () =
     {|<p><a href="https://x.org/a" rel="noopener noreferrer" target="_blank">site</a> and <a href="https://y.org/b" rel="noopener noreferrer" target="_blank">https://y.org/b</a>.</p>|}
     "[site](https://x.org/a) and https://y.org/b.";
   check "unsafe link stays text" "<p>[x](javascript:alert(1))</p>" "[x](javascript:alert(1))";
+  (* Tables (GitHub's): alignment, inline markup in cells, escaped and
+     code pipes, short rows padded; the paragraph before ends at the table. *)
+  check "table"
+    ({|<p>Results:</p><div class="md-table"><table><thead><tr><th style="text-align:left">Name</th><th style="text-align:right">Count</th><th>Note</th></tr></thead>|}
+    ^ {|<tbody><tr><td style="text-align:left"><strong>a</strong></td><td style="text-align:right">1</td><td>x | y</td></tr>|}
+    ^ {|<tr><td style="text-align:left"><code>b|c</code></td><td style="text-align:right">2</td><td/></tr></tbody></table></div><p>after</p>|})
+    "Results:\n| Name | Count | Note |\n|:-----|------:|------|\n| **a** | 1 | x \\| y |\n| `b|c` | 2 |\n\nafter";
+  check "a pipe in a paragraph is not a table" "<p>a | b</p>" "a | b";
   (* Markup in the source stays inside text nodes (wrapped in <t> here; the
      native to_html does not escape them, the browser's text nodes are inert). *)
   let marked s = String.concat "" (List.map Vdom.to_html (Markdown.render ~text:(fun t -> [ Vdom.elt "t" [ Vdom.text t ] ]) s)) in
