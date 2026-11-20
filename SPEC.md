@@ -290,7 +290,7 @@ the store.
   matter) and in the task's `waiting`, and offered as buttons by the web
   UI; any other reply keeps the discussion going.
 - **Fields:** `author`, `at`, `kind`, a markdown `body`, for a question its `choices`, and `resolves` when it closed the task's question.
-- **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6). Mentions are parsed when the entry is read and are not stored separately.
+- **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6), except in code: code spans (a run of backticks closed by a run of the same length, possibly across the lines of a paragraph), fenced code blocks (```` ``` ```` or `~~~`) and indented code blocks (four spaces, not continuing a paragraph), as in CommonMark. Mentions are parsed when the entry is read and are not stored separately.
 - **Append-only:** entries are immutable. To correct one, post a new entry.
 - **Order:** entries are ordered by `at`, then by filename. Discussion is one linear stream per task and one for the project. There are no replies or threads in v1.
 - **Timeline:** when a timeline is read, the server merges the entries with system events taken from the git history (status changes, edits, dependency changes) into a single chronological view.
@@ -1101,7 +1101,8 @@ instruction to work on it; questions and answers go through the board
   choices are the request's options (by name). Its body shows what the
   tool call would do: the full command when the request carries one
   (`toolCall.rawInput.command`, for shell tools), otherwise the tool call's
-  title, which Claude cuts short for long commands. The answer goes back to
+  title, which Claude cuts short for long commands, in a fenced code block
+  (so `dune build @runtest` mentions no one). The answer goes back to
   the agent as the option of that name (picking it closes the question);
   any other reply, a cancellation or the end of the session rejects, and
   the host then closes the question with a note (`resolve`), unless the

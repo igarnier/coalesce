@@ -761,6 +761,14 @@ let choice_labels (options : Acp.option_ list) =
          Hashtbl.replace used label ();
          (label, o))
 
+(** [s] as a fenced code block: a fence of backticks longer than any run
+    of backticks in [s] (at least three). *)
+let code_block s =
+  let longest = ref 0 and cur = ref 0 in
+  String.iter (fun c -> if c = '`' then (incr cur; longest := max !longest !cur) else cur := 0) s;
+  let fence = String.make (max 3 (!longest + 1)) '`' in
+  fence ^ "\n" ^ s ^ "\n" ^ fence
+
 (** A permission request from the session [sid] (SPEC §10.4): with [`Ask],
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
@@ -795,10 +803,12 @@ let ask_permission ?task t ~key (p : Acp.permission) =
           let choices = List.map fst labels in
           let long = List.filter (fun ((l, o) : string * Acp.option_) -> l <> o.name) labels in
           let body =
-            Printf.sprintf "The agent asks permission to run:\n\n    %s\n\nAnswer with one of the choices (anything else rejects).%s"
-              (* The full command when the request has it: Claude's title
-                 is a summary, cut short for long commands. *)
-              (String.concat "\n    " (String.split_on_char '\n' (Option.value p.command ~default:p.title)))
+            Printf.sprintf "The agent asks permission to run:\n\n%s\n\nAnswer with one of the choices (anything else rejects).%s"
+              (* The full command when the request has it (Claude's title
+                 is a summary, cut short for long commands), in a fenced
+                 block: rendered as code, and its "@..." are not mentions
+                 (which would address the question to them). *)
+              (code_block (Option.value p.command ~default:p.title))
               (String.concat ""
                  (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in
@@ -818,7 +828,12 @@ let ask_permission ?task t ~key (p : Acp.permission) =
             match C.task t.client t.config.project s.task with
             | Ok v -> (
                 match v.task.waiting with
-                | Some w -> Handle.equal w.by t.me.handle && w.turn = Task.On && w.choices = choices
+                | Some w ->
+                    (* Still asked of the sponsor: one asked of someone
+                       else (a mention in the command, before commands
+                       were fenced) is asked again, which replaces it. *)
+                    let of_sponsor = match t.me.sponsor with Some sp -> Handle.Set.mem sp w.on | None -> true in
+                    Handle.equal w.by t.me.handle && w.turn = Task.On && w.choices = choices && of_sponsor
                 | None -> false)
             | Error _ -> false
           in

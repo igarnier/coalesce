@@ -296,7 +296,7 @@ let () =
                 in
                 work ()
             | None -> ());
-            log "permission %s" (request_permission sid "git commit -m work");
+            log "permission %s" (request_permission sid "dune build @runtest && git commit -m work");
             (match Hashtbl.find_opt cwds sid with
             | Some dir -> (
                 try Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)

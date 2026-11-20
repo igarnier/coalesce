@@ -50,27 +50,85 @@ let is_word_char = function
   | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '.' | '-' | '@' | '/' -> true
   | _ -> false
 
-(** Handles mentioned as [@handle] in a markdown body, outside code spans and
-    code blocks (backtick-delimited). *)
-let mentions body =
-  let n = String.length body in
-  let rec scan i in_code acc =
+(* The leading spaces of [l] (a tab counts as four). *)
+let indent l =
+  let n = String.length l in
+  let rec go i w = if i < n && l.[i] = ' ' then go (i + 1) (w + 1) else if i < n && l.[i] = '\t' then go (i + 1) (w + 4) else w in
+  go 0 0
+
+(* A fence line (``` or ~~~, at most three spaces in): its character and
+   length. *)
+let fence l =
+  if indent l > 3 then None
+  else
+    let t = String.trim l in
+    let n = String.length t in
+    if n >= 3 && (t.[0] = '`' || t.[0] = '~') then (
+      let c = t.[0] in
+      let k = ref 0 in
+      while !k < n && t.[!k] = c do incr k done;
+      if !k >= 3 && not (c = '`' && String.contains (String.sub t !k (n - !k)) '`') then Some (c, !k) else None)
+    else None
+
+(* Mentions in a paragraph's text, outside code spans: a run of n backticks
+   opens a span closed by the next run of exactly n (CommonMark); an
+   unmatched run is literal. *)
+let line_mentions l acc =
+  let n = String.length l in
+  let run i = let j = ref i in while !j < n && l.[!j] = '`' do incr j done; !j - i in
+  (* The end of the span opened by a run of [k] at [i], if it closes. *)
+  let rec close i k =
+    if i >= n then None
+    else if l.[i] = '`' then
+      let r = run i in
+      if r = k then Some (i + r) else close (i + r) k
+    else close (i + 1) k
+  in
+  let rec scan i acc =
     if i >= n then acc
     else
-      match body.[i] with
-      | '`' -> scan (i + 1) (not in_code) acc
-      | '@' when (not in_code) && (i = 0 || not (is_word_char body.[i - 1])) ->
+      match l.[i] with
+      | '`' -> (
+          let k = run i in
+          match close (i + k) k with Some j -> scan j acc | None -> scan (i + k) acc)
+      | '@' when i = 0 || not (is_word_char l.[i - 1]) ->
           let j = ref (i + 1) in
-          while !j < n && Handle.is_handle_char body.[!j] do incr j done;
+          while !j < n && Handle.is_handle_char l.[!j] do incr j done;
           (* A trailing '-' is punctuation, not part of the handle. *)
           let k = ref !j in
-          while !k > i + 1 && body.[!k - 1] = '-' do decr k done;
+          while !k > i + 1 && l.[!k - 1] = '-' do decr k done;
           let acc =
-            match Handle.of_string (String.sub body (i + 1) (!k - i - 1)) with
-            | Ok h when !j >= n || body.[!j] <> '/' -> Handle.Set.add h acc
+            match Handle.of_string (String.sub l (i + 1) (!k - i - 1)) with
+            | Ok h when !j >= n || l.[!j] <> '/' -> Handle.Set.add h acc
             | _ -> acc
           in
-          scan !j in_code acc
-      | _ -> scan (i + 1) in_code acc
+          scan !j acc
+      | _ -> scan (i + 1) acc
   in
-  scan 0 false Handle.Set.empty
+  scan 0 acc
+
+(** Handles mentioned as [@handle] in a markdown body, outside code: code
+    spans (backtick runs), fenced code blocks (``` or ~~~) and indented
+    code blocks (four spaces, not continuing a paragraph). Code spans
+    may cross the lines of a paragraph. *)
+let mentions body =
+  (* [para]: the lines of the paragraph being read, latest first; code
+     spans may cross its lines. *)
+  let flush para acc = if para = [] then acc else line_mentions (String.concat "\n" (List.rev para)) acc in
+  let rec go lines ~fenced ~para acc =
+    match lines with
+    | [] -> flush para acc
+    | l :: rest -> (
+        match fenced with
+        | Some (c, k) ->
+            let closes = match fence l with Some (c', k') -> c' = c && k' >= k && String.trim l = String.make k' c | None -> false in
+            go rest ~fenced:(if closes then None else fenced) ~para:[] acc
+        | None ->
+            if String.trim l = "" then go rest ~fenced:None ~para:[] (flush para acc)
+            else if para = [] && indent l >= 4 then go rest ~fenced:None ~para:[] acc
+            else (
+              match fence l with
+              | Some f -> go rest ~fenced:(Some f) ~para:[] (flush para acc)
+              | None -> go rest ~fenced:None ~para:(l :: para) acc))
+  in
+  go (String.split_on_char '\n' body) ~fenced:None ~para:[] Handle.Set.empty

@@ -396,7 +396,7 @@ let test_host ~mcp () =
   (* The whole command (rawInput), not the agent's cut title. *)
   Alcotest.(check bool) "the full command asked" true
     (List.exists
-       (fun (e : Entry.t) -> e.kind = Question && e.choices <> [] && contains e.body "    git commit -m work\n")
+       (fun (e : Entry.t) -> e.kind = Question && e.choices <> [] && contains e.body "```\ndune build @runtest && git commit -m work\n```")
        (ok (C.entries admin "demo" (Entry.Task a))));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "the agent got the permission" (fun () -> has "permission selected allow-once");

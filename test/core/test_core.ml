@@ -493,9 +493,18 @@ let test_mentions () =
   let m s = List.map Handle.to_string (Handle.Set.elements (Entry.mentions s)) in
   Alcotest.(check (list string)) "simple" [ "bob"; "ilias" ] (m "hey @bob and @ilias.");
   Alcotest.(check (list string)) "email" [] (m "mail me@example.com");
-  Alcotest.(check (list string)) "code" [] (m "see `@types/node` and ```\n@bob\n```");
+  Alcotest.(check (list string)) "code" [] (m "see `@types/node` and\n```\n@bob\n```");
   Alcotest.(check (list string)) "path" [] (m "@scope/pkg");
   Alcotest.(check (list string)) "trailing dash" [ "bob" ] (m "@bob- hi");
+  (* A permission question's command (pphcte6h: "waiting on runtest"). *)
+  Alcotest.(check (list string)) "fenced" [] (m "run:\n\n```\ndune build @runtest\n```\n\nok?");
+  Alcotest.(check (list string)) "fenced, longer, with ``` inside" [ "ilias" ]
+    (m "````\necho ```\n@bob\n```\n@carol\n````\n@ilias");
+  Alcotest.(check (list string)) "tildes" [] (m "~~~\n@bob\n~~~");
+  Alcotest.(check (list string)) "indented block" [] (m "run:\n\n    dune build @runtest\n\nok?");
+  Alcotest.(check (list string)) "indented continuation is text" [ "bob" ] (m "a line\n    @bob");
+  Alcotest.(check (list string)) "double backticks" [ "ilias" ] (m "``a ` @bob`` @ilias");
+  Alcotest.(check (list string)) "unmatched backtick" [ "bob" ] (m "a ` b @bob");
   let st = build [ create "a" ] in
   let evs =
     Event.of_entry st (Entry.Task (id "a"))
