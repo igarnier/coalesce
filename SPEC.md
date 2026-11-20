@@ -912,6 +912,7 @@ means the same thing to everyone:
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
+| `#/agents` | what the agents are doing, read-only, linked from the header. It lists every agent principal, those the caller sponsors first. For each: its presence (online with its host, or offline since when: §9.2), then its workstreams (§10.4) in every project. Each workstream shows its root task, its sandbox state (field `sandbox`), and the tasks in it, with their status, open questions and the work pushed (field `export`) |
 | `#/waiting` | the open questions whose turn is the caller's, in every project (§5.1), linked from the header with their count; tasks with an open question also show a "waiting on" badge (whose turn it is) in the tree and on their page. On the task page, an open question says who asked it, since when and whose turn it is; if it was asked of the caller, its choices are buttons, each posting that choice as the closing reply; its asker, those it was asked of, and the task's owner also get "Post and close" next to the composer's "Post" |
 | `#/inbox` | the caller's notifications, all projects |
 

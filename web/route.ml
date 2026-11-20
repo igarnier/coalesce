@@ -8,6 +8,7 @@
      #/p/P/ready             the caller's ready tasks in P
      #/inbox                 the caller's notifications, every project
      #/waiting               the questions waiting on the caller, every project
+     #/agents                what the agents are doing: presence, workstreams
 
    Project-scoped routes name the project, so a URL means the same thing to
    everyone. The server needs no route for them (SPEC §9.2, Web UI). *)
@@ -18,6 +19,7 @@ type t =
   | Home
   | Inbox
   | Waiting
+  | Agents
   | Tree of string
   | Task of string * Id.t
   | New_task of string * Id.t option  (** project, parent *)
@@ -31,6 +33,7 @@ let of_hash h =
   | [] -> Home
   | [ "inbox" ] -> Inbox
   | [ "waiting" ] -> Waiting
+  | [ "agents" ] -> Agents
   | [ "p"; p ] -> Tree p
   | [ "p"; p; "ready" ] -> Ready p
   | [ "p"; p; "new" ] -> New_task (p, None)
@@ -43,6 +46,7 @@ let to_hash = function
   | Home -> "#/"
   | Inbox -> "#/inbox"
   | Waiting -> "#/waiting"
+  | Agents -> "#/agents"
   | Tree p -> "#/p/" ^ p
   | Task (p, id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id
   | Ready p -> "#/p/" ^ p ^ "/ready"
@@ -51,7 +55,7 @@ let to_hash = function
   | Unknown h -> h
 
 (** The project a route is about, if any. *)
-let project = function Tree p | Task (p, _) | Ready p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Unknown _ -> None
+let project = function Tree p | Task (p, _) | Ready p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Unknown _ -> None
 
 let equal a b =
   match (a, b) with

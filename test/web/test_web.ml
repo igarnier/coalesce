@@ -44,6 +44,7 @@ let test_routes () =
   in
   check "#/" Route.Home;
   check "#/inbox" Route.Inbox;
+  check "#/agents" Route.Agents;
   check "#/p/demo" (Route.Tree "demo");
   check "#/p/demo/ready" (Route.Ready "demo");
   check "#/p/demo/tasks/aaaa0001" (Route.Task ("demo", a));
@@ -880,6 +881,54 @@ let test_markdown () =
   Alcotest.(check string) "ids"
     {|<p>see <a href="#/p/demo/tasks/kbk549c0" class="id-ref">kbk549c0</a>, <code>kbk549c0</code></p>|} html
 
+(* The agents page (#/agents): agents only, those the viewer sponsors
+   first; presence; each workstream (a task at the top of a subtree of the
+   agent's own) with its members and the work pushed. *)
+let test_agents () =
+  let h = Handle.of_string_exn in
+  let tasks = Lazy.force sample in
+  (* claude holds bbbb0002 and cccc0003, below ilias's pppp0000: two
+     workstreams; agent-1 holds aaaa0001. *)
+  Alcotest.(check (list string)) "claude's workstreams" [ "bbbb0002"; "cccc0003" ]
+    (List.map (fun (r, _) -> Id.to_string r) (Agents.workstreams (h "claude") tasks));
+  Alcotest.(check (list string)) "agent-1's" [ "aaaa0001" ]
+    (List.map (fun (r, _) -> Id.to_string r) (Agents.workstreams (h "agent-1") tasks));
+  (* A subtask of agent-1's below its own task joins that workstream. *)
+  let sub =
+    let j = sample_obj "dddd0004" in
+    let j = match j with `Assoc l -> `Assoc (List.map (function ("owner", _) -> ("owner", `String "agent-1") | ("parent", _) -> ("parent", `String "aaaa0001") | x -> x) (if List.mem_assoc "parent" l then l else ("parent", `String "aaaa0001") :: l)) | j -> j in
+    Result.get_ok (J.decode V1.Task_view.of_json (Yojson.Safe.to_string j))
+  in
+  Alcotest.(check (list (pair string (list string)))) "one workstream, two members"
+    [ ("aaaa0001", [ "aaaa0001"; "dddd0004" ]) ]
+    (List.map
+       (fun (r, ms) -> (Id.to_string r, List.map (fun (v : V1.Task_view.t) -> Id.to_string v.task.id) ms))
+       (Agents.workstreams (h "agent-1") (tasks @ [ sub ])));
+  let principal handle kind sponsor =
+    { V1.Principal.handle = h handle; kind; display_name = ""; sponsor = Option.map h sponsor; disabled = false; server_admin = false }
+  in
+  let t =
+    Agents.set_tasks
+      (Agents.set_principals Agents.empty
+         [ principal "claude" Agent (Some "bob"); principal "agent-1" Agent (Some "ilias"); principal "ilias" Human None ])
+      "demo" tasks
+  in
+  let ts = Coalesce_core.Timestamp.of_string_exn "2026-11-20T10:00:00Z" in
+  let presence =
+    [
+      { V1.Presence.handle = h "agent-1"; online = true; host = "box (pid 1)"; since = ts; last_seen = ts };
+      { V1.Presence.handle = h "claude"; online = false; host = "box (pid 2)"; since = ts; last_seen = ts };
+    ]
+  in
+  let html = Vdom.to_html (Agents.view ~me:(h "ilias") ~presence t) in
+  Alcotest.(check int) "agents only" 2 (count html "<section class=\"agent\"");
+  Alcotest.(check bool) "the viewer's agents first" true
+    (let i s = let n = String.length s in let rec at k = if String.sub html k n = s then k else at (k + 1) in at 0 in
+     i "data-handle=\"agent-1\"" < i "data-handle=\"claude\"");
+  Alcotest.(check int) "online" 1 (count html "online: box (pid 1)");
+  Alcotest.(check int) "offline" 1 (count html "offline since");
+  Alcotest.(check int) "workstreams" 3 (count html "class=\"workstream\"")
+
 let () =
   Alcotest.run "web"
     [
@@ -888,6 +937,7 @@ let () =
         [
           Alcotest.test_case "default" `Quick test_tree_default;
           Alcotest.test_case "offline agents" `Quick test_tree_offline;
+          Alcotest.test_case "agents page" `Quick test_agents;
           Alcotest.test_case "filters" `Quick test_tree_filters;
           Alcotest.test_case "toggle" `Quick test_tree_toggle;
           Alcotest.test_case "reuse" `Quick test_tree_reuse;

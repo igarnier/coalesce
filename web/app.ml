@@ -43,6 +43,8 @@ type model = {
   ready_all : bool;  (** the scope chosen last *)
   inbox : V1.Notification.t list;
   waiting : Waiting.t;  (** questions waiting on the caller, per project *)
+  agents : Agents.t;  (** the agents page's data *)
+  presence : V1.Presence.t list;  (** §9.2 *)
   inbox_error : string option;
   live : live;
   live_failures : int;  (** consecutive failed connections *)
@@ -66,6 +68,8 @@ type msg =
   | Presence_tick  (** look at who is online, every 30 s *)
   | Got_presence of (V1.Presence.t list, Api.error) result
   | Got_waiting of string * (V1.Task_view.t list, Api.error) result
+  | Got_principals of (V1.Principal.t list, Api.error) result
+  | Got_agent_tasks of string * (V1.Task_view.t list, Api.error) result
   | Acked of string list option * (unit, Api.error) result  (** None: all *)
   | Select_project of string
   | Reload
@@ -107,6 +111,9 @@ let fetch_tasks p = http (Api.tasks p) (fun r -> Got_tasks (p, Api.decode tasks_
 
 let fetch_ready ~me p all =
   http (Api.tasks ~query:(Ready.query ~me ~all) p) (fun r -> Got_ready ((p, all), Api.decode tasks_decoder r))
+
+let fetch_principals = http (Api.get [ "principals" ]) (fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r))
+let fetch_agent_tasks p = http (Api.tasks p) (fun r -> Got_agent_tasks (p, Api.decode tasks_decoder r))
 
 let fetch_waiting ~me p =
   http (Api.tasks ~query:(Waiting.query ~me) p) (fun r -> Got_waiting (p, Api.decode tasks_decoder r))
@@ -166,6 +173,11 @@ let load m =
           match m.projects with
           | Loaded ps -> (m, List.map (fun (p : Api.project) -> fetch_waiting ~me:me.handle p.id) ps)
           | Loading | Failed _ -> (m, []))
+      | Route.Agents -> (
+          (* Every project's tasks, the principals and who is online. *)
+          match m.projects with
+          | Loaded ps -> (m, fetch_principals :: fetch_presence :: List.map (fun (p : Api.project) -> fetch_agent_tasks p.id) ps)
+          | Loading | Failed _ -> (m, [ fetch_principals; fetch_presence ]))
       | Route.Unknown _ -> (m, []))
 
 let init flags =
@@ -184,6 +196,8 @@ let init flags =
       ready_all = false;
       inbox = [];
       waiting = Waiting.empty;
+      agents = Agents.empty;
+      presence = [];
       inbox_error = None;
       live = Off;
       live_failures = 0;
@@ -303,6 +317,7 @@ and update_list m = function
             in
             {
               m with
+              presence = l;
               offline;
               tree = (match m.tree with Loaded t -> Loaded (Tree.set_offline t offline) | x -> x);
               task_page = Option.map (fun p -> Task_page.set_offline p offline) m.task_page;
@@ -312,6 +327,10 @@ and update_list m = function
       (m, [ Effects.After (30_000, Presence_tick) ])
   | Got_inbox (Error e) -> ({ m with inbox_error = Some (Api.describe e) }, [])
   | Got_waiting (p, Ok l) -> ({ m with waiting = Waiting.set m.waiting p l }, [])
+  | Got_principals (Ok l) -> ({ m with agents = Agents.set_principals m.agents l }, [])
+  | Got_principals (Error _) -> (m, [])
+  | Got_agent_tasks (p, Ok l) -> ({ m with agents = Agents.set_tasks m.agents p l }, [])
+  | Got_agent_tasks (_, Error _) -> (m, [])
   | Got_waiting (_, Error _) -> (m, [])
   | Inbox_msg (Inbox.Ack ids) ->
       (m, [ http (Inbox.request_ack (Some ids)) (fun r -> Acked (Some ids, Result.map ignore (Api.decode (fun _ -> ()) r))) ])
@@ -361,7 +380,8 @@ and update_list m = function
       let m = { m with stale = [] } in
       (* Any revision may ask or answer a question. *)
       let waiting =
-        match m.auth with Signed_in me -> List.map (fetch_waiting ~me:me.handle) stale | _ -> []
+        (match m.auth with Signed_in me -> List.map (fetch_waiting ~me:me.handle) stale | _ -> [])
+        @ if m.route = Route.Agents then List.map fetch_agent_tasks stale else []
       in
       if (match shown with Some p -> List.mem p stale | None -> false) then
         let m, cmds = load m in
@@ -428,6 +448,7 @@ let header m (p : V1.Principal.t) =
       ~extra:(if waiting = 0 then [] else [ Vdom.text " "; Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (string_of_int waiting) ])
       Route.Waiting "Waiting"
   in
+  let agents_link = nav_link ~current:m.route Route.Agents "Agents" in
   Vdom.elt "header"
     [
       Common.link ~cls:"brand" "#/" [ Vdom.text "coalesce" ];
@@ -453,8 +474,9 @@ let header m (p : V1.Principal.t) =
               nav_link ~current:m.route (Route.Ready proj) "Ready";
               waiting_link;
               inbox_link;
+              agents_link;
             ]
-        | None -> [ waiting_link; inbox_link ]);
+        | None -> [ waiting_link; inbox_link; agents_link ]);
       live_indicator m.live;
       Vdom.elt "span" ~a:[ Vdom.class_ "me" ]
         [
@@ -507,6 +529,8 @@ let page m =
       | Loaded _ | Loading -> loading)
   | Route.Inbox -> Vdom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
   | Route.Waiting -> Waiting.view m.waiting
+  | Route.Agents -> (
+      match m.auth with Signed_in me -> Agents.view ~me:me.handle ~presence:m.presence m.agents | _ -> loading)
   | Route.Unknown h -> Vdom.elt "p" [ Vdom.text ("Unknown page " ^ h ^ ". "); Common.link "#/" [ Vdom.text "Home" ] ]
 
 let view m =

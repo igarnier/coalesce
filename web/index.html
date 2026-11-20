@@ -127,6 +127,24 @@
   li.row .project, li.row .at { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
   .kind-answered .kind { background: #fbefff; color: #8250df; }
   form.composer { display: grid; gap: .4em; }
+  /* Agents */
+  section.agent { margin: 1em 0 1.4em; }
+  section.agent h3 { margin: 0 0 .2em; font-size: 15px; }
+  .presence { font-size: 12.5px; font-weight: normal; padding: .05em .45em; border-radius: 10px; }
+  .presence.online { background: #dafbe1; color: #1a7f37; }
+  .presence.offline { background: #fff8c5; color: #9a6700; }
+  .presence.unknown { color: var(--muted); }
+  ul.workstreams { list-style: none; padding: 0; margin: .3em 0; }
+  li.workstream { border: 1px solid var(--line); border-radius: 6px; padding: .4em .7em; margin: .4em 0; }
+  .ws-head { display: flex; gap: .7em; align-items: baseline; flex-wrap: wrap; }
+  .ws-head .project { color: var(--muted); font-size: 12.5px; }
+  .sandbox { font-size: 12.5px; color: var(--muted); }
+  .sandbox-running { color: #1a7f37; }
+  .sandbox-refused, .sandbox-failed, .sandbox-conflict { color: #cf222e; }
+  ul.members { list-style: none; padding: 0 0 0 .8em; margin: .3em 0 0; }
+  li.member { display: flex; gap: .6em; align-items: baseline; flex-wrap: wrap; }
+  .export { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  .export.failed { color: #cf222e; }
   /* Inbox */
   ul.notifications { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
   li.notification { display: flex; align-items: center; gap: .7em; padding: .35em .4em; border-bottom: 1px solid var(--line); }
