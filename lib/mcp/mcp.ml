@@ -19,9 +19,18 @@ type tool = {
   call : json -> result;  (** the arguments object *)
 }
 
-type t = { name : string; version : string; tools : tool list }
+type t = {
+  name : string;
+  version : string;
+  instructions : string option;
+      (** for the client to give its model: how to use these tools (MCP's
+          server instructions, in [initialize] and [server/discover]) *)
+  tools : tool list;
+}
 
-let make ~name ~version tools = { name; version; tools }
+let make ?instructions ~name ~version tools = { name; version; instructions; tools }
+
+let instructions_field t = match t.instructions with Some i -> [ ("instructions", `String i) ] | None -> []
 
 (* Legacy protocol versions (an [initialize] handshake), newest first. A
    client asking for another one gets the newest. *)
@@ -79,11 +88,12 @@ let handle_legacy t id meth params =
       in
       response id
         (`Assoc
-           [
-             ("protocolVersion", `String version);
-             ("capabilities", `Assoc [ ("tools", `Assoc [ ("listChanged", `Bool false) ]) ]);
-             ("serverInfo", `Assoc [ ("name", `String t.name); ("version", `String t.version) ]);
-           ])
+           ([
+              ("protocolVersion", `String version);
+              ("capabilities", `Assoc [ ("tools", `Assoc [ ("listChanged", `Bool false) ]) ]);
+              ("serverInfo", `Assoc [ ("name", `String t.name); ("version", `String t.version) ]);
+            ]
+           @ instructions_field t))
   | "ping" -> response id (`Assoc [])
   | "tools/list" -> response id (`Assoc [ ("tools", `List (List.map tool_json t.tools)) ])
   | "tools/call" -> (
@@ -122,7 +132,7 @@ let handle_modern t ~era id meth params =
                ("supportedVersions", `List (List.map (fun v -> `String v) supported));
                ("capabilities", `Assoc [ ("tools", `Assoc []) ]);
              ]
-            @ cache)
+            @ instructions_field t @ cache)
       | "tools/list" -> reply (("tools", `List (List.map tool_json t.tools)) :: cache)
       | "tools/call" -> (
           match call_tool t params with

@@ -122,6 +122,12 @@ let create_project t ~id ~name =
 
 let project t p = call t `GET [ "projects"; p ] Project_info.of_json
 
+(** The web UI's page of a task (SPEC §10.2), on this client's server. *)
+let task_url t p id =
+  let base = Uri.to_string t.base in
+  let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
+  Printf.sprintf "%s/#/p/%s/tasks/%s" base p (Id.to_string id)
+
 (** Set ([Some]) or remove ([None]) the project's repository (admins). *)
 let set_repository t p (r : Project_info.repository option) =
   let body : J.t = `Assoc [ ("repository", match r with Some r -> Project_info.repository_to_json r | None -> `Null) ] in

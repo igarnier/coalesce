@@ -1391,7 +1391,12 @@ Agents act on coalesce through Model Context Protocol tools. The agent host
 serves them to each session (§10.4), so the agent holds no coalesce
 credential (design: task 86m0ak55, artifact `design.md`). The library
 `coalesce.mcp` provides the protocol, independent of the transport, and the
-toolset over the typed client. It serves two eras of MCP:
+toolset over the typed client. The toolset's server instructions (MCP's
+`instructions`, in `initialize` and `server/discover`) tell the client's
+model what the tools act on and that a task mentioned to a person, other
+than on the board, is a markdown link to its web page,
+`<server>/#/p/<project>/tasks/<id>` (§10.2): a bare id cannot be
+clicked. Tool results give tasks as such links. It serves two eras of MCP:
 
 - **Legacy** (2025-06-18, 2025-03-26, 2024-11-05): an `initialize`
   handshake, then `ping`, `tools/list` and `tools/call`.

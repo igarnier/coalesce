@@ -76,12 +76,14 @@ let rpc server s = Option.map Yojson.Safe.from_string (Mcp.handle_string server 
 let field path j = List.fold_left (fun j k -> match j with Some (`Assoc l) -> List.assoc_opt k l | _ -> None) (Some j) path
 
 let test_protocol () =
-  let server = Mcp.make ~name:"t" ~version:"1" [ echo ] in
+  let server = Mcp.make ~instructions:"Use echo." ~name:"t" ~version:"1" [ echo ] in
   let init v = Option.get (rpc server (Printf.sprintf {|{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"%s"}}|} v)) in
   Alcotest.(check (option string)) "known version" (Some "2025-03-26")
     (Option.map Yojson.Safe.Util.to_string (field [ "result"; "protocolVersion" ] (init "2025-03-26")));
   Alcotest.(check (option string)) "unknown version: newest" (Some (List.hd Mcp.versions))
     (Option.map Yojson.Safe.Util.to_string (field [ "result"; "protocolVersion" ] (init "1999-01-01")));
+  Alcotest.(check (option string)) "instructions" (Some "Use echo.")
+    (Option.map Yojson.Safe.Util.to_string (field [ "result"; "instructions" ] (init "2025-06-18")));
   Alcotest.(check bool) "notification: no reply" true (rpc server {|{"jsonrpc":"2.0","method":"notifications/initialized"}|} = None);
   let code s = Option.bind (rpc server s) (fun j -> Option.map Yojson.Safe.Util.to_int (field [ "error"; "code" ] j)) in
   Alcotest.(check (option int)) "unknown method" (Some (-32601)) (code {|{"jsonrpc":"2.0","id":2,"method":"resources/list"}|});
@@ -111,7 +113,7 @@ let test_protocol () =
    handshake, server/discover, resultType; dual-era by default, modern only
    for MCP over ACP. *)
 let test_modern () =
-  let server = Mcp.make ~name:"t" ~version:"1" [ echo ] in
+  let server = Mcp.make ~instructions:"Use echo." ~name:"t" ~version:"1" [ echo ] in
   let meta = {|"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}|} in
   let ask ?(era = Mcp.Dual) s = Option.get (Mcp.handle ~era server (Yojson.Safe.from_string s)) in
   let str path j = Option.map Yojson.Safe.to_string (field path j) in
@@ -119,6 +121,7 @@ let test_modern () =
   Alcotest.(check (option string)) "discover: versions, dual-era" (Some {|["2026-07-28","2025-06-18","2025-03-26","2024-11-05"]|})
     (str [ "result"; "supportedVersions" ] discover);
   Alcotest.(check (option string)) "resultType" (Some {|"complete"|}) (str [ "result"; "resultType" ] discover);
+  Alcotest.(check (option string)) "discover: instructions" (Some {|"Use echo."|}) (str [ "result"; "instructions" ] discover);
   Alcotest.(check (option string)) "serverInfo" (Some {|{"name":"t","version":"1"}|})
     (str [ "result"; "_meta"; "io.modelcontextprotocol/serverInfo" ] discover);
   let modern_only = ask ~era:Mcp.Modern (Printf.sprintf {|{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{%s}}|} meta) in
@@ -195,7 +198,7 @@ let test_tools () =
   expect_error "post" {|{"kind":"question","body":"?"}|} "use ask";
   expect_error "post" {|{"body":"no kind"}|} "kind is required";
   let created = expect_ok "create_subtask" {|{"title":"Paint the door","description":"Red."}|} in
-  let child = Id.of_string_exn (String.sub created 8 8) in
+  let child = Id.of_string_exn (String.sub created 9 8) (* "Created [<id>](<url>) …" *) in
   Alcotest.(check (option string)) "child's parent" (Some (Id.to_string root))
     (Option.map Id.to_string (ok (C.task admin "demo" child)).task.parent);
   ignore (expect_ok "edit" (Printf.sprintf {|{"task":"%s","title":"Paint the front door","priority":"p1"}|} (Id.to_string child)));
@@ -204,6 +207,16 @@ let test_tools () =
     (expect_ok "add_dependency"
        (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
   Alcotest.(check bool) "listed" true (contains (expect_ok "list" "{}") "Paint the front door");
+  (* Tasks as links to their web pages, as the instructions ask agents to
+     give them to people. *)
+  let url t = C.task_url bob_c "demo" t in
+  Alcotest.(check bool) "url" true (String.ends_with ~suffix:("/#/p/demo/tasks/" ^ Id.to_string child) (url child));
+  Alcotest.(check bool) "listed as a link" true
+    (contains (expect_ok "list" "{}") (Printf.sprintf "[%s](%s)" (Id.to_string child) (url child)));
+  let instructions = Option.value server.instructions ~default:"" in
+  Alcotest.(check bool) "instructions: the link format, with the server's URL" true
+    (contains instructions (String.sub (url child) 0 (String.length (url child) - 8) ^ "<id>")
+    && contains instructions "markdown link");
   (* Artifacts: attached in the subtree, read anywhere. *)
   Alcotest.(check bool) "none yet" true (contains (expect_ok "list_artifacts" "{}") "No files");
   ignore (expect_ok "put_artifact" {|{"path":"notes/plan.md","content":"# Plan\n\nRed door."}|});

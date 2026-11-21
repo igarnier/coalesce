@@ -77,17 +77,22 @@ let writable cfg task =
 
 let id = Id.to_string
 
-let task_line (v : Task_view.t) =
-  Printf.sprintf "- %s [%s%s] %s (owner %s)" (id v.task.id) (Eff.to_string v.effective_status)
+(* A task's id as a markdown link to its web page, for whoever reads the
+   result to pass on (see [instructions]). *)
+let link cfg t = Printf.sprintf "[%s](%s)" (id t) (C.task_url cfg.client cfg.project t)
+
+let task_line cfg (v : Task_view.t) =
+  Printf.sprintf "- %s [%s%s] %s (owner %s)" (link cfg v.task.id) (Eff.to_string v.effective_status)
     (match v.readiness with Some r when r <> "ready" -> ", " ^ r | _ -> "")
     v.task.title (Handle.to_string v.task.owner)
 
 (** The context bundle (SPEC §5.3) as markdown. *)
-let render_context (c : Context.t) =
+let render_context cfg (c : Context.t) =
+  let task_line = task_line cfg in
   let b = Buffer.create 4096 in
   let pf fmt = Printf.bprintf b fmt in
   let t = c.task.task in
-  pf "# %s (%s)\n\n" t.title (id t.id);
+  pf "# %s (%s)\n\n" t.title (link cfg t.id);
   pf "- Status: %s%s\n- Owner: %s\n- Priority: %s\n" (Eff.to_string c.task.effective_status)
     (match c.task.readiness with Some r -> " (" ^ r ^ ")" | None -> "")
     (Handle.to_string t.owner) (Task.priority_to_string t.priority);
@@ -175,7 +180,7 @@ let tools cfg : Mcp.tool list =
       [ task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        Mcp.ok (render_context (api "context" (C.context ~inline:true cfg.client p t))));
+        Mcp.ok (render_context cfg (api "context" (C.context ~inline:true cfg.client p t))));
     tool "post"
       "Append an entry to a task's log. note: progress and findings. decision: a choice that constrains later work, \
        with its reasons. message: something people should see now (it notifies them) but that needs no answer. \
@@ -263,7 +268,7 @@ let tools cfg : Mcp.tool list =
             ~parent ~depends_on ?acceptance:(str_opt args "acceptance") ()
         in
         match (api "create" (C.create_task cfg.client p c)).task with
-        | Some v -> Mcp.ok (Printf.sprintf "Created %s under %s: %s" (id v.task.id) (id parent) v.task.title)
+        | Some v -> Mcp.ok (Printf.sprintf "Created %s under %s: %s" (link cfg v.task.id) (id parent) v.task.title)
         | None -> Mcp.ok "Created.");
     tool "complete"
       "Mark a task of yours done (default: your task), once its acceptance criteria hold. A task with unfinished \
@@ -365,7 +370,22 @@ let tools cfg : Mcp.tool list =
       (fun args ->
         let under = match str_opt args "under" with Some s -> Some (resolve cfg s) | None -> cfg.scope in
         let l = api "list" (C.tasks cfg.client p { C.no_filter with under; status = str_opt args "status" }) in
-        Mcp.ok (match l with [] -> "No tasks." | l -> String.concat "\n" (List.map task_line l)));
+        Mcp.ok (match l with [] -> "No tasks." | l -> String.concat "\n" (List.map (task_line cfg) l)));
   ]
 
-let server ?(name = "coalesce") cfg = Mcp.make ~name ~version:"1" (tools cfg)
+(** What the client tells its model about these tools (MCP server
+    instructions): above all, that a task mentioned to a person is a link
+    to its page, which nobody can click as a bare id. *)
+let instructions cfg =
+  let example = Id.of_string_exn "abcd1234" in
+  Printf.sprintf
+    "These tools act on the coalesce project %s, a task tracker shared by people and agents. Every task has a page in \
+     the web UI: %s, with the task's id. When you mention a task to a person anywhere but on the board (in your \
+     replies, in a terminal), write it as a markdown link to that page, e.g. %s, with its title when that helps: a \
+     bare id cannot be clicked. In posts on the board, a bare id is enough, since the web UI links ids itself. Tool \
+     results give each task as such a link."
+    cfg.project
+    (C.task_url cfg.client cfg.project example |> fun u -> String.sub u 0 (String.length u - 8) ^ "<id>")
+    (link cfg example)
+
+let server ?(name = "coalesce") cfg = Mcp.make ~instructions:(instructions cfg) ~name ~version:"1" (tools cfg)
