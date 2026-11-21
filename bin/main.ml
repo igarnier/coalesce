@@ -1203,4 +1203,32 @@ let main =
       post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
     ]
 
-let () = exit (Cmd.eval' main)
+(* cmdliner only accepts a command's options after the command, so the common
+   options given before the subcommand (`coalesce -p P task ls`) are moved to
+   the end of the command line (before any `--`). *)
+let hoist_common argv =
+  let valued a = List.mem a [ "--server"; "--token"; "-p"; "--project" ] in
+  let has_prefix p a = String.length a > String.length p && String.sub a 0 (String.length p) = p in
+  let attached a = has_prefix "--server=" a || has_prefix "--token=" a || has_prefix "--project=" a || has_prefix "-p" a && not (has_prefix "--" a) in
+  let n = Array.length argv in
+  let rec lead i acc =
+    if i >= n then (List.rev acc, i)
+    else
+      let a = argv.(i) in
+      if a = "--json" || attached a then lead (i + 1) (a :: acc)
+      else if valued a && i + 1 < n then lead (i + 2) (argv.(i + 1) :: a :: acc)
+      else (List.rev acc, i)
+  in
+  let moved, rest_start = lead 1 [] in
+  if moved = [] then argv
+  else
+    let rest = Array.to_list (Array.sub argv rest_start (n - rest_start)) in
+    let rec split before = function
+      | "--" :: _ as after -> (List.rev before, after)
+      | x :: tl -> split (x :: before) tl
+      | [] -> (List.rev before, [])
+    in
+    let before, after = split [] rest in
+    Array.of_list ((argv.(0) :: before) @ moved @ after)
+
+let () = exit (Cmd.eval' ~argv:(hoist_common Sys.argv) main)

@@ -108,6 +108,13 @@ A project names its code repository (SPEC §7): git only, for now.
   [2]
   $ coalesce project set --project demo --no-repository
   demo: no repository
+
+Common options may precede the subcommand.
+
+  $ coalesce --project demo project show | head -1 | cut -d, -f1-2
+  demo (Demo project), your role: admin
+  $ coalesce --json project ls
+  [ { "id": "demo", "name": "Demo project", "role": "admin" } ]
   $ run coalesce login --server $URL --token $(cat alice.token) --project demo
   logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
   $ coalesce project ls --json
