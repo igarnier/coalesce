@@ -47,6 +47,7 @@ let test_routes () =
   check "#/agents" Route.Agents;
   check "#/p/demo" (Route.Tree "demo");
   check "#/p/demo/ready" (Route.Ready "demo");
+  check "#/p/demo/settings" (Route.Settings "demo");
   check "#/p/demo/tasks/aaaa0001" (Route.Task ("demo", a));
   check "#/p/demo/new" (Route.New_task ("demo", None));
   check "#/p/demo/tasks/aaaa0001/new" (Route.New_task ("demo", Some a));
@@ -937,6 +938,83 @@ let test_agents () =
   Alcotest.(check int) "offline" 1 (count html "offline since");
   Alcotest.(check int) "workstreams" 3 (count html "class=\"workstream\"")
 
+(* The project's settings: its repository, changed by admins (PATCH, the
+   server's errors as is), read-only for others, refreshed by revisions
+   without losing what is being typed. *)
+let test_settings () =
+  let repo = ref {|null|} in
+  let info id role =
+    Printf.sprintf {|{"id":"%s","name":"%s","role":"%s","problems":[]%s}|} id (String.capitalize_ascii id) role
+      (if !repo = "null" then "" else {|,"repository":|} ^ !repo)
+  in
+  let server (r : Api.request) =
+    match (r.meth, r.path, r.body) with
+    | Api.GET, [ "projects"; "demo" ], _ -> json 200 (info "demo" "admin")
+    | Api.GET, [ "projects"; "other" ], _ -> json 200 (info "other" "viewer")
+    | Api.PATCH, [ "projects"; "demo" ], Api.Json (`Assoc [ ("repository", `Null) ]) ->
+        repo := "null";
+        json 200 (info "demo" "admin")
+    | Api.PATCH, [ "projects"; "demo" ], Api.Json (`Assoc [ ("repository", (`Assoc l as j)) ]) ->
+        if List.assoc_opt "url" l = Some (`String "not a url") then
+          json 400 {|{"error":{"code":"bad_request","message":"invalid repository url not a url","details":{"field":"repository"}}}|}
+        else (
+          repo := Yojson.Safe.to_string j;
+          json 200 (info "demo" "admin"))
+    | _ -> server r
+  in
+  let h = start ~hash:"#/p/demo" server in
+  settle h;
+  Alcotest.(check int) "nav link" 1 (count (html h) {|href="#/p/demo/settings"|});
+  h.log <- [];
+  send h (App.Route_changed (Route.Settings "demo"));
+  settle h;
+  Alcotest.check strings "fetched" [ "GET /api/v1/projects/demo" ] (log h);
+  let page = html h in
+  Alcotest.(check int) "none yet" 1 (count page "No repository.");
+  Alcotest.(check int) "admin: the form" 1 (count page "repository-form");
+  Alcotest.(check int) "nothing to remove" 0 (count page "remove-repository");
+  let msg x = send h (App.Settings_msg x) in
+  let st () = match h.model.settings with Some s -> s | None -> Alcotest.fail "no settings" in
+  h.log <- [];
+  msg Settings.Save;
+  Alcotest.(check (option string)) "url required" (Some "A URL is required.") (st ()).error;
+  msg (Settings.Set_url "not a url");
+  msg Settings.Save;
+  settle h;
+  Alcotest.(check (option string)) "the server's error" (Some "invalid repository url not a url") (st ()).error;
+  msg (Settings.Set_url " git@example.com:o/r.git ");
+  msg (Settings.Set_branch "");
+  msg Settings.Save;
+  settle h;
+  Alcotest.check strings "requests"
+    [
+      {|PATCH /api/v1/projects/demo {"repository":{"kind":"git","url":"not a url","branch":"main"}}|};
+      {|PATCH /api/v1/projects/demo {"repository":{"kind":"git","url":"git@example.com:o/r.git","branch":"main"}}|};
+    ]
+    (log h);
+  let page = html h in
+  Alcotest.(check int) "shown" 1 (count page "<code>git@example.com:o/r.git</code>");
+  Alcotest.(check int) "saved" 1 (count page "Saved.");
+  Alcotest.(check int) "removable" 1 (count page "remove-repository");
+  (* A revision while typing: refetched, the typing kept. *)
+  msg (Settings.Set_branch "dev");
+  h.log <- [];
+  send h (App.Route_changed (Route.Settings "demo"));
+  settle h;
+  Alcotest.check strings "refetched" [ "GET /api/v1/projects/demo" ] (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
+  Alcotest.(check string) "typing kept" "dev" (st ()).branch;
+  msg Settings.Remove;
+  settle h;
+  Alcotest.(check int) "removed" 1 (count (html h) "No repository.");
+  Alcotest.(check string) "form reset" "main" (st ()).branch;
+  (* A viewer: read-only. *)
+  send h (App.Route_changed (Route.Settings "other"));
+  settle h;
+  let page = html h in
+  Alcotest.(check int) "no form" 0 (count page "repository-form");
+  Alcotest.(check int) "read-only" 1 (count page "Only the project's admins can change it.")
+
+
 let () =
   Alcotest.run "web"
     [
@@ -961,6 +1039,7 @@ let () =
           Alcotest.test_case "view" `Quick test_task_view;
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "new task" `Quick test_new_task;
+          Alcotest.test_case "settings" `Quick test_settings;
           Alcotest.test_case "answer box" `Quick test_answer_box;
           Alcotest.test_case "post and close" `Quick test_post_and_close;
           Alcotest.test_case "actions" `Quick test_task_actions;

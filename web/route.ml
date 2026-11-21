@@ -6,6 +6,7 @@
      #/p/P/new               a form creating a task at the root of P
      #/p/P/tasks/ID/new      a form creating a subtask of ID
      #/p/P/ready             the caller's ready tasks in P
+     #/p/P/settings          P's settings (its repository)
      #/inbox                 the caller's notifications, every project
      #/waiting               the questions waiting on the caller, every project
      #/agents                what the agents are doing: presence, workstreams
@@ -24,6 +25,7 @@ type t =
   | Task of string * Id.t
   | New_task of string * Id.t option  (** project, parent *)
   | Ready of string
+  | Settings of string
   | Unknown of string  (** the fragment, verbatim *)
 
 let of_hash h =
@@ -36,6 +38,7 @@ let of_hash h =
   | [ "agents" ] -> Agents
   | [ "p"; p ] -> Tree p
   | [ "p"; p; "ready" ] -> Ready p
+  | [ "p"; p; "settings" ] -> Settings p
   | [ "p"; p; "new" ] -> New_task (p, None)
   | [ "p"; p; "tasks"; id; "new" ] -> (
       match Id.of_string id with Ok id -> New_task (p, Some id) | Error _ -> Unknown h)
@@ -50,12 +53,13 @@ let to_hash = function
   | Tree p -> "#/p/" ^ p
   | Task (p, id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id
   | Ready p -> "#/p/" ^ p ^ "/ready"
+  | Settings p -> "#/p/" ^ p ^ "/settings"
   | New_task (p, None) -> "#/p/" ^ p ^ "/new"
   | New_task (p, Some id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id ^ "/new"
   | Unknown h -> h
 
 (** The project a route is about, if any. *)
-let project = function Tree p | Task (p, _) | Ready p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Unknown _ -> None
+let project = function Tree p | Task (p, _) | Ready p | Settings p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Unknown _ -> None
 
 let equal a b =
   match (a, b) with

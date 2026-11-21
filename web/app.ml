@@ -38,6 +38,7 @@ type model = {
   tree_project : string option;
   task_page : Task_page.t option;
   new_task : New_task.t option;
+  settings : Settings.t option;
   ready : Ready.t remote;
   ready_key : (string * bool) option;  (** project, everyone's *)
   ready_all : bool;  (** the scope chosen last *)
@@ -77,6 +78,7 @@ type msg =
   | Tree_msg of Tree.msg
   | Task_msg of Task_page.msg
   | New_task_msg of New_task.msg
+  | Settings_msg of Settings.msg
   | Inbox_msg of Inbox.msg
   | Live_event of V1.Live.t
   | Live_closed of Api.response
@@ -163,6 +165,15 @@ let load m =
           | _ ->
               let nt, cmds = New_task.init ~project:p parent in
               ({ m with new_task = Some nt }, lift (fun x -> New_task_msg x) cmds @ r))
+      | Route.Settings p -> (
+          let m, r = remember m p in
+          match m.settings with
+          | Some s when s.project = p ->
+              let s, cmds = Settings.update s Settings.Refresh in
+              ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds @ r)
+          | _ ->
+              let s, cmds = Settings.init ~project:p in
+              ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds @ r))
       | Route.Ready p ->
           let m, r = remember m p in
           let key = (p, m.ready_all) in
@@ -191,6 +202,7 @@ let init flags =
       tree_project = None;
       task_page = None;
       new_task = None;
+      settings = None;
       ready = Loading;
       ready_key = None;
       ready_all = false;
@@ -362,6 +374,12 @@ and update_list m = function
           | Some id -> ({ m with new_task = None }, cmds @ [ Effects.Set_route (Route.Task (nt.project, id)) ])
           | None -> ({ m with new_task = Some nt }, cmds))
       | None -> (m, []))
+  | Settings_msg x -> (
+      match m.settings with
+      | Some s ->
+          let s, cmds = Settings.update s x in
+          ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds)
+      | None -> (m, []))
   | Live_event e -> if m.live = Off then (m, []) else live_event m e
   | Live_closed r when r.status = 401 ->
       sign_out { m with live = Off } ~error:"The server rejected the token (unknown, expired or revoked). Paste a valid one."
@@ -472,6 +490,7 @@ let header m (p : V1.Principal.t) =
             [
               nav_link ~current:m.route (Route.Tree proj) "Tasks";
               nav_link ~current:m.route (Route.Ready proj) "Ready";
+              nav_link ~current:m.route (Route.Settings proj) "Settings";
               waiting_link;
               inbox_link;
               agents_link;
@@ -527,6 +546,10 @@ let page m =
           Ready.view ~scope:(fun all -> Ready_scope all) ~on_row:(fun tm -> Tree_msg tm) r
       | Failed e -> Common.error_line (Some e)
       | Loaded _ | Loading -> loading)
+  | Route.Settings p -> (
+      match m.settings with
+      | Some s when s.project = p -> Vdom.map (fun x -> Settings_msg x) (Settings.view s)
+      | _ -> loading)
   | Route.Inbox -> Vdom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
   | Route.Waiting -> Waiting.view m.waiting
   | Route.Agents -> (
