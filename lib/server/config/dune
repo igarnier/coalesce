@@ -1,0 +1,4 @@
+; Finds libargon2's C flags (pkg-config, else -largon2): see discover.ml.
+(executable
+ (name discover)
+ (libraries dune-configurator))

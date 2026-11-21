@@ -35,6 +35,7 @@
    (>= 6.0))
   (uri
    (>= 4.4))
+  (dune-configurator :build)
   (base64
    (>= 3.5))
   conf-libargon2

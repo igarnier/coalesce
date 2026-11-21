@@ -17,11 +17,24 @@
   uri
   yojson
   unix)
- ; argon2id password hashing (Password) through the system libargon2.
+ ; argon2id password hashing (Password) through the system libargon2, its
+ ; flags from pkg-config when available (config/discover.ml).
  (foreign_stubs
   (language c)
-  (names argon2_stubs))
- (c_library_flags (-largon2)))
+  (names argon2_stubs)
+  (flags
+   (:standard
+    (:include c_flags.sexp))))
+ (c_library_flags
+  (:include c_library_flags.sexp)))
+
+(rule
+ (targets c_flags.sexp c_library_flags.sexp)
+ (deps
+  (env_var PKG_CONFIG)
+  (env_var PKG_CONFIG_PATH))
+ (action
+  (run ./config/discover.exe)))
 
 ; The web UI, embedded in the binary at build time (served by Static).
 

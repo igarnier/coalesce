@@ -12,8 +12,11 @@ This project is tracked in coalesce itself (project `coalesce`): run
 
 Requirements: opam ≥ 2.1, git, node (to run the JavaScript tests), and the
 argon2 C library, which hashes web UI passwords (Arch: `argon2`; Debian and
-Ubuntu: `libargon2-dev`; Fedora: `libargon2-devel`). The server binary links
-it dynamically, so a deployment needs it too.
+Ubuntu: `libargon2-dev`; Fedora: `libargon2-devel`; macOS: `brew install
+argon2 pkg-config`). The build takes its flags from pkg-config when it
+knows the library (needed where it is off the compiler's default paths, as
+with Homebrew on Apple Silicon), else uses `-largon2`. The server binary
+links it dynamically, so a deployment needs it too.
 
 ```sh
 scripts/bootstrap.sh                     # local switch in ./_opam, deps, build, tests
