@@ -1120,6 +1120,56 @@ let test_principals () =
   Alcotest.(check int) "own tokens only" 1 (count page "show-tokens")
 
 
+(* Siblings follow the dependencies (nsmpa851): the server's order
+   (priority, then id) unless a task in one sibling's subtree depends on
+   a task in another's; nested dependencies order the siblings that
+   contain them; a cycle keeps the server's order. *)
+let test_tree_topological () =
+  let mk ?parent ?(deps = []) i =
+    match sample_obj "pppp0000" with
+    | `Assoc l ->
+        `Assoc
+          (List.map
+             (function
+               | "id", _ -> ("id", `String i)
+               | "title", _ -> ("title", `String ("T" ^ i))
+               | "depends_on", _ -> ("depends_on", `List (List.map (fun d -> `String d) deps))
+               | "effective_status", _ -> ("effective_status", `String "todo")
+               | x -> x)
+             (List.filter (fun (k, _) -> k <> "parent") l)
+          @ match parent with Some p -> [ ("parent", `String p) ] | None -> [])
+    | j -> j
+  in
+  let order tasks =
+    let views = List.map (fun j -> Result.get_ok (J.decode V1.Task_view.of_json (Yojson.Safe.to_string j))) tasks in
+    let t = Tree.init ~project:"demo" views in
+    List.map (fun (r : Tree.row) -> Id.to_string r.view.task.id) t.rows
+  in
+  (* Server order a, b, c; c must come before a. *)
+  Alcotest.(check (list string)) "roots" [ "bbbb0002"; "cccc0003"; "aaaa0001" ]
+    (order [ mk ~deps:[ "cccc0003" ] "aaaa0001"; mk "bbbb0002"; mk "cccc0003" ]);
+  Alcotest.(check (list string)) "untouched without dependencies" [ "aaaa0001"; "bbbb0002"; "cccc0003" ]
+    (order [ mk "aaaa0001"; mk "bbbb0002"; mk "cccc0003" ]);
+  (* A child of p depends on a child of q: q before p; inside p, its
+     children keep their order. *)
+  Alcotest.(check (list string)) "nested"
+    [ "qqqq0002"; "qqqq0012"; "pppp0001"; "pppp0011"; "pppp0021" ]
+    (order
+       [
+         mk "pppp0001"; mk ~parent:"pppp0001" ~deps:[ "qqqq0012" ] "pppp0011"; mk ~parent:"pppp0001" "pppp0021";
+         mk "qqqq0002"; mk ~parent:"qqqq0002" "qqqq0012";
+       ]);
+  (* Within one parent: a dependency between siblings' subtrees. *)
+  Alcotest.(check (list string)) "siblings"
+    [ "pppp0000"; "bbbb0002"; "cccc0003"; "aaaa0001" ]
+    (order [ mk "pppp0000"; mk ~parent:"pppp0000" ~deps:[ "cccc0003" ] "aaaa0001"; mk ~parent:"pppp0000" "bbbb0002"; mk ~parent:"pppp0000" "cccc0003" ]);
+  (* A chain c <- b <- a. *)
+  Alcotest.(check (list string)) "chain" [ "cccc0003"; "bbbb0002"; "aaaa0001" ]
+    (order [ mk ~deps:[ "bbbb0002" ] "aaaa0001"; mk ~deps:[ "cccc0003" ] "bbbb0002"; mk "cccc0003" ]);
+  Alcotest.(check (list string)) "cycle: the server's order" [ "aaaa0001"; "bbbb0002" ]
+    (order [ mk ~deps:[ "bbbb0002" ] "aaaa0001"; mk ~deps:[ "aaaa0001" ] "bbbb0002" ])
+
+
 let () =
   Alcotest.run "web"
     [
@@ -1145,6 +1195,7 @@ let () =
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "settings" `Quick test_settings;
+          Alcotest.test_case "tree: topological order" `Quick test_tree_topological;
           Alcotest.test_case "principals" `Quick test_principals;
           Alcotest.test_case "answer box" `Quick test_answer_box;
           Alcotest.test_case "post and close" `Quick test_post_and_close;

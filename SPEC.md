@@ -908,7 +908,7 @@ means the same thing to everyone:
 | Fragment | View |
 |---|---|
 | `#/` | the tree of the last project opened (or the first one) |
-| `#/p/{p}` | the task tree of project `p`. A task in progress by an agent whose host is not running (§9.2, *Leases and presence*; fetched at sign-in and every 30 seconds) shows its owner as "offline", and so does its page, so that taking it over is an informed decision |
+| `#/p/{p}` | the task tree of project `p`. Siblings follow the dependencies: when a task in one sibling's subtree depends on a task in another's, that other comes first (each dependency orders the two children of the tasks' deepest common ancestor that contain them), so that reading top-down follows a feasible schedule; otherwise, and within a cycle, the server's order (priority, then id), the earliest task free to come next first. A task in progress by an agent whose host is not running (§9.2, *Leases and presence*; fetched at sign-in and every 30 seconds) shows its owner as "offline", and so does its page, so that taking it over is an informed decision |
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |

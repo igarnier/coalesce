@@ -5,7 +5,12 @@
    A task is shown if it matches the filters, or if one of its descendants
    does; ancestors shown only for context are dimmed. The rows are a flat
    list (indented by depth) computed in [update], and a row record is
-   reused when nothing in it changed, so that [Vdom.memo] skips its DOM. *)
+   reused when nothing in it changed, so that [Vdom.memo] skips its DOM.
+
+   Siblings follow the dependencies (a topological order): when a task in
+   one sibling's subtree depends on a task in another's, the latter comes
+   first, so that reading top-down follows a feasible schedule. Otherwise,
+   and within a cycle, the server's order: priority, then id. *)
 
 open Coalesce_core
 open Coalesce_api
@@ -79,6 +84,62 @@ let same_row (a : row) (b : row) =
   a.view == b.view && a.depth = b.depth && a.toggle = b.toggle && a.dim = b.dim && a.project = b.project
   && a.offline = b.offline
 
+(** [order ~by_id] sorts each group of siblings topologically (see the
+    top): each dependency [u] on [p] is a constraint between the two
+    children of their deepest common ancestor (or two roots) that contain
+    them, the one containing [p] first; none when one contains the other.
+    Stable: among what is free to come next, the earliest in [l]. *)
+let order ~by_id =
+  let chain id =
+    (* From the topmost ancestor down to [id]. *)
+    let rec up id acc =
+      match Hashtbl.find_opt by_id id with
+      | Some (v : V1.Task_view.t) -> (
+          match v.task.parent with Some p when Hashtbl.mem by_id p -> up p (id :: acc) | _ -> id :: acc)
+      | None -> acc
+    in
+    up id []
+  in
+  let group = function Some p -> Id.to_string p | None -> "" in
+  let constraints = Hashtbl.create 64 in
+  Hashtbl.iter
+    (fun _ (v : V1.Task_view.t) ->
+      Id.Set.iter
+        (fun p ->
+          if Hashtbl.mem by_id p then
+            let rec diverge parent a b =
+              match (a, b) with
+              | x :: xs, y :: ys when Id.equal x y -> diverge (Some x) xs ys
+              | x :: _, y :: _ -> Some (parent, y, x)
+              | _ -> None
+            in
+            match diverge None (chain v.task.id) (chain p) with
+            | Some (g, first, later) ->
+                let k = group g in
+                Hashtbl.replace constraints k ((first, later) :: Option.value (Hashtbl.find_opt constraints k) ~default:[])
+            | None -> ())
+        v.task.depends_on)
+    by_id;
+  fun parent (l : V1.Task_view.t list) ->
+    match Hashtbl.find_opt constraints (group parent) with
+    | None -> l
+    | Some cs ->
+        let rec go remaining acc =
+          match remaining with
+          | [] -> List.rev acc
+          | first :: _ ->
+              let waiting (v : V1.Task_view.t) =
+                List.exists
+                  (fun (b, a) ->
+                    Id.equal a v.task.id && List.exists (fun (r : V1.Task_view.t) -> Id.equal r.task.id b) remaining)
+                  cs
+              in
+              (* A cycle leaves nothing free: the earliest, then. *)
+              let next = match List.find_opt (fun v -> not (waiting v)) remaining with Some v -> v | None -> first in
+              go (List.filter (fun v -> v != next) remaining) (next :: acc)
+        in
+        go l []
+
 let compute_rows m =
   let by_id = Hashtbl.create 256 in
   List.iter (fun (v : V1.Task_view.t) -> Hashtbl.replace by_id v.task.id v) m.tasks;
@@ -93,8 +154,17 @@ let compute_rows m =
         | _ -> v :: roots)
       [] m.tasks
   in
-  let roots = List.rev roots in
-  let children_of id = List.rev (Option.value (Hashtbl.find_opt children id) ~default:[]) in
+  let order = order ~by_id in
+  let roots = order None (List.rev roots) in
+  let ordered = Hashtbl.create 256 in
+  let children_of id =
+    match Hashtbl.find_opt ordered id with
+    | Some l -> l
+    | None ->
+        let l = order (Some id) (List.rev (Option.value (Hashtbl.find_opt children id) ~default:[])) in
+        Hashtbl.replace ordered id l;
+        l
+  in
   (* shown: matches, or has a shown descendant; memoised. *)
   let shown = Hashtbl.create 256 in
   let rec is_shown (v : V1.Task_view.t) =
