@@ -16,3 +16,4 @@ type 'msg Vdom.Cmd.t +=
             0 when the connection fails. *)
   | Live_close  (** close the stream; its [on_closed] is not called *)
   | After of int * 'msg  (** send the message after this many milliseconds *)
+  | Copy of string  (** put this text on the clipboard *)

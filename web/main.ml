@@ -36,6 +36,9 @@ let handler =
         | Effects.Live_close ->
             Transport.live_close ();
             true
+        | Effects.Copy text ->
+            Transport.copy text;
+            true
         | Effects.After (ms, msg) ->
             Transport.after ms (fun () -> Vdom_blit.Cmd.send_msg ctx msg);
             true
@@ -48,6 +51,7 @@ let () =
       App.has_token = Transport.token () <> None;
       last_project = Transport.get_item Transport.project_key;
       hash = Transport.hash ();
+      origin = Transport.origin ();
     }
   in
   let container = element "app" in

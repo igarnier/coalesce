@@ -251,6 +251,7 @@ globalThis.window = {
     removeItem(k) { storage.delete(k); },
   },
   location: {
+    origin: 'http://coalesce.test',
     get hash() { return hash; },
     set hash(h) {
       if (!h.startsWith('#')) h = '#' + h;

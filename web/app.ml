@@ -39,6 +39,8 @@ type model = {
   task_page : Task_page.t option;
   new_task : New_task.t option;
   settings : Settings.t option;
+  principals : Principals.t option;
+  origin : string;  (** the server's URL *)
   ready : Ready.t remote;
   ready_key : (string * bool) option;  (** project, everyone's *)
   ready_all : bool;  (** the scope chosen last *)
@@ -79,6 +81,7 @@ type msg =
   | Task_msg of Task_page.msg
   | New_task_msg of New_task.msg
   | Settings_msg of Settings.msg
+  | Principals_msg of Principals.msg
   | Inbox_msg of Inbox.msg
   | Live_event of V1.Live.t
   | Live_closed of Api.response
@@ -89,6 +92,7 @@ type flags = {
   has_token : bool;  (** a token is stored in the browser *)
   last_project : string option;
   hash : string;  (** the URL fragment at startup *)
+  origin : string;  (** the page's origin: the server's URL *)
 }
 
 (* Every response goes through [Response], so that a 401 anywhere signs
@@ -101,6 +105,7 @@ let lift f cmds =
     (function
       | Api.Http (req, k) -> http req (fun r -> f (k r))
       | Api.Download (req, name, k) -> Api.Download (req, name, fun r -> Response (r, fun r -> f (k r)))
+      | Effects.Copy s -> Effects.Copy s
       | _ -> invalid_arg "App.lift: unknown command")
     cmds
 
@@ -189,6 +194,19 @@ let load m =
           match m.projects with
           | Loaded ps -> (m, fetch_principals :: fetch_presence :: List.map (fun (p : Api.project) -> fetch_agent_tasks p.id) ps)
           | Loading | Failed _ -> (m, [ fetch_principals; fetch_presence ]))
+      | Route.Principals -> (
+          match m.principals with
+          | Some pp when Handle.equal pp.me.handle me.handle ->
+              let pp, cmds = Principals.update pp Principals.Refresh in
+              ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds)
+          | _ ->
+              let project =
+                match (m.last_project, m.projects) with
+                | Some p, Loaded ps -> Option.map (fun (q : Api.project) -> (q.id, q.role)) (List.find_opt (fun (q : Api.project) -> q.id = p) ps)
+                | _ -> None
+              in
+              let pp, cmds = Principals.init ~me ~origin:m.origin ~project in
+              ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds @ [ fetch_presence ]))
       | Route.Unknown _ -> (m, []))
 
 let init flags =
@@ -203,6 +221,8 @@ let init flags =
       task_page = None;
       new_task = None;
       settings = None;
+      principals = None;
+      origin = flags.origin;
       ready = Loading;
       ready_key = None;
       ready_all = false;
@@ -225,7 +245,7 @@ let init flags =
   (m, batch cmds)
 
 let sign_out ?error (m : model) =
-  let m0, _ = init { has_token = false; last_project = m.last_project; hash = Route.to_hash m.route } in
+  let m0, _ = init { has_token = false; last_project = m.last_project; hash = Route.to_hash m.route; origin = m.origin } in
   ( { m0 with auth = No_token { input = ""; error } },
     [ Effects.Save_token None ] @ if m.live = Off then [] else [ Effects.Live_close ] )
 
@@ -380,6 +400,12 @@ and update_list m = function
           let s, cmds = Settings.update s x in
           ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds)
       | None -> (m, []))
+  | Principals_msg x -> (
+      match m.principals with
+      | Some pp ->
+          let pp, cmds = Principals.update pp x in
+          ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds)
+      | None -> (m, []))
   | Live_event e -> if m.live = Off then (m, []) else live_event m e
   | Live_closed r when r.status = 401 ->
       sign_out { m with live = Off } ~error:"The server rejected the token (unknown, expired or revoked). Paste a valid one."
@@ -467,6 +493,7 @@ let header m (p : V1.Principal.t) =
       Route.Waiting "Waiting"
   in
   let agents_link = nav_link ~current:m.route Route.Agents "Agents" in
+  let principals_link = nav_link ~current:m.route Route.Principals "Principals" in
   Vdom.elt "header"
     [
       Common.link ~cls:"brand" "#/" [ Vdom.text "coalesce" ];
@@ -494,8 +521,9 @@ let header m (p : V1.Principal.t) =
               waiting_link;
               inbox_link;
               agents_link;
+              principals_link;
             ]
-        | None -> [ waiting_link; inbox_link; agents_link ]);
+        | None -> [ waiting_link; inbox_link; agents_link; principals_link ]);
       live_indicator m.live;
       Vdom.elt "span" ~a:[ Vdom.class_ "me" ]
         [
@@ -546,6 +574,10 @@ let page m =
           Ready.view ~scope:(fun all -> Ready_scope all) ~on_row:(fun tm -> Tree_msg tm) r
       | Failed e -> Common.error_line (Some e)
       | Loaded _ | Loading -> loading)
+  | Route.Principals -> (
+      match m.principals with
+      | Some pp -> Vdom.map (fun x -> Principals_msg x) (Principals.view ~presence:m.presence pp)
+      | None -> loading)
   | Route.Settings p -> (
       match m.settings with
       | Some s when s.project = p -> Vdom.map (fun x -> Settings_msg x) (Settings.view s)

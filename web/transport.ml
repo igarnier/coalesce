@@ -41,6 +41,18 @@ let set_token t = set_item token_key t
 let location () = Ojs.get_prop_ascii (window ()) "location"
 let hash () = Ojs.string_of_js (Ojs.get_prop_ascii (location ()) "hash")
 let set_hash h = Ojs.set_prop_ascii (location ()) "hash" (str h)
+let origin () =
+  match Ojs.get_prop_ascii (location ()) "origin" with
+  | o when Ojs.is_null o || Ojs.type_of o <> "string" -> ""
+  | o -> Ojs.string_of_js o
+
+(* The clipboard (navigator.clipboard, secure contexts only: https or
+   localhost); nothing happens without it. *)
+let copy text =
+  try
+    let clip = Ojs.get_prop_ascii (Ojs.get_prop_ascii (window ()) "navigator") "clipboard" in
+    if not (Ojs.is_null clip) then ignore (Ojs.call clip "writeText" [| str text |])
+  with _ -> ()
 
 let on_hashchange f =
   ignore

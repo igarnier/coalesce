@@ -45,6 +45,7 @@ let test_routes () =
   check "#/" Route.Home;
   check "#/inbox" Route.Inbox;
   check "#/agents" Route.Agents;
+  check "#/principals" Route.Principals;
   check "#/p/demo" (Route.Tree "demo");
   check "#/p/demo/ready" (Route.Ready "demo");
   check "#/p/demo/settings" (Route.Settings "demo");
@@ -187,6 +188,7 @@ let rec perform h cmd =
       | Effects.Live_close ->
           h.log <- "live close" :: h.log;
           h.live <- None
+      | Effects.Copy text -> h.log <- ("copy " ^ text) :: h.log
       | Effects.After (ms, msg) ->
           h.log <- Printf.sprintf "after %d" ms :: h.log;
           h.timers <- h.timers @ [ (ms, msg) ]
@@ -209,7 +211,7 @@ let rec settle h =
       settle h
 
 let start ?(token = Some "tok") ?(hash = "") server =
-  let m, cmd = App.init { has_token = token <> None; last_project = None; hash } in
+  let m, cmd = App.init { has_token = token <> None; last_project = None; hash; origin = "http://coalesce.test" } in
   let h = { model = m; pending = []; log = []; token; live = None; timers = []; server } in
   perform h cmd;
   h
@@ -1015,6 +1017,109 @@ let test_settings () =
   Alcotest.(check int) "read-only" 1 (count page "Only the project's admins can change it.")
 
 
+(* The principals page: a server admin adds an agent with its sponsor,
+   makes it a member of the current project and creates its token, shown
+   once with its config file and copied; tokens listed by id and revoked;
+   the server's errors as is. Without the admin role: no controls but
+   one's own tokens. *)
+let test_principals () =
+  let principals =
+    ref
+      [
+        {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":true}|};
+        {|{"handle":"agent-1","kind":"agent","display_name":"","sponsor":"ilias","disabled":false,"server_admin":false}|};
+      ]
+  in
+  let tokens = ref [] in
+  let server (r : Api.request) =
+    match (r.meth, r.path, r.body) with
+    | Api.GET, [ "principals" ], _ -> json 200 ("[" ^ String.concat "," !principals ^ "]")
+    | Api.POST, [ "principals" ], Api.Json (`Assoc l) ->
+        if List.assoc_opt "handle" l = Some (`String "agent-1") then
+          json 409 {|{"error":{"code":"conflict","message":"principal exists","details":{"reason":"already_exists"}}}|}
+        else
+          let p =
+            Printf.sprintf {|{"handle":%s,"kind":"agent","display_name":"","sponsor":"ilias","disabled":false,"server_admin":false}|}
+              (Yojson.Safe.to_string (List.assoc "handle" l))
+          in
+          principals := !principals @ [ p ];
+          json 201 p
+    | Api.PUT, [ "projects"; "demo"; "members"; _ ], _ -> json 200 {|{"handle":"bot","role":"member"}|}
+    | Api.GET, [ "principals"; _; "tokens" ], _ ->
+        json 200 ("[" ^ String.concat "," (List.map (fun id -> Printf.sprintf {|{"id":"%s","name":"","created_at":"2026-11-21T10:00:00Z"}|} id) !tokens) ^ "]")
+    | Api.POST, [ "principals"; _; "tokens" ], _ ->
+        tokens := !tokens @ [ "t1" ];
+        json 201 {|{"id":"t1","token":"SECRET-1"}|}
+    | Api.DELETE, [ "principals"; _; "tokens"; id ], _ ->
+        tokens := List.filter (( <> ) id) !tokens;
+        json 204 ""
+    | _ -> server r
+  in
+  let h = start ~hash:"#/p/demo" server in
+  settle h;
+  Alcotest.(check int) "nav link" 1 (count (html h) {|href="#/principals"|});
+  send h (App.Route_changed Route.Principals);
+  settle h;
+  let page = html h in
+  Alcotest.(check int) "listed" 2 (count page {|class="principal"|});
+  Alcotest.(check int) "sponsor shown" 1 (count page "sponsored by ilias");
+  let msg x = send h (App.Principals_msg x) in
+  let pp () = match h.model.principals with Some p -> p | None -> Alcotest.fail "no page" in
+  msg Principals.Open_add;
+  Alcotest.(check int) "form" 1 (count (html h) "add-principal");
+  Alcotest.(check int) "sponsor: the humans" 1 (count (html h) {|<option value="ilias" selected|});
+  msg Principals.Add;
+  Alcotest.(check (option string)) "handle required" (Some "A handle is required.") (pp ()).error;
+  msg (Principals.Set (Handle, "agent-1"));
+  msg Principals.Add;
+  settle h;
+  Alcotest.(check (option string)) "the server's error" (Some "principal exists (reason: already_exists)") (pp ()).error;
+  h.log <- [];
+  msg (Principals.Set (Handle, "bot"));
+  msg Principals.Add;
+  settle h;
+  Alcotest.check strings "added"
+    [ {|POST /api/v1/principals {"handle":"bot","kind":"agent","sponsor":"ilias"}|}; "GET /api/v1/principals" ]
+    (log h);
+  Alcotest.(check int) "next steps" 1 (count (html h) "bot is added.");
+  let bot = Result.get_ok (Handle.of_string "bot") in
+  h.log <- [];
+  msg (Principals.Add_member bot);
+  settle h;
+  Alcotest.(check int) "member of demo" 1 (count (html h) "bot is a member of demo.");
+  msg (Principals.Create_token bot);
+  settle h;
+  Alcotest.check strings "requests"
+    [
+      {|PUT /api/v1/projects/demo/members/bot {"role":"member"}|};
+      "POST /api/v1/principals/bot/tokens {}";
+      "GET /api/v1/principals/bot/tokens";
+    ]
+    (log h);
+  let cfg = "server = \"http://coalesce.test\"\ntoken = \"SECRET-1\"\nproject = \"demo\"\n" in
+  let page = html h in
+  Alcotest.(check int) "shown once" 1 (count page "SECRET-1");
+  Alcotest.(check int) "as a config" 1 (count page "class=\"config\">server = ");
+  Alcotest.(check int) "listed by id" 1 (count page "<code>t1</code>");
+  h.log <- [];
+  msg (Principals.Copy cfg);
+  Alcotest.check strings "copied" [ "copy " ^ cfg ] (log h);
+  msg Principals.Dismiss_secret;
+  Alcotest.(check int) "never again" 0 (count (html h) "SECRET-1");
+  msg (Principals.Revoke (bot, "t1"));
+  settle h;
+  Alcotest.(check int) "revoked" 1 (count (html h) "No token.");
+  (* Not a server admin: no add button, tokens only for oneself. *)
+  let h = start ~hash:"#/principals" (fun r ->
+    match (r.meth, r.path) with
+    | Api.GET, [ "whoami" ] -> json 200 {|{"handle":"agent-1","kind":"agent","display_name":"","sponsor":"ilias","disabled":false,"server_admin":false}|}
+    | _ -> server r) in
+  settle h;
+  let page = html h in
+  Alcotest.(check int) "no add" 0 (count page "open-add");
+  Alcotest.(check int) "own tokens only" 1 (count page "show-tokens")
+
+
 let () =
   Alcotest.run "web"
     [
@@ -1040,6 +1145,7 @@ let () =
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "settings" `Quick test_settings;
+          Alcotest.test_case "principals" `Quick test_principals;
           Alcotest.test_case "answer box" `Quick test_answer_box;
           Alcotest.test_case "post and close" `Quick test_post_and_close;
           Alcotest.test_case "actions" `Quick test_task_actions;
