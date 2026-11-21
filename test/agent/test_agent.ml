@@ -456,7 +456,7 @@ module S = Coalesce_agent.Sandbox
 let rec_ ?(state = "running") ?(egress = "allowlist") ?task id =
   {
     S.id; key = None; state; detail = ""; exit_status = None; egress;
-    labels = (match task with Some t -> [ (S.label_task, t) ] | None -> []);
+    labels = (match task with Some t -> [ (S.label_task, t) ] | None -> []); problems = [];
   }
 
 let actions =
@@ -804,7 +804,7 @@ let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
-  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let pass () = S.run ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let a = create admin ~owner:bob "a" in
   let b = create admin ~owner:bob ~deps:[ a ] "b" in
   let _mine = create admin "c, ilias's" in
@@ -828,6 +828,48 @@ let test_sandboxes () =
   pass ();
   Alcotest.(check (list string)) "resumed" [ ka ] (keys fake);
   Alcotest.(check (option string)) "running again" (Some "running") (field admin a);
+  (* Its problems (abscind's records): each said once on the task, a
+     refused host as a note, a blocking one as a message to the sponsor
+     and again when it clears; the keys reported kept on the task. *)
+  let set_problems ps =
+    fake.sandboxes <-
+      List.map
+        (fun (k, (s, f)) ->
+          ( k,
+            ( s,
+              List.filter (fun (n, _) -> n <> "problems") f
+              @ [
+                  ( "problems",
+                    `List
+                      (List.map
+                         (fun (key, kind) ->
+                           `Assoc [ ("key", `String key); ("kind", `String kind); ("message", `String ("about " ^ key)) ])
+                         ps) );
+                ] ) ))
+        fake.sandboxes
+  in
+  let problems_field () = Task.String_map.find_opt "sandbox.problems" (task admin a).task.fields in
+  let kinds_of sub = List.map (fun (e : Entry.t) -> e.kind) (entries_with admin a ~sub) in
+  set_problems [ ("egress-refused:www.iana.org:443", "egress-refused"); ("proxy-down", "proxy-down") ];
+  pass ();
+  pass ();
+  Alcotest.(check bool) "refused: a note, once" true (kinds_of "egress-refused:www.iana.org:443" = [ Entry.Note ]);
+  let on_log sub =
+    List.filter (fun (e : Entry.t) -> e.kind = Entry.Message && contains e.body sub) (ok (C.entries admin "demo" Entry.Project))
+  in
+  Alcotest.(check bool) "proxy down: a note, once" true (kinds_of "**Sandbox problem** (`proxy-down`)" = [ Entry.Note ]);
+  Alcotest.(check int) "and a message to the sponsor, on the log" 1 (List.length (on_log "(`proxy-down`)"));
+  Alcotest.(check (option string)) "the sandbox still running" (Some "running") (field admin a);
+  Alcotest.(check (option string)) "reported" (Some "egress-refused:www.iana.org:443 proxy-down") (problems_field ());
+  set_problems [ ("egress-refused:www.iana.org:443", "egress-refused") ];
+  pass ();
+  pass ();
+  Alcotest.(check int) "cleared, once" 1 (List.length (entries_with admin a ~sub:"cleared** (`proxy-down`)"));
+  Alcotest.(check int) "cleared, on the log" 1 (List.length (on_log "cleared** for"));
+  set_problems [];
+  pass ();
+  Alcotest.(check int) "a refused host expiring: nothing said" 0 (List.length (entries_with admin a ~sub:"cleared** (`egress-refused"));
+  Alcotest.(check (option string)) "none left" None (problems_field ());
   (* It exits: recreated, and said so on the task. *)
   fake.sandboxes <-
     List.map

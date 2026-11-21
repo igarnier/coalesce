@@ -19,6 +19,12 @@ module C = Coalesce_client.Client
 
 (* ---------- Records ---------- *)
 
+(** What went wrong for a sandbox (abscind's [problems]): [key] is its
+    kind and subject, stable while it lasts; [message] is for a person.
+    [kind] is an open set: "egress-refused", "egress-refused-more",
+    "proxy-down", "model-credential-rejected", "model-quota", … *)
+type problem = { pkey : string; pkind : string; message : string }
+
 (** A sandbox as the control plane reports it. [state] is an open set:
     "creating", "running", "paused", "exited", "deleting", … *)
 type record = {
@@ -29,6 +35,7 @@ type record = {
   exit_status : int option;
   egress : string;  (** "open" or "allowlist" *)
   labels : (string * string) list;
+  problems : problem list;
 }
 
 let record_of_json (j : Yojson.Safe.t) =
@@ -45,6 +52,17 @@ let record_of_json (j : Yojson.Safe.t) =
         labels =
           (match j |> member "labels" with
           | `Assoc l -> List.filter_map (function k, `String v -> Some (k, v) | _ -> None) l
+          | _ -> []);
+        problems =
+          (match j |> member "problems" with
+          | `List l ->
+              List.filter_map
+                (fun p ->
+                  match (member "key" p, member "kind" p, member "message" p) with
+                  | `String k, `String kind, m ->
+                      Some { pkey = k; pkind = kind; message = (match m with `String s -> s | _ -> "") }
+                  | _ -> None)
+                l
           | _ -> []);
       }
   with Type_error (m, _) -> Error ("invalid sandbox record: " ^ m)
@@ -459,6 +477,65 @@ let note t task body =
   | Ok _ -> ()
   | Error e -> t.log (Format.asprintf "%a: note: %a" Id.pp task C.pp_error e)
 
+let post t target kind body =
+  match C.post t.client t.config.project target kind body with
+  | Ok _ -> ()
+  | Error e -> t.log (Format.asprintf "post: %a" C.pp_error e)
+
+(* ---------- Problems (SPEC §10.4) ---------- *)
+
+(** The task field listing the problems of its sandbox already reported
+    (their keys, space-separated), so that each is said once, across
+    restarts of the host. *)
+let problems_field = "sandbox.problems"
+
+(** The kinds that stop the agent's work: reported to the sponsor, and
+    again when they clear, by a message on the project log (an agent's
+    message there reaches its sponsor, §6.2; one on the task would pass
+    the turn of an open question back to the sponsor, §5.1), with a note
+    on the task. Others (a refused host, a kind not known yet) are only
+    notes on the task. *)
+let blocking = [ "proxy-down"; "model-credential-rejected"; "model-quota" ]
+
+let kind_of_key k = match String.index_opt k ':' with Some i -> String.sub k 0 i | None -> k
+
+(* What changed in [r]'s problems since they were last reported on [v]
+   (its workstream's root): said on the task, the field updated. *)
+let report_problems t (v : Task_view.t) (r : record) =
+  let reported =
+    match Task.String_map.find_opt problems_field v.task.fields with
+    | Some s -> List.filter (( <> ) "") (String.split_on_char ' ' s)
+    | None -> []
+  in
+  let current = List.map (fun p -> p.pkey) r.problems in
+  let appeared = List.filter (fun p -> not (List.mem p.pkey reported)) r.problems in
+  let gone = List.filter (fun k -> not (List.mem k current)) reported in
+  List.iter
+    (fun p ->
+      let message = if p.message = "" then p.pkey else p.message in
+      if List.mem p.pkind blocking then begin
+        post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
+        post t Entry.Project Entry.Message
+          (Printf.sprintf "**Sandbox problem** for %s (`%s`): %s" (Id.to_string v.task.id) p.pkey message)
+      end
+      else post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey))
+    appeared;
+  List.iter
+    (fun k ->
+      if List.mem (kind_of_key k) blocking then begin
+        post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem cleared** (`%s`)." k);
+        post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
+      end)
+    gone;
+  if appeared <> [] || gone <> [] then
+    let patch =
+      if current = [] then { Op.empty_patch with unset_fields = [ problems_field ] }
+      else { Op.empty_patch with set_fields = [ (problems_field, String.concat " " current) ] }
+    in
+    match C.edit_task t.client t.config.project v.task.id patch with
+    | Ok _ -> ()
+    | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id problems_field C.pp_error e)
+
 let egress_ok t e = t.config.allow_open_egress || e = "allowlist"
 
 let refusal e =
@@ -569,6 +646,13 @@ let pass ?(dry_run = false) t =
                   Option.iter (fun v -> refuse t v why) (Id.Map.find_opt r views))
               tasks
         | _ -> ());
+        (* The sandboxes' problems, on their workstreams' roots. *)
+        List.iter
+          (fun rec_ ->
+            match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
+            | Some v when Handle.equal v.task.owner t.me -> report_problems t v rec_
+            | _ -> ())
+          records;
         (* A task whose sandbox went away for a reason no action covers
            (its task was reassigned and the record is gone) keeps no stale
            state. *)

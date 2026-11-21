@@ -1318,6 +1318,26 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - Another channel means another agent: the recorded turn is over.
 - **Working directory:** `/workspace`, the sandbox's workspace volume,
   where the code is. `--repo` and `--worktrees` do not apply.
+- **Problems:** what goes wrong for a sandbox, as the control plane
+  reports it (abscind's `problems` on each record: a `key`, its kind and
+  subject, stable while it lasts, and a message for a person; an event
+  when one appears or disappears). On each reconciliation the host
+  compares a workstream sandbox's keys with those it reported, kept in
+  the root task's field `sandbox.problems` (space-separated), so each
+  problem is said once, across restarts:
+  - kinds that stop the work (`proxy-down`, `model-credential-rejected`,
+    `model-quota`): a note on the root task, and a message on the project
+    log, which reaches the agent's sponsor (§6.2). Not a message on the
+    task: from the agent, that would pass the turn of an open question
+    back to the sponsor (§5.1). When it clears, the same again, saying
+    so;
+  - anything else (`egress-refused` for a host outside the sandbox's
+    allow-list, `egress-refused-more` beyond 64 of them, kinds not known
+    yet): a note on the root task, with the control plane's message;
+    nothing when it goes (a refused host expires after an hour).
+
+  The control plane keeps problems in memory only: after its restart, a
+  problem still there is reported again when it recurs.
 - **Code in:** when the project names a repository (§7), the host keeps a
   bare mirror of it in its state directory (`mirrors/`). It fetches the
   mirror with this machine's git environment (its ssh agent, its
