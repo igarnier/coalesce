@@ -36,6 +36,9 @@ let handler =
         | Effects.Live_close ->
             Transport.live_close ();
             true
+        | Effects.Set_csrf c ->
+            Transport.set_csrf c;
+            true
         | Effects.Copy text ->
             Transport.copy text;
             true

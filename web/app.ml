@@ -16,9 +16,10 @@ open Coalesce_core
 open Coalesce_api
 
 type auth =
-  | No_token of { input : string; error : string option }
-      (** Temporary sign-in: paste an API token (until web sessions exist, SPEC §1.2). *)
-  | Checking  (** GET /whoami in flight *)
+  | No_token of { handle : string; password : string; input : string; use_token : bool; busy : bool; error : string option }
+      (** Signed out: the login form (handle and password: a web session,
+          SPEC §9.2), or, behind a link, pasting an API token ([input]). *)
+  | Checking  (** GET /session or /whoami in flight *)
   | Signed_in of V1.Principal.t
 
 type 'a remote = Loading | Loaded of 'a | Failed of string
@@ -40,7 +41,10 @@ type model = {
   new_task : New_task.t option;
   settings : Settings.t option;
   principals : Principals.t option;
+  me_page : Me.t option;
   origin : string;  (** the server's URL *)
+  via : Me.via;  (** how the caller signed in *)
+  open_counts : (string * int) list;  (** open tasks per project, for the project list *)
   ready : Ready.t remote;
   ready_key : (string * bool) option;  (** project, everyone's *)
   ready_all : bool;  (** the scope chosen last *)
@@ -61,7 +65,13 @@ type msg =
   | Route_changed of Route.t  (** the URL fragment changed *)
   | Token_input of string
   | Token_submit
+  | Login_handle of string
+  | Login_password of string
+  | Login_submit
+  | Use_token of bool  (** the token form instead of the login form *)
+  | Got_session of [ `Login | `Load ] * (V1.Session.t, Api.error) result
   | Sign_out
+  | Ignore
   | Response of Api.response * (Api.response -> msg)
   | Got_whoami of (V1.Principal.t, Api.error) result
   | Got_projects of (Api.project list, Api.error) result
@@ -73,6 +83,8 @@ type msg =
   | Got_waiting of string * (V1.Task_view.t list, Api.error) result
   | Got_principals of (V1.Principal.t list, Api.error) result
   | Got_agent_tasks of string * (V1.Task_view.t list, Api.error) result
+  | Got_open_count of string * (V1.Task_view.t list, Api.error) result
+  | Me_msg of Me.msg
   | Acked of string list option * (unit, Api.error) result  (** None: all *)
   | Select_project of string
   | Reload
@@ -121,6 +133,14 @@ let fetch_ready ~me p all =
 
 let fetch_principals = http (Api.get [ "principals" ]) (fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r))
 let fetch_agent_tasks p = http (Api.tasks p) (fun r -> Got_agent_tasks (p, Api.decode tasks_decoder r))
+let fetch_open_count p = http (Api.tasks p) (fun r -> Got_open_count (p, Api.decode tasks_decoder r))
+
+(* The session endpoints answer 401 as part of their contract (no session,
+   wrong password): not through [http], whose 401 signs out. *)
+let session_request ?(meth = Api.GET) ?body how =
+  Api.Http (Api.request meth [ "session" ] ?body, fun r -> Got_session (how, Api.decode V1.Session.of_json r))
+
+let signed_out ?error () = No_token { handle = ""; password = ""; input = ""; use_token = false; busy = false; error }
 
 let fetch_waiting ~me p =
   http (Api.tasks ~query:(Waiting.query ~me) p) (fun r -> Got_waiting (p, Api.decode tasks_decoder r))
@@ -139,15 +159,13 @@ let load m =
   | Signed_in me -> (
       match m.route with
       | Route.Home -> (
+          (* The caller's projects, with their open tasks counted. *)
           match m.projects with
-          | Loaded (p :: _ as ps) ->
-              let p =
-                match m.last_project with
-                | Some l when List.exists (fun (q : Api.project) -> q.id = l) ps -> l
-                | _ -> p.id
-              in
-              (m, [ Effects.Set_route (Route.Tree p) ])
-          | Loaded [] | Loading | Failed _ -> (m, []))
+          | Loaded ps -> (m, List.map fetch_open_count (List.map (fun (p : Api.project) -> p.id) ps))
+          | Loading | Failed _ -> (m, []))
+      | Route.Me ->
+          let mp = match m.me_page with Some mp when Handle.equal mp.me.handle me.handle -> mp | _ -> Me.init ~me ~via:m.via in
+          ({ m with me_page = Some mp }, [])
       | Route.Tree p -> (
           let m, r = remember m p in
           match m.tree with
@@ -212,7 +230,7 @@ let load m =
 let init flags =
   let m =
     {
-      auth = (if flags.has_token then Checking else No_token { input = ""; error = None });
+      auth = Checking;
       route = Route.of_hash flags.hash;
       projects = Loading;
       last_project = flags.last_project;
@@ -222,7 +240,10 @@ let init flags =
       new_task = None;
       settings = None;
       principals = None;
+      me_page = None;
       origin = flags.origin;
+      via = (if flags.has_token then Me.Token else Me.Session);
+      open_counts = [];
       ready = Loading;
       ready_key = None;
       ready_all = false;
@@ -239,15 +260,17 @@ let init flags =
       offline = Handle.Set.empty;
     }
   in
+  (* A pasted token, or else the browser's session cookie, if any. *)
   let cmds =
-    if flags.has_token then [ http Api.whoami (fun r -> Got_whoami (Api.decode V1.Principal.of_json r)) ] else []
+    if flags.has_token then [ http Api.whoami (fun r -> Got_whoami (Api.decode V1.Principal.of_json r)) ]
+    else [ session_request `Load ]
   in
   (m, batch cmds)
 
 let sign_out ?error (m : model) =
   let m0, _ = init { has_token = false; last_project = m.last_project; hash = Route.to_hash m.route; origin = m.origin } in
-  ( { m0 with auth = No_token { input = ""; error } },
-    [ Effects.Save_token None ] @ if m.live = Off then [] else [ Effects.Live_close ] )
+  ( { m0 with auth = signed_out ?error () },
+    [ Effects.Save_token None; Effects.Set_csrf None ] @ if m.live = Off then [] else [ Effects.Live_close ] )
 
 (* ---------- Live updates ---------- *)
 
@@ -290,21 +313,62 @@ let rec update m msg =
 
 and update_list m = function
   | Response (r, _) when r.status = 401 ->
-      sign_out m ~error:"The server rejected the token (unknown, expired or revoked). Paste a valid one."
+      sign_out m
+        ~error:
+          (match m.via with
+          | Me.Session -> "Your session has ended (it expired, or you signed out elsewhere). Sign in again."
+          | Me.Token -> "The server rejected the token (unknown, expired or revoked). Sign in again.")
   | Response (r, k) -> update_list m (k r)
   | Route_changed route -> load { m with route }
   | Token_input input -> (
       match m.auth with No_token t -> ({ m with auth = No_token { t with input } }, []) | _ -> (m, []))
+  | Login_handle handle -> (
+      match m.auth with No_token t -> ({ m with auth = No_token { t with handle } }, []) | _ -> (m, []))
+  | Login_password password -> (
+      match m.auth with No_token t -> ({ m with auth = No_token { t with password } }, []) | _ -> (m, []))
+  | Use_token use_token -> (
+      match m.auth with No_token t -> ({ m with auth = No_token { t with use_token; error = None } }, []) | _ -> (m, []))
+  | Login_submit -> (
+      match m.auth with
+      | No_token ({ handle; password; busy = false; _ } as t) when String.trim handle <> "" && password <> "" ->
+          ( { m with auth = No_token { t with busy = true; error = None } },
+            [
+              session_request `Login ~meth:Api.POST
+                ~body:(Api.Json (`Assoc [ ("handle", `String (String.trim handle)); ("password", `String password) ]));
+            ] )
+      | No_token t -> ({ m with auth = No_token { t with error = Some "Your handle and password, please." } }, [])
+      | _ -> (m, []))
+  | Got_session (_, Ok s) -> update_list { m with via = Me.Session } (Got_whoami (Ok s.principal)) |> fun (m, cmds) ->
+      (m, Effects.Set_csrf (Some s.csrf_token) :: cmds)
+  | Got_session (`Load, Error _) -> ({ m with auth = signed_out () }, [])
+  | Got_session (`Login, Error e) ->
+      let error =
+        match (e.code, List.assoc_opt "retry_after" e.details) with
+        | "rate_limited", Some (`Int s) ->
+            let mins = (s + 59) / 60 in
+            Printf.sprintf "Too many failed attempts: try again in %d minute%s." mins (if mins = 1 then "" else "s")
+        | "unauthenticated", _ -> "Wrong handle or password."
+        | _ -> Api.describe e
+      in
+      ( (match m.auth with
+        | No_token t -> { m with auth = No_token { t with busy = false; password = ""; error = Some error } }
+        | _ -> m),
+        [] )
+  | Ignore -> (m, [])
   | Token_submit -> (
       match m.auth with
       | No_token { input; _ } when String.trim input <> "" ->
-          ( { m with auth = Checking },
+          ( { m with auth = Checking; via = Me.Token },
             [
               Effects.Save_token (Some (String.trim input));
               http Api.whoami (fun r -> Got_whoami (Api.decode V1.Principal.of_json r));
             ] )
       | _ -> (m, []))
-  | Sign_out -> sign_out m
+  | Sign_out ->
+      (* A session ends on the server too (its cookie cleared). *)
+      let m', cmds = sign_out m in
+      ( m',
+        (if m.via = Me.Session then [ Api.Http (Api.request Api.DELETE [ "session" ], fun _ -> Ignore) ] else []) @ cmds )
   | Got_whoami (Ok p) ->
       let m, cmds = load { m with auth = Signed_in p; live = Connecting } in
       ( m,
@@ -324,6 +388,16 @@ and update_list m = function
         let m, cmds = load m in
         (m, cmds @ waiting)
       else (m, waiting)
+  | Got_open_count (p, Ok l) ->
+      let n = List.length (List.filter (fun (v : V1.Task_view.t) -> not (Eff.is_terminal v.effective_status)) l) in
+      ({ m with open_counts = (p, n) :: List.remove_assoc p m.open_counts }, [])
+  | Got_open_count (_, Error _) -> (m, [])
+  | Me_msg x -> (
+      match m.me_page with
+      | Some mp ->
+          let mp, cmds = Me.update mp x in
+          ({ m with me_page = Some mp }, lift (fun x -> Me_msg x) cmds)
+      | None -> (m, []))
   | Got_projects (Error e) -> ({ m with projects = Failed (Api.describe e) }, [])
   | Got_tasks (p, result) when m.tree_project = Some p -> (
       match (result, m.tree) with
@@ -434,36 +508,87 @@ and update_list m = function
 
 (* ---------- View ---------- *)
 
-let token_screen input error =
+(* Signed out: the login form, or, behind a link, pasting an API token. *)
+let login_screen ~handle ~password ~input ~use_token ~busy ~error =
+  let field ?(type_ = "text") ~cls ~placeholder ~autocomplete value msg =
+    Vdom.input
+      ~a:
+        [
+          Vdom.class_ cls;
+          Vdom.type_ type_;
+          Vdom.attr "autocomplete" autocomplete;
+          Vdom.attr "placeholder" placeholder;
+          Vdom.value value;
+          Vdom.oninput msg;
+        ]
+      []
+  in
+  let submit msg = Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some msg)) in
   Vdom.div
     ~a:[ Vdom.class_ "token-screen" ]
-    [
-      Vdom.elt "h1" [ Vdom.text "coalesce" ];
-      Vdom.elt "p"
+    ([ Vdom.elt "h1" [ Vdom.text "coalesce" ] ]
+    @ (if use_token then
+         [
+           Vdom.elt "p"
+             [
+               Vdom.text
+                 "Paste an API token (create one with `coalesce token create`). The browser keeps it in its local \
+                  storage until you sign out.";
+             ];
+           Vdom.elt "form" ~a:[ submit Token_submit ]
+             [
+               field ~type_:"password" ~cls:"token-input" ~placeholder:"API token" ~autocomplete:"off" input (fun s -> Token_input s);
+               Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text "Sign in" ];
+             ];
+           Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link use-password"; Vdom.onclick (fun _ -> Use_token false) ]
+             [ Vdom.text "Sign in with your password instead" ];
+         ]
+       else
+         [
+           Vdom.elt "form" ~a:[ Vdom.class_ "login"; submit Login_submit ]
+             [
+               field ~cls:"login-handle" ~placeholder:"Handle" ~autocomplete:"username" handle (fun s -> Login_handle s);
+               field ~type_:"password" ~cls:"login-password" ~placeholder:"Password" ~autocomplete:"current-password" password (fun s ->
+                   Login_password s);
+               Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled busy ] [ Vdom.text "Sign in" ];
+             ];
+           Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link use-token"; Vdom.onclick (fun _ -> Use_token true) ]
+             [ Vdom.text "Use an API token instead" ];
+         ])
+    @ [ Common.error_line error ])
+
+(* The caller's projects (#/). *)
+let project_list m =
+  match m.projects with
+  | Loaded [] -> Vdom.elt "p" [ Vdom.text "You do not belong to any project yet." ]
+  | Failed e -> Common.error_line (Some e)
+  | Loading -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+  | Loaded ps ->
+      Vdom.div
         [
-          Vdom.text
-            "Paste an API token to sign in (create one with `coalesce token create`). The browser keeps it \
-             in its local storage until you sign out.";
-        ];
-      Vdom.elt "form"
-        ~a:[ Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Token_submit)) ]
-        [
-          Vdom.input
-            ~a:
-              [
-                Vdom.class_ "token-input";
-                Vdom.type_ "password";
-                Vdom.attr "autocomplete" "off";
-                Vdom.attr "placeholder" "API token";
-                Vdom.value input;
-                Vdom.oninput (fun s -> Token_input s);
-                Vdom.autofocus;
-              ]
-            [];
-          Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text "Sign in" ];
-        ];
-      Common.error_line error;
-    ]
+          Vdom.elt "h2" [ Vdom.text "Projects" ];
+          Vdom.elt "ul" ~a:[ Vdom.class_ "project-list" ]
+            (List.map
+               (fun (p : Api.project) ->
+                 let waiting = match List.assoc_opt p.id m.waiting with Some l -> List.length l | None -> 0 in
+                 Vdom.elt "li" ~key:p.id
+                   ~a:[ Vdom.class_ "project-entry" ]
+                   [
+                     Common.link ~cls:"title" (Route.to_hash (Route.Tree p.id)) [ Vdom.text p.name ];
+                     Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (" " ^ p.id ^ ", " ^ V1.Role.to_string p.role);
+                     (match List.assoc_opt p.id m.open_counts with
+                     | Some n -> Vdom.txt_span ~a:[ Vdom.class_ "open-count" ] (Printf.sprintf " · %d open" n)
+                     | None -> Vdom.text "");
+                     (if waiting > 0 then
+                        Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (Printf.sprintf "%d waiting on you" waiting)
+                      else Vdom.text "");
+                     Vdom.text " ";
+                     Common.link ~cls:"nav" (Route.to_hash (Route.Ready p.id)) [ Vdom.text "Ready" ];
+                     Vdom.text " ";
+                     Common.link ~cls:"nav" (Route.to_hash (Route.Settings p.id)) [ Vdom.text "Settings" ];
+                   ])
+               ps);
+        ]
 
 let nav_link ~current ?(extra = []) route label =
   let cls = if Route.equal current route then "nav current" else "nav" in
@@ -527,7 +652,7 @@ let header m (p : V1.Principal.t) =
       live_indicator m.live;
       Vdom.elt "span" ~a:[ Vdom.class_ "me" ]
         [
-          Vdom.text (Handle.to_string p.handle);
+          Common.link ~cls:"nav" (Route.to_hash Route.Me) [ Vdom.text (Handle.to_string p.handle) ];
           Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link"; Vdom.onclick (fun _ -> Sign_out) ] [ Vdom.text "Sign out" ];
         ];
     ]
@@ -536,11 +661,8 @@ let loading = Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…"
 
 let page m =
   match m.route with
-  | Route.Home -> (
-      match m.projects with
-      | Loaded [] -> Vdom.elt "p" [ Vdom.text "You do not belong to any project yet." ]
-      | Failed e -> Common.error_line (Some e)
-      | Loaded _ | Loading -> loading)
+  | Route.Home -> project_list m
+  | Route.Me -> ( match m.me_page with Some mp -> Vdom.map (fun x -> Me_msg x) (Me.view mp) | None -> loading)
   | Route.Tree p -> (
       match m.tree with
       | Loaded t when t.project = p ->
@@ -590,7 +712,8 @@ let page m =
 
 let view m =
   match m.auth with
-  | No_token { input; error } -> token_screen input error
+  | No_token { handle; password; input; use_token; busy; error } ->
+      login_screen ~handle ~password ~input ~use_token ~busy ~error
   | Checking -> Vdom.div ~a:[ Vdom.class_ "app" ] [ loading ]
   | Signed_in p -> Vdom.div ~a:[ Vdom.class_ "app" ] [ header m p; Vdom.elt "main" [ page m ] ]
 

@@ -17,3 +17,6 @@ type 'msg Vdom.Cmd.t +=
   | Live_close  (** close the stream; its [on_closed] is not called *)
   | After of int * 'msg  (** send the message after this many milliseconds *)
   | Copy of string  (** put this text on the clipboard *)
+  | Set_csrf of string option
+        (** The web session's CSRF token, sent on every write (SPEC §9.2, Web
+            sessions); None when signed out. Kept in memory only. *)

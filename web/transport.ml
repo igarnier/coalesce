@@ -71,10 +71,21 @@ let error_text e =
 
 (* ---------- Requests ---------- *)
 
-(** The headers and options common to every request: the credentials. *)
+(* The web session's CSRF token (SPEC §9.2, Web sessions), in memory only:
+   after a reload, GET /api/v1/session gives it again. *)
+let csrf = ref None
+let set_csrf c = csrf := c
+
+(** The headers and options common to every request: the credentials. A
+    pasted token goes in [Authorization]; otherwise the browser sends the
+    session cookie by itself, and writes carry the CSRF token. *)
 let init ~meth ~headers ?body ?signal () =
   let headers =
-    (match token () with Some t -> [ ("Authorization", "Bearer " ^ t) ] | None -> []) @ headers
+    (match (token (), !csrf) with
+    | Some t, _ -> [ ("Authorization", "Bearer " ^ t) ]
+    | None, Some c when meth <> "GET" && meth <> "HEAD" -> [ ("X-CSRF-Token", c) ]
+    | None, _ -> [])
+    @ headers
   in
   Ojs.obj
     (Array.of_list

@@ -156,6 +156,7 @@ type harness = {
   mutable pending : (Api.request * (Api.response -> App.msg)) list;
   mutable log : string list;  (** requests and effects, most recent first *)
   mutable token : string option;
+  mutable session : bool;  (** the browser holds a session cookie (a CSRF token was set) *)
   mutable live : ((V1.Live.t -> App.msg) * (Api.response -> App.msg)) option;  (** the open stream *)
   mutable timers : (int * App.msg) list;
   server : Api.request -> Api.response;
@@ -189,6 +190,9 @@ let rec perform h cmd =
           h.log <- "live close" :: h.log;
           h.live <- None
       | Effects.Copy text -> h.log <- ("copy " ^ text) :: h.log
+      | Effects.Set_csrf c ->
+          h.session <- c <> None;
+          h.log <- (match c with Some c -> "csrf " ^ c | None -> "csrf cleared") :: h.log
       | Effects.After (ms, msg) ->
           h.log <- Printf.sprintf "after %d" ms :: h.log;
           h.timers <- h.timers @ [ (ms, msg) ]
@@ -206,13 +210,18 @@ let rec settle h =
   | [] -> ()
   | (r, k) :: rest ->
       h.pending <- rest;
-      let resp = if h.token = None then json 401 {|{"error":{"code":"unauthenticated","message":"no token"}}|} else h.server r in
+      (* No token and no session: only the session endpoints are reached. *)
+      let resp =
+        if h.token = None && (not h.session) && r.path <> [ "session" ] then
+          json 401 {|{"error":{"code":"unauthenticated","message":"no token"}}|}
+        else h.server r
+      in
       send h (k resp);
       settle h
 
 let start ?(token = Some "tok") ?(hash = "") server =
   let m, cmd = App.init { has_token = token <> None; last_project = None; hash; origin = "http://coalesce.test" } in
-  let h = { model = m; pending = []; log = []; token; live = None; timers = []; server } in
+  let h = { model = m; pending = []; log = []; token; session = false; live = None; timers = []; server } in
   perform h cmd;
   h
 
@@ -244,9 +253,16 @@ let log ?(waiting = false) h =
   (* Presence is fetched at sign-in and every 30 s (§9.2): not shown here. *)
   |> List.filter (fun l -> l <> "GET /api/v1/presence" && l <> "after 30000")
 
+(* Signing in with a pasted token: no session at load, the token form
+   behind its link, then the project list (#/). *)
 let test_app_sign_in () =
   let h = start ~token:None server in
-  Alcotest.(check int) "token screen" 1 (count (html h) "token-input");
+  settle h;
+  Alcotest.(check int) "login form" 1 (count (html h) "login-handle");
+  Alcotest.(check int) "token form behind a link" 0 (count (html h) "token-input");
+  send h (App.Use_token true);
+  Alcotest.(check int) "token form" 1 (count (html h) "token-input");
+  h.log <- [];
   send h (App.Token_input " secret ");
   send h App.Token_submit;
   Alcotest.(check (option string)) "token saved, trimmed" (Some "secret") h.token;
@@ -257,18 +273,81 @@ let test_app_sign_in () =
       "GET /api/v1/whoami";
       "GET /api/v1/projects";
       "live open";
-      "route #/p/demo";
       "GET /api/v1/projects/demo/tasks";
-      "remember demo";
+      "GET /api/v1/projects/other/tasks";
       (* The questions waiting on ilias, for the header's count. *)
       "GET /api/v1/projects/demo/tasks?waiting_on=ilias";
       "GET /api/v1/projects/other/tasks?waiting_on=ilias";
     ]
     (log ~waiting:true h);
   let page = html h in
-  Alcotest.(check int) "signed in" 1 (count page {|class="me">ilias|});
-  Alcotest.(check int) "rows" 6 (count page {|<li class="row|});
-  Alcotest.(check int) "project selector" 1 (count page {|<option value="other"|})
+  Alcotest.(check int) "signed in" 1 (count page {|href="#/me" class="nav">ilias</a>|});
+  Alcotest.(check int) "the project list" 2 (count page "project-entry");
+  Alcotest.(check int) "open tasks counted" 1 (count page "· 6 open");
+  Alcotest.(check int) "project selector" 1 (count page {|<option value="other"|});
+  (* A project, from the list. *)
+  send h (App.Route_changed (Route.Tree "demo"));
+  settle h;
+  Alcotest.(check int) "rows" 6 (count (html h) {|<li class="row|})
+
+(* Signing in with a password: a web session (SPEC §9.2), its CSRF token
+   kept for writes; a wrong password and the rate limit say so; signing
+   out ends the session on the server. A live session at load signs in
+   without the form. *)
+let test_app_login () =
+  let session = {|{"principal":|} ^ whoami ^ {|,"csrf_token":"csrf-1","expires_at":"2026-11-28T00:00:00Z"}|} in
+  let attempts = ref 0 in
+  let srv (r : Api.request) =
+    match (r.meth, r.path, r.body) with
+    | Api.GET, [ "session" ], _ -> json 401 {|{"error":{"code":"unauthenticated","message":"no session cookie"}}|}
+    | Api.POST, [ "session" ], Api.Json (`Assoc l) ->
+        incr attempts;
+        if !attempts > 2 then json 429 {|{"error":{"code":"rate_limited","message":"too many failed attempts; retry later","details":{"retry_after":600}}}|}
+        else if List.assoc_opt "password" l = Some (`String "right") then json 201 session
+        else json 401 {|{"error":{"code":"unauthenticated","message":"wrong handle or password"}}|}
+    | Api.DELETE, [ "session" ], _ -> json 200 "{}"
+    | _ -> server r
+  in
+  let h = start ~token:None srv in
+  settle h;
+  let error () = match h.model.auth with App.No_token { error; _ } -> error | _ -> None in
+  send h App.Login_submit;
+  Alcotest.(check (option string)) "both required" (Some "Your handle and password, please.") (error ());
+  send h (App.Login_handle " ilias ");
+  send h (App.Login_password "wrong");
+  send h App.Login_submit;
+  settle h;
+  Alcotest.(check (option string)) "wrong password" (Some "Wrong handle or password.") (error ());
+  h.log <- [];
+  send h (App.Login_password "right");
+  send h App.Login_submit;
+  settle h;
+  Alcotest.(check bool) "signed in" true (match h.model.auth with App.Signed_in _ -> true | _ -> false);
+  Alcotest.check strings "login, then as with a token"
+    [ {|POST /api/v1/session {"handle":"ilias","password":"right"}|}; "csrf csrf-1"; "GET /api/v1/projects"; "live open" ]
+    (List.filteri (fun i _ -> i < 4) (log h));
+  Alcotest.(check (option string)) "no token stored" None h.token;
+  h.log <- [];
+  send h App.Sign_out;
+  Alcotest.check strings "signed out on the server" [ "DELETE /api/v1/session"; "save token"; "csrf cleared"; "live close" ] (log h);
+  (* The rate limit. *)
+  send h (App.Login_handle "ilias");
+  send h (App.Login_password "again");
+  send h App.Login_submit;
+  settle h;
+  Alcotest.(check (option string)) "rate limited" (Some "Too many failed attempts: try again in 10 minutes.") (error ());
+  (* A live session at load: no form. *)
+  let h = start ~token:None (fun (r : Api.request) -> match (r.meth, r.path) with Api.GET, [ "session" ] -> json 200 session | _ -> server r) in
+  settle h;
+  Alcotest.(check bool) "signed in at load" true (match h.model.auth with App.Signed_in _ -> true | _ -> false);
+  (* The caller's page: the password, the current one required. *)
+  send h (App.Route_changed Route.Me);
+  Alcotest.(check int) "password form" 1 (count (html h) "current-password");
+  send h (App.Me_msg (Me.Set (New, "new-password")));
+  send h (App.Me_msg (Me.Set (Again, "new-password")));
+  send h (App.Me_msg Me.Submit);
+  Alcotest.(check (option string)) "current required" (Some "Your current password is required.")
+    (match h.model.me_page with Some mp -> mp.error | None -> None)
 
 let test_app_unauthenticated () =
   let h = start ~hash:"#/p/demo" (fun _ -> json 401 {|{"error":{"code":"unauthenticated","message":"unknown token"}}|}) in
@@ -805,7 +884,7 @@ let test_live_reconnect () =
   settle h;
   h.log <- [];
   send h App.Sign_out;
-  Alcotest.check strings "close" [ "save token"; "live close" ] (log h)
+  Alcotest.check strings "close" [ "save token"; "csrf cleared"; "live close" ] (log h)
 
 let test_inbox () =
   let inbox = ref [ notif 1 "task_ready"; notif ~task:"bbbb0002" 2 "mentioned" ] in
@@ -1195,6 +1274,7 @@ let () =
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "settings" `Quick test_settings;
+          Alcotest.test_case "login" `Quick test_app_login;
           Alcotest.test_case "tree: topological order" `Quick test_tree_topological;
           Alcotest.test_case "principals" `Quick test_principals;
           Alcotest.test_case "answer box" `Quick test_answer_box;

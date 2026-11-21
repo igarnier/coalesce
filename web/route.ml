@@ -1,6 +1,6 @@
 (* Routes of the single-page UI, in the URL fragment (SPEC §10.2):
 
-     #/                      home: the tree of the last project (or the first one)
+     #/                      home: the caller's projects
      #/p/P                   the task tree of project P
      #/p/P/tasks/ID          the page of task ID
      #/p/P/new               a form creating a task at the root of P
@@ -11,6 +11,7 @@
      #/waiting               the questions waiting on the caller, every project
      #/agents                what the agents are doing: presence, workstreams
      #/principals            humans and agents; adding them, their tokens
+     #/me                    the caller: how they are signed in, their password
 
    Project-scoped routes name the project, so a URL means the same thing to
    everyone. The server needs no route for them (SPEC §9.2, Web UI). *)
@@ -23,6 +24,7 @@ type t =
   | Waiting
   | Agents
   | Principals
+  | Me
   | Tree of string
   | Task of string * Id.t
   | New_task of string * Id.t option  (** project, parent *)
@@ -39,6 +41,7 @@ let of_hash h =
   | [ "waiting" ] -> Waiting
   | [ "agents" ] -> Agents
   | [ "principals" ] -> Principals
+  | [ "me" ] -> Me
   | [ "p"; p ] -> Tree p
   | [ "p"; p; "ready" ] -> Ready p
   | [ "p"; p; "settings" ] -> Settings p
@@ -54,6 +57,7 @@ let to_hash = function
   | Waiting -> "#/waiting"
   | Agents -> "#/agents"
   | Principals -> "#/principals"
+  | Me -> "#/me"
   | Tree p -> "#/p/" ^ p
   | Task (p, id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id
   | Ready p -> "#/p/" ^ p ^ "/ready"
@@ -63,7 +67,7 @@ let to_hash = function
   | Unknown h -> h
 
 (** The project a route is about, if any. *)
-let project = function Tree p | Task (p, _) | Ready p | Settings p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Principals | Unknown _ -> None
+let project = function Tree p | Task (p, _) | Ready p | Settings p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Principals | Me | Unknown _ -> None
 
 let equal a b =
   match (a, b) with

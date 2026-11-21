@@ -343,11 +343,15 @@ async function main() {
   require(path.resolve(jsPath));
   await settle();
 
-  // 1. No token stored: the token screen; the placeholder is gone.
+  // 1. No token stored: the session is asked for (none: 401), then the
+  //    login form; the token form is behind a link.
   check(!container.textContent.includes('Loading coalesce'), 'placeholder removed');
+  check(find('login-handle') && find('login-password'), 'login form shown');
+  check(requests.length === 1 && requests[0].url === '/api/v1/session', 'only the session asked for: ' + requests.map((r) => r.url));
+  click(find('use-token'));
+  await settle();
   const input = find('token-input');
   check(input && input._name === 'INPUT', 'token input shown');
-  check(requests.length === 0, 'no request without a token');
 
   // 2. Sign in: type the token, submit the form.
   setValue('input', input, ' tok ');
@@ -359,9 +363,11 @@ async function main() {
   const who = requests.find((r) => r.url === '/api/v1/whoami');
   check(who && who.init.headers.Authorization === 'Bearer tok', 'whoami sent with the bearer token');
   check(who && who.init.credentials === 'same-origin', 'credentials: same-origin');
-  check(hash === '#/p/demo', 'home redirects to the project tree: ' + hash);
-  check(storage.get('coalesce.project') === 'demo', 'project remembered');
+  check(find('project-entry') && find('project-entry').textContent.startsWith('Demo'), 'home: the project list');
   check(find('me') && find('me').textContent.startsWith('ilias'), 'signed in as ilias');
+  window.location.hash = '#/p/demo';
+  await settle();
+  check(storage.get('coalesce.project') === 'demo', 'project remembered');
   console.log('requests: ' + requests.map((r) => r.method + ' ' + r.url).join(', '));
 
   // 3. The tree: open tasks, children under their parent.
@@ -405,10 +411,12 @@ async function main() {
   await settle();
   check(JSON.stringify(rowIds()) === JSON.stringify(['pppp0000', 'cccc0003']), 'text filter: ' + rowIds());
 
-  // 7. Back to the home route: redirected to the remembered project.
+  // 7. Back to the home route: the project list; then the project again.
   window.location.hash = '#/';
   await settle();
-  check(hash === '#/p/demo', 'home again: ' + hash);
+  check(find('project-entry'), 'home: the project list');
+  window.location.hash = '#/p/demo';
+  await settle();
 
   // 8. The task page: follow a row's link.
   click(all(find('filters')).find((n) => n._name === 'BUTTON' && n.textContent === 'Reset'));
@@ -521,7 +529,7 @@ async function main() {
   click(signOut);
   await settle();
   check(!storage.has('coalesce.token'), 'token removed on sign out');
-  check(find('token-input'), 'token screen again');
+  check(find('login-handle'), 'login form again');
   check(stream.aborted, 'stream closed on sign-out');
 
   if (failures > 0) {

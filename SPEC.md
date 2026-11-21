@@ -903,11 +903,20 @@ browser. The page uses API v1 from the same origin.
 
 As built *(non-normative)*: a single page that never reloads; it routes with
 the URL fragment, and project-scoped routes name the project so that a URL
-means the same thing to everyone:
+means the same thing to everyone.
+
+Signing in: at load the page asks for the browser's session (§9.2, *Web
+sessions*); without one it shows a login form (handle, password), with one
+message for every failure ("Wrong handle or password", or how long to wait
+when rate limited), and, behind a link, a form to paste an API token
+instead (kept in the browser's local storage). The session's CSRF token is
+kept in memory and sent on every write. Signing out ends the session on the
+server. After signing in, the page shows the route it was opened on.
 
 | Fragment | View |
 |---|---|
-| `#/` | the tree of the last project opened (or the first one) |
+| `#/` | the caller's projects: each with the caller's role, its open tasks, the questions waiting on the caller there, and links to its tree, ready tasks and settings |
+| `#/me` | the caller, linked from their handle in the header: how they are signed in, and for a human, setting their password (the current one required from a web session, not with a token: a first password, or a forgotten one) |
 | `#/p/{p}` | the task tree of project `p`. Siblings follow the dependencies: when a task in one sibling's subtree depends on a task in another's, that other comes first (each dependency orders the two children of the tasks' deepest common ancestor that contain them), so that reading top-down follows a feasible schedule; otherwise, and within a cycle, the server's order (priority, then id), the earliest task free to come next first. A task in progress by an agent whose host is not running (§9.2, *Leases and presence*; fetched at sign-in and every 30 seconds) shows its owner as "offline", and so does its page, so that taking it over is an informed decision |
 | `#/p/{p}/tasks/{id}` | a task page |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
