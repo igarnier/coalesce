@@ -338,6 +338,15 @@ let test_host_resume ~resume () =
       (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias }))
   in
   eventually "the agent's question" (fun () -> List.mem a (waiting ()));
+  (* The first turn's transcript is saved when the turn ends, after the
+     question: stopping the host earlier would lose it (this raced on
+     macOS). *)
+  let transcript_has sub () =
+    match C.artifact admin "demo" (Entry.Task a) "transcripts/fake-1.md" with
+    | Ok t -> contains t sub
+    | Error _ -> false
+  in
+  eventually "the first turn's transcript" (transcript_has "Begin.");
   Eio.Promise.resolve stopper1 ();
   released admin bob;
   (* A new host, a new agent process: it reattaches, without a prompt. *)
@@ -351,8 +360,10 @@ let test_host_resume ~resume () =
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "completed in the reattached session" (fun () -> status admin a = "done");
   Alcotest.(check bool) "the answer reached it" true (has "permission selected allow-once");
-  let transcript = ok (C.artifact admin "demo" (Entry.Task a) "transcripts/fake-1.md") in
-  Alcotest.(check bool) "transcript continued" true (contains transcript "Begin." && contains transcript "Blue.");
+  (* The transcript is saved when the turn ends, which may be after the
+     agent completed the task within it: waited for, not read at once
+     (this raced on macOS). *)
+  eventually "transcript continued" (fun () -> transcript_has "Begin." () && transcript_has "Blue." ());
   Eio.Promise.resolve stopper2 ()
 
 (* The minimum loop, with a fake ACP agent: assigning a task to bob starts
