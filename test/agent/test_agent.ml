@@ -469,7 +469,7 @@ module S = Coalesce_agent.Sandbox
 let rec_ ?(state = "running") ?(egress = "allowlist") ?task id =
   {
     S.id; key = None; state; detail = ""; exit_status = None; egress;
-    labels = (match task with Some t -> [ (S.label_task, t) ] | None -> []); problems = [];
+    labels = (match task with Some t -> [ (S.label_task, t) ] | None -> []); problems = []; suspended = None;
   }
 
 let actions =
@@ -521,7 +521,7 @@ type relay_agent = {
           on every attach, as abscind's relay does *)
 }
 
-let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?agent ?workspaces f =
+let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?agent ?workspaces f =
   (* What GET /v1/info says (abscind: the least any sandbox gets), and
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
@@ -832,6 +832,27 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?agent 
           fake.calls <- Printf.sprintf "DELETE %s%s" id (if keep then " keep" else "") :: fake.calls;
           fake.sandboxes <- List.filter (fun (k, _) -> id_of k <> id) fake.sandboxes;
           respond 204 None
+      (* abscind's suspend (mode stop: its agent stops, the record stays,
+         exited, suspended) and resume (running again; the agent starts on
+         the next attach). *)
+      | `POST, [ "v1"; "sandboxes"; id; ("suspend" | "resume") as what ] when suspend -> (
+          match List.find_opt (fun (k, _) -> id_of k = id) fake.sandboxes with
+          | None -> respond 404 (Some (`Assoc [ ("error", `String ("no sandbox " ^ id)) ]))
+          | Some (key, (spec, fields)) ->
+              fake.calls <- (String.uppercase_ascii what ^ " " ^ id) :: fake.calls;
+              if what = "suspend" then
+                Option.iter
+                  (fun a ->
+                    a.kill ();
+                    Hashtbl.remove agents id)
+                  (Hashtbl.find_opt agents id);
+              let set k v f = (k, v) :: List.remove_assoc k f in
+              let fields =
+                if what = "suspend" then set "state" (`String "exited") (set "suspended" (`String "stop") fields)
+                else set "state" (`String "running") (set "suspended" `Null fields)
+              in
+              fake.sandboxes <- List.map (fun (k, x) -> if k = key then (k, (spec, fields)) else (k, x)) fake.sandboxes;
+              respond 200 (Some (fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields))))
       | _ -> respond 404 (Some (`Assoc [ ("error", `String "no such route") ]))
   in
   Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -846,6 +867,13 @@ let sandbox_config =
 
 let field c id = Task.String_map.find_opt S.field (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
+
+(* The sandbox of [key] is suspended (abscind's suspend, stop): its record
+   kept, marked. *)
+let is_suspended fake key =
+  match List.assoc_opt key fake.sandboxes with
+  | Some (_, f) -> List.assoc_opt "suspended" f = Some (`String "stop")
+  | None -> false
 
 (* One pass at a time against the fake: creation, suspension while a
    question waits on the sponsor, resumption, recreation after an exit,
@@ -871,12 +899,12 @@ let test_sandboxes () =
   (* A question to the sponsor suspends it, keeping the volumes. *)
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
   pass ();
-  Alcotest.(check (list string)) "suspended" [] (keys fake);
-  Alcotest.(check string) "volumes kept" ("DELETE abscind-demo-" ^ Id.to_string a ^ " keep") (List.hd fake.calls);
+  Alcotest.(check string) "suspended (stopped, kept)" ("SUSPEND abscind-demo-" ^ Id.to_string a) (List.hd fake.calls);
   Alcotest.(check (option string)) "shown suspended" (Some "suspended") (field admin a);
   ignore (ok (C.post admin "demo" (Entry.Task a) Entry.Message "Green."));
   pass ();
-  Alcotest.(check (list string)) "resumed" [ ka ] (keys fake);
+  Alcotest.(check string) "resumed, not recreated" ("RESUME abscind-demo-" ^ Id.to_string a) (List.hd fake.calls);
+  Alcotest.(check (list string)) "the same sandbox" [ ka ] (keys fake);
   Alcotest.(check (option string)) "running again" (Some "running") (field admin a);
   (* Its problems (abscind's records): each said once on the task, a
      refused host as a note, a blocking one as a message to the sponsor
@@ -1167,6 +1195,21 @@ let test_sandbox_failure_said () =
     (List.length (entries_with admin a ~sub:"agent must be one of: mock"))
 
 
+(* A control plane without suspend (before abscind's A5): the host suspends
+   by deleting the sandbox, volumes kept, as before. *)
+let test_suspend_fallback () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control ~suspend:false @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  pass ();
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
+  pass ();
+  Alcotest.(check string) "deleted, volumes kept" ("DELETE abscind-demo-" ^ Id.to_string a ^ " keep") (List.hd fake.calls);
+  Alcotest.(check (option string)) "shown suspended" (Some "suspended") (field admin a)
+
+
 (* Sessions in sandboxes (SPEC §10.4): the host keeps a relay-mode sandbox
    per task and drives its agent over the attach transport. The agent asks
    (a tool call over MCP over ACP, through the relay); while the question
@@ -1196,14 +1239,14 @@ let test_host_sandboxes () =
     | None -> false);
   Alcotest.(check int) "asked once, through the relay" 1
     (List.length (List.filter (fun (e : Entry.t) -> e.body = "Which colour?") (ok (C.entries admin "demo" (Entry.Task a)))));
-  eventually "suspended while it waits" (fun () -> List.mem ("DELETE " ^ id ^ " keep") fake.calls);
+  eventually "suspended while it waits" (fun () -> List.mem ("SUSPEND " ^ id) fake.calls);
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
-  eventually "recreated" (fun () -> List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) >= 2 && List.mem_assoc key fake.sandboxes);
+  eventually "resumed, not recreated" (fun () -> List.mem ("RESUME " ^ id) fake.calls && not (is_suspended fake key));
   eventually "the permission question" (fun () ->
       List.exists
         (fun (e : Entry.t) -> e.kind = Question && e.choices = [ "Allow once"; "Reject" ])
         (ok (C.entries admin "demo" (Entry.Task a))));
-  Alcotest.(check bool) "not suspended mid-turn" true (List.mem_assoc key fake.sandboxes);
+  Alcotest.(check int) "not suspended mid-turn" 1 (List.length (List.filter (( = ) ("SUSPEND " ^ id)) fake.calls));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "the agent completes the task" (fun () -> status admin a = "done");
   Alcotest.(check bool) "the reply was quoted" true (has "Blue.");
@@ -1257,7 +1300,7 @@ let test_host_code () =
   let head_before = head () in
   (* Main moves while the sandbox is suspended (the question waits on
      ilias): brought up to date when the agent is reattached. *)
-  eventually "suspended" (fun () -> has "begin" && not (List.mem_assoc ("demo/" ^ Id.to_string a) _fake.sandboxes));
+  eventually "suspended" (fun () -> has "begin" && is_suspended _fake ("demo/" ^ Id.to_string a));
   commit "moved";
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
   eventually "updated on reattaching" (fun () -> upstream () = tip ());
@@ -1343,7 +1386,7 @@ let test_host_restart_in_permission () =
   let a = create admin "Paint the shed" ~owner:bob in
   let id = "abscind-demo-" ^ Id.to_string a in
   eventually "the agent's question" (fun () -> has "begin");
-  eventually "suspended while it waits" (fun () -> List.mem ("DELETE " ^ id ^ " keep") fake.calls);
+  eventually "suspended while it waits" (fun () -> List.mem ("SUSPEND " ^ id) fake.calls);
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
   let permission_questions () =
     List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
@@ -1352,7 +1395,7 @@ let test_host_restart_in_permission () =
   (* The host goes while the agent waits for the answer; another comes. *)
   Eio.Promise.resolve stopper1 ();
   released admin bob;
-  let suspensions () = List.length (List.filter (( = ) ("DELETE " ^ id ^ " keep")) fake.calls) in
+  let suspensions () = List.length (List.filter (( = ) ("SUSPEND " ^ id)) fake.calls) in
   let before = suspensions () in
   let attaches () = List.length (List.filter (( = ) ("ATTACH " ^ id)) fake.calls) in
   let attached_before = attaches () in
@@ -1399,7 +1442,7 @@ let test_host_sandboxes_restart () =
   let a = create admin "Paint the shed" ~owner:bob in
   let key = "demo/" ^ Id.to_string a in
   eventually "the agent's question" (fun () -> has "begin");
-  eventually "suspended while it waits" (fun () -> not (List.mem_assoc key fake.sandboxes));
+  eventually "suspended while it waits" (fun () -> is_suspended fake key);
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
   eventually "the slow turn started" (fun () -> has "slow turn");
   (* The host goes, the agent stays in its turn; another host comes. *)
@@ -1684,6 +1727,7 @@ let () =
           (* abscind's host-name proxy (A4 stage a): open, for us. *)
           Alcotest.test_case "egress required per sandbox" `Quick test_sandboxes_require;
           Alcotest.test_case "a failed creation said on the task" `Quick test_sandbox_failure_said;
+          Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
       ( "host in sandboxes",

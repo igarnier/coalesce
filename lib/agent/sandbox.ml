@@ -36,6 +36,9 @@ type record = {
   egress : string;  (** "open" or "allowlist" *)
   labels : (string * string) list;
   problems : problem list;
+  suspended : string option;
+      (** "stop" or "pause": set aside on purpose (abscind's suspend), not
+          crashed; [None] otherwise *)
 }
 
 let record_of_json (j : Yojson.Safe.t) =
@@ -53,6 +56,7 @@ let record_of_json (j : Yojson.Safe.t) =
           (match j |> member "labels" with
           | `Assoc l -> List.filter_map (function k, `String v -> Some (k, v) | _ -> None) l
           | _ -> []);
+        suspended = (match j |> member "suspended" with `String s -> Some s | _ -> None);
         problems =
           (match j |> member "problems" with
           | `List l ->
@@ -255,6 +259,27 @@ let put c ~key spec =
 
 (** Delete a sandbox (idempotent), keeping its volumes if [keep_volume]: a
     sandbox recreated for the same key reuses them. *)
+(** Set a sandbox aside (abscind's suspend, mode stop: its container
+    stopped, volumes kept, surviving restarts), or bring it back.
+    [Error `Unsupported] from a control plane without these endpoints. *)
+let suspend c id =
+  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/suspend?mode=stop") ~body:(`Assoc []) with
+  | Error e -> Error (`Failed e)
+  | Ok ((200 | 204), _) -> Ok ()
+  | Ok ((404 | 405), text)
+    when let sub = "no sandbox" in
+         let n = String.length sub in
+         not (let rec at i = i + n <= String.length text && (String.sub text i n = sub || at (i + 1)) in at 0) ->
+      (* Not "no such sandbox": no such endpoint. *)
+      Error `Unsupported
+  | Ok (status, text) -> Error (`Failed (error_of status text))
+
+let resume c id =
+  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/resume") ~body:(`Assoc []) with
+  | Error e -> Error e
+  | Ok ((200 | 204), _) -> Ok ()
+  | Ok (status, text) -> Error (error_of status text)
+
 let delete c ~keep_volume id =
   let* status, text = request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") in
   if status = 204 || status = 200 || status = 404 then Ok () else Error (error_of status text)
@@ -427,12 +452,14 @@ type action =
   | Create of Id.t
   | Recreate of Id.t * record  (** it stopped while it should run *)
   | Suspend of Id.t * record
+  | Resume of Id.t * record  (** suspended on purpose, wanted again *)
   | Remove of record  (** not wanted, or of no task we know *)
 
 let pp_action ppf = function
   | Create t -> Format.fprintf ppf "create %a" Id.pp t
   | Recreate (t, r) -> Format.fprintf ppf "recreate %a (%s: %s)" Id.pp t r.state r.detail
   | Suspend (t, r) -> Format.fprintf ppf "suspend %a (%s)" Id.pp t r.id
+  | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" Id.pp t r.id
   | Remove r ->
       Format.fprintf ppf "remove %s%s" r.id
         (match task_of r with Some t -> " (" ^ Id.to_string t ^ ")" | None -> "")
@@ -452,11 +479,15 @@ let plan ~can_create ~(tasks : (Id.t * desired) list) (records : record list) =
           match task_of r with
           | None -> Some (Remove r)
           | Some t -> (
-              match want t with
-              | Running when live r -> None
-              | Running -> if can_create then Some (Recreate (t, r)) else None
-              | Suspended -> Some (Suspend (t, r))
-              | Absent -> Some (Remove r)))
+              match (want t, r.suspended) with
+              (* Set aside on purpose: brought back when wanted again. *)
+              | Running, Some _ -> Some (Resume (t, r))
+              | Suspended, Some _ -> None
+              | Running, None when live r -> None
+              (* Stopped by itself: a crash. *)
+              | Running, None -> if can_create then Some (Recreate (t, r)) else None
+              | Suspended, None -> Some (Suspend (t, r))
+              | Absent, _ -> Some (Remove r)))
       records
   in
   let has t = List.exists (fun r -> task_of r = Some t) records in
@@ -660,8 +691,19 @@ let execute t views = function
       remove t ~why:"stopped, recreating" r;
       Option.iter (create t) (Id.Map.find_opt task views)
   | Suspend (task, r) ->
-      remove t ~why:"suspended (volumes kept)" r;
+      (* Stopped, volumes kept (abscind's suspend); deleted with its
+         volumes kept by a control plane without it. *)
+      (match suspend t.control r.id with
+      | Ok () -> t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id)
+      | Error `Unsupported -> remove t ~why:"suspended (volumes kept)" r
+      | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e));
       Option.iter (fun v -> set_field t v (Some "suspended")) (Id.Map.find_opt task views)
+  | Resume (task, r) -> (
+      match resume t.control r.id with
+      | Ok () ->
+          t.log (Printf.sprintf "%s: resumed" r.id);
+          Option.iter (fun v -> set_field t v (Some "running")) (Id.Map.find_opt task views)
+      | Error e -> t.log (Printf.sprintf "%s: resume: %s" r.id e))
   | Remove r ->
       remove t r;
       Option.iter (fun task -> Option.iter (fun v -> set_field t v None) (Id.Map.find_opt task views)) (task_of r)
