@@ -587,6 +587,26 @@ let test_profiles () =
   ignore (ok (C.delete_profile admin "strict"));
   Alcotest.(check (list string)) "deleted" [ "dev" ] (List.map (fun (x : V1.Profile.t) -> x.name) (ok (C.profiles admin)))
 
+(* A request without Content-Length or Transfer-Encoding has no body: the
+   server answers at once, as browsers send a DELETE without a body (removing
+   a member from the web UI used to hang). *)
+let test_bodyless_delete () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  ignore admin;
+  let port = int_of_string (List.nth (String.split_on_char ':' server) 2) in
+  let flow = Eio.Net.connect ~sw (Eio.Stdenv.net (env ())) (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+  Eio.Flow.copy_string
+    (Printf.sprintf "DELETE /api/v1/projects/demo/members/bob HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n"
+       (Option.get token))
+    flow;
+  let answer =
+    Eio.Time.with_timeout_exn (Eio.Stdenv.clock (env ())) 5. (fun () ->
+        Eio.Buf_read.(parse_exn take_all) flow ~max_size:65536)
+  in
+  let status = match String.split_on_char ' ' answer with _ :: code :: _ -> code | _ -> "" in
+  Alcotest.(check string) "answered at once: removed" "200" status
+
 let test_roles () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -948,6 +968,7 @@ let () =
           Alcotest.test_case "leases and presence" `Quick test_leases;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
+          Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;

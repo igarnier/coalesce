@@ -15,7 +15,16 @@ let to_request (req : Http.Request.t) body : App.request =
   { meth = Http.Request.meth req; path; query; header = (fun k -> Http.Header.get headers k); body }
 
 let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body =
-  let body = Eio.Buf_read.(parse_exn take_all) body ~max_size:max_body in
+  (* A request without Content-Length or Transfer-Encoding has no body
+     (RFC 9112, 6.3): not read, since reading it would wait for the
+     connection to close. Browsers send a DELETE without a body that way,
+     which used to hang (removing a member from the web UI). *)
+  let headers = Http.Request.headers req in
+  let body =
+    if Http.Header.mem headers "content-length" || Http.Header.mem headers "transfer-encoding" then
+      Eio.Buf_read.(parse_exn take_all) body ~max_size:max_body
+    else ""
+  in
   let req = to_request req body in
   let respond (r : App.response) =
     Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list r.headers)
