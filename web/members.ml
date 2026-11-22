@@ -1,0 +1,129 @@
+(* A project's members (SPEC §1.3, §10.2), on its settings page: who may
+   see and work on the project, with their role. Project admins (and server
+   admins) add any principal, change roles and remove members (PUT and
+   DELETE /projects/{p}/members/{h}); others see the list. Pure: writes are
+   Api commands that app.ml lifts. *)
+
+open Coalesce_core
+open Coalesce_api
+
+type t = {
+  project : string;
+  admin : bool;  (** the caller may change members *)
+  members : V1.Member.t list option;
+  principals : V1.Principal.t list;  (** to add from *)
+  add_handle : string;
+  add_role : string;
+  busy : bool;
+  error : string option;
+}
+
+type msg =
+  | Got_members of (V1.Member.t list, Api.error) result
+  | Got_principals of (V1.Principal.t list, Api.error) result
+  | Refresh
+  | Set_add_handle of string
+  | Set_add_role of string
+  | Add
+  | Set_role of Handle.t * string  (** "remove" removes *)
+  | Done of (unit, Api.error) result
+
+let roles = [ "viewer"; "member"; "admin" ]
+
+let fetch project =
+  [
+    Api.Http (Api.members project, fun r -> Got_members (Api.decode (J.get_list V1.Member.of_json) r));
+    Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r));
+  ]
+
+let init ~project ~admin =
+  ( { project; admin; members = None; principals = []; add_handle = ""; add_role = "member"; busy = false; error = None },
+    fetch project )
+
+let status_only (r : Api.response) = if Api.ok r then Ok () else Error (Api.error_of_response r)
+
+let put m h role =
+  Api.Http
+    ( Api.request Api.PUT [ "projects"; m.project; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("role", `String role) ])),
+      fun r -> Done (status_only r) )
+
+let update m = function
+  | Got_members (Ok l) -> ({ m with members = Some l }, [])
+  | Got_members (Error e) -> ({ m with error = Some (Api.describe e) }, [])
+  | Got_principals (Ok l) -> ({ m with principals = l }, [])
+  | Got_principals (Error _) -> (m, [])
+  | Refresh -> (m, fetch m.project)
+  | Set_add_handle add_handle -> ({ m with add_handle }, [])
+  | Set_add_role add_role -> ({ m with add_role }, [])
+  | (Add | Set_role _) when m.busy -> (m, [])
+  | Add -> (
+      match Handle.of_string m.add_handle with
+      | Error _ -> ({ m with error = Some "Choose a principal to add." }, [])
+      | Ok h -> ({ m with busy = true; error = None; add_handle = "" }, [ put m h m.add_role ]))
+  | Set_role (h, "remove") ->
+      ( { m with busy = true; error = None },
+        [ Api.Http (Api.request Api.DELETE [ "projects"; m.project; "members"; Handle.to_string h ], fun r -> Done (status_only r)) ]
+      )
+  | Set_role (h, role) -> ({ m with busy = true; error = None }, [ put m h role ])
+  | Done (Ok ()) -> ({ m with busy = false }, fetch m.project)
+  | Done (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, fetch m.project)
+
+(* ---------- View ---------- *)
+
+let role_select ~cls ~selected ?(remove = false) msg =
+  Vdom.elt "select"
+    ~a:[ Vdom.class_ cls; Vdom.onchange msg ]
+    (List.map (fun r -> Vdom.elt "option" ~a:[ Vdom.value r; Vdom.bool_prop "selected" (r = selected) ] [ Vdom.text r ]) roles
+    @ if remove then [ Vdom.elt "option" ~a:[ Vdom.value "remove" ] [ Vdom.text "remove from the project" ] ] else [])
+
+let view m =
+  Vdom.div
+    ~a:[ Vdom.class_ "members" ]
+    [
+      Vdom.elt "h3" [ Vdom.text "Members" ];
+      Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
+        [ Vdom.text "Viewers read everything; members work on tasks; admins also manage members and settings." ];
+      (match m.members with
+      | None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+      | Some l ->
+          Vdom.elt "ul" ~a:[ Vdom.class_ "member-list" ]
+            (List.map
+               (fun (x : V1.Member.t) ->
+                 let role = V1.Role.to_string x.role in
+                 Vdom.elt "li" ~key:(Handle.to_string x.handle)
+                   ~a:[ Vdom.class_ "member-row"; Vdom.attr "data-handle" (Handle.to_string x.handle) ]
+                   [
+                     Vdom.elt "strong" [ Vdom.text (Handle.to_string x.handle) ];
+                     Vdom.text " ";
+                     (if m.admin then role_select ~cls:"member-role" ~selected:role ~remove:true (fun v -> Set_role (x.handle, v))
+                      else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] role);
+                   ])
+               (List.sort (fun (a : V1.Member.t) (b : V1.Member.t) -> Handle.compare a.handle b.handle) l)));
+      (if m.admin then
+         let known = match m.members with Some l -> List.map (fun (x : V1.Member.t) -> x.handle) l | None -> [] in
+         let candidates =
+           List.filter (fun (p : V1.Principal.t) -> (not p.disabled) && not (List.exists (Handle.equal p.handle) known)) m.principals
+         in
+         Vdom.elt "form"
+           ~a:[ Vdom.class_ "edit add-member"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Add)) ]
+           [
+             Vdom.div
+               ~a:[ Vdom.class_ "row-fields" ]
+               [
+                 Vdom.elt "select"
+                   ~a:[ Vdom.class_ "add-member-handle"; Vdom.onchange (fun s -> Set_add_handle s) ]
+                   (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (m.add_handle = "") ] [ Vdom.text "Add a principal…" ]
+                   :: List.map
+                        (fun (p : V1.Principal.t) ->
+                          let h = Handle.to_string p.handle in
+                          Vdom.elt "option"
+                            ~a:[ Vdom.value h; Vdom.bool_prop "selected" (h = m.add_handle) ]
+                            [ Vdom.text (h ^ " (" ^ V1.Principal.kind_to_string p.kind ^ ")") ])
+                        candidates);
+                 role_select ~cls:"add-member-role" ~selected:m.add_role (fun s -> Set_add_role s);
+                 Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Add" ];
+               ];
+           ]
+       else Vdom.text "");
+      Common.error_line m.error;
+    ]

@@ -1051,7 +1051,7 @@ let test_settings () =
   h.log <- [];
   send h (App.Route_changed (Route.Settings "demo"));
   settle h;
-  Alcotest.check strings "fetched" [ "GET /api/v1/projects/demo" ] (log h);
+  Alcotest.check strings "fetched, with the members" [ "GET /api/v1/projects/demo"; "GET /api/v1/projects/demo/members"; "GET /api/v1/principals" ] (log h);
   let page = html h in
   Alcotest.(check int) "none yet" 1 (count page "No repository.");
   Alcotest.(check int) "admin: the form" 1 (count page "repository-form");
@@ -1084,7 +1084,7 @@ let test_settings () =
   h.log <- [];
   send h (App.Route_changed (Route.Settings "demo"));
   settle h;
-  Alcotest.check strings "refetched" [ "GET /api/v1/projects/demo" ] (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
+  Alcotest.check strings "refetched" [ "GET /api/v1/projects/demo"; "GET /api/v1/projects/demo/members"; "GET /api/v1/principals" ] (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
   Alcotest.(check string) "typing kept" "dev" (st ()).branch;
   msg Settings.Remove;
   settle h;
@@ -1310,6 +1310,89 @@ let test_profiles_tab () =
   Alcotest.(check bool) "changed" true (List.mem {|PATCH /api/v1/principals/agent-1 {"profile":"strict"}|} (log h))
 
 
+(* Members and projects (z267wd62): a project admin adds a principal with a
+   role, changes a role and removes a member on the settings page; a
+   server admin creates a project (its id checked first) and lands in its
+   tree; the Principals tab shows each principal's projects, editable where
+   the caller is admin; a revision of an unknown project refetches the
+   project list. *)
+let test_members () =
+  let members = ref [ ("ilias", "admin"); ("agent-1", "member") ] in
+  let created = ref false in
+  let members_json () =
+    "[" ^ String.concat "," (List.map (fun (h, r) -> Printf.sprintf {|{"handle":"%s","role":"%s"}|} h r) !members) ^ "]"
+  in
+  let srv (r : Api.request) =
+    match (r.meth, r.path, r.body) with
+    | Api.GET, [ "projects"; "demo" ], _ -> json 200 {|{"id":"demo","name":"Demo","role":"admin","problems":[]}|}
+    | Api.GET, [ "projects"; "demo"; "members" ], _ -> json 200 (members_json ())
+    | Api.GET, [ "projects"; "other"; "members" ], _ -> json 200 "[]"
+    | Api.GET, [ "principals" ], _ ->
+        json 200
+          {|[{"handle":"ilias","kind":"human","display_name":"","disabled":false,"server_admin":true},{"handle":"agent-1","kind":"agent","display_name":"","sponsor":"ilias","disabled":false,"server_admin":false},{"handle":"carol","kind":"human","display_name":"","disabled":false,"server_admin":false}]|}
+    | Api.PUT, [ "projects"; "demo"; "members"; h ], Api.Json (`Assoc [ ("role", `String role) ]) ->
+        members := (h, role) :: List.remove_assoc h !members;
+        json 200 (Printf.sprintf {|{"handle":"%s","role":"%s"}|} h role)
+    | Api.DELETE, [ "projects"; "demo"; "members"; h ], _ ->
+        members := List.remove_assoc h !members;
+        json 204 ""
+    | Api.POST, [ "projects" ], Api.Json (`Assoc l) when List.assoc_opt "id" l = Some (`String "demo") ->
+        json 409 {|{"error":{"code":"conflict","message":"project exists","details":{"reason":"already_exists"}}}|}
+    | Api.POST, [ "projects" ], _ ->
+        created := true;
+        json 201 {|{"id":"shed","name":"Shed","role":"admin"}|}
+    | Api.GET, [ "projects" ], _ when !created ->
+        json 200 {|[{"id":"demo","name":"Demo","role":"admin"},{"id":"other","name":"Other","role":"viewer"},{"id":"shed","name":"Shed","role":"admin"}]|}
+    | Api.GET, [ "projects"; "shed"; "tasks" ], _ -> json 200 "[]"
+    | _ -> server r
+  in
+  let h = start ~hash:"#/p/demo/settings" srv in
+  settle h;
+  let page = html h in
+  Alcotest.(check int) "members listed" 2 (count page {|class="member-row"|});
+  Alcotest.(check int) "editable" 2 (count page {|class="member-role"|});
+  Alcotest.(check int) "carol can be added" 1 (count page "carol (human)");
+  let mb x = send h (App.Members_msg x) in
+  mb (Members.Set_add_handle "carol");
+  mb (Members.Set_add_role "viewer");
+  h.log <- [];
+  mb Members.Add;
+  settle h;
+  Alcotest.(check bool) "added" true (List.mem {|PUT /api/v1/projects/demo/members/carol {"role":"viewer"}|} (log h));
+  Alcotest.(check int) "three now" 3 (count (html h) {|class="member-row"|});
+  mb (Members.Set_role (Result.get_ok (Handle.of_string "carol"), "member"));
+  settle h;
+  Alcotest.(check (option string)) "role changed" (Some "member") (List.assoc_opt "carol" !members);
+  mb (Members.Set_role (Result.get_ok (Handle.of_string "carol"), "remove"));
+  settle h;
+  Alcotest.(check int) "removed" 2 (count (html h) {|class="member-row"|});
+  (* The Principals tab: each one's projects. *)
+  send h (App.Route_changed Route.Principals);
+  settle h;
+  let page = html h in
+  Alcotest.(check int) "ilias's and agent-1's project, editable" 2 (count page {|data-project="demo"|});
+  Alcotest.(check int) "each: add to a project (a server admin administers \"other\" too)" 3 (count page "add-to-project");
+  (* A new project, from the list. *)
+  send h (App.Route_changed Route.Home);
+  settle h;
+  send h (App.New_project `Open);
+  send h (App.New_project (`Id "Bad Id"));
+  send h (App.New_project `Submit);
+  Alcotest.(check bool) "id checked first" true (match h.model.new_project with Some (_, _, Some _) -> true | _ -> false);
+  send h (App.New_project (`Id "demo"));
+  send h (App.New_project `Submit);
+  settle h;
+  Alcotest.(check bool) "the server's error" true
+    (match h.model.new_project with Some (_, _, Some e) -> e = "project exists (reason: already_exists)" | _ -> false);
+  send h (App.New_project (`Id "shed"));
+  send h (App.New_project (`Name "Shed"));
+  h.log <- [];
+  send h (App.New_project `Submit);
+  settle h;
+  Alcotest.(check bool) "created, then its tree" true (List.mem "route #/p/shed" (log h));
+  Alcotest.(check int) "in the selector" 1 (count (html h) {|<option value="shed"|})
+
+
 let () =
   Alcotest.run "web"
     [
@@ -1339,6 +1422,7 @@ let () =
           Alcotest.test_case "tree: topological order" `Quick test_tree_topological;
           Alcotest.test_case "principals" `Quick test_principals;
           Alcotest.test_case "profiles tab" `Quick test_profiles_tab;
+          Alcotest.test_case "members and projects" `Quick test_members;
           Alcotest.test_case "answer box" `Quick test_answer_box;
           Alcotest.test_case "post and close" `Quick test_post_and_close;
           Alcotest.test_case "actions" `Quick test_task_actions;

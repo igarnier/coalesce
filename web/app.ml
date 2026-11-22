@@ -42,6 +42,8 @@ type model = {
   settings : Settings.t option;
   principals : Principals.t option;
   profiles : Profiles.t option;
+  members : Members.t option;  (** of the project whose settings are shown *)
+  new_project : (string * string * string option) option;  (** the form: id, name, error *)
   me_page : Me.t option;
   origin : string;  (** the server's URL *)
   via : Me.via;  (** how the caller signed in *)
@@ -96,6 +98,9 @@ type msg =
   | Settings_msg of Settings.msg
   | Principals_msg of Principals.msg
   | Profiles_msg of Profiles.msg
+  | Members_msg of Members.msg
+  | New_project of [ `Open | `Close | `Id of string | `Name of string | `Submit ]
+  | Project_created of string * (unit, Api.error) result
   | Inbox_msg of Inbox.msg
   | Live_event of V1.Live.t
   | Live_closed of Api.response
@@ -153,6 +158,13 @@ let fetch_presence = http (Api.get [ "presence" ]) (fun r -> Got_presence (Api.d
 let remember (m : model) p =
   if m.last_project = Some p then (m, []) else ({ m with last_project = Some p }, [ Effects.Remember_project p ])
 
+(* Whether [me] administers project [p]: a server admin, or its role there. *)
+let project_admin m (me : V1.Principal.t) p =
+  me.server_admin
+  || match m.projects with
+     | Loaded ps -> List.exists (fun (q : Api.project) -> q.id = p && q.role = V1.Role.Admin) ps
+     | _ -> false
+
 (* The data the current route shows: fetch it, keeping what is on screen
    while it reloads. *)
 let load m =
@@ -195,10 +207,18 @@ let load m =
           match m.settings with
           | Some s when s.project = p ->
               let s, cmds = Settings.update s Settings.Refresh in
-              ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds @ r)
+              let mb, mcmds =
+                match m.members with
+                | Some mb when mb.project = p -> Members.update mb Members.Refresh
+                | _ -> Members.init ~project:p ~admin:(project_admin m me p)
+              in
+              ( { m with settings = Some s; members = Some mb },
+                lift (fun x -> Settings_msg x) cmds @ lift (fun x -> Members_msg x) mcmds @ r )
           | _ ->
               let s, cmds = Settings.init ~project:p in
-              ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds @ r))
+              let mb, mcmds = Members.init ~project:p ~admin:(project_admin m me p) in
+              ( { m with settings = Some s; members = Some mb },
+                lift (fun x -> Settings_msg x) cmds @ lift (fun x -> Members_msg x) mcmds @ r ))
       | Route.Ready p ->
           let m, r = remember m p in
           let key = (p, m.ready_all) in
@@ -225,7 +245,10 @@ let load m =
                 | Some p, Loaded ps -> Option.map (fun (q : Api.project) -> (q.id, q.role)) (List.find_opt (fun (q : Api.project) -> q.id = p) ps)
                 | _ -> None
               in
-              let pp, cmds = Principals.init ~me ~origin:m.origin ~project in
+              let projects =
+                match m.projects with Loaded ps -> List.map (fun (q : Api.project) -> (q.id, q.role)) ps | _ -> []
+              in
+              let pp, cmds = Principals.init ~projects ~me ~origin:m.origin ~project () in
               ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds @ [ fetch_presence ]))
       | Route.Profiles -> (
           match m.profiles with
@@ -251,6 +274,8 @@ let init flags =
       settings = None;
       principals = None;
       profiles = None;
+      members = None;
+      new_project = None;
       me_page = None;
       origin = flags.origin;
       via = (if flags.has_token then Me.Token else Me.Session);
@@ -312,7 +337,12 @@ let live_event m = function
       let m = List.fold_left (fun m (h : V1.Live.head) -> set_head m (h.project, h.revision)) m heads in
       let m, cmds = mark_stale { m with live = Connected; live_failures = 0 } changed in
       (m, fetch_inbox :: cmds)
-  | V1.Live.Revision r -> mark_stale (set_head m (r.project, r.revision)) [ r.project ]
+  | V1.Live.Revision r ->
+      (* A project the page does not know yet (just created, or the caller
+         just added to it): the project list again. *)
+      let unknown = match m.projects with Loaded ps -> not (List.exists (fun (p : Api.project) -> p.id = r.project) ps) | _ -> false in
+      let m, cmds = mark_stale (set_head m (r.project, r.revision)) [ r.project ] in
+      (m, (if unknown then [ http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r)) ] else []) @ cmds)
   | V1.Live.Notification n -> ({ m with inbox = Inbox.add m.inbox n }, [])
   | V1.Live.Unknown _ -> (m, [])
 
@@ -485,6 +515,46 @@ and update_list m = function
           let s, cmds = Settings.update s x in
           ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds)
       | None -> (m, []))
+  | Members_msg x -> (
+      match m.members with
+      | Some mb ->
+          let mb, cmds = Members.update mb x in
+          ({ m with members = Some mb }, lift (fun x -> Members_msg x) cmds)
+      | None -> (m, []))
+  | New_project `Open -> ({ m with new_project = Some ("", "", None) }, [])
+  | New_project `Close -> ({ m with new_project = None }, [])
+  | New_project (`Id id) -> (
+      match m.new_project with Some (_, n, e) -> ({ m with new_project = Some (id, n, e) }, []) | None -> (m, []))
+  | New_project (`Name n) -> (
+      match m.new_project with Some (id, _, e) -> ({ m with new_project = Some (id, n, e) }, []) | None -> (m, []))
+  | New_project `Submit -> (
+      match m.new_project with
+      | Some (id, name, _) -> (
+          let id = String.trim id and name = String.trim name in
+          (* A project id is a handle (lowercase letters, digits, dashes). *)
+          match Handle.of_string id with
+          | Error _ ->
+              ( { m with new_project = Some (id, name, Some "The id: lowercase letters, digits and dashes, starting with a letter.") },
+                [] )
+          | Ok _ ->
+              ( m,
+                [
+                  http
+                    (Api.request Api.POST [ "projects" ]
+                       ~body:(Api.Json (`Assoc [ ("id", `String id); ("name", `String (if name = "" then id else name)) ])))
+                    (fun r -> Project_created (id, if Api.ok r then Ok () else Error (Api.error_of_response r)));
+                ] ))
+      | None -> (m, []))
+  | Project_created (id, Ok ()) ->
+      ( { m with new_project = None },
+        [
+          http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r));
+          Effects.Set_route (Route.Tree id);
+        ] )
+  | Project_created (_, Error e) -> (
+      match m.new_project with
+      | Some (id, n, _) -> ({ m with new_project = Some (id, n, Some (Api.describe e)) }, [])
+      | None -> (m, []))
   | Profiles_msg x -> (
       match m.profiles with
       | Some pf ->
@@ -575,15 +645,43 @@ let login_screen ~handle ~password ~input ~use_token ~busy ~error =
     @ [ Common.error_line error ])
 
 (* The caller's projects (#/). *)
+(* Server admins: a form creating a project (POST /projects). *)
+let new_project_form m =
+  let admin = match m.auth with Signed_in me -> me.server_admin | _ -> false in
+  if not admin then Vdom.text ""
+  else
+    match m.new_project with
+    | None ->
+        Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "new-project"; Vdom.onclick (fun _ -> New_project `Open) ] [ Vdom.text "New project" ]
+    | Some (id, name, error) ->
+        Vdom.elt "form"
+          ~a:[ Vdom.class_ "edit new-project-form"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some (New_project `Submit))) ]
+          [
+            Vdom.div
+              ~a:[ Vdom.class_ "row-fields" ]
+              [
+                Vdom.elt "label" ~a:[ Vdom.class_ "field" ]
+                  [ Vdom.txt_span "Id (in URLs)"; Vdom.input ~a:[ Vdom.class_ "new-project-id"; Vdom.value id; Vdom.attr "placeholder" "shed"; Vdom.oninput (fun s -> New_project (`Id s)) ] [] ];
+                Vdom.elt "label" ~a:[ Vdom.class_ "field" ]
+                  [ Vdom.txt_span "Name"; Vdom.input ~a:[ Vdom.class_ "new-project-name"; Vdom.value name; Vdom.attr "placeholder" "The garden shed"; Vdom.oninput (fun s -> New_project (`Name s)) ] [] ];
+              ];
+            Vdom.div ~a:[ Vdom.class_ "buttons" ]
+              [
+                Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text "Create" ];
+                Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link"; Vdom.onclick (fun _ -> New_project `Close) ] [ Vdom.text "Cancel" ];
+              ];
+            Common.error_line error;
+          ]
+
 let project_list m =
   match m.projects with
-  | Loaded [] -> Vdom.elt "p" [ Vdom.text "You do not belong to any project yet." ]
+  | Loaded [] -> Vdom.div [ Vdom.elt "p" [ Vdom.text "You do not belong to any project yet." ]; new_project_form m ]
   | Failed e -> Common.error_line (Some e)
   | Loading -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
   | Loaded ps ->
       Vdom.div
         [
-          Vdom.elt "h2" [ Vdom.text "Projects" ];
+          Vdom.elt "h2" [ Vdom.text "Projects"; Vdom.text " "; new_project_form m ];
           Vdom.elt "ul" ~a:[ Vdom.class_ "project-list" ]
             (List.map
                (fun (p : Api.project) ->
@@ -725,7 +823,12 @@ let page m =
       | None -> loading)
   | Route.Settings p -> (
       match m.settings with
-      | Some s when s.project = p -> Vdom.map (fun x -> Settings_msg x) (Settings.view s)
+      | Some s when s.project = p ->
+          Vdom.div
+            [
+              Vdom.map (fun x -> Settings_msg x) (Settings.view s);
+              (match m.members with Some mb when mb.project = p -> Vdom.map (fun x -> Members_msg x) (Members.view mb) | _ -> Vdom.text "");
+            ]
       | _ -> loading)
   | Route.Inbox -> Vdom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
   | Route.Waiting -> Waiting.view m.waiting
