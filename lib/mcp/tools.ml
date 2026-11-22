@@ -270,6 +270,36 @@ let tools cfg : Mcp.tool list =
         match (api "create" (C.create_task cfg.client p c)).task with
         | Some v -> Mcp.ok (Printf.sprintf "Created %s under %s: %s" (link cfg v.task.id) (id parent) v.task.title)
         | None -> Mcp.ok "Created.");
+    tool "create_task"
+      "Create a task, owned by you: at the project's root (no parent), or under a task (parent). With a task of \
+       your own (a session's), only in its subtree: use create_subtask there."
+      ~required:[ "title"; "description" ]
+      [
+        ("title", prop "One line, at most 200 characters");
+        ("description", prop "Markdown: what to do");
+        ("acceptance", prop "Markdown: when it is done");
+        ("depends_on", strings_prop "Tasks that must be done first (ids or prefixes)");
+        ("parent", prop "Parent task (id or prefix); none: at the project's root");
+      ]
+      (fun args ->
+        let parent = Option.map (resolve cfg) (str_opt args "parent") in
+        (match (parent, cfg.scope) with
+        | Some t, _ -> writable cfg t
+        | None, Some r ->
+            refuse "a task at the project's root is outside your subtree (%s): give a parent in it" (Id.to_string r)
+        | None, None -> ());
+        let depends_on = Id.Set.of_list (List.map (resolve cfg) (strings args "depends_on")) in
+        let c =
+          Op.create ~id:(Id.of_string_exn "00000000") ~title:(str args "title") ~description:(str args "description")
+            ?parent ~depends_on ?acceptance:(str_opt args "acceptance") ()
+        in
+        match (api "create" (C.create_task cfg.client p c)).task with
+        | Some v ->
+            Mcp.ok
+              (Printf.sprintf "Created %s %s: %s" (link cfg v.task.id)
+                 (match parent with Some t -> "under " ^ id t | None -> "at the project's root")
+                 v.task.title)
+        | None -> Mcp.ok "Created.");
     tool "complete"
       "Mark a task of yours done (default: your task), once its acceptance criteria hold. A task with unfinished \
        prerequisites needs force and a reason."

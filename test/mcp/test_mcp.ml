@@ -180,7 +180,7 @@ let test_tools () =
   (* The schemas. *)
   Alcotest.(check (list string)) "tools"
     [
-      "context"; "post"; "ask"; "resolve"; "create_subtask"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
+      "context"; "post"; "ask"; "resolve"; "create_subtask"; "create_task"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
       "list_artifacts"; "list";
     ]
     (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
@@ -207,6 +207,17 @@ let test_tools () =
     (expect_ok "add_dependency"
        (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
   Alcotest.(check bool) "listed" true (contains (expect_ok "list" "{}") "Paint the front door");
+  (* create_task: within the session's subtree only; at the root, refused. *)
+  expect_error "create_task" {|{"title":"Mow","description":"Grass."}|} "outside your subtree";
+  (* Without a task of its own (coalesce mcp without --task): at the root. *)
+  let unscoped = Tools.server { cfg with scope = None } in
+  let r =
+    (List.find (fun (t : Mcp.tool) -> t.name = "create_task") unscoped.tools).call
+      (Yojson.Safe.from_string {|{"title":"Paint the fence","description":"White."}|})
+  in
+  Alcotest.(check bool) ("a root task: " ^ r.text) true ((not r.is_error) && contains r.text "at the project's root");
+  Alcotest.(check bool) "it has no parent" true
+    (List.exists (fun (v : V1.Task_view.t) -> v.task.title = "Paint the fence" && v.task.parent = None) (ok (C.tasks admin "demo" C.no_filter)));
   (* Tasks as links to their web pages, as the instructions ask agents to
      give them to people. *)
   let url t = C.task_url bob_c "demo" t in
