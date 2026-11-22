@@ -35,9 +35,10 @@ embedded in the `coalesce` binary; `coalesce serve` serves it at `/` (SPEC
 Dependency versions are pinned in `coalesce.opam.locked`. After changing
 dependencies in `dune-project`, run `UNLOCKED=1 scripts/bootstrap.sh`, then
 `scripts/lock.sh`, and commit both opam files. The lock works on Linux and
-macOS: `scripts/lock.sh` keeps the Linux-only packages (eio_main's io_uring
-backend, `eio_linux` and `uring`) conditional on Linux, since `opam lock`
-alone pins whatever the machine it runs on installed.
+macOS: `scripts/lock.sh` leaves out the Linux-only packages (eio_main's
+io_uring backend, `eio_linux` and `uring`), which `opam lock` alone would
+pin unconditionally; `eio_main`, pinned, brings `eio_linux` of its own
+version on Linux.
 
 ## Running a server
 
