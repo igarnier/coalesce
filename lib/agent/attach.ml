@@ -150,7 +150,7 @@ let refused t (status, body) =
    the first attach succeeded or failed for good. *)
 let run t ~first =
   let resolve_first r = if not (Eio.Promise.is_resolved (fst first)) then Eio.Promise.resolve (snd first) r in
-  let rec attempt ~since ~delay =
+  let rec attempt ?(dropped = false) ~since ~delay () =
     if Eio.Promise.is_resolved (fst t.ending) then ()
     else
       match (try t.connect () with exn -> Error (0, Printexc.to_string exn)) with
@@ -164,7 +164,10 @@ let run t ~first =
           | `Exit status -> finish t (Exited status)
           | `Dropped ->
               t.log "attach: the connection dropped; attaching again";
-              attempt ~since:(Eio.Time.now t.clock) ~delay:0.2)
+              attempt ~dropped:true ~since:(Eio.Time.now t.clock) ~delay:0.2 ())
+      (* Gone after a drop: removed (e.g. once its session closed), not a
+         failure. *)
+      | Error (404, _) when dropped -> finish t (Lost "its sandbox was removed")
       | Error e -> (
           match refused t e with
           | `End ending ->
@@ -178,9 +181,9 @@ let run t ~first =
               else (
                 t.log ("attach: " ^ why);
                 Eio.Time.sleep t.clock delay;
-                attempt ~since ~delay:(Float.min 5.0 (delay *. 2.))))
+                attempt ~dropped ~since ~delay:(Float.min 5.0 (delay *. 2.)) ()))
   in
-  attempt ~since:(Eio.Time.now t.clock) ~delay:0.2
+  attempt ~since:(Eio.Time.now t.clock) ~delay:0.2 ()
 
 (** Attach to [config.sandbox], returning once attached: [Error] when
     refused (a stale epoch, not relay mode, the agent already exited, …) or
