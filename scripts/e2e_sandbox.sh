@@ -131,7 +131,7 @@ co project create shed --name "Shed (end-to-end)" >/dev/null
 co principal add claude --kind agent --name Claude --sponsor ilias >/dev/null
 # The agent's profile, set once the control plane says which models it has.
 set_profile() {
-  co profile set e2e --agent claude --image "$IMAGE" --permissions ask ${1:+--model "$1"} >/dev/null
+  co profile set e2e --agent claude --image "$IMAGE" --permissions ask "${open_egress[@]}" ${1:+--model "$1"} >/dev/null
 }
 co member set claude member >/dev/null
 # The project's repository: a bare one here, with a README on main. The
@@ -156,8 +156,11 @@ info=$(ctl "http://127.0.0.1:$PORT_CONTROL/v1/info") || { echo "control plane di
 echo "$info"
 [ "$(jq -r .imageExists <<<"$info")" = true ] || { echo "the control plane's image does not exist"; exit 1; }
 jq -e '.credentials | index("CLAUDE_CODE_OAUTH_TOKEN")' <<<"$info" >/dev/null || { echo "CLAUDE_CODE_OAUTH_TOKEN not supplied"; exit 1; }
-egress_flag=()
-[ "$(jq -r .egress <<<"$info")" = allowlist ] || egress_flag=(--allow-open-egress)
+# The least egress any sandbox gets: "hosts" is fine (each sandbox is
+# created with require: allowlist); another value needs the profile's
+# open egress.
+open_egress=()
+case "$(jq -r .egress <<<"$info")" in allowlist | hosts) ;; *) open_egress=(--open-egress) ;; esac
 say "control plane checks"
 proto=$(jq -r '.protocol // empty' <<<"$info")
 if [ -n "$proto" ]; then
@@ -179,7 +182,7 @@ expect "control's credential works (models listed from the API)" \
 models=$(jq -r '.agents[]? | select(.name == "claude") | .models[]?.id' <<<"$info")
 echo "models: $(echo $models)"
 [ -n "$MODEL" ] || MODEL=$(grep -i haiku <<<"$models" | head -1 || true)
-other_model=$(grep -iv haiku <<<"$models" | grep -vxF "$MODEL" | head -1 || true)
+other_model=$(grep -ix sonnet <<<"$models" || grep -iv -e haiku -e '^default$' <<<"$models" | grep -vxF "$MODEL" | head -1 || true)
 echo "the profile's model: ${MODEL:-the agent default}${other_model:+; --switch-model goes to $other_model}"
 
 # ---------- the agent's profile ----------
@@ -190,8 +193,9 @@ co profile show e2e
 # ---------- the host ----------
 start_host() {
   # Its state and its mirror of the repository in the scratch directory too.
-  COALESCE_CONFIG=$W/agent.toml XDG_STATE_HOME=$W/state "$COALESCE_BIN" agent host --sandboxes \
-    --control "http://127.0.0.1:$PORT_CONTROL" --control-token-file "$W/control/token" "${egress_flag[@]}" \
+  # Sandboxes, permissions, image and model: from its profile.
+  COALESCE_CONFIG=$W/agent.toml XDG_STATE_HOME=$W/state "$COALESCE_BIN" agent host \
+    --control "http://127.0.0.1:$PORT_CONTROL" --control-token-file "$W/control/token" \
     >>"$W/host.log" 2>&1 &
   host_pid=$!
 }
@@ -274,6 +278,7 @@ while :; do
   log=$(co log "$task" 2>/dev/null || true)
   n=$(printf '%s\n' "$log" | wc -l)
   if [ "$n" -gt "$shown" ]; then printf '%s\n' "$log" | tail -n $((n - shown)) | sed 's/^/[board] /'; shown=$n; fi
+  kill -0 "$host_pid" 2>/dev/null || { say "the host exited"; tail -20 "$W/host.log"; exit 1; }
   observe_sandbox
   view=$(co task show "$task" --json)
   status=$(jq -r '.effective_status // .task.status // .status' <<<"$view")
