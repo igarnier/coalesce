@@ -839,7 +839,13 @@ let page m =
             ]
       | _ -> loading)
   | Route.Inbox -> Vdom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
-  | Route.Waiting -> Waiting.view m.waiting
+  | Route.Waiting ->
+      let name p =
+        match m.projects with
+        | Loaded ps -> ( match List.find_opt (fun (q : Api.project) -> q.id = p) ps with Some q -> q.name | None -> p)
+        | _ -> p
+      in
+      Waiting.view ~name m.waiting
   | Route.Agents -> (
       match m.auth with
       | Signed_in me -> Vdom.div [ Common.agents_tabs Route.Agents; Agents.view ~me:me.handle ~presence:m.presence m.agents ]

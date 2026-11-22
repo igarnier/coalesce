@@ -36,22 +36,38 @@ let row project (v : V1.Task_view.t) =
     [
       Common.link ~cls:"id" href [ Vdom.text (Id.to_string t.id) ];
       Common.link ~cls:"title" href [ Vdom.text t.title ];
-      Vdom.txt_span ~a:[ Vdom.class_ "project" ] project;
       Vdom.txt_span ~a:[ Vdom.class_ "owner" ] by;
       Vdom.txt_span ~a:[ Vdom.class_ "at" ] since;
     ]
 
-let view (w : t) =
+(* Oldest question first: it has waited longest. *)
+let since (v : V1.Task_view.t) = match v.task.waiting with Some w -> Timestamp.to_string w.since | None -> ""
+
+(** By project, in the order of the project list ([name] gives a project's
+    display name), oldest question first in each. *)
+let view ?(name = fun p -> p) (w : t) =
+  let groups = List.filter (fun (_, l) -> l <> []) w in
   Vdom.div
     [
       Vdom.elt "h2" [ Vdom.text "Waiting on you" ];
-      (match List.concat_map (fun (p, l) -> List.map (fun v -> (p, v)) l) w with
+      (match groups with
       | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "No question is waiting on you." ]
-      | items ->
+      | groups ->
           Vdom.div
-            [
-              Vdom.elt "p" ~a:[ Vdom.class_ "summary" ]
-                [ Vdom.text "Questions asked on these tasks wait for your answer: reply with a message on the task." ];
-              Vdom.elt "ul" ~a:[ Vdom.class_ "rows" ] (List.map (fun (p, v) -> row p v) items);
-            ]);
+            (Vdom.elt "p" ~a:[ Vdom.class_ "summary" ]
+               [ Vdom.text "Questions asked on these tasks wait for your answer: reply with a message on the task." ]
+            :: List.map
+                 (fun (p, l) ->
+                   let l = List.sort (fun a b -> compare (since a) (since b)) l in
+                   Vdom.elt "section" ~key:p
+                     ~a:[ Vdom.class_ "waiting-project"; Vdom.attr "data-project" p ]
+                     [
+                       Vdom.elt "h3"
+                         [
+                           Common.link (Route.to_hash (Route.Tree p)) [ Vdom.text (name p) ];
+                           Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (string_of_int (List.length l));
+                         ];
+                       Vdom.elt "ul" ~a:[ Vdom.class_ "rows" ] (List.map (row p) l);
+                     ])
+                 groups));
     ]

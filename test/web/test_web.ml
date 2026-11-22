@@ -805,6 +805,8 @@ let test_waiting () =
   settle h;
   Alcotest.(check int) "rows" 2 (count (html h) {|class="row waiting-row"|});
   Alcotest.(check int) "asked by" 2 (count (html h) {|<span class="owner">agent-1</span>|});
+  Alcotest.(check int) "one section per project" 2 (count (html h) {|class="waiting-project"|});
+  Alcotest.(check int) "headed by the project's name" 1 (count (html h) {|<a href="#/p/other">Other</a>|});
   (* Answered: after the next revision, the count is gone. *)
   waiting_json := "[]";
   h.log <- [];
@@ -812,7 +814,8 @@ let test_waiting () =
   fire_timers h;
   settle h;
   Alcotest.check strings "refetched" [ "after 200"; "GET /api/v1/projects/demo/tasks?waiting_on=ilias" ] (log ~waiting:true h);
-  Alcotest.(check int) "one left (other project)" 1 (count (html h) {|class="row waiting-row"|})
+  Alcotest.(check int) "one left (other project)" 1 (count (html h) {|class="row waiting-row"|});
+  Alcotest.(check int) "its section only" 1 (count (html h) {|class="waiting-project"|})
 
 let test_live_refetch () =
   let inbox = ref [ notif 1 "task_ready" ] in
