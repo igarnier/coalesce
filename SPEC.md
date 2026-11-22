@@ -1258,9 +1258,15 @@ in sandboxes*), and then this command is not needed.
   (`PUT /v1/sandboxes/<project>/<root task>`, idempotent; labels
   `coalesce.task` = the root too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the
   `--credential` variables, by default `CLAUDE_CODE_OAUTH_TOKEN` for the
-  `claude` agent, supplied by the control plane). One that stopped while it
-  should run is deleted and recreated, with a note on the task. Suspending
-  is deleting while keeping the volumes, which a recreated sandbox reuses.
+  `claude` agent, supplied by the control plane). Suspending uses the
+  control plane's suspend (`POST /v1/sandboxes/ID/suspend?mode=stop`: the
+  container stopped, kept with its volumes, surviving restarts; the record
+  says `suspended`), and a suspended sandbox wanted again is resumed
+  (`POST …/resume`, the same container), not recreated. A control plane
+  without these endpoints gets the earlier behaviour: suspending deletes
+  the sandbox keeping its volumes, which a recreated one reuses. One that
+  stopped by itself (not `suspended`) while it should run is deleted and
+  recreated, with a note on the task.
   A sandbox that should be absent, or whose task is unknown, is deleted,
   also keeping its volumes: they hold the agent's work until it is pushed
   (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox
