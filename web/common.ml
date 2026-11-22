@@ -91,6 +91,17 @@ let time ts =
   let s = Timestamp.to_string ts in
   if String.length s >= 16 then String.sub s 0 10 ^ " " ^ String.sub s 11 5 ^ " UTC" else s
 
+(** The Agents area's tabs (SPEC §10.2): what the agents do, their
+    profiles, the principals; [current] is the one shown. *)
+let agents_tabs current =
+  let tab route label =
+    let cls = if current = route then "tab current" else "tab" in
+    link ~cls (Route.to_hash route) [ Vdom.text label ]
+  in
+  Vdom.elt "nav"
+    ~a:[ Vdom.class_ "tabs agents-tabs" ]
+    [ tab Route.Agents "Activity"; tab Route.Profiles "Profiles"; tab Route.Principals "Principals" ]
+
 let error_line = function
   | None -> Vdom.text ""
   | Some e -> Vdom.elt "p" ~a:[ Vdom.class_ "error" ] [ Vdom.text e ]

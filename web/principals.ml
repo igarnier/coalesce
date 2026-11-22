@@ -1,8 +1,10 @@
-(* The principals page (#/principals, SPEC §10.2): who can act on the
-   server, humans and agents, with their sponsor and presence; and setting
-   an agent up without the CLI. Server admins add principals (POST
-   /principals) and, in the same flow, make the new one a member of the
-   current project and create its first API token. A token is shown once,
+(* The Principals tab of the Agents area (#/agents/principals, SPEC
+   §10.2): who can act on the server, humans and agents, with their
+   sponsor, profile and presence; and setting an agent up without the CLI.
+   Server admins add principals (POST /principals), an agent with its
+   profile (§9.2, Profiles), and in the same flow create its first API
+   token; memberships are set on the projects' side. An agent's profile is
+   changed on its row, by server admins and its sponsor. A token is shown once,
    with the config file that uses it (server, token, project) and a copy
    button. Tokens are listed (ids and names only) and revoked by server
    admins, and by each principal for its own (§9.2). Pure: writes are Api
@@ -11,8 +13,8 @@
 open Coalesce_core
 open Coalesce_api
 
-type form = { handle : string; kind : V1.Principal.kind; display_name : string; sponsor : string }
-type field = Handle | Kind | Display_name | Sponsor | Token_name
+type form = { handle : string; kind : V1.Principal.kind; display_name : string; sponsor : string; profile : string }
+type field = Handle | Kind | Display_name | Sponsor | Token_name | Profile
 
 type t = {
   me : V1.Principal.t;
@@ -23,7 +25,7 @@ type t = {
   form : form;
   adding : bool;  (** the add form is open *)
   added : Handle.t option;  (** just added: offered membership and a token *)
-  member_added : Handle.t option;
+  profiles : V1.Profile.t list;  (** to choose from *)
   tokens_of : Handle.t option;  (** whose tokens are shown *)
   tokens : V1.Token_info.t list option;
   token_name : string;
@@ -39,8 +41,9 @@ type msg =
   | Open_add
   | Add
   | Added of (V1.Principal.t, Api.error) result
-  | Add_member of Handle.t
-  | Member_added of Handle.t * (unit, Api.error) result
+  | Got_profiles of (V1.Profile.t list, Api.error) result
+  | Set_profile of Handle.t * string  (** "" : none *)
+  | Profile_set of (V1.Principal.t, Api.error) result
   | Show_tokens of Handle.t
   | Hide_tokens
   | Got_tokens of Handle.t * (V1.Token_info.t list, Api.error) result
@@ -51,7 +54,10 @@ type msg =
   | Copy of string
   | Dismiss_secret
 
-let empty_form (me : V1.Principal.t) = { handle = ""; kind = V1.Principal.Agent; display_name = ""; sponsor = Handle.to_string me.handle }
+let empty_form (me : V1.Principal.t) =
+  { handle = ""; kind = V1.Principal.Agent; display_name = ""; sponsor = Handle.to_string me.handle; profile = "" }
+
+let fetch_profiles = Api.Http (Api.get [ "profiles" ], fun r -> Got_profiles (Api.decode (J.get_list V1.Profile.of_json) r))
 
 let fetch = Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r))
 
@@ -69,7 +75,7 @@ let init ~me ~origin ~project =
       form = empty_form me;
       adding = false;
       added = None;
-      member_added = None;
+      profiles = [];
       tokens_of = None;
       tokens = None;
       token_name = "";
@@ -77,7 +83,7 @@ let init ~me ~origin ~project =
       busy = false;
       error = None;
     },
-    [ fetch ] )
+    [ fetch; fetch_profiles ] )
 
 (* Who may manage [h]'s tokens: server admins, and [h] itself. *)
 let can_manage_tokens m h = m.me.server_admin || Handle.equal m.me.handle h
@@ -94,7 +100,19 @@ let ignore_body (r : Api.response) = if Api.ok r then Ok () else Error (Api.erro
 let update m = function
   | Got_principals (Ok l) -> ({ m with principals = Some l; load_error = None }, [])
   | Got_principals (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
-  | Refresh -> (m, fetch :: (match m.tokens_of with Some h -> [ fetch_tokens h ] | None -> []))
+  | Refresh -> (m, fetch :: fetch_profiles :: (match m.tokens_of with Some h -> [ fetch_tokens h ] | None -> []))
+  | Got_profiles (Ok l) -> ({ m with profiles = l }, [])
+  | Got_profiles (Error _) -> (m, [])
+  | Set_profile (h, name) ->
+      ( { m with busy = true; error = None },
+        [
+          Api.Http
+            ( Api.request Api.PATCH [ "principals"; Handle.to_string h ]
+                ~body:(Api.Json (`Assoc [ ("profile", if name = "" then `Null else `String name) ])),
+              fun r -> Profile_set (Api.decode V1.Principal.of_json r) );
+        ] )
+  | Profile_set (Ok _) -> ({ m with busy = false }, [ fetch ])
+  | Profile_set (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Set (f, v) ->
       let form = m.form in
       ( (match f with
@@ -102,10 +120,11 @@ let update m = function
         | Kind -> { m with form = { form with kind = (if v = "human" then V1.Principal.Human else V1.Principal.Agent) } }
         | Display_name -> { m with form = { form with display_name = v } }
         | Sponsor -> { m with form = { form with sponsor = v } }
+        | Profile -> { m with form = { form with profile = v } }
         | Token_name -> { m with token_name = v }),
         [] )
-  | Open_add -> ({ m with adding = true; added = None; member_added = None; error = None }, [])
-  | (Add | Create_token _ | Revoke _ | Add_member _) when m.busy -> (m, [])
+  | Open_add -> ({ m with adding = true; added = None; error = None }, [])
+  | (Add | Create_token _ | Revoke _) when m.busy -> (m, [])
   | Add -> (
       let f = m.form in
       match Handle.of_string (String.trim f.handle) with
@@ -115,7 +134,8 @@ let update m = function
           let fields =
             [ ("handle", `String (Handle.to_string h)); ("kind", `String (V1.Principal.kind_to_string f.kind)) ]
             @ (if String.trim f.display_name = "" then [] else [ ("display_name", `String (String.trim f.display_name)) ])
-            @ if f.kind = V1.Principal.Agent && f.sponsor <> "" then [ ("sponsor", `String f.sponsor) ] else []
+            @ (if f.kind = V1.Principal.Agent && f.sponsor <> "" then [ ("sponsor", `String f.sponsor) ] else [])
+            @ if f.kind = V1.Principal.Agent && f.profile <> "" then [ ("profile", `String f.profile) ] else []
           in
           ( { m with busy = true; error = None },
             [
@@ -134,18 +154,6 @@ let update m = function
         },
         [ fetch ] )
   | Added (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
-  | Add_member h -> (
-      match m.project with
-      | None -> (m, [])
-      | Some (p, _) ->
-          ( { m with busy = true; error = None },
-            [
-              Api.Http
-                ( Api.request Api.PUT [ "projects"; p; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("role", `String "member") ])),
-                  fun r -> Member_added (h, ignore_body r) );
-            ] ))
-  | Member_added (h, Ok ()) -> ({ m with busy = false; member_added = Some h }, [])
-  | Member_added (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Show_tokens h -> ({ m with tokens_of = Some h; tokens = None; token_name = ""; error = None }, [ fetch_tokens h ])
   | Hide_tokens -> ({ m with tokens_of = None; tokens = None }, [])
   | Got_tokens (h, Ok l) when m.tokens_of = Some h -> ({ m with tokens = Some l }, [])
@@ -243,6 +251,28 @@ let tokens_box m h =
         ];
     ]
 
+(* A select of the profiles, [current] selected; "" is none. *)
+let profile_select ~cls m current msg =
+  Vdom.elt "select"
+    ~a:[ Vdom.class_ cls; Vdom.onchange msg; Vdom.disabled m.busy ]
+    (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (current = "") ] [ Vdom.text "(none: the host's flags)" ]
+    :: List.map
+         (fun (x : V1.Profile.t) ->
+           Vdom.elt "option" ~a:[ Vdom.value x.name; Vdom.bool_prop "selected" (x.name = current) ] [ Vdom.text x.name ])
+         m.profiles)
+
+(* An agent's profile: shown, and changed by server admins or its sponsor. *)
+let profile_of m (p : V1.Principal.t) =
+  if p.kind <> V1.Principal.Agent then Vdom.text ""
+  else
+    let current = Option.value p.profile ~default:"" in
+    let may = m.me.server_admin || match p.sponsor with Some s -> Handle.equal s m.me.handle | None -> false in
+    if may then
+      Vdom.elt "label"
+        ~a:[ Vdom.class_ "profile-of" ]
+        [ Vdom.text " profile "; profile_select ~cls:"set-profile" m current (fun v -> Set_profile (p.handle, v)) ]
+    else Vdom.txt_span ~a:[ Vdom.class_ "muted profile-of" ] (" profile " ^ if current = "" then "none" else current)
+
 let row m ~presence (p : V1.Principal.t) =
   let shown = m.tokens_of = Some p.handle in
   Vdom.elt "li" ~key:(Handle.to_string p.handle)
@@ -257,6 +287,7 @@ let row m ~presence (p : V1.Principal.t) =
            (match p.sponsor with Some s -> Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (", sponsored by " ^ Handle.to_string s) | None -> Vdom.text "");
            (if p.server_admin then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "server admin" else Vdom.text "");
            (if p.disabled then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "disabled" else Vdom.text "");
+           profile_of m p;
            Vdom.text " ";
            presence_of presence p;
            (if can_manage_tokens m p.handle then
@@ -304,6 +335,11 @@ let add_form m =
                       humans);
                ]
            else Vdom.text "");
+          (if f.kind = V1.Principal.Agent then
+             Vdom.elt "label"
+               ~a:[ Vdom.class_ "field" ]
+               [ Vdom.txt_span "Profile (how it runs)"; profile_select ~cls:"edit-profile" m f.profile (fun s -> Set (Profile, s)) ]
+           else Vdom.text "");
         ];
       Vdom.div
         ~a:[ Vdom.class_ "buttons" ]
@@ -319,12 +355,10 @@ let next_steps m h =
       Vdom.elt "p" [ Vdom.text (hs ^ " is added. Next:") ];
       Vdom.div
         ~a:[ Vdom.class_ "buttons" ]
-        ((match m.project with
-         | Some (p, V1.Role.Admin) when m.member_added = Some h ->
-             [ Vdom.txt_span ~a:[ Vdom.class_ "muted member-added" ] (hs ^ " is a member of " ^ p ^ ".") ]
-         | Some (p, V1.Role.Admin) -> [ button ~cls:"add-member" ~disabled:m.busy ("Make it a member of " ^ p) (Add_member h) ]
-         | _ -> [])
-        @ [ button ~cls:"primary create-first-token" ~disabled:m.busy "Create its token" (Create_token h) ]);
+        [
+          button ~cls:"primary create-first-token" ~disabled:m.busy "Create its token" (Create_token h);
+          Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "Add it to projects from their settings (Members).";
+        ];
     ]
 
 let view ~presence m =

@@ -9,8 +9,9 @@
      #/p/P/settings          P's settings (its repository)
      #/inbox                 the caller's notifications, every project
      #/waiting               the questions waiting on the caller, every project
-     #/agents                what the agents are doing: presence, workstreams
-     #/principals            humans and agents; adding them, their tokens
+     #/agents                the Agents area: what the agents are doing (presence, workstreams)
+     #/agents/profiles       its Profiles tab: how agents run
+     #/agents/principals     its Principals tab: humans and agents, adding them, their tokens (also #/principals)
      #/me                    the caller: how they are signed in, their password
 
    Project-scoped routes name the project, so a URL means the same thing to
@@ -24,6 +25,7 @@ type t =
   | Waiting
   | Agents
   | Principals
+  | Profiles
   | Me
   | Tree of string
   | Task of string * Id.t
@@ -40,7 +42,8 @@ let of_hash h =
   | [ "inbox" ] -> Inbox
   | [ "waiting" ] -> Waiting
   | [ "agents" ] -> Agents
-  | [ "principals" ] -> Principals
+  | [ "principals" ] | [ "agents"; "principals" ] -> Principals
+  | [ "agents"; "profiles" ] -> Profiles
   | [ "me" ] -> Me
   | [ "p"; p ] -> Tree p
   | [ "p"; p; "ready" ] -> Ready p
@@ -56,7 +59,8 @@ let to_hash = function
   | Inbox -> "#/inbox"
   | Waiting -> "#/waiting"
   | Agents -> "#/agents"
-  | Principals -> "#/principals"
+  | Principals -> "#/agents/principals"
+  | Profiles -> "#/agents/profiles"
   | Me -> "#/me"
   | Tree p -> "#/p/" ^ p
   | Task (p, id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id
@@ -67,7 +71,7 @@ let to_hash = function
   | Unknown h -> h
 
 (** The project a route is about, if any. *)
-let project = function Tree p | Task (p, _) | Ready p | Settings p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Principals | Me | Unknown _ -> None
+let project = function Tree p | Task (p, _) | Ready p | Settings p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Principals | Profiles | Me | Unknown _ -> None
 
 let equal a b =
   match (a, b) with

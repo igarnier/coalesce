@@ -45,7 +45,9 @@ let test_routes () =
   check "#/" Route.Home;
   check "#/inbox" Route.Inbox;
   check "#/agents" Route.Agents;
-  check "#/principals" Route.Principals;
+  check "#/agents/principals" Route.Principals;
+  check "#/agents/profiles" Route.Profiles;
+  Alcotest.(check bool) "the old principals link" true (Route.equal (Route.of_hash "#/principals") Route.Principals);
   check "#/p/demo" (Route.Tree "demo");
   check "#/p/demo/ready" (Route.Ready "demo");
   check "#/p/demo/settings" (Route.Settings "demo");
@@ -1136,7 +1138,7 @@ let test_principals () =
   in
   let h = start ~hash:"#/p/demo" server in
   settle h;
-  Alcotest.(check int) "nav link" 1 (count (html h) {|href="#/principals"|});
+  Alcotest.(check int) "one Agents entry in the header" 0 (count (html h) {|href="#/agents/principals"|});
   send h (App.Route_changed Route.Principals);
   settle h;
   let page = html h in
@@ -1163,14 +1165,10 @@ let test_principals () =
   Alcotest.(check int) "next steps" 1 (count (html h) "bot is added.");
   let bot = Result.get_ok (Handle.of_string "bot") in
   h.log <- [];
-  msg (Principals.Add_member bot);
-  settle h;
-  Alcotest.(check int) "member of demo" 1 (count (html h) "bot is a member of demo.");
   msg (Principals.Create_token bot);
   settle h;
   Alcotest.check strings "requests"
     [
-      {|PUT /api/v1/projects/demo/members/bot {"role":"member"}|};
       "POST /api/v1/principals/bot/tokens {}";
       "GET /api/v1/principals/bot/tokens";
     ]
@@ -1249,6 +1247,69 @@ let test_tree_topological () =
     (order [ mk ~deps:[ "bbbb0002" ] "aaaa0001"; mk ~deps:[ "aaaa0001" ] "bbbb0002" ])
 
 
+(* The Agents area's Profiles tab (§9.2, Profiles): listed with who uses
+   them; a server admin creates one (checked first), edits it and cannot
+   delete one in use; an agent's profile is chosen when adding it and
+   changed on its row. *)
+let test_profiles_tab () =
+  let profiles = ref [ {|{"name":"dev","runtime":"sandbox","agent":"claude","image":"img","permissions":"auto","egress_allow":[],"open_egress":false}|} ] in
+  let principals =
+    ref
+      [
+        {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":true}|};
+        {|{"handle":"agent-1","kind":"agent","display_name":"","sponsor":"ilias","disabled":false,"server_admin":false,"profile":"dev"}|};
+      ]
+  in
+  let server (r : Api.request) =
+    match (r.meth, r.path, r.body) with
+    | Api.GET, [ "profiles" ], _ -> json 200 ("[" ^ String.concat "," !profiles ^ "]")
+    | Api.GET, [ "principals" ], _ -> json 200 ("[" ^ String.concat "," !principals ^ "]")
+    | Api.PUT, [ "profiles"; _ ], Api.Json j ->
+        profiles := !profiles @ [ Yojson.Safe.to_string j ];
+        json 201 (Yojson.Safe.to_string j)
+    | Api.DELETE, [ "profiles"; "dev" ], _ ->
+        json 409 {|{"error":{"code":"conflict","message":"the profile is in use by agent-1","details":{"reason":"in_use"}}}|}
+    | Api.PATCH, [ "principals"; "agent-1" ], Api.Json (`Assoc [ ("profile", `String p) ]) ->
+        json 200 (Printf.sprintf {|{"handle":"agent-1","kind":"agent","display_name":"","sponsor":"ilias","disabled":false,"server_admin":false,"profile":"%s"}|} p)
+    | _ -> server r
+  in
+  let h = start ~hash:"#/agents/profiles" server in
+  settle h;
+  let page = html h in
+  Alcotest.(check int) "the tabs" 1 (count page "agents-tabs");
+  Alcotest.(check int) "listed" 1 (count page {|class="profile"|});
+  Alcotest.(check int) "who uses it" 1 (count page "Used by agent-1.");
+  Alcotest.(check int) "in use: not deletable" 1 (count page {|class="link delete-profile" disabled|});
+  let msg x = send h (App.Profiles_msg x) in
+  let pf () = match h.model.profiles with Some p -> p | None -> Alcotest.fail "no tab" in
+  msg Profiles.New;
+  msg (Profiles.Set (Name, "Bad Name"));
+  msg Profiles.Save;
+  Alcotest.(check bool) "checked before sending" true ((pf ()).error <> None);
+  msg (Profiles.Set (Name, "strict"));
+  msg (Profiles.Set (Permissions, "ask"));
+  msg (Profiles.Set (Egress_allow, "opam.ocaml.org\n\n*.github.com"));
+  h.log <- [];
+  msg Profiles.Save;
+  settle h;
+  Alcotest.(check bool) "sent whole" true
+    (List.mem
+       {|PUT /api/v1/profiles/strict {"name":"strict","runtime":"sandbox","agent":"claude","permissions":"ask","egress_allow":["opam.ocaml.org","*.github.com"],"open_egress":false}|}
+       (log h));
+  Alcotest.(check int) "two now" 2 (count (html h) {|class="profile"|});
+  msg (Profiles.Delete "dev");
+  settle h;
+  Alcotest.(check (option string)) "in use: the server says" (Some "the profile is in use by agent-1 (reason: in_use)") (pf ()).error;
+  (* An agent's profile, on its row. *)
+  send h (App.Route_changed Route.Principals);
+  settle h;
+  Alcotest.(check int) "a select on the agent's row" 1 (count (html h) "set-profile");
+  h.log <- [];
+  send h (App.Principals_msg (Principals.Set_profile (Result.get_ok (Handle.of_string "agent-1"), "strict")));
+  settle h;
+  Alcotest.(check bool) "changed" true (List.mem {|PATCH /api/v1/principals/agent-1 {"profile":"strict"}|} (log h))
+
+
 let () =
   Alcotest.run "web"
     [
@@ -1277,6 +1338,7 @@ let () =
           Alcotest.test_case "login" `Quick test_app_login;
           Alcotest.test_case "tree: topological order" `Quick test_tree_topological;
           Alcotest.test_case "principals" `Quick test_principals;
+          Alcotest.test_case "profiles tab" `Quick test_profiles_tab;
           Alcotest.test_case "answer box" `Quick test_answer_box;
           Alcotest.test_case "post and close" `Quick test_post_and_close;
           Alcotest.test_case "actions" `Quick test_task_actions;

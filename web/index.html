@@ -31,6 +31,9 @@
   header nav { display: flex; gap: .2em; }
   header nav a { padding: .2em .6em; border-radius: 6px; color: var(--fg); }
   header nav a.current { background: #fff; border: 1px solid var(--line); }
+  nav.tabs { display: flex; gap: .3em; border-bottom: 1px solid var(--line); margin: .4em 0 .8em; }
+  nav.tabs a.tab { padding: .3em .8em; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--fg); margin-bottom: -1px; }
+  nav.tabs a.tab.current { background: #fff; border-color: var(--line); }
   header .me { margin-left: auto; color: var(--muted); }
   header .live { color: var(--muted); font-size: 12px; }
   header .live.on { color: var(--ok); }

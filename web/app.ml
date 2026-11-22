@@ -41,6 +41,7 @@ type model = {
   new_task : New_task.t option;
   settings : Settings.t option;
   principals : Principals.t option;
+  profiles : Profiles.t option;
   me_page : Me.t option;
   origin : string;  (** the server's URL *)
   via : Me.via;  (** how the caller signed in *)
@@ -94,6 +95,7 @@ type msg =
   | New_task_msg of New_task.msg
   | Settings_msg of Settings.msg
   | Principals_msg of Principals.msg
+  | Profiles_msg of Profiles.msg
   | Inbox_msg of Inbox.msg
   | Live_event of V1.Live.t
   | Live_closed of Api.response
@@ -225,6 +227,14 @@ let load m =
               in
               let pp, cmds = Principals.init ~me ~origin:m.origin ~project in
               ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds @ [ fetch_presence ]))
+      | Route.Profiles -> (
+          match m.profiles with
+          | Some pf when Handle.equal pf.me.handle me.handle ->
+              let pf, cmds = Profiles.update pf Profiles.Refresh in
+              ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds)
+          | _ ->
+              let pf, cmds = Profiles.init ~me in
+              ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds))
       | Route.Unknown _ -> (m, []))
 
 let init flags =
@@ -240,6 +250,7 @@ let init flags =
       new_task = None;
       settings = None;
       principals = None;
+      profiles = None;
       me_page = None;
       origin = flags.origin;
       via = (if flags.has_token then Me.Token else Me.Session);
@@ -474,6 +485,12 @@ and update_list m = function
           let s, cmds = Settings.update s x in
           ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds)
       | None -> (m, []))
+  | Profiles_msg x -> (
+      match m.profiles with
+      | Some pf ->
+          let pf, cmds = Profiles.update pf x in
+          ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds)
+      | None -> (m, []))
   | Principals_msg x -> (
       match m.principals with
       | Some pp ->
@@ -617,8 +634,11 @@ let header m (p : V1.Principal.t) =
       ~extra:(if waiting = 0 then [] else [ Vdom.text " "; Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (string_of_int waiting) ])
       Route.Waiting "Waiting"
   in
-  let agents_link = nav_link ~current:m.route Route.Agents "Agents" in
-  let principals_link = nav_link ~current:m.route Route.Principals "Principals" in
+  (* One entry for the Agents area, current on any of its tabs. *)
+  let agents_link =
+    let current = match m.route with Route.Agents | Route.Profiles | Route.Principals -> Route.Agents | r -> r in
+    nav_link ~current Route.Agents "Agents"
+  in
   Vdom.elt "header"
     [
       Common.link ~cls:"brand" "#/" [ Vdom.text "coalesce" ];
@@ -646,9 +666,8 @@ let header m (p : V1.Principal.t) =
               waiting_link;
               inbox_link;
               agents_link;
-              principals_link;
             ]
-        | None -> [ waiting_link; inbox_link; agents_link; principals_link ]);
+        | None -> [ waiting_link; inbox_link; agents_link ]);
       live_indicator m.live;
       Vdom.elt "span" ~a:[ Vdom.class_ "me" ]
         [
@@ -698,7 +717,11 @@ let page m =
       | Loaded _ | Loading -> loading)
   | Route.Principals -> (
       match m.principals with
-      | Some pp -> Vdom.map (fun x -> Principals_msg x) (Principals.view ~presence:m.presence pp)
+      | Some pp -> Vdom.div [ Common.agents_tabs Route.Principals; Vdom.map (fun x -> Principals_msg x) (Principals.view ~presence:m.presence pp) ]
+      | None -> loading)
+  | Route.Profiles -> (
+      match m.profiles with
+      | Some pf -> Vdom.div [ Common.agents_tabs Route.Profiles; Vdom.map (fun x -> Profiles_msg x) (Profiles.view pf) ]
       | None -> loading)
   | Route.Settings p -> (
       match m.settings with
@@ -707,7 +730,9 @@ let page m =
   | Route.Inbox -> Vdom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
   | Route.Waiting -> Waiting.view m.waiting
   | Route.Agents -> (
-      match m.auth with Signed_in me -> Agents.view ~me:me.handle ~presence:m.presence m.agents | _ -> loading)
+      match m.auth with
+      | Signed_in me -> Vdom.div [ Common.agents_tabs Route.Agents; Agents.view ~me:me.handle ~presence:m.presence m.agents ]
+      | _ -> loading)
   | Route.Unknown h -> Vdom.elt "p" [ Vdom.text ("Unknown page " ^ h ^ ". "); Common.link "#/" [ Vdom.text "Home" ] ]
 
 let view m =
