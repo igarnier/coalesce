@@ -1563,7 +1563,7 @@ let test_host_lease () =
    crashed the server with EMFILE after 24 minutes of a real host). *)
 let test_client_closes_connections () =
   with_server @@ fun ~tmp:_ ~admin ~bob:_ ->
-  let fds () = Array.length (Sys.readdir "/proc/self/fd") in
+  let fds () = Array.length (Sys.readdir "/dev/fd" (* both Linux and macOS *)) in
   ignore (ok (C.tasks admin "demo" C.no_filter));
   let before = fds () in
   for _ = 1 to 100 do ignore (ok (C.tasks admin "demo" C.no_filter)) done;

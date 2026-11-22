@@ -44,10 +44,12 @@ Server setup
   [1]
 
 Start the server on a free port; it prints the bound port on stderr. It runs
-under `timeout` so that it cannot outlive the test, and the EXIT trap stops it
-even if the test is interrupted.
+under `timeout` where there is one (GNU coreutils: not on macOS by default)
+so that it cannot outlive the test, and the EXIT trap stops it even if the
+test is interrupted.
 
-  $ timeout 300 coalesce serve --data data --listen 127.0.0.1:0 < /dev/null > serve.out 2> serve.log &
+  $ GUARD=$(command -v timeout > /dev/null 2>&1 && echo "timeout 300")
+  $ $GUARD coalesce serve --data data --listen 127.0.0.1:0 < /dev/null > serve.out 2> serve.log &
   $ echo $! > serve.pid
   $ trap 'kill $(cat serve.pid) 2> /dev/null' EXIT
   $ for i in $(seq 100); do grep -q serving serve.log && break; sleep 0.1; done

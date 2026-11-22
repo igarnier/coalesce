@@ -34,7 +34,7 @@ depends: [
   "dune" {= "3.24.2"}
   "dune-configurator" {= "3.24.2"}
   "eio" {= "1.6"}
-  "eio_linux" {= "1.6"}
+  "eio_linux" {= "1.6" & os = "linux"}
   "eio_main" {= "1.6"}
   "eio_posix" {= "1.6"}
   "fmt" {= "0.11.0"}
@@ -82,7 +82,7 @@ depends: [
   "topkg" {= "1.1.1"}
   "uri" {= "4.4.0"}
   "uri-sexp" {= "4.4.0"}
-  "uring" {= "2.15.0"}
+  "uring" {= "2.15.0" & os = "linux"}
   "uutf" {= "1.0.4"}
   "vdom" {= "0.4"}
   "yojson" {= "3.0.0"}
