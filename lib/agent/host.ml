@@ -23,6 +23,9 @@ module C = Coalesce_client.Client
     transport; the host keeps the sandboxes too ([spec]). *)
 type sandboxes = {
   control : Sandbox.control;
+  forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;
+      (** pull requests (SPEC §10.4): the forge client for the project's
+          repository (its URL), or why there is none *)
   spec : Sandbox.config;
   state_file : string;
   follow : float;  (** seconds between looks at the project's base branch (a fetch) *)
@@ -1290,6 +1293,51 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
          the task and say so. The task's field [export] records it (the
          head pushed, or why there is nothing), so that each task is
          exported once. *)
+      (* Its pull request (SPEC §10.4, Pull requests): after a push, the
+         open one for the branch, or a new one; the task's field [pr] says
+         which. *)
+      let pull_request (c : Code.t) (v : Task_view.t) ~branch =
+        let module F = Coalesce_forge.Forge in
+        match sb.forge with
+        | None -> ()
+        | Some make -> (
+            let id = Id.to_string v.task.id in
+            let note body = ignore (errors t "note" (C.post client config.project (Entry.Task v.task.id) Note body)) in
+            let set_pr (ch : F.change) =
+              if Task.String_map.find_opt "pr" v.task.fields <> Some ch.url then
+                ignore
+                  (errors t "pr field"
+                     (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ ("pr", ch.url) ] }))
+            in
+            let rec retrying n f =
+              match f () with
+              | Error (F.Rate_limited s) when n > 0 && s <= 120. ->
+                  log (Printf.sprintf "%s: pull request: rate limited, waiting %.0f s" id s);
+                  Eio.Time.sleep clock s;
+                  retrying (n - 1) f
+              | r -> r
+            in
+            match make ~url:c.url with
+            | Error why -> log (Printf.sprintf "%s: no pull request: %s" id why)
+            | Ok f -> (
+                match retrying 2 (fun () -> f.find_change ~branch) with
+                | Ok (Some ch) ->
+                    set_pr ch;
+                    log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
+                | Ok None -> (
+                    let page = Printf.sprintf "%s/#/p/%s/tasks/%s" server config.project id in
+                    let body =
+                      Printf.sprintf "%s\n\n---\nCoalesce task [%s](%s), by %s." v.task.description id page
+                        (Handle.to_string me.handle)
+                    in
+                    match retrying 2 (fun () -> f.open_change ~branch ~base:c.branch ~title:v.task.title ~body) with
+                    | Ok ch ->
+                        set_pr ch;
+                        note (Printf.sprintf "**Pull request** #%d opened on %s: %s" ch.number f.repository ch.url);
+                        log (Printf.sprintf "%s: pull request %s opened" id ch.url)
+                    | Error e -> note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e)))
+                | Error e -> note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e))))
+      in
       let export_task c ~root ~sandbox (v : Task_view.t) =
         let id = Id.to_string v.task.id in
         let ref_ = "coalesce/" ^ id in
@@ -1356,7 +1404,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                   (Printf.sprintf
                      "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
                      ref_ n (if n = 1 then "" else "s") c.branch short c.url c.url ref_ c.branch left_out);
-                log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root)))
+                log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
+                pull_request c v ~branch:ref_)
       in
       t.export_done <-
         (fun s ->

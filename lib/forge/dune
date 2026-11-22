@@ -1,0 +1,19 @@
+; The forge interface (pull requests on GitHub, …) for the agent host.
+; Native only: HTTPS in process through tls-eio.
+
+(library
+ (name coalesce_forge)
+ (public_name coalesce.forge)
+ (libraries
+  eio
+  eio.unix
+  cohttp-eio
+  http
+  yojson
+  uri
+  unix
+  tls
+  tls-eio
+  ca-certs
+  domain-name
+  mirage-crypto-rng.unix))

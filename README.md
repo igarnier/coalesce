@@ -15,7 +15,8 @@ older than 2.1 and warns below 2.6; upgrade opam if an install fails), git,
 node (to run the JavaScript tests), and the
 argon2 C library, which hashes web UI passwords (Arch: `argon2`; Debian and
 Ubuntu: `libargon2-dev`; Fedora: `libargon2-devel`; macOS: `brew install
-argon2 pkg-config`). The build takes its flags from pkg-config when it
+argon2 pkg-config gmp`; GMP is for the TLS stack the agent host uses to
+reach GitHub, and opam may install it for you). The build takes its flags from pkg-config when it
 knows the library (needed where it is off the compiler's default paths, as
 with Homebrew on Apple Silicon), else uses `-largon2`. The server binary
 links it dynamically, so a deployment needs it too.

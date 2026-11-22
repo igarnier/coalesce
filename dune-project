@@ -38,6 +38,16 @@
   (dune-configurator :build)
   (base64
    (>= 3.5))
+  (tls
+   (>= 2.0))
+  (tls-eio
+   (>= 2.0))
+  (ca-certs
+   (>= 1.0))
+  (domain-name
+   (>= 0.4))
+  (mirage-crypto-rng
+   (>= 2.0))
   conf-libargon2
   (vdom
    (>= 0.4))

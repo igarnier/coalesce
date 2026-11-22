@@ -1,0 +1,149 @@
+(* A fake GitHub: the REST subset the forge interface uses, in memory, over
+   plain HTTP. Shared by the forge's tests and the agent host's. *)
+
+type pull = {
+  number : int;
+  mutable title : string;
+  mutable body : string;
+  branch : string;
+  base : string;
+  mutable head : string;
+  mutable state : string;  (** "open" or "closed" *)
+  mutable merged : bool;
+}
+
+type t = {
+  owner : string;
+  repo : string;
+  token : string;
+  login : string;
+  mutable pulls : pull list;
+  mutable calls : string list;  (** "METHOD path", latest first *)
+  mutable merges : (int * Yojson.Safe.t) list;  (** each merge's request body *)
+  mutable deleted : string list;  (** branches deleted *)
+  mutable mergeable : bool;
+  mutable rate_limited : bool;  (** answer 403 with a spent rate limit *)
+}
+
+let pull_json t p =
+  `Assoc
+    [
+      ("number", `Int p.number);
+      ("html_url", `String (Printf.sprintf "https://github.com/%s/%s/pull/%d" t.owner t.repo p.number));
+      ("title", `String p.title);
+      ("body", `String p.body);
+      ("state", `String p.state);
+      ("merged_at", if p.merged then `String "2026-11-22T00:00:00Z" else `Null);
+      ("head", `Assoc [ ("ref", `String p.branch); ("sha", `String p.head) ]);
+      ("base", `Assoc [ ("ref", `String p.base) ]);
+    ]
+
+let error status message =
+  (status, Some (`Assoc [ ("message", `String message); ("documentation_url", `String "https://docs.github.com") ]))
+
+let handle t meth path query (body : Yojson.Safe.t) =
+  let member k = Yojson.Safe.Util.member k body in
+  let str k = match member k with `String s -> Some s | _ -> None in
+  let find n = List.find_opt (fun p -> p.number = n) t.pulls in
+  match (meth, path) with
+  | `GET, [ "user" ] -> (200, Some (`Assoc [ ("login", `String t.login) ]))
+  | _, "repos" :: o :: r :: _ when o <> t.owner || r <> t.repo -> error 404 "Not Found"
+  | `GET, [ "repos"; _; _; "pulls" ] ->
+      let first k = Option.bind (List.assoc_opt k query) (fun l -> List.nth_opt l 0) in
+      let head = first "head" in
+      let state = Option.value (first "state") ~default:"open" in
+      let l =
+        List.filter
+          (fun p ->
+            (state = "all" || p.state = state) && match head with Some h -> h = t.owner ^ ":" ^ p.branch | None -> true)
+          t.pulls
+      in
+      (200, Some (`List (List.map (pull_json t) l)))
+  | `POST, [ "repos"; _; _; "pulls" ] -> (
+      match (str "head", str "base", str "title") with
+      | Some branch, Some base, Some title ->
+          if List.exists (fun p -> p.branch = branch && p.state = "open") t.pulls then
+            ( 422,
+              Some
+                (`Assoc
+                  [
+                    ("message", `String "Validation Failed");
+                    ("errors", `List [ `Assoc [ ("message", `String ("A pull request already exists for " ^ t.owner ^ ":" ^ branch ^ ".")) ] ]);
+                  ]) )
+          else
+            let p =
+              {
+                number = List.length t.pulls + 1;
+                title;
+                body = Option.value (str "body") ~default:"";
+                branch;
+                base;
+                head = "sha-" ^ branch;
+                state = "open";
+                merged = false;
+              }
+            in
+            t.pulls <- t.pulls @ [ p ];
+            (201, Some (pull_json t p))
+      | _ -> error 422 "Validation Failed")
+  | `PATCH, [ "repos"; _; _; "pulls"; n ] -> (
+      match find (int_of_string n) with
+      | None -> error 404 "Not Found"
+      | Some p ->
+          Option.iter (fun s -> p.title <- s) (str "title");
+          Option.iter (fun s -> p.body <- s) (str "body");
+          (200, Some (pull_json t p)))
+  | `PUT, [ "repos"; _; _; "pulls"; n; "merge" ] -> (
+      match find (int_of_string n) with
+      | None -> error 404 "Not Found"
+      | Some p when p.state <> "open" || not t.mergeable -> error 405 "Pull Request is not mergeable"
+      | Some p when str "sha" <> None && str "sha" <> Some p.head -> error 409 "Head branch was modified. Review and try the merge again."
+      | Some p ->
+          t.merges <- (p.number, body) :: t.merges;
+          p.merged <- true;
+          p.state <- "closed";
+          (200, Some (`Assoc [ ("merged", `Bool true); ("sha", `String "squashed"); ("message", `String "Pull Request successfully merged") ])))
+  | `DELETE, "repos" :: _ :: _ :: "git" :: "refs" :: "heads" :: branch ->
+      let b = String.concat "/" branch in
+      if List.mem b t.deleted then error 422 "Reference does not exist"
+      else (
+        t.deleted <- b :: t.deleted;
+        (204, None))
+  | _ -> error 404 "Not Found"
+
+(** Serve a fake GitHub for [owner/repo] on a local port, calling [f] with
+    it and its API base URL. *)
+let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner ~repo f =
+  let t =
+    { owner; repo; token; login; pulls = []; calls = []; merges = []; deleted = []; mergeable = true; rate_limited = false }
+  in
+  let socket = Eio.Net.listen ~sw ~backlog:16 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let callback _conn req body : Cohttp_eio.Server.response_action =
+    let uri = Uri.of_string (Http.Request.resource req) in
+    let path = String.split_on_char '/' (Uri.path uri) |> List.filter (( <> ) "") |> List.map Uri.pct_decode in
+    let meth = Http.Request.meth req in
+    t.calls <- (Http.Method.to_string meth ^ " " ^ Uri.path uri) :: t.calls;
+    let text = try Eio.Buf_read.(parse_exn take_all) body ~max_size:1_000_000 with _ -> "" in
+    let json = try Yojson.Safe.from_string text with _ -> `Null in
+    let headers = Http.Request.headers req in
+    let status, j, extra =
+      if Http.Header.get headers "authorization" <> Some ("Bearer " ^ token) then
+        let s, j = error 401 "Bad credentials" in
+        (s, j, [])
+      else if t.rate_limited then
+        let s, j = error 403 "API rate limit exceeded" in
+        (s, j, [ ("x-ratelimit-remaining", "0"); ("x-ratelimit-reset", string_of_int (int_of_float (Unix.gettimeofday ()) + 60)) ])
+      else
+        let s, j = handle t meth path (Uri.query uri) json in
+        (s, j, [])
+    in
+    `Response
+      (Cohttp_eio.Server.respond_string ~status:(Http.Status.of_int status)
+         ~headers:(Http.Header.of_list (("content-type", "application/json") :: extra))
+         ~body:(match j with Some j -> Yojson.Safe.to_string j | None -> "")
+         ())
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      Cohttp_eio.Server.run socket (Cohttp_eio.Server.make_response_action ~callback ()) ~on_error:(fun _ -> ()));
+  f t (Printf.sprintf "http://127.0.0.1:%d" port)

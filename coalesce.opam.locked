@@ -4,16 +4,17 @@ version: "dev"
 synopsis: "Hierarchical task tracking with dependencies, versioned in git"
 description:
   "A server tracking engineering work as a hierarchy of tasks with dependency constraints, with a web UI and an agent-friendly CLI. All state is stored as plain files in git."
-maintainer: "Maintainer Name <maintainer@example.com>"
-authors: "Author Name <author@example.com>"
+maintainer: "Ilias Garnier <igarnier@protonmail.com>"
+authors: "Ilias Garnier <igarnier@protonmail.com>"
 license: "LICENSE"
-homepage: "https://github.com/username/reponame"
+homepage: "https://github.com/igarnier/coalesce"
 doc: "https://url/to/documentation"
-bug-reports: "https://github.com/username/reponame/issues"
+bug-reports: "https://github.com/igarnier/coalesce/issues"
 depends: [
   "alcotest" {= "1.9.1" & with-test}
   "angstrom" {= "0.16.1"}
-  "astring" {= "0.8.5" & with-test}
+  "asn1-combinators" {= "0.3.3"}
+  "astring" {= "0.8.5"}
   "base" {= "v0.17.3"}
   "base-bigarray" {= "base"}
   "base-domains" {= "base"}
@@ -23,27 +24,38 @@ depends: [
   "base-unix" {= "base"}
   "base64" {= "3.5.2"}
   "bigstringaf" {= "0.10.0"}
+  "bos" {= "0.3.0"}
+  "ca-certs" {= "1.0.3"}
   "cmdliner" {= "2.1.1"}
   "cohttp" {= "6.3.0"}
   "cohttp-eio" {= "6.3.0"}
+  "conf-gmp" {= "5"}
+  "conf-gmp-powm-sec" {= "4"}
   "conf-libargon2" {= "1"}
+  "conf-pkg-config" {= "5"}
   "csexp" {= "1.5.2"}
   "cstruct" {= "6.3.0"}
+  "digestif" {= "1.4.1"}
   "domain-local-await" {= "1.0.1"}
   "domain-name" {= "0.5.0"}
   "dune" {= "3.24.2"}
   "dune-configurator" {= "3.24.2"}
+  "duration" {= "0.3.1"}
   "eio" {= "1.6"}
   "eio_main" {= "1.6"}
   "eio_posix" {= "1.6"}
+  "eqaf" {= "0.10"}
   "fmt" {= "0.11.0"}
+  "fpath" {= "0.7.3"}
   "gen" {= "1.1"}
   "gen_js_api" {= "1.1.7"}
+  "gmap" {= "0.3.0"}
   "hmap" {= "0.8.1"}
   "http" {= "6.3.0"}
   "iomux" {= "0.4"}
   "ipaddr" {= "5.6.2"}
   "js_of_ocaml-compiler" {= "6.5.0" & with-test}
+  "kdf" {= "1.1.2"}
   "logs" {= "0.10.0"}
   "lwt-dllist" {= "1.1.0"}
   "macaddr" {= "5.6.2"}
@@ -51,6 +63,10 @@ depends: [
   "menhirCST" {= "20250912"}
   "menhirLib" {= "20250912"}
   "menhirSdk" {= "20250912"}
+  "mirage-crypto" {= "2.4.1"}
+  "mirage-crypto-ec" {= "2.4.1"}
+  "mirage-crypto-pk" {= "2.4.1"}
+  "mirage-crypto-rng" {= "2.4.1"}
   "mtime" {= "2.2.0"}
   "ocaml" {= "5.3.0"}
   "ocaml-base-compiler" {= "5.3.0"}
@@ -62,6 +78,7 @@ depends: [
   "ocaml_intrinsics_kernel" {= "v0.17.3"}
   "ocamlbuild" {= "0.16.1"}
   "ocamlfind" {= "1.9.8"}
+  "ohex" {= "0.2.0"}
   "ojs" {= "1.1.7"}
   "optint" {= "0.3.0"}
   "otoml" {= "1.0.5"}
@@ -72,18 +89,23 @@ depends: [
   "psq" {= "0.2.1"}
   "ptime" {= "1.2.0"}
   "re" {= "1.14.0"}
+  "rresult" {= "0.7.0"}
   "sedlex" {= "3.8.1"}
   "seq" {= "base"}
   "sexplib0" {= "v0.17.0"}
   "stdlib-shims" {= "0.3.0" & with-test}
   "stringext" {= "1.6.0"}
   "thread-table" {= "1.0.0"}
+  "tls" {= "2.1.4"}
+  "tls-eio" {= "2.1.4"}
   "topkg" {= "1.1.1"}
   "uri" {= "4.4.0"}
   "uri-sexp" {= "4.4.0"}
   "uutf" {= "1.0.4"}
   "vdom" {= "0.4"}
+  "x509" {= "1.2.0"}
   "yojson" {= "3.0.0"}
+  "zarith" {= "1.14"}
 ]
 build: [
   ["dune" "subst"] {dev}
@@ -99,5 +121,5 @@ build: [
     "@doc" {with-doc}
   ]
 ]
-dev-repo: "git+https://github.com/username/reponame.git"
+dev-repo: "git+https://github.com/igarnier/coalesce.git"
 x-maintenance-intent: ["(latest)"]

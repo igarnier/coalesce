@@ -1,0 +1,12 @@
+; The forge interface (lib/forge) against a fake GitHub (fake_github.ml,
+; also used by the agent host's tests).
+
+(library
+ (name fake_github)
+ (modules fake_github)
+ (libraries eio cohttp-eio http yojson uri unix))
+
+(test
+ (name test_forge)
+ (modules test_forge)
+ (libraries coalesce.forge fake_github eio_main alcotest yojson))

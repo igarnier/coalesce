@@ -18,6 +18,8 @@
   coalesce.client
   coalesce.agent
   coalesce.mcp
+  coalesce.forge
+  fake_github
   eio_main
   alcotest
   cohttp-eio

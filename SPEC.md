@@ -1468,13 +1468,35 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      repository, neither forced.
   4. It links `coalesce/<task>@<sha>` from the task (`commit`), sets the
      field `export` to that head, and posts a note on how to review it.
+  5. With a forge (below), it opens the branch's pull request, or finds
+     the one already open.
 
   Other outcomes:
   - *nothing to export*: `export = none`, and a note;
   - a failure: `export = failed`, and a note with the error;
   - a turn in progress: tried again after the next turn.
 
-  Opening pull requests and following reviews come later.
+- **Pull requests** (design: task z3zamx3c). With `--forge-token-file`
+  (a GitHub token, the bot account's: read at start, kept in the host's
+  memory, never logged nor passed into sandboxes), each push of step 3 is
+  followed by its pull request:
+  - the repository on GitHub is `--forge-repository OWNER/REPO`, else read
+    from the project's repository URL (`https://github.com/o/r(.git)`,
+    `git@github.com:o/r(.git)`, `ssh://git@github.com/o/r(.git)`); for
+    GitHub Enterprise, `--forge-api https://HOST/api/v3` and that host;
+    neither: no pull request, said in the host's log;
+  - the branch's open pull request, if any, is the task's; otherwise one
+    is opened against the project's branch, titled with the task's title,
+    its body the task's description and a link to the task's page;
+  - the task's field `pr` is set to its URL, and a note says it was
+    opened; a failure is said in a note (`**Pull request failed**`), with
+    the forge's reason; rate limits are waited out (twice, up to 120 s);
+  - the client (`coalesce.forge`: a forge-neutral interface, GitHub its
+    first implementation) speaks HTTPS in process (tls-eio, the system's
+    CA certificates); merging is squashing, only the head that was
+    reviewed.
+
+  Following reviews and merging come with the rest of task 5k2s6f31.
 - **Not yet:** telling the agent that upstream moved.
 
 ### 10.5 MCP toolset

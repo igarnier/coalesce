@@ -1,0 +1,67 @@
+(* The forge interface (SPEC §10.4, Pull requests): what the agent host
+   needs from a code-hosting service, in its own vocabulary. A "change" is
+   GitHub's pull request, GitLab's merge request.
+
+   An implementation is a record of functions (see Github.make), so that
+   the host does not depend on which forge it talks to. *)
+
+type state = Open | Closed | Merged
+
+type change = {
+  number : int;
+  url : string;  (** its page, for people *)
+  title : string;
+  branch : string;  (** the branch it proposes *)
+  base : string;  (** the branch it targets *)
+  head : string;  (** the proposed branch's commit *)
+  state : state;
+}
+
+type error =
+  | Unauthorized of string  (** the token is missing, wrong or lacks rights *)
+  | Not_found of string
+  | Conflict of string  (** e.g. not mergeable, the branch moved, already exists *)
+  | Rate_limited of float  (** seconds until it may be asked again *)
+  | Other of string  (** unreachable, an unexpected answer *)
+
+let error_to_string = function
+  | Unauthorized m -> "unauthorized: " ^ m
+  | Not_found m -> "not found: " ^ m
+  | Conflict m -> "conflict: " ^ m
+  | Rate_limited s -> Printf.sprintf "rate limited for %.0f s" s
+  | Other m -> m
+
+let state_to_string = function Open -> "open" | Closed -> "closed" | Merged -> "merged"
+
+type t = {
+  name : string;  (** "github" *)
+  repository : string;  (** "owner/repo" *)
+  whoami : unit -> (string, error) result;  (** the token's account *)
+  find_change : branch:string -> (change option, error) result;  (** the open change of [branch], if any *)
+  open_change : branch:string -> base:string -> title:string -> body:string -> (change, error) result;
+  update_change : change -> ?title:string -> ?body:string -> unit -> (change, error) result;
+  merge : change -> title:string -> message:string -> (unit, error) result;
+      (** squashed into one commit on its base, with [title] and [message] *)
+  delete_branch : string -> (unit, error) result;  (** done when already gone *)
+}
+
+(** "owner/repo" from a repository's URL on [host]: https://HOST/o/r(.git),
+    ssh://git@HOST/o/r(.git), git@HOST:o/r(.git). *)
+let repository_of_url ~host url =
+  let strip_git s = if String.ends_with ~suffix:".git" s then String.sub s 0 (String.length s - 4) else s in
+  let strip_slash s = if String.ends_with ~suffix:"/" s then String.sub s 0 (String.length s - 1) else s in
+  let owner_repo path =
+    match String.split_on_char '/' (strip_git (strip_slash path)) with
+    | [ o; r ] when o <> "" && r <> "" -> Some (o ^ "/" ^ r)
+    | _ -> None
+  in
+  let scp = "git@" ^ host ^ ":" in
+  if String.starts_with ~prefix:scp url then
+    owner_repo (String.sub url (String.length scp) (String.length url - String.length scp))
+  else
+    let u = Uri.of_string url in
+    match (Uri.scheme u, Uri.host u) with
+    | Some ("https" | "http" | "ssh" | "git"), Some h when String.lowercase_ascii h = host ->
+        let p = Uri.path u in
+        owner_repo (if String.starts_with ~prefix:"/" p then String.sub p 1 (String.length p - 1) else p)
+    | _ -> None

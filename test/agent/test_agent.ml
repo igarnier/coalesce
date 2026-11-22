@@ -1062,7 +1062,7 @@ let test_host_auto_permissions () =
       {
         base with
         permissions = `Auto;
-        sandboxes = Some { control; spec; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
+        sandboxes = Some { control; forge = None; spec; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
         repo = None;
       }
     in
@@ -1119,6 +1119,7 @@ let test_host_follows_profile () =
         Some
           {
             control;
+            forge = None;
             spec = { sandbox_config with image = Some "img1" };
             state_file = Filename.concat tmp "host-state.json";
             follow = 60.;
@@ -1222,7 +1223,7 @@ let test_host_sandboxes () =
   let base, _, has = fake_host ~tmp () in
   let agent = (base.argv, base.env) in
   with_control ~agent @@ fun fake control ->
-  let config = { base with sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None } in
+  let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None } in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop;
@@ -1279,10 +1280,20 @@ let test_host_code () =
   let base, _, has = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
   ignore _fake;
+  (* Its forge: a fake GitHub, where the host opens the pull request. *)
+  let env = env () in
+  Eio.Switch.run @@ fun gsw ->
+  Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
+  let forge =
+    Some
+      (fun ~url ->
+        if url = origin then Ok (Coalesce_forge.Github.make ~api ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed")
+        else Error "not the project's repository")
+  in
   let config =
     {
       base with
-      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      sandboxes = Some { control; forge; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
       repo = None;
     }
   in
@@ -1336,6 +1347,18 @@ let test_host_code () =
   eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
   Alcotest.(check bool) "the file left out, named" true
     (List.exists (fun (e : Entry.t) -> contains e.body "The work is pushed" && contains e.body "- `NOTES`") (ok (C.entries admin "demo" (Entry.Task a))));
+  (* Its pull request, on the forge: the branch against main, the task's
+     title, a link back; the task's field [pr] and a note say so. *)
+  let pr_url = "https://github.com/o/shed/pull/1" in
+  eventually "the pull request's field" (fun () -> Task.String_map.find_opt "pr" (task admin a).task.fields = Some pr_url);
+  (match github.pulls with
+  | [ p ] ->
+      Alcotest.(check string) "the task's branch" branch p.branch;
+      Alcotest.(check string) "against main" "main" p.base;
+      Alcotest.(check string) "the task's title" "Paint the shed" p.title;
+      Alcotest.(check bool) "a link to the task" true (contains p.body ("/#/p/demo/tasks/" ^ Id.to_string a))
+  | l -> Alcotest.failf "%d pull requests" (List.length l));
+  eventually "said on the task" (fun () -> entries_with admin a ~sub:("**Pull request** #1 opened on o/shed: " ^ pr_url) <> []);
   Eio.Promise.resolve stopper ()
 
 (* One workstream's sandbox slow to start does not hold up the others
@@ -1348,7 +1371,7 @@ let test_host_slow_sandbox () =
   let config =
     {
       base with
-      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
       repo = None;
     }
   in
@@ -1378,7 +1401,7 @@ let test_host_restart_in_permission () =
   let base, _, has = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) @@ fun fake control ->
   let config =
-    { base with sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. }; repo = None }
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. }; repo = None }
   in
   Eio.Switch.run @@ fun sw ->
   let stop1, stopper1 = Eio.Promise.create () in
@@ -1429,7 +1452,7 @@ let test_host_sandboxes_restart () =
   let config =
     {
       base with
-      sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
       repo = None;
       permissions = `Allow;
       profile = None;

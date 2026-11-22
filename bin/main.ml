@@ -949,6 +949,61 @@ let control_plane =
   in
   (control, token)
 
+(* Pull requests (SPEC §10.4): the forge's token, read at start (kept in
+   the host's memory, never passed on), its API, and the repository when
+   it cannot be told from the project's URL. Without a token, none. *)
+let forge_options =
+  let+ token_file =
+    Arg.(
+      value
+      & opt (some string) None
+      & info [ "forge-token-file" ] ~docv:"FILE"
+          ~doc:
+            "File holding a GitHub token (the bot account's): the host then opens a pull request for each branch it \
+             pushes. Without it, branches are only pushed.")
+  and+ api =
+    Arg.(
+      value
+      & opt string Coalesce_forge.Github.default_api
+      & info [ "forge-api" ] ~docv:"URL" ~doc:"GitHub's API (GitHub Enterprise: https://HOST/api/v3).")
+  and+ repository =
+    Arg.(
+      value
+      & opt (some string) None
+      & info [ "forge-repository" ] ~docv:"OWNER/REPO"
+          ~doc:"The repository on GitHub (default: from the project's repository URL).")
+  in
+  fun ~net ~clock ->
+    match token_file with
+    | None -> None
+    | Some file ->
+        let token =
+          match In_channel.with_open_bin file In_channel.input_all with
+          | s when String.trim s <> "" -> String.trim s
+          | _ -> usage "forge token: %s is empty" file
+          | exception Sys_error e -> usage "forge token: %s" e
+        in
+        (* The web host the repository URLs name: github.com for GitHub's
+           API, the API's own host for GitHub Enterprise. *)
+        let host =
+          if api = Coalesce_forge.Github.default_api then "github.com"
+          else Option.value (Uri.host (Uri.of_string api)) ~default:"github.com"
+        in
+        let clients = Hashtbl.create 2 in
+        Some
+          (fun ~url ->
+            match
+              match repository with Some r -> Some r | None -> Coalesce_forge.Forge.repository_of_url ~host url
+            with
+            | None -> Error (Printf.sprintf "%s is not a repository on %s (give --forge-repository)" url host)
+            | Some r -> (
+                match Hashtbl.find_opt clients r with
+                | Some f -> Ok f
+                | None ->
+                    let f = Coalesce_forge.Github.make ~api ~net ~clock ~token r in
+                    Hashtbl.replace clients r f;
+                    Ok f))
+
 (* What goes into each sandbox: the agent kind, image, credentials, and
    whether open egress is accepted. *)
 let sandbox_options =
@@ -1001,6 +1056,7 @@ let agent_cmds =
                   the attach transport, instead of one local agent ($(b,--exec)); the host also keeps the \
                   sandboxes, as $(b,coalesce agent sandboxes) does, in relay mode.")
        and+ control, control_token = control_plane
+       and+ forge_options = forge_options
        and+ profile_decided, sandbox_options = sandbox_options
        and+ exec =
          Arg.(
@@ -1103,6 +1159,7 @@ let agent_cmds =
                 Some
                   {
                     control = Coalesce_agent.Sandbox.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
+                    forge = forge_options ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env);
                     spec = sandbox_spec ~project:p ~relay:true;
                     follow = 120.;
                     state_file =
