@@ -10,7 +10,9 @@ This project is tracked in coalesce itself (project `coalesce`): run
 
 ## Development setup
 
-Requirements: opam ≥ 2.1, git, node (to run the JavaScript tests), and the
+Requirements: opam ≥ 2.1 (tested with 2.6: `scripts/bootstrap.sh` refuses
+older than 2.1 and warns below 2.6; upgrade opam if an install fails), git,
+node (to run the JavaScript tests), and the
 argon2 C library, which hashes web UI passwords (Arch: `argon2`; Debian and
 Ubuntu: `libargon2-dev`; Fedora: `libargon2-devel`; macOS: `brew install
 argon2 pkg-config`). The build takes its flags from pkg-config when it
