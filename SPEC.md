@@ -1285,7 +1285,10 @@ in sandboxes*), and then this command is not needed.
     restarted.
   - With `--allow-open-egress`, nothing is required.
 - **State on the task:** field `sandbox` = `running`, `suspended`,
-  `refused`, `conflict` or `failed`, unset once the sandbox is gone.
+  `refused`, `conflict` or `failed`, unset once the sandbox is gone. A
+  creation the control plane refuses (e.g. an agent kind or image it does
+  not know) sets `failed` and posts one note with its reason; the host
+  keeps retrying.
 
 #### Attach
 

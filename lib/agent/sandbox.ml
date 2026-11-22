@@ -622,6 +622,10 @@ let create t (v : Task_view.t) =
   match put t.control ~key (spec t.config ~me:t.me v.task.id) with
   | Error e ->
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
+      (* Said on the task, once (not at each retry): e.g. an agent kind or
+         image the control plane does not know. *)
+      if Task.String_map.find_opt field v.task.fields <> Some "failed" then
+        note t v.task.id ("**Sandbox creation failed:** " ^ e ^ ". The host retries; check the agent's profile.");
       set_field t v (Some "failed")
   | Ok (Conflict e) ->
       (* A sandbox of this key with another spec: ours from an earlier

@@ -736,6 +736,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?agent 
           let record fields = fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields) in
           let required = Yojson.Safe.Util.(member "egress" spec |> function `Assoc _ as e -> member "require" e | _ -> `Null) in
           match List.assoc_opt key fake.sandboxes with
+          | _ when Yojson.Safe.Util.member "agent" spec = `String "nonsense" ->
+              respond 400 (Some (`Assoc [ ("error", `String "agent must be one of: mock") ]))
           | _ when required = `String "allowlist" && egress <> "allowlist" ->
               (* abscind's egress.require: refused before anything exists. *)
               respond 400
@@ -1148,6 +1150,21 @@ let test_host_follows_profile () =
   Alcotest.(check int) "allowed without a question (the new policy)" 0
     (List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task b)))));
   Eio.Promise.resolve stopper ()
+
+
+(* A sandbox the control plane refuses to create (an agent kind it does not
+   know): the task says why, once, not only the host's log. *)
+let test_sandbox_failure_said () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun _fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control { sandbox_config with agent = "nonsense" } in
+  pass ();
+  pass ();
+  Alcotest.(check (option string)) "shown failed" (Some "failed") (field admin a);
+  Alcotest.(check int) "said once, with the control plane's reason" 1
+    (List.length (entries_with admin a ~sub:"agent must be one of: mock"))
 
 
 (* Sessions in sandboxes (SPEC §10.4): the host keeps a relay-mode sandbox
@@ -1666,6 +1683,7 @@ let () =
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
           (* abscind's host-name proxy (A4 stage a): open, for us. *)
           Alcotest.test_case "egress required per sandbox" `Quick test_sandboxes_require;
+          Alcotest.test_case "a failed creation said on the task" `Quick test_sandbox_failure_said;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
       ( "host in sandboxes",
