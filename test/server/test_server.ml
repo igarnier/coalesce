@@ -550,6 +550,23 @@ let test_roles () =
   Alcotest.(check int) "viewer can read" 0 (List.length (ok (C.tasks bob_c "demo" C.no_filter)));
   (* A viewer cannot own tasks. *)
   expect_api 400 (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"y" ~owner:bob ()));
+  (* Nor answer questions (grmfycdf): a question asked of a viewer, or of a
+     handle that is nobody, is refused; a viewer cannot post at all. *)
+  let t =
+    match (ok (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"q" ~description:"q" ()))).task with
+    | Some v -> v.task.id
+    | None -> Alcotest.fail "no task"
+  in
+  (match C.post admin "demo" (Entry.Task t) Question "@bob, which colour?" with
+  | Error (C.Api e) ->
+      Alcotest.(check int) "asked of a viewer: 400" 400 e.status;
+      Alcotest.(check bool) ("names who cannot answer: " ^ e.message) true (contains ~sub:"bob cannot answer" e.message)
+  | Error e -> Alcotest.failf "unexpected: %a" C.pp_error e
+  | Ok _ -> Alcotest.fail "a question asked of a viewer was accepted");
+  expect_api 400 (C.post admin "demo" (Entry.Task t) Question "@nobody-here, which colour?");
+  expect_api 403 (C.post bob_c "demo" (Entry.Task t) Message "Blue.");
+  (* A mention in a message still reaches the viewer. *)
+  ignore (ok (C.post admin "demo" (Entry.Task t) Message "@bob, FYI."));
   ignore (ok (C.remove_member admin "demo" bob));
   expect_api 404 (C.tasks bob_c "demo" C.no_filter);
   (* Tokens: list and revoke. *)

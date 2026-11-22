@@ -213,6 +213,7 @@ type t = {
   rs : Random.State.t;
   mutable snap : snapshot;
   mutable sponsor : Handle.t -> Handle.t option;  (** see [set_sponsor] *)
+  mutable can_answer : Handle.t -> bool;  (** see [set_can_answer] *)
 }
 
 exception Invalid_store of string
@@ -233,7 +234,7 @@ let open_ git ~branch =
   | Some head -> (
       match load_snapshot git head with
       | Ok snap ->
-          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None) }
+          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None); can_answer = (fun _ -> true) }
       | Error e -> raise (Invalid_store e))
 
 (** Create a bare repository holding an empty project. With [hook_exe],
@@ -266,6 +267,11 @@ type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t li
     The store knows no principals: the server sets this when it opens a
     store. Default: nobody. *)
 let set_sponsor t f = t.sponsor <- f
+
+(** Who may answer a question (SPEC §1.3, §5.1): the project's members and
+    admins; a question asked of anyone else is refused. Set by the server,
+    like [set_sponsor]. Default: everyone. *)
+let set_can_answer t f = t.can_answer <- f
 
 let events_of_step t ~actor before after added =
   Event.diff ~sponsor:t.sponsor
@@ -497,6 +503,14 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
             match Question.waiting_after ~sponsor:t.sponsor ~closed task entry with
             | Error (`Bad e) -> Error (Bad_request e)
             | Error (`Question_open by) -> Error (Question_open by)
+            (* A question waits only on principals who can answer it:
+               not viewers, nor handles that are no principal at all. *)
+            | Ok (Some w) when kind = Entry.Question && not (Handle.Set.for_all t.can_answer w.on) ->
+                let cannot = List.filter (fun h -> not (t.can_answer h)) (Handle.Set.elements w.on) in
+                Error
+                  (Bad_request
+                     (Printf.sprintf "%s cannot answer a question here (not a member of the project): ask a member"
+                        (String.concat ", " (List.map Handle.to_string cannot))))
             | Ok w when Task.equal_waiting w task.waiting -> Ok None
             | Ok waiting -> Ok (Some { task with waiting }))
       in

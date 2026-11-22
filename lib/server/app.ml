@@ -52,6 +52,21 @@ let sponsor t h =
   | Some { V1.Principal.kind = Agent; sponsor; _ } -> sponsor
   | _ -> None
 
+(* Who may answer a question in project [pid]: a principal whose role
+   there is member or admin (§1.3), as the registry says now; not a
+   viewer, a disabled principal, or a handle that is nobody. *)
+let can_answer t pid h =
+  match List.find_opt (fun (p : Registry.project) -> p.id = pid) t.registry.Registry.projects with
+  | Some p -> (
+      (* Server admins too: they act as admins of every project. *)
+      match Handle.Map.find_opt h t.registry.Registry.principals with
+      | Some ({ disabled = false; _ } as principal) -> (
+          match Registry.role t.registry principal p with
+          | Some role -> V1.Role.at_least role ~required:V1.Role.Member
+          | None -> false)
+      | _ -> false)
+  | None -> false
+
 (* Retire the task_ready notifications that the current state of the
    project contradicts (§6.3), from its members' inboxes. *)
 let retire_stale t (project : Registry.project) =
@@ -95,6 +110,7 @@ let process t (project : Registry.project) (revs : Store.revision list) =
 let catch_up t (project : Registry.project) =
   let store = t.open_store ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
   Store.set_sponsor store (sponsor t);
+  Store.set_can_answer store (can_answer t project.id);
   Hashtbl.replace t.stores project.id store;
   let head = (Store.snapshot store).commit in
   match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
@@ -770,6 +786,7 @@ let handle_v1 t (req : request) ~via caller rest =
         t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname; repository = None } ~actor:caller.handle
       in
       Store.set_sponsor store (sponsor t);
+      Store.set_can_answer store (can_answer t pid);
       Hashtbl.replace t.stores pid store;
       t.registry.projects <- t.registry.projects @ [ project ];
       Registry.save t.dd t.registry;

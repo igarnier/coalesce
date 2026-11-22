@@ -55,7 +55,7 @@ Principals belong to the server, not to a project. A principal has:
 
 ### 1.3 Authorization
 - A principal holds one **project role**: `viewer < member < admin`.
-  - `viewer`: read everything in the project, including its inbox-relevant data.
+  - `viewer`: read everything in the project, including its inbox-relevant data. Read-only: a viewer posts nothing, so no question may wait on one (§5.1).
   - `member`: every task, entry and artifact operation (§4).
   - `admin`: member rights, plus managing project membership, project configuration, and `revert` (§8.5).
 - A **server admin** flag allows managing principals and projects.
@@ -261,7 +261,10 @@ the store.
   the principals the question mentions; without mentions, on the author's
   sponsor if the author is an agent; otherwise on the task's owner. A
   question that would wait on nobody (the owner asking without mentions) is
-  rejected with `400`. The question stays open until it is closed: replies
+  rejected with `400`, and so is one that would wait on someone who cannot
+  answer it: a principal whose role in the project is below `member` (a
+  viewer, §1.3), a disabled one, or a mentioned handle that is no
+  principal; the error names them. The question stays open until it is closed: replies
   do not close it, so a follow-up question ("what do you mean by X?") is
   part of the same discussion.
 - **Turns.** While a question is open, a `message` or `question` by one of
