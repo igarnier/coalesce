@@ -33,6 +33,7 @@ type t = {
   tokens : V1.Token_info.t list option;
   token_name : string;
   secret : (Handle.t * string) option;  (** a token just created: shown once *)
+  config_project : string option;  (** the project its config file names *)
   busy : bool;
   error : string option;
 }
@@ -64,6 +65,7 @@ type msg =
   | Revoked of Handle.t * (unit, Api.error) result
   | Copy of string
   | Dismiss_secret
+  | Set_config_project of string  (** "" : none *)
 
 let empty_form (me : V1.Principal.t) =
   { handle = ""; kind = V1.Principal.Agent; display_name = ""; sponsor = Handle.to_string me.handle; profile = "" }
@@ -96,6 +98,7 @@ let init ?(projects = []) ~me ~origin ~project () =
       tokens = None;
       token_name = "";
       secret = None;
+      config_project = None;
       busy = false;
       error = None;
     },
@@ -104,10 +107,36 @@ let init ?(projects = []) ~me ~origin ~project () =
 (* Who may manage [h]'s tokens: server admins, and [h] itself. *)
 let can_manage_tokens m h = m.me.server_admin || Handle.equal m.me.handle h
 
-(** The config file of a token: what `COALESCE_CONFIG` names. *)
+(** The config file of a token: what `COALESCE_CONFIG` names. Without a
+    project, a commented line says to set one: most commands, and the MCP
+    server, need it. *)
 let config m secret =
   Printf.sprintf "server = %S\ntoken = %S\n%s" m.origin secret
-    (match m.project with Some (p, _) -> Printf.sprintf "project = %S\n" p | None -> "")
+    (match m.config_project with
+    | Some p -> Printf.sprintf "project = %S\n" p
+    | None -> "# project = \"…\"   (set the project it works on: most commands and the MCP server need one)\n")
+
+(* The projects to offer for [h]'s config file: those it belongs to
+   first, then the caller's others. *)
+let config_projects m h =
+  let mine = List.map fst m.projects in
+  let member p =
+    match List.assoc_opt p m.memberships with
+    | Some l -> List.exists (fun (x : V1.Member.t) -> Handle.equal x.handle h) l
+    | None -> false
+  in
+  List.filter member mine @ List.filter (fun p -> not (member p)) mine
+
+(* The project preselected: [h]'s only one, else the page's current one,
+   else none. *)
+let default_config_project m h =
+  match
+    List.filter
+      (fun (p, l) -> List.mem_assoc p m.projects && List.exists (fun (x : V1.Member.t) -> Handle.equal x.handle h) l)
+      m.memberships
+  with
+  | [ (p, _) ] -> Some p
+  | _ -> Option.map fst m.project
 
 (* A write whose answer has nothing we need (a 204 has no body at all):
    only its status counts. *)
@@ -213,7 +242,8 @@ let update m = function
         ] )
   | Token_created (h, Ok (_, secret)) ->
       (* Its tokens shown, the new one listed; the secret only here. *)
-      ({ m with busy = false; secret = Some (h, secret); tokens_of = Some h; token_name = "" }, [ fetch_tokens h ])
+      ( { m with busy = false; secret = Some (h, secret); tokens_of = Some h; token_name = ""; config_project = default_config_project m h },
+        [ fetch_tokens h ] )
   | Token_created (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Revoke (h, id) ->
       ( { m with busy = true; error = None },
@@ -222,6 +252,7 @@ let update m = function
   | Revoked (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Copy text -> (m, [ Effects.Copy text ])
   | Dismiss_secret -> ({ m with secret = None }, [])
+  | Set_config_project p -> ({ m with config_project = (if p = "" then None else Some p) }, [])
 
 (* ---------- View ---------- *)
 
@@ -251,6 +282,17 @@ let secret_box m h secret =
         [
           Vdom.elt "strong" [ Vdom.text ("A new token for " ^ Handle.to_string h ^ ".") ];
           Vdom.text " It is shown once: copy it now. As a config file (point COALESCE_CONFIG at it, mode 600):";
+        ];
+      Vdom.elt "label"
+        ~a:[ Vdom.class_ "field config-project" ]
+        [
+          Vdom.txt_span "Its project";
+          Vdom.elt "select"
+            ~a:[ Vdom.class_ "config-project-select"; Vdom.onchange (fun v -> Set_config_project v) ]
+            (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (m.config_project = None) ] [ Vdom.text "(none: set it in the file)" ]
+            :: List.map
+                 (fun p -> Vdom.elt "option" ~a:[ Vdom.value p; Vdom.bool_prop "selected" (m.config_project = Some p) ] [ Vdom.text p ])
+                 (config_projects m h));
         ];
       Vdom.elt "pre" ~a:[ Vdom.class_ "config" ] [ Vdom.text cfg ];
       Vdom.div

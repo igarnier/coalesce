@@ -1184,6 +1184,13 @@ let test_principals () =
   h.log <- [];
   msg (Principals.Copy cfg);
   Alcotest.check strings "copied" [ "copy " ^ cfg ] (log h);
+  (* The config's project: chosen from a list; without one, a commented
+     line says to set it (the MCP server needs it). *)
+  Alcotest.(check int) "a project list" 1 (count (html h) "config-project-select");
+  msg (Principals.Set_config_project "other");
+  Alcotest.(check int) "another project" 1 (count (html h) "project = \"other\"");
+  msg (Principals.Set_config_project "");
+  Alcotest.(check int) "none: said, commented" 1 (count (html h) "# project = ");
   msg Principals.Dismiss_secret;
   Alcotest.(check int) "never again" 0 (count (html h) "SECRET-1");
   msg (Principals.Revoke (bot, "t1"));
