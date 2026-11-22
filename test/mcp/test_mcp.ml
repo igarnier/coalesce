@@ -180,7 +180,7 @@ let test_tools () =
   (* The schemas. *)
   Alcotest.(check (list string)) "tools"
     [
-      "context"; "post"; "ask"; "resolve"; "create_subtask"; "create_task"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
+      "context"; "post"; "ask"; "resolve"; "create_subtask"; "create_task"; "claim"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
       "list_artifacts"; "list";
     ]
     (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
@@ -207,6 +207,11 @@ let test_tools () =
     (expect_ok "add_dependency"
        (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
   Alcotest.(check bool) "listed" true (contains (expect_ok "list" "{}") "Paint the front door");
+  (* claim: takes and starts a task in the subtree; outside, refused. *)
+  ignore (expect_ok "claim" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string child)));
+  Alcotest.(check string) "claimed: in progress" "in_progress"
+    (Eff.to_string (ok (C.task admin "demo" child)).effective_status);
+  expect_error "claim" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string outside)) "outside your subtree";
   (* create_task: within the session's subtree only; at the root, refused. *)
   expect_error "create_task" {|{"title":"Mow","description":"Grass."}|} "outside your subtree";
   (* Without a task of its own (coalesce mcp without --task): at the root. *)

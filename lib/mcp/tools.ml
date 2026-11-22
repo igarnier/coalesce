@@ -300,6 +300,15 @@ let tools cfg : Mcp.tool list =
                  (match parent with Some t -> "under " ^ id t | None -> "at the project's root")
                  v.task.title)
         | None -> Mcp.ok "Created.");
+    tool "claim"
+      "Take a task and start it (default: your task): it becomes yours and in progress. Refused when someone else \
+       has it in progress."
+      [ task_prop ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        ignore (api "claim" (C.claim cfg.client p t ~steal:false));
+        Mcp.ok (Printf.sprintf "%s is yours, in progress." (link cfg t)));
     tool "complete"
       "Mark a task of yours done (default: your task), once its acceptance criteria hold. A task with unfinished \
        prerequisites needs force and a reason."

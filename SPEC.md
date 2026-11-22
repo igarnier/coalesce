@@ -1517,6 +1517,7 @@ Which era a transport serves:
   | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn: it is resumed on `replied` (still open) and `closed` (decided), and closes the question itself with `resolve` once settled |
   | `resolve` | `body`, `task?` | closes the task's open question (§5.1) with a `decision` saying what was settled |
   | `create_subtask` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller |
+  | `claim` | `task?` | takes the task and starts it (O claim: it becomes the caller's, in progress), in the toolset's scope |
   | `create_task` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller: at the project's root without `parent`, which only a toolset with no task of its own allows (`coalesce mcp` without `--task`); with one, only in its subtree |
   | `complete` | `task?`, `force?`, `reason?` | O7 |
   | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?` | O2 |

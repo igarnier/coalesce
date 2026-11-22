@@ -260,14 +260,22 @@ let form_view m =
                ~a:[ Vdom.class_ "row-fields" ]
                [
                  (match agents_offered m with
-                 | [] -> text_field ~cls:"edit-agent" ~label:"Agent kind (no host reports its control plane yet)" ~placeholder:"claude" f.agent Agent
+                 | [] ->
+                     text_field ~cls:"edit-agent"
+                       ~label:"Agent kind (no agent host is reporting its control plane right now: start one to choose from lists)"
+                       ~placeholder:"claude" f.agent Agent
                  | l -> offered_select ~cls:"edit-agent" ~label:"Agent kind" ~current:f.agent ~options:(List.map (fun a -> (a, a)) l) Agent);
                  (let default = match default_image m with Some i -> "the control plane's: " ^ i | None -> "the control plane's" in
                   match images_offered m with
                   | [] -> text_field ~cls:"edit-image" ~label:("Image (empty: " ^ default ^ ")") f.image Image
                   | l -> offered_select ~cls:"edit-image" ~label:"Image" ~none:("(" ^ default ^ ")") ~current:f.image ~options:(List.map (fun i -> (i, i)) l) Image);
                  (match models_offered m f.agent with
-                 | [], _ -> text_field ~cls:"edit-model" ~label:"Model (no list for this agent kind: empty for its default)" f.model Model
+                 | [], _ ->
+                     text_field ~cls:"edit-model"
+                       ~label:
+                         (if m.offers = [] then "Model (no agent host is reporting its control plane right now; empty: the agent's default)"
+                          else "Model (this agent kind lists no models; empty: its default)")
+                       f.model Model
                  | l, api ->
                      offered_select ~cls:"edit-model"
                        ~label:(if api then "Model" else "Model (aliases only: the control plane could not list the API's models)")
