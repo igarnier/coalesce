@@ -508,7 +508,10 @@ type relay_agent = {
           on every attach, as abscind's relay does *)
 }
 
-let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f =
+let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?agent ?workspaces f =
+  (* What GET /v1/info says (abscind: the least any sandbox gets), and
+     what each record says (its own). *)
+  let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
   let fake = { sandboxes = []; calls = []; starting = [] } in
   Eio.Switch.run @@ fun sw ->
@@ -660,7 +663,7 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
       respond 401 (Some (`Assoc [ ("error", `String "token") ]))
     else
       match (Http.Request.meth req, segs) with
-      | `GET, [ "v1"; "info" ] when announce -> respond 200 (Some (`Assoc [ ("egress", `String egress); ("image", `String "x") ]))
+      | `GET, [ "v1"; "info" ] when announce -> respond 200 (Some (`Assoc [ ("egress", `String info_egress); ("image", `String "x") ]))
       | `GET, [ "v1"; "info" ] -> respond 200 (Some (`Assoc [ ("image", `String "x") ]))
       | `GET, [ "v1"; "sandboxes" ] ->
           let filters =
@@ -697,7 +700,18 @@ let with_control ?(egress = "allowlist") ?(announce = true) ?agent ?workspaces f
           let spec = Yojson.Safe.from_string (Eio.Buf_read.(parse_exn take_all) body ~max_size:1_000_000) in
           fake.calls <- ("PUT " ^ key) :: fake.calls;
           let record fields = fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields) in
+          let required = Yojson.Safe.Util.(member "egress" spec |> function `Assoc _ as e -> member "require" e | _ -> `Null) in
           match List.assoc_opt key fake.sandboxes with
+          | _ when required = `String "allowlist" && egress <> "allowlist" ->
+              (* abscind's egress.require: refused before anything exists. *)
+              respond 400
+                (Some
+                   (`Assoc
+                     [
+                       ("error", `String "egress.require: not allowlist");
+                       ("reason", `String "egress_not_allowlist");
+                       ("why", `String "the spec gives no credential control can keep out of the sandbox");
+                     ]))
           | Some (s, fields) when Yojson.Safe.equal s spec -> respond 200 (Some (record fields))
           | Some _ -> respond 409 (Some (`Assoc [ ("error", `String "another spec") ]))
           | None ->
@@ -937,6 +951,38 @@ let test_sandboxes_egress ?(egress = "open") ~announce () =
   pass { sandbox_config with allow_open_egress = true };
   Alcotest.(check (list string)) "allowed" [ "demo/" ^ Id.to_string a ] (keys fake);
   Alcotest.(check (option string)) "running" (Some "running") (field admin a)
+
+(* abscind's egress stage b: /v1/info says "hosts" (the least any sandbox
+   gets), and the host creates each sandbox with egress.require
+   "allowlist": given, it runs; refused (400), the task says why, and
+   nothing exists. With --allow-open-egress, nothing is required. *)
+let test_sandboxes_require () =
+  (with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+   with_control ~info_egress:"hosts" ~egress:"allowlist" @@ fun fake _control ->
+   ignore fake;
+   Eio.Switch.run @@ fun sw ->
+   let a = create admin ~owner:bob "a" in
+   S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control:_control sandbox_config;
+   Alcotest.(check (list string)) "created" [ "demo/" ^ Id.to_string a ] (keys fake);
+   let spec = fst (List.assoc ("demo/" ^ Id.to_string a) fake.sandboxes) in
+   Alcotest.(check string) "required" {|{"require":"allowlist"}|} (Yojson.Safe.to_string (Yojson.Safe.Util.member "egress" spec));
+   Alcotest.(check (option string)) "running" (Some "running") (field admin a));
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control ~info_egress:"hosts" ~egress:"hosts" @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let pass c = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control c in
+  pass sandbox_config;
+  Alcotest.(check (list string)) "refused: none" [] (keys fake);
+  Alcotest.(check (option string)) "shown refused" (Some "refused") (field admin a);
+  Alcotest.(check int) "why, on the task" 1 (List.length (entries_with admin a ~sub:"no credential control can keep"));
+  pass sandbox_config;
+  Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"no credential control can keep"));
+  pass { sandbox_config with allow_open_egress = true };
+  Alcotest.(check (list string)) "accepted without require" [ "demo/" ^ Id.to_string a ] (keys fake);
+  let spec = fst (List.assoc ("demo/" ^ Id.to_string a) fake.sandboxes) in
+  Alcotest.(check bool) "no require" true (Yojson.Safe.Util.member "egress" spec = `Null)
+
 
 (* Sessions in sandboxes (SPEC §10.4): the host keeps a relay-mode sandbox
    per task and drives its agent over the attach transport. The agent asks
@@ -1451,7 +1497,7 @@ let () =
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
           (* abscind's host-name proxy (A4 stage a): open, for us. *)
-          Alcotest.test_case "egress \"hosts\" refused" `Quick (test_sandboxes_egress ~egress:"hosts" ~announce:true);
+          Alcotest.test_case "egress required per sandbox" `Quick test_sandboxes_require;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
       ( "host in sandboxes",

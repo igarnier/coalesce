@@ -1204,15 +1204,25 @@ in sandboxes*), and then this command is not needed.
   also keeping its volumes: they hold the agent's work until it is pushed
   (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox
   of the key with another spec) is left to a person.
-- **Egress** (an open set: any value but `allowlist` counts as open,
-  including abscind's `hosts`, a host-name proxy that does not keep the
-  credential out of the sandbox): unless
-  `--allow-open-egress`, nothing is created while the control plane's
-  `GET /v1/info` says its egress is open (checked on every pass); each task
-  that should have a sandbox gets the field `refused` and one note saying
-  why. A control plane that does not say is learnt from its first sandbox,
-  which is then deleted at once, and the command creates no more sandboxes
-  until restarted.
+- **Egress** (an open set: any value but `allowlist` counts as open):
+  unless `--allow-open-egress`, every sandbox must have an allow-list
+  (abscind's `allowlist`: only the listed hosts, and the model API only
+  with the control plane's credential, which never enters the sandbox).
+  - The spec says `egress: {"require": "allowlist"}`: the control plane
+    creates the sandbox with it, or refuses (`400`, reason
+    `egress_not_allowlist`) before creating anything, saying why (e.g. a
+    credential it cannot keep out of the sandbox). The task then gets the
+    field `refused` and one note with that reason.
+  - `GET /v1/info` gives the least any sandbox gets: `hosts` (abscind's
+    host-name proxy) is then no reason to create nothing, since each
+    sandbox is checked by `require`; another open value is (checked on
+    every pass, each task that should have a sandbox refused with one
+    note).
+  - A sandbox whose record still says something else than `allowlist` is
+    deleted at once; a control plane that does not announce its egress is
+    learnt from it, and the command creates no more sandboxes until
+    restarted.
+  - With `--allow-open-egress`, nothing is required.
 - **State on the task:** field `sandbox` = `running`, `suspended`,
   `refused`, `conflict` or `failed`, unset once the sandbox is gone.
 

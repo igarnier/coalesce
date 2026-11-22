@@ -182,7 +182,13 @@ let egress c =
     | `Assoc l -> Ok (match List.assoc_opt "egress" l with Some (`String e) -> Some e | _ -> None)
     | _ -> Error "control plane: unexpected answer"
 
-type put_result = Created of record | Existing of record | Conflict of string
+type put_result =
+  | Created of record
+  | Existing of record
+  | Conflict of string
+  | Egress_refused of string
+      (** the spec required "allowlist" egress, which this sandbox would not
+          get: why, for a person (what to change) *)
 
 (** Create the sandbox of [key] unless it exists (idempotent). *)
 let put c ~key spec =
@@ -193,6 +199,11 @@ let put c ~key spec =
       let* r = record_of_json j in
       Ok (if status = 201 then Created r else Existing r)
   | 409 -> Ok (Conflict (error_of status text))
+  | 400 -> (
+      match json text with
+      | Ok (`Assoc l) when List.assoc_opt "reason" l = Some (`String "egress_not_allowlist") ->
+          Ok (Egress_refused (match List.assoc_opt "why" l with Some (`String w) -> w | _ -> error_of status text))
+      | _ -> Error (error_of status text))
   | _ -> Error (error_of status text)
 
 (** Delete a sandbox (idempotent), keeping its volumes if [keep_volume]: a
@@ -442,7 +453,11 @@ let spec config ~me task : Yojson.Safe.t =
               ("GIT_COMMITTER_EMAIL", s (h ^ "@coalesce"));
             ] );
         ("secrets", `Assoc (List.map (fun v -> (v, `Assoc [ ("from", s "control") ])) config.credentials));
-      ])
+      ]
+    (* Unless open egress is accepted, the control plane must give this
+       sandbox an allow-list (abscind's egress stage b: the model API only
+       with control's credential), or refuse to create it. *)
+    @ if config.allow_open_egress then [] else [ ("egress", `Assoc [ ("require", s "allowlist") ]) ])
 
 type t = {
   config : config;
@@ -560,6 +575,10 @@ let create t (v : Task_view.t) =
          configuration, or someone else's. Left to a person. *)
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
       set_field t v (Some "conflict")
+  | Ok (Egress_refused why) ->
+      t.log (Format.asprintf "%a: no allow-list for its sandbox: %s" Id.pp v.task.id why);
+      refuse t v ("the control plane would not limit this sandbox's egress to an allow-list: " ^ why
+        ^ " (or run the host with --allow-open-egress to accept it)")
   | Ok (Created r | Existing r) when not (egress_ok t r.egress) ->
       (* The control plane did not say beforehand (GET /v1/info). *)
       let why = refusal r.egress in
@@ -601,13 +620,15 @@ let pass ?(dry_run = false) t =
   | _, Error e -> t.log e
   | Ok views, Ok records ->
       (* Refused before creating anything when the control plane says its
-         egress is open; checked on every pass, as it may change. *)
+         egress is open; checked on every pass, as it may change. "hosts"
+         is only the least any sandbox gets: each is then created with
+         egress.require, which the control plane checks for it. *)
       let refused =
         match t.refused with
         | Some _ as r -> r
         | None -> (
             match egress t.control with
-            | Ok (Some e) when not (egress_ok t e) -> Some (refusal e)
+            | Ok (Some e) when not (egress_ok t e || e = "hosts") -> Some (refusal e)
             | Ok _ -> None
             | Error e ->
                 t.log e;
