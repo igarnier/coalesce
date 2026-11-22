@@ -353,8 +353,10 @@ let principals t = call t `GET [ "principals" ] (J.get_list Principal.of_json)
 
 (** Take or renew [h]'s lease as [holder] (an agent host, §9.2) for [ttl]
     seconds; a conflict when another host holds it, unless [force]. *)
-let lease ?(force = false) t h ~holder ~host ~ttl =
-  let body = J.obj J.[ "holder" @: string holder; "host" @: string host; "ttl" @: int ttl; "force" @: bool force ] in
+let lease ?(force = false) ?offers t h ~holder ~host ~ttl =
+  let body =
+    J.obj J.[ "holder" @: string holder; "host" @: string host; "ttl" @: int ttl; "force" @: bool force; opt "offers" Offers.to_json offers ]
+  in
   call t `POST [ "principals"; Handle.to_string h; "lease" ] ~body:(J.to_string body) ignore_body
 
 let release_lease t h ~holder =

@@ -659,6 +659,14 @@ that one host at a time drives a principal's agents. The principal is
 - **In memory:** a server restart forgets leases, and hosts take them
   again at their next renewal.
 
+- **Offers:** a host with sandboxes reports with each lease request what
+  its control plane offers (`offers`: the default `image`, the `images`
+  available, and the `agents` with their `models`, `default_model`,
+  `models_source` and the `injectable` credentials), read from the control
+  plane's `GET /v1/info` and `GET /v1/images`. `GET /api/v1/presence`
+  returns it for online hosts: the profile editor (§10.2) offers those as
+  lists.
+
 #### Profiles
 An agent profile says how an agent runs: an agent principal names one
 (`profile`), and its host follows it (§10.4). Profiles are server-wide,

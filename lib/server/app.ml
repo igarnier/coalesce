@@ -826,7 +826,8 @@ let handle_v1 t (req : request) ~via caller rest =
         (J.list Presence.to_json
            (List.map
               (fun (handle, (l : Lease.lease)) ->
-                { Presence.handle; online = Lease.online l ~now; host = l.host; since = l.since; last_seen = l.renewed })
+                let online = Lease.online l ~now in
+                { Presence.handle; online; host = l.host; since = l.since; last_seen = l.renewed; offers = (if online then l.offers else None) })
               (List.sort (fun (a, _) (b, _) -> Handle.compare a b) (Lease.bindings t.leases))))
   | (`POST | `DELETE), [ "principals"; h; "lease" ] -> (
       (* A principal's own lease: only it takes, renews or releases it. *)
@@ -843,7 +844,8 @@ let handle_v1 t (req : request) ~via caller rest =
         let ttl = float_of_int (min 300 (max 10 (J.default "ttl" J.get_int 60 j))) in
         let host = J.default "host" J.get_string "" j in
         let force = J.default "force" J.get_bool false j in
-        match Lease.take ~force t.leases h ~holder ~host ~ttl ~now:(Unix.gettimeofday ()) ~stamp:(Store.now ()) with
+        let offers = J.opt_field "offers" Offers.of_json j in
+        match Lease.take ~force ?offers t.leases h ~holder ~host ~ttl ~now:(Unix.gettimeofday ()) ~stamp:(Store.now ()) with
         | Ok _ -> json (J.obj J.[ "ttl" @: int (int_of_float ttl) ])
         | Error l ->
             error_response

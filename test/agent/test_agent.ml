@@ -675,7 +675,28 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?agent 
       respond 401 (Some (`Assoc [ ("error", `String "token") ]))
     else
       match (Http.Request.meth req, segs) with
-      | `GET, [ "v1"; "info" ] when announce -> respond 200 (Some (`Assoc [ ("egress", `String info_egress); ("image", `String "x") ]))
+      | `GET, [ "v1"; "info" ] when announce ->
+          respond 200
+            (Some
+               (`Assoc
+                 [
+                   ("egress", `String info_egress);
+                   ("image", `String "x");
+                   ( "agents",
+                     `List
+                       [
+                         `Assoc
+                           [
+                             ("name", `String "mock");
+                             ("models", `List [ `Assoc [ ("id", `String "default"); ("name", `String "Default") ]; `Assoc [ ("id", `String "fast"); ("name", `String "Fast") ] ]);
+                             ("defaultModel", `String "default");
+                             ("modelsSource", `String "aliases");
+                             ("injectable", `List []);
+                           ];
+                       ] );
+                 ]))
+      | `GET, [ "v1"; "images" ] ->
+          respond 200 (Some (`Assoc [ ("images", `List [ `Assoc [ ("names", `List [ `String "localhost/abscind-x:latest" ]) ] ]) ]))
       | `GET, [ "v1"; "info" ] -> respond 200 (Some (`Assoc [ ("image", `String "x") ]))
       | `GET, [ "v1"; "sandboxes" ] ->
           let filters =
@@ -1082,6 +1103,18 @@ let test_host_follows_profile () =
     | Some (spec, _) -> Yojson.Safe.Util.(member "image" spec |> to_string_option)
     | None -> None
   in
+  (* What its control plane offers, reported with its lease. *)
+  eventually "offers in its presence" (fun () ->
+      List.exists
+        (fun (p : V1.Presence.t) ->
+          Handle.equal p.handle bob
+          &&
+          match p.offers with
+          | Some o ->
+              o.image = Some "x" && o.images = [ "localhost/abscind-x:latest" ]
+              && List.exists (fun (a : V1.Offers.agent) -> a.name = "mock" && Option.map List.length a.models = Some 2) o.agents
+          | None -> false)
+        (ok (C.presence admin)));
   let a = create admin "First" ~owner:bob in
   eventually "a's sandbox" (fun () -> image_of a <> None);
   Alcotest.(check (option string)) "the profile's image" (Some "img1") (image_of a);

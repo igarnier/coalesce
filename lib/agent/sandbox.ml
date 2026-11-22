@@ -182,6 +182,53 @@ let egress c =
     | `Assoc l -> Ok (match List.assoc_opt "egress" l with Some (`String e) -> Some e | _ -> None)
     | _ -> Error "control plane: unexpected answer"
 
+(** What the control plane offers (GET /v1/info's [image] and [agents],
+    GET /v1/images), for the host to report with its lease (§9.2). Missing
+    parts are empty: an older control plane lists no agents. *)
+let offers c : (Coalesce_api.V1.Offers.t, string) result =
+  let open Coalesce_api.V1.Offers in
+  let* status, text = request c `GET "/v1/info" in
+  if status <> 200 then Error (error_of status text)
+  else
+    let* info = json text in
+    let member k = function `Assoc l -> List.assoc_opt k l | _ -> None in
+    let str k j = match member k j with Some (`String s) -> Some s | _ -> None in
+    let strings k j = match member k j with Some (`List l) -> List.filter_map (function `String s -> Some s | _ -> None) l | _ -> [] in
+    let agents =
+      match member "agents" info with
+      | Some (`List l) ->
+          List.filter_map
+            (fun a ->
+              match str "name" a with
+              | None -> None
+              | Some name ->
+                  let models =
+                    match member "models" a with
+                    | Some (`List ms) ->
+                        Some
+                          (List.filter_map
+                             (fun m -> match str "id" m with Some id -> Some { id; name = Option.value (str "name" m) ~default:id } | None -> None)
+                             ms)
+                    | _ -> None
+                  in
+                  Some
+                    { name; models; default_model = str "defaultModel" a; models_source = str "modelsSource" a; injectable = strings "injectable" a })
+            l
+      | _ -> []
+    in
+    let images =
+      match request c `GET "/v1/images" with
+      | Ok (200, text) -> (
+          match json text with
+          | Ok j -> (
+              match member "images" j with
+              | Some (`List l) -> List.sort_uniq compare (List.concat_map (strings "names") l)
+              | _ -> [])
+          | Error _ -> [])
+      | _ -> []
+    in
+    Ok { image = str "image" info; images; agents }
+
 type put_result =
   | Created of record
   | Existing of record

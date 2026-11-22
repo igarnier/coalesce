@@ -979,7 +979,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         | _ -> false)
     | _ -> false
   in
-  (match C.lease client me.handle ~holder ~host ~ttl:lease_ttl with
+  let first_offers = match config.sandboxes with Some sb -> Result.to_option (Sandbox.offers sb.control) | None -> None in
+  (match C.lease ?offers:first_offers client me.handle ~holder ~host ~ttl:lease_ttl with
   | Ok () -> ()
   | Error (C.Api { status = 409; details; _ }) when gone_here details -> (
       log "taking over the lease of a host of this machine that is gone";
@@ -990,10 +991,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
   | Error e -> failwith (Format.asprintf "taking %s's lease: %a" (Handle.to_string me.handle) C.pp_error e));
   Eio.Switch.on_release sw (fun () ->
       Eio.Cancel.protect (fun () -> try ignore (C.release_lease client me.handle ~holder) with _ -> ()));
+  (* What the control plane offers (agent kinds, models, images), reported
+     with each renewal: the server's profile editor lists them (§9.2). *)
+  let offers () =
+    match config.sandboxes with
+    | Some sb -> ( match Sandbox.offers sb.control with Ok o -> Some o | Error _ -> None)
+    | None -> None
+  in
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec renew () =
         Eio.Time.sleep clock (float_of_int lease_ttl /. 3.);
-        (match C.lease client me.handle ~holder ~host ~ttl:lease_ttl with
+        (match C.lease ?offers:(offers ()) client me.handle ~holder ~host ~ttl:lease_ttl with
         | Ok () -> ()
         | Error (C.Api { status = 409; message; _ }) ->
             (* Another host took it while ours had lapsed: this one stops. *)

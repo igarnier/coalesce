@@ -578,8 +578,61 @@ end
 (** A principal's presence (§9.2, "Leases and presence"): whether an agent
     host holds its lease, which one ([host], as the host describes itself),
     since when, and when it was last renewed. *)
+(** What an agent host's control plane offers (§9.2, "Leases and
+    presence"), as the host reports it with its lease: the agent kinds with
+    their models, the default image and the images available. For the
+    profile editor's lists. *)
+module Offers = struct
+  type model = { id : string; name : string }
+
+  type agent = {
+    name : string;
+    models : model list option;  (** [None]: not known *)
+    default_model : string option;
+    models_source : string option;  (** "api" or "aliases" *)
+    injectable : string list;  (** the credentials that give an allow-list sandbox *)
+  }
+
+  type t = { image : string option; images : string list; agents : agent list }
+
+  let model_to_json m = J.obj J.[ "id" @: string m.id; "name" @: string m.name ]
+  let model_of_json j = { id = J.req "id" J.get_string j; name = J.default "name" J.get_string (J.req "id" J.get_string j) j }
+
+  let agent_to_json a =
+    J.obj
+      J.
+        [
+          "name" @: string a.name;
+          opt "models" (list model_to_json) a.models;
+          opt "default_model" string a.default_model;
+          opt "models_source" string a.models_source;
+          "injectable" @: list string a.injectable;
+        ]
+
+  let agent_of_json j =
+    {
+      name = J.req "name" J.get_string j;
+      models = J.opt_field "models" (J.get_list model_of_json) j;
+      default_model = J.opt_field "default_model" J.get_string j;
+      models_source = J.opt_field "models_source" J.get_string j;
+      injectable = J.list_field "injectable" J.get_string j;
+    }
+
+  let to_json o = J.obj J.[ opt "image" string o.image; "images" @: list string o.images; "agents" @: list agent_to_json o.agents ]
+
+  let of_json j =
+    { image = J.opt_field "image" J.get_string j; images = J.list_field "images" J.get_string j; agents = J.list_field "agents" agent_of_json j }
+end
+
 module Presence = struct
-  type t = { handle : Handle.t; online : bool; host : string; since : Timestamp.t; last_seen : Timestamp.t }
+  type t = {
+    handle : Handle.t;
+    online : bool;
+    host : string;
+    since : Timestamp.t;
+    last_seen : Timestamp.t;
+    offers : Offers.t option;  (** what its host's control plane offers, if reported *)
+  }
 
   let to_json p =
     J.obj
@@ -590,6 +643,7 @@ module Presence = struct
           "host" @: string p.host;
           "since" @: timestamp p.since;
           "last_seen" @: timestamp p.last_seen;
+          opt "offers" Offers.to_json p.offers;
         ]
 
   let of_json j =
@@ -599,6 +653,7 @@ module Presence = struct
       host = J.default "host" J.get_string "" j;
       since = J.req "since" J.get_timestamp j;
       last_seen = J.req "last_seen" J.get_timestamp j;
+      offers = J.opt_field "offers" Offers.of_json j;
     }
 end
 

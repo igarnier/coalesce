@@ -1011,8 +1011,8 @@ let test_agents () =
   let ts = Coalesce_core.Timestamp.of_string_exn "2026-11-20T10:00:00Z" in
   let presence =
     [
-      { V1.Presence.handle = h "agent-1"; online = true; host = "box (pid 1)"; since = ts; last_seen = ts };
-      { V1.Presence.handle = h "claude"; online = false; host = "box (pid 2)"; since = ts; last_seen = ts };
+      { V1.Presence.handle = h "agent-1"; online = true; host = "box (pid 1)"; since = ts; last_seen = ts; offers = None };
+      { V1.Presence.handle = h "claude"; online = false; host = "box (pid 2)"; since = ts; last_seen = ts; offers = None };
     ]
   in
   let html = Vdom.to_html (Agents.view ~me:(h "ilias") ~presence t) in
