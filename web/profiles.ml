@@ -18,14 +18,16 @@ type form = {
   permissions : string;
   egress_allow : string;  (** one pattern per line *)
   open_egress : bool;
+  model : string;  (** "" : the agent's default *)
 }
 
-type field = Name | Runtime | Agent | Image | Command | Permissions | Egress_allow
+type field = Name | Runtime | Agent | Image | Command | Permissions | Egress_allow | Model
 
 type t = {
   me : V1.Principal.t;
   profiles : V1.Profile.t list option;
   principals : V1.Principal.t list;  (** who names which *)
+  offers : V1.Offers.t list;  (** what the online hosts' control planes offer (presence) *)
   load_error : string option;
   editing : [ `New | `Edit of string ] option;
   form : form;
@@ -37,6 +39,7 @@ type t = {
 type msg =
   | Got_profiles of (V1.Profile.t list, Api.error) result
   | Got_principals of (V1.Principal.t list, Api.error) result
+  | Set_offers of V1.Offers.t list
   | Refresh
   | New
   | Edit of string
@@ -49,7 +52,17 @@ type msg =
   | Deleted of string * (unit, Api.error) result
 
 let blank =
-  { name = ""; runtime = "sandbox"; agent = "claude"; image = ""; command = ""; permissions = "auto"; egress_allow = ""; open_egress = false }
+  {
+    name = "";
+    runtime = "sandbox";
+    agent = "claude";
+    image = "";
+    command = "";
+    permissions = "auto";
+    egress_allow = "";
+    open_egress = false;
+    model = "";
+  }
 
 let form_of (p : V1.Profile.t) =
   {
@@ -61,6 +74,7 @@ let form_of (p : V1.Profile.t) =
     permissions = p.permissions;
     egress_allow = String.concat "\n" p.egress_allow;
     open_egress = p.open_egress;
+    model = Option.value p.model ~default:"";
   }
 
 let fetch =
@@ -69,8 +83,8 @@ let fetch =
     Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r));
   ]
 
-let init ~me =
-  ({ me; profiles = None; principals = []; load_error = None; editing = None; form = blank; busy = false; error = None; saved = None }, fetch)
+let init ?(offers = []) ~me () =
+  ({ me; offers; profiles = None; principals = []; load_error = None; editing = None; form = blank; busy = false; error = None; saved = None }, fetch)
 
 let opt s = match String.trim s with "" -> None | s -> Some s
 
@@ -90,6 +104,7 @@ let profile_of_form f : (V1.Profile.t, string) result =
           permissions = f.permissions;
           egress_allow = List.filter (( <> ) "") (List.map String.trim (String.split_on_char '\n' f.egress_allow));
           open_egress = f.open_egress;
+          model = (match opt f.model with Some "default" | None -> None | Some m -> Some m);
         }
       in
       Result.map (fun () -> p) (V1.Profile.check p)
@@ -99,6 +114,7 @@ let update m = function
   | Got_profiles (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
   | Got_principals (Ok l) -> ({ m with principals = l }, [])
   | Got_principals (Error _) -> (m, [])
+  | Set_offers offers -> ({ m with offers }, [])
   | Refresh -> (m, fetch)
   | New -> ({ m with editing = Some `New; form = blank; error = None; saved = None }, [])
   | Edit name -> (
@@ -118,7 +134,8 @@ let update m = function
             | Image -> { form with image = v }
             | Command -> { form with command = v }
             | Permissions -> { form with permissions = v }
-            | Egress_allow -> { form with egress_allow = v });
+            | Egress_allow -> { form with egress_allow = v }
+            | Model -> { form with model = v });
         },
         [] )
   | Set_open_egress b -> ({ m with form = { m.form with open_egress = b } }, [])
@@ -145,6 +162,30 @@ let update m = function
   | Deleted (name, Ok ()) -> ({ m with busy = false; saved = Some ("Deleted " ^ name ^ ".") }, fetch)
   | Deleted (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
 
+(* ---------- What the control planes offer ---------- *)
+
+let uniq l = List.sort_uniq compare l
+
+(** The agent kinds the online hosts' control planes offer. *)
+let agents_offered m = uniq (List.concat_map (fun (o : V1.Offers.t) -> List.map (fun (a : V1.Offers.agent) -> a.name) o.agents) m.offers)
+
+let images_offered m = uniq (List.concat_map (fun (o : V1.Offers.t) -> o.images) m.offers)
+let default_image m = List.find_map (fun (o : V1.Offers.t) -> o.image) m.offers
+
+(** [agent]'s models, as offered (by id, the first name seen), and whether
+    any list came from the model API (rather than aliases only). *)
+let models_offered m agent =
+  let entries = List.concat_map (fun (o : V1.Offers.t) -> List.filter (fun (a : V1.Offers.agent) -> a.name = agent) o.agents) m.offers in
+  let models =
+    List.fold_left
+      (fun acc (a : V1.Offers.agent) ->
+        List.fold_left
+          (fun acc (x : V1.Offers.model) -> if List.exists (fun (y : V1.Offers.model) -> y.id = x.id) acc then acc else acc @ [ x ])
+          acc (Option.value a.models ~default:[]))
+      [] entries
+  in
+  (models, List.exists (fun (a : V1.Offers.agent) -> a.models_source = Some "api") entries)
+
 (* ---------- View ---------- *)
 
 let button ?(cls = "") ?(disabled = false) label msg =
@@ -166,6 +207,25 @@ let select_field ~cls ~label value options f =
       Vdom.elt "select"
         ~a:[ Vdom.class_ cls; Vdom.onchange (fun s -> Set (f, s)) ]
         (List.map (fun (v, l) -> Vdom.elt "option" ~a:[ Vdom.value v; Vdom.bool_prop "selected" (v = value) ] [ Vdom.text l ]) options);
+    ]
+
+(* A select of what the control planes offer; [none] (if given) is the
+   empty choice. A current value no host offers stays selectable, marked:
+   a profile may name what is offered elsewhere, or no longer. *)
+let offered_select ~cls ~label ?none ~current ~options f =
+  let known = List.exists (fun (v, _) -> v = current) options in
+  let opts =
+    (match none with Some l -> [ ("", l) ] | None -> [])
+    @ options
+    @ if current <> "" && not known then [ (current, current ^ " (not offered by any host now)") ] else []
+  in
+  Vdom.elt "label"
+    ~a:[ Vdom.class_ "field" ]
+    [
+      Vdom.txt_span label;
+      Vdom.elt "select"
+        ~a:[ Vdom.class_ cls; Vdom.onchange (fun s -> Set (f, s)) ]
+        (List.map (fun (v, l) -> Vdom.elt "option" ~a:[ Vdom.value v; Vdom.bool_prop "selected" (v = current) ] [ Vdom.text l ]) opts);
     ]
 
 let form_view m =
@@ -199,9 +259,21 @@ let form_view m =
              Vdom.div
                ~a:[ Vdom.class_ "row-fields" ]
                [
-                 text_field ~cls:"edit-agent" ~label:"Agent kind" ~placeholder:"claude" f.agent Agent;
-                 text_field ~cls:"edit-image" ~label:"Image (empty: the control plane's)" ~placeholder:"localhost/abscind-coalesce-dev:latest"
-                   f.image Image;
+                 (match agents_offered m with
+                 | [] -> text_field ~cls:"edit-agent" ~label:"Agent kind (no host reports its control plane yet)" ~placeholder:"claude" f.agent Agent
+                 | l -> offered_select ~cls:"edit-agent" ~label:"Agent kind" ~current:f.agent ~options:(List.map (fun a -> (a, a)) l) Agent);
+                 (let default = match default_image m with Some i -> "the control plane's: " ^ i | None -> "the control plane's" in
+                  match images_offered m with
+                  | [] -> text_field ~cls:"edit-image" ~label:("Image (empty: " ^ default ^ ")") f.image Image
+                  | l -> offered_select ~cls:"edit-image" ~label:"Image" ~none:("(" ^ default ^ ")") ~current:f.image ~options:(List.map (fun i -> (i, i)) l) Image);
+                 (match models_offered m f.agent with
+                 | [], _ -> text_field ~cls:"edit-model" ~label:"Model (no list for this agent kind: empty for its default)" f.model Model
+                 | l, api ->
+                     offered_select ~cls:"edit-model"
+                       ~label:(if api then "Model" else "Model (aliases only: the control plane could not list the API's models)")
+                       ~none:"(the agent's default)" ~current:f.model
+                       ~options:(List.filter_map (fun (x : V1.Offers.model) -> if x.id = "default" then None else Some (x.id, x.name)) l)
+                       Model);
                ];
              text_field ~tag:"textarea" ~cls:"edit-egress" ~label:"Extra hosts its sandboxes may reach, one per line (host[:port] or *.domain[:port])"
                f.egress_allow Egress_allow;
@@ -243,6 +315,7 @@ let row m (p : V1.Profile.t) =
             | Sandbox -> Printf.sprintf " sandbox, %s, %s" p.agent (Option.value p.image ~default:"the control plane's image")
             | Local -> " local: " ^ Option.value p.command ~default:"");
           Vdom.txt_span ~a:[ Vdom.class_ "badge" ] ("tool calls: " ^ p.permissions);
+          (match p.model with Some x -> Vdom.txt_span ~a:[ Vdom.class_ "badge model" ] ("model: " ^ x) | None -> Vdom.text "");
           (if p.open_egress then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "open egress accepted" else Vdom.text "");
           (if m.me.server_admin then
              Vdom.elt "span"

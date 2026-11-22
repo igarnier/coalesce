@@ -1075,7 +1075,7 @@ let test_host_follows_profile () =
   let base, _, has = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) @@ fun fake control ->
   let prof image permissions =
-    { V1.Profile.name = "p"; runtime = Sandbox; agent = "mock"; image = Some image; command = None; permissions; egress_allow = []; open_egress = false }
+    { V1.Profile.name = "p"; runtime = Sandbox; agent = "mock"; image = Some image; command = None; permissions; egress_allow = []; open_egress = false; model = None }
   in
   ignore (ok (C.put_profile admin (prof "img1" "ask")));
   ignore (ok (C.set_profile admin bob (Some "p")));

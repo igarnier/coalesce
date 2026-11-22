@@ -371,7 +371,8 @@ let profile_cmds =
       (Option.value p.image ~default:"(the control plane's)")
       (Option.value p.command ~default:"-") p.permissions
       (match p.egress_allow with [] -> "-" | l -> String.concat " " l)
-      (if p.open_egress then "accepted" else "refused")
+      (if p.open_egress then "accepted" else "refused");
+    Printf.printf "model:        %s\n" (Option.value p.model ~default:"(the agent's default)")
   in
   let ls =
     cmd "ls" ~doc:"List agent profiles."
@@ -405,10 +406,11 @@ let profile_cmds =
        and+ permissions =
          Arg.(value & opt (enum (List.map (fun p -> (p, p)) Profile.permission_policies)) "auto" & info [ "permissions" ] ~docv:"POLICY" ~doc:"auto (the default), ask, allow or deny (SPEC §10.4).")
        and+ egress_allow = Arg.(value & opt_all string [] & info [ "egress-allow" ] ~docv:"PATTERN" ~doc:"A host its sandboxes may reach besides the model API (repeatable): host[:port] or *.domain[:port].")
-       and+ open_egress = Arg.(value & flag & info [ "open-egress" ] ~doc:"Accept sandboxes whose egress is not an allow-list (the model API reachable with any credential).") in
+       and+ open_egress = Arg.(value & flag & info [ "open-egress" ] ~doc:"Accept sandboxes whose egress is not an allow-list (the model API reachable with any credential).")
+       and+ model = Arg.(value & opt (some string) None & info [ "model" ] ~docv:"MODEL" ~doc:"The model its sessions run on (as its agent names them: see the control plane's offers); default: the agent's own.") in
        run @@ fun () ->
        with_client c (fun client ->
-           let p = ok (C.put_profile client { Profile.name; runtime; agent; image; command; permissions; egress_allow; open_egress }) in
+           let p = ok (C.put_profile client { Profile.name; runtime; agent; image; command; permissions; egress_allow; open_egress; model }) in
            if c.json then print_json (Profile.to_json p) else show_profile p)
   in
   let rm =

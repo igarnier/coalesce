@@ -514,6 +514,7 @@ module Profile = struct
     open_egress : bool;
         (** accept sandboxes whose egress is not an allow-list (the model API
             reachable with any credential); off by default *)
+    model : string option;  (** the model its sessions run on; none (or "default"): the agent's own *)
   }
 
   let runtime_to_string = function Sandbox -> "sandbox" | Local -> "local"
@@ -537,6 +538,7 @@ module Profile = struct
           "permissions" @: string p.permissions;
           "egress_allow" @: list string p.egress_allow;
           "open_egress" @: bool p.open_egress;
+          opt "model" string p.model;
         ]
 
   let of_json j =
@@ -549,6 +551,7 @@ module Profile = struct
       permissions = J.default "permissions" J.get_string "auto" j;
       egress_allow = J.list_field "egress_allow" J.get_string j;
       open_egress = J.default "open_egress" J.get_bool false j;
+      model = J.opt_field "model" J.get_string j;
     }
 
   let is_name s =
@@ -569,6 +572,11 @@ module Profile = struct
       Error ("permissions: one of " ^ String.concat ", " permission_policies)
     else if p.runtime = Local && Option.value p.command ~default:"" = "" then Error "a local runtime needs a command"
     else if p.agent = "" then Error "agent: required"
+    else if
+      match p.model with
+      | Some m -> m = "" || m.[0] = '-' || String.length m > 200 || not (String.for_all (fun c -> c > ' ' && c <> '\127') m)
+      | None -> false
+    then Error "model: a model name (no spaces, not starting with -, at most 200 characters)"
     else
       match List.find_opt (fun x -> not (is_pattern x)) p.egress_allow with
       | Some x -> Error ("egress_allow: not a host pattern: " ^ x)

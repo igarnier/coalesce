@@ -256,7 +256,7 @@ let load m =
               let pf, cmds = Profiles.update pf Profiles.Refresh in
               ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds)
           | _ ->
-              let pf, cmds = Profiles.init ~me in
+              let pf, cmds = Profiles.init ~offers:(List.filter_map (fun (p : V1.Presence.t) -> p.offers) m.presence) ~me () in
               ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds))
       | Route.Unknown _ -> (m, []))
 
@@ -476,6 +476,11 @@ and update_list m = function
               offline;
               tree = (match m.tree with Loaded t -> Loaded (Tree.set_offline t offline) | x -> x);
               task_page = Option.map (fun p -> Task_page.set_offline p offline) m.task_page;
+              (* What the hosts' control planes offer, for the profile editor. *)
+              profiles =
+                Option.map
+                  (fun pf -> fst (Profiles.update pf (Profiles.Set_offers (List.filter_map (fun (p : V1.Presence.t) -> p.offers) l))))
+                  m.profiles;
             }
         | Error _ -> m
       in

@@ -550,7 +550,7 @@ let test_profiles () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
   let prof ?(runtime = V1.Profile.Sandbox) ?command ?(permissions = "auto") ?(egress_allow = []) name =
-    { V1.Profile.name; runtime; agent = "claude"; image = Some "localhost/abscind-coalesce-dev:latest"; command; permissions; egress_allow; open_egress = false }
+    { V1.Profile.name; runtime; agent = "claude"; image = Some "localhost/abscind-coalesce-dev:latest"; command; permissions; egress_allow; open_egress = false; model = None }
   in
   Alcotest.(check int) "none" 0 (List.length (ok (C.profiles admin)));
   ignore (ok (C.put_profile admin (prof ~egress_allow:[ "opam.ocaml.org" ] "dev")));
