@@ -305,12 +305,16 @@ while :; do
         fi
         pick=${permission:-$(jq -r '.choices[0] // "Green"' <<<"$waiting")}
         say "answering: $pick (choices: $choices)"
-        co post "$task" --kind message --body "$pick" >/dev/null
+        # The model switch: while suspended, before the answer, so that
+        # the resumed session's next turn runs on it (the host reads its
+        # profile every 30 s: wait until it has).
         if [ "$switch_model" = 1 ] && [ "$switched" = 0 ] && [ -n "$other_model" ] && [ -z "$permission" ]; then
           say "switching the profile's model to $other_model"
           set_profile "$other_model"
           switched=1
+          for _ in $(seq 45); do grep -q "profile e2e: model $other_model" "$W/host.log" && break; sleep 1; done
         fi
+        co post "$task" --kind message --body "$pick" >/dev/null
       else
         say "waiting on you: choices $choices"
       fi
