@@ -56,6 +56,7 @@ type config = {
   profile : string option;
       (** the principal's profile this configuration comes from (§9.2,
           Profiles): followed while the host runs *)
+  model : string option;  (** the model sessions run on (the profile's); none: the agent's own *)
 }
 
 type policy = [ `Auto | `Ask | `Allow | `Deny ]
@@ -129,6 +130,7 @@ type t = {
           sandbox suspended or not yet running): handled again later *)
   mutable permissions : policy;  (** the policy now: the configuration's, then the profile's *)
   mutable sandbox_spec : Sandbox.config option;  (** the sandboxes' settings now, likewise *)
+  mutable model : string option;  (** the model sessions should run on now, likewise *)
   pending : (Id.t, (string * bool) option Eio.Promise.u) Hashtbl.t;
       (** permission questions waiting for their answer: the reply's body,
           and whether it closed the question *)
@@ -449,6 +451,18 @@ let enqueue s item = Eio.Stream.add s.queue item
     with the protocol. [acks] are delivered by that first turn. *)
 (* Register a session and start its fiber; [transcript] continues an
    earlier one. *)
+(* [s]'s model as it should be (the profile's; none: the agent's default),
+   if the agent offers a model option (ACP Session Config Options) and it
+   differs: set from its next turn. *)
+let apply_model t s =
+  let want = Option.value t.model ~default:"default" in
+  match Acp.model s.link.acp ~session:s.sid with
+  | Some (_, current) when current <> want -> (
+      match Acp.set_model s.link.acp ~session:s.sid want with
+      | () -> t.log (Printf.sprintf "%s: model %s (was %s), from its next turn" (Id.to_string s.task) want current)
+      | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: choosing model %s: %s" (Id.to_string s.task) want message))
+  | _ -> ()
+
 let register t link task sid ~transcript =
   let s = { task; sid; link; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096 } in
   Buffer.add_string s.transcript transcript;
@@ -459,6 +473,8 @@ let register t link task sid ~transcript =
   set_state t task (function
     | Some a when a.channel = link.conn && a.session = sid -> Some a
     | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None });
+  (* The profile's model, if this session is on another. *)
+  apply_model t s;
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
@@ -1047,6 +1063,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       pending = Hashtbl.create 4;
       permissions = config.permissions;
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
+      model = config.model;
       answered = Hashtbl.create 4;
       mcp_servers;
       sw;
@@ -1517,6 +1534,13 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     if n.permissions <> o.permissions then begin
                       t.permissions <- policy_of_string n.permissions;
                       log (Printf.sprintf "profile %s: permissions %s, from now on" name n.permissions)
+                    end;
+                    if n.model <> o.model then begin
+                      t.model <- n.model;
+                      t.sandbox_spec <- Option.map (fun (sp : Sandbox.config) -> { sp with model = n.model }) t.sandbox_spec;
+                      log (Printf.sprintf "profile %s: model %s, for running sessions from their next turn" name
+                             (Option.value n.model ~default:"(the agent's default)"));
+                      Hashtbl.iter (fun _ s -> if s.link.alive then apply_model t s) t.sessions
                     end;
                     if n.runtime <> o.runtime || n.command <> o.command then
                       log (Printf.sprintf "profile %s: its runtime changed: restart the host to apply it" name);

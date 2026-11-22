@@ -1152,11 +1152,16 @@ instruction to work on it; questions and answers go through the board
   spec's `egress.allow`) and open egress; giving `--sandboxes`, `--exec`,
   `--agent`, `--image`, `--permissions` or `--allow-open-egress` too is a
   usage error. The host keeps only where it runs (server, token, control
-  plane, credentials). It reads the profile again every 30 seconds: a new
+  plane, credentials). The profile's `model`: new sandboxes start on it
+  (the spec's `model`), and each session the host opens or reopens whose
+  agent offers a model option (ACP Session Config Options, category
+  `model`) and is on another gets it with `session/set_config_option`,
+  from its next turn; none means the agent's default. It reads the profile again every 30 seconds: a new
   permission policy applies at once; new sandbox settings apply to the
   sandboxes created from then on (the control plane fixes them at
   creation), and each workstream with a running session gets a note that
-  its sandbox keeps the old ones until recreated; another runtime, or
+  its sandbox keeps the old ones until recreated; a new model goes to the
+  running sessions at once (from their next turn) and to new sandboxes; another runtime, or
   another profile named, is logged and needs a restart. Without a profile,
   the flags apply.
 - **Permissions** (`--permissions auto|ask|allow|deny`, default `auto`): a

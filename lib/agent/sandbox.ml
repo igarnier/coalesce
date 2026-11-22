@@ -475,6 +475,7 @@ type config = {
   credentials : string list;  (** variables the control plane supplies as secrets *)
   allow_open_egress : bool;
   egress_allow : string list;  (** hosts the sandboxes may reach besides the model API (abscind's egress.allow) *)
+  model : string option;  (** the model sessions start on (the spec's [model]); none or "default": the agent's own *)
       (** keep sandboxes whose egress is not limited to an allow-list *)
   interval : float;  (** seconds between passes without events *)
   relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)
@@ -502,6 +503,7 @@ let spec config ~me task : Yojson.Safe.t =
             ] );
         ("secrets", `Assoc (List.map (fun v -> (v, `Assoc [ ("from", s "control") ])) config.credentials));
       ]
+    @ (match config.model with Some m when m <> "default" -> [ ("model", s m) ] | _ -> [])
     (* Unless open egress is accepted, the control plane must give this
        sandbox an allow-list (abscind's egress stage b: the model API only
        with control's credential), or refuse to create it. *)

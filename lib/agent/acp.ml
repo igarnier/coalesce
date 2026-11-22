@@ -47,6 +47,10 @@ type t = {
       (** an MCP message for the client's server [server] (MCP over ACP):
           the MCP reply, if any *)
   log : string -> unit;
+  models : (string, string * string) Hashtbl.t;
+      (** per session, its model option (ACP Session Config Options,
+          category "model"): its config id and current value, as the agent
+          last said (session results, config_option_update) *)
 }
 
 let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
@@ -80,11 +84,25 @@ let request ?(on_id = ignore) t meth params =
 let notify t meth params =
   send t (`Assoc [ ("jsonrpc", `String "2.0"); ("method", `String meth); ("params", params) ])
 
+(* A session's model option, from a [configOptions] list. *)
+let note_config_options t ~session = function
+  | Some (`List l) ->
+      List.iter
+        (fun o ->
+          if str (member "category" o) = "model" then
+            match (member "id" o, member "currentValue" o) with
+            | Some (`String id), Some (`String v) -> Hashtbl.replace t.models session (id, v)
+            | Some (`String id), _ -> Hashtbl.replace t.models session (id, "default")
+            | _ -> ())
+        l
+  | _ -> ()
+
 let handle_update t params =
   let session = str (member "sessionId" params) in
   match member "update" params with
   | Some u -> (
       match str (member "sessionUpdate" u) with
+      | "config_option_update" -> note_config_options t ~session (member "configOptions" u)
       | "agent_message_chunk" -> (
           match member "content" u with
           | Some c when str (member "type" c) = "text" -> t.on_update ~session (Message_chunk (str (member "text" c)))
@@ -215,6 +233,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
       mcp_active = Hashtbl.create 8;
       on_stale;
       log;
+      models = Hashtbl.create 4;
     }
   in
   Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -296,8 +315,26 @@ let initialize t =
 let new_session ?(mcp_servers = []) t ~cwd =
   let res = request t "session/new" (`Assoc [ ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ]) in
   match member "sessionId" res with
-  | Some (`String s) -> s
+  | Some (`String s) ->
+      note_config_options t ~session:s (member "configOptions" res);
+      s
   | _ -> raise (Rpc_error { code = 0; message = "session/new returned no sessionId" })
+
+(** A session's model, if the agent offers one as a config option: its
+    config id and current value. *)
+let model t ~session = Hashtbl.find_opt t.models session
+
+(** Choose [session]'s model (session/set_config_option): the agent applies
+    it from its next turn. *)
+let set_model t ~session value =
+  match Hashtbl.find_opt t.models session with
+  | None -> raise (Rpc_error { code = 0; message = "the agent offers no model to choose" })
+  | Some (config_id, _) ->
+      let res =
+        request t "session/set_config_option"
+          (`Assoc [ ("sessionId", `String session); ("configId", `String config_id); ("value", `String value) ])
+      in
+      note_config_options t ~session (member "configOptions" res)
 
 (** Send a prompt and wait for the end of the turn: the stop reason
     (end_turn, max_tokens, max_turn_requests, refusal, cancelled). *)
@@ -313,14 +350,16 @@ let cancel t ~session = notify t "session/cancel" (`Assoc [ ("sessionId", `Strin
 (** Reattach to an earlier session; the agent replays it as updates first.
     Only when [initialize] reported [load_session]. *)
 let load_session ?(mcp_servers = []) t ~session ~cwd =
-  ignore
-    (request t "session/load"
-       (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ]))
+  let res =
+    request t "session/load" (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ])
+  in
+  note_config_options t ~session (member "configOptions" res)
 
 
 (** Reopen an earlier session without its history being replayed. Only
     when [initialize] reported [resume_session]. *)
 let resume_session ?(mcp_servers = []) t ~session ~cwd =
-  ignore
-    (request t "session/resume"
-       (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ]))
+  let res =
+    request t "session/resume" (`Assoc [ ("sessionId", `String session); ("cwd", `String cwd); ("mcpServers", `List mcp_servers) ])
+  in
+  note_config_options t ~session (member "configOptions" res)

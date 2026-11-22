@@ -982,7 +982,7 @@ let sandbox_options =
     fun ~project ~relay ->
       let agent = Option.value agent ~default:"claude" in
       let credentials = match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l in
-      { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; egress_allow = []; interval; relay } )
+      { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; egress_allow = []; model = None; interval; relay } )
 
 let agent_cmds =
   let host =
@@ -1067,7 +1067,14 @@ let agent_cmds =
                  (String.concat ", " given) prof.name;
              let spec ~project ~relay =
                let s = sandbox_options ~project ~relay in
-               { s with agent = prof.agent; image = prof.image; egress_allow = prof.egress_allow; allow_open_egress = prof.open_egress }
+               {
+                 s with
+                 agent = prof.agent;
+                 image = prof.image;
+                 egress_allow = prof.egress_allow;
+                 allow_open_egress = prof.open_egress;
+                 model = prof.model;
+               }
              in
              ( prof.runtime = Profile.Sandbox,
                (if prof.runtime = Profile.Local then prof.command else None),
@@ -1112,6 +1119,7 @@ let agent_cmds =
            permissions;
            env = [];
            profile = Option.map (fun (p : Profile.t) -> p.name) profile;
+           model = Option.bind profile (fun (p : Profile.t) -> p.model);
          }
   in
   let sandboxes =

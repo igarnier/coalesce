@@ -297,6 +297,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
           ("FAKE_ACP_MCP", mcp);
         ];
       profile = None;
+      model = None;
     }
   in
   let lines () = read_lines log_file in
@@ -839,7 +840,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?agent 
   f fake control
 
 let sandbox_config =
-  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; interval = 30.; relay = false }
+  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; model = None; interval = 30.; relay = false }
 
 let field c id = Task.String_map.find_opt S.field (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
@@ -1072,10 +1073,10 @@ let test_host_auto_permissions () =
    permission policy applies at once. *)
 let test_host_follows_profile () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let base, _, has = fake_host ~tmp () in
+  let base, lines, _ = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) @@ fun fake control ->
-  let prof image permissions =
-    { V1.Profile.name = "p"; runtime = Sandbox; agent = "mock"; image = Some image; command = None; permissions; egress_allow = []; open_egress = false; model = None }
+  let prof ?model image permissions =
+    { V1.Profile.name = "p"; runtime = Sandbox; agent = "mock"; image = Some image; command = None; permissions; egress_allow = []; open_egress = false; model }
   in
   ignore (ok (C.put_profile admin (prof "img1" "ask")));
   ignore (ok (C.set_profile admin bob (Some "p")));
@@ -1118,17 +1119,34 @@ let test_host_follows_profile () =
   let a = create admin "First" ~owner:bob in
   eventually "a's sandbox" (fun () -> image_of a <> None);
   Alcotest.(check (option string)) "the profile's image" (Some "img1") (image_of a);
-  ignore (ok (C.put_profile admin (prof "img2" "allow")));
+  ignore (ok (C.put_profile admin (prof ~model:"fast" "img2" "allow")));
   Eio.Time.sleep (clock ()) 1.5;
   let b = create admin "Second" ~owner:bob in
   eventually "b's sandbox" (fun () -> image_of b <> None);
   Alcotest.(check (option string)) "the new image, for the new sandbox" (Some "img2") (image_of b);
+  (* The profile's model: in the new sandbox's spec, and set on its
+     session (ACP set_config_option), which started on the default. *)
+  Alcotest.(check (option string)) "the model in the spec" (Some "fast")
+    (match List.assoc_opt ("demo/" ^ Id.to_string b) fake.sandboxes with
+    | Some (spec, _) -> Yojson.Safe.Util.(member "model" spec |> to_string_option)
+    | None -> None);
+  (* After the new session's creation in the log: a switch of the first
+     task's session, if still running when the profile changed, comes
+     before it. *)
+  eventually "the new session's model set" (fun () ->
+      let ls = lines () in
+      (* The last session line: b's; a model line after it. *)
+      let rec last_session_index i acc = function
+        | [] -> acc
+        | l :: rest -> last_session_index (i + 1) (if String.starts_with ~prefix:"session fake-" l then i else acc) rest
+      in
+      let k = last_session_index 0 (-1) ls in
+      k >= 0 && List.exists (fun l -> contains l "model fake-" && contains l " fast") (List.filteri (fun i _ -> i > k) ls));
   eventually "b's question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question) (ok (C.entries admin "demo" (Entry.Task b))));
   ignore (ok (C.post admin "demo" (Entry.Task b) Message "Blue."));
   eventually "b done" (fun () -> status admin b = "done");
   Alcotest.(check int) "allowed without a question (the new policy)" 0
     (List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task b)))));
-  ignore has;
   Eio.Promise.resolve stopper ()
 
 
@@ -1355,6 +1373,7 @@ let test_host_sandboxes_restart () =
       repo = None;
       permissions = `Allow;
       profile = None;
+      model = None;
     }
   in
   Eio.Switch.run @@ fun sw ->

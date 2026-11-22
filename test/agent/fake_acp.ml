@@ -26,6 +26,20 @@ let send j =
   print_string (Yojson.Safe.to_string j ^ "\n");
   flush stdout
 
+(* Each session's model (its config option). *)
+let models : (string, string) Hashtbl.t = Hashtbl.create 4
+
+let model_option sid =
+  `Assoc
+    [
+      ("id", `String "model");
+      ("name", `String "Model");
+      ("category", `String "model");
+      ("type", `String "select");
+      ("currentValue", `String (Option.value (Hashtbl.find_opt models sid) ~default:"default"));
+      ("options", `List [ `Assoc [ ("value", `String "default"); ("name", `String "Default") ]; `Assoc [ ("value", `String "fast"); ("name", `String "Fast") ] ]);
+    ]
+
 let respond id result = send (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("result", result) ])
 let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
 let str = function Some (`String s) -> s | _ -> ""
@@ -238,11 +252,14 @@ let () =
       | "session/new" ->
           incr next;
           let sid = Printf.sprintf "fake-%d" !next in
+          (* A model option (ACP Session Config Options), starting from the
+             sandbox's CLAUDE_MODEL as abscind's adapter does. *)
+          Hashtbl.replace models sid (Option.value (Sys.getenv_opt "CLAUDE_MODEL") ~default:"default");
           log "session %s in %s" sid (str (member "cwd" params));
           log "git author %s" (Option.value (Sys.getenv_opt "GIT_AUTHOR_NAME") ~default:"unset");
           Hashtbl.replace cwds sid (str (member "cwd" params));
           record_server sid params;
-          respond id (`Assoc [ ("sessionId", `String sid) ])
+          respond id (`Assoc [ ("sessionId", `String sid); ("configOptions", `List [ model_option sid ]) ])
       | "session/resume" ->
           let sid = str (member "sessionId" params) in
           log "resume %s in %s" sid (str (member "cwd" params));
@@ -309,6 +326,12 @@ let () =
             tool sid "complete" (`Assoc [])
           end;
           respond id (`Assoc [ ("stopReason", `String "end_turn") ])
+      | "session/set_config_option" ->
+          let sid = str (member "sessionId" params) in
+          let v = str (member "value" params) in
+          Hashtbl.replace models sid v;
+          log "model %s %s" sid v;
+          respond id (`Assoc [ ("configOptions", `List [ model_option sid ]) ])
       | "session/cancel" -> log "cancel %s" (str (member "sessionId" params))
       | m -> log "unexpected %s" m
     in
