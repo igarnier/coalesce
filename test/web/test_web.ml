@@ -1371,7 +1371,18 @@ let test_members () =
   settle h;
   let page = html h in
   Alcotest.(check int) "ilias's and agent-1's project, editable" 2 (count page {|data-project="demo"|});
-  Alcotest.(check int) "each: add to a project (a server admin administers \"other\" too)" 3 (count page "add-to-project");
+  Alcotest.(check int) "each: add to a project (a server admin administers \"other\" too)" 3 (count page {|class="add-to-project"|});
+  Alcotest.(check int) "a Remove button per editable membership" 2 (count page "remove-membership");
+  let carol = Result.get_ok (Handle.of_string "carol") in
+  h.log <- [];
+  send h (App.Principals_msg (Principals.Choose_add (carol, "demo", "viewer")));
+  send h (App.Principals_msg (Principals.Add_to (carol, "demo", "viewer")));
+  settle h;
+  Alcotest.(check bool) "added from its row" true (List.mem {|PUT /api/v1/projects/demo/members/carol {"role":"viewer"}|} (log h));
+  h.log <- [];
+  send h (App.Principals_msg (Principals.Set_membership ("demo", carol, "remove")));
+  settle h;
+  Alcotest.(check bool) "removed from its row" true (List.mem "DELETE /api/v1/projects/demo/members/carol" (log h));
   (* A new project, from the list. *)
   send h (App.Route_changed Route.Home);
   settle h;

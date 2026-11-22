@@ -86,19 +86,33 @@ let view m =
       (match m.members with
       | None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
       | Some l ->
-          Vdom.elt "ul" ~a:[ Vdom.class_ "member-list" ]
-            (List.map
-               (fun (x : V1.Member.t) ->
-                 let role = V1.Role.to_string x.role in
-                 Vdom.elt "li" ~key:(Handle.to_string x.handle)
-                   ~a:[ Vdom.class_ "member-row"; Vdom.attr "data-handle" (Handle.to_string x.handle) ]
-                   [
-                     Vdom.elt "strong" [ Vdom.text (Handle.to_string x.handle) ];
-                     Vdom.text " ";
-                     (if m.admin then role_select ~cls:"member-role" ~selected:role ~remove:true (fun v -> Set_role (x.handle, v))
-                      else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] role);
-                   ])
-               (List.sort (fun (a : V1.Member.t) (b : V1.Member.t) -> Handle.compare a.handle b.handle) l)));
+          Vdom.elt "table"
+            ~a:[ Vdom.class_ "member-list" ]
+            [
+              Vdom.elt "tbody"
+                (List.map
+                   (fun (x : V1.Member.t) ->
+                     let role = V1.Role.to_string x.role in
+                     Vdom.elt "tr" ~key:(Handle.to_string x.handle)
+                       ~a:[ Vdom.class_ "member-row"; Vdom.attr "data-handle" (Handle.to_string x.handle) ]
+                       [
+                         Vdom.elt "td" [ Vdom.elt "strong" [ Vdom.text (Handle.to_string x.handle) ] ];
+                         Vdom.elt "td"
+                           [
+                             (if m.admin then role_select ~cls:"member-role" ~selected:role (fun v -> Set_role (x.handle, v))
+                              else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] role);
+                           ];
+                         Vdom.elt "td"
+                           [
+                             (if m.admin then
+                                Vdom.elt "button"
+                                  ~a:[ Vdom.type_button; Vdom.class_ "link remove-member"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Set_role (x.handle, "remove")) ]
+                                  [ Vdom.text "Remove" ]
+                              else Vdom.text "");
+                           ];
+                       ])
+                   (List.sort (fun (a : V1.Member.t) (b : V1.Member.t) -> Handle.compare a.handle b.handle) l));
+            ]);
       (if m.admin then
          let known = match m.members with Some l -> List.map (fun (x : V1.Member.t) -> x.handle) l | None -> [] in
          let candidates =

@@ -28,6 +28,7 @@ type t = {
   profiles : V1.Profile.t list;  (** to choose from *)
   projects : (string * V1.Role.t) list;  (** the caller's projects and roles there *)
   memberships : (string * V1.Member.t list) list;  (** each of those projects' members *)
+  add_choice : (Handle.t * (string * string)) list;  (** per principal: the project and role chosen to add it to *)
   tokens_of : Handle.t option;  (** whose tokens are shown *)
   tokens : V1.Token_info.t list option;
   token_name : string;
@@ -47,6 +48,8 @@ type msg =
   | Got_members of string * (V1.Member.t list, Api.error) result
   | Set_membership of string * Handle.t * string  (** a role, or "remove" *)
   | Membership_done of string * (unit, Api.error) result
+  | Choose_add of Handle.t * string * string  (** principal, project, role *)
+  | Add_to of Handle.t * string * string
   | Set_profile of Handle.t * string  (** "" : none *)
   | Profile_set of (V1.Principal.t, Api.error) result
   | Show_tokens of Handle.t
@@ -85,6 +88,7 @@ let init ?(projects = []) ~me ~origin ~project () =
       profiles = [];
       projects;
       memberships = [];
+      add_choice = [];
       tokens_of = None;
       tokens = None;
       token_name = "";
@@ -106,6 +110,17 @@ let config m secret =
    only its status counts. *)
 let ignore_body (r : Api.response) = if Api.ok r then Ok () else Error (Api.error_of_response r)
 
+(* Set [h]'s role in project [p] ("remove": take it out of the project). *)
+let update_membership m (p, h, role) =
+  let done_ r = Membership_done (p, if Api.ok r then Ok () else Error (Api.error_of_response r)) in
+  ( { m with busy = true; error = None },
+    [
+      (if role = "remove" then Api.Http (Api.request Api.DELETE [ "projects"; p; "members"; Handle.to_string h ], done_)
+       else
+         Api.Http
+           (Api.request Api.PUT [ "projects"; p; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("role", `String role) ])), done_));
+    ] )
+
 let update m = function
   | Got_principals (Ok l) -> ({ m with principals = Some l; load_error = None }, [])
   | Got_principals (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
@@ -116,20 +131,10 @@ let update m = function
   | Got_profiles (Ok l) -> ({ m with profiles = l }, [])
   | Got_members (p, Ok l) -> ({ m with memberships = (p, l) :: List.remove_assoc p m.memberships }, [])
   | Got_members (_, Error _) -> (m, [])
-  | Set_membership (p, h, "remove") ->
-      ( { m with busy = true; error = None },
-        [
-          Api.Http
-            ( Api.request Api.DELETE [ "projects"; p; "members"; Handle.to_string h ],
-              fun r -> Membership_done (p, if Api.ok r then Ok () else Error (Api.error_of_response r)) );
-        ] )
-  | Set_membership (p, h, role) ->
-      ( { m with busy = true; error = None },
-        [
-          Api.Http
-            ( Api.request Api.PUT [ "projects"; p; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("role", `String role) ])),
-              fun r -> Membership_done (p, if Api.ok r then Ok () else Error (Api.error_of_response r)) );
-        ] )
+  | Set_membership (p, h, role) -> update_membership m (p, h, role)
+  | Choose_add (h, proj, role) -> ({ m with add_choice = (h, (proj, role)) :: List.remove_assoc h m.add_choice }, [])
+  | Add_to (_, "", _) -> (m, [])
+  | Add_to (h, proj, role) -> update_membership { m with add_choice = List.remove_assoc h m.add_choice } (proj, h, role)
   | Membership_done (p, Ok ()) -> ({ m with busy = false }, [ fetch_members p ])
   | Membership_done (p, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [ fetch_members p ])
   | Got_profiles (Error _) -> (m, [])
@@ -303,11 +308,16 @@ let profile_of m (p : V1.Principal.t) =
         [ Vdom.text " profile "; profile_select ~cls:"set-profile" m current (fun v -> Set_profile (p.handle, v)) ]
     else Vdom.txt_span ~a:[ Vdom.class_ "muted profile-of" ] (" profile " ^ if current = "" then "none" else current)
 
-(* The projects [p] is a member of, with its role: changed (or removed)
-   in the projects the caller administers, and added to those. *)
+(* The projects [p] is a member of, as a small table: one row per project
+   (its name, linking to its settings; its role; Remove), editable in the
+   projects the caller administers; then a separate form adding it to one
+   of those. *)
 let projects_of m (p : V1.Principal.t) =
   let admin_of proj = m.me.server_admin || List.assoc_opt proj m.projects = Some V1.Role.Admin in
   let roles = [ "viewer"; "member"; "admin" ] in
+  let role_options selected =
+    List.map (fun r -> Vdom.elt "option" ~a:[ Vdom.value r; Vdom.bool_prop "selected" (r = selected) ] [ Vdom.text r ]) roles
+  in
   let theirs =
     List.filter_map
       (fun (proj, members) ->
@@ -316,33 +326,63 @@ let projects_of m (p : V1.Principal.t) =
       (List.sort compare m.memberships)
   in
   let addable = List.filter (fun (proj, _) -> admin_of proj && not (List.mem_assoc proj theirs)) (List.sort compare m.projects) in
+  let add_proj, add_role =
+    match List.assoc_opt p.handle m.add_choice with
+    | Some (proj, role) when List.mem_assoc proj addable -> (proj, role)
+    | Some (_, role) -> ((match addable with (proj, _) :: _ -> proj | [] -> ""), role)
+    | None -> ((match addable with (proj, _) :: _ -> proj | [] -> ""), "member")
+  in
   Vdom.div
     ~a:[ Vdom.class_ "projects-of" ]
-    ((match theirs with [] -> [ Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "No project." ] | _ -> [ Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "Projects: " ])
-    @ List.map
-        (fun (proj, role) ->
-          if admin_of proj then
-            Vdom.elt "label"
-              ~a:[ Vdom.class_ "membership"; Vdom.attr "data-project" proj ]
-              [
-                Vdom.text (proj ^ " ");
-                Vdom.elt "select"
-                  ~a:[ Vdom.class_ "membership-role"; Vdom.disabled m.busy; Vdom.onchange (fun v -> Set_membership (proj, p.handle, v)) ]
-                  (List.map (fun r -> Vdom.elt "option" ~a:[ Vdom.value r; Vdom.bool_prop "selected" (r = role) ] [ Vdom.text r ]) roles
-                  @ [ Vdom.elt "option" ~a:[ Vdom.value "remove" ] [ Vdom.text "remove" ] ]);
-              ]
-          else Vdom.txt_span ~a:[ Vdom.class_ "membership" ] (proj ^ " (" ^ role ^ ") "))
-        theirs
-    @
-    match addable with
-    | [] -> []
-    | l ->
-        [
-          Vdom.elt "select"
-            ~a:[ Vdom.class_ "add-to-project"; Vdom.disabled m.busy; Vdom.onchange (fun v -> if v = "" then Refresh else Set_membership (v, p.handle, "member")) ]
-            (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" true ] [ Vdom.text "Add to a project…" ]
-            :: List.map (fun (proj, _) -> Vdom.elt "option" ~a:[ Vdom.value proj ] [ Vdom.text proj ]) l);
-        ])
+    [
+      (match theirs with
+      | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "Member of no project." ]
+      | l ->
+          Vdom.elt "table"
+            ~a:[ Vdom.class_ "memberships" ]
+            [
+              Vdom.elt "tbody"
+                (List.map
+                   (fun (proj, role) ->
+                     Vdom.elt "tr" ~key:proj
+                       ~a:[ Vdom.class_ "membership"; Vdom.attr "data-project" proj ]
+                       [
+                         Vdom.elt "td" [ Common.link (Route.to_hash (Route.Settings proj)) [ Vdom.text proj ] ];
+                         Vdom.elt "td"
+                           [
+                             (if admin_of proj then
+                                Vdom.elt "select"
+                                  ~a:[ Vdom.class_ "membership-role"; Vdom.disabled m.busy; Vdom.onchange (fun v -> Set_membership (proj, p.handle, v)) ]
+                                  (role_options role)
+                              else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] role);
+                           ];
+                         Vdom.elt "td"
+                           [
+                             (if admin_of proj then
+                                Vdom.elt "button"
+                                  ~a:[ Vdom.type_button; Vdom.class_ "link remove-membership"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Set_membership (proj, p.handle, "remove")) ]
+                                  [ Vdom.text "Remove" ]
+                              else Vdom.text "");
+                           ];
+                       ])
+                   l);
+            ]);
+      (match addable with
+      | [] -> Vdom.text ""
+      | l ->
+          Vdom.elt "form"
+            ~a:[ Vdom.class_ "add-to-project"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some (Add_to (p.handle, add_proj, add_role)))) ]
+            [
+              Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "Add to ";
+              Vdom.elt "select"
+                ~a:[ Vdom.class_ "add-to-project-name"; Vdom.onchange (fun v -> Choose_add (p.handle, v, add_role)) ]
+                (List.map (fun (proj, _) -> Vdom.elt "option" ~a:[ Vdom.value proj; Vdom.bool_prop "selected" (proj = add_proj) ] [ Vdom.text proj ]) l);
+              Vdom.txt_span ~a:[ Vdom.class_ "muted" ] " as ";
+              Vdom.elt "select" ~a:[ Vdom.class_ "add-to-project-role"; Vdom.onchange (fun v -> Choose_add (p.handle, add_proj, v)) ] (role_options add_role);
+              Vdom.text " ";
+              Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.disabled m.busy ] [ Vdom.text "Add" ];
+            ]);
+    ]
 
 let row m ~presence (p : V1.Principal.t) =
   let shown = m.tokens_of = Some p.handle in
