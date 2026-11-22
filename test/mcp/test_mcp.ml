@@ -212,6 +212,9 @@ let test_tools () =
   Alcotest.(check string) "claimed: in progress" "in_progress"
     (Eff.to_string (ok (C.task admin "demo" child)).effective_status);
   expect_error "claim" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string outside)) "outside your subtree";
+  (* A task with subtasks: taken, not started (only leaves start). *)
+  Alcotest.(check bool) "a parent: taken, its status following its subtasks" true
+    (contains (expect_ok "claim" "{}") "claim a subtask");
   (* create_task: within the session's subtree only; at the root, refused. *)
   expect_error "create_task" {|{"title":"Mow","description":"Grass."}|} "outside your subtree";
   (* Without a task of its own (coalesce mcp without --task): at the root. *)

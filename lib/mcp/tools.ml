@@ -301,14 +301,26 @@ let tools cfg : Mcp.tool list =
                  v.task.title)
         | None -> Mcp.ok "Created.");
     tool "claim"
-      "Take a task and start it (default: your task): it becomes yours and in progress. Refused when someone else \
-       has it in progress."
+      "Take a task and start it (default: your task): it becomes yours and in progress. A task with subtasks has no \
+       status of its own (it follows its subtasks): it becomes yours, and you claim its subtasks to start them. \
+       Refused when someone else has it in progress."
       [ task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
         writable cfg t;
-        ignore (api "claim" (C.claim cfg.client p t ~steal:false));
-        Mcp.ok (Printf.sprintf "%s is yours, in progress." (link cfg t)));
+        let v = api "task" (C.task cfg.client p t) in
+        if v.leaf then begin
+          ignore (api "claim" (C.claim cfg.client p t ~steal:false));
+          Mcp.ok (Printf.sprintf "%s is yours, in progress." (link cfg t))
+        end
+        else begin
+          (* Only leaves start (SPEC O5b): a parent is taken (O6). *)
+          ignore (api "take" (C.assign cfg.client p t ~steal:false ()));
+          Mcp.ok
+            (Printf.sprintf
+               "%s is yours. It has subtasks, so its status follows theirs: claim a subtask to start working on it."
+               (link cfg t))
+        end);
     tool "complete"
       "Mark a task of yours done (default: your task), once its acceptance criteria hold. A task with unfinished \
        prerequisites needs force and a reason."
