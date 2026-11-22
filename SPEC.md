@@ -670,8 +670,9 @@ like principals, and stored in the registry (§9.3).
   control plane's), `command` (a local agent's ACP command, required with
   `local`), `permissions` (`auto`, the default, `ask`, `allow` or `deny`,
   §10.4), `egress_allow` (hosts its sandboxes may reach besides the model
-  API: `host[:port]` or `*.domain[:port]`). Credentials are not part of
-  it: they stay with the control plane.
+  API: `host[:port]` or `*.domain[:port]`), `open_egress` (accept
+  sandboxes whose egress is not an allow-list; default false). Credentials
+  are not part of it: they stay with the control plane.
 - **API:** `GET /api/v1/profiles` and `GET /api/v1/profiles/{name}` (any
   principal); `PUT /api/v1/profiles/{name}` creates (`201`) or replaces
   (`200`) a profile whole, and `DELETE` removes one, both for server admins
@@ -1133,6 +1134,20 @@ instruction to work on it; questions and answers go through the board
   Merging stays with humans. Without `--repo`, nothing is committed.
 - **Transcript:** the agent's messages are kept as the task artifact
   `transcripts/<session>.md` (the last 256 KiB), updated after each turn.
+- **Profile:** when the host's principal names a profile (§9.2,
+  *Profiles*), the profile alone decides how the agent runs: runtime
+  (`sandbox` is `--sandboxes`, `local` runs its `command` as `--exec`),
+  agent kind, image, permission policy, extra egress hosts (the sandbox
+  spec's `egress.allow`) and open egress; giving `--sandboxes`, `--exec`,
+  `--agent`, `--image`, `--permissions` or `--allow-open-egress` too is a
+  usage error. The host keeps only where it runs (server, token, control
+  plane, credentials). It reads the profile again every 30 seconds: a new
+  permission policy applies at once; new sandbox settings apply to the
+  sandboxes created from then on (the control plane fixes them at
+  creation), and each workstream with a running session gets a note that
+  its sandbox keeps the old ones until recreated; another runtime, or
+  another profile named, is logged and needs a restart. Without a profile,
+  the flags apply.
 - **Permissions** (`--permissions auto|ask|allow|deny`, default `auto`): a
   permission request from the agent (`session/request_permission`, for
   tool calls its own allow-list does not cover) becomes, with `ask`, a

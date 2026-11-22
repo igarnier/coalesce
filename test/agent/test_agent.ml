@@ -296,13 +296,14 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
           ("FAKE_ACP_RESUME", if resume then "1" else "0");
           ("FAKE_ACP_MCP", mcp);
         ];
+      profile = None;
     }
   in
   let lines () = read_lines log_file in
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ~sw ~client config stop =
+let run_host ?profile_interval ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -310,7 +311,7 @@ let run_host ~sw ~client config stop =
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?profile_interval ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () -> Eio.Promise.await stop))
 
@@ -806,7 +807,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?agent 
   f fake control
 
 let sandbox_config =
-  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; interval = 30.; relay = false }
+  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; interval = 30.; relay = false }
 
 let field c id = Task.String_map.find_opt S.field (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
@@ -1034,6 +1035,59 @@ let test_host_auto_permissions () =
   Alcotest.(check bool) "open egress: allowed once answered" true allowed
 
 
+(* A host run as its principal's profile says (§9.2, Profiles) follows it:
+   a new image is used for the sandboxes created from then on, and a new
+   permission policy applies at once. *)
+let test_host_follows_profile () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let prof image permissions =
+    { V1.Profile.name = "p"; runtime = Sandbox; agent = "mock"; image = Some image; command = None; permissions; egress_allow = []; open_egress = false }
+  in
+  ignore (ok (C.put_profile admin (prof "img1" "ask")));
+  ignore (ok (C.set_profile admin bob (Some "p")));
+  let config =
+    {
+      base with
+      permissions = `Ask;
+      profile = Some "p";
+      sandboxes =
+        Some
+          {
+            control;
+            spec = { sandbox_config with image = Some "img1" };
+            state_file = Filename.concat tmp "host-state.json";
+            follow = 60.;
+          };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~profile_interval:0.3 ~sw ~client:bob_c config stop;
+  let image_of task =
+    match List.assoc_opt ("demo/" ^ Id.to_string task) fake.sandboxes with
+    | Some (spec, _) -> Yojson.Safe.Util.(member "image" spec |> to_string_option)
+    | None -> None
+  in
+  let a = create admin "First" ~owner:bob in
+  eventually "a's sandbox" (fun () -> image_of a <> None);
+  Alcotest.(check (option string)) "the profile's image" (Some "img1") (image_of a);
+  ignore (ok (C.put_profile admin (prof "img2" "allow")));
+  Eio.Time.sleep (clock ()) 1.5;
+  let b = create admin "Second" ~owner:bob in
+  eventually "b's sandbox" (fun () -> image_of b <> None);
+  Alcotest.(check (option string)) "the new image, for the new sandbox" (Some "img2") (image_of b);
+  eventually "b's question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question) (ok (C.entries admin "demo" (Entry.Task b))));
+  ignore (ok (C.post admin "demo" (Entry.Task b) Message "Blue."));
+  eventually "b done" (fun () -> status admin b = "done");
+  Alcotest.(check int) "allowed without a question (the new policy)" 0
+    (List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task b)))));
+  ignore has;
+  Eio.Promise.resolve stopper ()
+
+
 (* Sessions in sandboxes (SPEC §10.4): the host keeps a relay-mode sandbox
    per task and drives its agent over the attach transport. The agent asks
    (a tool call over MCP over ACP, through the relay); while the question
@@ -1256,6 +1310,7 @@ let test_host_sandboxes_restart () =
       sandboxes = Some { control; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
       repo = None;
       permissions = `Allow;
+      profile = None;
     }
   in
   Eio.Switch.run @@ fun sw ->
@@ -1558,6 +1613,7 @@ let () =
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick test_host_restart_in_permission;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
+          Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
         ] );
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

@@ -511,6 +511,9 @@ module Profile = struct
     command : string option;  (** a local agent's ACP command (runtime [Local]) *)
     permissions : string;  (** auto, ask, allow or deny (§10.4) *)
     egress_allow : string list;  (** hosts its sandboxes may reach besides the model API ([host[:port]], [*.domain[:port]]) *)
+    open_egress : bool;
+        (** accept sandboxes whose egress is not an allow-list (the model API
+            reachable with any credential); off by default *)
   }
 
   let runtime_to_string = function Sandbox -> "sandbox" | Local -> "local"
@@ -533,6 +536,7 @@ module Profile = struct
           opt "command" string p.command;
           "permissions" @: string p.permissions;
           "egress_allow" @: list string p.egress_allow;
+          "open_egress" @: bool p.open_egress;
         ]
 
   let of_json j =
@@ -544,6 +548,7 @@ module Profile = struct
       command = J.opt_field "command" J.get_string j;
       permissions = J.default "permissions" J.get_string "auto" j;
       egress_allow = J.list_field "egress_allow" J.get_string j;
+      open_egress = J.default "open_egress" J.get_bool false j;
     }
 
   let is_name s =

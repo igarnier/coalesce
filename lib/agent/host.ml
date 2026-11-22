@@ -53,7 +53,14 @@ type config = {
           board, or always allowed, or always rejected; [`Auto]: allowed in
           a sandbox whose egress is an allow-list, asked otherwise *)
   env : (string * string) list;  (** added to the agent's environment *)
+  profile : string option;
+      (** the principal's profile this configuration comes from (§9.2,
+          Profiles): followed while the host runs *)
 }
+
+type policy = [ `Auto | `Ask | `Allow | `Deny ]
+
+let policy_of_string = function "ask" -> `Ask | "allow" -> `Allow | "deny" -> `Deny | _ -> `Auto
 
 (* A queued prompt, and the notifications it delivers (acknowledged once
    the turn that delivered them ends). *)
@@ -120,6 +127,8 @@ type t = {
           running delivered: not handled again while it may still end *)
       (** notifications (in [in_flight]) for a task without an agent now (its
           sandbox suspended or not yet running): handled again later *)
+  mutable permissions : policy;  (** the policy now: the configuration's, then the profile's *)
+  mutable sandbox_spec : Sandbox.config option;  (** the sandboxes' settings now, likewise *)
   pending : (Id.t, (string * bool) option Eio.Promise.u) Hashtbl.t;
       (** permission questions waiting for their answer: the reply's body,
           and whether it closed the question *)
@@ -800,7 +809,7 @@ let ask_permission ?task t ~key (p : Acp.permission) =
     | None, _ -> None
   in
   let policy =
-    match t.config.permissions with
+    match t.permissions with
     | (`Allow | `Deny | `Ask) as p -> p
     | `Auto -> (
         (* In a sandbox with an allow-list, the agent's work stays there
@@ -950,7 +959,7 @@ let random_hex = Secret.hex
     ends. *)
 exception Lease_lost of string
 
-let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
      taken before anything else, renewed every third of its lifetime, and
@@ -1028,6 +1037,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
       delivered = Hashtbl.create 4;
       answers = Hashtbl.create 8;
       pending = Hashtbl.create 4;
+      permissions = config.permissions;
+      sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       answered = Hashtbl.create 4;
       mcp_servers;
       sw;
@@ -1139,6 +1150,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
               on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~wake ~sw ~clock ~client
+            ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
             ~control:sb.control spec;
           `Stop_daemon);
       (* Higher than any earlier host's: milliseconds. *)
@@ -1473,6 +1485,64 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
         (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
            (Handle.to_string me.handle) sb.control.base epoch));
   host := Some t;
+  (* The principal's profile (§9.2, Profiles), followed: a new permission
+     policy applies at once; new sandbox settings apply to the sandboxes
+     created from then on (abscind fixes image, agent and egress at
+     creation), which the running workstreams are told; another runtime or
+     profile needs a restart. *)
+  Option.iter
+    (fun name ->
+      let current = ref (match C.profile client name with Ok p -> Some p | Error _ -> None) in
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          let rec watch () =
+            Eio.Time.sleep clock profile_interval;
+            (match C.whoami client with
+            | Ok p when p.profile <> Some name ->
+                log
+                  (Printf.sprintf "the principal's profile is now %s, not %s: restart the host to run as it says"
+                     (Option.value p.profile ~default:"none") name)
+            | Error _ -> ()
+            | Ok _ -> (
+                match (C.profile client name, !current) with
+                | Ok n, Some o when n <> o ->
+                    current := Some n;
+                    if n.permissions <> o.permissions then begin
+                      t.permissions <- policy_of_string n.permissions;
+                      log (Printf.sprintf "profile %s: permissions %s, from now on" name n.permissions)
+                    end;
+                    if n.runtime <> o.runtime || n.command <> o.command then
+                      log (Printf.sprintf "profile %s: its runtime changed: restart the host to apply it" name);
+                    if n.image <> o.image || n.agent <> o.agent || n.egress_allow <> o.egress_allow || n.open_egress <> o.open_egress
+                    then begin
+                      t.sandbox_spec <-
+                        Option.map
+                          (fun (s : Sandbox.config) ->
+                            { s with image = n.image; agent = n.agent; egress_allow = n.egress_allow; allow_open_egress = n.open_egress })
+                          t.sandbox_spec;
+                      log (Printf.sprintf "profile %s: new sandbox settings, for the sandboxes created from now on" name);
+                      (* The workstreams whose sandbox keeps the old ones. *)
+                      Hashtbl.iter
+                        (fun _ s ->
+                          match s.link.root with
+                          | Some r when s.link.alive && Id.equal r s.task ->
+                              ignore
+                                (errors t "note"
+                                   (C.post client config.project (Entry.Task r) Note
+                                      (Printf.sprintf
+                                         "The profile **%s** changed its sandbox settings (image, agent or egress). This \
+                                          workstream's sandbox keeps the old ones until it is recreated (when it is \
+                                          suspended and resumed, or removed)."
+                                         name)))
+                          | _ -> ())
+                        t.sessions;
+                      t.poke ()
+                    end
+                | Ok n, None -> current := Some n
+                | _ -> ()));
+            watch ()
+          in
+          watch ()))
+    config.profile;
   (* Sessions of an earlier run: the tasks this principal has in progress
      with a recorded session. *)
   (match

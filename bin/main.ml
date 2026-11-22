@@ -366,11 +366,12 @@ let principal_cmds =
 
 let profile_cmds =
   let show_profile (p : Profile.t) =
-    Printf.printf "name:         %s\nruntime:      %s\nagent:        %s\nimage:        %s\ncommand:      %s\npermissions:  %s\negress allow: %s\n"
+    Printf.printf "name:         %s\nruntime:      %s\nagent:        %s\nimage:        %s\ncommand:      %s\npermissions:  %s\negress allow: %s\nopen egress:  %s\n"
       p.name (Profile.runtime_to_string p.runtime) p.agent
       (Option.value p.image ~default:"(the control plane's)")
       (Option.value p.command ~default:"-") p.permissions
       (match p.egress_allow with [] -> "-" | l -> String.concat " " l)
+      (if p.open_egress then "accepted" else "refused")
   in
   let ls =
     cmd "ls" ~doc:"List agent profiles."
@@ -403,10 +404,11 @@ let profile_cmds =
        and+ command = Arg.(value & opt (some string) None & info [ "command" ] ~docv:"COMMAND" ~doc:"A local agent's ACP command (runtime local).")
        and+ permissions =
          Arg.(value & opt (enum (List.map (fun p -> (p, p)) Profile.permission_policies)) "auto" & info [ "permissions" ] ~docv:"POLICY" ~doc:"auto (the default), ask, allow or deny (SPEC §10.4).")
-       and+ egress_allow = Arg.(value & opt_all string [] & info [ "egress-allow" ] ~docv:"PATTERN" ~doc:"A host its sandboxes may reach besides the model API (repeatable): host[:port] or *.domain[:port].") in
+       and+ egress_allow = Arg.(value & opt_all string [] & info [ "egress-allow" ] ~docv:"PATTERN" ~doc:"A host its sandboxes may reach besides the model API (repeatable): host[:port] or *.domain[:port].")
+       and+ open_egress = Arg.(value & flag & info [ "open-egress" ] ~doc:"Accept sandboxes whose egress is not an allow-list (the model API reachable with any credential).") in
        run @@ fun () ->
        with_client c (fun client ->
-           let p = ok (C.put_profile client { Profile.name; runtime; agent; image; command; permissions; egress_allow }) in
+           let p = ok (C.put_profile client { Profile.name; runtime; agent; image; command; permissions; egress_allow; open_egress }) in
            if c.json then print_json (Profile.to_json p) else show_profile p)
   in
   let rm =
@@ -949,7 +951,7 @@ let control_plane =
    whether open egress is accepted. *)
 let sandbox_options =
   let+ agent =
-    Arg.(value & opt string "claude" & info [ "agent" ] ~docv:"KIND" ~doc:"Agent kind in the sandboxes: claude or mock.")
+    Arg.(value & opt (some string) None & info [ "agent" ] ~docv:"KIND" ~doc:"Agent kind in the sandboxes: claude (the default) or mock.")
   and+ image =
     Arg.(value & opt (some string) None & info [ "image" ] ~docv:"IMAGE" ~doc:"Image (default: the control plane's).")
   and+ credentials =
@@ -970,9 +972,15 @@ let sandbox_options =
       & info [ "interval" ] ~docv:"SECONDS"
           ~doc:"Seconds between passes without events (a safety net: passes also follow the board's and the control plane's events).")
   in
-  fun ~project ~relay ->
-    let credentials = match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l in
-    { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; interval; relay }
+  (* The flags given that an agent's profile also decides (SPEC §9.2,
+     Profiles), and the settings. *)
+  ( List.filter_map
+      (fun (flag, given) -> if given then Some flag else None)
+      [ ("--agent", agent <> None); ("--image", image <> None); ("--allow-open-egress", allow_open_egress) ],
+    fun ~project ~relay ->
+      let agent = Option.value agent ~default:"claude" in
+      let credentials = match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l in
+      { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; egress_allow = []; interval; relay } )
 
 let agent_cmds =
   let host =
@@ -991,7 +999,7 @@ let agent_cmds =
                   the attach transport, instead of one local agent ($(b,--exec)); the host also keeps the \
                   sandboxes, as $(b,coalesce agent sandboxes) does, in relay mode.")
        and+ control, control_token = control_plane
-       and+ sandbox_options = sandbox_options
+       and+ profile_decided, sandbox_options = sandbox_options
        and+ exec =
          Arg.(
            value
@@ -1012,7 +1020,7 @@ let agent_cmds =
        and+ permissions =
          Arg.(
            value
-           & opt (enum [ ("auto", `Auto); ("ask", `Ask); ("allow", `Allow); ("deny", `Deny) ]) `Auto
+           & opt (some (enum [ ("auto", `Auto); ("ask", `Ask); ("allow", `Allow); ("deny", `Deny) ])) None
            & info [ "permissions" ] ~docv:"POLICY"
                ~doc:
                  "How to answer the tool calls the agent asks permission for (its own allow-list applies first): \
@@ -1025,7 +1033,6 @@ let agent_cmds =
        let p = project c in
        let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
        let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
-       if (not sandboxes) && exec = None then usage "give the agent with --exec, or run sessions in --sandboxes";
        let absolute d = if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d in
        let repo = Option.map absolute repo in
        let worktrees =
@@ -1037,6 +1044,37 @@ let agent_cmds =
        Eio_main.run @@ fun env ->
        Eio.Switch.run @@ fun sw ->
        let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
+       (* How the agent runs: its principal's profile, if it names one (SPEC
+          §9.2, Profiles), which then decides alone; otherwise the flags. *)
+       let profile =
+         match (ok (C.whoami client)).profile with
+         | Some name -> Some (ok (C.profile client name))
+         | None -> None
+       in
+       let sandboxes, exec, permissions, sandbox_spec =
+         match profile with
+         | Some (prof : Profile.t) ->
+             let given =
+               profile_decided
+               @ (if sandboxes then [ "--sandboxes" ] else [])
+               @ (if exec <> None then [ "--exec" ] else [])
+               @ if permissions <> None then [ "--permissions" ] else []
+             in
+             if given <> [] then
+               usage "the profile %s decides how the agent runs: remove %s (see coalesce profile show %s)" prof.name
+                 (String.concat ", " given) prof.name;
+             let spec ~project ~relay =
+               let s = sandbox_options ~project ~relay in
+               { s with agent = prof.agent; image = prof.image; egress_allow = prof.egress_allow; allow_open_egress = prof.open_egress }
+             in
+             ( prof.runtime = Profile.Sandbox,
+               (if prof.runtime = Profile.Local then prof.command else None),
+               Coalesce_agent.Host.policy_of_string prof.permissions,
+               spec )
+         | None ->
+             if (not sandboxes) && exec = None then usage "give the agent with --exec, or run sessions in --sandboxes";
+             (sandboxes, exec, Option.value permissions ~default:`Auto, sandbox_options)
+       in
        (* SIGINT and SIGTERM stop the host cleanly: its own switch ends, which
           releases its lease (§9.2), so that its principal shows offline at
           once rather than when the lease lapses. *)
@@ -1056,7 +1094,7 @@ let agent_cmds =
                 Some
                   {
                     control = Coalesce_agent.Sandbox.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
-                    spec = sandbox_options ~project:p ~relay:true;
+                    spec = sandbox_spec ~project:p ~relay:true;
                     follow = 120.;
                     state_file =
                       Filename.concat
@@ -1071,6 +1109,7 @@ let agent_cmds =
            worktrees;
            permissions;
            env = [];
+           profile = Option.map (fun (p : Profile.t) -> p.name) profile;
          }
   in
   let sandboxes =
@@ -1082,7 +1121,7 @@ let agent_cmds =
          --sandboxes), which keeps the sandboxes itself)."
     @@ let+ c = common
        and+ control, control_token = control_plane
-       and+ sandbox_options = sandbox_options
+       and+ _, sandbox_options = sandbox_options
        and+ relay =
          Arg.(
            value & flag

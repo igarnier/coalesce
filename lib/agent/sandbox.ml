@@ -427,6 +427,7 @@ type config = {
   image : string option;  (** the control plane's default if absent *)
   credentials : string list;  (** variables the control plane supplies as secrets *)
   allow_open_egress : bool;
+  egress_allow : string list;  (** hosts the sandboxes may reach besides the model API (abscind's egress.allow) *)
       (** keep sandboxes whose egress is not limited to an allow-list *)
   interval : float;  (** seconds between passes without events *)
   relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)
@@ -457,10 +458,13 @@ let spec config ~me task : Yojson.Safe.t =
     (* Unless open egress is accepted, the control plane must give this
        sandbox an allow-list (abscind's egress stage b: the model API only
        with control's credential), or refuse to create it. *)
-    @ if config.allow_open_egress then [] else [ ("egress", `Assoc [ ("require", s "allowlist") ]) ])
+    @
+    let allow = if config.egress_allow = [] then [] else [ ("allow", `List (List.map s config.egress_allow)) ] in
+    let require = if config.allow_open_egress then [] else [ ("require", s "allowlist") ] in
+    if allow @ require = [] then [] else [ ("egress", `Assoc (allow @ require)) ])
 
 type t = {
-  config : config;
+  mutable config : config;
   client : C.t;
   control : control;
   me : Handle.t;
@@ -693,7 +697,7 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (** Reconcile until killed (or once, with [once]). [wake] (capacity 1)
     lets the caller ask for a pass; [busy] and [attached] say which tasks
     have a session in a turn, or open (see {!desired}). *)
-let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?wake ~sw ~clock ~client ~control config =
+let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?wake ?current ~sw ~clock ~client ~control config =
   let me =
     match C.whoami client with
     | Ok p -> p.Principal.handle
@@ -746,6 +750,9 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -
         in
         tick ());
     let rec loop () =
+      (* The configuration as it is now ([current]: the agent's profile,
+         which may change), for the sandboxes created from here on. *)
+      Option.iter (fun f -> t.config <- f ()) current;
       pass ~dry_run t;
       Eio.Stream.take wake;
       loop ()
