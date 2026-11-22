@@ -659,6 +659,31 @@ that one host at a time drives a principal's agents. The principal is
 - **In memory:** a server restart forgets leases, and hosts take them
   again at their next renewal.
 
+#### Profiles
+An agent profile says how an agent runs: an agent principal names one
+(`profile`), and its host follows it (§10.4). Profiles are server-wide,
+like principals, and stored in the registry (§9.3).
+
+- **Fields:** `name` (1 to 40 lowercase letters, digits and dashes),
+  `runtime` (`sandbox`, the default, or `local`), `agent` (the agent kind
+  in a sandbox, default `claude`), `image` (the sandbox image; default the
+  control plane's), `command` (a local agent's ACP command, required with
+  `local`), `permissions` (`auto`, the default, `ask`, `allow` or `deny`,
+  §10.4), `egress_allow` (hosts its sandboxes may reach besides the model
+  API: `host[:port]` or `*.domain[:port]`). Credentials are not part of
+  it: they stay with the control plane.
+- **API:** `GET /api/v1/profiles` and `GET /api/v1/profiles/{name}` (any
+  principal); `PUT /api/v1/profiles/{name}` creates (`201`) or replaces
+  (`200`) a profile whole, and `DELETE` removes one, both for server admins
+  only; a profile a principal names cannot be deleted (`409`, reason
+  `in_use`). An invalid profile is a `400`.
+- **On principals:** `POST /api/v1/principals` takes an optional
+  `profile` (agents only; it must exist). `PATCH /api/v1/principals/{h}`
+  with `{"profile": name | null}` changes it: server admins, or the agent's
+  sponsor, who chooses among the existing profiles.
+- CLI: `coalesce profile ls|show|set|rm`, `coalesce principal add
+  --profile`, `coalesce principal set H --profile P|--no-profile`.
+
 #### Web sessions
 Humans use the web UI with a password (§1.2) and a session cookie instead of
 an API token. The CLI and agents keep using tokens. The contract for the

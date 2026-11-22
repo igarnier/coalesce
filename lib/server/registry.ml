@@ -26,9 +26,10 @@ type t = {
   mutable tokens : token list;
   mutable passwords : string Handle.Map.t;  (** argon2id PHC strings (Password) *)
   mutable projects : project list;
+  mutable profiles : Profile.t list;  (** agent profiles (§9.2), by name *)
 }
 
-let empty () = { principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = [] }
+let empty () = { principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = []; profiles = [] }
 
 (* ---------- JSON ---------- *)
 
@@ -87,6 +88,7 @@ let to_json (r : t) =
         "passwords"
         @: `Assoc (List.map (fun (h, p) -> (Handle.to_string h, string p)) (Handle.Map.bindings r.passwords));
         "projects" @: list project_to_json r.projects;
+        "profiles" @: list Profile.to_json r.profiles;
       ]
 
 let of_json j =
@@ -103,6 +105,7 @@ let of_json j =
            (fun m (k, v) -> Handle.Map.add (J.of_result (Handle.of_string k)) (J.in_field k J.get_string v) m)
            Handle.Map.empty;
     projects = J.list_field "projects" project_of_json j;
+    profiles = J.list_field "profiles" Profile.of_json j;
   }
 
 let load dd =

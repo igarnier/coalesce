@@ -338,15 +338,83 @@ let principal_cmds =
        and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE")
        and+ kind = Arg.(value & opt (enum [ ("human", Principal.Human); ("agent", Principal.Agent) ]) Principal.Human & info [ "kind" ] ~doc:"$(b,human) or $(b,agent).")
        and+ name = Arg.(value & opt (some string) None & info [ "name" ] ~docv:"NAME" ~doc:"Display name.")
-       and+ sponsor = Arg.(value & opt (some string) None & info [ "sponsor" ] ~docv:"HANDLE" ~doc:"Human accountable for an agent.") in
+       and+ sponsor = Arg.(value & opt (some string) None & info [ "sponsor" ] ~docv:"HANDLE" ~doc:"Human accountable for an agent.")
+       and+ profile = Arg.(value & opt (some string) None & info [ "profile" ] ~docv:"PROFILE" ~doc:"An agent's profile: how it runs (see $(b,coalesce profile)).") in
        run @@ fun () ->
        with_client c (fun client ->
            let p =
-            ok (C.add_principal client ~handle:(parse_handle h) ~kind ?display_name:name ?sponsor:(Option.map parse_handle sponsor) ())
+            ok (C.add_principal client ~handle:(parse_handle h) ~kind ?display_name:name ?sponsor:(Option.map parse_handle sponsor) ?profile ())
            in
            Printf.printf "added %s\n" (Handle.to_string p.handle))
   in
-  Cmd.group (Cmd.info "principal" ~doc:"Manage principals.") [ ls; add ]
+  let set =
+    cmd "set" ~doc:"Set or remove an agent's profile (server admins, or the agent's sponsor)."
+    @@ let+ c = common
+       and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE")
+       and+ profile = Arg.(value & opt (some string) None & info [ "profile" ] ~docv:"PROFILE" ~doc:"The profile.")
+       and+ none = Arg.(value & flag & info [ "no-profile" ] ~doc:"Remove its profile.") in
+       run @@ fun () ->
+       with_client c (fun client ->
+           match (profile, none) with
+           | Some _, true | None, false -> failwith "give --profile PROFILE or --no-profile"
+           | p, _ ->
+               let p = ok (C.set_profile client (parse_handle h) p) in
+               Printf.printf "%s: %s\n" (Handle.to_string p.handle)
+                 (match p.profile with Some x -> "profile " ^ x | None -> "no profile"))
+  in
+  Cmd.group (Cmd.info "principal" ~doc:"Manage principals.") [ ls; add; set ]
+
+let profile_cmds =
+  let show_profile (p : Profile.t) =
+    Printf.printf "name:         %s\nruntime:      %s\nagent:        %s\nimage:        %s\ncommand:      %s\npermissions:  %s\negress allow: %s\n"
+      p.name (Profile.runtime_to_string p.runtime) p.agent
+      (Option.value p.image ~default:"(the control plane's)")
+      (Option.value p.command ~default:"-") p.permissions
+      (match p.egress_allow with [] -> "-" | l -> String.concat " " l)
+  in
+  let ls =
+    cmd "ls" ~doc:"List agent profiles."
+    @@ let+ c = common in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let l = ok (C.profiles client) in
+           if c.json then print_json (J.list Profile.to_json l)
+           else
+             List.iter
+               (fun (p : Profile.t) ->
+                 Printf.printf "%-20s %-8s %-8s permissions %s\n" p.name (Profile.runtime_to_string p.runtime) p.agent p.permissions)
+               l)
+  in
+  let show =
+    cmd "show" ~doc:"Show an agent profile."
+    @@ let+ c = common and+ name = Arg.(required & pos 0 (some string) None & info [] ~docv:"PROFILE") in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = ok (C.profile client name) in
+           if c.json then print_json (Profile.to_json p) else show_profile p)
+  in
+  let set =
+    cmd "set" ~doc:"Create or replace an agent profile, whole (server admins)."
+    @@ let+ c = common
+       and+ name = Arg.(required & pos 0 (some string) None & info [] ~docv:"PROFILE")
+       and+ runtime = Arg.(value & opt (enum [ ("sandbox", Profile.Sandbox); ("local", Profile.Local) ]) Profile.Sandbox & info [ "runtime" ] ~doc:"$(b,sandbox) (the default) or $(b,local).")
+       and+ agent = Arg.(value & opt string "claude" & info [ "agent" ] ~docv:"KIND" ~doc:"The agent kind in a sandbox (default: claude).")
+       and+ image = Arg.(value & opt (some string) None & info [ "image" ] ~docv:"IMAGE" ~doc:"The sandbox image (default: the control plane's).")
+       and+ command = Arg.(value & opt (some string) None & info [ "command" ] ~docv:"COMMAND" ~doc:"A local agent's ACP command (runtime local).")
+       and+ permissions =
+         Arg.(value & opt (enum (List.map (fun p -> (p, p)) Profile.permission_policies)) "auto" & info [ "permissions" ] ~docv:"POLICY" ~doc:"auto (the default), ask, allow or deny (SPEC §10.4).")
+       and+ egress_allow = Arg.(value & opt_all string [] & info [ "egress-allow" ] ~docv:"PATTERN" ~doc:"A host its sandboxes may reach besides the model API (repeatable): host[:port] or *.domain[:port].") in
+       run @@ fun () ->
+       with_client c (fun client ->
+           let p = ok (C.put_profile client { Profile.name; runtime; agent; image; command; permissions; egress_allow }) in
+           if c.json then print_json (Profile.to_json p) else show_profile p)
+  in
+  let rm =
+    cmd "rm" ~doc:"Delete an agent profile no principal uses (server admins)."
+    @@ let+ c = common and+ name = Arg.(required & pos 0 (some string) None & info [] ~docv:"PROFILE") in
+       run @@ fun () -> with_client c (fun client -> ok (C.delete_profile client name))
+  in
+  Cmd.group (Cmd.info "profile" ~doc:"Manage agent profiles: how agents run (SPEC §9.2).") [ ls; show; set; rm ]
 
 let token_cmds =
   let for_ = Arg.(value & opt (some string) None & info [ "for" ] ~docv:"HANDLE" ~doc:"Principal (default: yourself).") in
@@ -1201,7 +1269,7 @@ let main =
     (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
     [
-      login; whoami; project_cmds; member_cmds; principal_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; agent_cmds; mcp; log;
+      login; whoami; project_cmds; member_cmds; principal_cmds; profile_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; agent_cmds; mcp; log;
       post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
     ]
 

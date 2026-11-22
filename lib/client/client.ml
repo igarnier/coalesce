@@ -363,7 +363,7 @@ let release_lease t h ~holder =
 (** Who is online: the principals whose agent host holds their lease. *)
 let presence t = call t `GET [ "presence" ] (J.get_list Presence.of_json)
 
-let add_principal t ~handle:who ~kind ?display_name ?sponsor () =
+let add_principal t ~handle:who ~kind ?display_name ?sponsor ?profile () =
   call t `POST [ "principals" ]
     ~body:
       (J.to_string
@@ -374,8 +374,26 @@ let add_principal t ~handle:who ~kind ?display_name ?sponsor () =
                 "kind" @: string (Principal.kind_to_string kind);
                 opt "display_name" string display_name;
                 opt "sponsor" J.handle sponsor;
+                opt "profile" string profile;
               ]))
     Principal.of_json
+
+(** Set ([Some]) or remove ([None]) an agent's profile (server admins, or
+    its sponsor). *)
+let set_profile t h profile =
+  call t `PATCH [ "principals"; h_s h ]
+    ~body:(J.to_string (`Assoc [ ("profile", match profile with Some p -> `String p | None -> `Null) ]))
+    Principal.of_json
+
+(** Agent profiles (§9.2). *)
+let profiles t = call t `GET [ "profiles" ] (J.get_list Profile.of_json)
+
+let profile t name = call t `GET [ "profiles"; name ] Profile.of_json
+
+(** Create or replace a profile (server admins). *)
+let put_profile t (p : Profile.t) = call t `PUT [ "profiles"; p.name ] ~body:(J.to_string (Profile.to_json p)) Profile.of_json
+
+let delete_profile t name = call t `DELETE [ "profiles"; name ] ignore_body
 
 let tokens t h = call t `GET [ "principals"; h_s h; "tokens" ] (J.get_list Token_info.of_json)
 

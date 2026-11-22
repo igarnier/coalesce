@@ -463,6 +463,7 @@ module Principal = struct
     sponsor : Handle.t option;
     disabled : bool;
     server_admin : bool;
+    profile : string option;  (** an agent's profile (§9.2, Profiles): how it runs *)
   }
 
   let kind_to_string = function Human -> "human" | Agent -> "agent"
@@ -482,6 +483,7 @@ module Principal = struct
           opt "sponsor" handle p.sponsor;
           "disabled" @: bool p.disabled;
           "server_admin" @: bool p.server_admin;
+          opt "profile" string p.profile;
         ]
 
   let of_json j =
@@ -492,7 +494,80 @@ module Principal = struct
       sponsor = J.opt_field "sponsor" J.get_handle j;
       disabled = J.default "disabled" J.get_bool false j;
       server_admin = J.default "server_admin" J.get_bool false j;
+      profile = J.opt_field "profile" J.get_string j;
     }
+end
+
+(** An agent profile (§9.2, Profiles): how an agent runs, set by server
+    admins and named by agent principals; its host follows it. *)
+module Profile = struct
+  type runtime = Sandbox | Local
+
+  type t = {
+    name : string;
+    runtime : runtime;  (** in a sandbox of a control plane, or a local process *)
+    agent : string;  (** the agent kind in a sandbox (abscind's spec [agent]) *)
+    image : string option;  (** the sandbox image; default: the control plane's *)
+    command : string option;  (** a local agent's ACP command (runtime [Local]) *)
+    permissions : string;  (** auto, ask, allow or deny (§10.4) *)
+    egress_allow : string list;  (** hosts its sandboxes may reach besides the model API ([host[:port]], [*.domain[:port]]) *)
+  }
+
+  let runtime_to_string = function Sandbox -> "sandbox" | Local -> "local"
+
+  let runtime_of_string = function
+    | "sandbox" -> Ok Sandbox
+    | "local" -> Ok Local
+    | s -> Error (Printf.sprintf "invalid runtime %S (sandbox or local)" s)
+
+  let permission_policies = [ "auto"; "ask"; "allow"; "deny" ]
+
+  let to_json p =
+    J.obj
+      J.
+        [
+          "name" @: string p.name;
+          "runtime" @: string (runtime_to_string p.runtime);
+          "agent" @: string p.agent;
+          opt "image" string p.image;
+          opt "command" string p.command;
+          "permissions" @: string p.permissions;
+          "egress_allow" @: list string p.egress_allow;
+        ]
+
+  let of_json j =
+    {
+      name = J.req "name" J.get_string j;
+      runtime = J.default "runtime" (fun v -> J.of_result (runtime_of_string (J.get_string v))) Sandbox j;
+      agent = J.default "agent" J.get_string "claude" j;
+      image = J.opt_field "image" J.get_string j;
+      command = J.opt_field "command" J.get_string j;
+      permissions = J.default "permissions" J.get_string "auto" j;
+      egress_allow = J.list_field "egress_allow" J.get_string j;
+    }
+
+  let is_name s =
+    String.length s >= 1 && String.length s <= 40
+    && String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' -> true | _ -> false) s
+
+  (* An egress pattern as abscind takes it: a host name or [*.] a domain,
+     and an optional port. Checked loosely here; the control plane checks
+     it fully when a sandbox is created. *)
+  let is_pattern s =
+    s <> "" && String.length s <= 260
+    && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '*' | ':' -> true | _ -> false) s
+
+  (** Why [p] is not a valid profile, if it is not. *)
+  let check p =
+    if not (is_name p.name) then Error "name: 1 to 40 lowercase letters, digits and dashes"
+    else if not (List.mem p.permissions permission_policies) then
+      Error ("permissions: one of " ^ String.concat ", " permission_policies)
+    else if p.runtime = Local && Option.value p.command ~default:"" = "" then Error "a local runtime needs a command"
+    else if p.agent = "" then Error "agent: required"
+    else
+      match List.find_opt (fun x -> not (is_pattern x)) p.egress_allow with
+      | Some x -> Error ("egress_allow: not a host pattern: " ^ x)
+      | None -> Ok ()
 end
 
 (** A principal's presence (§9.2, "Leases and presence"): whether an agent

@@ -864,13 +864,76 @@ let handle_v1 t (req : request) ~via caller rest =
               sponsor = J.opt_field "sponsor" J.get_handle j;
               disabled = false;
               server_admin = false;
+              profile = J.opt_field "profile" J.get_string j;
             })
       in
+      (match p.profile with
+      | Some _ when p.kind <> Agent -> fail (Api_error.bad_request ~field:"profile" "only agents have a profile")
+      | Some name when not (List.exists (fun (x : Profile.t) -> x.name = name) t.registry.profiles) ->
+          fail (Api_error.bad_request ~field:"profile" ("no such profile " ^ name))
+      | _ -> ());
       if Handle.Map.mem p.handle t.registry.principals then
         fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "already_exists") ] "principal exists");
       t.registry.principals <- Handle.Map.add p.handle p t.registry.principals;
       Registry.save t.dd t.registry;
       json ~status:201 (Principal.to_json p)
+  | `PATCH, [ "principals"; h ] -> (
+      (* An agent's profile: server admins, or its sponsor choosing among
+         the existing ones (§9.2, Profiles). null removes it. *)
+      let h = parse_handle h in
+      match Handle.Map.find_opt h t.registry.principals with
+      | None -> fail (Api_error.not_found "no such principal")
+      | Some p ->
+          let sponsor = match p.sponsor with Some s -> Handle.equal s caller.handle | None -> false in
+          if not (caller.server_admin || sponsor) then fail (Api_error.forbidden "server admin or the agent's sponsor");
+          let profile =
+            match body_json req with
+            | `Assoc l -> (
+                match List.assoc_opt "profile" l with
+                | None -> p.profile
+                | Some `Null -> None
+                | Some (`String name) ->
+                    if p.kind <> Agent then fail (Api_error.bad_request ~field:"profile" "only agents have a profile");
+                    if not (List.exists (fun (x : Profile.t) -> x.name = name) t.registry.profiles) then
+                      fail (Api_error.bad_request ~field:"profile" ("no such profile " ^ name));
+                    Some name
+                | Some _ -> fail (Api_error.bad_request ~field:"profile" "a profile name or null"))
+            | _ -> fail (Api_error.bad_request "a JSON object is expected")
+          in
+          let p = { p with profile } in
+          t.registry.principals <- Handle.Map.add h p t.registry.principals;
+          Registry.save t.dd t.registry;
+          json (Principal.to_json p))
+  | `GET, [ "profiles" ] -> json (J.list Profile.to_json t.registry.profiles)
+  | `GET, [ "profiles"; name ] -> (
+      match List.find_opt (fun (x : Profile.t) -> x.name = name) t.registry.profiles with
+      | Some x -> json (Profile.to_json x)
+      | None -> fail (Api_error.not_found "no such profile"))
+  | `PUT, [ "profiles"; name ] ->
+      (* Created or replaced whole, by server admins (§9.2, Profiles). *)
+      require_server_admin caller;
+      let x = decode_body req (fun j -> Profile.of_json (match j with `Assoc l -> `Assoc (("name", `String name) :: List.remove_assoc "name" l) | j -> j)) in
+      (match Profile.check x with Error e -> fail (Api_error.bad_request e) | Ok () -> ());
+      let existed = List.exists (fun (y : Profile.t) -> y.name = name) t.registry.profiles in
+      t.registry.profiles <-
+        (if existed then List.map (fun (y : Profile.t) -> if y.name = name then x else y) t.registry.profiles
+         else t.registry.profiles @ [ x ]);
+      Registry.save t.dd t.registry;
+      json ~status:(if existed then 200 else 201) (Profile.to_json x)
+  | `DELETE, [ "profiles"; name ] ->
+      require_server_admin caller;
+      if not (List.exists (fun (y : Profile.t) -> y.name = name) t.registry.profiles) then
+        fail (Api_error.not_found "no such profile");
+      let users =
+        Handle.Map.fold (fun h (p : Principal.t) acc -> if p.profile = Some name then Handle.to_string h :: acc else acc) t.registry.principals []
+      in
+      if users <> [] then
+        fail
+          (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "in_use") ]
+             ("the profile is in use by " ^ String.concat ", " (List.rev users)));
+      t.registry.profiles <- List.filter (fun (y : Profile.t) -> y.name <> name) t.registry.profiles;
+      Registry.save t.dd t.registry;
+      ok_empty ()
   | `GET, [ "principals"; h; "tokens" ] ->
       let h = parse_handle h in
       require_self_or_admin caller h;

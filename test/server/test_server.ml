@@ -542,6 +542,51 @@ let test_hook_upgrade () =
       | Ok _ -> Alcotest.fail "push removing coalesce.toml accepted"
       | Error err -> Alcotest.(check bool) ("rejected: " ^ err) true (contains ~sub:"push rejected" err))
 
+(* Agent profiles (§9.2, Profiles): created, replaced and deleted by server
+   admins, read by anyone; checked; named by agent principals, at creation
+   or later by a server admin or the agent's sponsor; not deleted while in
+   use. *)
+let test_profiles () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let prof ?(runtime = V1.Profile.Sandbox) ?command ?(permissions = "auto") ?(egress_allow = []) name =
+    { V1.Profile.name; runtime; agent = "claude"; image = Some "localhost/abscind-coalesce-dev:latest"; command; permissions; egress_allow }
+  in
+  Alcotest.(check int) "none" 0 (List.length (ok (C.profiles admin)));
+  ignore (ok (C.put_profile admin (prof ~egress_allow:[ "opam.ocaml.org" ] "dev")));
+  expect_api 403 (C.put_profile bob_c (prof "mine"));
+  expect_api 400 (C.put_profile admin (prof "Bad Name"));
+  expect_api 400 (C.put_profile admin (prof ~permissions:"sometimes" "x"));
+  expect_api 400 (C.put_profile admin (prof ~runtime:V1.Profile.Local "local-without-command"));
+  expect_api 400 (C.put_profile admin (prof ~egress_allow:[ "a b" ] "x"));
+  (* Replaced whole. *)
+  ignore (ok (C.put_profile admin (prof ~permissions:"ask" "dev")));
+  let p = ok (C.profile bob_c "dev") in
+  Alcotest.(check string) "replaced, read by anyone" "ask" p.permissions;
+  Alcotest.(check (list string)) "whole" [] p.egress_allow;
+  expect_api 404 (C.profile admin "nope");
+  (* Named by agents. *)
+  let carol = Result.get_ok (Handle.of_string "carol") and dave = Result.get_ok (Handle.of_string "dave") in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ()));
+  ignore (ok (C.add_principal admin ~handle:dave ~kind:Agent ~sponsor:carol ~profile:"dev" ()));
+  Alcotest.(check (option string)) "at creation" (Some "dev")
+    (List.find (fun (x : V1.Principal.t) -> Handle.equal x.handle dave) (ok (C.principals admin))).profile;
+  expect_api 400 (C.add_principal admin ~handle:(Result.get_ok (Handle.of_string "erin")) ~kind:Agent ~profile:"nope" ());
+  expect_api 400 (C.add_principal admin ~handle:(Result.get_ok (Handle.of_string "fred")) ~kind:Human ~profile:"dev" ());
+  (* By the sponsor, among existing profiles; not by others. *)
+  ignore (ok (C.put_profile admin (prof "strict")));
+  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
+  let carol_c = client ~sw ~server carol_token in
+  Alcotest.(check (option string)) "sponsor chooses" (Some "strict") (ok (C.set_profile carol_c dave (Some "strict"))).profile;
+  expect_api 400 (C.set_profile carol_c dave (Some "nope"));
+  expect_api 403 (C.set_profile bob_c dave None);
+  expect_api 403 (C.put_profile carol_c (prof "carols"));
+  (* Not deleted while in use. *)
+  expect_api ~reason:"in_use" 409 (C.delete_profile admin "strict");
+  ignore (ok (C.set_profile admin dave None));
+  ignore (ok (C.delete_profile admin "strict"));
+  Alcotest.(check (list string)) "deleted" [ "dev" ] (List.map (fun (x : V1.Profile.t) -> x.name) (ok (C.profiles admin)))
+
 let test_roles () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -903,6 +948,7 @@ let () =
           Alcotest.test_case "leases and presence" `Quick test_leases;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
+          Alcotest.test_case "profiles" `Quick test_profiles;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;

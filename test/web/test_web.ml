@@ -995,7 +995,7 @@ let test_agents () =
        (fun (r, ms) -> (Id.to_string r, List.map (fun (v : V1.Task_view.t) -> Id.to_string v.task.id) ms))
        (Agents.workstreams (h "agent-1") (tasks @ [ sub ])));
   let principal handle kind sponsor =
-    { V1.Principal.handle = h handle; kind; display_name = ""; sponsor = Option.map h sponsor; disabled = false; server_admin = false }
+    { V1.Principal.handle = h handle; kind; display_name = ""; sponsor = Option.map h sponsor; disabled = false; server_admin = false; profile = None }
   in
   let t =
     Agents.set_tasks
