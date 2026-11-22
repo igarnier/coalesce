@@ -984,6 +984,56 @@ let test_sandboxes_require () =
   Alcotest.(check bool) "no require" true (Yojson.Safe.Util.member "egress" spec = `Null)
 
 
+(* The default permission policy, auto (s35kds6k): in a sandbox whose
+   egress is an allow-list, the agent's tool calls are allowed without a
+   question; in one with open egress (accepted with --allow-open-egress),
+   they are asked of the sponsor. *)
+let test_host_auto_permissions () =
+  let run ~egress ~allow_open =
+    with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+    let base, _, has = fake_host ~tmp () in
+    with_control ~egress ~agent:(base.argv, base.env) @@ fun _fake control ->
+    let spec = { sandbox_config with allow_open_egress = allow_open } in
+    let config =
+      {
+        base with
+        permissions = `Auto;
+        sandboxes = Some { control; spec; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
+        repo = None;
+      }
+    in
+    Eio.Switch.run @@ fun sw ->
+    let stop, stopper = Eio.Promise.create () in
+    run_host ~sw ~client:bob_c config stop;
+    let a = create admin "Paint the shed" ~owner:bob in
+    eventually "the agent's question" (fun () -> has "begin");
+    ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+    let permission_questions () =
+      List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
+    in
+    let r =
+      if egress = "allowlist" then begin
+        eventually "completed without a question" (fun () -> status admin a = "done");
+        (permission_questions (), has "permission selected allow-once")
+      end
+      else begin
+        eventually "asked" (fun () -> permission_questions () = 1);
+        ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+        eventually "completed" (fun () -> status admin a = "done");
+        (permission_questions (), has "permission selected allow-once")
+      end
+    in
+    Eio.Promise.resolve stopper ();
+    r
+  in
+  let q, allowed = run ~egress:"allowlist" ~allow_open:false in
+  Alcotest.(check int) "allow-list: no question" 0 q;
+  Alcotest.(check bool) "allow-list: allowed" true allowed;
+  let q, allowed = run ~egress:"hosts" ~allow_open:true in
+  Alcotest.(check int) "open egress: asked" 1 q;
+  Alcotest.(check bool) "open egress: allowed once answered" true allowed
+
+
 (* Sessions in sandboxes (SPEC §10.4): the host keeps a relay-mode sandbox
    per task and drives its agent over the attach transport. The agent asks
    (a tool call over MCP over ACP, through the relay); while the question
@@ -1507,6 +1557,7 @@ let () =
           Alcotest.test_case "the code in, following main" `Quick test_host_code;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick test_host_restart_in_permission;
+          Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
         ] );
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
     ]

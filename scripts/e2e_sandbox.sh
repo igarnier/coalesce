@@ -136,6 +136,7 @@ start_host() {
   # Its state and its mirror of the repository in the scratch directory too.
   COALESCE_CONFIG=$W/agent.toml XDG_STATE_HOME=$W/state "$COALESCE_BIN" agent host --sandboxes \
     --control "http://127.0.0.1:$PORT_CONTROL" --control-token-file "$W/control/token" "${egress_flag[@]}" \
+    --permissions ask \
     >>"$W/host.log" 2>&1 &
   host_pid=$!
 }

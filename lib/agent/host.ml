@@ -48,9 +48,10 @@ type config = {
   sandboxes : sandboxes option;
   repo : string option;  (** the code repository: a git worktree per task *)
   worktrees : string;  (** where worktrees go *)
-  permissions : [ `Ask | `Allow | `Deny ];
+  permissions : [ `Auto | `Ask | `Allow | `Deny ];
       (** how permission requests are answered: by asking the sponsor on the
-          board, or always allowed, or always rejected *)
+          board, or always allowed, or always rejected; [`Auto]: allowed in
+          a sandbox whose egress is an allow-list, asked otherwise *)
   env : (string * string) list;  (** added to the agent's environment *)
 }
 
@@ -72,6 +73,10 @@ type link = {
           base URL, or not at all *)
   mutable alive : bool;
   root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
+  confined : bool;
+      (** in a sandbox whose egress is an allow-list (abscind's
+          "allowlist"): nothing leaves it but through the host, so its tool
+          calls need no approval under [`Auto] *)
 }
 
 type session = {
@@ -784,20 +789,32 @@ let ask_permission ?task t ~key (p : Acp.permission) =
   let own_tool = String.starts_with ~prefix:"mcp__coalesce__" p.title in
   if own_tool then pick [ "allow_once"; "allow_always" ]
   else
-  match t.config.permissions with
+  (* A request the relay replays as soon as a new host attaches comes
+     before the session is registered again: give it a moment. *)
+  let rec session n =
+    match (Hashtbl.find_opt t.by_sid key, task) with
+    | Some s, _ -> Some s
+    | None, Some _ when n > 0 ->
+        Eio.Time.sleep t.clock 0.5;
+        session (n - 1)
+    | None, _ -> None
+  in
+  let policy =
+    match t.config.permissions with
+    | (`Allow | `Deny | `Ask) as p -> p
+    | `Auto -> (
+        (* In a sandbox with an allow-list, the agent's work stays there
+           until the host exports it: no approval (SPEC §10.4). *)
+        match session 60 with
+        | Some s when s.link.confined ->
+            t.log (Printf.sprintf "%s: allowed (sandbox with an allow-list): %s" (Id.to_string s.task) p.title);
+            `Allow
+        | _ -> `Ask)
+  in
+  match policy with
   | `Allow -> pick [ "allow_once"; "allow_always" ]
   | `Deny -> reject ()
   | `Ask -> (
-      (* A request the relay replays as soon as a new host attaches comes
-         before the session is registered again: give it a moment. *)
-      let rec session n =
-        match (Hashtbl.find_opt t.by_sid key, task) with
-        | Some s, _ -> Some s
-        | None, Some _ when n > 0 ->
-            Eio.Time.sleep t.clock 0.5;
-            session (n - 1)
-        | None, _ -> None
-      in
       match session 60 with
       | None -> reject ()
       | Some s -> (
@@ -1081,7 +1098,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
            (reopening info)
            (describe_mode mcp_mode));
       let link =
-        { conn; acp; load_session = info.load_session; resume_session = info.resume_session; mcp_mode; alive = true; root = None }
+        {
+          conn;
+          acp;
+          load_session = info.load_session;
+          resume_session = info.resume_session;
+          mcp_mode;
+          alive = true;
+          root = None;
+          confined = false;
+        }
       in
       t.link_for <- (fun _ -> Some link)
   | Some sb ->
@@ -1396,6 +1422,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ~sw ~net ~fs ~process_mgr ~clock 
                         mcp_mode;
                         alive = true;
                         root = Some task;
+                        confined = r.egress = "allowlist";
                       }
                     in
                     Hashtbl.replace links task link;

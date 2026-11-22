@@ -1023,7 +1023,7 @@ beyond §9.2.
 
 ### 10.4 Agent host (`coalesce agent host`)
 
-`coalesce agent host (--exec CMD [--repo DIR] [--worktrees DIR] | --sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S]) [--permissions ask|allow|deny]`
+`coalesce agent host (--exec CMD [--repo DIR] [--worktrees DIR] | --sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S]) [--permissions auto|ask|allow|deny]`
 runs one agent process for the caller (or, with `--sandboxes`, one per
 task, each in its sandbox: *Sessions in sandboxes* below) (an agent principal) and drives it
 from the caller's notifications in the selected project. With it, a human
@@ -1108,7 +1108,7 @@ instruction to work on it; questions and answers go through the board
   Merging stays with humans. Without `--repo`, nothing is committed.
 - **Transcript:** the agent's messages are kept as the task artifact
   `transcripts/<session>.md` (the last 256 KiB), updated after each turn.
-- **Permissions** (`--permissions ask|allow|deny`, default `ask`): a
+- **Permissions** (`--permissions auto|ask|allow|deny`, default `auto`): a
   permission request from the agent (`session/request_permission`, for
   tool calls its own allow-list does not cover) becomes, with `ask`, a
   `question` on the session's task, asked of the agent's sponsor, whose
@@ -1122,7 +1122,12 @@ instruction to work on it; questions and answers go through the board
   the host then closes the question with a note (`resolve`), unless the
   reply closed it already. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`
-  and `deny` answer at once. Requests for the coalesce tools themselves
+  and `deny` answer at once. `auto` allows at once in a sandbox whose
+  egress is an allow-list (its record says `allowlist`: nothing leaves it
+  but through the host, which exports only what the task produced, for
+  review, and the model API is reached only with the control plane's
+  credential), and asks otherwise: local agents, and sandboxes with
+  another egress (accepted with `--allow-open-egress`). Requests for the coalesce tools themselves
   (titles starting with `mcp__coalesce__`) are always allowed: the tools
   enforce their own scope.
 - **Restarts:** sessions outlive the host through the task's

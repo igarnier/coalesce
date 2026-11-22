@@ -944,12 +944,14 @@ let agent_cmds =
        and+ permissions =
          Arg.(
            value
-           & opt (enum [ ("ask", `Ask); ("allow", `Allow); ("deny", `Deny) ]) `Ask
+           & opt (enum [ ("auto", `Auto); ("ask", `Ask); ("allow", `Allow); ("deny", `Deny) ]) `Auto
            & info [ "permissions" ] ~docv:"POLICY"
                ~doc:
                  "How to answer the tool calls the agent asks permission for (its own allow-list applies first): \
                   $(b,ask) posts a question with the options as choices on the task, for your sponsor to answer \
-                  on the board; $(b,allow) and $(b,deny) answer at once.")
+                  on the board; $(b,allow) and $(b,deny) answer at once; $(b,auto) (the default) allows them in \
+                  a sandbox whose egress is an allow-list (nothing leaves it but through the host) and asks \
+                  otherwise.")
        in
        run @@ fun () ->
        let p = project c in
