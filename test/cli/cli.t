@@ -411,9 +411,10 @@ credentials; with `--task`, writes are confined to that task's subtree.
 Shutdown
 --------
 
-Stop the server; then it is unreachable (exit code 7).
+Stop the server; then it is unreachable (exit code 7). (Silently: bash, macOS's
+sh, reports the killed job on stderr when waiting for it; dash does not.)
 
-  $ kill $(cat serve.pid) && wait
+  $ { kill $(cat serve.pid) && wait; } 2> /dev/null
   $ coalesce whoami 2> err
   [7]
   $ head -1 err | cut -d: -f1-2
