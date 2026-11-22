@@ -49,6 +49,9 @@ type msg =
   | Set_membership of string * Handle.t * string  (** a role, or "remove" *)
   | Membership_done of string * (unit, Api.error) result
   | Choose_add of Handle.t * string * string  (** principal, project, role *)
+  | Set_projects of (string * V1.Role.t) list
+      (** the caller's projects, once known (they may arrive after the tab
+          opened, e.g. on a reload): their members are fetched *)
   | Add_to of Handle.t * string * string
   | Set_profile of Handle.t * string  (** "" : none *)
   | Profile_set of (V1.Principal.t, Api.error) result
@@ -132,6 +135,9 @@ let update m = function
   | Got_members (p, Ok l) -> ({ m with memberships = (p, l) :: List.remove_assoc p m.memberships }, [])
   | Got_members (_, Error _) -> (m, [])
   | Set_membership (p, h, role) -> update_membership m (p, h, role)
+  | Set_projects projects ->
+      let fresh = List.filter (fun (p, _) -> not (List.mem_assoc p m.projects)) projects in
+      ({ m with projects }, List.map (fun (p, _) -> fetch_members p) fresh)
   | Choose_add (h, proj, role) -> ({ m with add_choice = (h, (proj, role)) :: List.remove_assoc h m.add_choice }, [])
   | Add_to (_, "", _) -> (m, [])
   | Add_to (h, proj, role) -> update_membership { m with add_choice = List.remove_assoc h m.add_choice } (proj, h, role)

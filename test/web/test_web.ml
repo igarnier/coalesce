@@ -1383,6 +1383,11 @@ let test_members () =
   send h (App.Principals_msg (Principals.Set_membership ("demo", carol, "remove")));
   settle h;
   Alcotest.(check bool) "removed from its row" true (List.mem "DELETE /api/v1/projects/demo/members/carol" (log h));
+  (* Opened directly (a reload): the projects arrive after the tab opened,
+     and their memberships are fetched then. *)
+  let h2 = start ~hash:"#/agents/principals" srv in
+  settle h2;
+  Alcotest.(check int) "memberships after a reload" 2 (count (html h2) {|data-project="demo"|});
   (* A new project, from the list. *)
   send h (App.Route_changed Route.Home);
   settle h;

@@ -418,8 +418,16 @@ and update_list m = function
   | Got_whoami (Error e) -> sign_out m ~error:(Api.describe e)
   | Got_projects (Ok ps) ->
       (* The home route waits for the projects (to pick one); the waiting
-         count needs every project. *)
+         count needs every project; the Principals tab shows each
+         principal's memberships in them. *)
       let m = { m with projects = Loaded ps } in
+      let m, principal_cmds =
+        match m.principals with
+        | Some pp ->
+            let pp, cmds = Principals.update pp (Principals.Set_projects (List.map (fun (q : Api.project) -> (q.id, q.role)) ps)) in
+            ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds)
+        | None -> (m, [])
+      in
       let waiting =
         match m.auth with
         | Signed_in me -> List.map (fun (p : Api.project) -> fetch_waiting ~me:me.handle p.id) ps
@@ -427,8 +435,8 @@ and update_list m = function
       in
       if m.route = Route.Home then
         let m, cmds = load m in
-        (m, cmds @ waiting)
-      else (m, waiting)
+        (m, cmds @ waiting @ principal_cmds)
+      else (m, waiting @ principal_cmds)
   | Got_open_count (p, Ok l) ->
       let n = List.length (List.filter (fun (v : V1.Task_view.t) -> not (Eff.is_terminal v.effective_status)) l) in
       ({ m with open_counts = (p, n) :: List.remove_assoc p m.open_counts }, [])
