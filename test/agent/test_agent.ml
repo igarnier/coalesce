@@ -1945,6 +1945,26 @@ let test_attach () =
       | A.Lost why -> Alcotest.(check bool) "a new channel ends it" true (contains why "new channel")
       | A.Exited _ -> Alcotest.fail "expected Lost")
   | Error _ -> Alcotest.fail "the first attach");
+  (* A relay that upgrades and never says hello, every time: not a steady
+     connection however long it lasts; the attach ends within its patience
+     (it waited for ever). *)
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let rec silent () =
+        let flow, _ = accept (fun _ -> Ok ()) in
+        Eio.Fiber.fork_daemon ~sw (fun () ->
+            Eio.Time.sleep clock 5.;
+            (try Eio.Flow.close flow with _ -> ());
+            `Stop_daemon);
+        silent ()
+      in
+      silent ());
+  (match
+     Eio.Time.with_timeout_exn clock 30. (fun () ->
+         A.connect ~patience:3. ~steady:0.2 ~hello_timeout:0.5 ~sw ~net ~clock { config with epoch = 10 })
+   with
+  | Error (A.Lost why) -> Alcotest.(check bool) "keeps dropping" true (contains why "keeps dropping")
+  | Error (A.Exited _) -> Alcotest.fail "expected Lost"
+  | Ok _ -> Alcotest.fail "attached without a hello");
   (* Neither http nor https: refused, nothing sent. *)
   match A.connect ~sw ~net ~clock { config with base = Uri.of_string (Printf.sprintf "ftp://127.0.0.1:%d" port) } with
   | Error (A.Lost why) -> Alcotest.(check bool) "unsupported scheme" true (contains why "unsupported scheme")

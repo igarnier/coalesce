@@ -33,7 +33,10 @@ type t = {
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   log : string -> unit;
   patience : float;
-  steady : float;  (** how long a connection must last to count as one (no backoff after it) *)
+  steady : float;
+      (** how long a connection must last after its hello to count as one
+          (no backoff after it) *)
+  hello_timeout : float;  (** how long the relay has to say hello once upgraded *)
   send_lock : Eio.Mutex.t;
   mutable ws : Websocket.t option;
   mutable host_seq : int;
@@ -105,17 +108,14 @@ let handle_hello t ws hello =
       Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed);
   `Same
 
-(* How long the relay has to say hello once the connection is upgraded. *)
-let hello_timeout = 30.
-
 (* Frames until the connection ends: [`Exit], [`Dropped] (also when no
-   hello comes within [hello_timeout]), or [`New_channel]. *)
+   hello comes within [t.hello_timeout]), or [`New_channel]. *)
 let pump ?(on_hello = ignore) t ws =
   let greeted = ref false in
   let receive () =
     if !greeted then Websocket.receive ws
     else
-      match Eio.Time.with_timeout t.clock hello_timeout (fun () -> Ok (Websocket.receive ws)) with
+      match Eio.Time.with_timeout t.clock t.hello_timeout (fun () -> Ok (Websocket.receive ws)) with
       | Ok r -> r
       | Error `Timeout ->
           t.log "attach: no hello from the relay";
@@ -173,9 +173,15 @@ let run t ~first =
       match (try t.connect () with exn -> Error (0, Printexc.to_string exn)) with
       | Ok (ws, release) -> (
           (* Attached once the hello is in: the channel is known. *)
-          let connected = Eio.Time.now t.clock in
+          (* Steady from its hello only: a connection that never says hello
+             is a quick drop however long it lasted (84jyqfmf §6). *)
+          let greeted = ref None in
           let r =
-            try pump t ws ~on_hello:(fun () -> resolve_first (Ok ())) with
+            try
+              pump t ws ~on_hello:(fun () ->
+                  if !greeted = None then greeted := Some (Eio.Time.now t.clock);
+                  resolve_first (Ok ()))
+            with
             | Eio.Cancel.Cancelled _ as e -> raise e
             | e ->
                 t.log ("attach: " ^ Printexc.to_string e);
@@ -197,7 +203,7 @@ let run t ~first =
                  patience. One that dropped soon (no hello, a relay that
                  fails each time): backing off, within the same patience. *)
               let now = Eio.Time.now t.clock in
-              if now -. connected > t.steady then (
+              if match !greeted with Some at -> now -. at > t.steady | None -> false then (
                 t.log "attach: the connection dropped; attaching again";
                 attempt ~dropped:true ~since:now ~delay:0.2 ())
               else if now -. since > t.patience then (
@@ -235,7 +241,7 @@ let run t ~first =
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds. The connection is kept, and
     reopened, until the channel ends or [sw] does. *)
-let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ~sw ~net ~clock config =
+let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ~sw ~net ~clock config =
   (* The scheme says how: http, or https (TLS, its certificate checked);
      nothing else, and never the token in clear for an https URL
      (84jyqfmf §6). *)
@@ -254,6 +260,7 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ~sw ~net ~clock c
       log;
       patience;
       steady;
+      hello_timeout;
       send_lock = Eio.Mutex.create ();
       ws = None;
       host_seq = 0;
