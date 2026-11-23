@@ -760,40 +760,6 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
   in
   write t ~actor:ctx.actor ~prepare
 
-(** The agent host's fields under their names before the [host.] prefix,
-    renamed (SPEC §10.4, 84jyqfmf §3.1): one revision, by [actor] (the
-    server, at its start), when any task has one; nothing otherwise. A key
-    already present under its new name keeps the new one. *)
-let rename_legacy_host_fields t ~actor =
-  let prepare (snap : snapshot) =
-    let changed =
-      List.filter_map
-        (fun (x : Task.t) ->
-          let fields =
-            List.fold_left
-              (fun m (old, nu) ->
-                match Task.String_map.find_opt old m with
-                | Some v ->
-                    let m = Task.String_map.remove old m in
-                    if Task.String_map.mem nu m then m else Task.String_map.add nu v m
-                | None -> m)
-              x.fields Task.Host.legacy
-          in
-          if Task.String_map.equal String.equal fields x.fields then None else Some { x with fields })
-        (List.map snd (Id.Map.bindings (State.tasks snap.state)))
-    in
-    if changed = [] then Ok None
-    else
-      let state = List.fold_left State.add snap.state changed in
-      Ok
-        (Some
-           ( List.map (fun (x : Task.t) -> (Layout.task_file x.id, Some (Task_file.print x))) changed,
-             state,
-             [],
-             message ~summary:"rename the agent host's fields (host.)" ~op:"migrate" ~actor () ))
-  in
-  write t ~actor ~prepare
-
 (** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
 let put_artifact t ~actor target path content =
   let prepare snap =

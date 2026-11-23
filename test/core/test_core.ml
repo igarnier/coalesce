@@ -338,7 +338,14 @@ let test_review_rules () =
   Alcotest.(check int) "its verdicts gone" 0 (List.length g.verdicts);
   Alcotest.(check bool) "host fields dropped" false (Task.awaits_merge g);
   Alcotest.(check (option string)) "the user's kept" (Some "kept") (Task.String_map.find_opt "mine" g.fields);
-  assert_valid moved
+  assert_valid moved;
+  (* A steal drops them too. *)
+  let st6 = build [ create ~owner:agent "h" ] in
+  let st6 = apply ~actor:agent st6 (Op.Claim { task = id "h"; steal = false }) in
+  let st6 = apply ~actor:agent st6 (Op.Edit { task = id "h"; patch = { Op.empty_patch with set_fields = [ (Task.Host.acp_session, "s1") ] } }) in
+  let stolen = apply ~actor:ilias st6 (Op.Claim { task = id "h"; steal = true }) in
+  Alcotest.(check bool) "stolen: host fields dropped" true
+    (Task.String_map.is_empty (Task.Host.only (State.get stolen (id "h")).fields))
 
 let test_claim () =
   let claim ?(steal = false) name = Op.Claim { task = id name; steal } in

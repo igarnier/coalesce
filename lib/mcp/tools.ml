@@ -169,7 +169,7 @@ let max_artifact = 1024 * 1024
 (** The fields the agent host keeps on a task (SPEC §10.4, the host.
     fields): its record, which its agent must not forge (the server lets
     the owner write them, and the agent acts as the owner). The names
-    before the prefix too. *)
+    before the prefix too, only for sessions that still know them. *)
 let host_field k = Task.Host.is_key k || List.mem_assoc k Task.Host.legacy
 
 (** What a review session may use (SPEC §10.4, Reviews): read, say, and give

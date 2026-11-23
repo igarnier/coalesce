@@ -564,6 +564,13 @@ validated like any other write. This is the only way to un-cancel a task.
 - **Within a version, changes are additive only:** new endpoints, new
   optional request fields, new response fields, new values of enumerations
   marked *extensible* below. Nothing is removed, renamed or retyped.
+  One exception, made before any client but this repository's own used
+  them (84jyqfmf §3.1): the agent host's fields left a task's `fields` for
+  a `host` object of their own (§10.4). They are read there, keys without
+  the `host.` prefix, and written by the task's owner as ordinary fields
+  with the prefix (`PATCH …/tasks/{id} {"fields": {"host.pr": "…"}}`,
+  `null` to remove one). A client that
+  sends back the `fields` it read leaves them untouched.
 - **Clients must ignore unknown response fields** and handle unknown values
   of extensible enumerations (e.g. show them verbatim).
 - A breaking change creates `/api/v2`. The server keeps serving `v1`
@@ -1676,8 +1683,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     refuses them;
   - the agent's `edit` tool refuses them (and their names before the
     prefix);
-  - the server renames the names before the prefix (`pr`, `export`, …) when
-    it opens a store, in one revision.
+  - the names before the prefix (`pr`, `export`, …) were renamed once in
+    the live stores at the upgrade (2026-11-23); they are ordinary field
+    names now, which only the agent's edit tool still refuses (for
+    sessions that learned them before).
 
   The merging, on each look at a pull request:
   - **open, its task in review with every reviewer approving:** the host

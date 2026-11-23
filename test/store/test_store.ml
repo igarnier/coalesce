@@ -354,20 +354,21 @@ let test_push_hook () =
   | Error (Store.Bad_request _) -> ()
   | _ -> Alcotest.fail "an invalid UTF-8 entry posted"
 
-(* The host's fields under their names before the host. prefix are
-   renamed once, in one revision; then nothing (84jyqfmf §3.1). *)
-let test_rename_host_fields () =
+(* Leaving's reassignment changes the owner as Assign does (84jyqfmf
+   §3.1): a task in review withdrawn, its verdicts and the host's fields
+   (its merge gate) gone. *)
+let test_leave_reassignment () =
   with_store @@ fun store ->
-  let _ = create store "aaaaaaaa" "A" in
-  let _ = apply store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with set_fields = [ ("pr", "u"); ("export", "s"); ("mine", "m") ] } }) in
-  let before = head store in
-  (match Store.rename_legacy_host_fields store ~actor:ilias with Ok _ -> () | Error e -> Alcotest.failf "%a" Store.pp_error e);
+  let _ = create store "aaaaaaaa" "A" ~owner:bob in
+  let _ = apply store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
+  let _ = apply ~actor:bob store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with set_fields = [ (Task.Host.pr, "u") ] } }) in
+  let _ = apply ~actor:bob store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
+  Alcotest.(check bool) "in review" true ((State.get (Store.snapshot store).state (id "aaaaaaaa")).status = In_review);
+  ignore (ok (Store.leave store ~ctx:(ctx ()) ~reassign_to:ilias bob));
   let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
-  Alcotest.(check (list (pair string string))) "renamed" [ ("host.export", "s"); ("host.pr", "u"); ("mine", "m") ] (Task.String_map.bindings a.fields);
-  Alcotest.(check bool) "one revision" true (head store <> before);
-  let after = head store in
-  (match Store.rename_legacy_host_fields store ~actor:ilias with Ok _ -> () | Error e -> Alcotest.failf "%a" Store.pp_error e);
-  Alcotest.(check string) "then nothing" after (head store)
+  Alcotest.(check bool) "withdrawn" true (a.status = In_progress);
+  Alcotest.(check bool) "no gate" false (Task.awaits_merge a);
+  Alcotest.(check string) "its new owner" "ilias" (Handle.to_string a.owner)
 
 (* Stores created without the hook get it when the server opens them. *)
 let test_hook_install () =
@@ -452,7 +453,7 @@ let () =
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
-          Alcotest.test_case "the host's fields renamed" `Quick test_rename_host_fields;
+          Alcotest.test_case "leaving: the owner changed as by assign" `Quick test_leave_reassignment;
           Alcotest.test_case "hook installation" `Quick test_hook_install;
           Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers;
           Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims ] );

@@ -129,7 +129,10 @@ module Host = struct
   let sandbox = "host.sandbox"
   let sandbox_problems = "host.sandbox.problems"
 
-  (** The names before the prefix, renamed by the server at its start. *)
+  (** The names before the prefix (renamed once in the live stores at the
+      upgrade, 2026-11-23): only the agent's edit tool still refuses them,
+      for sessions that learned them earlier. Elsewhere they are ordinary
+      field names. *)
   let legacy =
     [
       ("pr", pr);
