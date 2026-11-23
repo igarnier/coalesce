@@ -1785,6 +1785,111 @@ let test_host_restart_after_complete () =
   Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
   Eio.Promise.resolve stopper2 ()
 
+(* The Exporter on its own (SPEC §10.4, Code), over its context: the real
+   server, the fake control plane, a real mirror; no host. Two exports of
+   one workstream at once push its work once (the second finds it pushed);
+   a submitted round with nothing to push is withdrawn, its agent told. *)
+let test_exporter () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module E = Coalesce_agent.Exporter in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let exports = ref 0 in
+  let gate, open_gate = Eio.Promise.create () in
+  with_control ~export_gate:(exports, gate) ~workspaces @@ fun fake control ->
+  let env = env () in
+  let labels = Coalesce_agent.Attach_links.sandbox_labels ~project:"demo" ~me:bob in
+  (* A workstream's sandbox, running, its workspace on coalesce/<task>
+     over main, with [commits] of the agent's. *)
+  let sandbox task ~commits =
+    let key = "demo/" ^ Id.to_string task in
+    let id = "abscind-demo-" ^ Id.to_string task in
+    let spec = `Assoc [ ("labels", `Assoc (List.map (fun (k, v) -> (k, `String v)) (labels task))) ] in
+    fake.sandboxes <- (key, (spec, [ ("id", `String id); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
+    let dir = Filename.concat workspaces id in
+    sh (Printf.sprintf "git clone -q %s %s && git -C %s update-ref refs/remotes/upstream/main origin/main && git -C %s checkout -q -b coalesce/%s"
+          (q origin) (q dir) (q dir) (q dir) (Id.to_string task));
+    for i = 1 to commits do
+      sh (Printf.sprintf "cd %s && echo %d > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m c%d" (q dir) i i)
+    done
+  in
+  let git args =
+    let out = Filename.temp_file "git" "" in
+    if Sys.command (String.concat " " ("git" :: List.map q args) ^ " > " ^ q out ^ " 2>&1") = 0 then
+      Ok (In_channel.with_open_bin out In_channel.input_all)
+    else Error (In_channel.with_open_bin out In_channel.input_all)
+  in
+  let code =
+    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" with
+    | Ok c -> c
+    | Error e -> Alcotest.failf "mirror: %s" e
+  in
+  let told = ref [] in
+  let ctx : E.ctx =
+    {
+      client = bob_c;
+      project = "demo";
+      server = "http://coalesce.test";
+      me = bob;
+      control;
+      fs = (Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t);
+      clock = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t);
+      forge = None;
+      code = (fun () -> Some code);
+      labels;
+      views =
+        (fun () ->
+          List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)));
+      feedback = (fun v text -> told := (v.task.id, text) :: !told);
+      log = (if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else ignore);
+    }
+  in
+  let ex = E.create ctx in
+  (* 1. Done, two commits: two exports at once, the first held. *)
+  let a = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  sandbox a ~commits:2;
+  Eio.Switch.run (fun sw ->
+      let first = Eio.Fiber.fork_promise ~sw (fun () -> E.export_root ex a) in
+      let second = Eio.Fiber.fork_promise ~sw (fun () -> E.export_root ex a) in
+      eventually "the first export asked" (fun () -> !exports >= 1);
+      Eio.Time.sleep (clock ()) 1.;
+      Alcotest.(check int) "one at a time" 1 !exports;
+      Eio.Promise.resolve open_gate ();
+      ignore (Eio.Promise.await_exn first);
+      ignore (Eio.Promise.await_exn second));
+  Alcotest.(check int) "exported once" 1 !exports;
+  Alcotest.(check bool) "recorded" true (Task.String_map.mem "host.export" (task admin a).task.fields);
+  Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
+  Alcotest.(check bool) "on the repository" true
+    (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string a)) = 0);
+  Alcotest.(check bool) "nobody told" true (!told = []);
+  (* 2. Submitted for review, nothing to push: withdrawn, its agent told. *)
+  ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
+  let b = create admin "Fix the gate" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" b ~steal:false));
+  ignore (ok (C.complete bob_c "demo" b ~force:false ()));
+  Alcotest.(check string) "in review" "in_review" (status admin b);
+  sandbox b ~commits:0;
+  E.export_root ex b;
+  Alcotest.(check string) "withdrawn" "in_progress" (status admin b);
+  let v = task admin b in
+  Alcotest.(check (option string)) "its round marked" (Some (string_of_int v.task.round))
+    (Task.String_map.find_opt "host.export_round" v.task.fields);
+  Alcotest.(check (option string)) "nothing to push" (Some "none") (Task.String_map.find_opt "host.export" v.task.fields);
+  Alcotest.(check bool) "said" true (entries_with admin b ~sub:"No work to push" <> []);
+  (match !told with
+  | [ (id, text) ] ->
+      Alcotest.(check bool) "its agent told" true (Id.equal id b && contains text "could not be pushed")
+  | l -> Alcotest.failf "%d told" (List.length l))
+
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
    held) does not start a session (the link is not handed out yet); once
@@ -2416,6 +2521,7 @@ let () =
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
+          Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
           Alcotest.test_case "reviews by an agent" `Quick test_host_review;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
