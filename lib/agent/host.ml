@@ -1264,14 +1264,20 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       let stale_turn_in r =
         Hashtbl.fold (fun _ (task, p, _) acc -> acc || ((not (Eio.Promise.is_resolved p)) && Id.equal (root_of task) r)) t.stale false
       in
-      (* A turn runs in the workstream of [root]: one of its sessions in a
-         turn (this run's or an earlier one's), or an earlier run's turn of
-         one of its tasks still awaited. The one question for the
-         reconciler (no suspension mid-turn), [running], and the exports
-         (none while the agent works). *)
-      let turn_in_workstream root =
-        Sessions.exists sessions (fun s -> s.link.root = Some root && Sessions.in_turn s) || stale_turn_in root
-      in
+      (* Two questions, on purpose (coalesce-a2's review of 9668aed):
+
+         [may_be_in_turn]: for not suspending or removing a sandbox (the
+         reconciler, [running]). A wrong "idle" kills an agent mid-turn, a
+         wrong "busy" only keeps a sandbox: conservative, it counts an
+         earlier run's turn still awaited too.
+
+         [in_turn_here]: for exporting. A wrong "idle" is harmless (the
+         control plane answers turn_in_progress), a wrong "busy" blocks the
+         work: only this run's sessions in a turn. An earlier run's turn
+         that nothing resolves (its task no longer in progress, nothing
+         attaching) must not hold a round back for ever. *)
+      let in_turn_here root = Sessions.exists sessions (fun s -> s.link.root = Some root && Sessions.in_turn s) in
+      let may_be_in_turn root = in_turn_here root || stale_turn_in root in
       let wake = Eio.Stream.create 1 in
       (t.poke <- fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
       (* Whether the project has code to push: known once the mirror is set
@@ -1284,7 +1290,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
              it forks its event streams. *)
           Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
-              turn_in_workstream r)
+              may_be_in_turn r)
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~code:(fun () -> !has_code ())
             ~wake ~sw ~clock ~client
@@ -1334,7 +1340,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           match List.assoc_opt task (Sandbox.workstreams ~me:me.handle (views ())) with
           | Some members ->
               let busy =
-                turn_in_workstream task
+                may_be_in_turn task
               in
               Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
           (* A review it owes (SPEC §10.4, Reviews). *)
@@ -1471,7 +1477,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     vs
                 in
                 let in_turn =
-                  turn_in_workstream root
+                  in_turn_here root
                 in
                 if left && not in_turn then export_root root)
               (Sandbox.workstreams ~me:me.handle vs);
@@ -1506,7 +1512,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                              && (not (List.exists (Id.equal id) open_roots))
                              && Sandbox.unexported_under ~me:me.handle vs id ->
                           let in_turn =
-                            turn_in_workstream id
+                            in_turn_here id
                           in
                           if not in_turn then export_root id
                       | _ -> ())
