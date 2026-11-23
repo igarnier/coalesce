@@ -25,7 +25,7 @@ let describe ~latest_entry (n : Notification.t) =
   let quote =
     match (n.kind, field "task", field "author") with
     | ("message_posted" | "mentioned" | "replied" | "closed" | "asked"), Some task, Some author -> (
-        match latest_entry (Id.of_string_exn task) author with
+        match Option.bind (Result.to_option (Id.of_string task)) (fun task -> latest_entry task author) with
         | Some (e : Entry.t) -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" author (Entry.kind_to_string e.kind) e.body
         | None -> "")
     | "task_edited", Some task, _ -> Printf.sprintf "\n\nRe-read it with the context tool (task %s)." task

@@ -1,7 +1,7 @@
 (* The agent host's state across its runs, per task (SPEC §10.4, Sessions in
    sandboxes): the session its agent holds, a prompt in flight and what it
    delivers, the permission question last asked, the tools' server's name.
-   Kept in a file with sandboxes; in memory only otherwise. *)
+   Kept in a file with sandboxes; not kept otherwise. *)
 
 open Coalesce_core
 
