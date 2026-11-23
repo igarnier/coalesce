@@ -1391,6 +1391,12 @@ created in relay mode (`"mode": "relay"` in its spec): ACP's JSON-RPC
 messages over the control plane's WebSocket
 `GET /v1/sandboxes/<id>/attach?epoch=N[&after=S&channel=C]` (bearer
 token), one frame per text message.
+The control plane's URL is `http` or `https` (TLS, the certificate
+checked against the system's CA certificates and the host's name; a host
+that is not a name is refused): for its API and for Attach alike. No
+other scheme is used, and the token is never sent in clear to an `https`
+URL. A channel that ends, even before its first hello, ends the attach,
+and an ACP request made after the agent is gone fails at once.
 
 - **Frames from the relay:** `{"hello": {"channel", "lastHostSeq"}}`
   first, then `{"seq", "msg"}` numbered from 1 within the channel (one

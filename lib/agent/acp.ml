@@ -47,6 +47,9 @@ type t = {
       (** an MCP message for the client's server [server] (MCP over ACP):
           the MCP reply, if any *)
   log : string -> unit;
+  mutable ended : exn option;
+      (** the reader ended (the agent is gone): what any request made from
+          now on fails with at once (84jyqfmf §6) *)
   models : (string, string * string) Hashtbl.t;
       (** per session, its model option (ACP Session Config Options,
           category "model"): its config id and current value, as the agent
@@ -76,10 +79,20 @@ let request ?(on_id = ignore) t meth params =
   t.next_id <- n + 1;
   let id = match t.id_prefix with Some p -> `String (Printf.sprintf "%s:%d" p n) | None -> `Int n in
   on_id id;
-  let p, r = Eio.Promise.create () in
-  Hashtbl.replace t.pending (Yojson.Safe.to_string id) r;
-  send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("method", `String meth); ("params", params) ]);
-  match Eio.Promise.await p with Ok j -> j | Error e -> raise e
+  match t.ended with
+  | Some e -> raise e
+  | None -> (
+      let key = Yojson.Safe.to_string id in
+      let p, r = Eio.Promise.create () in
+      Hashtbl.replace t.pending key r;
+      (* A failure to send (the agent's pipe closed: EPIPE; a closed
+         channel) is the agent being gone, as callers handle it. *)
+      (try send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("method", `String meth); ("params", params) ]) with
+      | Eio.Cancel.Cancelled _ as e -> raise e
+      | e ->
+          Hashtbl.remove t.pending key;
+          raise (Rpc_error { code = -1; message = "sending to the agent: " ^ Printexc.to_string e }));
+      match Eio.Promise.await p with Ok j -> j | Error e -> raise e)
 
 let notify t meth params =
   send t (`Assoc [ ("jsonrpc", `String "2.0"); ("method", `String meth); ("params", params) ])
@@ -233,6 +246,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
       mcp_active = Hashtbl.create 8;
       on_stale;
       log;
+      ended = None;
       models = Hashtbl.create 4;
     }
   in
@@ -244,8 +258,13 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
             loop ()
         | None -> ()
       in
-      loop ();
+      (* However the reader ends (the channel closed, or failed), the
+         requests waiting, and any made later, fail. *)
+      (try loop () with
+      | Eio.Cancel.Cancelled _ as e -> raise e
+      | e -> log ("reading from the agent: " ^ Printexc.to_string e));
       let e = Rpc_error { code = -1; message = "the agent exited" } in
+      t.ended <- Some e;
       Hashtbl.iter (fun _ r -> Eio.Promise.resolve r (Error e)) t.pending;
       Hashtbl.reset t.pending;
       `Stop_daemon);

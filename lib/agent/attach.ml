@@ -156,7 +156,13 @@ let run t ~first =
       match (try t.connect () with exn -> Error (0, Printexc.to_string exn)) with
       | Ok (ws, release) -> (
           (* Attached once the hello is in: the channel is known. *)
-          let r = pump t ws ~on_hello:(fun () -> resolve_first (Ok ())) in
+          let r =
+            try pump t ws ~on_hello:(fun () -> resolve_first (Ok ())) with
+            | Eio.Cancel.Cancelled _ as e -> raise e
+            | e ->
+                t.log ("attach: " ^ Printexc.to_string e);
+                `Dropped
+          in
           t.ws <- None;
           Websocket.close ws;
           release ();
@@ -183,15 +189,26 @@ let run t ~first =
                 Eio.Time.sleep t.clock delay;
                 attempt ~dropped ~since ~delay:(Float.min 5.0 (delay *. 2.)) ()))
   in
-  attempt ~since:(Eio.Time.now t.clock) ~delay:0.2 ()
+  attempt ~since:(Eio.Time.now t.clock) ~delay:0.2 ();
+  (* Ended (the channel exited, even before its first hello): whoever
+     waits for the first attach is told, never left waiting (84jyqfmf §6). *)
+  match Eio.Promise.peek (fst t.ending) with Some e -> resolve_first (Error e) | None -> ()
 
 (** Attach to [config.sandbox], returning once attached: [Error] when
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds. The connection is kept, and
     reopened, until the channel ends or [sw] does. *)
 let connect ?(log = ignore) ?(patience = 120.) ~sw ~net ~clock config =
+  (* The scheme says how: http, or https (TLS, its certificate checked);
+     nothing else, and never the token in clear for an https URL
+     (84jyqfmf §6). *)
+  match Uri.scheme config.base with
+  | (Some s) when s <> "http" && s <> "https" -> Error (Lost (Printf.sprintf "attach: unsupported scheme %s (http or https)" s))
+  | scheme ->
+  let tls = scheme = Some "https" in
   let host = Option.value (Uri.host config.base) ~default:"127.0.0.1" in
-  let port = Option.value (Uri.port config.base) ~default:80 in
+  let port = Option.value (Uri.port config.base) ~default:(if tls then 443 else 80) in
+  let wrap = if tls then Some (Coalesce_forge.Github.https ()) else None in
   let rec t =
     {
       config;
@@ -212,13 +229,25 @@ let connect ?(log = ignore) ?(patience = 120.) ~sw ~net ~clock config =
     match Eio.Net.getaddrinfo_stream ~service:(string_of_int port) net host with
     | [] -> Error (0, "cannot resolve " ^ host)
     | addr :: _ ->
-        let flow = Eio.Net.connect ~sw net addr in
-        let r =
+        let raw = Eio.Net.connect ~sw net addr in
+        let release () = try Eio.Flow.close raw with _ -> () in
+        (* Whatever fails from here, the connection is closed (no
+           descriptor left per failed handshake). *)
+        match
+          let flow =
+            match wrap with
+            | Some w -> (w config.base raw :> [ `Flow | `R | `W ] Eio.Resource.t)
+            | None -> (raw :> [ `Flow | `R | `W ] Eio.Resource.t)
+          in
           Websocket.connect flow ~host:(Printf.sprintf "%s:%d" host port) ~resource:(resource t)
             ~headers:[ ("Authorization", "Bearer " ^ config.token) ]
-        in
-        let release () = try Eio.Flow.close flow with _ -> () in
-        match r with
+        with
+        | exception (Eio.Cancel.Cancelled _ as e) ->
+            release ();
+            raise e
+        | exception e ->
+            release ();
+            Error (0, Printexc.to_string e)
         | Error e ->
             release ();
             Error e

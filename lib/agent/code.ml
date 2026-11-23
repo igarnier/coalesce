@@ -11,14 +11,21 @@ type t = {
   url : string;
   branch : string;  (** the project's base branch *)
   tmp : string;  (** where bundles are written *)
+  lock : Eio.Mutex.t;
+      (** one operation on the mirror at a time: a pruning fetch must not
+          run between a receive's fetch and its push (84jyqfmf §6) *)
 }
+
+(* The operations the host calls hold [lock]; what they call inside
+   ([tip], [bundle], [git]) does not take it again. *)
+let locked t f = Eio.Mutex.use_ro t.lock f
 
 let ( let* ) = Result.bind
 let git t args = t.git ("-C" :: t.dir :: args)
 
 (** The mirror in [dir], created if needed, its remote set to [url]. *)
 let mirror ~git ~dir ~url ~branch =
-  let t = { git; dir; url; branch; tmp = Filename.dirname dir } in
+  let t = { git; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create () } in
   let* () =
     if Sys.file_exists dir then Result.map ignore (git [ "-C"; dir; "remote"; "set-url"; "origin"; url ])
     else
@@ -28,7 +35,7 @@ let mirror ~git ~dir ~url ~branch =
   Ok t
 
 (** Fetch every branch of the repository into the mirror (same names). *)
-let fetch t = Result.map ignore (git t [ "fetch"; "--quiet"; "--prune"; "origin"; "+refs/heads/*:refs/heads/*" ])
+let fetch t = locked t @@ fun () -> Result.map ignore (git t [ "fetch"; "--quiet"; "--prune"; "origin"; "+refs/heads/*:refs/heads/*" ])
 
 (** The tip of [branch] (default: the base branch) in the mirror. *)
 let tip ?branch t =
@@ -59,6 +66,7 @@ let bundle t ?since () =
     upstream refs ([None]: no repository yet, which the first import creates
     on branch [start]). *)
 let seed t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~start =
+  locked t @@ fun () ->
   let since = Option.bind upstream (List.assoc_opt t.branch) in
   let* file = bundle t ?since () in
   match file with
@@ -77,6 +85,7 @@ let seed t ~(import : branch:string -> ?start:string -> string -> (unit, string)
     beside it, to compare. Once, when the sandbox is new ([upstream] is
     [None]); then nothing. *)
 let seed_review t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~branch ~start =
+  locked t @@ fun () ->
   match upstream with
   | Some _ -> Ok `Up_to_date
   | None ->
@@ -106,6 +115,7 @@ let seed_review t ~(import : branch:string -> ?start:string -> string -> (unit, 
     (not forced either). The branch's new tip, and how many commits it has
     over the base branch. *)
 let receive t ~ref_ file =
+  locked t @@ fun () ->
   let full = "refs/heads/" ^ ref_ in
   let* _ = Result.map_error (fun e -> "the bundle does not check out: " ^ e) (git t [ "bundle"; "verify"; "--quiet"; file ]) in
   let* heads = git t [ "bundle"; "list-heads"; file ] in

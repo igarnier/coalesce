@@ -108,7 +108,8 @@ type control = { http : Cohttp_eio.Client.t; sw : Eio.Switch.t; base : string; t
 
 let control ~sw ~net ~base ~token =
   let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
-  { http = Cohttp_eio.Client.make ~https:None net; sw; base; token }
+  (* https as the forge does it (the system's CA certificates). *)
+  { http = Cohttp_eio.Client.make ~https:(Some (Coalesce_forge.Github.https ())) net; sw; base; token }
 
 (* [path] is already encoded. *)
 let request c meth ?body path =

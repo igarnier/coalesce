@@ -404,7 +404,11 @@ let run_session t s =
     let on_id id = set_state t s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
     | stop -> t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop)
-    | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message));
+    | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message)
+    | exception (Eio.Cancel.Cancelled _ as e) ->
+        Hashtbl.remove t.busy s.task;
+        raise e
+    | exception e -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e)));
     Hashtbl.remove t.busy s.task;
     set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     save_transcript t s;
@@ -510,7 +514,12 @@ let register t link task sid ~transcript =
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
-      run_session t s;
+      (* A session's failure ends that session, not the host (84jyqfmf §2.7). *)
+      (try run_session t s with
+      | Eio.Cancel.Cancelled _ as e -> raise e
+      | e ->
+          Hashtbl.remove t.busy s.task;
+          t.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e)));
       `Stop_daemon);
   s
 
@@ -1092,6 +1101,19 @@ let random_hex = Secret.hex
     ends. *)
 exception Lease_lost of string
 
+(* A background loop of the host, kept going: an exception in it (a
+   transport failure, a bug) is logged and the loop starts again (each
+   begins with a wait); only cancellation and a lost lease stop it
+   (84jyqfmf §2.7). *)
+let rec forever ?(pause = ignore) log what f =
+  match f () with
+  | v -> v
+  | exception ((Eio.Cancel.Cancelled _ | Lease_lost _) as e) -> raise e
+  | exception e ->
+      log (Printf.sprintf "%s: %s (going on)" what (Printexc.to_string e));
+      pause ();
+      forever ~pause log what f
+
 let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
@@ -1293,13 +1315,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       Eio.Fiber.fork_daemon ~sw (fun () ->
           (* By workstream root: a session of the workstream in a turn, or open. *)
           let on_root r f = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some r && f s)) sessions false in
-          Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
-            ~busy:(fun r ->
-              on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
-            ~attached:(fun r -> on_root r (fun _ -> true))
-            ~wake ~sw ~clock ~client
-            ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
-            ~control:sb.control spec;
+          forever ~pause:(fun () -> Eio.Time.sleep clock 5.) log "sandboxes" (fun () ->
+              Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
+                ~busy:(fun r ->
+                  on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
+                ~attached:(fun r -> on_root r (fun _ -> true))
+                ~wake ~sw ~clock ~client
+                ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
+                ~control:sb.control spec);
           `Stop_daemon);
       (* Higher than any earlier host's: milliseconds. *)
       let epoch = int_of_float (Unix.gettimeofday () *. 1000.) in
@@ -1966,7 +1989,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
               (Sandbox.reviewing ~me:me.handle (views ()));
             loop ()
           in
-          loop ());
+          forever log "the follow loop" loop);
       (* The base branch moving: the live sandboxes follow (only their
          upstream refs; the agent's work is never touched). *)
       Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -1981,7 +2004,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
               (Hashtbl.copy links);
             follow ()
           in
-          follow ());
+          forever log "following main" follow);
       let attach task =
         match running task with
         | None -> None
@@ -2160,7 +2183,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 | _ -> ()));
             watch ()
           in
-          watch ()))
+          forever log "watching the profile" watch))
     config.profile;
   (* Sessions of an earlier run: the tasks this principal has in progress
      with a recorded session. *)
@@ -2193,7 +2216,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         List.iter (fun id -> Option.iter (handle t) (Hashtbl.find_opt t.in_flight id)) (List.rev ids);
         retry ()
       in
-      retry ());
+      forever t.log "the retry loop" retry);
   let rec loop backoff =
     match C.inbox ~project:config.project ~wait:60 client with
     | Error (C.Api { status = 401; _ } as e) ->

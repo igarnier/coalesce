@@ -1822,9 +1822,50 @@ let test_attach () =
   (match refuse {|{"error":"the sandbox is exited","sandbox":{"state":"exited","exitStatus":{"exitCode":0}}}|} with
   | Error (A.Exited status) -> Alcotest.(check string) "exited" {|{"exitCode":0}|} (s status)
   | _ -> Alcotest.fail "expected Exited");
-  match refuse {|{"error":"epoch 6 is stale: 7 has attached","sandbox":{"state":"running"}}|} with
+  (match refuse {|{"error":"epoch 6 is stale: 7 has attached","sandbox":{"state":"running"}}|} with
   | Error (A.Lost why) -> Alcotest.(check bool) "stale" true (String.length why > 0)
-  | _ -> Alcotest.fail "expected Lost"
+  | _ -> Alcotest.fail "expected Lost");
+  (* The channel exits before its first hello: connect returns, it does
+     not wait for ever (84jyqfmf §6). *)
+  Eio.Fiber.fork ~sw (fun () ->
+      let flow, ws = accept (fun _ -> Ok ()) in
+      let ws = Option.get ws in
+      W.send_text ws (s (`Assoc [ ("exit", `Assoc [ ("status", `Assoc [ ("exitCode", `Int 0) ]) ]) ]));
+      W.close ws;
+      Eio.Time.sleep clock 0.1;
+      Eio.Flow.close flow);
+  (match Eio.Time.with_timeout_exn clock 10. (fun () -> A.connect ~sw ~net ~clock { config with epoch = 8 }) with
+  | Error (A.Exited _) -> ()
+  | Error (A.Lost why) -> Alcotest.failf "expected Exited, got Lost %s" why
+  | Ok _ -> Alcotest.fail "expected an ending");
+  (* Neither http nor https: refused, nothing sent. *)
+  match A.connect ~sw ~net ~clock { config with base = Uri.of_string (Printf.sprintf "ftp://127.0.0.1:%d" port) } with
+  | Error (A.Lost why) -> Alcotest.(check bool) "unsupported scheme" true (contains why "unsupported scheme")
+  | _ -> Alcotest.fail "expected a refusal"
+
+(* An ACP request made after the agent is gone fails at once (84jyqfmf
+   §6): the channel ends right after the first message, as an agent that
+   says hello and exits; initialize, then another request, both fail. *)
+let test_acp_after_end () =
+  Eio.Switch.run @@ fun sw ->
+  let clock = clock () in
+  let ended = ref false in
+  let t =
+    Coalesce_agent.Acp.over ~sw
+      ~send:(fun _ -> if !ended then failwith "closed")
+      ~receive:(fun () -> ended := true; None)
+      ~on_update:(fun ~session:_ _ -> ())
+      ~on_permission:(fun ~session:_ _ -> None)
+      ~log:ignore ()
+  in
+  Eio.Fiber.yield ();
+  let fails what f =
+    match Eio.Time.with_timeout_exn clock 5. f with
+    | _ -> Alcotest.failf "%s: expected a failure" what
+    | exception Coalesce_agent.Acp.Rpc_error _ -> ()
+  in
+  fails "initialize" (fun () -> ignore (Coalesce_agent.Acp.initialize t));
+  fails "a later request" (fun () -> ignore (Coalesce_agent.Acp.new_session t ~cwd:"/"))
 
 (* MCP over ACP (the RFD): the requestId is the inner MCP id; the answer is
    a successful ACP response carrying the MCP outcome, MCP errors included;
@@ -1993,7 +2034,7 @@ let () =
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
-      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
+      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

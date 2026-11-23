@@ -20,10 +20,12 @@ let https () =
   in
   let config = match Tls.Config.client ~authenticator () with Ok c -> c | Error (`Msg m) -> failwith ("TLS: " ^ m) in
   fun uri raw ->
-    let host =
-      Option.bind (Uri.host uri) (fun h -> Result.to_option (Result.bind (Domain_name.of_string h) Domain_name.host))
-    in
-    Tls_eio.client_of_flow config ?host raw
+    (* The certificate is checked against the host's name: without one
+       that parses (an IP address, a malformed name), no connection, rather
+       than a certificate accepted for any name (84jyqfmf §6). *)
+    match Option.bind (Uri.host uri) (fun h -> Result.to_option (Result.bind (Domain_name.of_string h) Domain_name.host)) with
+    | Some host -> Tls_eio.client_of_flow config ~host raw
+    | None -> failwith (Printf.sprintf "TLS: %s is not a host name: its certificate cannot be checked" (Option.value (Uri.host uri) ~default:"(none)"))
 
 (* ---------- Requests ---------- *)
 
@@ -78,6 +80,10 @@ let call c meth ?body path =
   | exception (Unix.Unix_error _ as e) -> Error (Other ("GitHub unreachable: " ^ Printexc.to_string e))
   | exception Failure m -> Error (Other ("GitHub: " ^ m))
   | exception (Tls_eio.Tls_failure _ as e) -> Error (Other ("GitHub: TLS: " ^ Printexc.to_string e))
+  (* Anything else (End_of_file, a TLS alert, …): an error of this call,
+     never an exception out of the host's loops (84jyqfmf §2.7, §6). *)
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+  | exception e -> Error (Other ("GitHub: " ^ Printexc.to_string e))
   | resp, text -> (
       let status = Http.Status.to_int (Http.Response.status resp) in
       let header k = Http.Header.get (Http.Response.headers resp) k in
