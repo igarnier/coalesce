@@ -189,15 +189,15 @@ let test_roundtrip () =
 
 let test_entry () =
   let e =
-    { Entry.author = h "bob"; at = ts "2026-11-11T15:37:00Z"; kind = Message; body = "Hello @ilias\n\n```\ncode\n```"; choices = []; resolves = false }
+    Entry.stored ~author:(h "bob") ~at:(ts "2026-11-11T15:37:00Z") ~kind:Message ~choices:[] ~resolves:false "Hello @ilias\n\n```\ncode\n```"
   in
   (match Entry_file.parse (Entry_file.print e) with
   | Ok e' -> Alcotest.(check bool) "entry round trip" true (e = e')
   | Error err -> Alcotest.fail err);
-  (match Entry_file.parse (Entry_file.print { e with resolves = true }) with
+  (match Entry_file.parse (Entry_file.print (Entry.stored ~author:e.author ~at:e.at ~kind:e.kind ~choices:e.choices ~resolves:true e.body)) with
   | Ok e' -> Alcotest.(check bool) "resolves round trip" true e'.resolves
   | Error err -> Alcotest.fail err);
-  let q = { e with kind = Question; choices = [ "Allow"; "Deny \"for now\"" ] } in
+  let q = Entry.stored ~author:e.author ~at:e.at ~kind:Question ~choices:[ "Allow"; "Deny \"for now\"" ] ~resolves:false e.body in
   (match Entry_file.parse (Entry_file.print q) with
   | Ok q' -> Alcotest.(check (list string)) "choices round trip" q.choices q'.choices
   | Error err -> Alcotest.fail err);

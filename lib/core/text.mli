@@ -20,16 +20,3 @@ val normalize_body : string -> string
 
 (** Canonical form of one-line text (titles): trimmed. *)
 val normalize_line : string -> string
-
-(** {1 Scanning helpers} for the parsers of handles, dates and timestamps. *)
-
-val is_digit : char -> bool
-val is_lower : char -> bool
-
-(** [all_digits s off n]: the [n] characters of [s] from [off] are digits. *)
-val all_digits : string -> int -> int -> bool
-
-(** [int_at s off n]: the number those characters write. *)
-val int_at : string -> int -> int -> int
-
-val is_blank_line : string -> bool

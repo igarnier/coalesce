@@ -107,6 +107,17 @@ let line_mentions l acc =
   in
   scan 0 acc
 
+let make ~author ~at ~kind ?(choices = []) ?(resolves = false) body =
+  let body = Text.normalize_body body in
+  if body = "" then Error "empty entry"
+  else if not (Text.is_valid_utf8 body && List.for_all Text.is_valid_utf8 choices) then Error "the entry is not valid UTF-8"
+  else
+    match check_choices kind choices with
+    | Error e -> Error e
+    | Ok () -> Ok { author; at; kind; body; choices; resolves }
+
+let stored ~author ~at ~kind ~choices ~resolves body = { author; at; kind; body = Text.normalize_body body; choices; resolves }
+
 (** Handles mentioned as [@handle] in a markdown body, outside code: code
     spans (backtick runs), fenced code blocks (``` or ~~~) and indented
     code blocks (four spaces, not continuing a paragraph). Code spans

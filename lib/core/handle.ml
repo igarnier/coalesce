@@ -6,7 +6,7 @@ let of_string s =
   let n = String.length s in
   if n < 2 || n > 32 then
     Error (Printf.sprintf "invalid handle %S: expected 2 to 32 characters" s)
-  else if not (Text.is_lower s.[0]) then
+  else if not (Scan.is_lower s.[0]) then
     Error (Printf.sprintf "invalid handle %S: must start with a lowercase letter" s)
   else if not (String.for_all is_handle_char s) then
     Error

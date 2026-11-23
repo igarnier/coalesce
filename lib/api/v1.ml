@@ -286,14 +286,11 @@ module Entry_json = struct
         ]
 
   let of_json j : Entry.t =
-    {
-      author = J.req "author" J.get_handle j;
-      at = J.req "at" J.get_timestamp j;
-      kind = J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j;
-      body = J.req "body" J.get_string j;
-      choices = J.list_field "choices" J.get_string j;
-      resolves = Option.value ~default:false (J.opt_field "resolves" J.get_bool j);
-    }
+    Entry.stored ~author:(J.req "author" J.get_handle j) ~at:(J.req "at" J.get_timestamp j)
+      ~kind:(J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j)
+      ~choices:(J.list_field "choices" J.get_string j)
+      ~resolves:(Option.value ~default:false (J.opt_field "resolves" J.get_bool j))
+      (J.req "body" J.get_string j)
 end
 
 module Timeline = struct

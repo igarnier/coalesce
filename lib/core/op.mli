@@ -23,7 +23,9 @@ type create = {
   acceptance : string option;
   watchers : Handle.Set.t;
   fields : string Task.String_map.t;
-  reviewers : Handle.Set.t option;  (** [None]: the project's default (the server's) *)
+  reviewers : Handle.Set.t option;
+      (** [None]: the server's default, its parent's, or the project's at the
+          top level (a7fbb3f9) *)
 }
 
 val create :

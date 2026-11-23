@@ -7,7 +7,9 @@ val kind_of_string : string -> (kind, string) result
 
 type target = Task of Id.t | Project
 
-type t = {
+(** Read and matched freely; built only by {!make} (a new entry, checked)
+    or {!stored} (one read back as written). *)
+type t = private {
   author : Handle.t;
   at : Timestamp.t;
   kind : kind;
@@ -15,6 +17,17 @@ type t = {
   choices : string list;  (** a question's suggested answers (SPEC §5.1); [] otherwise *)
   resolves : bool;  (** closes the task's open question (SPEC §5.1) *)
 }
+
+(** A new entry: its body normalized ({!Text.normalize_body}), non-empty,
+    valid UTF-8, its choices too and well-formed ({!check_choices}): the
+    one way the server and its tools build one (84jyqfmf §3.2). *)
+val make :
+  author:Handle.t -> at:Timestamp.t -> kind:kind -> ?choices:string list -> ?resolves:bool -> string -> (t, string) result
+
+(** An entry as stored or served, read back as written (its body
+    normalized): for the decoders of the store's files and of the API. *)
+val stored :
+  author:Handle.t -> at:Timestamp.t -> kind:kind -> choices:string list -> resolves:bool -> string -> t
 
 val max_choices : int
 

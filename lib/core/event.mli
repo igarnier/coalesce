@@ -21,8 +21,10 @@ type kind =
       (** a question on [task] waits on the recipient, who neither follows
           the task nor was mentioned (e.g. routed to the project's admins) *)
   | Review_requested of { task : Id.t; round : int }
-      (** [task] was submitted for review, round [round]. Verdicts come with a
-          message (the review route posts it), which tells the owner. *)
+      (** Your review of [task] is asked, round [round]: it was submitted
+          (all its reviewers), or you were added as its reviewer while it is
+          in review. A verdict comes with a message in the same revision,
+          which tells the owner. *)
 
 type t = { kind : kind; recipients : Handle.Set.t }
 
@@ -35,7 +37,8 @@ val pp : Format.formatter -> t -> unit
 (** Events for the transition from [before] to [after], with the
     [entries] the revision added. [actor] is the principal who made the
     change (the commit author), if known; it receives none of its own
-    events. [sponsor h] is the sponsor of [h] when [h] is an agent: it also
+    events, except [task_ready] (SPEC §6.2: a task of its own it made
+    ready). [sponsor h] is the sponsor of [h] when [h] is an agent: it also
     receives [task_done] for the agent's tasks (SPEC §6.2). Core knows no
     principals; the server provides it. *)
 val diff :
@@ -46,8 +49,16 @@ val diff :
   State.t ->
   t list
 
-(** Events caused by posting an entry. Only messages (and questions)
-    notify. A message by an agent also notifies its sponsor ([sponsor], as
-    for [diff]), on a task or on the project log, unless the sponsor is
+(** Events caused by posting an entry; [st] must be the state {i after} the
+    entry's revision (a question's [waiting] is read from it). Only messages
+    and questions notify:
+    - [mentioned] to the principals it mentions;
+    - [message_posted] to the task's owner and watchers, and its ancestors'
+      watchers, unless mentioned (on the project log, to no one but an
+      agent author's sponsor);
+    - [asked] to those a question waits on who neither follow the task nor
+      were mentioned (e.g. routed to the project's admins).
+    A message by an agent also notifies its sponsor ([sponsor], as for
+    [diff]), on a task or on the project log, unless the sponsor is
     mentioned (SPEC §6.2). *)
 val of_entry : ?sponsor:(Handle.t -> Handle.t option) -> State.t -> Entry.target -> Entry.t -> t list

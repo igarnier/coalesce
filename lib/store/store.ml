@@ -558,6 +558,11 @@ let task_files t (snap : snapshot) id =
 (** Apply a task operation (SPEC §4). [if_match] is an etag check on the
     operation's subject (§8.3). Returns the revisions produced: those pulled
     from the branch first, then the operation's own (absent for a no-op). *)
+(* Who answers for an author (an agent): as set by the server, or its
+   sponsor. *)
+let answerers_of t =
+  match t.answerers with Some f -> f | None -> fun h -> Handle.Set.of_list (Option.to_list (t.sponsor h))
+
 (** Apply [op]; with [say], a message by the actor on its task in the same
     revision (a verdict's, SPEC §3.2: one operation, one revision, 84jyqfmf
     §3.3), with the effect a message has on the task's open question. *)
@@ -568,9 +573,9 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
     match if_match with
     | Some expected when Some expected <> etag ->
         Error (Precondition_failed { task = subject; expected; actual = etag })
-    (* The message, checked as a posted entry is (84jyqfmf §3.2). *)
-    | _ when (match say with Some b -> not (Text.is_valid_utf8 b) | None -> false) ->
-        Error (Bad_request "the entry is not valid UTF-8")
+    (* The message, checked as a posted entry is (Entry.make). *)
+    | _ when (match say with Some b -> Result.is_error (Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message b) | None -> false) ->
+        Error (Bad_request "the verdict's message is not a valid entry (empty, or not valid UTF-8)")
     | _ -> (
         match Op.apply ctx snap.state op with
         | Error e -> Error (Op_error e)
@@ -595,9 +600,7 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
             let said, state, writes =
               match say with
               | Some body when State.mem state subject ->
-                  let entry =
-                    { Entry.author = ctx.actor; at = ctx.now; kind = Entry.Message; body = Text.normalize_body body; choices = []; resolves = false }
-                  in
+                  let entry = Result.get_ok (Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message body) in
                   let target = Entry.Task subject in
                   let dir = Layout.entries_dir target in
                   let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
@@ -605,7 +608,7 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
                   let task = State.get state subject in
                   let closed = Eff.is_terminal (State.eff state subject) in
                   let state, writes =
-                    match Question.waiting_after ~sponsor:t.sponsor ?answerers:t.answerers ~closed task entry with
+                    match Question.waiting_after ~answerers:(answerers_of t) ~closed task entry with
                     | Ok w when not (Task.equal_waiting w task.waiting) ->
                         let task = { task with waiting = w } in
                         ( State.add state task,
@@ -633,18 +636,14 @@ let target_name = function Entry.Project -> "project" | Entry.Task id -> Id.to_s
 
 (** Append an entry to a task's or the project's log (SPEC §5.1). *)
 let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
-  let body = Text.normalize_body body in
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
-    else if body = "" then Error (Bad_request "empty entry")
-    (* Served inside the task's timeline: one invalid entry would make the
-       whole answer unparsable for a strict client (84jyqfmf §3.2). *)
-    else if not (Text.is_valid_utf8 body && List.for_all Text.is_valid_utf8 choices) then
-      Error (Bad_request "the entry is not valid UTF-8")
-    else if Result.is_error (Entry.check_choices kind choices) then
-      Error (Bad_request (Result.get_error (Entry.check_choices kind choices)))
     else
-      let entry = { Entry.author = actor; at = now; kind; body; choices; resolves } in
+      (* Checked by Entry.make: normalized, non-empty, valid UTF-8 (served
+         inside the task's timeline: 84jyqfmf §3.2), choices well-formed. *)
+      match Entry.make ~author:actor ~at:now ~kind ~choices ~resolves body with
+      | Error e -> Error (Bad_request e)
+      | Ok entry ->
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =
@@ -655,7 +654,7 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
         | Entry.Task id -> (
             let task = State.get snap.state id in
             let closed = Eff.is_terminal (State.eff snap.state id) in
-            match Question.waiting_after ~sponsor:t.sponsor ?answerers:t.answerers ~closed task entry with
+            match Question.waiting_after ~answerers:(answerers_of t) ~closed task entry with
             | Error (`Bad e) -> Error (Bad_request e)
             | Error (`Question_open by) -> Error (Question_open by)
             (* A question waits only on principals who can answer it:
@@ -786,14 +785,8 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
                   (fun ((x : Task.t), said) ->
                     let target = Entry.Task x.id in
                     let entry =
-                      {
-                        Entry.author = ctx.actor;
-                        at = ctx.now;
-                        kind = Entry.Note;
-                        body = Printf.sprintf "**%s left the project** (or may no longer work on it): %s." hs (String.concat "; " said);
-                        choices = [];
-                        resolves = false;
-                      }
+                      Entry.stored ~author:ctx.actor ~at:ctx.now ~kind:Entry.Note ~choices:[] ~resolves:false
+                        (Printf.sprintf "**%s left the project** (or may no longer work on it): %s." hs (String.concat "; " said))
                     in
                     let dir = Layout.entries_dir target in
                     let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in

@@ -3,4 +3,5 @@
 
 (library
  (name coalesce_core)
- (public_name coalesce.core))
+ (public_name coalesce.core)
+ (private_modules scan invariants))

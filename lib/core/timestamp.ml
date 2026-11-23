@@ -3,7 +3,7 @@ type t = string
 let error s = Error (Printf.sprintf "invalid timestamp %S: expected YYYY-MM-DDTHH:MM:SSZ" s)
 
 let of_string s =
-  let open Text in
+  let open Scan in
   if
     String.length s = 20
     && s.[4] = '-' && s.[7] = '-' && s.[10] = 'T' && s.[13] = ':' && s.[16] = ':'

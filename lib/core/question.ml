@@ -46,9 +46,8 @@ let ask ~answerers t (e : Entry.t) =
       - a [message] by the asker passes the turn back to them;
       - a [question] by anyone else is refused: one question at a time;
       - anything else leaves it as it is. *)
-let waiting_after ?(sponsor = fun _ -> None) ?answerers ?(closed = false) (t : Task.t) (e : Entry.t) :
+let waiting_after ~answerers ?(closed = false) (t : Task.t) (e : Entry.t) :
     (Task.waiting option, [ `Bad of string | `Question_open of Handle.t ]) result =
-  let answerers = match answerers with Some f -> f | None -> fun h -> Handle.Set.of_list (Option.to_list (sponsor h)) in
   let current = if closed then None else t.waiting in
   match current with
   | None ->

@@ -13,7 +13,7 @@ let valid_ymd ~year ~month ~day =
   && day <= days_in_month ~year ~month
 
 let of_string s =
-  let open Text in
+  let open Scan in
   if
     String.length s = 10
     && s.[4] = '-' && s.[7] = '-'

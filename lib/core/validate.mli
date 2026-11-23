@@ -1,6 +1,6 @@
 (** Store invariants I1–I10 and warnings W1–W4 (SPEC §3.6). *)
 
-type violation =
+type violation = Invariants.violation =
   | Malformed of { task : Id.t; field : string; reason : string }  (** I1 *)
   | Dangling_parent of { task : Id.t; parent : Id.t }  (** I2 *)
   | Dangling_dep of { task : Id.t; prereq : Id.t }  (** I2 *)
@@ -15,7 +15,7 @@ type violation =
   | Review_state of { task : Id.t; reason : string }  (** I9 *)
   | Bad_cancelled_via of { task : Id.t; via : Id.t }  (** I10 *)
 
-type warning =
+type warning = Invariants.warning =
   | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)
   | Done_with_unsatisfied of { task : Id.t; prereqs : Id.t list }  (** W2 *)
   | Not_member of { task : Id.t; field : string; handle : Handle.t }  (** W3 *)
@@ -30,10 +30,8 @@ val code : violation -> string
 val pp_violation : Format.formatter -> violation -> unit
 val pp_warning : Format.formatter -> warning -> unit
 
-(** Invariant violations. [cycles:false] skips the constraint-graph check
-    (I4), which is only needed when parent or dependency edges, or the set
-    of leaves, changed. *)
-val violations : ?cycles:bool -> State.t -> violation list
+(** Invariant violations, all of them. *)
+val violations : State.t -> violation list
 
 (** Warnings W1–W4. [known_principal] (W1): the server's principals;
     [is_member] (W3): membership of the project as the operations see it.

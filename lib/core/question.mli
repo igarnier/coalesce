@@ -15,7 +15,8 @@ val choice : Task.waiting -> string -> string option
 
     - No open question: a [question] opens one, waiting on the principals
       it mentions; otherwise on those who answer for its author when it is
-      an agent ([answerers], by default its [sponsor]); otherwise on the
+      an agent ([answerers]: its sponsor, or its project's admins when the
+      sponsor cannot answer there); otherwise on the
       task's owner. Never on its author.
     - An open question:
       - an entry that [resolves] closes it, if its author asked it, is one
@@ -28,8 +29,7 @@ val choice : Task.waiting -> string -> string option
       - a [question] by anyone else is refused: one question at a time;
       - anything else leaves it as it is. *)
 val waiting_after :
-  ?sponsor:(Handle.t -> Handle.t option) ->
-  ?answerers:(Handle.t -> Handle.Set.t) ->
+  answerers:(Handle.t -> Handle.Set.t) ->
   ?closed:bool ->
   Task.t ->
   Entry.t ->

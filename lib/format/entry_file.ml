@@ -28,7 +28,7 @@ let parse src =
             (opt t "resolves" (fun k -> function Otoml.TomlBoolean b -> b | _ -> Toml_in.fail "%s: expected a boolean" k))
         in
         finish t;
-        { Entry.author; at; kind; body = Text.normalize_body body; choices; resolves }
+        Entry.stored ~author ~at ~kind ~choices ~resolves body
       with
       | e -> Ok e
       | exception Toml_in.Error e -> Error e)

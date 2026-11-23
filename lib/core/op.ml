@@ -23,7 +23,9 @@ type create = {
   acceptance : string option;
   watchers : Handle.Set.t;
   fields : string Task.String_map.t;
-  reviewers : Handle.Set.t option;  (** [None]: the project's default (the server's) *)
+  reviewers : Handle.Set.t option;
+      (** [None]: the server's default, its parent's, or the project's at the
+          top level (a7fbb3f9) *)
 }
 
 let create ~id ~title ~description ?owner ?parent ?(depends_on = Id.Set.empty) ?priority
@@ -546,6 +548,8 @@ let apply ctx st op =
   let* tx = run ctx st op in
   if is_noop tx.change then Ok (st, no_change)
   else
-    match Validate.violations ~cycles:(may_create_cycle op) tx.st with
+    match (* [cycles:false] skips the constraint-graph check (I4), only needed
+       when parent or dependency edges, or the set of leaves, changed. *)
+    Invariants.violations ~cycles:(may_create_cycle op) tx.st with
     | [] -> Ok (tx.st, tx.change)
     | vs -> Error (Invariant vs)
