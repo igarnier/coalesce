@@ -28,7 +28,7 @@ type link = {
 
 (** A session on one of its own tasks, or reviewing someone else's (SPEC
     §10.4, Reviews: the review tools only). *)
-type kind = Own | Review
+type kind = Own | Review | Answer
 
 (** Where a session's agent is: between turns; in a turn this host started,
     delivering those notifications; in a turn an earlier run of the host

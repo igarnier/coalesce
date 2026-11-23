@@ -176,6 +176,14 @@ let host_field k = Task.Host.is_key k || List.mem_assoc k Task.Host.legacy
     its verdict; nothing that changes the task it reviews. *)
 let review_tools = [ "context"; "list"; "get_artifact"; "list_artifacts"; "project_log"; "post"; "review" ]
 
+(** What an answer session may use (SPEC §10.4, Questions on others'
+    tasks): read and say; not even a verdict. *)
+let answer_tools = List.filter (fun n -> n <> "review") review_tools
+
+(** Whose session the tools serve: its own task's, a review's, or an
+    answer's on another's task. *)
+type mode = [ `Own | `Review | `Answer ]
+
 let surface cfg : Mcp.tool list Operations.offer Operations.t =
   let tool name description ?required props call =
     {
@@ -717,10 +725,11 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
   }
 
 (** The tools, in the order of the operations; for a review session, only
-    {!review_tools}. *)
-let tools ?(review = false) cfg =
+    {!review_tools}; for an answer session, only {!answer_tools}. *)
+let tools ?(mode : mode = `Own) cfg =
   List.filter
-    (fun (t : Mcp.tool) -> (not review) || List.mem t.name review_tools)
+    (fun (t : Mcp.tool) ->
+      match mode with `Own -> true | `Review -> List.mem t.name review_tools | `Answer -> List.mem t.name answer_tools)
     (List.concat (Operations.offered (surface cfg)))
 
 (** What the client tells its model about these tools (MCP server
@@ -742,4 +751,4 @@ let instructions cfg =
     (C.task_url cfg.client cfg.project example |> fun u -> String.sub u 0 (String.length u - 8) ^ "<id>")
     (link cfg example)
 
-let server ?(name = "coalesce") ?review cfg = Mcp.make ~instructions:(instructions cfg) ~name ~version:"1" (tools ?review cfg)
+let server ?(name = "coalesce") ?mode cfg = Mcp.make ~instructions:(instructions cfg) ~name ~version:"1" (tools ?mode cfg)

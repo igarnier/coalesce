@@ -205,7 +205,11 @@ let test_more_tools () =
   (* A review session's tools (§2.4): read, post, review; nothing else. *)
   Alcotest.(check (list string)) "review tools"
     [ "review"; "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]
-    (List.map (fun (t : Mcp.tool) -> t.name) (Tools.server ~review:true cfg).tools);
+    (List.map (fun (t : Mcp.tool) -> t.name) (Tools.server ~mode:`Review cfg).tools);
+  (* An answer session's (7rda5b1p): read and post; not even a verdict. *)
+  Alcotest.(check (list string)) "answer tools"
+    [ "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]
+    (List.map (fun (t : Mcp.tool) -> t.name) (Tools.server ~mode:`Answer cfg).tools);
   (* cancel: below the session's task, with a reason; not its own task. *)
   ignore (expect_ok "cancel" (Printf.sprintf {|{"task":"%s","reason":"A tarp will do."}|} (s roof)));
   Alcotest.(check string) "cancelled" "cancelled" (Eff.to_string (view roof).effective_status);
