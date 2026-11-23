@@ -357,6 +357,51 @@ let test_review_rules () =
   Alcotest.(check bool) "stolen: host fields dropped" true
     (Task.String_map.is_empty (Task.Host.only (State.get stolen (id "h")).fields))
 
+(* Leaving (SPEC §1.3), in core (Op.leave): who takes what, and the
+   notes. *)
+let test_leave () =
+  let reviewers name l = Op.Edit { task = id name; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list l) } } in
+  let complete name = Op.Complete { task = id name; force = false; reason = None } in
+  let leave ?reassign_to ?(keep_tasks = false) st h = Op.leave (ctx ()) st ?reassign_to ~keep_tasks h in
+  let notes_of l name = match List.find_opt (fun ((x : Task.t), _) -> Id.equal x.id (id name)) l with Some (_, n) -> n | None -> [] in
+  (* Open tasks and no one named: refused, listing them. *)
+  let st = build [ create ~owner:bob "a"; create "b" ] in
+  (match leave st bob with
+  | Error (`Holds_tasks [ x ]) -> Alcotest.(check string) "its task" (Id.to_string (id "a")) (Id.to_string x)
+  | _ -> Alcotest.fail "expected Holds_tasks");
+  (* Kept (disabled before anyone was named): its own still, said so. *)
+  (match leave ~keep_tasks:true st bob with
+  | Ok (st', changed) ->
+      Alcotest.(check string) "kept" "bob" (Handle.to_string (State.get st' (id "a")).owner);
+      Alcotest.(check bool) "said" true (List.exists (fun n -> n = "its owner can no longer work on it: assign it to someone") (notes_of changed "a"))
+  | Error _ -> Alcotest.fail "keep_tasks refused");
+  (* Reassigned: a task in review is withdrawn, as by assign. *)
+  let st = build [ create ~owner:bob "r"; reviewers "r" [ ilias ] ] in
+  let st = apply ~actor:bob st (complete "r") in
+  check_status st "r" In_review;
+  (match leave ~reassign_to:agent st bob with
+  | Ok (st', changed) ->
+      Alcotest.(check string) "its new owner" "agent-1" (Handle.to_string (State.get st' (id "r")).owner);
+      check_status st' "r" In_progress;
+      Alcotest.(check bool) "said" true (List.mem "the task is now in_progress" (notes_of changed "r"))
+  | Error _ -> Alcotest.fail "reassignment refused");
+  (* A reviewer leaving a task the others approved: done. *)
+  let st = build [ create ~owner:agent "v"; reviewers "v" [ ilias; bob ] ] in
+  let st = apply ~actor:agent st (complete "v") in
+  let st = apply ~actor:ilias st (Op.Review { task = id "v"; approve = true }) in
+  (match leave st bob with
+  | Ok (st', _) -> check_status st' "v" Done
+  | Error _ -> Alcotest.fail "a reviewer's leaving refused");
+  (* A question waiting only on the leaver: back to its asker. *)
+  let st = build [ create "q" ] in
+  let q = State.get st (id "q") in
+  let st = State.add st { q with waiting = Some { Task.on = Handle.Set.singleton bob; by = ilias; since = now; turn = Task.On; choices = [] } } in
+  match leave st bob with
+  | Ok (st', _) ->
+      Alcotest.(check bool) "its asker's turn" true
+        (match (State.get st' (id "q")).waiting with Some w -> w.turn = Task.By | None -> false)
+  | Error _ -> Alcotest.fail "leaving refused"
+
 let test_claim () =
   let claim ?(steal = false) name = Op.Claim { task = id name; steal } in
   let owner st name = Handle.to_string (State.get st (id name)).owner in
@@ -881,6 +926,7 @@ let () =
           Alcotest.test_case "complete" `Quick test_complete;
           Alcotest.test_case "ownership" `Quick test_ownership;
           Alcotest.test_case "claim" `Quick test_claim;
+          Alcotest.test_case "leave" `Quick test_leave;
           Alcotest.test_case "review" `Quick test_review;
           Alcotest.test_case "review rules (84jyqfmf)" `Quick test_review_rules;
           Alcotest.test_case "cancel subtree" `Quick test_cancel_subtree;

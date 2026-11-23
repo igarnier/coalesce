@@ -22,6 +22,7 @@ type project = {
 }
 
 type t = {
+  dd : Datadir.t;  (** where it is saved (not in the file) *)
   mutable principals : Principal.t Handle.Map.t;
   mutable tokens : token list;
   mutable passwords : string Handle.Map.t;  (** argon2id PHC strings (Password) *)
@@ -29,7 +30,7 @@ type t = {
   mutable profiles : Profile.t list;  (** agent profiles (§9.2), by name *)
 }
 
-let empty () = { principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = []; profiles = [] }
+let empty dd = { dd; principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = []; profiles = [] }
 
 (* ---------- JSON ---------- *)
 
@@ -91,8 +92,9 @@ let to_json (r : t) =
         "profiles" @: list Profile.to_json r.profiles;
       ]
 
-let of_json j =
+let of_json dd j =
   {
+    dd;
     principals =
       J.list_field "principals" Principal.of_json j
       |> List.fold_left (fun m (p : Principal.t) -> Handle.Map.add p.handle p m) Handle.Map.empty;
@@ -112,32 +114,32 @@ let load dd =
   match Datadir.read_file (Datadir.registry_file dd) with
   | None -> None
   | Some s -> (
-      match J.decode of_json s with
+      match J.decode (of_json dd) s with
       | Ok r -> Some r
       | Error e -> failwith (Printf.sprintf "%s: %s" (Datadir.registry_file dd) e))
 
-let save dd r = Datadir.atomic_write (Datadir.registry_file dd) (J.to_pretty_string (to_json r) ^ "\n")
+let save r = Datadir.atomic_write (Datadir.registry_file r.dd) (J.to_pretty_string (to_json r) ^ "\n")
 
 (* ---------- Changes: each one saved ---------- *)
 
-let set_principal dd r (p : Principal.t) =
+let set_principal r (p : Principal.t) =
   r.principals <- Handle.Map.add p.handle p r.principals;
-  save dd r
+  save r
 
-let set_password dd r h encoded =
+let set_password r h encoded =
   r.passwords <- Handle.Map.add h encoded r.passwords;
-  save dd r
+  save r
 
-let set_profile dd r (x : Profile.t) =
+let set_profile r (x : Profile.t) =
   r.profiles <-
     (if List.exists (fun (y : Profile.t) -> y.name = x.name) r.profiles then
        List.map (fun (y : Profile.t) -> if y.name = x.name then x else y) r.profiles
      else r.profiles @ [ x ]);
-  save dd r
+  save r
 
-let remove_profile dd r name =
+let remove_profile r name =
   r.profiles <- List.filter (fun (y : Profile.t) -> y.name <> name) r.profiles;
-  save dd r
+  save r
 
 (* ---------- Tokens ---------- *)
 
@@ -145,21 +147,21 @@ let hash_token token = Digest.BLAKE256.to_hex (Digest.BLAKE256.string token)
 
 (** Create a token for [principal]; returns the token info and the secret,
     which is not stored. *)
-let new_token dd r ~principal ~name ~now ?expires_at () =
+let new_token r ~principal ~name ~now ?expires_at () =
   let secret = "coa_" ^ Datadir.hex (Datadir.random_bytes 32) in
   let t : token =
     { id = Datadir.random_id 8; principal; hash = hash_token secret; name; created_at = now; expires_at }
   in
   r.tokens <- r.tokens @ [ t ];
-  save dd r;
+  save r;
   (t, secret)
 
 (** Revoke [principal]'s token [id]: whether there was one. *)
-let remove_token dd r ~principal ~id =
+let remove_token r ~principal ~id =
   let before = List.length r.tokens in
   r.tokens <- List.filter (fun (tok : token) -> not (tok.id = id && Handle.equal tok.principal principal)) r.tokens;
   let removed = List.length r.tokens < before in
-  if removed then save dd r;
+  if removed then save r;
   removed
 
 let authenticate r ~now secret =
@@ -180,13 +182,13 @@ let token_info (t : token) = { Token_info.id = t.id; name = t.name; created_at =
 
 let find_project r id = List.find_opt (fun (p : project) -> p.id = id) r.projects
 
-let update_project dd r (p : project) =
+let update_project r (p : project) =
   r.projects <- List.map (fun (q : project) -> if q.id = p.id then p else q) r.projects;
-  save dd r
+  save r
 
-let add_project dd r (p : project) =
+let add_project r (p : project) =
   r.projects <- r.projects @ [ p ];
-  save dd r
+  save r
 
 (** The caller's role in a project. Server admins are admins everywhere. *)
 let role _r (principal : Principal.t) (p : project) =

@@ -362,7 +362,7 @@ let test_restart_catch_up () =
   (* While the server is down, bob completes A by pushing to the store. *)
   Eio.Switch.run (fun _ ->
       let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(Filename.concat data "projects/demo/store.git") in
-      let store = Store.open_ git ~branch:"coalesce" in
+      let store = Store.open_ ~principals:Store.anyone git ~branch:"coalesce" in
       let t = State.get (Store.snapshot store).state !a in
       let parent = (Store.snapshot store).commit in
       let tree =

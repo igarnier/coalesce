@@ -304,18 +304,27 @@ let check_push git ~branch updates =
 
 type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list; paths : string list }
 
+(** What the store needs to know of principals, from the server (it knows
+    none itself): given at construction. *)
+type principals = {
+  sponsor : Handle.t -> Handle.t option;  (** an agent's sponsor, for the events that notify sponsors (SPEC §6.2) *)
+  answerers : Handle.t -> Handle.Set.t;  (** whom an agent's questions go to by default (SPEC §5.1) *)
+  can_answer : Handle.t -> bool;  (** may a question wait on them (members and admins, §1.3) *)
+}
+
+(* For tests and read-only tools: no sponsors, anyone may answer. *)
+let anyone = { sponsor = (fun _ -> None); answerers = (fun _ -> Handle.Set.empty); can_answer = (fun _ -> true) }
+
 type t = {
   git : Git.t;
   branch : string;
   mutex : Eio.Mutex.t;
   rs : Random.State.t;
   mutable snap : snapshot;
-  mutable sponsor : Handle.t -> Handle.t option;  (** see [set_sponsor] *)
-  mutable answerers : (Handle.t -> Handle.Set.t) option;  (** see [set_answerers] *)
+  principals : principals;
   mutable carried : revision list;
       (** revisions pulled by a write that then failed: returned by the next
           write or sync, so that their events are not lost (84jyqfmf §3.4) *)
-  mutable can_answer : Handle.t -> bool;  (** see [set_can_answer] *)
 }
 
 exception Invalid_store of string
@@ -330,18 +339,18 @@ let now () =
     ~minute:tm.tm_min ~second:(min tm.tm_sec 59)
   |> Result.get_ok
 
-let open_ git ~branch =
+let open_ ~principals git ~branch =
   match Git.rev_parse git (Git.branch_ref branch) with
   | None -> raise (Invalid_store (Printf.sprintf "branch %s does not exist" branch))
   | Some head -> (
       match load_snapshot git head with
       | Ok snap ->
-          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None); answerers = None; carried = []; can_answer = (fun _ -> true) }
+          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; principals; carried = [] }
       | Error e -> raise (Invalid_store e))
 
 (** Create a bare repository holding an empty project. With [hook_exe],
     install the pre-receive hook running that coalesce executable. *)
-let init ?hook_exe mgr ~git_dir ~branch (project : Project_file.t) ~actor =
+let init ?hook_exe ~principals mgr ~git_dir ~branch (project : Project_file.t) ~actor =
   let git = Git.init_bare mgr ~git_dir ~branch in
   Option.iter (fun exe -> install_hook git ~exe ~branch) hook_exe;
   let date = Timestamp.to_string (now ()) in
@@ -357,31 +366,17 @@ let init ?hook_exe mgr ~git_dir ~branch (project : Project_file.t) ~actor =
   (match Git.update_ref git ~ref_:(Git.branch_ref branch) ~old:None ~new_:commit with
   | Ok () -> ()
   | Error `Conflict -> raise (Invalid_store "branch already exists"));
-  open_ git ~branch
+  open_ ~principals git ~branch
 
 (* ---------- Events ---------- *)
 
 (** Events of one revision; notification ids are [<commit>-<index>].
     [paths] are the files the commit changed (added, modified or deleted). *)
-(** Who sponsors an agent, for the events that notify sponsors (SPEC §6.2).
-    The store knows no principals: the server sets this when it opens a
-    store. Default: nobody. *)
-let set_sponsor t f = t.sponsor <- f
-
-(** Whom an agent's questions go to by default (SPEC §5.1): its sponsor,
-    or others when its sponsor cannot answer. Default: the sponsor. *)
-let set_answerers t f = t.answerers <- Some f
-
-(** Who may answer a question (SPEC §1.3, §5.1): the project's members and
-    admins; a question asked of anyone else is refused. Set by the server,
-    like [set_sponsor]. Default: everyone. *)
-let set_can_answer t f = t.can_answer <- f
-
 let events_of_step t ~actor before after added =
-  Event.diff ~sponsor:t.sponsor
+  Event.diff ~sponsor:t.principals.sponsor
     ~entries:(List.map (fun { target; entry } -> (target, entry)) added)
     ~actor before.state after.state
-  @ List.concat_map (fun { target; entry } -> Event.of_entry ~sponsor:t.sponsor after.state target entry) added
+  @ List.concat_map (fun { target; entry } -> Event.of_entry ~sponsor:t.principals.sponsor after.state target entry) added
 
 let actor_of_commit git commit =
   Result.to_option (Handle.of_string (Git.author_name git commit))
@@ -473,7 +468,8 @@ let pp_error ppf = function
 let max_attempts = 5
 
 (* Number of lost compare-and-swap races, for tests and monitoring. *)
-let retries = ref 0
+let retry_count = ref 0
+let retries () = !retry_count
 
 (* Commit [changes] on top of the current snapshot, retrying [prepare] on a
    lost race. [prepare] computes, from a fresh snapshot, the file changes,
@@ -501,7 +497,7 @@ let write t ~actor ~prepare =
               in
               match Git.update_ref t.git ~ref_:(ref_ t) ~old:(Some snap.commit) ~new_:commit with
               | Error `Conflict ->
-                  retries := !retries + 1;
+                  retry_count := !retry_count + 1;
                   attempt (n + 1)
               | Ok () ->
                   (* Etags of rewritten task files. *)
@@ -560,8 +556,7 @@ let task_files t (snap : snapshot) id =
     from the branch first, then the operation's own (absent for a no-op). *)
 (* Who answers for an author (an agent): as set by the server, or its
    sponsor. *)
-let answerers_of t =
-  match t.answerers with Some f -> f | None -> fun h -> Handle.Set.of_list (Option.to_list (t.sponsor h))
+let answerers_of t = t.principals.answerers
 
 (** Apply [op]; with [say], a message by the actor on its task in the same
     revision (a verdict's, SPEC §3.2: one operation, one revision, 84jyqfmf
@@ -659,8 +654,8 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
             | Error (`Question_open by) -> Error (Question_open by)
             (* A question waits only on principals who can answer it:
                not viewers, nor handles that are no principal at all. *)
-            | Ok (Some w) when kind = Entry.Question && not (Handle.Set.for_all t.can_answer w.on) ->
-                let cannot = List.filter (fun h -> not (t.can_answer h)) (Handle.Set.elements w.on) in
+            | Ok (Some w) when kind = Entry.Question && not (Handle.Set.for_all t.principals.can_answer w.on) ->
+                let cannot = List.filter (fun h -> not (t.principals.can_answer h)) (Handle.Set.elements w.on) in
                 Error
                   (Bad_request
                      (Printf.sprintf "%s cannot answer a question here (not a member of the project): ask a member"

@@ -1471,7 +1471,8 @@ let admin_cmds =
        Eio_main.run @@ fun env ->
        let dd = Coalesce_server.Datadir.v data in
        let git = Coalesce_store.Git.v (Eio.Stdenv.process_mgr env) ~git_dir:(Coalesce_server.Datadir.store_dir dd pid) in
-       let store = Coalesce_store.Store.open_ git ~branch:"coalesce" in
+       (* Read-only: no principals needed. *)
+       let store = Coalesce_store.Store.open_ ~principals:Coalesce_store.Store.anyone git ~branch:"coalesce" in
        let snap = Coalesce_store.Store.snapshot store in
        (* The warnings too (W1–W4, without the registry: membership and known
           principals are the server's): said, not failing. *)

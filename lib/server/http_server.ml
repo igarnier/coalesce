@@ -56,11 +56,11 @@ let make_app ?session_ttl ?secure_cookies env dd ~hook_exe =
   in
   let mgr = Eio.Stdenv.process_mgr env and clock = Eio.Stdenv.clock env in
   App.create ?session_ttl ?secure_cookies ~dd ~registry
-    ~init_store:(fun ~git_dir project ~actor -> Store.init ~hook_exe mgr ~git_dir ~branch:"coalesce" project ~actor)
-    ~open_store:(fun ~git_dir ~branch ->
+    ~init_store:(fun ~principals ~git_dir project ~actor -> Store.init ~hook_exe ~principals mgr ~git_dir ~branch:"coalesce" project ~actor)
+    ~open_store:(fun ~principals ~git_dir ~branch ->
       let git = Git.v mgr ~git_dir in
       Store.install_hook git ~exe:hook_exe ~branch;
-      Store.open_ git ~branch)
+      Store.open_ ~principals git ~branch)
     ~timeout:(fun secs f -> ignore (Eio.Time.with_timeout clock secs (fun () -> f (); Ok ())))
     ()
 
@@ -108,12 +108,12 @@ let admin_init ~data ~handle ~display_name =
   Datadir.lock dd;
   Fun.protect ~finally:(fun () -> Datadir.unlock dd) @@ fun () ->
   if Registry.load dd <> None then failwith (data ^ " is already initialized");
-  let r = Registry.empty () in
+  let r = Registry.empty dd in
   let p =
     { V1.Principal.handle; kind = Human; display_name; sponsor = None; disabled = false; server_admin = true; profile = None; github = None }
   in
-  Registry.set_principal dd r p;
-  let _, secret = Registry.new_token dd r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in
+  Registry.set_principal r p;
+  let _, secret = Registry.new_token r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in
   secret
 
 (** Set a human principal's password directly in a data directory (no
@@ -129,6 +129,6 @@ let admin_set_password ~data ~handle password =
   | Some _ -> failwith "agents authenticate with API tokens only"
   | None -> failwith ("no such principal " ^ Handle.to_string handle));
   (match Password.check password with Ok () -> () | Error e -> failwith e);
-  Registry.set_password dd r handle (Password.hash_blocking password);
+  Registry.set_password r handle (Password.hash_blocking password);
   let sessions = Sessions.load dd in
   Sessions.remove_principal sessions handle

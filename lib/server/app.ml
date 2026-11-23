@@ -21,8 +21,8 @@ type t = {
   login_limiter : Sessions.Limiter.t;
   secure_cookies : bool;  (** always mark the session cookie [Secure] *)
   stores : (string, Store.t) Hashtbl.t;
-  init_store : git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t;
-  open_store : git_dir:string -> branch:string -> Store.t;
+  init_store : principals:Store.principals -> git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t;
+  open_store : principals:Store.principals -> git_dir:string -> branch:string -> Store.t;
   timeout : float -> (unit -> unit) -> unit;
       (** [timeout secs f] runs [f], cancelling it after [secs] seconds *)
   idempotency : response Idempotency.t;  (** responses to writes by key (§9.2) *)
@@ -120,13 +120,13 @@ let process t (project : Registry.project) (revs : Store.revision list) =
     revs;
   if revs <> [] then retire_stale t project
 
+(* What a project's store knows of principals (Store.principals). *)
+let store_principals t pid = { Store.sponsor = sponsor t; answerers = answerers t pid; can_answer = can_answer t pid }
+
 (** On startup: open the store and deliver the notifications of revisions
     made while the server was down. *)
 let catch_up t (project : Registry.project) =
-  let store = t.open_store ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
-  Store.set_sponsor store (sponsor t);
-  Store.set_answerers store (answerers t project.id);
-  Store.set_can_answer store (can_answer t project.id);
+  let store = t.open_store ~principals:(store_principals t project.id) ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
   Hashtbl.replace t.stores project.id store;
   let head = (Store.snapshot store).commit in
   match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
@@ -749,7 +749,7 @@ let handle_project t (req : request) caller pid rest =
       if role = Role.Viewer && (previous = Some Role.Member || previous = Some Role.Admin) then
         leaving t caller p store ?reassign_to h;
       let p = Option.value (Registry.find_project t.registry pid) ~default:p in
-      Registry.update_project t.dd t.registry { p with members = Handle.Map.add h role p.members };
+      Registry.update_project t.registry { p with members = Handle.Map.add h role p.members };
       json (Member.to_json { handle = h; role })
   | `DELETE, [ "members"; h ] ->
       let p, _, store = project_for t caller pid ~required:Role.Admin in
@@ -759,7 +759,7 @@ let handle_project t (req : request) caller pid rest =
       let reassign_to = Option.map parse_handle (query req "reassign_to") in
       if Handle.Map.mem h p.members then leaving t caller p store ?reassign_to h;
       let p = Option.value (Registry.find_project t.registry pid) ~default:p in
-      Registry.update_project t.dd t.registry { p with members = Handle.Map.remove h p.members };
+      Registry.update_project t.registry { p with members = Handle.Map.remove h p.members };
       ok_empty ()
   | `GET, [ "tasks" ] ->
       let _, _, store = read () in
@@ -933,7 +933,7 @@ let set_password t (req : request) ~via (caller : Principal.t) h =
              "wrong or missing current_password")
   | _ -> ());
   let encoded = Password.hash password in
-  Registry.set_password t.dd t.registry h encoded;
+  Registry.set_password t.registry h encoded;
   (* The principal's other sessions end. *)
   Sessions.remove_principal ?except:(match via with Session id -> Some id | Token -> None) t.sessions h;
   json (`Assoc [])
@@ -961,13 +961,11 @@ let handle_v1 t (req : request) ~via caller rest =
       in
       Datadir.mkdir_p (Datadir.project_dir t.dd pid);
       let store =
-        t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
+        t.init_store ~principals:(store_principals t pid) ~git_dir:(Datadir.store_dir t.dd pid)
+          { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
       in
-      Store.set_sponsor store (sponsor t);
-      Store.set_answerers store (answerers t pid);
-      Store.set_can_answer store (can_answer t pid);
       Hashtbl.replace t.stores pid store;
-      Registry.add_project t.dd t.registry project;
+      Registry.add_project t.registry project;
       Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
   | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> handle_project t req caller pid rest)
@@ -1055,7 +1053,7 @@ let handle_v1 t (req : request) ~via caller rest =
       | _ -> ());
       if Handle.Map.mem p.handle t.registry.principals then
         fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "already_exists") ] "principal exists");
-      Registry.set_principal t.dd t.registry p;
+      Registry.set_principal t.registry p;
       json ~status:201 (Principal.to_json p)
   | `PATCH, [ "principals"; h ] -> (
       (* An agent's profile: server admins, or its sponsor choosing among
@@ -1092,7 +1090,7 @@ let handle_v1 t (req : request) ~via caller rest =
                   | Some (`String s) -> Some (parse_handle s)
                   | _ -> None
                 in
-                Registry.set_principal t.dd t.registry { p with disabled = true };
+                Registry.set_principal t.registry { p with disabled = true };
                 Sessions.remove_principal t.sessions p.handle;
                 List.iter
                   (fun (pr : Registry.project) ->
@@ -1183,7 +1181,7 @@ let handle_v1 t (req : request) ~via caller rest =
             | _ -> fail (Api_error.bad_request "a JSON object is expected")
           in
           let p = { p with profile; github; disabled } in
-          Registry.set_principal t.dd t.registry p;
+          Registry.set_principal t.registry p;
           match (Principal.to_json p, !report) with
           | `Assoc l, (_ :: _ as r) -> json (`Assoc (l @ [ ("disabling", `List (List.rev r)) ]))
           | j, _ -> json j)
@@ -1198,7 +1196,7 @@ let handle_v1 t (req : request) ~via caller rest =
       let x = decode_body req (fun j -> Profile.of_json (match j with `Assoc l -> `Assoc (("name", `String name) :: List.remove_assoc "name" l) | j -> j)) in
       (match Profile.check x with Error e -> fail (Api_error.bad_request e) | Ok () -> ());
       let existed = List.exists (fun (y : Profile.t) -> y.name = name) t.registry.profiles in
-      Registry.set_profile t.dd t.registry x;
+      Registry.set_profile t.registry x;
       json ~status:(if existed then 200 else 201) (Profile.to_json x)
   | `DELETE, [ "profiles"; name ] ->
       require_server_admin caller;
@@ -1211,7 +1209,7 @@ let handle_v1 t (req : request) ~via caller rest =
         fail
           (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "in_use") ]
              ("the profile is in use by " ^ String.concat ", " (List.rev users)));
-      Registry.remove_profile t.dd t.registry name;
+      Registry.remove_profile t.registry name;
       ok_empty ()
   | `GET, [ "principals"; h; "tokens" ] ->
       let h = parse_handle h in
@@ -1229,13 +1227,13 @@ let handle_v1 t (req : request) ~via caller rest =
       let name, expires_at =
         decode_body req (fun j -> (J.default "name" J.get_string "" j, J.opt_field "expires_at" J.get_timestamp j))
       in
-      let tok, secret = Registry.new_token t.dd t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
+      let tok, secret = Registry.new_token t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
       json ~status:201 (J.obj J.[ "id" @: string tok.id; "token" @: string secret ])
   | `PUT, [ "principals"; h; "password" ] -> set_password t req ~via caller (parse_handle h)
   | `DELETE, [ "principals"; h; "tokens"; tid ] ->
       let h = parse_handle h in
       require_self_or_admin caller h;
-      if not (Registry.remove_token t.dd t.registry ~principal:h ~id:tid) then fail (Api_error.not_found "no such token");
+      if not (Registry.remove_token t.registry ~principal:h ~id:tid) then fail (Api_error.not_found "no such token");
       ok_empty ()
   | _ -> error_response (Api_error.not_found "no such endpoint")
 

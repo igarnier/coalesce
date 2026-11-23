@@ -61,12 +61,26 @@ type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t li
     not load. *)
 exception Invalid_store of string
 
-val open_ : Git.t -> branch:string -> t
+(** What the store needs to know of principals, from the server (it knows
+    none itself): given at construction, so that no store runs without
+    them. *)
+type principals = {
+  sponsor : Handle.t -> Handle.t option;  (** an agent's sponsor, for the events that notify sponsors (SPEC §6.2) *)
+  answerers : Handle.t -> Handle.Set.t;  (** whom an agent's questions go to by default (SPEC §5.1) *)
+  can_answer : Handle.t -> bool;  (** may a question wait on them (members and admins, §1.3) *)
+}
+
+(** No sponsors, and anyone may answer: for tests and read-only tools
+    only, never for a store the server serves. *)
+val anyone : principals
+
+val open_ : principals:principals -> Git.t -> branch:string -> t
 
 (** Create a bare repository holding an empty project. With [hook_exe],
     install the pre-receive hook running that coalesce executable. *)
 val init :
   ?hook_exe:string ->
+  principals:principals ->
   [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Resource.t ->
   git_dir:string ->
   branch:string ->
@@ -75,24 +89,9 @@ val init :
   t
 
 val snapshot : t -> snapshot
-val git : t -> Git.t
 
 (** The time a write is stamped with. *)
 val now : unit -> Timestamp.t
-
-(** Who sponsors an agent, for the events that notify sponsors (SPEC §6.2).
-    The store knows no principals: the server sets this when it opens a
-    store. Default: nobody. *)
-val set_sponsor : t -> (Handle.t -> Handle.t option) -> unit
-
-(** Whom an agent's questions go to by default (SPEC §5.1): its sponsor, or
-    others when its sponsor cannot answer. Default: the sponsor. *)
-val set_answerers : t -> (Handle.t -> Handle.Set.t) -> unit
-
-(** Who may answer a question (SPEC §1.3, §5.1): the project's members and
-    admins; a question asked of anyone else is refused. Set by the server,
-    like [set_sponsor]. Default: everyone. *)
-val set_can_answer : t -> (Handle.t -> bool) -> unit
 
 (** Bring the snapshot up to the branch head, returning the revisions on
     the way (first-parent order), with those an earlier failed write
@@ -119,8 +118,8 @@ type error =
 
 val pp_error : Format.formatter -> error -> unit
 
-(** Races lost and retried, since the start (a counter for the tests). *)
-val retries : int ref
+(** Races lost and retried, since the start (for the tests). *)
+val retries : unit -> int
 
 (** Apply a task operation (SPEC §4). [if_match] is an etag check on the
     operation's subject (§8.3). With [say], a message by the actor on its

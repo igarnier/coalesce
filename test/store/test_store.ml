@@ -26,15 +26,31 @@ let coalesce_exe () =
   | Some e -> e
   | None -> Alcotest.fail "COALESCE_EXE is not set"
 
+(* The repository of each store a test made (Store does not hand it out:
+   its branch is the store's). *)
+let gits : (Store.t * Git.t) list ref = ref []
+
+let store_git store = List.assq store !gits
+
+(* Another handle on the same store, as a second server process would
+   have. *)
+let reopen store =
+  let g = store_git store in
+  let s = Store.open_ ~principals:Store.anyone g ~branch:"coalesce" in
+  gits := (s, g) :: !gits;
+  s
+
 let with_store ?hook_exe f =
   let dir = Filename.temp_dir "coalesce-test" "" in
   Fun.protect
     ~finally:(fun () -> rm_rf dir)
     (fun () ->
+      let git_dir = Filename.concat dir "store.git" in
       let store =
-        Store.init ?hook_exe (get_mgr ()) ~git_dir:(Filename.concat dir "store.git") ~branch:"coalesce"
+        Store.init ?hook_exe ~principals:Store.anyone (get_mgr ()) ~git_dir ~branch:"coalesce"
           { Project_file.id = "demo"; name = "Demo"; repository = None; reviewers = [] } ~actor:ilias
       in
+      gits := (store, Git.v (get_mgr ()) ~git_dir) :: !gits;
       f store)
 
 let ok = function
@@ -56,7 +72,7 @@ let names (r : Store.revision option) =
   | Some r -> List.sort compare (List.map (fun (e : Event.t) -> Event.kind_name e.kind) r.events)
 
 let git_out store args =
-  let code, out = Git.call (Store.git store) ~ok:[ 0; 1; 128 ] args in
+  let code, out = Git.call (store_git store) ~ok:[ 0; 1; 128 ] args in
   if code <> 0 then "" else String.trim out
 
 (* ---------- Tests ---------- *)
@@ -88,11 +104,11 @@ let test_ops_and_reload () =
   let snap = Store.snapshot store in
   let a = State.get snap.state (id "aaaaaaaa") in
   Alcotest.(check (option string)) "file content" (Some (Task_file.print a))
-    (Git.show (Store.git store) (head store) (Layout.task_file a.id));
+    (Git.show (store_git store) (head store) (Layout.task_file a.id));
   Alcotest.(check string) "etag" (git_out store [ "rev-parse"; head store ^ ":" ^ Layout.task_file a.id ])
     (Id.Map.find a.id snap.etags);
   (* A fresh load from git gives the same state. *)
-  let reloaded = Store.open_ (Store.git store) ~branch:"coalesce" in
+  let reloaded = reopen store in
   let s1 = (Store.snapshot store).state and s2 = (Store.snapshot reloaded).state in
   Alcotest.(check int) "same size" (State.size s1) (State.size s2);
   Id.Map.iter
@@ -147,12 +163,12 @@ let test_entries_and_artifacts () =
   let _ = apply store (Op.Delete (id "aaaaaaaa")) in
   Alcotest.(check (list string)) "dir gone" []
     (List.map (fun (e : Git.entry) -> e.path)
-       (Git.ls_tree ~dir:(Layout.task_dir (id "aaaaaaaa")) (Store.git store) (head store)));
+       (Git.ls_tree ~dir:(Layout.task_dir (id "aaaaaaaa")) (store_git store) (head store)));
   Alcotest.(check (list string)) "project artifact kept" [ "memory.md" ] (Store.artifacts store Entry.Project)
 
 (* Commit directly to the branch, as a push would. *)
 let external_commit store ~author changes =
-  let git = Store.git store in
+  let git = store_git store in
   let parent = head store in
   let tree = Git.write_tree git ~base:(Some parent) changes in
   let date = "2026-11-12T10:00:00Z" in
@@ -197,7 +213,7 @@ let test_invalid_push () =
   with_store @@ fun store ->
   let _ = create store "aaaaaaaa" "A" in
   let path = Layout.task_file (id "aaaaaaaa") in
-  let good = Option.get (Git.show (Store.git store) (head store) path) in
+  let good = Option.get (Git.show (store_git store) (head store) path) in
   let _ = external_commit store ~author:"bob" [ (path, Some "+++\ntitle = \"broken\"\n+++\n") ] in
   let _ = Store.sync store in
   Alcotest.(check bool) "problems" true (Store.problems (Store.snapshot store) <> []);
@@ -215,7 +231,7 @@ let test_invalid_push () =
 (* A bare clone of the store: commits are made there, then sent back with a
    real [git push], which runs the store's pre-receive hook. *)
 let clone store =
-  let git = Store.git store in
+  let git = store_git store in
   let dir = Filename.concat (Filename.dirname git.git_dir) "clone.git" in
   (match git.run [ "clone"; "--bare"; "--quiet"; git.git_dir; dir ] with
   | 0, _, _ -> ()
@@ -231,7 +247,7 @@ let commit_on repo ~parent changes =
 (* Push [src] (a commit, or "" to delete) to [ref_] of the store. *)
 let push repo store ?(ref_ = "refs/heads/coalesce") ?(force = false) src =
   let spec = (if force then "+" else "") ^ src ^ ":" ^ ref_ in
-  match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "push"; "--quiet"; (Store.git store).git_dir; spec ] with
+  match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "push"; "--quiet"; (store_git store).git_dir; spec ] with
   | 0, _, _ -> Ok ()
   | _, _, err -> Error err
 
@@ -240,7 +256,7 @@ let contains ~sub s =
   let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
   go 0
 
-let branch_head store = Git.rev_parse (Store.git store) "refs/heads/coalesce"
+let branch_head store = Git.rev_parse (store_git store) "refs/heads/coalesce"
 
 (* [result] is a rejected push whose output mentions each of [expect]. *)
 let rejected store what ~expect result =
@@ -278,7 +294,7 @@ let test_push_hook () =
   let valid = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print done_a)) ] in
   rejected store "other branch" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/heads/wip" valid);
   rejected store "tag" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/tags/v1" valid);
-  Alcotest.(check (option string)) "no tag" None (Git.rev_parse (Store.git store) "refs/tags/v1");
+  Alcotest.(check (option string)) "no tag" None (Git.rev_parse (store_git store) "refs/tags/v1");
   (* A valid push is accepted: the hook saw the quarantined objects. Its
      events come out of the next sync, as for any external change. *)
   (match push repo store valid with Ok () -> () | Error e -> Alcotest.failf "valid push rejected:\n%s" e);
@@ -302,13 +318,13 @@ let test_push_hook () =
      delete one. *)
   let _ = ok (Store.post store ~actor:bob ~now (Entry.Task (id "bbbbbbbb")) Note "Said once.") in
   let base = head store in
-  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (Store.git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (store_git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let entry =
     List.find_map
       (fun (e : Git.entry) -> match Layout.classify e.path with Entry _ -> Some e.path | _ -> None)
-      (Git.ls_tree (Store.git store) base)
+      (Git.ls_tree (store_git store) base)
     |> Option.get
   in
   let c = commit_on repo ~parent:base [ (entry, Some "+++\nauthor = \"bob\"\n+++\nSaid otherwise.\n") ] in
@@ -334,7 +350,7 @@ let test_push_hook () =
   let _ = create store "cccccccc" "C" ~owner:bob in
   let _ = apply store (Op.Edit { task = id "cccccccc"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
   let base = head store in
-  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (Store.git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (store_git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let cc = State.get (Store.snapshot store).state (id "cccccccc") in
@@ -383,7 +399,7 @@ let test_one_revision () =
   let _ = create store "aaaaaaaa" "A" ~owner:bob in
   let _ = apply store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
   let _ = apply ~actor:bob store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
-  let git = Store.git store in
+  let git = store_git store in
   let count () = int_of_string (String.trim (snd (match git.run [ "--git-dir=" ^ git.git_dir; "rev-list"; "--count"; "HEAD" ] with _, o, _ -> ((), o)))) in
   let before = count () in
   (match Store.apply store ~ctx:(ctx ()) ~say:"bad \xff" (Op.Review { task = id "aaaaaaaa"; approve = true }) with
@@ -402,7 +418,7 @@ let test_one_revision () =
 (* Stores created without the hook get it when the server opens them. *)
 let test_hook_install () =
   with_store @@ fun store ->
-  let git = Store.git store in
+  let git = store_git store in
   let hook = Filename.concat git.git_dir "hooks/pre-receive" in
   Alcotest.(check bool) "no hook yet" false (Sys.file_exists hook);
   let exe = coalesce_exe () in
@@ -419,7 +435,7 @@ let test_hook_install () =
    compare-and-swap on the branch and must re-apply its operation (§8.2). *)
 let test_concurrent_writers () =
   with_store @@ fun a ->
-  let b = Store.open_ (Store.git a) ~branch:"coalesce" in
+  let b = reopen a in
   let n = 8 in
   let created = ref 0 in
   for i = 1 to n do
@@ -428,12 +444,12 @@ let test_concurrent_writers () =
       (fun () -> ignore (create b (Printf.sprintf "b%07d" i) "from b"); incr created)
   done;
   Alcotest.(check int) "all writes succeeded" (2 * n) !created;
-  Alcotest.(check bool) "some races were lost and retried" true (!Store.retries > 0);
+  Alcotest.(check bool) "some races were lost and retried" true (Store.retries () > 0);
   Alcotest.(check string) "one commit each" (string_of_int ((2 * n) + 1))
     (git_out a [ "rev-list"; "--count"; "refs/heads/coalesce" ]);
   let _ = Store.sync a in
   Alcotest.(check int) "a sees everything" (2 * n) (State.size (Store.snapshot a).state);
-  let fresh = Store.open_ (Store.git a) ~branch:"coalesce" in
+  let fresh = reopen a in
   Alcotest.(check int) "reload sees everything" (2 * n) (State.size (Store.snapshot fresh).state)
 
 (* Two stores claiming the same todo tasks concurrently (O5b): the loser of
@@ -441,12 +457,12 @@ let test_concurrent_writers () =
    task in progress, so exactly one claim wins per task. *)
 let test_concurrent_claims () =
   with_store @@ fun a ->
-  let b = Store.open_ (Store.git a) ~branch:"coalesce" in
+  let b = reopen a in
   let n = 8 in
   let tasks = List.init n (fun i -> Printf.sprintf "c%07d" i) in
   List.iter (fun i -> ignore (create a i "claim me")) tasks;
   let _ = Store.sync b in
-  let retries_before = !Store.retries in
+  let retries_before = Store.retries () in
   List.iter
     (fun i ->
       let claim store actor () =
@@ -465,7 +481,7 @@ let test_concurrent_claims () =
         (if ra = `Won then "bob" else "agent-1")
         (Handle.to_string t.owner))
     tasks;
-  Alcotest.(check bool) "some races were lost and retried" true (!Store.retries > retries_before);
+  Alcotest.(check bool) "some races were lost and retried" true (Store.retries () > retries_before);
   Alcotest.(check string) "one commit per claim" (string_of_int ((2 * n) + 1))
     (git_out a [ "rev-list"; "--count"; "refs/heads/coalesce" ])
 
