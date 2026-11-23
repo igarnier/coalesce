@@ -74,7 +74,7 @@ let policy_of_string = function "ask" -> `Ask | "allow" -> `Allow | "deny" -> `D
 (* The sessions' types (Sessions), in scope here. *)
 type item = Sessions.item = { text : string; acks : string list; close : bool }
 
-type link = Sessions.link = {
+type link = Sessions.link = private {
   conn : string;
   acp : Acp.t;
   load_session : bool;
@@ -85,13 +85,15 @@ type link = Sessions.link = {
   confined : bool;
 }
 
-type session = Sessions.session = {
+type turn = Sessions.turn = Idle | In_turn of string list | Stale
+
+type session = Sessions.session = private {
   task : Id.t;
   sid : string;
   link : link;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
-  mutable delivering : string list;
+  mutable turn : turn;
 }
 
 type t = {
@@ -101,7 +103,6 @@ type t = {
   mutable link_for : Id.t -> link option;
       (** the agent connection for a task's session: the local agent, or
           its sandbox's (attached on demand) *)
-  busy : (Id.t, unit) Hashtbl.t;  (** tasks whose session is in a turn *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   state : Host_state.t;  (** with sandboxes: see {!sandboxes} *)
   stale : (string, Id.t * unit Eio.Promise.t * unit Eio.Promise.u) Hashtbl.t;
@@ -272,9 +273,12 @@ let integrate t s (v : Task_view.t) =
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
 let forget_session t s =
-  Sessions.remove t.sessions s;
-  Hashtbl.remove t.session_tools s.task;
-  Host_state.set t.state s.task (fun _ -> None);
+  (* What is kept by task (its tools, its saved state) is that session's
+     only if it was the one registered. *)
+  if Sessions.remove t.sessions s then begin
+    Hashtbl.remove t.session_tools s.task;
+    Host_state.set t.state s.task (fun _ -> None)
+  end;
   (* Its sandbox may go now. *)
   t.poke ()
 
@@ -289,8 +293,7 @@ let wake_retry t = Delivery.wake_retry t.delivery
    task with a new one. *)
 let abandon t s ~queued =
   List.iter (fun i -> List.iter (hold t) i.acks) queued;
-  List.iter (hold t) s.delivering;
-  s.delivering <- [];
+  List.iter (hold t) (Sessions.end_turn s);
   let rec drain () =
     match Eio.Stream.take_nonblocking s.queue with
     | Some i ->
@@ -328,8 +331,7 @@ let run_session t s =
     Buffer.add_string s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
     (* While a turn runs, its sandbox is not suspended (the agent may be
        waiting for a permission). *)
-    Hashtbl.replace t.busy s.task ();
-    s.delivering <- acks;
+    Sessions.begin_turn t.sessions s acks;
     let on_id id = Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (* The agent gone (not an error it answered): what this turn was to
        deliver is held, not acknowledged, and handled again later. *)
@@ -340,10 +342,10 @@ let run_session t s =
         gone := Acp.is_gone e;
         t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message)
     | exception (Eio.Cancel.Cancelled _ as e) ->
-        Hashtbl.remove t.busy s.task;
+        ignore (Sessions.end_turn s);
         raise e
     | exception e -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e)));
-    Hashtbl.remove t.busy s.task;
+    ignore (Sessions.end_turn s);
     (* The turn over: what it delivered is acknowledged at once (held if
        the agent went), before the steps after it, whose failure must not
        deliver it again. *)
@@ -351,7 +353,6 @@ let run_session t s =
     else begin
       ack t acks;
     end;
-    s.delivering <- [];
     Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     after_turn t s "saving the transcript" (fun () -> save_transcript t s);
     after_turn t s "exporting" (fun () -> t.export_done s);
@@ -386,12 +387,12 @@ let run_session t s =
   | None -> loop ()
   | Some ended ->
       t.log (Printf.sprintf "%s: waiting for the turn an earlier run started" (Id.to_string s.task));
-      Hashtbl.replace t.busy s.task ();
+      Sessions.begin_stale t.sessions s;
       (match Eio.Time.with_timeout t.clock stale_timeout (fun () -> Ok (Eio.Promise.await ended)) with
       | Ok () -> ()
       | Error `Timeout -> t.log (Printf.sprintf "%s: that turn did not end; going on" (Id.to_string s.task)));
       end_stale t s.task;
-      Hashtbl.remove t.busy s.task;
+      ignore (Sessions.end_turn s);
       Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
       after_turn t s "saving the transcript" (fun () -> save_transcript t s);
       after_turn t s "exporting" (fun () -> t.export_done s);
@@ -428,8 +429,7 @@ let apply_model t s =
   | _ -> ()
 
 let register t link task sid ~transcript =
-  let s = { task; sid; link; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096; delivering = [] } in
-  Buffer.add_string s.transcript transcript;
+  let s = Sessions.make_session ~task ~sid ~link ~transcript in
   Sessions.add t.sessions s;
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
@@ -456,7 +456,6 @@ let register t link task sid ~transcript =
           (* As when its agent goes: what was being delivered to it
              (queued, or in the turn that failed) is held, the session
              forgotten; the retry loop resumes the task with a new one. *)
-          Hashtbl.remove t.busy s.task;
           t.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e));
           abandon t s ~queued:[]);
       `Stop_daemon);
@@ -1143,7 +1142,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       client;
       me;
       link_for = (fun _ -> None);
-      busy = Hashtbl.create 8;
       clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
       state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log;
       stale = Hashtbl.create 4;
@@ -1252,16 +1250,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
            (reopening info)
            (describe_mode mcp_mode));
       let link =
-        {
-          conn;
-          acp;
-          load_session = info.load_session;
-          resume_session = info.resume_session;
-          mcp_mode;
-          alive = true;
-          root = None;
-          confined = false;
-        }
+        Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
+          ~root:(None) ~confined:(false)
       in
       t.link_for <- (fun _ -> Some link)
   | Some sb ->
@@ -1295,7 +1285,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
              it forks its event streams. *)
           Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
-              on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
+              on_root r (fun s -> Sessions.in_turn s) || stale_turn_in r)
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~code:(fun () -> !has_code ())
             ~wake ~sw ~clock ~client
@@ -1345,7 +1335,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           match List.assoc_opt task (Sandbox.workstreams ~me:me.handle (views ())) with
           | Some members ->
               let busy =
-                Sessions.exists sessions (fun s -> s.link.root = Some task && Hashtbl.mem t.busy s.task)
+                Sessions.exists sessions (fun s -> s.link.root = Some task && Sessions.in_turn s)
                 || stale_turn_in task
               in
               Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
@@ -1955,7 +1945,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     vs
                 in
                 let in_turn =
-                  Sessions.exists sessions (fun s -> s.link.root = Some root && Hashtbl.mem t.busy s.task)
+                  Sessions.exists sessions (fun s -> s.link.root = Some root && Sessions.in_turn s)
                 in
                 if left && not in_turn then export_root root)
               (Sandbox.workstreams ~me:me.handle vs);
@@ -1990,7 +1980,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                              && (not (List.exists (Id.equal id) open_roots))
                              && Sandbox.unexported_under ~me:me.handle vs id ->
                           let in_turn =
-                            Sessions.exists sessions (fun s -> s.link.root = Some id && Hashtbl.mem t.busy s.task)
+                            Sessions.exists sessions (fun s -> s.link.root = Some id && Sessions.in_turn s)
                           in
                           if not in_turn then export_root id
                       | _ -> ())
@@ -2071,16 +2061,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                          (reopening info)
                          (describe_mode mcp_mode));
                     let link =
-                      {
-                        conn;
-                        acp;
-                        load_session = info.load_session;
-                        resume_session = info.resume_session;
-                        mcp_mode;
-                        alive = true;
-                        root = Some task;
-                        confined = r.egress = "allowlist";
-                      }
+                      Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
+                        ~root:(Some task) ~confined:(r.egress = "allowlist")
                     in
                     Hashtbl.replace links task link;
                     (* The code, before any session starts in it. *)
@@ -2091,7 +2073,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                           | Attach.Exited status -> "the agent exited: " ^ Yojson.Safe.to_string status
                           | Attach.Lost why -> why
                         in
-                        link.alive <- false;
+                        Sessions.link_gone link;
                         (* Its permission requests will never be answered
                            through it: released (the relay resends them
                            to the next attach). *)

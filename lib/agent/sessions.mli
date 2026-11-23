@@ -8,7 +8,7 @@ type item = { text : string; acks : string list; close : bool }
 
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
-type link = {
+type link = private {
   conn : string;
       (** identifies the connection: the relay's channel, or a random id for
           a local agent; in the idempotency keys of tool calls (§9.2) *)
@@ -26,28 +26,70 @@ type link = {
           calls need no approval under [`Auto] *)
 }
 
-type session = {
+(** Where a session's agent is: between turns; in a turn this host started,
+    delivering those notifications; in a turn an earlier run of the host
+    started (its response comes as stale). *)
+type turn = Idle | In_turn of string list | Stale
+
+type session = private {
   task : Id.t;
   sid : string;
   link : link;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
-  mutable delivering : string list;
-      (** the notifications of the turn in progress, until acknowledged:
-          held if the session fails (84jyqfmf §2.7) *)
+  mutable turn : turn;
+      (** changed only by the transitions below (a turn's notifications,
+          until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
 
 type t
 
 val create : log:(string -> unit) -> t
 
+(** {1 Links and sessions} *)
+
+val make_link :
+  conn:string ->
+  acp:Acp.t ->
+  load_session:bool ->
+  resume_session:bool ->
+  mcp_mode:[ `Acp | `Http of string | `None ] ->
+  root:Id.t option ->
+  confined:bool ->
+  link
+
+(** Its agent is gone (the channel ended): for good. *)
+val link_gone : link -> unit
+
+(** A new session, idle, its transcript so far given. *)
+val make_session : task:Id.t -> sid:string -> link:link -> transcript:string -> session
+
+(** {1 Turns}: each transition checked from the state it starts from (said
+    in the log when it is not the expected one). *)
+
+(** Idle → in a turn, delivering [acks]. *)
+val begin_turn : t -> session -> string list -> unit
+
+(** Idle → in a turn an earlier run started. *)
+val begin_stale : t -> session -> unit
+
+(** Back to idle: the notifications the turn was delivering (none for an
+    earlier run's turn). *)
+val end_turn : session -> string list
+
+(** In a turn, this run's or an earlier one's. *)
+val in_turn : session -> bool
+
+(** {1 The registry} *)
+
 (** Register a session. One per task: the callers check first; a second
     one replaces the first, said in the log. *)
 val add : t -> session -> unit
 
-(** Forget that very session: if another is registered for its task by
-    then, it is kept (said in the log). *)
-val remove : t -> session -> unit
+(** Forget that very session: whether it was the one registered for its
+    task (if another is by then, it is kept, said in the log, and what is
+    kept by task is that other one's). *)
+val remove : t -> session -> bool
 
 val find : t -> Id.t -> session option
 val mem : t -> Id.t -> bool

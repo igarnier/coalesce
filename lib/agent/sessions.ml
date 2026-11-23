@@ -26,21 +26,53 @@ type link = {
           calls need no approval under [`Auto] *)
 }
 
+(** Where a session's agent is: between turns; in a turn this host started,
+    delivering those notifications; in a turn an earlier run of the host
+    started (its response comes as stale). *)
+type turn = Idle | In_turn of string list | Stale
+
 type session = {
   task : Id.t;
   sid : string;
   link : link;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
-  mutable delivering : string list;
-      (** the notifications of the turn in progress, until acknowledged:
-          held if the session fails (84jyqfmf §2.7) *)
+  mutable turn : turn;
+      (** changed only by the transitions below (a turn's notifications,
+          until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
 
 type t = { by_task : (Id.t, session) Hashtbl.t; by_sid : (string, session) Hashtbl.t; log : string -> unit }
 
 let create ~log = { by_task = Hashtbl.create 8; by_sid = Hashtbl.create 8; log }
 let sid_key conn sid = conn ^ "\n" ^ sid
+
+let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined =
+  { conn; acp; load_session; resume_session; mcp_mode; alive = true; root; confined }
+
+let link_gone l = l.alive <- false
+
+let make_session ~task ~sid ~link ~transcript =
+  let b = Buffer.create 4096 in
+  Buffer.add_string b transcript;
+  { task; sid; link; queue = Eio.Stream.create max_int; transcript = b; turn = Idle }
+
+(* The transitions of [turn], each checked from the state it starts from:
+   said in the log when it is not the expected one (a convention broken). *)
+let begin_turn t s acks =
+  (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: a turn begun while not idle" (Id.to_string s.task)));
+  s.turn <- In_turn acks
+
+let begin_stale t s =
+  (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: an earlier run's turn while not idle" (Id.to_string s.task)));
+  s.turn <- Stale
+
+let end_turn s =
+  let acks = match s.turn with In_turn acks -> acks | Idle | Stale -> [] in
+  s.turn <- Idle;
+  acks
+
+let in_turn s = s.turn <> Idle
 
 let add t s =
   (match Hashtbl.find_opt t.by_task s.task with
@@ -53,13 +85,17 @@ let add t s =
   Hashtbl.replace t.by_sid (sid_key s.link.conn s.sid) s
 
 let remove t s =
-  (match Hashtbl.find_opt t.by_task s.task with
-  | Some x when x == s -> Hashtbl.remove t.by_task s.task
-  | Some _ -> t.log (Printf.sprintf "%s: session %s forgotten, but another is registered: kept" (Id.to_string s.task) s.sid)
-  | None -> ());
-  match Hashtbl.find_opt t.by_sid (sid_key s.link.conn s.sid) with
+  (match Hashtbl.find_opt t.by_sid (sid_key s.link.conn s.sid) with
   | Some x when x == s -> Hashtbl.remove t.by_sid (sid_key s.link.conn s.sid)
-  | _ -> ()
+  | _ -> ());
+  match Hashtbl.find_opt t.by_task s.task with
+  | Some x when x == s ->
+      Hashtbl.remove t.by_task s.task;
+      true
+  | Some _ ->
+      t.log (Printf.sprintf "%s: session %s forgotten, but another is registered: kept" (Id.to_string s.task) s.sid);
+      false
+  | None -> false
 
 let find t task = Hashtbl.find_opt t.by_task task
 let mem t task = Hashtbl.mem t.by_task task
