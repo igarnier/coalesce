@@ -53,117 +53,6 @@ let idempotent t (req : request) caller pid f =
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
 
-(* ---------- Web sessions and passwords (§1.2) ---------- *)
-
-let rate_limited secs =
-  Api_error.make 429 "rate_limited" ~details:[ ("retry_after", J.int secs) ] "too many failed attempts; retry later"
-
-(* Behind a TLS-terminating proxy that says so, the cookie is [Secure]. *)
-let forwarded_https (req : request) =
-  let first s = String.trim (List.hd (String.split_on_char ',' s)) in
-  (match req.header "x-forwarded-proto" with
-  | Some p -> String.lowercase_ascii (first p) = "https"
-  | None -> false)
-  ||
-  match req.header "forwarded" with
-  | Some f ->
-      List.exists
-        (fun kv -> String.trim kv = "proto=https")
-        (String.split_on_char ';' (String.lowercase_ascii (first f)))
-  | None -> false
-
-let session_cookie_header t req ~value ~max_age =
-  ( "set-cookie",
-    Printf.sprintf "%s=%s; Path=/api; Max-Age=%d; HttpOnly; SameSite=Strict%s" Sessions.cookie_name value max_age
-      (if t.secure_cookies || forwarded_https req then "; Secure" else "") )
-
-let session_body (s : Sessions.session) id principal =
-  Session.to_json { principal; csrf_token = Sessions.csrf_token id; expires_at = s.expires_at }
-
-(* Check [password] against [p]'s hash, within the failed-attempt limit for
-   [key]. An unknown handle, or one without a password, costs a verification
-   too, so that timing does not tell them apart. *)
-let check_password t ~key (p : Principal.t option) password =
-  Option.iter (fun secs -> fail (rate_limited secs)) (Sessions.Limiter.retry_after t.login_limiter key);
-  let encoded = Option.bind p (fun (p : Principal.t) -> Handle.Map.find_opt p.handle t.registry.passwords) in
-  let ok =
-    String.length password <= Password.max_length
-    &&
-    match encoded with
-    | Some encoded -> Password.verify ~encoded password
-    | None ->
-        ignore (Password.verify ~encoded:(Password.dummy ()) password);
-        false
-  in
-  if ok then Sessions.Limiter.succeeded t.login_limiter key else Sessions.Limiter.failed t.login_limiter key;
-  ok
-
-let current_session t req =
-  match session_cookie req with
-  | None -> fail (Api_error.unauthenticated "no session cookie")
-  | Some id -> (
-      match find_session t id with
-      | Some (s, p) -> (id, s, p)
-      | None -> fail (Api_error.unauthenticated "invalid or expired session"))
-
-let handle_session t (req : request) =
-  match req.meth with
-  | `POST ->
-      let handle, password =
-        decode_body req (fun j -> (J.req "handle" J.get_string j, J.req "password" J.get_string j))
-      in
-      let principal =
-        match Handle.of_string handle with
-        | Ok h -> (
-            match active_principal t h with Some ({ kind = Human; _ } as p) -> Some p | _ -> None)
-        | Error _ -> None
-      in
-      if not (check_password t ~key:handle principal password) then
-        fail (Api_error.unauthenticated "wrong handle or password");
-      let p = Option.get principal in
-      (* A new id at every login; the browser's previous session ends. *)
-      Option.iter (Sessions.remove t.sessions) (session_cookie req);
-      let s, id = Sessions.create t.sessions p.handle in
-      json ~status:201
-        ~headers:[ session_cookie_header t req ~value:id ~max_age:(int_of_float t.sessions.ttl) ]
-        (session_body s id p)
-  | `GET ->
-      let id, s, p = current_session t req in
-      json (session_body s id p)
-  | `DELETE ->
-      let id, _, _ = current_session t req in
-      check_csrf req id;
-      Sessions.remove t.sessions id;
-      json ~headers:[ session_cookie_header t req ~value:"" ~max_age:0 ] (`Assoc [])
-  | _ -> fail (Api_error.not_found "no such endpoint")
-
-let set_password t (req : request) ~via (caller : Principal.t) h =
-  require_self_or_admin caller h;
-  let target =
-    match Handle.Map.find_opt h t.registry.principals with
-    | Some p -> p
-    | None -> fail (Api_error.not_found "no such principal")
-  in
-  if target.kind <> Human then fail (Api_error.bad_request "agents authenticate with API tokens only");
-  let password, current =
-    decode_body req (fun j -> (J.req "password" J.get_string j, J.opt_field "current_password" J.get_string j))
-  in
-  (match Password.check password with Error e -> fail (Api_error.bad_request ~field:"password" e) | Ok () -> ());
-  (* From a web session, one's own password changes only with the current one. *)
-  (match via with
-  | Session _ when Handle.equal caller.handle h ->
-      let current = Option.value current ~default:"" in
-      if not (check_password t ~key:(Handle.to_string h) (Some target) current) then
-        fail
-          (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "current_password") ]
-             "wrong or missing current_password")
-  | _ -> ());
-  let encoded = Password.hash password in
-  Registry.set_password t.registry h encoded;
-  (* The principal's other sessions end. *)
-  Sessions.remove_principal ?except:(match via with Session id -> Some id | Token -> None) t.sessions h;
-  json (`Assoc [])
-
 let project_entry t caller (p : Registry.project) =
   match Registry.role t.registry caller p with
   | Some role -> Some (J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json role ])
@@ -417,7 +306,7 @@ let handle_v1 t (req : request) ~via caller rest =
       in
       let tok, secret = Registry.new_token t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
       json ~status:201 (J.obj J.[ "id" @: string tok.id; "token" @: string secret ])
-  | `PUT, [ "principals"; h; "password" ] -> set_password t req ~via caller (parse_handle h)
+  | `PUT, [ "principals"; h; "password" ] -> Web_session.set_password t req ~via caller (parse_handle h)
   | `DELETE, [ "principals"; h; "tokens"; tid ] ->
       let h = parse_handle h in
       require_self_or_admin caller h;
@@ -430,7 +319,7 @@ let handle t (req : request) =
     match req.path with
     | [ "api" ] when req.meth = `GET ->
         json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version ])
-    | [ "api"; "v1"; "session" ] -> handle_session t req
+    | [ "api"; "v1"; "session" ] -> Web_session.handle t req
     | "api" :: "v1" :: rest ->
         let caller, via = authenticate_with t req in
         handle_v1 t req ~via caller rest
