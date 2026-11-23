@@ -142,3 +142,34 @@ let handle t (req : request) caller pid rest =
   | _, "tasks" :: _ -> Tasks_api.handle t req caller pid rest
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
+
+let project_entry t caller (p : Registry.project) =
+  match Registry.role t.registry caller p with
+  | Some role -> Some (J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json role ])
+  | None -> None
+
+(* The projects: those the caller is in (GET), a new one (POST, server
+   admins: its store made, the caller its admin). *)
+let handle_collection t (req : request) (caller : Principal.t) =
+  match (req.meth, [ "projects" ]) with
+  | `GET, [ "projects" ] -> json (`List (List.filter_map (project_entry t caller) t.registry.projects))
+  | `POST, [ "projects" ] ->
+      require_server_admin caller;
+      let pid, pname = decode_body req (fun j -> (J.req "id" J.get_string j, J.req "name" J.get_string j)) in
+      if not (Project_file.valid_id pid) then
+        fail (Api_error.bad_request ~field:"id" ("invalid project id " ^ pid));
+      (* Checked before anything is made on disk; and again as it is added. *)
+      if Registry.find_project t.registry pid <> None then fail (registry_error (Project_exists pid));
+      let project =
+        { Registry.id = pid; name = pname; branch = "coalesce"; members = Handle.Map.singleton caller.handle Role.Admin }
+      in
+      Datadir.mkdir_p (Datadir.project_dir t.dd pid);
+      let store =
+        t.init_store ~principals:(Registry.store_principals t.registry pid) ~git_dir:(Datadir.store_dir t.dd pid)
+          { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
+      in
+      Hashtbl.replace t.stores pid store;
+      or_fail (Registry.create_project t.registry project);
+      Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
+      json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
+  | _ -> error_response (Api_error.not_found "no such endpoint")

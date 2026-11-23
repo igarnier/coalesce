@@ -1,24 +1,20 @@
-(* Server state and API v1 request handling (SPEC §9.2). [handle] is a pure
-   request -> response function over this state (plus git and file IO), so
-   it can be tested without sockets; Http_server adapts it to cohttp-eio. *)
+(* API v1's entry (SPEC §9.2): a request authenticated once, then handed
+   to the module of its resource; writes to a project made idempotent by
+   their key; whatever a handler raises turned into an answer. [handle] is
+   a pure request -> response function over the state (plus git and file
+   IO), so it can be tested without sockets; Http_server adapts it to
+   cohttp-eio. *)
 
 open Coalesce_core
-open Coalesce_format
 open Coalesce_store
 open Coalesce_api
 open V1
+open Api_http
+open Server_state
 
-include Api_http
-include Server_state
-open Auth
-open Tasks_api
-open Membership
+type t = Server_state.t
 
 let server_version = "0.1.0"
-
-
-
-
 
 let create ?session_ttl ?secure_cookies ~dd ~registry ~init_store ~open_store ~timeout () =
   let t = Server_state.create ?session_ttl ?secure_cookies ~dd ~registry ~init_store ~open_store ~timeout () in
@@ -26,7 +22,6 @@ let create ?session_ttl ?secure_cookies ~dd ~registry ~init_store ~open_store ~t
   t
 
 let sync_all = Publish.sync_all
-let process = Publish.process
 
 let idempotent t (req : request) caller pid f =
   let run () = try f () with Fail e -> error_response e in
@@ -53,34 +48,10 @@ let idempotent t (req : request) caller pid f =
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
 
-let project_entry t caller (p : Registry.project) =
-  match Registry.role t.registry caller p with
-  | Some role -> Some (J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json role ])
-  | None -> None
-
 let handle_v1 t (req : request) ~via caller rest =
   match (req.meth, rest) with
   | `GET, [ "whoami" ] -> json (Principal.to_json caller)
-  | `GET, [ "projects" ] -> json (`List (List.filter_map (project_entry t caller) t.registry.projects))
-  | `POST, [ "projects" ] ->
-      require_server_admin caller;
-      let pid, pname = decode_body req (fun j -> (J.req "id" J.get_string j, J.req "name" J.get_string j)) in
-      if not (Project_file.valid_id pid) then
-        fail (Api_error.bad_request ~field:"id" ("invalid project id " ^ pid));
-      (* Checked before anything is made on disk; and again as it is added. *)
-      if Registry.find_project t.registry pid <> None then fail (registry_error (Project_exists pid));
-      let project =
-        { Registry.id = pid; name = pname; branch = "coalesce"; members = Handle.Map.singleton caller.handle Role.Admin }
-      in
-      Datadir.mkdir_p (Datadir.project_dir t.dd pid);
-      let store =
-        t.init_store ~principals:(Registry.store_principals t.registry pid) ~git_dir:(Datadir.store_dir t.dd pid)
-          { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
-      in
-      Hashtbl.replace t.stores pid store;
-      or_fail (Registry.create_project t.registry project);
-      Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
-      json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
+  | _, [ "projects" ] -> Project_api.handle_collection t req caller
   | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> Project_api.handle t req caller pid rest)
   | _, ("inbox" | "presence") :: _ -> Inbox_api.handle t req caller rest
   | _, "principals" :: _ -> Principals_api.handle t req ~via caller rest
@@ -94,7 +65,7 @@ let handle t (req : request) =
         json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version ])
     | [ "api"; "v1"; "session" ] -> Web_session.handle t req
     | "api" :: "v1" :: rest ->
-        let caller, via = authenticate_with t req in
+        let caller, via = Auth.authenticate_with t req in
         handle_v1 t req ~via caller rest
     | "api" :: _ -> error_response (Api_error.not_found "no such endpoint")
     | path ->

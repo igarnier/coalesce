@@ -7,7 +7,7 @@ open Coalesce_api
 let log fmt = Printf.ksprintf (fun s -> prerr_endline ("coalesce: " ^ s)) fmt
 let max_body = 64 * 1024 * 1024
 
-let to_request (req : Http.Request.t) body : App.request =
+let to_request (req : Http.Request.t) body : Api_http.request =
   let uri = Uri.of_string (Http.Request.resource req) in
   let path = String.split_on_char '/' (Uri.path uri) |> List.filter (( <> ) "") in
   let query = List.map (fun (k, vs) -> (k, String.concat "," vs)) (Uri.query uri) in
@@ -26,7 +26,7 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
     else ""
   in
   let req = to_request req body in
-  let respond (r : App.response) =
+  let respond (r : Api_http.response) =
     (* No content sniffing, on every answer (the static ones set it too). *)
     let headers =
       if List.mem_assoc "x-content-type-options" r.headers then r.headers
