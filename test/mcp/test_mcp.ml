@@ -156,6 +156,70 @@ let create c ?parent ?owner title =
   in
   (Option.get r.task).task.id
 
+(* The tools added with the operation list (24k5vpe0): move, cancel,
+   release, the rest of edit, remove_artifact, the project's log. And the
+   surface: each Via names an offered operation, each Withheld a reason. *)
+let test_more_tools () =
+  with_server @@ fun ~admin ~bob:bob_c ->
+  let root = create admin "Build the shed" ~owner:bob in
+  let outside = create admin "Mow the lawn" in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = ignore } in
+  Alcotest.(check (list string)) "the surface is consistent" [] (Operations.check (Tools.surface cfg));
+  let server = Tools.server cfg in
+  let call name args = (List.find (fun (t : Mcp.tool) -> t.name = name) server.tools).call (Yojson.Safe.from_string args) in
+  let expect_ok name args =
+    let r = call name args in
+    if r.is_error then Alcotest.failf "%s failed: %s" name r.text;
+    r.text
+  in
+  let expect_error name args sub =
+    let r = call name args in
+    Alcotest.(check bool) (name ^ " refused") true r.is_error;
+    if not (contains r.text sub) then Alcotest.failf "%s: %S does not mention %S" name r.text sub
+  in
+  let walls = create bob_c ~parent:root ~owner:bob "Walls" and roof = create bob_c ~parent:root ~owner:bob "Roof" in
+  let door = create bob_c ~parent:root ~owner:bob "Door" in
+  let s = Id.to_string in
+  let view t = ok (C.task admin "demo" t) in
+  (* move: within the subtree. *)
+  ignore (expect_ok "move" (Printf.sprintf {|{"task":"%s","parent":"%s"}|} (s roof) (s walls)));
+  Alcotest.(check (option string)) "moved" (Some (s walls)) (Option.map s (view roof).task.parent);
+  expect_error "move" (Printf.sprintf {|{"task":"%s","parent":"%s"}|} (s root) (s walls)) "your own task";
+  expect_error "move" (Printf.sprintf {|{"task":"%s","parent":"%s"}|} (s roof) (s outside)) "outside your subtree";
+  (* edit: links, custom fields, watchers. *)
+  ignore
+    (expect_ok "edit"
+       (Printf.sprintf {|{"task":"%s","links":["pr:https://example.com/pr/1"],"set_fields":["size=big"],"watchers":["ilias"]}|} (s walls)));
+  let w = (view walls).task in
+  Alcotest.(check (list string)) "links" [ "pr https://example.com/pr/1" ]
+    (List.map (fun (l : Task.link) -> Task.link_rel_to_string l.rel ^ " " ^ l.target) w.links);
+  Alcotest.(check (option string)) "field" (Some "big") (Task.String_map.find_opt "size" w.fields);
+  Alcotest.(check (list string)) "watchers" [ "ilias" ] (List.map Handle.to_string (Handle.Set.elements w.watchers));
+  ignore (expect_ok "edit" (Printf.sprintf {|{"task":"%s","unset_fields":["size"]}|} (s walls)));
+  Alcotest.(check (option string)) "field unset" None (Task.String_map.find_opt "size" (view walls).task.fields);
+  expect_error "edit" (Printf.sprintf {|{"task":"%s","links":["nowhere"]}|} (s walls)) "REL:TARGET";
+  expect_error "edit" (Printf.sprintf {|{"task":"%s","set_fields":["=x"]}|} (s walls)) "KEY=VALUE";
+  (* cancel: below the session's task, with a reason; not its own task. *)
+  ignore (expect_ok "cancel" (Printf.sprintf {|{"task":"%s","reason":"A tarp will do."}|} (s roof)));
+  Alcotest.(check string) "cancelled" "cancelled" (Eff.to_string (view roof).effective_status);
+  expect_error "cancel" (Printf.sprintf {|{"task":"%s","reason":"x"}|} (s root)) "your own task";
+  (* release: claimed, then given back (a leaf: walls now has roof below
+     it, cancelled, and so counts as cancelled itself; door keeps the root
+     open). *)
+  ignore (expect_ok "claim" (Printf.sprintf {|{"task":"%s"}|} (s door)));
+  Alcotest.(check string) "claimed" "in_progress" (Eff.to_string (view door).effective_status);
+  ignore (expect_ok "release" (Printf.sprintf {|{"task":"%s"}|} (s door)));
+  Alcotest.(check string) "given back" "todo" (Eff.to_string (view door).effective_status);
+  (* remove_artifact. *)
+  ignore (expect_ok "put_artifact" {|{"path":"plan.md","content":"x"}|});
+  ignore (expect_ok "remove_artifact" {|{"path":"plan.md"}|});
+  Alcotest.(check bool) "removed" true (contains (expect_ok "list_artifacts" "{}") "No files");
+  (* The project's log. *)
+  Alcotest.(check bool) "empty" true (contains (expect_ok "project_log" "{}") "empty");
+  ignore (expect_ok "post_to_project" {|{"kind":"message","body":"Editing SPEC.md: the shed's section."}|});
+  Alcotest.(check bool) "read back" true (contains (expect_ok "project_log" "{}") "Editing SPEC.md");
+  expect_error "post_to_project" {|{"kind":"question","body":"?"}|} "not note, decision or message"
+
 let test_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Paint the house" ~owner:bob in
@@ -180,8 +244,9 @@ let test_tools () =
   (* The schemas. *)
   Alcotest.(check (list string)) "tools"
     [
-      "context"; "post"; "ask"; "resolve"; "create_subtask"; "create_task"; "claim"; "complete"; "edit"; "add_dependency"; "remove_dependency"; "put_artifact"; "get_artifact";
-      "list_artifacts"; "list";
+      "create_subtask"; "create_task"; "edit"; "move"; "add_dependency"; "remove_dependency"; "claim"; "release"; "complete";
+      "cancel"; "context"; "list"; "post"; "ask"; "resolve"; "project_log"; "post_to_project"; "put_artifact";
+      "get_artifact"; "list_artifacts"; "remove_artifact";
     ]
     (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
   List.iter
@@ -295,5 +360,9 @@ let () =
           Alcotest.test_case "messages and stdio" `Quick test_protocol;
           Alcotest.test_case "modern revision" `Quick test_modern;
         ] );
-      ("tools", [ Alcotest.test_case "toolset and scope" `Quick test_tools ]);
+      ( "tools",
+        [
+          Alcotest.test_case "toolset and scope" `Quick test_tools;
+          Alcotest.test_case "move, cancel, release, edit, artifacts, the project log" `Quick test_more_tools;
+        ] );
     ]

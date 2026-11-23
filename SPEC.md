@@ -1548,13 +1548,28 @@ Which era a transport serves:
   | `claim` | `task?` | takes the task and starts it (O5b claim: it becomes the caller's, in progress), in the toolset's scope; a task with subtasks, which has no status of its own, is taken (O6) instead, the answer saying to claim a subtask |
   | `create_task` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller: at the project's root without `parent`, which only a toolset with no task of its own allows (`coalesce mcp` without `--task`); with one, only in its subtree |
   | `complete` | `task?`, `force?`, `reason?` | O7 |
-  | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?` | O2 |
+  | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?`, `links?` (`REL:TARGET`), `set_fields?` (`KEY=VALUE`), `unset_fields?`, `watchers?` | O2 |
+  | `move` | `task`, `parent` | O3, both in the toolset's scope; not the scope task itself |
+  | `release` | `task?` | O5c: gives the task back (todo) |
+  | `cancel` | `task`, `reason` | O9, below the scope task (not the scope task itself: release or complete it) |
   | `add_dependency` | `dependent`, `prerequisite` | O4; the prerequisite may be anywhere |
   | `remove_dependency` | `dependent`, `prerequisite` | O4 (dep_rm); the dependent in the toolset's scope |
   | `put_artifact` | `path`, `content` (text, at most 1 MiB), `task?` | creates or replaces an artifact (§5.2) |
   | `get_artifact` | `path`, `task?` | reads an artifact, anywhere in the project (text only) |
   | `list_artifacts` | `task?` | the task's artifacts |
   | `list` | `under?`, `status?` | the tasks below the scope (or `under`) |
+  | `remove_artifact` | `path`, `task?` | O12 rm |
+  | `project_log` | `limit?` | the project's own entries, latest first |
+  | `post_to_project` | `kind` (note, decision, message), `body` | O11 on the project |
+
+  The toolset is built from a record over every operation of the API
+  (`Coalesce_api.Operations`): each operation is offered by tools, covered
+  by another entry (`Via`), or withheld with its reason in the code
+  (assigning to others, reopening, deleting tasks, the registry, members,
+  profiles, tokens, project settings: human operations; whoami, the inbox,
+  ready tasks and presence: the host's business). A new operation fails to
+  compile until the toolset addresses it; the CLI and the web UI are built
+  the same way (task 24k5vpe0).
 
   Tasks are named by id or unique prefix. API errors are returned as tool
   errors (`isError`) with the error's message.

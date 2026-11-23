@@ -163,7 +163,7 @@ let task_prop = ("task", prop "Task id or unique prefix (at least 4 characters);
 
 let max_artifact = 1024 * 1024
 
-let tools cfg : Mcp.tool list =
+let surface cfg : Mcp.tool list Operations.offer Operations.t =
   let tool name description ?required props call =
     {
       Mcp.name;
@@ -173,14 +173,16 @@ let tools cfg : Mcp.tool list =
     }
   in
   let p = cfg.project in
-  [
+  let context_tool =
     tool "context"
       "Everything about a task: description, acceptance criteria, enclosing tasks, prerequisites, subtasks, the whole \
        log (including handoffs and answers) and the artifacts. Read it before working on a task."
       [ task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        Mcp.ok (render_context cfg (api "context" (C.context ~inline:true cfg.client p t))));
+        Mcp.ok (render_context cfg (api "context" (C.context ~inline:true cfg.client p t))))
+  in
+  let post_tool =
     tool "post"
       "Append an entry to a task's log. note: progress and findings. decision: a choice that constrains later work, \
        with its reasons. message: something people should see now (it notifies them) but that needs no answer. \
@@ -204,7 +206,9 @@ let tools cfg : Mcp.tool list =
           | k -> refuse "kind %s: expected note, decision, message or handoff (use ask for questions)" k
         in
         ignore (api "post" (C.post cfg.client p (Entry.Task t) kind (str args "body")));
-        Mcp.ok (Printf.sprintf "Posted a %s on %s." (Entry.kind_to_string kind) (id t)));
+        Mcp.ok (Printf.sprintf "Posted a %s on %s." (Entry.kind_to_string kind) (id t)))
+  in
+  let ask_tool =
     tool "ask"
       "Ask a question that needs an answer before you can go on (information, a choice, a confirmation). It goes to \
        your sponsor, or to the people you mention. After asking, end your turn: you will be resumed with the answer. \
@@ -236,7 +240,9 @@ let tools cfg : Mcp.tool list =
              "Asked on %s; it waits on %s. End your turn now: you will be resumed with each reply (\"replied\": still \
               open, nothing decided yet) and when it is closed (\"closed\": decided). Once you have what you need \
               from replies, close the question with resolve."
-             (id t) on));
+             (id t) on))
+  in
+  let resolve_tool =
     tool "resolve"
       "Close the open question on a task, once you have what you need: replies otherwise keep it open (a reply may \
        be a question back to you; answer it with post, kind message). The question's asker, those it waits on, and \
@@ -247,7 +253,9 @@ let tools cfg : Mcp.tool list =
         let t = task_arg cfg args "task" in
         writable cfg t;
         ignore (api "resolve" (C.post ~resolve:true cfg.client p (Entry.Task t) Entry.Decision (str args "body")));
-        Mcp.ok (Printf.sprintf "Closed the question on %s." (id t)));
+        Mcp.ok (Printf.sprintf "Closed the question on %s." (id t)))
+  in
+  let create_subtask_tool =
     tool "create_subtask"
       "Create a task under one of yours (default: your task), owned by you. Use it to structure large work; order \
        subtasks with depends_on."
@@ -269,7 +277,9 @@ let tools cfg : Mcp.tool list =
         in
         match (api "create" (C.create_task cfg.client p c)).task with
         | Some v -> Mcp.ok (Printf.sprintf "Created %s under %s: %s" (link cfg v.task.id) (id parent) v.task.title)
-        | None -> Mcp.ok "Created.");
+        | None -> Mcp.ok "Created.")
+  in
+  let create_task_tool =
     tool "create_task"
       "Create a task, owned by you: at the project's root (no parent), or under a task (parent). With a task of \
        your own (a session's), only in its subtree: use create_subtask there."
@@ -299,7 +309,9 @@ let tools cfg : Mcp.tool list =
               (Printf.sprintf "Created %s %s: %s" (link cfg v.task.id)
                  (match parent with Some t -> "under " ^ id t | None -> "at the project's root")
                  v.task.title)
-        | None -> Mcp.ok "Created.");
+        | None -> Mcp.ok "Created.")
+  in
+  let claim_tool =
     tool "claim"
       "Take a task and start it (default: your task): it becomes yours and in progress. A task with subtasks has no \
        status of its own (it follows its subtasks): it becomes yours, and you claim its subtasks to start them. \
@@ -320,7 +332,9 @@ let tools cfg : Mcp.tool list =
             (Printf.sprintf
                "%s is yours. It has subtasks, so its status follows theirs: claim a subtask to start working on it."
                (link cfg t))
-        end);
+        end)
+  in
+  let complete_tool =
     tool "complete"
       "Mark a task of yours done (default: your task), once its acceptance criteria hold. A task with unfinished \
        prerequisites needs force and a reason."
@@ -331,7 +345,9 @@ let tools cfg : Mcp.tool list =
         let force = Option.value (bool_opt args "force") ~default:false in
         ignore (api "complete" (C.complete cfg.client p t ~force ?reason:(str_opt args "reason") ()));
         cfg.on_event (Completed t);
-        Mcp.ok (Printf.sprintf "%s is done." (id t)));
+        Mcp.ok (Printf.sprintf "%s is done." (id t)))
+  in
+  let edit_tool =
     tool "edit"
       "Change fields of a task in your subtree (default: your task). Only the fields given change."
       [
@@ -342,6 +358,10 @@ let tools cfg : Mcp.tool list =
         ("priority", prop ~enum:[ "p0"; "p1"; "p2"; "p3" ] "New priority");
         ("labels", strings_prop "Replace the labels");
         ("due", prop "Due date, YYYY-MM-DD");
+        ("links", strings_prop "Replace the links, each REL:TARGET (rel: commit, pr, issue, file, url, other)");
+        ("set_fields", strings_prop "Set custom fields, each KEY=VALUE");
+        ("unset_fields", strings_prop "Remove custom fields, by key");
+        ("watchers", strings_prop "Replace the watchers (handles notified of the task's changes)");
       ]
       (fun args ->
         let t = task_arg cfg args "task" in
@@ -357,19 +377,58 @@ let tools cfg : Mcp.tool list =
             (str_opt args "due")
         in
         let labels = match member "labels" args with None | Some `Null -> None | Some _ -> Some (Task.String_set.of_list (strings args "labels")) in
+        let given k = match member k args with None | Some `Null -> false | Some _ -> true in
+        let links =
+          if not (given "links") then None
+          else
+            Some
+              (List.map
+                 (fun l ->
+                   match String.index_opt l ':' with
+                   | None -> refuse "links: %s is not REL:TARGET" l
+                   | Some i -> (
+                       let rel = String.sub l 0 i and target = String.sub l (i + 1) (String.length l - i - 1) in
+                       match Task.link_rel_of_string rel with
+                       | Ok rel when target <> "" -> { Task.rel; target }
+                       | Ok _ -> refuse "links: %s has no target" l
+                       | Error e -> refuse "links: %s" e))
+                 (strings args "links"))
+        in
+        let set_fields =
+          List.map
+            (fun kv ->
+              match String.index_opt kv '=' with
+              | Some i when i > 0 -> (String.sub kv 0 i, String.sub kv (i + 1) (String.length kv - i - 1))
+              | _ -> refuse "set_fields: %s is not KEY=VALUE" kv)
+            (strings args "set_fields")
+        in
+        let watchers =
+          if not (given "watchers") then None
+          else
+            Some
+              (Handle.Set.of_list
+                 (List.map
+                    (fun h -> match Handle.of_string h with Ok h -> h | Error e -> refuse "watchers: %s" e)
+                    (strings args "watchers")))
+        in
         let patch =
           {
-            Op.empty_patch with
-            title = str_opt args "title";
+            Op.title = str_opt args "title";
             description = str_opt args "description";
             acceptance = Option.map Option.some (str_opt args "acceptance");
             priority;
             labels;
             due;
+            links;
+            watchers;
+            set_fields;
+            unset_fields = strings args "unset_fields";
           }
         in
         ignore (api "edit" (C.edit_task cfg.client p t patch));
-        Mcp.ok (Printf.sprintf "Edited %s." (id t)));
+        Mcp.ok (Printf.sprintf "Edited %s." (id t)))
+  in
+  let add_dependency_tool =
     tool "add_dependency"
       "Make a task in your subtree wait for another task (anywhere in the project) to be done."
       ~required:[ "dependent"; "prerequisite" ]
@@ -378,7 +437,9 @@ let tools cfg : Mcp.tool list =
         let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
         writable cfg dependent;
         ignore (api "add dependency" (C.dep_add cfg.client p ~dependent ~prereq));
-        Mcp.ok (Printf.sprintf "%s now waits for %s." (id dependent) (id prereq)));
+        Mcp.ok (Printf.sprintf "%s now waits for %s." (id dependent) (id prereq)))
+  in
+  let remove_dependency_tool =
     tool "remove_dependency"
       "Stop a task in your subtree from waiting for another task: the reverse of add_dependency."
       ~required:[ "dependent"; "prerequisite" ]
@@ -387,7 +448,9 @@ let tools cfg : Mcp.tool list =
         let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
         writable cfg dependent;
         ignore (api "remove dependency" (C.dep_rm cfg.client p ~dependent ~prereq));
-        Mcp.ok (Printf.sprintf "%s no longer waits for %s." (id dependent) (id prereq)));
+        Mcp.ok (Printf.sprintf "%s no longer waits for %s." (id dependent) (id prereq)))
+  in
+  let put_artifact_tool =
     tool "put_artifact"
       "Attach a text file to a task in your subtree (default: your task), or replace it: a report, a design note, a \
        diagram source. People see it on the task page. Code belongs in your git worktree instead."
@@ -403,7 +466,9 @@ let tools cfg : Mcp.tool list =
         let path = str args "path" and content = match member "content" args with Some (`String s) -> s | _ -> refuse "argument content is required" in
         if String.length content > max_artifact then refuse "content: at most %d bytes" max_artifact;
         ignore (api "put_artifact" (C.put_artifact cfg.client p (Entry.Task t) path content));
-        Mcp.ok (Printf.sprintf "Attached %s to %s (%d bytes)." path (id t) (String.length content)));
+        Mcp.ok (Printf.sprintf "Attached %s to %s (%d bytes)." path (id t) (String.length content)))
+  in
+  let get_artifact_tool =
     tool "get_artifact"
       "Read a file attached to a task (default: your task), anywhere in the project."
       ~required:[ "path" ]
@@ -412,7 +477,9 @@ let tools cfg : Mcp.tool list =
         let t = task_arg cfg args "task" in
         let content = api "get_artifact" (C.artifact cfg.client p (Entry.Task t) (str args "path")) in
         if String.is_valid_utf_8 content then Mcp.ok content
-        else Mcp.error (Printf.sprintf "%s is a binary file (%d bytes): not shown" (str args "path") (String.length content)));
+        else Mcp.error (Printf.sprintf "%s is a binary file (%d bytes): not shown" (str args "path") (String.length content)))
+  in
+  let list_artifacts_tool =
     tool "list_artifacts"
       "List the files attached to a task (default: your task)."
       [ task_prop ]
@@ -420,7 +487,9 @@ let tools cfg : Mcp.tool list =
         let t = task_arg cfg args "task" in
         match api "list_artifacts" (C.artifacts cfg.client p (Entry.Task t)) with
         | [] -> Mcp.ok (Printf.sprintf "No files attached to %s." (id t))
-        | l -> Mcp.ok (String.concat "\n" l));
+        | l -> Mcp.ok (String.concat "\n" l))
+  in
+  let list_tool =
     tool "list"
       "List tasks, sorted by priority: by default those below your task. One line each: id, status, title, owner."
       [
@@ -430,8 +499,150 @@ let tools cfg : Mcp.tool list =
       (fun args ->
         let under = match str_opt args "under" with Some s -> Some (resolve cfg s) | None -> cfg.scope in
         let l = api "list" (C.tasks cfg.client p { C.no_filter with under; status = str_opt args "status" }) in
-        Mcp.ok (match l with [] -> "No tasks." | l -> String.concat "\n" (List.map (task_line cfg) l)));
-  ]
+        Mcp.ok (match l with [] -> "No tasks." | l -> String.concat "\n" (List.map (task_line cfg) l)))
+  in
+  let release_tool =
+    tool "release"
+      "Give back a task you took and cannot finish (default: your task): it becomes todo again, for someone else. Post \
+       a handoff first, saying what you found."
+      [ task_prop ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        ignore (api "release" (C.release cfg.client p t));
+        Mcp.ok (Printf.sprintf "%s is given back (todo)." (link cfg t)))
+  in
+  let cancel_tool =
+    tool "cancel"
+      "Cancel a task below yours that turned out unnecessary (e.g. a subtask you created), with the reason. Not your \
+       own task: release it, or complete it, instead."
+      ~required:[ "task"; "reason" ]
+      [ ("task", prop "The task to cancel (id or prefix)"); ("reason", prop "Why it is not needed") ]
+      (fun args ->
+        let t = resolve cfg (str args "task") in
+        writable cfg t;
+        if Option.fold ~none:false ~some:(Id.equal t) cfg.scope then
+          refuse "%s is your own task: release it, or complete it, instead" (id t);
+        ignore (api "cancel" (C.cancel cfg.client p t ~reason:(str args "reason")));
+        Mcp.ok (Printf.sprintf "%s is cancelled." (link cfg t)))
+  in
+  let move_tool =
+    tool "move"
+      "Move a task below yours, with its subtasks, under another task of your subtree."
+      ~required:[ "task"; "parent" ]
+      [ ("task", prop "The task to move (id or prefix)"); ("parent", prop "Its new parent (id or prefix)") ]
+      (fun args ->
+        let t = resolve cfg (str args "task") and parent = resolve cfg (str args "parent") in
+        writable cfg t;
+        writable cfg parent;
+        if Option.fold ~none:false ~some:(Id.equal t) cfg.scope then refuse "%s is your own task: it stays where it is" (id t);
+        ignore (api "move" (C.move cfg.client p t (Some parent)));
+        Mcp.ok (Printf.sprintf "%s is now under %s." (link cfg t) (link cfg parent)))
+  in
+  let remove_artifact_tool =
+    tool "remove_artifact"
+      "Remove a file attached to a task in your subtree (default: your task)."
+      ~required:[ "path" ]
+      [ ("path", prop "File name, as list_artifacts gives it"); task_prop ]
+      (fun args ->
+        let t = task_arg cfg args "task" in
+        writable cfg t;
+        ignore (api "remove_artifact" (C.remove_artifact cfg.client p (Entry.Task t) (str args "path")));
+        Mcp.ok (Printf.sprintf "Removed %s from %s." (str args "path") (id t)))
+  in
+  let project_log_tool =
+    tool "project_log"
+      "Read the project's own log (entries about the whole project, not one task): the latest first."
+      [ ("limit", prop ~kind:"integer" "How many entries (default 20, at most 100)") ]
+      (fun args ->
+        let limit = match member "limit" args with Some (`Int n) -> max 1 (min 100 n) | _ -> 20 in
+        let l = api "project log" (C.entries cfg.client p Entry.Project) in
+        let l = List.filteri (fun i _ -> i < limit) (List.rev l) in
+        Mcp.ok
+          (match l with
+          | [] -> "The project's log is empty."
+          | l ->
+              String.concat "\n\n"
+                (List.map
+                   (fun (e : Entry.t) ->
+                     Printf.sprintf "--- %s %s (%s)\n%s" (Timestamp.to_string e.at) (Handle.to_string e.author)
+                       (Entry.kind_to_string e.kind) e.body)
+                   l)))
+  in
+  let post_to_project_tool =
+    tool "post_to_project"
+      "Append an entry to the project's own log, for what concerns the whole project rather than one task (e.g. \
+       announcing an edit to a file others work on). note, decision or message (which notifies the project's members)."
+      ~required:[ "kind"; "body" ]
+      [ ("kind", prop ~enum:[ "note"; "decision"; "message" ] "The kind of entry"); ("body", prop "Markdown text") ]
+      (fun args ->
+        let kind =
+          match str args "kind" with
+          | "note" -> Entry.Note
+          | "decision" -> Entry.Decision
+          | "message" -> Entry.Message
+          | k -> refuse "kind: %s is not note, decision or message" k
+        in
+        ignore (api "post" (C.post cfg.client p Entry.Project kind (str args "body")));
+        Mcp.ok "Posted on the project's log.")
+  in
+  let human why = Operations.Withheld ("a human operation: " ^ why) in
+  let one t = Operations.Offered [ t ] in
+  {
+    Operations.task_create = Offered [ create_subtask_tool; create_task_tool ];
+    task_edit = one edit_tool;
+    task_links = Via "task_edit";
+    task_fields = Via "task_edit";
+    task_watchers = Via "task_edit";
+    task_move = one move_tool;
+    dep_add = one add_dependency_tool;
+    dep_rm = one remove_dependency_tool;
+    task_start = Via "task_claim";
+    task_claim = one claim_tool;
+    task_release = one release_tool;
+    task_take = Via "task_claim";
+    task_assign = human "giving work to someone else is the sponsor's call (an agent hands off with release)";
+    task_complete = one complete_tool;
+    task_reopen = human "reopening done work is a review decision";
+    task_cancel = one cancel_tool;
+    task_delete = human "deleting erases history; agents cancel instead";
+    task_read = one context_tool;
+    task_list = one list_tool;
+    post = one post_tool;
+    ask = one ask_tool;
+    resolve = one resolve_tool;
+    project_log_read = one project_log_tool;
+    project_log_post = one post_to_project_tool;
+    artifact_put = one put_artifact_tool;
+    artifact_get = one get_artifact_tool;
+    artifact_list = one list_artifacts_tool;
+    artifact_rm = one remove_artifact_tool;
+    project_create = human "projects are set up by people";
+    project_read = Via "task_read";
+    project_settings = human "a project's settings belong to its admins";
+    members_read = human "membership is administration";
+    member_set = human "membership is administration";
+    member_rm = human "membership is administration";
+    principals_read = human "the registry is administration";
+    principal_add = human "the registry is administration";
+    principal_edit = human "the registry is administration";
+    tokens_read = human "credentials never go through an agent";
+    token_create = human "credentials never go through an agent";
+    token_revoke = human "credentials never go through an agent";
+    password_set = human "credentials never go through an agent";
+    profiles_read = human "profiles configure agents; agents don't configure themselves";
+    profile_set = human "profiles configure agents; agents don't configure themselves";
+    profile_rm = human "profiles configure agents; agents don't configure themselves";
+    whoami = Withheld "the session knows its principal: the host tells the agent who it is";
+    inbox_read = Withheld "the host delivers the agent's notifications as prompts";
+    inbox_ack = Withheld "the host acknowledges what it delivered";
+    waiting_read = Via "task_read";
+    ready_read = Withheld "the host decides what the agent works on";
+    presence_read = Withheld "the host's own business";
+  }
+
+(** The tools, in the order of the operations. *)
+let tools cfg = List.concat (Operations.offered (surface cfg))
 
 (** What the client tells its model about these tools (MCP server
     instructions): above all, that a task mentioned to a person is a link

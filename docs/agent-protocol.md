@@ -93,7 +93,12 @@ Never rewrite commits once their task is complete: corrections are new
 commits. You have no credential to push or merge, and need none. Record
 follow-ups as subtasks, not in prose. If you cannot finish (missing
 access, conflicting requirements, out of scope), use `ask` or post a
-`handoff`, and say so plainly. Never complete a task that is not done.
+`handoff`, and say so plainly; if you cannot do the task at all, post a
+`handoff` and `release` it. Cancel a subtask you created that turned out
+unnecessary, with the reason, rather than leaving it open. Never complete
+a task that is not done. What concerns the whole project rather than one
+task (e.g. an edit to a file others work on) goes on its log
+(`post_to_project`).
 <!-- end -->
 
 **Stopping.** If a prompt tells you the task was cancelled or reassigned,
