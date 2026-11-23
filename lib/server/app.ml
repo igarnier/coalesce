@@ -8,9 +8,10 @@ open Coalesce_store
 open Coalesce_api
 open V1
 
+include Api_http
+
 let server_version = "0.1.0"
 
-type response = { status : int; headers : (string * string) list; body : string }
 
 type t = {
   dd : Datadir.t;
@@ -29,18 +30,7 @@ type t = {
   leases : Lease.t;  (** agent hosts' leases on their principals (§9.2) *)
 }
 
-type request = {
-  meth : Http.Method.t;
-  path : string list;  (** decoded segments *)
-  query : (string * string) list;
-  header : string -> string option;
-  body : string;
-}
 
-
-exception Fail of Api_error.t
-
-let fail e = raise (Fail e)
 
 (* ---------- Events and cursors ---------- *)
 
@@ -161,82 +151,6 @@ let create ?session_ttl ?(secure_cookies = false) ~dd ~registry ~init_store ~ope
   in
   List.iter (catch_up t) registry.projects;
   t
-
-(* ---------- Responses ---------- *)
-
-let json ?(status = 200) ?(headers = []) j =
-  { status; headers = ("content-type", "application/json") :: headers; body = J.to_string j ^ "\n" }
-
-let error_response (e : Api_error.t) =
-  let headers =
-    match (e.code, List.assoc_opt "retry_after" e.details) with
-    | "rate_limited", Some (`Int n) -> [ ("retry-after", string_of_int n) ]
-    | _ -> []
-  in
-  json ~status:e.status ~headers (Api_error.to_json e)
-
-let store_error (e : Store.error) =
-  let conflict reason ?(details = []) msg =
-    Api_error.make ~details:(("reason", J.string reason) :: details) 409 "conflict" msg
-  in
-  let msg = Format.asprintf "%a" Store.pp_error e in
-  match e with
-  | Op_error (Op.Not_found _) -> Api_error.not_found msg
-  | Op_error (Op.Already_exists _) -> conflict "already_exists" msg
-  | Op_error (Op.Not_member _) -> Api_error.bad_request msg
-  | Op_error (Op.Not_owner { owner; _ }) -> conflict "not_owner" ~details:[ ("owner", J.handle owner) ] msg
-  | Op_error (Op.Steal_required { owner; _ }) ->
-      conflict "steal_required" ~details:[ ("owner", J.handle owner) ] msg
-  | Op_error (Op.Not_ready { unsatisfied; _ }) ->
-      conflict "not_ready"
-        ~details:
-          [
-            ( "unsatisfied",
-              J.list
-                (fun (p, s) -> J.obj J.[ "id" @: id p; "state" @: string (State.Prereq.to_string s) ])
-                unsatisfied );
-          ]
-        msg
-  | Op_error (Op.Precondition _) -> conflict "precondition" msg
-  | Op_error (Op.Invariant vs) ->
-      Api_error.make 422 "invariant_violation" msg
-        ~details:
-          [
-            ( "violations",
-              J.list
-                (fun v ->
-                  J.obj
-                    J.
-                      [
-                        "invariant" @: string (Validate.invariant v);
-                        "code" @: string (Validate.code v);
-                        "message" @: string (Format.asprintf "%a" Validate.pp_violation v);
-                      ])
-                vs );
-          ]
-  | Read_only ps -> Api_error.make 423 "read_only" msg ~details:[ ("problems", J.list J.string ps) ]
-  | Precondition_failed { actual; _ } ->
-      Api_error.make 412 "precondition_failed" msg
-        ~details:(match actual with Some a -> [ ("etag", J.string a) ] | None -> [])
-  | Bad_request m -> Api_error.bad_request m
-  | Question_open by -> conflict "question_open" ~details:[ ("asker", J.handle by) ] msg
-  | Holds_tasks (h, ids) ->
-      conflict "holds_tasks" ~details:[ ("principal", J.handle h); ("tasks", J.list J.id ids) ] msg
-  | Busy -> Api_error.make 503 "busy" msg
-
-(* ---------- Request decoding ---------- *)
-
-let body_json (req : request) = match J.decode Fun.id (if req.body = "" then "{}" else req.body) with
-  | Ok j -> j
-  | Error e -> fail (Api_error.bad_request e)
-
-let decode_body (req : request) f =
-  match J.decode_json f (body_json req) with Ok x -> x | Error e -> fail (Api_error.bad_request e)
-
-let query (req : request) k = List.assoc_opt k req.query
-
-let parse_id s = match Id.of_string s with Ok id -> id | Error e -> fail (Api_error.bad_request e)
-let parse_handle s = match Handle.of_string s with Ok h -> h | Error e -> fail (Api_error.bad_request e)
 
 (* ---------- Authentication and authorization ---------- *)
 
@@ -744,7 +658,7 @@ let handle_project t (req : request) caller pid rest =
       in
       let previous = Handle.Map.find_opt h p.members in
       if previous = Some Role.Admin && role <> Role.Admin && not (keeps_an_admin t p h) then
-        fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "last_admin") ] "the project's last admin");
+        fail (conflict ~reason:"last_admin" "the project's last admin");
       (* Made a viewer: it may no longer work on the project. *)
       if role = Role.Viewer && (previous = Some Role.Member || previous = Some Role.Admin) then
         leaving t caller p store ?reassign_to h;
@@ -755,7 +669,7 @@ let handle_project t (req : request) caller pid rest =
       let p, _, store = project_for t caller pid ~required:Role.Admin in
       let h = parse_handle h in
       if Handle.Map.find_opt h p.members = Some Role.Admin && not (keeps_an_admin t p h) then
-        fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "last_admin") ] "the project's last admin");
+        fail (conflict ~reason:"last_admin" "the project's last admin");
       let reassign_to = Option.map parse_handle (query req "reassign_to") in
       if Handle.Map.mem h p.members then leaving t caller p store ?reassign_to h;
       let p = Option.value (Registry.find_project t.registry pid) ~default:p in
@@ -954,8 +868,7 @@ let handle_v1 t (req : request) ~via caller rest =
         fail (Api_error.bad_request ~field:"id" ("invalid project id " ^ pid));
       if Registry.find_project t.registry pid <> None then
         fail
-          (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "already_exists") ]
-             ("project exists: " ^ pid));
+          (conflict ~reason:"already_exists" ("project exists: " ^ pid));
       let project =
         { Registry.id = pid; name = pname; branch = "coalesce"; members = Handle.Map.singleton caller.handle Role.Admin }
       in
@@ -1025,8 +938,8 @@ let handle_v1 t (req : request) ~via caller rest =
         | Ok _ -> json (J.obj J.[ "ttl" @: int (int_of_float ttl) ])
         | Error l ->
             error_response
-              (Api_error.make 409 "conflict"
-                 ~details:[ ("reason", J.string "lease_held"); ("host", J.string l.host); ("since", J.timestamp l.since) ]
+              (conflict ~reason:"lease_held"
+                 ~details:[ ("host", J.string l.host); ("since", J.timestamp l.since) ]
                  (Printf.sprintf "another agent host holds %s's lease: %s, since %s" (Handle.to_string h) l.host
                     (Timestamp.to_string l.since))))
   | `GET, [ "principals" ] ->
@@ -1052,7 +965,7 @@ let handle_v1 t (req : request) ~via caller rest =
           fail (Api_error.bad_request ~field:"profile" ("no such profile " ^ name))
       | _ -> ());
       if Handle.Map.mem p.handle t.registry.principals then
-        fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "already_exists") ] "principal exists");
+        fail (conflict ~reason:"already_exists" "principal exists");
       Registry.set_principal t.registry p;
       json ~status:201 (Principal.to_json p)
   | `PATCH, [ "principals"; h ] -> (
@@ -1160,7 +1073,7 @@ let handle_v1 t (req : request) ~via caller rest =
                      with
                     | Some other ->
                         fail
-                          (Api_error.make 409 "conflict"
+                          (conflict
                              (Printf.sprintf "GitHub login %s is already %s's" s (Handle.to_string other)))
                     | None -> ());
                     Some s)
@@ -1207,7 +1120,7 @@ let handle_v1 t (req : request) ~via caller rest =
       in
       if users <> [] then
         fail
-          (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "in_use") ]
+          (conflict ~reason:"in_use"
              ("the profile is in use by " ^ String.concat ", " (List.rev users)));
       Registry.remove_profile t.registry name;
       ok_empty ()
