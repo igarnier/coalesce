@@ -644,7 +644,7 @@ type relay_agent = {
           on every attach, as abscind's relay does *)
 }
 
-let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?export_gate ?agent ?workspaces f =
+let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?export_gate ?import_gate ?agent ?workspaces f =
   (* What GET /v1/info says (abscind: the least any sandbox gets), and
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
@@ -881,6 +881,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
               respond 201 (Some (record fields)))
       | `GET, [ "v1"; "sandboxes"; id; "git" ] when workspaces <> None -> respond 200 (Some (git_status id))
       | `PUT, [ "v1"; "sandboxes"; id; "import" ] when workspaces <> None ->
+          (* Imports held until the test opens the gate ([import_gate]): a
+             slow seeding, deterministically. *)
+          Option.iter (fun (count, gate) -> incr count; Eio.Promise.await gate) import_gate;
           let file = Filename.temp_file "import" ".bundle" in
           Out_channel.with_open_bin file (fun oc ->
               output_string oc (Eio.Buf_read.(parse_exn take_all) body ~max_size:(64 * 1024 * 1024)));
@@ -1782,6 +1785,45 @@ let test_host_restart_after_complete () =
   Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
   Eio.Promise.resolve stopper2 ()
 
+(* The code before any session (6b8368a): while the attach's seeding is
+   held, a subtask assigned in the same workstream (handled at once, not
+   held) does not start a session (the link is not handed out yet); once
+   the code is in, the sessions start, in it. *)
+let test_host_seed_first () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  let imports = ref 0 in
+  let gate, open_gate = Eio.Promise.create () in
+  with_control ~import_gate:(imports, gate) ~agent:(base.argv, base.env) ~workspaces @@ fun _ control ->
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "the seeding held" (fun () -> !imports >= 1);
+  ignore (create admin "Prime the wood" ~parent:a ~owner:bob);
+  Eio.Time.sleep (clock ()) 3.;
+  Alcotest.(check bool) "no session before the code" false (has "session fake-");
+  Eio.Promise.resolve open_gate ();
+  eventually "the session, once seeded" (fun () -> has "session fake-");
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
+  Alcotest.(check bool) "the code was in" true (Sys.file_exists (Filename.concat dir ".git"));
+  Eio.Promise.resolve stopper ()
+
 (* One workstream's sandbox slow to start does not hold up the others
    (ygjg581g): the host attaches in the background, holding that
    workstream's notifications meanwhile, and goes on once it runs. *)
@@ -1923,6 +1965,42 @@ let test_host_sandboxes_restart () =
   Alcotest.(check int) "no third session" 2
     (List.length (List.filter (fun l -> contains l "session fake-" && contains l "in /workspace") (lines ())));
   Eio.Promise.resolve stopper2 ()
+
+(* Closing a channel from this side (fb21a16, 7faf710), against a relay
+   that never answers the close frame: the connection is released at once
+   (the relay reads its end), the channel has ended, and nothing attaches
+   again. *)
+let test_attach_close () =
+  let env = env () in
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let relay =
+    Eio.Fiber.fork_promise ~sw (fun () ->
+        let flow, _ = Eio.Net.accept ~sw socket in
+        let ws = Option.get (W.accept flow ~respond:(fun _ _ -> Ok ())) in
+        W.send_text ws {|{"hello":{"channel":"c1","lastHostSeq":0}}|};
+        (* Raw reads: the close frame is read, never answered; the end of
+           the connection is what the test waits for. *)
+        let buf = Cstruct.create 4096 in
+        let rec drain () = match Eio.Flow.single_read flow buf with _ -> drain () | exception End_of_file -> () in
+        (match Eio.Time.with_timeout clock 5. (fun () -> Ok (drain ())) with
+        | Ok () -> ()
+        | Error `Timeout -> Alcotest.fail "the connection was kept open");
+        (* No second attach. *)
+        match Eio.Time.with_timeout clock 1.5 (fun () -> Ok (Eio.Net.accept ~sw socket)) with
+        | Ok _ -> Alcotest.fail "attached again after the close"
+        | Error `Timeout -> ())
+  in
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 7 } in
+  let link = match A.connect ~sw ~net ~clock config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  A.close link;
+  Alcotest.(check bool) "ended" true (match Eio.Promise.peek (A.ending link) with Some (A.Lost _) -> true | _ -> false);
+  Alcotest.(check bool) "receive told" true (Eio.Time.with_timeout_exn clock 1. (fun () -> A.receive link) = None);
+  match Eio.Promise.await relay with Ok () -> () | Error e -> raise e
 
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the
@@ -2328,7 +2406,7 @@ let () =
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
-      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals ]);
+      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
@@ -2337,6 +2415,7 @@ let () =
           Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
+          Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "reviews by an agent" `Quick test_host_review;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
