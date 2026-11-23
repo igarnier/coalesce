@@ -120,13 +120,25 @@ let attach t task =
           None
       | Ok a -> (
           let conn = Option.value (Attach.channel a) ~default:(Secret.hex 16) in
-          ctx.prepare ~root:task ~conn;
-          let acp = ctx.open_acp ~task ~conn ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) in
-          match Acp.initialize acp with
-          | exception Acp.Rpc_error { message; _ } ->
-              ctx.log (Printf.sprintf "%s: initialize: %s" (Id.to_string task) message);
+          (* A channel not handed out as a link is closed, whatever stopped
+             it: left open, it would hold its WebSocket, reattach, and queue
+             what the relay sends, unread, for the life of the host. *)
+          match
+            ctx.prepare ~root:task ~conn;
+            let acp = ctx.open_acp ~task ~conn ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) in
+            match Acp.initialize acp with
+            | exception Acp.Rpc_error { message; _ } ->
+                ctx.log (Printf.sprintf "%s: initialize: %s" (Id.to_string task) message);
+                None
+            | info -> Some (acp, info)
+          with
+          | exception e ->
+              Attach.close a;
+              raise e
+          | None ->
+              Attach.close a;
               None
-          | info ->
+          | Some (acp, info) ->
               let mcp_mode = if info.mcp_acp then `Acp else `None in
               ctx.log
                 (Printf.sprintf "%s: attached to sandbox %s (agent: %s; coalesce tools %s)" (Id.to_string task) r.id
@@ -149,7 +161,11 @@ let attach t task =
                  handed out (in the table, which link_for answers from) only
                  once seeded, so that no session starts in an empty
                  workspace or under an import. *)
-              seed ctx ~root:task r.id;
+              (match seed ctx ~root:task r.id with
+              | () -> ()
+              | exception e ->
+                  Attach.close a;
+                  raise e);
               if link.alive then Hashtbl.replace t.links task link;
               Some link))
 

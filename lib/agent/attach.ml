@@ -71,6 +71,11 @@ let finish t e =
     Option.iter (fun ws -> Websocket.close ws) t.ws;
     t.ws <- None)
 
+(** End the channel from this side (an attach given up): the socket
+    closed, no reattaching (each attempt first checks {!ending}), {!ending}
+    resolved and {!receive} told. *)
+let close t = finish t (Lost "closed by this host")
+
 (* Send [frame] if connected; it stays in [unconfirmed] either way when it
    is one of ours ([seq]). *)
 let write t frame =
