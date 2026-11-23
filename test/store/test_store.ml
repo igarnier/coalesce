@@ -349,6 +349,11 @@ let test_push_hook () =
   (* The host's fields: not by a push (84jyqfmf §3.1). *)
   let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with fields = Task.String_map.singleton Task.Host.pr "x" })) ] in
   rejected store "host fields by a push" ~expect:[ "host.* fields" ] (push repo store c);
+  (* A subtask of a task with reviewers, created by a push (without them):
+     its review would be escaped (a7fbb3f9). *)
+  let sub = Task.make ~id:(id "dddddddd") ~title:"Half" ~description:"d" ~owner:bob ~created_at:now ~created_by:bob ~parent:(id "cccccccc") () in
+  let c = commit_on repo ~parent:base [ (file "dddddddd", Some (Task_file.print sub)); (file "cccccccc", Some (Task_file.print { cc with status = Open })) ] in
+  rejected store "a subtask by a push" ~expect:[ "a subtask of a task with reviewers" ] (push repo store c);
   (* Through the API too, an entry must be valid UTF-8. *)
   match Store.post store ~actor:bob ~now (Entry.Task (id "aaaaaaaa")) Note "bad \xff byte" with
   | Error (Store.Bad_request _) -> ()

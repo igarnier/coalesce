@@ -19,6 +19,7 @@ type warning =
   | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)
   | Done_with_unsatisfied of { task : Id.t; prereqs : Id.t list }  (** W2 *)
   | Not_member of { task : Id.t; field : string; handle : Handle.t }  (** W3 *)
+  | Reviewer_missing of { task : Id.t; ancestor : Id.t; reviewers : Handle.t list }  (** W4 *)
 
 let invariant = function
   | Malformed _ -> "I1"
@@ -77,6 +78,11 @@ let pp_warning ppf = function
       Format.fprintf ppf "%a is done but prerequisites are not: %a" Id.pp task pp_ids prereqs
   | Not_member { task; field; handle } ->
       Format.fprintf ppf "%a: %s %a is not a member of the project" Id.pp task field Handle.pp handle
+  | Reviewer_missing { task; ancestor; reviewers } ->
+      Format.fprintf ppf "%a lacks reviewers of its ancestor %a: %a (its completion escapes their review)" Id.pp task
+        Id.pp ancestor
+        (Format.pp_print_list ~pp_sep:(fun ppf () -> Format.pp_print_string ppf ", ") Handle.pp)
+        reviewers
 
 (* I1 *)
 let check_fields (t : Task.t) =
@@ -281,7 +287,7 @@ let violations ?(cycles = true) st =
   end;
   List.rev !violations
 
-(** Warnings W1–W3. [is_member]: membership of the project (W3), for
+(** Warnings W1–W4. [is_member]: membership of the project (W3), for
     those who act on a task: owner, watchers, reviewers, those a question
     waits on. *)
 let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st =
@@ -325,6 +331,21 @@ let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st 
   Hashtbl.fold (fun task ps acc -> (task, ps) :: acc) w2 []
   |> List.sort (fun (a, _) (b, _) -> Id.compare a b)
   |> List.iter (fun (task, ps) -> w (Done_with_unsatisfied { task; prereqs = Id.Set.elements ps }));
+  (* W4: an open leaf without some reviewer of one of its ancestors (other
+     than its own owner): its completion, and so its ancestor's, escapes
+     them (a task moved under another, or from before subtasks took their
+     parent's reviewers: a7fbb3f9). *)
+  Id.Map.iter
+    (fun id (t : Task.t) ->
+      if State.is_leaf st id && not (Eff.is_terminal (State.eff st id)) then
+        List.iter
+          (fun a ->
+            let at = State.get st a in
+            let missing = Handle.Set.diff (Handle.Set.remove t.owner at.reviewers) t.reviewers in
+            if not (Handle.Set.is_empty missing) then
+              w (Reviewer_missing { task = id; ancestor = a; reviewers = Handle.Set.elements missing }))
+          (State.ancestors st id))
+    (State.tasks st);
   List.rev !warnings
 
 let check ?known_principal ?is_member st = (violations st, warnings ?known_principal ?is_member st)

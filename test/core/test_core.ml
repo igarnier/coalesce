@@ -477,7 +477,12 @@ let test_validate_review () =
   (* W3: those who act on an open task, members of the project. *)
   let ws = Validate.warnings ~is_member:(fun h -> not (Handle.equal h bob)) (State.of_tasks [ { t with watchers = Handle.Set.singleton bob } ]) in
   Alcotest.(check int) "a watcher not a member" 1
-    (List.length (List.filter (function Validate.Not_member { field = "watchers"; _ } -> true | _ -> false) ws))
+    (List.length (List.filter (function Validate.Not_member { field = "watchers"; _ } -> true | _ -> false) ws));
+  (* W4: an open leaf without its ancestor's reviewers (a7fbb3f9). *)
+  let st = build [ create "p"; create ~parent:"p" "c" ] in
+  let st = apply st (Op.Edit { task = id "p"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) } }) in
+  Alcotest.(check bool) "W4" true
+    (List.exists (function Validate.Reviewer_missing { task; _ } -> Id.equal task (id "c") | _ -> false) (Validate.warnings st))
 
 let test_w2 () =
   let st = build [ create "a"; create "b" ~deps:[ "a" ] ] in

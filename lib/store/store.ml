@@ -271,6 +271,15 @@ let check_push git ~branch updates =
                     | Some b when not (Task.String_map.equal String.equal (Task.Host.only b.fields) (Task.Host.only t.fields)) ->
                         Printf.sprintf "%s: host.* fields change through the API only" (Id.to_string id) :: acc
                     | Some _ -> acc
+                    (* Nor a subtask that would escape its parent's review:
+                       created by a push, it has no reviewers (a7fbb3f9). *)
+                    | None
+                      when match Option.bind t.parent (State.find snap.state) with
+                           | Some parent -> not (Handle.Set.is_empty parent.reviewers)
+                           | None -> false ->
+                        Printf.sprintf "%s: a subtask of a task with reviewers is created through the API only (it takes them)"
+                          (Id.to_string id)
+                        :: acc
                     | None when not (Task.String_map.is_empty (Task.Host.only t.fields)) ->
                         Printf.sprintf "%s: a task created by a push has no host.* fields" (Id.to_string id) :: acc
                     | None when not (Handle.Set.is_empty t.reviewers && t.verdicts = [] && t.round = 0) ->

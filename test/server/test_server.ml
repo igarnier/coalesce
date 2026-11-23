@@ -293,6 +293,17 @@ let test_reviewers () =
   | Error (C.Api { status = 403; _ }) -> ()
   | _ -> Alcotest.fail "a member chose reviewers");
   expect_api 403 (C.edit_task bob_c "demo" t.id { Op.empty_patch with reviewers = Some Handle.Set.empty });
+  (* A subtask takes its parent's reviewers, not the project's: splitting a
+     task does not escape its review (a7fbb3f9). *)
+  let sensitive = mk bob_c "Sensitive" in
+  ignore (ok (C.edit_task admin "demo" sensitive.id { Op.empty_patch with reviewers = Some (Handle.Set.of_list [ h "ilias"; h "bob" ]) }));
+  let sub =
+    (Option.get
+       (ok (C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"Half" ~description:"x" ~parent:sensitive.id ())))
+         .task)
+      .task
+  in
+  Alcotest.(check (list string)) "the parent's" [ "bob"; "ilias" ] (List.map Handle.to_string (Handle.Set.elements sub.reviewers));
   ignore (ok (C.claim bob_c "demo" t.id ~steal:false));
   let v = Option.get (ok (C.complete bob_c "demo" t.id ~force:false ())).task in
   Alcotest.(check string) "submitted" "in_review" (Task.status_to_string v.task.status);

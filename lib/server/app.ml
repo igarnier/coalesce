@@ -773,19 +773,21 @@ let handle_project t (req : request) caller pid rest =
       in
       let id = fresh () in
       let c = decode_body req (Request.create_of_json ~id) in
-      (* Reviewers (SPEC §3.2): the project's by default; others only from
-         its admins, so that no one picks the reviewers of their own work. *)
+      (* Reviewers (SPEC §3.2): a subtask's parent's by default, as they
+         are when it is created (splitting a task does not escape its review:
+         a7fbb3f9), otherwise the project's; others only from its admins, so
+         that no one picks the reviewers of their own work. *)
       let c =
         match c.reviewers with
         | None ->
+            let snap = Store.snapshot store in
+            let default =
+              match Option.bind c.parent (State.find snap.state) with
+              | Some parent -> Handle.Set.elements parent.reviewers
+              | None -> snap.project.reviewers
+            in
             (* Not those who left since (a backstop: leaving removes them). *)
-            {
-              c with
-              reviewers =
-                Some
-                  (Handle.Set.of_list
-                     (List.filter (Registry.is_member t.registry p) (Store.snapshot store).project.reviewers));
-            }
+            { c with reviewers = Some (Handle.Set.of_list (List.filter (Registry.is_member t.registry p) default)) }
         | Some _ when role = Role.Admin || caller.server_admin -> c
         | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
       in
