@@ -17,6 +17,26 @@ type change = {
   state : state;
 }
 
+type verdict = Approved | Changes_requested | Commented | Dismissed
+
+let verdict_to_string = function
+  | Approved -> "approved"
+  | Changes_requested -> "changes requested"
+  | Commented -> "commented"
+  | Dismissed -> "dismissed"
+
+type line_comment = { path : string; line : int option; body : string }
+
+(** What happened on a change, each with the forge's own id (stable, so
+    that a client tells what it has seen). *)
+type event =
+  | Review of { id : string; author : string; verdict : verdict; body : string; comments : line_comment list }
+  | Comment of { id : string; author : string; body : string; at : line_comment option }
+      (** a comment on the change, or on a line outside any review *)
+
+let event_id = function Review r -> r.id | Comment c -> c.id
+let event_author = function Review r -> r.author | Comment c -> c.author
+
 type error =
   | Unauthorized of string  (** the token is missing, wrong or lacks rights *)
   | Not_found of string
@@ -38,6 +58,10 @@ type t = {
   repository : string;  (** "owner/repo" *)
   whoami : unit -> (string, error) result;  (** the token's account *)
   find_change : branch:string -> (change option, error) result;  (** the open change of [branch], if any *)
+  get_change : int -> (change, error) result;  (** by number, whatever its state *)
+  events : change -> (event list, error) result;
+      (** everything said on it so far, oldest first: reviews (with their
+          line comments) and comments *)
   open_change : branch:string -> base:string -> title:string -> body:string -> (change, error) result;
   update_change : change -> ?title:string -> ?body:string -> unit -> (change, error) result;
   merge : change -> title:string -> message:string -> (unit, error) result;

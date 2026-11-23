@@ -66,6 +66,29 @@ let changes () =
   Alcotest.(check bool) "the branch's slash kept in the path" true
     (List.mem "DELETE /repos/o/r/git/refs/heads/coalesce/t1" fake.calls)
 
+(* What was said on a change: reviews with their line comments, comments,
+   oldest first; asked again, unchanged answers come back as 304s. *)
+let events () =
+  with_client @@ fun fake forge ->
+  let ch = ok (forge.open_change ~branch:"coalesce/t2" ~base:"main" ~title:"Roof" ~body:"") in
+  Alcotest.(check int) "nothing yet" 0 (List.length (ok (forge.events ch)));
+  Fake_github.review fake ~n:ch.number ~by:"ilias" ~state:"CHANGES_REQUESTED" ~lines:[ ("roof.ml", 12, "Use tiles.") ] "Not yet.";
+  Fake_github.comment fake ~n:ch.number ~by:"bob" "Also the gutter?";
+  (match ok (forge.events ch) with
+  | [ Forge.Review r; Forge.Comment c ] ->
+      Alcotest.(check string) "reviewer" "ilias" r.author;
+      Alcotest.(check bool) "verdict" true (r.verdict = Forge.Changes_requested);
+      Alcotest.(check string) "body" "Not yet." r.body;
+      Alcotest.(check (list string)) "its line comment" [ "roof.ml:12 Use tiles." ]
+        (List.map (fun (l : Forge.line_comment) -> Printf.sprintf "%s:%d %s" l.path (Option.value l.line ~default:0) l.body) r.comments);
+      Alcotest.(check string) "comment" "Also the gutter?" c.body;
+      Alcotest.(check bool) "distinct ids" true (r.id <> c.id)
+  | l -> Alcotest.failf "%d events" (List.length l));
+  let before = fake.not_modified in
+  ignore (ok (forge.events ch));
+  Alcotest.(check int) "unchanged: three 304s" (before + 3) fake.not_modified;
+  Alcotest.(check string) "by number" "Roof" (ok (forge.get_change ch.number)).title
+
 let errors () =
   (with_client ~token:"wrong" @@ fun _ forge ->
    match forge.whoami () with
@@ -87,5 +110,6 @@ let () =
           Alcotest.test_case "repository from its URL" `Quick repository_of_url;
           Alcotest.test_case "changes: find, open, update, squash merge, delete" `Quick changes;
           Alcotest.test_case "errors: credentials, rate limit" `Quick errors;
+          Alcotest.test_case "events: reviews, line comments, comments; 304s" `Quick events;
         ] );
     ]

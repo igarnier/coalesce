@@ -23,7 +23,58 @@ type t = {
   mutable deleted : string list;  (** branches deleted *)
   mutable mergeable : bool;
   mutable rate_limited : bool;  (** answer 403 with a spent rate limit *)
+  mutable reviews : (int * Yojson.Safe.t) list;  (** pull number, review (GitHub's JSON) *)
+  mutable line_comments : (int * Yojson.Safe.t) list;
+  mutable comments : (int * Yojson.Safe.t) list;
+  mutable not_modified : int;  (** 304s answered *)
+  mutable next_id : int;
 }
+
+let user login = `Assoc [ ("login", `String login) ]
+
+(** Someone reviews pull [n]: its verdict ("APPROVED", "CHANGES_REQUESTED",
+    "COMMENTED"), body, and line comments (path, line, body). *)
+let review t ~n ~by ~state ?(lines = []) body =
+  t.next_id <- t.next_id + 1;
+  let rid = t.next_id in
+  t.reviews <-
+    t.reviews
+    @ [
+        ( n,
+          `Assoc
+            [
+              ("id", `Int rid); ("user", user by); ("state", `String state); ("body", `String body);
+              ("submitted_at", `String (Printf.sprintf "2026-11-23T10:%02d:00Z" (rid mod 60)));
+            ] );
+      ];
+  List.iter
+    (fun (path, line, body) ->
+      t.next_id <- t.next_id + 1;
+      t.line_comments <-
+        t.line_comments
+        @ [
+            ( n,
+              `Assoc
+                [
+                  ("id", `Int t.next_id); ("user", user by); ("body", `String body); ("path", `String path); ("line", `Int line);
+                  ("pull_request_review_id", `Int rid);
+                  ("created_at", `String (Printf.sprintf "2026-11-23T10:%02d:00Z" (rid mod 60)));
+                ] );
+          ])
+    lines
+
+let comment t ~n ~by body =
+  t.next_id <- t.next_id + 1;
+  t.comments <-
+    t.comments
+    @ [
+        ( n,
+          `Assoc
+            [
+              ("id", `Int t.next_id); ("user", user by); ("body", `String body);
+              ("created_at", `String (Printf.sprintf "2026-11-23T10:%02d:00Z" (t.next_id mod 60)));
+            ] );
+      ]
 
 let pull_json t p =
   `Assoc
@@ -86,6 +137,14 @@ let handle t meth path query (body : Yojson.Safe.t) =
             t.pulls <- t.pulls @ [ p ];
             (201, Some (pull_json t p))
       | _ -> error 422 "Validation Failed")
+  | `GET, [ "repos"; _; _; "pulls"; n ] -> (
+      match find (int_of_string n) with None -> error 404 "Not Found" | Some p -> (200, Some (pull_json t p)))
+  | `GET, [ "repos"; _; _; "pulls"; n; "reviews" ] ->
+      (200, Some (`List (List.filter_map (fun (m, r) -> if m = int_of_string n then Some r else None) t.reviews)))
+  | `GET, [ "repos"; _; _; "pulls"; n; "comments" ] ->
+      (200, Some (`List (List.filter_map (fun (m, r) -> if m = int_of_string n then Some r else None) t.line_comments)))
+  | `GET, [ "repos"; _; _; "issues"; n; "comments" ] ->
+      (200, Some (`List (List.filter_map (fun (m, r) -> if m = int_of_string n then Some r else None) t.comments)))
   | `PATCH, [ "repos"; _; _; "pulls"; n ] -> (
       match find (int_of_string n) with
       | None -> error 404 "Not Found"
@@ -115,7 +174,23 @@ let handle t meth path query (body : Yojson.Safe.t) =
     it and its API base URL. *)
 let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner ~repo f =
   let t =
-    { owner; repo; token; login; pulls = []; calls = []; merges = []; deleted = []; mergeable = true; rate_limited = false }
+    {
+      owner;
+      repo;
+      token;
+      login;
+      pulls = [];
+      calls = [];
+      merges = [];
+      deleted = [];
+      mergeable = true;
+      rate_limited = false;
+      reviews = [];
+      line_comments = [];
+      comments = [];
+      not_modified = 0;
+      next_id = 100;
+    }
   in
   let socket = Eio.Net.listen ~sw ~backlog:16 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
@@ -136,7 +211,15 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
         (s, j, [ ("x-ratelimit-remaining", "0"); ("x-ratelimit-reset", string_of_int (int_of_float (Unix.gettimeofday ()) + 60)) ])
       else
         let s, j = handle t meth path (Uri.query uri) json in
-        (s, j, [])
+        (* ETags on GETs: the answer's digest; If-None-Match it, a 304. *)
+        match (meth, j) with
+        | `GET, Some j when s = 200 ->
+            let etag = "\"" ^ Digest.to_hex (Digest.string (Yojson.Safe.to_string j)) ^ "\"" in
+            if Http.Header.get headers "if-none-match" = Some etag then (
+              t.not_modified <- t.not_modified + 1;
+              (304, None, [ ("etag", etag) ]))
+            else (s, Some j, [ ("etag", etag) ])
+        | _ -> (s, j, [])
     in
     `Response
       (Cohttp_eio.Server.respond_string ~status:(Http.Status.of_int status)

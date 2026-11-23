@@ -1365,6 +1365,19 @@ let test_host_code () =
   eventually "said on the task" (fun () -> entries_with admin a ~sub:("**Pull request** #1 opened on o/shed: " ^ pr_url) <> []);
   (* Waiting on its reviewers: the sandbox set aside, kept. *)
   eventually "suspended while in review" (fun () -> is_suspended _fake ("demo/" ^ Id.to_string a));
+  (* A review asks for changes (437pj1ya): mirrored on the task once, the
+     task the agent's again, its sandbox resumed, the feedback prompted. *)
+  Fake_github.review github ~n:1 ~by:"ilias-gh" ~state:"CHANGES_REQUESTED" ~lines:[ ("colour", 1, "Darker.") ] "Not navy.";
+  eventually "mirrored" (fun () -> entries_with admin a ~sub:"**Review** by ilias-gh: changes requested" <> []);
+  Alcotest.(check bool) "with its line comment" true (entries_with admin a ~sub:"`colour:1`: Darker." <> []);
+  eventually "the agent's again" (fun () -> review () = Some "changes" || review () = Some "submitted" || review () = Some "open");
+  eventually "resumed, the feedback prompted" (fun () -> has "Feedback on your pull request" && has "Not navy");
+  eventually "mirrored once" (fun () -> List.length (entries_with admin a ~sub:"**Review** by ilias-gh") = 1);
+  (* The bot's own comments are not feedback. *)
+  Fake_github.comment github ~n:1 ~by:"coalesce-bot" "Pushed.";
+  Fake_github.comment github ~n:1 ~by:"bob-gh" "And the door?";
+  eventually "a comment, mirrored" (fun () -> entries_with admin a ~sub:"**Comment** by bob-gh" <> []);
+  Alcotest.(check bool) "not the bot's" true (entries_with admin a ~sub:"Pushed." = []);
   Eio.Promise.resolve stopper ()
 
 (* One workstream's sandbox slow to start does not hold up the others

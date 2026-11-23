@@ -1525,6 +1525,26 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   Humans' own tasks, and a toolset without pull requests (`coalesce mcp`),
   complete as before.
 
+- **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
+  at the pull request of each of its principal's tasks in review (field
+  `review` = `open` or `changes`, its `pr`): its reviews (with their line
+  comments), line comments outside reviews, and comments, oldest first
+  (conditional requests: an unchanged answer costs no rate limit).
+  - Each new one is mirrored on the task as a note (`**Review** by LOGIN:
+    VERDICT`, its body and line comments as `path:line`; `**Comment** by
+    LOGIN`), ending with the forge's id in an HTML comment: the task's log
+    is the record of what was seen, across restarts. The forge account the
+    host uses is not mirrored (its own comments).
+  - A review asking for changes or commenting, or a comment, makes the task
+    the agent's to work on again (`review` = `changes`: its sandbox
+    resumes) and reaches its session as a prompt (the feedback, then: commit
+    the fixes, call `complete`). Without a live session, the prompt waits
+    and the session is reopened as soon as its sandbox runs; after a restart
+    of the host, a task left in `changes` gets a reminder instead.
+  - Approvals and dismissals are mirrored only. Merging, and a pull request
+    closed without merging, come with 5znzzjq8; asking reviews again after
+    fixes, with the reviewers (7hdvh66n).
+
   Following reviews and merging come with the rest of task 5k2s6f31.
 - **Not yet:** telling the agent that upstream moved.
 

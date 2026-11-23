@@ -117,9 +117,14 @@ type t = {
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
+  feedback : (Id.t, string) Hashtbl.t;
+      (** review feedback for a task's session (SPEC §10.4, Pull requests),
+          delivered as a prompt once the session is live *)
+  fed : (Id.t, unit) Hashtbl.t;  (** tasks whose feedback this run delivered *)
   in_flight : (string, Notification.t) Hashtbl.t;  (** notifications being delivered *)
   mutable held : string list;
   retry_now : Eio.Condition.t;  (** handle the held notifications now (an agent became reachable) *)
+  mutable retry_asked : bool;  (** [retry_now] was signalled while the retry loop was busy: not lost *)
   pending_resume : (Id.t, Task_view.t) Hashtbl.t;
       (** sessions of an earlier run waiting for their agent (sandbox) *)
   answers : (string * Id.t, unit) Hashtbl.t;
@@ -450,6 +455,11 @@ let run_session t s =
 
 let enqueue s item = Eio.Stream.add s.queue item
 
+(* The retry loop, now (or as soon as it is done with its current round). *)
+let wake_retry t =
+  t.retry_asked <- true;
+  Eio.Condition.broadcast t.retry_now
+
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. *)
 (* Register a session and start its fiber; [transcript] continues an
@@ -478,6 +488,13 @@ let register t link task sid ~transcript =
     | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None });
   (* The profile's model, if this session is on another. *)
   apply_model t s;
+  (* Review feedback waiting for it (its sandbox was suspended). *)
+  (match Hashtbl.find_opt t.feedback task with
+  | Some text ->
+      Hashtbl.remove t.feedback task;
+      Hashtbl.replace t.fed task ();
+      enqueue s { text; acks = []; close = false }
+  | None -> ());
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
@@ -591,6 +608,13 @@ let start_session t task ~acks =
     task waits for an answer. *)
 let resume_session t (v : Task_view.t) ~prompt ~acks =
   let task = v.task.id in
+  (* Review feedback waiting for this session (its sandbox was suspended):
+     the prompt, told as it is. *)
+  let feedback = if prompt = None && t.link_for task <> None then Hashtbl.find_opt t.feedback task else None in
+  if feedback <> None then (
+    Hashtbl.remove t.feedback task;
+    Hashtbl.replace t.fed task ());
+  let prompt = match feedback with Some _ -> feedback | None -> prompt in
   let previous = Task.String_map.find_opt "acp.session" v.task.fields in
   match (workdir t task, t.link_for task) with
   | Error e, _ ->
@@ -672,6 +696,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           (* In a turn an earlier run started: it carries on by itself. *)
           let in_turn = (not fresh) && stale_turn t task <> None in
           (match prompt with
+          | Some p when feedback <> None && not fresh -> enqueue s { text = p; acks; close = false }
           | Some p -> enqueue s { text = restart ^ "\n\n" ^ p; acks; close = false }
           | None when in_turn -> ack t acks
           | None when fresh || not waiting ->
@@ -1066,9 +1091,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       export_done = ignore;
       sessions;
       by_sid;
+      feedback = Hashtbl.create 4;
+      fed = Hashtbl.create 4;
       in_flight = Hashtbl.create 16;
       held = [];
       retry_now = Eio.Condition.create ();
+      retry_asked = false;
       pending_resume = Hashtbl.create 4;
       delivered = Hashtbl.create 4;
       answers = Hashtbl.create 8;
@@ -1466,6 +1494,134 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     vs
               | _ -> ())
           | _ -> ());
+      (* Review feedback (SPEC §10.4, Pull requests): the pull requests of
+         this principal's tasks in review, looked at every [follow]
+         seconds. What was said is mirrored on the task, once (its log is
+         the record: each entry ends with the forge's id); reviews asking
+         for changes, and comments, make the task the agent's to work on
+         again ([review] = [changes]: its sandbox resumes) and reach its
+         session as a prompt. *)
+      let mirrored = Printf.sprintf "<!-- forge:%s -->" in
+      let contains s sub =
+        let n = String.length sub in
+        let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+        at 0
+      in
+      let render (e : Coalesce_forge.Forge.event) =
+        let module F = Coalesce_forge.Forge in
+        let lines l =
+          String.concat ""
+            (List.map
+               (fun (c : F.line_comment) ->
+                 Printf.sprintf "\n- `%s%s`: %s" c.path (match c.line with Some n -> ":" ^ string_of_int n | None -> "") c.body)
+               l)
+        in
+        match e with
+        | Review r ->
+            Printf.sprintf "**Review** by %s: %s%s%s" r.author (F.verdict_to_string r.verdict)
+              (if r.body = "" then "" else "\n\n" ^ r.body)
+              (if r.comments = [] then "" else "\n" ^ lines r.comments)
+        | Comment c ->
+            Printf.sprintf "**Comment** by %s%s:\n\n%s" c.author
+              (match c.at with Some l -> Printf.sprintf " on `%s%s`" l.path (match l.line with Some n -> ":" ^ string_of_int n | None -> "") | None -> "")
+              c.body
+      in
+      let actionable (e : Coalesce_forge.Forge.event) =
+        match e with Review { verdict = Changes_requested | Commented; _ } | Comment _ -> true | Review _ -> false
+      in
+      let bots = Hashtbl.create 1 in
+      let bot (f : Coalesce_forge.Forge.t) =
+        match Hashtbl.find_opt bots f.repository with
+        | Some l -> l
+        | None ->
+            let l = match f.whoami () with Ok l -> Some l | Error _ -> None in
+            if l <> None then Hashtbl.replace bots f.repository l;
+            l
+      in
+      let pr_number url =
+        match String.rindex_opt url '/' with
+        | Some i -> int_of_string_opt (String.sub url (i + 1) (String.length url - i - 1))
+        | None -> None
+      in
+      let follow_reviews () =
+        match (sb.forge, get_code ()) with
+        | Some make, Some c -> (
+            match make ~url:c.url with
+            | Error _ -> ()
+            | Ok f ->
+                Id.Map.iter
+                  (fun id (v : Task_view.t) ->
+                    let field k = Task.String_map.find_opt k v.task.fields in
+                    match (field "review", Option.bind (field "pr") pr_number) with
+                    | Some ("open" | "changes"), Some n when Handle.equal v.task.owner me.handle && v.leaf -> (
+                        match Result.bind (f.get_change n) f.events with
+                        | Error e -> log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Coalesce_forge.Forge.error_to_string e))
+                        | Ok events -> (
+                            let seen =
+                              match C.entries client config.project (Entry.Task id) with
+                              | Ok l -> fun e -> List.exists (fun (x : Entry.t) -> contains x.body (mirrored (Coalesce_forge.Forge.event_id e))) l
+                              | Error _ -> fun _ -> true
+                            in
+                            let me_on_forge = bot f in
+                            let fresh =
+                              List.filter (fun e -> (not (seen e)) && Some (Coalesce_forge.Forge.event_author e) <> me_on_forge) events
+                            in
+                            List.iter
+                              (fun e ->
+                                ignore
+                                  (errors t "mirror review"
+                                     (C.post client config.project (Entry.Task id) Note
+                                        (render e ^ "\n\n" ^ mirrored (Coalesce_forge.Forge.event_id e)))))
+                              fresh;
+                            let todo = List.filter actionable fresh in
+                            if todo <> [] then (
+                              if field "review" <> Some "changes" then
+                                ignore
+                                  (errors t "review field"
+                                     (C.edit_task client config.project id
+                                        { Op.empty_patch with set_fields = [ ("review", "changes") ] }));
+                              let text =
+                                Printf.sprintf
+                                  "Feedback on your pull request %s:\n\n%s\n\nAddress it: commit your fixes on your branch, then \
+                                   call complete to push them to the pull request (ask, if something is unclear)."
+                                  (Option.value (field "pr") ~default:"")
+                                  (String.concat "\n\n" (List.map render todo))
+                              in
+                              log (Printf.sprintf "%s: review feedback (%d)" (Id.to_string id) (List.length todo));
+                              match Hashtbl.find_opt t.sessions id with
+                              | Some s when s.link.alive ->
+                                  Hashtbl.replace t.fed id ();
+                                  enqueue s { text; acks = []; close = false }
+                              | _ ->
+                                  Hashtbl.replace t.feedback id
+                                    (match Hashtbl.find_opt t.feedback id with Some earlier -> earlier ^ "\n\n" ^ text | None -> text);
+                                  (* Its session reopens once the sandbox runs again. *)
+                                  Hashtbl.replace t.pending_resume id v;
+                                  t.poke ();
+                                  wake_retry t)
+                            else if field "review" = Some "changes" && not (Hashtbl.mem t.fed id || Hashtbl.mem t.feedback id)
+                            then (
+                              (* Feedback an earlier run of the host saw: a reminder. *)
+                              Hashtbl.replace t.pending_resume id v;
+                              Hashtbl.replace t.feedback id
+                                (Printf.sprintf
+                                   "Your pull request %s has review feedback to address: the entries marked Review or \
+                                    Comment on your task since you last submitted it. Commit your fixes, then call complete."
+                                   (Option.value (field "pr") ~default:"")))))
+                    | _ -> ())
+                  (views ()))
+        | _ -> ()
+      in
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          let rec loop () =
+            Eio.Time.sleep clock sb.follow;
+            (try follow_reviews () with Eio.Io _ as e -> log ("reviews: " ^ Printexc.to_string e));
+            (* Feedback waiting for its session: its agent asked for, so
+               that the attach (once its sandbox runs) wakes the resume. *)
+            Hashtbl.iter (fun id _ -> ignore (t.link_for id)) (Hashtbl.copy t.feedback);
+            loop ()
+          in
+          loop ());
       (* The base branch moving: the live sandboxes follow (only their
          upstream refs; the agent's work is never touched). *)
       Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -1581,7 +1737,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 Hashtbl.replace attaching root ();
                 Eio.Fiber.fork_daemon ~sw (fun () ->
                     (match attach root with
-                    | Some _ -> Eio.Condition.broadcast t.retry_now
+                    | Some _ -> wake_retry t
                     | None -> ()
                     | exception e -> log (Printf.sprintf "%s: attaching: %s" (Id.to_string root) (Printexc.to_string e)));
                     Hashtbl.remove attaching root;
@@ -1674,7 +1830,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec retry () =
         (* Every 15 seconds, or as soon as an agent becomes reachable. *)
-        ignore (Eio.Time.with_timeout clock 15. (fun () -> Ok (Eio.Condition.await_no_mutex t.retry_now)));
+        if not t.retry_asked then
+          ignore (Eio.Time.with_timeout clock 15. (fun () -> Ok (Eio.Condition.await_no_mutex t.retry_now)));
+        t.retry_asked <- false;
         (* Sessions of an earlier run whose agent was not reachable yet. *)
         let pending = Hashtbl.fold (fun task v acc -> (task, v) :: acc) t.pending_resume [] in
         Hashtbl.reset t.pending_resume;

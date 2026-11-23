@@ -27,11 +27,20 @@ let https () =
 
 (* ---------- Requests ---------- *)
 
-type client = { http : Cohttp_eio.Client.t; api : string; token : string; clock : float Eio.Time.clock_ty Eio.Resource.t }
+type client = {
+  http : Cohttp_eio.Client.t;
+  api : string;
+  token : string;
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  cache : (string, string * Yojson.Safe.t) Hashtbl.t;
+      (** GET path -> its ETag and answer: asked again with If-None-Match,
+          a 304 costs no rate limit *)
+}
 
-let headers c ~body =
+let headers ?etag c ~body =
   Http.Header.of_list
-    ([
+    ((match etag with Some e -> [ ("if-none-match", e) ] | None -> [])
+    @ [
        ("authorization", "Bearer " ^ c.token);
        ("accept", "application/vnd.github+json");
        ("x-github-api-version", "2022-11-28");
@@ -56,9 +65,10 @@ let message_of text =
 (* [path] is already encoded. *)
 let call c meth ?body path =
   let uri = Uri.of_string (c.api ^ path) in
+  let cached = if meth = `GET then Hashtbl.find_opt c.cache path else None in
   match
     Eio.Switch.run @@ fun sw ->
-    let headers = headers c ~body:(body <> None) in
+    let headers = headers ?etag:(Option.map fst cached) c ~body:(body <> None) in
     let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
     let resp, rbody = Cohttp_eio.Client.call c.http ~sw ~headers ?body meth uri in
     let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
@@ -82,7 +92,14 @@ let call c meth ?body path =
         | _ -> None
       in
       match status with
+      | 304 -> ( match cached with Some (_, j) -> Ok j | None -> Error (Other "GitHub: 304 without a cached answer"))
       | 204 -> Ok `Null
+      | 200 when meth = `GET -> (
+          match json () with
+          | Ok j as r ->
+              Option.iter (fun e -> Hashtbl.replace c.cache path (e, j)) (header "etag");
+              r
+          | e -> e)
       | s when s >= 200 && s < 300 -> json ()
       | (403 | 429) when rate_limited () <> None -> Error (Option.get (rate_limited ()))
       | 401 | 403 -> Error (Unauthorized (message_of text))
@@ -119,7 +136,15 @@ let enc = Uri.pct_encode ~component:`Path
 let make ?(api = default_api) ~net ~clock ~token repository =
   let api = if String.ends_with ~suffix:"/" api then String.sub api 0 (String.length api - 1) else api in
   let https = if String.starts_with ~prefix:"https:" api then Some (https ()) else None in
-  let c = { http = Cohttp_eio.Client.make ~https net; api; token; clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t) } in
+  let c =
+    {
+      http = Cohttp_eio.Client.make ~https net;
+      api;
+      token;
+      clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+      cache = Hashtbl.create 16;
+    }
+  in
   let owner = List.hd (String.split_on_char '/' repository) in
   let repo = "/repos/" ^ String.concat "/" (List.map enc (String.split_on_char '/' repository)) in
   let pulls = repo ^ "/pulls" in
@@ -176,4 +201,76 @@ let make ?(api = default_api) ~net ~clock ~token repository =
     | Error (Not_found _ | Conflict _) -> Ok ()
     | Error e -> Error e
   in
-  { name = "github"; repository; whoami; find_change; open_change; update_change; merge; delete_branch }
+  let get_change n =
+    let* j = call c `GET (Printf.sprintf "%s/%d" pulls n) in
+    change_of_json j
+  in
+  (* Every page of a list (100 at a time). *)
+  let all path =
+    let rec go page acc =
+      let sep = if String.contains path '?' then "&" else "?" in
+      let* j = call c `GET (Printf.sprintf "%s%sper_page=100&page=%d" path sep page) in
+      match j with
+      | `List l when List.length l = 100 -> go (page + 1) (acc @ l)
+      | `List l -> Ok (acc @ l)
+      | _ -> Error (Other "GitHub: expected a list")
+    in
+    go 1 []
+  in
+  let events ch =
+    let open Yojson.Safe.Util in
+    let str k j = match member k j with `String s -> s | _ -> "" in
+    let login j = match member "user" j with `Assoc _ as u -> str "login" u | _ -> "" in
+    let int_opt k j = match member k j with `Int n -> Some n | _ -> None in
+    let id prefix j = match member "id" j with `Int n -> Printf.sprintf "%s%d" prefix n | `Intlit s -> prefix ^ s | _ -> prefix in
+    let* reviews = all (Printf.sprintf "%s/%d/reviews" pulls ch.number) in
+    let* line = all (Printf.sprintf "%s/%d/comments" pulls ch.number) in
+    let* issue = all (Printf.sprintf "%s/issues/%d/comments" repo ch.number) in
+    let line_of j = { path = str "path" j; line = (match int_opt "line" j with Some _ as l -> l | None -> int_opt "original_line" j); body = str "body" j } in
+    let in_review j = int_opt "pull_request_review_id" j in
+    let review_events =
+      List.filter_map
+        (fun r ->
+          let verdict =
+            match str "state" r with
+            | "APPROVED" -> Some Approved
+            | "CHANGES_REQUESTED" -> Some Changes_requested
+            | "COMMENTED" -> Some Commented
+            | "DISMISSED" -> Some Dismissed
+            | _ -> None (* PENDING: not submitted *)
+          in
+          Option.map
+            (fun verdict ->
+              let rid = int_opt "id" r in
+              let comments = List.filter_map (fun j -> if in_review j = rid && rid <> None then Some (line_of j) else None) line in
+              ( str "submitted_at" r,
+                Review { id = id "r" r; author = login r; verdict; body = str "body" r; comments } ))
+            verdict)
+        reviews
+    in
+    (* Line comments of no review we list (replies), and comments. *)
+    let review_ids = List.filter_map (fun r -> int_opt "id" r) reviews in
+    let loose =
+      List.filter_map
+        (fun j ->
+          match in_review j with
+          | Some r when List.mem r review_ids -> None
+          | _ -> Some (str "created_at" j, Comment { id = id "l" j; author = login j; body = str "body" j; at = Some (line_of j) }))
+        line
+    in
+    let comments = List.map (fun j -> (str "created_at" j, Comment { id = id "c" j; author = login j; body = str "body" j; at = None })) issue in
+    (* Oldest first: GitHub's timestamps are ISO 8601, in UTC. *)
+    Ok (List.map snd (List.stable_sort (fun (a, _) (b, _) -> compare a b) (review_events @ loose @ comments)))
+  in
+  {
+    name = "github";
+    repository;
+    whoami;
+    find_change;
+    get_change;
+    events;
+    open_change;
+    update_change;
+    merge;
+    delete_branch;
+  }
