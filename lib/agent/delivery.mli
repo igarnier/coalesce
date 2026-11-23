@@ -75,6 +75,10 @@ val take_answered : t -> Id.t -> string -> bool
     most {!recent_limit}, the oldest forgotten first. *)
 val remembered : t -> int * int
 
+(** The lengths of their queues (members' places, some stale): at most
+    twice {!recent_limit} each. *)
+val queued : t -> int * int
+
 val recent_limit : int
 
 (** Whether {!take_answered} would say so, without forgetting it. *)

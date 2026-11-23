@@ -560,6 +560,14 @@ let test_delivery () =
   Alcotest.(check bool) "the latest answered kept" true (D.answered d task (Printf.sprintf "p%d" more));
   Alcotest.(check bool) "taken once" true (D.take_answered d task (Printf.sprintf "p%d" more) && not (D.answered d task (Printf.sprintf "p%d" more)));
   Alcotest.(check bool) "the oldest answered forgotten" false (D.answered d task "p1");
+  (* Answered then taken, many times: the queue stays bounded too. *)
+  for i = 1 to 1000 do
+    let who = Printf.sprintf "q%d" i in
+    D.note_answered d task who;
+    ignore (D.take_answered d task who)
+  done;
+  Alcotest.(check bool) "its queue bounded" true (snd (D.queued d) <= 2 * D.recent_limit);
+  Alcotest.(check bool) "the earlier ones still there" true (D.answered d task (Printf.sprintf "p%d" (more - 1)));
   D.settle_delivered d task ~ended:true;
   Alcotest.(check bool) "acknowledged when its turn ended" true (List.mem "c-1" !acked);
   (* Held ones are retried oldest first. *)
