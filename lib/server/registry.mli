@@ -39,15 +39,7 @@ val load : Datadir.t -> t option
 
 (** {1 Changes, each saved} *)
 
-(** Add or replace a principal. *)
-val set_principal : t -> Principal.t -> unit
-
 val set_password : t -> Handle.t -> string -> unit
-
-(** Add or replace a profile, by name. *)
-val set_profile : t -> Profile.t -> unit
-
-val remove_profile : t -> string -> unit
 
 (** Create a token for [principal]; returns it and its secret, which is not
     stored (only its hash). *)
@@ -56,11 +48,6 @@ val new_token :
 
 (** Revoke [principal]'s token [id]: whether there was one. *)
 val remove_token : t -> principal:Handle.t -> id:string -> bool
-
-val add_project : t -> project -> unit
-
-(** Replace the project of that id. *)
-val update_project : t -> project -> unit
 
 (** {1 Reads} *)
 
@@ -110,6 +97,7 @@ type error =
   | Github_taken of { login : string; by : Handle.t }  (** one principal per login, whatever its case *)
   | Last_admin  (** a project keeps an enabled admin *)
   | Project_exists of string
+  | Invalid_profile of string  (** why ([Profile.check]) *)
 
 (** Whether [p] keeps an enabled admin other than [h]. *)
 val keeps_an_admin : t -> project -> Handle.t -> bool
@@ -133,3 +121,11 @@ val create_project : t -> project -> (unit, error) result
     returned: what must happen in between (it leaving the project's
     tasks) happens only once the change is known to be accepted. *)
 val member_change : t -> project -> Handle.t -> Role.t option -> (unit -> unit, error) result
+
+(** [h] disabled: the one change that must succeed whatever else is true
+    (it is also what is done about a leaked token). *)
+val disable : t -> Handle.t -> (unit, error) result
+
+(** A profile created or replaced whole, if valid ([Profile.check]):
+    whether it existed. *)
+val put_profile : t -> Profile.t -> (bool, error) result

@@ -1198,7 +1198,9 @@ let test_registry_rules () =
   refused "a human with a profile" R.Profile_for_non_agent (R.add_principal r (principal ~profile:"p" "bob"));
   refused "an agent with no such profile" (R.No_such_profile "p")
     (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
-  R.set_profile r (profile "p");
+  Alcotest.(check bool) "an invalid profile" true
+    (match R.put_profile r { (profile "p") with permissions = "sometimes" } with Error (R.Invalid_profile _) -> true | _ -> false);
+  Alcotest.(check bool) "a new profile" false (ok "a profile" (R.put_profile r (profile "p")));
   ok "an agent with its profile" (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
   (* GitHub logins: one principal's, whatever the case. *)
   ok "a login" (R.update_principal r (principal ~github:"Ilias-GH" "ilias"));
@@ -1225,7 +1227,8 @@ let test_registry_rules () =
   Alcotest.(check bool) "done" true (Handle.Map.find_opt (h "bob") (demo ()).members = Some V1.Role.Admin);
   ok "now ilias may go" (R.member_change r (demo ()) ilias None) ();
   (* A disabled admin does not count. *)
-  R.set_principal r { (principal "bob") with disabled = true };
+  ok "bob disabled" (R.disable r (h "bob"));
+  refused "disabling nobody" R.No_such_principal (R.disable r (h "nobody"));
   refused "only a disabled admin left" R.Last_admin (R.member_change r (demo ()) (h "bob") None)
 
 let () =

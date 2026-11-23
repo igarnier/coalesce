@@ -112,7 +112,7 @@ let admin_init ~data ~handle ~display_name =
   let p =
     { V1.Principal.handle; kind = Human; display_name; sponsor = None; disabled = false; server_admin = true; profile = None; github = None }
   in
-  Registry.set_principal r p;
+  (match Registry.add_principal r p with Ok () -> () | Error _ -> failwith "admin init: the first principal refused");
   let _, secret = Registry.new_token r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in
   secret
 

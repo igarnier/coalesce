@@ -79,6 +79,7 @@ let registry_error : Registry.error -> Api_error.t = function
       conflict ~reason:"github_taken" (Printf.sprintf "GitHub login %s is already %s's" login (Handle.to_string by))
   | Last_admin -> conflict ~reason:"last_admin" "the project's last admin"
   | Project_exists pid -> conflict ~reason:"already_exists" ("project exists: " ^ pid)
+  | Invalid_profile e -> Api_error.bad_request e
 
 let or_fail = function Ok x -> x | Error e -> fail (registry_error e)
 
@@ -784,7 +785,7 @@ let handle_v1 t (req : request) ~via caller rest =
                   | Some (`String s) -> Some (parse_handle s)
                   | _ -> None
                 in
-                Registry.set_principal t.registry { p with disabled = true };
+                or_fail (Registry.disable t.registry p.handle);
                 Sessions.remove_principal t.sessions p.handle;
                 List.iter
                   (fun (pr : Registry.project) ->
@@ -870,9 +871,7 @@ let handle_v1 t (req : request) ~via caller rest =
       (* Created or replaced whole, by server admins (§9.2, Profiles). *)
       require_server_admin caller;
       let x = decode_body req (fun j -> Profile.of_json (match j with `Assoc l -> `Assoc (("name", `String name) :: List.remove_assoc "name" l) | j -> j)) in
-      (match Profile.check x with Error e -> fail (Api_error.bad_request e) | Ok () -> ());
-      let existed = List.exists (fun (y : Profile.t) -> y.name = name) t.registry.profiles in
-      Registry.set_profile t.registry x;
+      let existed = or_fail (Registry.put_profile t.registry x) in
       json ~status:(if existed then 200 else 201) (Profile.to_json x)
   | `DELETE, [ "profiles"; name ] ->
       require_server_admin caller;

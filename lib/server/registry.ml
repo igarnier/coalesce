@@ -259,6 +259,7 @@ type error =
   | Github_taken of { login : string; by : Handle.t }
   | Last_admin
   | Project_exists of string
+  | Invalid_profile of string
 
 let keeps_an_admin r (p : project) h =
   Handle.Map.exists
@@ -339,3 +340,22 @@ let member_change r (p : project) h role =
       let p = Option.value (find_project r p.id) ~default:p in
       update_project r
         { p with members = (match role with Some role -> Handle.Map.add h role p.members | None -> Handle.Map.remove h p.members) })
+
+(* Disabling (SPEC §1.3): the one change that must succeed whatever else
+   is true (it is also what is done about a leaked token). *)
+let disable r h =
+  match Handle.Map.find_opt h r.principals with
+  | None -> Error No_such_principal
+  | Some p ->
+      set_principal r { p with disabled = true };
+      Ok ()
+
+(* A profile created or replaced whole: valid (Profile.check). Whether it
+   existed. *)
+let put_profile r (x : Profile.t) =
+  match Profile.check x with
+  | Error e -> Error (Invalid_profile e)
+  | Ok () ->
+      let existed = List.exists (fun (y : Profile.t) -> y.name = x.name) r.profiles in
+      set_profile r x;
+      Ok existed
