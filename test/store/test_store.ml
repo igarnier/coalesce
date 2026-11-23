@@ -340,6 +340,12 @@ let test_push_hook () =
   let cc = State.get (Store.snapshot store).state (id "cccccccc") in
   let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with status = Done; closed = Some { at = now; by = bob } })) ] in
   rejected store "done by a push, past its reviewers" ~expect:[ "through the API only" ] (push repo store c);
+  (* Nor by making its reviewer its owner in the same push. *)
+  let c =
+    commit_on repo ~parent:base
+      [ (file "cccccccc", Some (Task_file.print { cc with owner = ilias; status = Done; closed = Some { at = now; by = bob } })) ]
+  in
+  rejected store "done, its reviewer made owner" ~expect:[ "through the API only" ] (push repo store c);
   (* Through the API too, an entry must be valid UTF-8. *)
   match Store.post store ~actor:bob ~now (Entry.Task (id "aaaaaaaa")) Note "bad \xff byte" with
   | Error (Store.Bad_request _) -> ()

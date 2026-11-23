@@ -257,7 +257,11 @@ let check_push git ~branch updates =
                         :: acc
                     | Some b
                       when b.status <> t.status
-                           && (not (Handle.Set.is_empty (Task.effective_reviewers t)))
+                           (* Before or after: a push changing the owner to a
+                              reviewer would otherwise leave none. *)
+                           && not
+                                (Handle.Set.is_empty (Task.effective_reviewers b)
+                                && Handle.Set.is_empty (Task.effective_reviewers t))
                            && (t.status = In_review || b.status = In_review || t.status = Done) ->
                         Printf.sprintf "%s: a task with reviewers is submitted, withdrawn and completed through the API only"
                           (Id.to_string id)
