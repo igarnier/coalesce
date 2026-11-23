@@ -93,3 +93,43 @@ val answerers : t -> string -> Handle.t -> Handle.Set.t
 
 (** What a project's store knows of principals, from the registry now. *)
 val store_principals : t -> string -> Coalesce_store.Store.principals
+
+(** {1 Integrity (SPEC §1.3, §9.2)}
+
+    What keeps the registry consistent, whoever asks (who may ask is the
+    API's business). Each operation checks, then changes and saves; or
+    changes nothing and says why. *)
+
+type error =
+  | Principal_exists
+  | No_such_principal
+  | Profile_for_non_agent  (** only agents have a profile *)
+  | No_such_profile of string  (** a principal names a profile that does not exist *)
+  | Profile_not_found  (** the profile to remove does not exist *)
+  | Profile_in_use of Handle.t list
+  | Github_taken of { login : string; by : Handle.t }  (** one principal per login, whatever its case *)
+  | Last_admin  (** a project keeps an enabled admin *)
+  | Project_exists of string
+
+(** Whether [p] keeps an enabled admin other than [h]. *)
+val keeps_an_admin : t -> project -> Handle.t -> bool
+
+(** A new principal: its profile (an agent's, existing), its handle not
+    taken. *)
+val add_principal : t -> Principal.t -> (unit, error) result
+
+(** A principal changed: what changes is checked (its GitHub login one
+    principal's, its profile an agent's and existing). *)
+val update_principal : t -> Principal.t -> (unit, error) result
+
+(** A profile removed: it exists and no principal uses it. *)
+val delete_profile : t -> string -> (unit, error) result
+
+(** A new project: its id not taken. *)
+val create_project : t -> project -> (unit, error) result
+
+(** [h]'s role in [p] set ([Some]) or removed ([None]), checked now (the
+    principal exists, to set a role; the project keeps an admin), done by the function
+    returned: what must happen in between (it leaving the project's
+    tasks) happens only once the change is known to be accepted. *)
+val member_change : t -> project -> Handle.t -> Role.t option -> (unit -> unit, error) result

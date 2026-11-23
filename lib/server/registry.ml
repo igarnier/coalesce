@@ -242,3 +242,100 @@ let answerers r pid h =
 
 let store_principals r pid =
   { Coalesce_store.Store.sponsor = sponsor r; answerers = answerers r pid; can_answer = can_answer r pid }
+
+(* ---------- Integrity (SPEC §1.3, §9.2) ---------- *)
+
+(* What keeps the registry consistent, whoever asks: who may ask is the
+   API's business. Each operation checks, then changes and saves; or
+   changes nothing. *)
+
+type error =
+  | Principal_exists
+  | No_such_principal
+  | Profile_for_non_agent
+  | No_such_profile of string
+  | Profile_not_found
+  | Profile_in_use of Handle.t list
+  | Github_taken of { login : string; by : Handle.t }
+  | Last_admin
+  | Project_exists of string
+
+let keeps_an_admin r (p : project) h =
+  Handle.Map.exists
+    (fun x role ->
+      (not (Handle.equal x h))
+      && role = Role.Admin
+      && match Handle.Map.find_opt x r.principals with Some pr -> not pr.Principal.disabled | None -> false)
+    p.members
+
+let ( let* ) = Result.bind
+let check b e = if b then Ok () else Error e
+
+let check_profile r (p : Principal.t) =
+  match p.profile with
+  | Some _ when p.kind <> Agent -> Error Profile_for_non_agent
+  | Some name when not (List.exists (fun (x : Profile.t) -> x.name = name) r.profiles) -> Error (No_such_profile name)
+  | _ -> Ok ()
+
+(* One principal per GitHub login (reviews map back to it), whatever its
+   case. *)
+let check_github r (p : Principal.t) =
+  match p.github with
+  | None -> Ok ()
+  | Some s -> (
+      let lower = String.lowercase_ascii s in
+      match
+        Handle.Map.fold
+          (fun _ (o : Principal.t) acc ->
+            match o.github with
+            | Some g when String.lowercase_ascii g = lower && not (Handle.equal o.handle p.handle) -> Some o.handle
+            | _ -> acc)
+          r.principals None
+      with
+      | Some by -> Error (Github_taken { login = s; by })
+      | None -> Ok ())
+
+let add_principal r (p : Principal.t) =
+  let* () = check_profile r p in
+  let* () = check (not (Handle.Map.mem p.handle r.principals)) Principal_exists in
+  set_principal r p;
+  Ok ()
+
+let update_principal r (p : Principal.t) =
+  match Handle.Map.find_opt p.handle r.principals with
+  | None -> Error No_such_principal
+  | Some old ->
+      (* Only what changes is checked: what is there stays acceptable. *)
+      let* () = if p.github <> old.github then check_github r p else Ok () in
+      let* () = if p.profile <> old.profile then check_profile r p else Ok () in
+      set_principal r p;
+      Ok ()
+
+let delete_profile r name =
+  if not (List.exists (fun (y : Profile.t) -> y.name = name) r.profiles) then Error Profile_not_found
+  else
+    let users = Handle.Map.fold (fun h (p : Principal.t) acc -> if p.profile = Some name then h :: acc else acc) r.principals [] in
+    if users <> [] then Error (Profile_in_use (List.rev users))
+    else (
+      remove_profile r name;
+      Ok ())
+
+let create_project r (p : project) =
+  if find_project r p.id <> None then Error (Project_exists p.id)
+  else (
+    add_project r p;
+    Ok ())
+
+let member_change r (p : project) h role =
+  (* Setting a role needs a principal; removing one that is not there is
+     no error. *)
+  let* () = check (role = None || Handle.Map.mem h r.principals) No_such_principal in
+  let previous = Handle.Map.find_opt h p.members in
+  let* () = check (not (previous = Some Role.Admin && role <> Some Role.Admin && not (keeps_an_admin r p h))) Last_admin in
+  Ok
+    (fun () ->
+      (* The project as it is then (what came between may have changed
+         it). *)
+      let p = Option.value (find_project r p.id) ~default:p in
+      update_project r
+        { p with members = (match role with Some role -> Handle.Map.add h role p.members | None -> Handle.Map.remove h p.members) })

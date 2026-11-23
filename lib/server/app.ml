@@ -132,15 +132,23 @@ let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to ?
   (* The project's reviewers left with the rest, in the same revision. *)
   Notifier.forget_project t.notifier ~project:p.id h
 
-(* A project keeps an admin (SPEC §1.3): [h] losing that role must not
-   leave none. *)
-let keeps_an_admin t (p : Registry.project) h =
-  Handle.Map.exists
-    (fun x role ->
-      (not (Handle.equal x h))
-      && role = Role.Admin
-      && match Handle.Map.find_opt x t.registry.principals with Some pr -> not pr.Principal.disabled | None -> false)
-    p.members
+let keeps_an_admin t p h = Registry.keeps_an_admin t.registry p h
+
+(* The registry's refusals (its integrity rules) as answers. *)
+let registry_error : Registry.error -> Api_error.t = function
+  | Principal_exists -> conflict ~reason:"already_exists" "principal exists"
+  | No_such_principal -> Api_error.not_found "no such principal"
+  | Profile_for_non_agent -> Api_error.bad_request ~field:"profile" "only agents have a profile"
+  | No_such_profile name -> Api_error.bad_request ~field:"profile" ("no such profile " ^ name)
+  | Profile_not_found -> Api_error.not_found "no such profile"
+  | Profile_in_use users ->
+      conflict ~reason:"in_use" ("the profile is in use by " ^ String.concat ", " (List.map Handle.to_string users))
+  | Github_taken { login; by } ->
+      conflict ~reason:"github_taken" (Printf.sprintf "GitHub login %s is already %s's" login (Handle.to_string by))
+  | Last_admin -> conflict ~reason:"last_admin" "the project's last admin"
+  | Project_exists pid -> conflict ~reason:"already_exists" ("project exists: " ^ pid)
+
+let or_fail = function Ok x -> x | Error e -> fail (registry_error e)
 
 let project_for t (caller : Principal.t) pid ~required =
   match Registry.find_project t.registry pid with
@@ -524,28 +532,24 @@ let handle_project t (req : request) caller pid rest =
   | `PUT, [ "members"; h ] ->
       let p, _, store = project_for t caller pid ~required:Role.Admin in
       let h = parse_handle h in
-      if not (Handle.Map.mem h t.registry.principals) then fail (Api_error.not_found "no such principal");
+      if not (Handle.Map.mem h t.registry.principals) then fail (registry_error No_such_principal);
       let role, reassign_to =
         decode_body req (fun j -> (J.req "role" Role.of_json j, J.opt_field "reassign_to" J.get_handle j))
       in
       let previous = Handle.Map.find_opt h p.members in
-      if previous = Some Role.Admin && role <> Role.Admin && not (keeps_an_admin t p h) then
-        fail (conflict ~reason:"last_admin" "the project's last admin");
+      let commit = or_fail (Registry.member_change t.registry p h (Some role)) in
       (* Made a viewer: it may no longer work on the project. *)
       if role = Role.Viewer && (previous = Some Role.Member || previous = Some Role.Admin) then
         leaving t caller p store ?reassign_to h;
-      let p = Option.value (Registry.find_project t.registry pid) ~default:p in
-      Registry.update_project t.registry { p with members = Handle.Map.add h role p.members };
+      commit ();
       json (Member.to_json { handle = h; role })
   | `DELETE, [ "members"; h ] ->
       let p, _, store = project_for t caller pid ~required:Role.Admin in
       let h = parse_handle h in
-      if Handle.Map.find_opt h p.members = Some Role.Admin && not (keeps_an_admin t p h) then
-        fail (conflict ~reason:"last_admin" "the project's last admin");
+      let commit = or_fail (Registry.member_change t.registry p h None) in
       let reassign_to = Option.map parse_handle (query req "reassign_to") in
       if Handle.Map.mem h p.members then leaving t caller p store ?reassign_to h;
-      let p = Option.value (Registry.find_project t.registry pid) ~default:p in
-      Registry.update_project t.registry { p with members = Handle.Map.remove h p.members };
+      commit ();
       ok_empty ()
   | `GET, [ "tasks" ] ->
       let _, _, store = read () in
@@ -738,9 +742,8 @@ let handle_v1 t (req : request) ~via caller rest =
       let pid, pname = decode_body req (fun j -> (J.req "id" J.get_string j, J.req "name" J.get_string j)) in
       if not (Project_file.valid_id pid) then
         fail (Api_error.bad_request ~field:"id" ("invalid project id " ^ pid));
-      if Registry.find_project t.registry pid <> None then
-        fail
-          (conflict ~reason:"already_exists" ("project exists: " ^ pid));
+      (* Checked before anything is made on disk; and again as it is added. *)
+      if Registry.find_project t.registry pid <> None then fail (registry_error (Project_exists pid));
       let project =
         { Registry.id = pid; name = pname; branch = "coalesce"; members = Handle.Map.singleton caller.handle Role.Admin }
       in
@@ -750,7 +753,7 @@ let handle_v1 t (req : request) ~via caller rest =
           { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
       in
       Hashtbl.replace t.stores pid store;
-      Registry.add_project t.registry project;
+      or_fail (Registry.create_project t.registry project);
       Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
   | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> handle_project t req caller pid rest)
@@ -831,14 +834,7 @@ let handle_v1 t (req : request) ~via caller rest =
               github = None;
             })
       in
-      (match p.profile with
-      | Some _ when p.kind <> Agent -> fail (Api_error.bad_request ~field:"profile" "only agents have a profile")
-      | Some name when not (List.exists (fun (x : Profile.t) -> x.name = name) t.registry.profiles) ->
-          fail (Api_error.bad_request ~field:"profile" ("no such profile " ^ name))
-      | _ -> ());
-      if Handle.Map.mem p.handle t.registry.principals then
-        fail (conflict ~reason:"already_exists" "principal exists");
-      Registry.set_principal t.registry p;
+      or_fail (Registry.add_principal t.registry p);
       json ~status:201 (Principal.to_json p)
   | `PATCH, [ "principals"; h ] -> (
       (* An agent's profile: server admins, or its sponsor choosing among
@@ -932,23 +928,8 @@ let handle_v1 t (req : request) ~via caller rest =
             | Some (`String s) -> (
                 match Principal.check_github s with
                 | Error e -> fail (Api_error.bad_request ~field:"github" e)
-                | Ok s ->
-                    (* One principal per login: reviews map back to it. *)
-                    let lower = String.lowercase_ascii s in
-                    (match
-                       Handle.Map.fold
-                         (fun _ (o : Principal.t) acc ->
-                           match o.github with
-                           | Some g when String.lowercase_ascii g = lower && not (Handle.equal o.handle p.handle) -> Some o.handle
-                           | _ -> acc)
-                         t.registry.principals None
-                     with
-                    | Some other ->
-                        fail
-                          (conflict
-                             (Printf.sprintf "GitHub login %s is already %s's" s (Handle.to_string other)))
-                    | None -> ());
-                    Some s)
+                (* One principal per login: Registry.update_principal. *)
+                | Ok s -> Some s)
             | Some _ -> fail (Api_error.bad_request ~field:"github" "a GitHub login or null")
           in
           let profile =
@@ -957,16 +938,13 @@ let handle_v1 t (req : request) ~via caller rest =
                 match List.assoc_opt "profile" l with
                 | None -> p.profile
                 | Some `Null -> None
-                | Some (`String name) ->
-                    if p.kind <> Agent then fail (Api_error.bad_request ~field:"profile" "only agents have a profile");
-                    if not (List.exists (fun (x : Profile.t) -> x.name = name) t.registry.profiles) then
-                      fail (Api_error.bad_request ~field:"profile" ("no such profile " ^ name));
-                    Some name
+                (* An agent's, existing: Registry.update_principal. *)
+                | Some (`String name) -> Some name
                 | Some _ -> fail (Api_error.bad_request ~field:"profile" "a profile name or null"))
             | _ -> fail (Api_error.bad_request "a JSON object is expected")
           in
           let p = { p with profile; github; disabled } in
-          Registry.set_principal t.registry p;
+          or_fail (Registry.update_principal t.registry p);
           match (Principal.to_json p, !report) with
           | `Assoc l, (_ :: _ as r) -> json (`Assoc (l @ [ ("disabling", `List (List.rev r)) ]))
           | j, _ -> json j)
@@ -985,16 +963,7 @@ let handle_v1 t (req : request) ~via caller rest =
       json ~status:(if existed then 200 else 201) (Profile.to_json x)
   | `DELETE, [ "profiles"; name ] ->
       require_server_admin caller;
-      if not (List.exists (fun (y : Profile.t) -> y.name = name) t.registry.profiles) then
-        fail (Api_error.not_found "no such profile");
-      let users =
-        Handle.Map.fold (fun h (p : Principal.t) acc -> if p.profile = Some name then Handle.to_string h :: acc else acc) t.registry.principals []
-      in
-      if users <> [] then
-        fail
-          (conflict ~reason:"in_use"
-             ("the profile is in use by " ^ String.concat ", " (List.rev users)));
-      Registry.remove_profile t.registry name;
+      or_fail (Registry.delete_profile t.registry name);
       ok_empty ()
   | `GET, [ "principals"; h; "tokens" ] ->
       let h = parse_handle h in

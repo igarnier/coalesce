@@ -1172,6 +1172,62 @@ let test_login_rate_limit () =
   (* Other handles are not affected. *)
   ignore (web_login ~sw ~server "ilias" "ilias's password")
 
+(* The registry's integrity rules (Registry), one by one, without HTTP:
+   each refused change leaves the registry as it was. *)
+let test_registry_rules () =
+  let module R = Registry in
+  let data = Filename.concat (Filename.temp_dir "coalesce-registry" "") "data" in
+  Fun.protect ~finally:(fun () -> rm_rf (Filename.dirname data)) @@ fun () ->
+  Unix.mkdir data 0o755;
+  let r = R.empty (Datadir.v data) in
+  let principal ?(kind = V1.Principal.Human) ?sponsor ?profile ?github handle =
+    { V1.Principal.handle = h handle; kind; display_name = handle; sponsor; disabled = false; server_admin = false; profile; github }
+  in
+  let profile name =
+    { V1.Profile.name; runtime = Sandbox; agent = "claude"; image = None; command = None; permissions = "auto";
+      egress_allow = []; open_egress = false; model = None }
+  in
+  let refused what expected result =
+    match result with
+    | Ok _ -> Alcotest.failf "%s: accepted" what
+    | Error e -> Alcotest.(check bool) what true (e = expected)
+  in
+  let ok what = function Ok x -> x | Error _ -> Alcotest.failf "%s: refused" what in
+  ok "ilias" (R.add_principal r (principal "ilias"));
+  refused "a handle taken" R.Principal_exists (R.add_principal r (principal "ilias"));
+  refused "a human with a profile" R.Profile_for_non_agent (R.add_principal r (principal ~profile:"p" "bob"));
+  refused "an agent with no such profile" (R.No_such_profile "p")
+    (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
+  R.set_profile r (profile "p");
+  ok "an agent with its profile" (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
+  (* GitHub logins: one principal's, whatever the case. *)
+  ok "a login" (R.update_principal r (principal ~github:"Ilias-GH" "ilias"));
+  ok "bob" (R.add_principal r (principal "bob"));
+  refused "a login taken, in another case" (R.Github_taken { login = "ilias-gh"; by = ilias })
+    (R.update_principal r (principal ~github:"ilias-gh" "bob"));
+  refused "no such principal" R.No_such_principal (R.update_principal r (principal "nobody"));
+  (* Profiles: removed only when nobody uses them. *)
+  refused "a profile in use" (R.Profile_in_use [ h "claude" ]) (R.delete_profile r "p");
+  refused "no such profile" R.Profile_not_found (R.delete_profile r "q");
+  (* Projects: an id once; a project keeps an enabled admin. *)
+  let project = { R.id = "demo"; name = "Demo"; branch = "coalesce"; members = Handle.Map.singleton ilias V1.Role.Admin } in
+  ok "a project" (R.create_project r project);
+  refused "a project id taken" (R.Project_exists "demo") (R.create_project r project);
+  let demo () = Option.get (R.find_project r "demo") in
+  refused "the last admin demoted" R.Last_admin (R.member_change r (demo ()) ilias (Some V1.Role.Member));
+  refused "the last admin removed" R.Last_admin (R.member_change r (demo ()) ilias None);
+  refused "a role for nobody" R.No_such_principal (R.member_change r (demo ()) (h "nobody") (Some V1.Role.Member));
+  ok "removing nobody" (R.member_change r (demo ()) (h "nobody") None) ();
+  (* Checked now, done later: nothing changes until the commit. *)
+  let commit = ok "bob an admin" (R.member_change r (demo ()) (h "bob") (Some V1.Role.Admin)) in
+  Alcotest.(check bool) "not yet" false (Handle.Map.mem (h "bob") (demo ()).members);
+  commit ();
+  Alcotest.(check bool) "done" true (Handle.Map.find_opt (h "bob") (demo ()).members = Some V1.Role.Admin);
+  ok "now ilias may go" (R.member_change r (demo ()) ilias None) ();
+  (* A disabled admin does not count. *)
+  R.set_principal r { (principal "bob") with disabled = true };
+  refused "only a disabled admin left" R.Last_admin (R.member_change r (demo ()) (h "bob") None)
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -1180,6 +1236,7 @@ let () =
       ( "server",
         [
           Alcotest.test_case "basics and auth" `Quick test_basics;
+          Alcotest.test_case "the registry's integrity rules" `Quick test_registry_rules;
           Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "questions" `Quick test_questions;
