@@ -1275,6 +1275,80 @@ let test_host_sandboxes () =
    the project's repository and seeds a new sandbox with its base branch,
    the agent's branch coalesce/<task> checked out; when the base branch
    moves, the sandbox's upstream follows, the agent's branch untouched. *)
+(* What becomes of a pull request (SPEC §10.4, Merging; 5znzzjq8): approved,
+   the host squash-merges it and completes the task; closed without
+   merging, the task is given back and its sponsor asked; merged by hand
+   before the approvals, a note, then done on the last approval. *)
+let test_host_merging () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = "https://github.com/o/shed"; branch = "main" })));
+  ignore (ok (C.set_reviewers admin "demo" [ Handle.of_string_exn "ilias" ]));
+  let env = env () in
+  Eio.Switch.run @@ fun gsw ->
+  Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
+  let forge = Coalesce_forge.Github.make ~api ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed" in
+  (* Three tasks of bob's in review, each with its pull request (its round
+     marked pushed: no sandbox needed). *)
+  let submitted title =
+    let a = create admin title ~owner:bob in
+    let ch = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string a) ~base:"main" ~title ~body:"") in
+    ignore (ok (C.claim bob_c "demo" a ~steal:false));
+    ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("pr", ch.url) ] }));
+    let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+    ignore
+      (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round) ] }));
+    (a, ch.number)
+  in
+  let merged, _ = submitted "Paint the shed" in
+  let closed, n_closed = submitted "Paint the fence" in
+  let by_hand, n_hand = submitted "Paint the door" in
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let config =
+    {
+      base with
+      sandboxes =
+        Some
+          {
+            control;
+            forge = Some (fun ~url:_ -> Ok forge);
+            spec = sandbox_config;
+            state_file = Filename.concat tmp "host-state.json";
+            follow = 1.;
+          };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  (* Approved: merged, squashed, the reviewed head; done; the branch gone. *)
+  ignore (ok (C.review admin "demo" merged ~approve:true ()));
+  Alcotest.(check string) "approved, waiting for its merge" "in_review" (status admin merged);
+  eventually "merged and done" (fun () -> status admin merged = "done");
+  (match github.merges with
+  | (1, body) :: _ ->
+      Alcotest.(check string) "squash" "squash" Yojson.Safe.Util.(member "merge_method" body |> to_string);
+      Alcotest.(check string) "titled with the task" ("Paint the shed (" ^ Id.to_string merged ^ ")")
+        Yojson.Safe.Util.(member "commit_title" body |> to_string)
+  | _ -> Alcotest.fail "no merge of #1");
+  Alcotest.(check bool) "branch deleted" true (List.mem ("coalesce/" ^ Id.to_string merged) github.deleted);
+  (* Closed without merging: back to todo, the sponsor asked, once. *)
+  (List.find (fun (p : Fake_github.pull) -> p.number = n_closed) github.pulls).state <- "closed";
+  eventually "given back" (fun () -> status admin closed = "todo");
+  eventually "the sponsor asked" (fun () ->
+      match (task admin closed).task.waiting with Some w -> Handle.Set.mem (Handle.of_string_exn "ilias") w.on | None -> false);
+  (* Merged by hand before the approval: a note; done once approved. *)
+  let p = List.find (fun (p : Fake_github.pull) -> p.number = n_hand) github.pulls in
+  p.state <- "closed";
+  p.merged <- true;
+  eventually "said" (fun () -> entries_with admin by_hand ~sub:"**Merged by hand**" <> []);
+  Alcotest.(check string) "still in review" "in_review" (status admin by_hand);
+  ignore (ok (C.review admin "demo" by_hand ~approve:true ()));
+  eventually "done once approved" (fun () -> status admin by_hand = "done");
+  Alcotest.(check int) "not merged again" 1 (List.length github.merges);
+  Eio.Promise.resolve stopper ()
+
 (* Reviews by an agent (SPEC §10.4, Reviews; 7hdvh66n): rev, an agent
    reviewer with its own host, gets a review sandbox for bob's submitted
    task (its branch checked out), a review session, gives its verdict with
@@ -1855,6 +1929,7 @@ let () =
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
           Alcotest.test_case "the code in, following main" `Quick test_host_code;
           Alcotest.test_case "reviews by an agent" `Quick test_host_review;
+          Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick test_host_restart_in_permission;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;

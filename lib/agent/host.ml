@@ -1667,6 +1667,82 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         | Some i -> int_of_string_opt (String.sub url (i + 1) (String.length url - i - 1))
         | None -> None
       in
+      (* What becomes of a pull request (SPEC §10.4, Merging): a task in
+         review that every reviewer approved is squash-merged, the head they
+         reviewed, then completed; a merge by hand completes it too (once
+         approved); a pull request closed without merging gives the task
+         back, and its sponsor is asked what to do. Notes that should be
+         said once are marked by the field [pr_outcome]. *)
+      let outcome (f : Coalesce_forge.Forge.t) (v : Task_view.t) (ch : Coalesce_forge.Forge.change) =
+        let module F = Coalesce_forge.Forge in
+        let id = v.task.id and ids = Id.to_string v.task.id in
+        let field k = Task.String_map.find_opt k v.task.fields in
+        let note body = ignore (errors t "note" (C.post client config.project (Entry.Task id) Note body)) in
+        let mark value =
+          ignore
+            (errors t "pr_outcome field"
+               (C.edit_task client config.project id { Op.empty_patch with set_fields = [ ("pr_outcome", value) ] }))
+        in
+        let finish how =
+          match C.complete client config.project id ~force:false () with
+          | Ok _ ->
+              ignore (f.delete_branch ch.branch);
+              note (Printf.sprintf "**Merged** (%s): %s. The task is done." how ch.url);
+              log (Printf.sprintf "%s: merged (%s), done" ids how)
+          | Error e -> log (Format.asprintf "%s: completing after the merge: %a" ids C.pp_error e)
+        in
+        let approved = v.task.status = Task.In_review && Task.approved v.task in
+        match ch.state with
+        | F.Open when approved -> (
+            let title = Printf.sprintf "%s (%s)" v.task.title ids in
+            let message = Printf.sprintf "Coalesce-Task: %s\nPull request: %s" ids ch.url in
+            match f.merge ch ~title ~message with
+            | Ok () -> finish "squashed"
+            | Error (F.Conflict why) ->
+                (* Not mergeable as reviewed: back to its agent, to bring the
+                   base branch in (new commits: never rewritten), then a new
+                   round of review. *)
+                if field "pr_outcome" <> Some ("conflict-" ^ string_of_int v.task.round) then begin
+                  mark ("conflict-" ^ string_of_int v.task.round);
+                  note (Printf.sprintf "**Cannot merge** %s: %s. Back to its agent." ch.url why);
+                  ignore (errors t "withdraw from review" (C.start client config.project id));
+                  Hashtbl.replace t.feedback id
+                    (Printf.sprintf
+                       "Your pull request %s was approved but cannot be merged (%s). Merge the base branch into yours \
+                        (git merge upstream/%s: new commits, never a rewrite), resolve any conflicts, commit, then \
+                        call complete: a new round of review."
+                       ch.url why ch.base);
+                  Hashtbl.replace t.pending_resume id v;
+                  t.poke ();
+                  wake_retry t
+                end
+            | Error e -> log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
+        | F.Merged when approved -> finish "by hand, on GitHub"
+        | F.Merged ->
+            if field "pr_outcome" <> Some "merged" then begin
+              mark "merged";
+              note
+                (Printf.sprintf
+                   "**Merged by hand** on GitHub (%s), before every reviewer approved: the task is done once they do (or \
+                    once a project admin changes its reviewers)."
+                   ch.url)
+            end
+        | F.Closed ->
+            if field "pr_outcome" <> Some "closed" then begin
+              mark "closed";
+              if v.task.status = Task.In_review then ignore (errors t "withdraw from review" (C.start client config.project id));
+              ignore (errors t "give back" (C.release client config.project id));
+              ignore
+                (errors t "ask"
+                   (C.post client config.project (Entry.Task id) Question
+                      (Printf.sprintf
+                         "**Pull request closed without merging:** %s. The task is back to todo. What now: drop the task \
+                          (cancel it), redo it differently (say how), or reopen the pull request?"
+                         ch.url)));
+              log (Printf.sprintf "%s: pull request closed without merging" ids)
+            end
+        | F.Open -> ()
+      in
       let follow_reviews () =
         match (sb.forge, get_code ()) with
         | Some make, Some c -> (
@@ -1678,7 +1754,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     let field k = Task.String_map.find_opt k v.task.fields in
                     match (v.task.status, Option.bind (field "pr") pr_number) with
                     | (Task.In_review | Task.In_progress), Some n when Handle.equal v.task.owner me.handle && v.leaf -> (
-                        match Result.bind (f.get_change n) f.events with
+                        let events =
+                          Result.bind (f.get_change n) (fun ch ->
+                              outcome f v ch;
+                              f.events ch)
+                        in
+                        match events with
                         | Error e -> log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Coalesce_forge.Forge.error_to_string e))
                         | Ok events -> (
                             let seen =

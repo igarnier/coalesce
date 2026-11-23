@@ -1604,6 +1604,24 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     does not mirror the bot's own comments back.
   - A task's owner gives no verdict on its own task (O13).
 
+- **Merging** (5znzzjq8). On each look at a pull request:
+  - **open, its task in review with every reviewer approving:** the host
+    squash-merges it (one commit on the base branch, titled with the
+    task's title and id, its message naming the task and the pull request;
+    only the head that was reviewed: GitHub refuses it if the branch moved),
+    completes the task (O7 from `in_review`, approved), deletes the branch,
+    and says so in a note. Not mergeable (a conflict): a note, the task
+    withdrawn from review, and its agent prompted to merge the base branch
+    into its own (new commits, never a rewrite) and submit again;
+  - **merged by hand** on GitHub: once every reviewer approved, the task is
+    completed; before, a note says it is done once they do;
+  - **closed without merging:** the task is given back (`todo`, still its
+    agent's), and its agent's question asks its sponsor what to do (cancel
+    it, redo it differently, reopen the pull request).
+
+  The field `pr_outcome` marks what was said, so that it is said once.
+  Every reviewer approving is the agreement: a human reviewer's approval is
+  needed like anyone's.
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
   at the pull request (field `pr`) of each of its principal's tasks
   `in_review` or `in_progress`: its reviews (with their line
