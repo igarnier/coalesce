@@ -2159,6 +2159,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                   ~labels:[ (Sandbox.label_project, config.project); (Sandbox.label_principal, Handle.to_string me.handle) ]
               with
               | Ok records ->
+                  let open_roots = List.map fst (Sandbox.workstreams ~me:me.handle vs) in
                   List.iter
                     (fun (r : Sandbox.record) ->
                       match Sandbox.task_of r with
@@ -2167,7 +2168,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                       | Some id
                         when r.state = "running"
                              && (not (Sandbox.is_review r))
-                             && (not (List.mem_assoc id (Sandbox.workstreams ~me:me.handle vs)))
+                             && (not (List.exists (Id.equal id) open_roots))
                              && Sandbox.unexported_under ~me:me.handle vs id ->
                           let in_turn =
                             Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some id && Hashtbl.mem t.busy s.task)) sessions false
