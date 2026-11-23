@@ -282,6 +282,8 @@ let wake_retry t = Delivery.wake_retry t.delivery
    handled again; the session is forgotten; the retry loop resumes the
    task with a new one. *)
 let abandon t s ~queued =
+  (* The end of a session rejects its permission request (SPEC §10.4). *)
+  Sessions.resolve_permission s None;
   List.iter (fun i -> List.iter (hold t) i.acks) queued;
   List.iter (hold t) (Sessions.end_turn s);
   let rec drain () =
@@ -751,7 +753,7 @@ let rec session_for t task =
 let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
 
 let stop_session t s ~reason ~acks =
-  resolve_pending t s.task None;
+  Sessions.resolve_permission s None;
   if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
   enqueue s
     {
