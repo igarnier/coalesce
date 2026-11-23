@@ -318,7 +318,21 @@ let test_push_hook () =
   (* I9: in review without reviewers. *)
   let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with status = In_review; round = 1 })) ] in
-  rejected store "in review without reviewers" ~expect:[ "I9 review_state" ] (push repo store c)
+  rejected store "in review without reviewers" ~expect:[ "I9 review_state" ] (push repo store c);
+  (* Reviewers have an operation of their own (admins): not by a push. *)
+  let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with reviewers = Handle.Set.singleton ilias })) ] in
+  rejected store "reviewers by a push" ~expect:[ "through the API only" ] (push repo store c);
+  (* An entry that is not valid UTF-8. *)
+  let bad = Layout.entries_dir (Entry.Task (id "bbbbbbbb")) ^ "/20261112T110000Z-c3d4.md" in
+  let c = commit_on repo ~parent:base [ (bad, Some "+++\nauthor = \"bob\"\nat = 2026-11-12T11:00:00Z\nkind = \"note\"\n+++\nbad \xff byte\n") ] in
+  rejected store "invalid UTF-8 entry" ~expect:[ "not valid UTF-8" ] (push repo store c);
+  (* A task deleted by a push goes with its entries. *)
+  let c = commit_on repo ~parent:base [ (file "bbbbbbbb", None); (entry, None) ] in
+  (match push repo store c with Ok () -> () | Error e -> Alcotest.failf "deleting a task with its entries:\n%s" e);
+  (* Through the API too, an entry must be valid UTF-8. *)
+  match Store.post store ~actor:bob ~now (Entry.Task (id "aaaaaaaa")) Note "bad \xff byte" with
+  | Error (Store.Bad_request _) -> ()
+  | _ -> Alcotest.fail "an invalid UTF-8 entry posted"
 
 (* Stores created without the hook get it when the server opens them. *)
 let test_hook_install () =

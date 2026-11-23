@@ -18,6 +18,7 @@ type violation =
 type warning =
   | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)
   | Done_with_unsatisfied of { task : Id.t; prereqs : Id.t list }  (** W2 *)
+  | Not_member of { task : Id.t; field : string; handle : Handle.t }  (** W3 *)
 
 let invariant = function
   | Malformed _ -> "I1"
@@ -74,6 +75,8 @@ let pp_warning ppf = function
       Format.fprintf ppf "%a: %s %a is not a known principal" Id.pp task field Handle.pp handle
   | Done_with_unsatisfied { task; prereqs } ->
       Format.fprintf ppf "%a is done but prerequisites are not: %a" Id.pp task pp_ids prereqs
+  | Not_member { task; field; handle } ->
+      Format.fprintf ppf "%a: %s %a is not a member of the project" Id.pp task field Handle.pp handle
 
 (* I1 *)
 let check_fields (t : Task.t) =
@@ -121,10 +124,20 @@ let check_fields (t : Task.t) =
        else None);
       (match t.waiting with
       | Some w -> (
-          match Entry.check_choices Entry.Question w.choices with
-          | Error e -> bad "waiting" ("choices: " ^ e)
-          | Ok () -> None)
+          if Handle.Set.is_empty w.on then bad "waiting" "on no one"
+          else if Handle.Set.mem w.by w.on then bad "waiting" "on the one who asked"
+          else
+            match Entry.check_choices Entry.Question w.choices with
+            | Error e -> bad "waiting" ("choices: " ^ e)
+            | Ok () -> None)
       | None -> None);
+      (* A forced submission's or a closure's state: only on a task in
+         review, done or cancelled. *)
+      (match t.status with
+      | In_review | Done | Cancelled -> None
+      | _ when not (Id.Set.is_empty t.forced_over) -> bad "forced_over" "only on a task in review, done or cancelled"
+      | _ when Option.is_some t.close_reason -> bad "close_reason" "only on a task in review, done or cancelled"
+      | _ -> None);
     ]
 
 (* I9: a task in review has reviewers other than its owner and has been
@@ -268,8 +281,10 @@ let violations ?(cycles = true) st =
   end;
   List.rev !violations
 
-(** Warnings W1–W2. *)
-let warnings ?(known_principal = fun _ -> true) st =
+(** Warnings W1–W3. [is_member]: membership of the project (W3), for
+    those who act on a task: owner, watchers, reviewers, those a question
+    waits on. *)
+let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st =
   let warnings = ref [] in
   let w x = warnings := x :: !warnings in
   Id.Map.iter
@@ -280,7 +295,14 @@ let warnings ?(known_principal = fun _ -> true) st =
       check_principal "owner" t.owner;
       check_principal "created_by" t.created_by;
       Handle.Set.iter (check_principal "watchers") t.watchers;
-      Option.iter (fun (w : Task.waiting) -> Handle.Set.iter (check_principal "waiting_on") w.on) t.waiting)
+      Option.iter (fun (w : Task.waiting) -> Handle.Set.iter (check_principal "waiting_on") w.on) t.waiting;
+      let check_member field h = if known_principal h && not (is_member h) then w (Not_member { task = id; field; handle = h }) in
+      if not (Eff.is_terminal (State.eff st id)) then begin
+        check_member "owner" t.owner;
+        Handle.Set.iter (check_member "watchers") t.watchers;
+        Handle.Set.iter (check_member "reviewers") t.reviewers;
+        Option.iter (fun (w : Task.waiting) -> Handle.Set.iter (check_member "waiting_on") w.on) t.waiting
+      end)
     (State.tasks st);
   (* W2: done leaves with an unsatisfied, non-forced prerequisite. Driven by
      the (few) unsatisfied edges rather than by the (many) done leaves. *)
@@ -305,4 +327,4 @@ let warnings ?(known_principal = fun _ -> true) st =
   |> List.iter (fun (task, ps) -> w (Done_with_unsatisfied { task; prereqs = Id.Set.elements ps }));
   List.rev !warnings
 
-let check ?known_principal st = (violations st, warnings ?known_principal st)
+let check ?known_principal ?is_member st = (violations st, warnings ?known_principal ?is_member st)

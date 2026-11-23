@@ -241,7 +241,7 @@ linear in the number of tasks plus the number of edges.
 The store must satisfy these at every revision. Writes that would break them
 are rejected (§8.4).
 
-- **I1** — Every task has the required fields, well-formed per §3.1. Every text is valid UTF-8 (description, acceptance, close reason, field values, link targets), and an open question's choices follow §5.1.
+- **I1** — Every task has the required fields, well-formed per §3.1. Every text is valid UTF-8 (description, acceptance, close reason, field values, link targets). An open question waits on someone other than its asker, and its choices follow §5.1. `forced_over` and `close_reason` are only on a task in review, done or cancelled.
 - **I2** — Every `parent` and `depends_on` reference resolves to an existing task in the same project. No task depends on itself.
 - **I3** — The parent relation is acyclic, so the tasks form a forest.
 - **I4** — The constraint graph (§3.5) is acyclic. Consequence: a dependency between a task and one of its ancestors or descendants is always rejected. The server reports this case with its own error code, `dep_ancestry`.
@@ -255,6 +255,9 @@ are rejected (§8.4).
 These conditions are allowed but reported as **warnings**:
 - **W1** — `owner`, a watcher, or `created_by` names a principal unknown to this server. This can happen when the store is imported.
 - **W2** — A `done` leaf has a prerequisite that is not satisfied and not listed in `forced_over`. This can happen after a prerequisite is reopened (§4, O8).
+- **W3** — The owner, a watcher, a reviewer, or someone a question waits on, of a task that is not terminal, is not a member of the project. This can happen through a push, or when the store is imported.
+
+The warnings are listed in the project's representation (`warnings`, beside `problems`).
 
 ---
 
@@ -526,7 +529,7 @@ on the store branch:
 ### 8.4 External changes
 - Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
 - Pushes must be fast-forward.
-- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected. Warnings (W1, W2) do not reject a push.
+- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too; an entry it adds must be valid UTF-8 (as through the API). What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round (a task created by a push has none). The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W3) do not reject a push.
 - **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
 - **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
 - **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.

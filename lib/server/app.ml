@@ -624,14 +624,24 @@ let idempotent t (req : request) caller pid f =
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
 
-let project_info (p : Registry.project) role store : Project_info.t =
+let project_info t (p : Registry.project) role store : Project_info.t =
   let snap = Store.snapshot store in
+  (* W1–W3: allowed, said (84jyqfmf §3.2): W3 against the project's
+     members. *)
+  let warnings =
+    List.map (Format.asprintf "%a" Validate.pp_warning)
+      (Validate.warnings
+         ~known_principal:(fun h -> Handle.Map.mem h t.registry.principals)
+         ~is_member:(fun h -> Handle.Map.mem h p.members)
+         snap.state)
+  in
   {
     id = p.id;
     name = p.name;
     role;
     revision = Some snap.commit;
     problems = Store.problems snap;
+    warnings;
     repository =
       Option.map
         (fun (r : Project_file.repository) ->
@@ -652,7 +662,7 @@ let handle_project t (req : request) caller pid rest =
   match (req.meth, rest) with
   | `GET, [] ->
       let p, role, store = read () in
-      json (Project_info.to_json (project_info p role store))
+      json (Project_info.to_json (project_info t p role store))
   | `PATCH, [] -> (
       (* The project's settings (§7, coalesce.toml): for now its repository;
          null removes it. *)
@@ -710,7 +720,7 @@ let handle_project t (req : request) caller pid rest =
       | Error e -> error_response (store_error e)
       | Ok (pending, own) ->
           process t p (pending @ Option.to_list own);
-          json (Project_info.to_json (project_info p role store)))
+          json (Project_info.to_json (project_info t p role store)))
   | `GET, [ "members" ] ->
       let p, _, _ = read () in
       json (J.list (fun (handle, role) -> Member.to_json { handle; role }) (Handle.Map.bindings p.members))

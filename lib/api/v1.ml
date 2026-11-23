@@ -776,6 +776,7 @@ module Project_info = struct
     role : Role.t;
     revision : string option;
     problems : string list;
+    warnings : string list;  (** W1–W3 (SPEC §3.6): allowed, said *)
     repository : repository option;
     reviewers : Handle.t list;  (** asked to review every pull request (SPEC §10.4) *)
   }
@@ -794,6 +795,7 @@ module Project_info = struct
           "role" @: Role.to_json p.role;
           opt "revision" string p.revision;
           "problems" @: list string p.problems;
+          "warnings" @: list string p.warnings;
           opt "repository" repository_to_json p.repository;
           "reviewers" @: list handle p.reviewers;
         ]
@@ -805,6 +807,7 @@ module Project_info = struct
       role = J.req "role" Role.of_json j;
       revision = J.opt_field "revision" J.get_string j;
       problems = J.list_field "problems" J.get_string j;
+      warnings = J.list_field "warnings" J.get_string j;
       repository = J.opt_field "repository" repository_of_json j;
       reviewers = J.list_field "reviewers" J.get_handle j;
     }

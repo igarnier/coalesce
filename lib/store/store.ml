@@ -210,26 +210,61 @@ let check_push git ~branch updates =
                 (Git.diff_tree git old_ new_)
           in
           List.filter_map
-            (fun ((path, _), content) -> match Entry_file.parse content with Ok _ -> None | Error msg -> Some (path, msg))
+            (fun ((path, _), content) ->
+              match Entry_file.parse content with
+              | Ok e when not (Text.is_valid_utf8 e.Entry.body && List.for_all Text.is_valid_utf8 e.choices) ->
+                  Some (path, "not valid UTF-8")
+              | Ok _ -> None
+              | Error msg -> Some (path, msg))
             (List.combine entries (Git.cat_blobs git (List.map snd entries)))
         in
         (* Entries are append-only (SPEC §7): a push adds entry files, and
-           never modifies or deletes one. *)
-        let rewritten () =
+           never modifies or deletes one, except with its task (a task
+           deleted by the push goes with its entries). *)
+        let rewritten (snap : snapshot) =
           if is_zero_oid old_ then []
           else
             List.filter_map
               (fun (d : Git.diff_entry) ->
                 match (Layout.classify d.path, d.change) with
                 | Entry _, Modified -> Some (Printf.sprintf "%s: entries are append-only: it cannot be modified" d.path)
+                | Entry (Entry.Task id, _), Deleted when not (State.mem snap.state id) -> None
                 | Entry _, Deleted -> Some (Printf.sprintf "%s: entries are append-only: it cannot be deleted" d.path)
                 | _ -> None)
               (Git.diff_tree git old_ new_)
         in
+        (* What has an operation of its own, checked against roles there
+           (reviewers: project admins; verdicts: reviewers), a push may not
+           change: a task's reviewers, verdicts and round (84jyqfmf §3.2). *)
+        let review_changes (snap : snapshot) =
+          if is_zero_oid old_ then []
+          else
+            match load_snapshot git old_ with
+            | Error _ -> []
+            | Ok before ->
+                Id.Map.fold
+                  (fun id (t : Task.t) acc ->
+                    match State.find before.state id with
+                    | Some b
+                      when not
+                             (Handle.Set.equal b.reviewers t.reviewers
+                             && List.equal Task.equal_verdict b.verdicts t.verdicts
+                             && b.round = t.round) ->
+                        Printf.sprintf "%s: reviewers, verdicts and rounds change through the API only (review, edit)"
+                          (Id.to_string id)
+                        :: acc
+                    | Some _ -> acc
+                    | None when not (Handle.Set.is_empty t.reviewers && t.verdicts = [] && t.round = 0) ->
+                        Printf.sprintf "%s: a task created by a push has no reviewers, verdicts or round" (Id.to_string id)
+                        :: acc
+                    | None -> acc)
+                  (State.tasks snap.state) []
+        in
         match load_snapshot git new_ with
         | Error e -> [ e ]
         | Ok snap ->
-            rewritten ()
+            rewritten snap
+            @ review_changes snap
             @ List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) (snap.parse_errors @ entry_errors ())
             @ List.map
                 (fun v ->
@@ -544,6 +579,10 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
     else if body = "" then Error (Bad_request "empty entry")
+    (* Served inside the task's timeline: one invalid entry would make the
+       whole answer unparsable for a strict client (84jyqfmf §3.2). *)
+    else if not (Text.is_valid_utf8 body && List.for_all Text.is_valid_utf8 choices) then
+      Error (Bad_request "the entry is not valid UTF-8")
     else if Result.is_error (Entry.check_choices kind choices) then
       Error (Bad_request (Result.get_error (Entry.check_choices kind choices)))
     else

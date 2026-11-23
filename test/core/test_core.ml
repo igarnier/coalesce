@@ -439,7 +439,20 @@ let test_validate_review () =
   Alcotest.(check (list string)) "two verdicts by one" [ "review_state" ]
     (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob; verdict bob ]));
   Alcotest.(check (list string)) "a sound review" [] (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob ]));
-  Alcotest.(check (list string)) "cancelled_via, not cancelled" [ "bad_cancelled_via" ] (codes (mk "a" ~cancelled_via:(id "b")))
+  Alcotest.(check (list string)) "cancelled_via, not cancelled" [ "bad_cancelled_via" ] (codes (mk "a" ~cancelled_via:(id "b")));
+  (* forced_over, close_reason: only on a task in review, done or
+     cancelled; waiting: on someone, not its asker. *)
+  let t = mk "a" in
+  let codes' t = List.map Validate.code (fst (Validate.check (State.of_tasks [ t ]))) in
+  Alcotest.(check (list string)) "close_reason in progress" [ "malformed" ] (codes' { t with close_reason = Some "why" });
+  let w on = Some { Task.on = Handle.Set.of_list on; by = ilias; since = now; turn = Task.On; choices = [] } in
+  Alcotest.(check (list string)) "waiting on no one" [ "malformed" ] (codes' { t with waiting = w [] });
+  Alcotest.(check (list string)) "waiting on its asker" [ "malformed" ] (codes' { t with waiting = w [ ilias ] });
+  Alcotest.(check (list string)) "waiting on bob" [] (codes' { t with waiting = w [ bob ] });
+  (* W3: those who act on an open task, members of the project. *)
+  let ws = Validate.warnings ~is_member:(fun h -> not (Handle.equal h bob)) (State.of_tasks [ { t with watchers = Handle.Set.singleton bob } ]) in
+  Alcotest.(check int) "a watcher not a member" 1
+    (List.length (List.filter (function Validate.Not_member { field = "watchers"; _ } -> true | _ -> false) ws))
 
 let test_w2 () =
   let st = build [ create "a"; create "b" ~deps:[ "a" ] ] in
