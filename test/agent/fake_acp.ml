@@ -365,7 +365,24 @@ let () =
                 try Out_channel.with_open_bin (Filename.concat dir "ANSWER.md") (fun oc -> output_string oc text)
                 with Sys_error e -> log "cannot write ANSWER.md: %s" e)
             | None -> ());
-            tool sid "complete" (`Assoc [])
+            tool sid "complete" (`Assoc []);
+            (* FAKE_ACP_LINGER: the turn goes on a while after complete
+               (seconds), e.g. for the host to stop with the task done and
+               the turn still running. *)
+            match Option.bind (Sys.getenv_opt "FAKE_ACP_LINGER") float_of_string_opt with
+            | Some secs ->
+                log "lingering";
+                let deadline = Unix.gettimeofday () +. secs in
+                let rec work () =
+                  match read_line ~deadline () with
+                  | Some l ->
+                      !dispatch (Yojson.Safe.from_string l);
+                      work ()
+                  | None -> ()
+                in
+                work ();
+                log "lingered"
+            | None -> ()
           end;
           respond id (`Assoc [ ("stopReason", `String "end_turn") ])
       | "session/set_config_option" ->

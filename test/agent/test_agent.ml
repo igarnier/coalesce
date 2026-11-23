@@ -1733,6 +1733,55 @@ let host_code ~forge ?(reviewers = true) () =
   Eio.Promise.resolve stopper ()
   end
 
+(* The agent completes its task, and the host stops while the turn still
+   runs (849eb0c): the next host finds that turn awaited, for a task no
+   longer in progress (no session for it, nothing attaching), and must
+   push the work all the same, not wait for a turn nothing will end. *)
+let test_host_restart_after_complete () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, ("FAKE_ACP_LINGER", "6") :: base.env) ~workspaces @@ fun fake control ->
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
+  eventually "the agent's question" (fun () -> has "begin");
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
+  eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
+  sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  (* Done (no reviewers), the turn still running: the host goes. *)
+  eventually "completed, the turn lingering" (fun () -> status admin a = "done" && has "lingering");
+  Alcotest.(check bool) "still in its turn" false (has "lingered");
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  eventually "the new host pushes the work" (fun () -> Task.String_map.mem "host.export" (task admin a).task.fields);
+  let branch = "coalesce/" ^ Id.to_string a in
+  Alcotest.(check bool) "on the repository" true
+    (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
+  eventually "removed once exported" (fun () -> not (List.mem_assoc ("demo/" ^ Id.to_string a) fake.sandboxes));
+  Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
+  Eio.Promise.resolve stopper2 ()
+
 (* One workstream's sandbox slow to start does not hold up the others
    (ygjg581g): the host attaches in the background, holding that
    workstream's notifications meanwhile, and goes on once it runs. *)
@@ -2287,6 +2336,7 @@ let () =
           Alcotest.test_case "the code in, following main" `Quick (host_code ~forge:true);
           Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
+          Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "reviews by an agent" `Quick test_host_review;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
