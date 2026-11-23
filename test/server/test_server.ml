@@ -707,6 +707,11 @@ let test_leaving () =
   (match (view agents).waiting with
   | Some w -> Alcotest.(check (list string)) "to the admins" [ "ilias" ] (List.map Handle.to_string (Handle.Set.elements w.on))
   | None -> Alcotest.fail "no question");
+  (* …and they are told (84jyqfmf §1.6). *)
+  Alcotest.(check bool) "the admin notified" true
+    (List.exists
+       (fun (n : V1.Notification.t) -> n.kind = "asked" && List.assoc_opt "task" n.fields = Some (Id.to_string agents))
+       (ok (C.inbox admin)));
   (* The last admin stays. *)
   expect_api ~reason:"last_admin" 409 (C.remove_member admin "demo" ilias_h);
   expect_api ~reason:"last_admin" 409 (C.set_member admin "demo" ilias_h V1.Role.Member);
@@ -720,7 +725,36 @@ let test_leaving () =
   Alcotest.(check string) "reassigned" "ilias" (Handle.to_string (view dave_task).owner);
   expect_api 401 (C.whoami dave_c);
   ignore (ok (C.set_disabled admin dave false));
-  Alcotest.(check string) "enabled again" "dave" (Handle.to_string (ok (C.whoami dave_c)).handle)
+  Alcotest.(check string) "enabled again" "dave" (Handle.to_string (ok (C.whoami dave_c)).handle);
+  (* §1.7 of 84jyqfmf: in two projects, its task in one; reassigned to bob,
+     a member of that one only. Not stopped half-way: done. *)
+  ignore (ok (C.set_member admin "demo" dave V1.Role.Member));
+  ignore (ok (C.create_project admin ~id:"two" ~name:"Two"));
+  ignore (ok (C.set_member admin "two" dave V1.Role.Member));
+  let again = mk dave_c "Dave's again" in
+  ignore (ok (C.claim dave_c "demo" again ~steal:false));
+  ignore (ok (C.set_disabled ~reassign_to:bob admin dave true));
+  Alcotest.(check string) "to bob" "bob" (Handle.to_string (view again).owner);
+  expect_api 401 (C.whoami dave_c)
+
+(* Malformed bodies are answered 400, never a dropped connection (84jyqfmf
+   §1.1): the ones the review found. *)
+let test_malformed_bodies () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  let t = (Option.get (ok (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"x" ()))).task).task.id in
+  let ts = Id.to_string t in
+  List.iter
+    (fun (what, meth, segs, body) ->
+      match C.raw admin meth ~headers:[ ("content-type", "application/json") ] ~body ([ "api"; "v1" ] @ segs) with
+      | Ok (status, _, _) -> Alcotest.(check int) what 400 status
+      | Error e -> Alcotest.failf "%s: no answer (%a)" what C.pp_error e)
+    [
+      ("assign a bad handle", `POST, [ "projects"; "demo"; "tasks"; ts; "assign" ], {|{"owner":"Bad Handle"}|});
+      ("move to a number", `POST, [ "projects"; "demo"; "tasks"; ts; "move" ], {|{"parent":5}|});
+      ("review without a verdict", `POST, [ "projects"; "demo"; "tasks"; ts; "review" ], {|{}|});
+      ("a lease without its holder", `DELETE, [ "principals"; "ilias"; "lease" ], {|{}|});
+    ]
 
 (* A request without Content-Length or Transfer-Encoding has no body: the
    server answers at once, as browsers send a DELETE without a body (removing
@@ -1108,6 +1142,7 @@ let () =
           Alcotest.test_case "GitHub logins" `Quick test_github_logins;
           Alcotest.test_case "reviewers" `Quick test_reviewers;
           Alcotest.test_case "leaving a project" `Quick test_leaving;
+          Alcotest.test_case "malformed bodies: 400" `Quick test_malformed_bodies;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;

@@ -264,6 +264,11 @@ let test_push_hook () =
   (* A malformed task file. *)
   let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some "+++\ntitle = \"broken\"\n+++\n") ] in
   rejected store "malformed" ~expect:[ file "aaaaaaaa" ] (push repo store c);
+  (* A malformed entry: the server parses added entries too, so the hook
+     does (84jyqfmf §1.8); else the project would go read-only. *)
+  let bad_entry = Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md" in
+  let c = commit_on repo ~parent:base [ (bad_entry, Some "not an entry\n") ] in
+  rejected store "malformed entry" ~expect:[ "entries" ] (push repo store c);
   (* A dependency cycle: A depends on B, which depends on A. *)
   let cyclic = { a with depends_on = Id.Set.singleton (id "bbbbbbbb") } in
   let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print cyclic)) ] in
@@ -278,6 +283,11 @@ let test_push_hook () =
      events come out of the next sync, as for any external change. *)
   (match push repo store valid with Ok () -> () | Error e -> Alcotest.failf "valid push rejected:\n%s" e);
   Alcotest.(check (option string)) "branch moved" (Some valid) (branch_head store);
+  (* A write that fails pulls the push first: its revision is carried to
+     the next sync, events and all (84jyqfmf §3.4). *)
+  (match Store.apply store ~ctx:(ctx ()) (Op.Start (id "zzzzzzzz")) with
+  | Error _ -> ()
+  | Ok _ -> Alcotest.fail "starting an unknown task succeeded");
   let revs = Store.sync store in
   Alcotest.(check (list string)) "events" [ "prereq_done"; "task_done"; "task_ready" ] (names (Some (List.hd revs)));
   Alcotest.(check (list string)) "valid" [] (Store.problems (Store.snapshot store));

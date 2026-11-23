@@ -349,7 +349,9 @@ let run ctx st op =
           then Error (Steal_required { task; owner = t.owner })
           else Ok ()
         in
-        Ok (put tx { t with owner })
+        (* A reviewer becoming its owner is no longer counted (SPEC §3.2):
+           the review settles. *)
+        Ok (put tx (review_settled ctx { t with owner }))
   | Claim { task; steal } ->
       (* SPEC §4 O5b: [take] then [start] as one operation, so that of two
          concurrent claims of a todo task exactly one wins (the loser's
@@ -388,8 +390,18 @@ let run ctx st op =
         if not (Task.approved t) then
           precondition task "already in review: withdraw it (start) to change it and submit it again"
         else if not (Id.Set.is_empty t.forced_over) then
-          (* Forced when submitted: the force and its reason stand. *)
-          Ok (put tx { t with status = Done; closed = close ctx })
+          (* Forced when submitted: its reason stands, over what is still
+             unsatisfied now. *)
+          let over = Id.Set.of_list (List.map fst unsatisfied) in
+          Ok
+            (put tx
+               {
+                 t with
+                 status = Done;
+                 closed = close ctx;
+                 forced_over = over;
+                 close_reason = (if Id.Set.is_empty over then None else t.close_reason);
+               })
         else
           let* () = check_force () in
           let forced_over, close_reason = forced () in
@@ -422,7 +434,9 @@ let run ctx st op =
         @ [ { Task.reviewer = ctx.actor; approve; at = ctx.now } ]
       in
       let t = { t with verdicts } in
-      if not approve then Ok (put tx { t with status = In_progress })
+      (* Changes requested: back to its owner, the round's force with it
+         (the verdicts kept, for the record). *)
+      if not approve then Ok (put tx { t with status = In_progress; forced_over = Id.Set.empty; close_reason = None })
       else if Task.approved t && not (Task.String_map.mem "pr" t.fields) then
         (* The last approval completes it, unless a pull request is still to
            be merged (its host completes it then); its close reason, if any,

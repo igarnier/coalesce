@@ -235,6 +235,13 @@ let test_more_tools () =
   let r = call "complete" (Printf.sprintf {|{"task":"%s"}|} (s door)) in
   Alcotest.(check bool) ("submitted: " ^ r.text) true ((not r.is_error) && contains r.text "submitted for review (ilias)");
   Alcotest.(check string) "in review" "in_review" (Eff.to_string (view door).effective_status);
+  (* Once in review: complete again is refused, saying how to withdraw;
+     claim withdraws it (set 1 review, point 1). *)
+  expect_error "complete" (Printf.sprintf {|{"task":"%s"}|} (s door)) "call claim on it to withdraw it";
+  Alcotest.(check bool) "withdrawn" true (contains (expect_ok "claim" (Printf.sprintf {|{"task":"%s"}|} (s door))) "withdrawn from review");
+  Alcotest.(check string) "in progress again" "in_progress" (Eff.to_string (view door).effective_status);
+  ignore (expect_ok "complete" (Printf.sprintf {|{"task":"%s"}|} (s door)));
+  Alcotest.(check string) "submitted again" "in_review" (Eff.to_string (view door).effective_status);
   (* Its reviewers are not the owner's to change. *)
   (match C.edit_task bob_c "demo" door { Op.empty_patch with reviewers = Some Handle.Set.empty } with
   | Error (C.Api { status = 403; _ }) -> ()

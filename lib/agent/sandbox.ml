@@ -95,7 +95,10 @@ let is_review (r : record) = List.mem_assoc label_review r.labels
 let reviewing ~me (views : Task_view.t Id.Map.t) =
   Id.Map.fold
     (fun id (v : Task_view.t) acc ->
-      if v.leaf && (not (Handle.equal v.task.owner me)) && Handle.Set.mem me (Task.awaiting_review v.task) then id :: acc
+      (* Once the round's work is pushed (its host's [export_round]): an
+         agent reviews the pushed branch, so not before it exists. *)
+      let pushed = Task.String_map.find_opt "export_round" v.task.fields = Some (string_of_int v.task.round) in
+      if v.leaf && pushed && (not (Handle.equal v.task.owner me)) && Handle.Set.mem me (Task.awaiting_review v.task) then id :: acc
       else acc)
     views []
 

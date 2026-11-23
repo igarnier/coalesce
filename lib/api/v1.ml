@@ -363,6 +363,7 @@ module Notification = struct
       | Message_posted { target; author } | Mentioned { target; author } ->
           (match target with Entry.Task id -> [ ("task", s id) ] | Entry.Project -> [])
           @ [ ("target", target_string target); ("author", hs author) ]
+      | Asked { task; author } -> [ ("task", s task); ("author", hs author) ]
       | Review_requested { task; round } -> [ ("task", s task); ("round", string_of_int round) ]
     in
     {

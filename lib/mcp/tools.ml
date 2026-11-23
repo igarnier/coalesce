@@ -326,13 +326,21 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
     tool "claim"
       "Take a task and start it (default: your task): it becomes yours and in progress. A task with subtasks has no \
        status of its own (it follows its subtasks): it becomes yours, and you claim its subtasks to start them. \
-       Refused when someone else has it in progress."
+       Refused when someone else has it in progress. On your own task in review, it withdraws it from review (its \
+       verdicts dropped), to change it and submit it again with complete."
       [ task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
         writable cfg t;
         let v = api "task" (C.task cfg.client p t) in
-        if v.leaf then begin
+        if v.leaf && v.task.status = Task.In_review && Handle.equal v.task.owner (api "whoami" (C.whoami cfg.client)).handle then begin
+          (* Withdrawn from review (O5): to change it, then submit again. *)
+          ignore (api "withdraw" (C.start cfg.client p t));
+          Mcp.ok
+            (Printf.sprintf "%s is withdrawn from review, in progress again: change it, then call complete to submit it again."
+               (link cfg t))
+        end
+        else if v.leaf then begin
           ignore (api "claim" (C.claim cfg.client p t ~steal:false));
           Mcp.ok (Printf.sprintf "%s is yours, in progress." (link cfg t))
         end
@@ -354,6 +362,13 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let t = task_arg cfg args "task" in
         writable cfg t;
         let force = Option.value (bool_opt args "force") ~default:false in
+        (match C.task cfg.client p t with
+        | Ok v when v.task.status = Task.In_review && not (Task.approved v.task) ->
+            refuse
+              "%s is already in review: to change it, call claim on it to withdraw it from review (its verdicts are \
+               dropped), commit your changes, then call complete to submit it again"
+              (id t)
+        | _ -> ());
         let r = api "complete" (C.complete cfg.client p t ~force ?reason:(str_opt args "reason") ()) in
         cfg.on_event (Completed t);
         (* With reviewers, completing submits it (SPEC §3.2). *)
@@ -451,7 +466,9 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         (* The agent host's own record of the task: not the agent's to
            write (84jyqfmf §2.1; the server's side: §3.1). *)
         List.iter
-          (fun k -> if List.mem k host_fields then refuse "%s is the agent host's field, not yours to change" k)
+          (fun k ->
+            if List.mem k host_fields || String.starts_with ~prefix:"sandbox." k then
+              refuse "%s is the agent host's field, not yours to change" k)
           (List.map fst set_fields @ strings args "unset_fields");
         let watchers =
           if not (given "watchers") then None

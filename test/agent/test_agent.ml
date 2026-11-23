@@ -1361,7 +1361,7 @@ let test_host_merging () =
   eventually "another branch's pull request: not merged" (fun () -> entries_with admin foreign ~sub:"**Not merged:**" <> []);
   eventually "a moved head: not merged" (fun () -> entries_with admin moved ~sub:"not the work that was pushed" <> []);
   Alcotest.(check int) "neither merged" 1 (List.length github.merges);
-  Alcotest.(check string) "still in review" "in_review" (status admin moved);
+  eventually "a moved head: back to its agent" (fun () -> status admin moved = "in_progress");
   Eio.Promise.resolve stopper ()
 
 (* Reviews by an agent (SPEC §10.4, Reviews; 7hdvh66n): rev, an agent
@@ -1389,8 +1389,11 @@ let test_host_review () =
   sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
         git_c branch (q work) git_c git_c (q work) branch);
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
   Alcotest.(check string) "in review" "in_review" (status admin a);
+  (* bob's host pushed this round (as its export_round says): rev may start. *)
+  ignore
+    (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round) ] }));
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, _, has = fake_host ~tmp () in

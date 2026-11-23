@@ -194,10 +194,29 @@ let check_push git ~branch updates =
       else if (not (is_zero_oid old_)) && not (Git.is_ancestor git ~ancestor:old_ new_) then
         [ Printf.sprintf "%s: not a fast-forward of %s; merge or rebase, then push again" ref_name old_ ]
       else
+        (* As the server will take it (84jyqfmf §1.8): the whole snapshot,
+           and the entries the push adds, parsed as [advance] parses them
+           (a first push: all of them). *)
+        let entry_errors () =
+          let entries =
+            if is_zero_oid old_ then
+              List.filter_map
+                (fun (e : Git.entry) -> match Layout.classify e.path with Entry _ -> Some (e.path, e.oid) | _ -> None)
+                (Git.ls_tree git new_)
+            else
+              List.filter_map
+                (fun (d : Git.diff_entry) ->
+                  match (Layout.classify d.path, d.change) with Entry _, Added -> Some (d.path, d.new_oid) | _ -> None)
+                (Git.diff_tree git old_ new_)
+          in
+          List.filter_map
+            (fun ((path, _), content) -> match Entry_file.parse content with Ok _ -> None | Error msg -> Some (path, msg))
+            (List.combine entries (Git.cat_blobs git (List.map snd entries)))
+        in
         match load_snapshot git new_ with
         | Error e -> [ e ]
         | Ok snap ->
-            List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) snap.parse_errors
+            List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) (snap.parse_errors @ entry_errors ())
             @ List.map
                 (fun v ->
                   Format.asprintf "%s %s: %a" (Validate.invariant v) (Validate.code v) Validate.pp_violation v)
@@ -205,6 +224,8 @@ let check_push git ~branch updates =
     updates
 
 (* ---------- Stores ---------- *)
+
+type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list; paths : string list }
 
 type t = {
   git : Git.t;
@@ -214,6 +235,9 @@ type t = {
   mutable snap : snapshot;
   mutable sponsor : Handle.t -> Handle.t option;  (** see [set_sponsor] *)
   mutable answerers : (Handle.t -> Handle.Set.t) option;  (** see [set_answerers] *)
+  mutable carried : revision list;
+      (** revisions pulled by a write that then failed: returned by the next
+          write or sync, so that their events are not lost (84jyqfmf §3.4) *)
   mutable can_answer : Handle.t -> bool;  (** see [set_can_answer] *)
 }
 
@@ -235,7 +259,7 @@ let open_ git ~branch =
   | Some head -> (
       match load_snapshot git head with
       | Ok snap ->
-          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None); answerers = None; can_answer = (fun _ -> true) }
+          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None); answerers = None; carried = []; can_answer = (fun _ -> true) }
       | Error e -> raise (Invalid_store e))
 
 (** Create a bare repository holding an empty project. With [hook_exe],
@@ -262,8 +286,6 @@ let init ?hook_exe mgr ~git_dir ~branch (project : Project_file.t) ~actor =
 
 (** Events of one revision; notification ids are [<commit>-<index>].
     [paths] are the files the commit changed (added, modified or deleted). *)
-type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list; paths : string list }
-
 (** Who sponsors an agent, for the events that notify sponsors (SPEC §6.2).
     The store knows no principals: the server sets this when it opens a
     store. Default: nobody. *)
@@ -314,7 +336,13 @@ let sync_unlocked t =
       end;
       revisions
 
-let sync t = Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> sync_unlocked t)
+(* The revisions pulled since, with those an earlier failed write carried. *)
+let pull_unlocked t =
+  let carried = t.carried in
+  t.carried <- [];
+  carried @ sync_unlocked t
+
+let sync t = Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> pull_unlocked t)
 
 (** Events of the revisions after [from] up to the current head, recomputed
     from git (used to catch up after a restart, §9.3). *)
@@ -368,16 +396,21 @@ let retries = ref 0
    the new state and the commit message, or an error. *)
 let write t ~actor ~prepare =
   Eio.Mutex.use_rw ~protect:true t.mutex @@ fun () ->
+  (* An error keeps what was pulled meanwhile for the next caller. *)
+  let failed pending e =
+    t.carried <- t.carried @ pending;
+    Error e
+  in
   let rec attempt n pending =
-    let pending = pending @ sync_unlocked t in
-    if n > max_attempts then Error Busy
+    let pending = pending @ pull_unlocked t in
+    if n > max_attempts then failed pending Busy
     else
       let snap = t.snap in
       match problems snap with
-      | _ :: _ as ps -> Error (Read_only ps)
+      | _ :: _ as ps -> failed pending (Read_only ps)
       | [] -> (
           match prepare snap with
-          | Error e -> Error e
+          | Error e -> failed pending e
           | Ok None -> Ok (pending, None)
           | Ok (Some (changes, state, added, message)) -> (
               let date = Timestamp.to_string (now ()) in
@@ -577,7 +610,7 @@ let leave t ~(ctx : Op.ctx) ?reassign_to h =
                 match reassign_to with
                 | Some k when List.exists (Id.equal x.id) open_owned ->
                     say (Printf.sprintf "it is now %s's" (Handle.to_string k));
-                    { x' with owner = k }
+                    Op.review_settled ctx { x' with owner = k }
                 | _ -> x'
               in
               let x' =

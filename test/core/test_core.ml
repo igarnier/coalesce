@@ -307,7 +307,20 @@ let test_review_rules () =
   (* Withdrawing ends the round, force and all. *)
   let w = apply ~actor:agent st (Op.Start (id "d")) in
   Alcotest.(check bool) "force gone" true (Id.Set.is_empty (State.get w (id "d")).forced_over);
-  assert_valid w
+  assert_valid w;
+  (* So does a request for changes (the verdict kept). *)
+  let st3 = build [ create "q"; create ~owner:agent ~deps:[ "q" ] "e"; reviewers "e" [ ilias ] ] in
+  let st3 = apply ~actor:agent st3 (complete ~force:true ~reason:"urgent" "e") in
+  let back = apply st3 (review ~approve:false "e") in
+  let e = State.get back (id "e") in
+  Alcotest.(check bool) "changes: force gone" true (Id.Set.is_empty e.forced_over && e.close_reason = None);
+  Alcotest.(check int) "the verdict kept" 1 (List.length e.verdicts);
+  (* An owner change settles the review: its only reviewer made owner, it
+     has none left, back in progress. *)
+  let st4 = build [ create ~owner:agent "f"; reviewers "f" [ bob ] ] in
+  let st4 = apply ~actor:agent st4 (complete "f") in
+  let reassigned = apply st4 (Op.Assign { task = id "f"; owner = bob; steal = false }) in
+  check_status reassigned "f" In_progress
 
 let test_claim () =
   let claim ?(steal = false) name = Op.Claim { task = id name; steal } in

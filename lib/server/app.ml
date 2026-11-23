@@ -312,14 +312,32 @@ let authenticate t req = fst (authenticate_with t req)
    no longer a watcher or reviewer, its questions back to their askers
    (Store.leave); out of the project's reviewers; that project's
    notifications dropped from its inbox. *)
-let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to h =
-  Option.iter
-    (fun k ->
+(* The open tasks [h] owns in a store's current state. *)
+let open_owned store h =
+  let st = (Store.snapshot store).state in
+  List.filter_map
+    (fun ((id : Id.t), (x : Task.t)) -> if Handle.equal x.owner h && not (Eff.is_terminal (State.eff st id)) then Some id else None)
+    (Id.Map.bindings (State.tasks st))
+
+(* Whether [h] can leave [p] now, and with [reassign_to] taking its open
+   tasks: the checks [leaving] makes, made first (so that disabling, over
+   several projects, never stops half-way: 84jyqfmf §1.7). *)
+let can_leave t (p : Registry.project) store ?reassign_to h =
+  (match Store.problems (Store.snapshot store) with
+  | [] -> ()
+  | ps -> fail (Api_error.make 423 "read_only" ~details:[ ("project", J.string p.id); ("problems", J.list J.string ps) ] ("project " ^ p.id ^ " is read-only")));
+  match (open_owned store h, reassign_to) with
+  | [], _ -> ()
+  | ids, None -> fail (store_error (Store.Holds_tasks (h, ids)))
+  | _, Some k ->
       if Handle.equal k h || not (Registry.is_member t.registry p k) then
         fail
           (Api_error.bad_request ~field:"reassign_to"
-             (Handle.to_string k ^ " cannot take the tasks: not a member of the project, other than the one leaving")))
-    reassign_to;
+             (Printf.sprintf "%s cannot take %s's tasks in %s: not a member there, other than the one leaving"
+                (Handle.to_string k) (Handle.to_string h) p.id))
+
+let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to h =
+  can_leave t p store ?reassign_to h;
   let ctx = { Op.actor = caller.handle; now = Store.now (); is_member = Registry.is_member t.registry p } in
   (match Store.leave store ~ctx ?reassign_to h with
   | Error e -> fail (store_error e)
@@ -1054,20 +1072,7 @@ let handle_v1 t (req : request) ~via caller rest =
                       fail
                         (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "last_admin"); ("project", J.string pr.id) ]
                            ("the last admin of " ^ pr.id));
-                    let st = (Store.snapshot (Hashtbl.find t.stores pr.id)).state in
-                    let open_owned =
-                      List.filter_map
-                        (fun ((id : Id.t), (x : Task.t)) ->
-                          if Handle.equal x.owner p.handle && not (Eff.is_terminal (State.eff st id)) then Some id else None)
-                        (Id.Map.bindings (State.tasks st))
-                    in
-                    match reassign_to with
-                    | None when open_owned <> [] -> fail (store_error (Store.Holds_tasks (p.handle, open_owned)))
-                    | Some k when open_owned <> [] && not (Registry.is_member t.registry pr k) ->
-                        fail
-                          (Api_error.bad_request ~field:"reassign_to"
-                             (Handle.to_string k ^ " is not a member of " ^ pr.id ^ ", where tasks are to be taken"))
-                    | _ -> ())
+                    can_leave t pr (Hashtbl.find t.stores pr.id) ?reassign_to p.handle)
                   projects;
                 List.iter
                   (fun (pr : Registry.project) -> leaving t caller pr (Hashtbl.find t.stores pr.id) ?reassign_to p.handle)
@@ -1200,5 +1205,12 @@ let handle t (req : request) =
         { status; headers; body }
   with
   | Fail e -> error_response e
+  (* A body (or a field of it) that does not decode, wherever it was read:
+     the client's mistake (84jyqfmf §1.1). *)
+  | J.Error msg -> error_response (Api_error.bad_request msg)
   | Store.Invalid_store msg | Failure msg -> error_response (Api_error.make 500 "internal" msg)
   | Git.Error _ as e -> error_response (Api_error.make 500 "internal" (Printexc.to_string e))
+  (* Anything else is a bug: answered, not a dropped connection. Eio's
+     cancellation is not ours to catch. *)
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | e -> error_response (Api_error.make 500 "internal" (Printexc.to_string e))

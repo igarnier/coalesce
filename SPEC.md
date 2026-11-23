@@ -400,7 +400,8 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `task_edited` | `title`, `description`, `acceptance`, `priority`, `due` or `labels` change | Owner, watchers. Field `fields`: the changed field names, comma-separated |
 | `task_ready` | A task that existed in the previous revision is now a ready leaf and was not one before (unblocked, reopened, or lost its last child). Creating a task never triggers it. | Owner, watchers |
 | `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
-| `review_requested` | a task enters `in_review`, or a new round of it starts | Its reviewers |
+| `review_requested` | a task enters `in_review`, or a new round of it starts | Its reviewers (not its owner) |
+| `asked` | a question waits on a principal who neither follows the task nor was mentioned (e.g. routed to the project's admins, §5.1) | Those it waits on |
 | `message_posted` | A `message` or `question` entry is posted on a task, or by an agent on the project log | Owner and watchers of the task, watchers of its ancestors (watching a task follows the conversation of its whole subtree), and the author's sponsor if the author is an agent; except those mentioned (they get `mentioned`) |
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
 | `replied` | A reply to the task's open question passes the turn back to its asker; the question is still open and nothing is decided (§5.1) | The asker. Field `author`: who replied |
@@ -514,7 +515,7 @@ on the store branch:
 ### 8.4 External changes
 - Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
 - Pushes must be fast-forward.
-- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I8 fails**, listing the violations. Unparseable files fail validation too. Warnings (W1, W2) do not reject a push.
+- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I8 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Warnings (W1, W2) do not reject a push.
 - **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
 - **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
 - **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.

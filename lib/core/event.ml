@@ -17,6 +17,9 @@ type kind =
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
   | Message_posted of { target : Entry.target; author : Handle.t }
   | Mentioned of { target : Entry.target; author : Handle.t }
+  | Asked of { task : Id.t; author : Handle.t }
+      (** a question on [task] waits on the recipient, who neither follows
+          the task nor was mentioned (e.g. routed to the project's admins) *)
   | Review_requested of { task : Id.t; round : int }
       (** [task] was submitted for review, round [round]. Verdicts come with a
           message (the review route posts it), which tells the owner. *)
@@ -36,6 +39,7 @@ let kind_name = function
   | Owner_changed _ -> "owner_changed"
   | Message_posted _ -> "message_posted"
   | Mentioned _ -> "mentioned"
+  | Asked _ -> "asked"
   | Review_requested _ -> "review_requested"
 
 let pp_target ppf = function
@@ -66,6 +70,7 @@ let pp_kind ppf k =
       f "%a: owner changed from %a to %a" Id.pp task Handle.pp p Handle.pp owner
   | Message_posted { target; author } -> f "%a: message from %a" pp_target target Handle.pp author
   | Mentioned { target; author } -> f "%a: %a mentioned you" pp_target target Handle.pp author
+  | Asked { task; author } -> f "%a: %a asked you a question" Id.pp task Handle.pp author
   | Review_requested { task; round } -> f "%a: your review is requested (round %d)" Id.pp task round
 
 let pp ppf e =
@@ -241,5 +246,17 @@ let of_entry ?(sponsor = fun _ -> None) st target (e : Entry.t) =
             { kind = Mentioned { target; author = e.author }; recipients = Handle.Set.singleton h })
           (Handle.Set.elements mentioned)
       in
-      finalize ~actor:(Some e.author) (posted @ mentions)
+      (* Those a question now waits on, told even if they neither follow
+         the task nor were mentioned (84jyqfmf §1.6). *)
+      let asked =
+        match (e.kind, target) with
+        | Question, Entry.Task id -> (
+            match State.find st id with
+            | Some { Task.waiting = Some w; _ } when w.turn = Task.On && Handle.equal w.by e.author ->
+                let rest = Handle.Set.diff (Handle.Set.diff w.on mentioned) followers in
+                if Handle.Set.is_empty rest then [] else [ { kind = Asked { task = id; author = e.author }; recipients = rest } ]
+            | _ -> [])
+        | _ -> []
+      in
+      finalize ~actor:(Some e.author) (posted @ mentions @ asked)
 

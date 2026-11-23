@@ -144,6 +144,9 @@ type t = {
   mutable sandbox_spec : Sandbox.config option;  (** the sandboxes' settings now, likewise *)
   mutable model : string option;  (** the model sessions should run on now, likewise *)
   pending : (Id.t, (string * bool) option Eio.Promise.u) Hashtbl.t;
+  asking : (Id.t, Eio.Mutex.t) Hashtbl.t;
+      (** one permission question at a time per task (it holds one open
+          question): a second request waits for the first (84jyqfmf §2.3) *)
       (** permission questions waiting for their answer: the reply's body,
           and whether it closed the question *)
       (** permission questions waiting for an answer, by task *)
@@ -533,7 +536,10 @@ let toolset t task =
   in
   (* A task it does not own is one it reviews: the review tools only. *)
   let review =
-    match C.task t.client t.config.project task with Ok v -> not (Handle.equal v.task.owner t.me.handle) | Error _ -> false
+    Hashtbl.mem t.review_sessions task
+    ||
+    (* Not known to be its own: the restricted set (fails closed). *)
+    match C.task t.client t.config.project task with Ok v -> not (Handle.equal v.task.owner t.me.handle) | Error _ -> true
   in
   Tools.server ~review { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
 
@@ -938,7 +944,16 @@ let ask_permission ?task t ~key (p : Acp.permission) =
   | `Ask -> (
       match session 60 with
       | None -> reject ()
-      | Some s -> (
+      | Some s ->
+          let lock =
+            match Hashtbl.find_opt t.asking s.task with
+            | Some m -> m
+            | None ->
+                let m = Eio.Mutex.create () in
+                Hashtbl.replace t.asking s.task m;
+                m
+          in
+          Eio.Mutex.use_rw ~protect:false lock @@ fun () -> (
           (* Each option as a valid choice (§5.1: one line, at most 100
              bytes, distinct); the answer is matched back through [labels]. *)
           let labels = choice_labels p.options in
@@ -1162,6 +1177,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       delivered = Hashtbl.create 4;
       answers = Hashtbl.create 8;
       pending = Hashtbl.create 4;
+      asking = Hashtbl.create 4;
       permissions = config.permissions;
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       model = config.model;
@@ -1563,7 +1579,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 ignore
                   (errors t "link the work"
                      (C.edit_task client config.project v.task.id
-                        { Op.empty_patch with links = Some (links @ [ link ]); set_fields = [ ("export", short) ] }));
+                        { Op.empty_patch with links = Some (links @ [ link ]); set_fields = [ ("export", sha) ] }));
                 note
                   (Printf.sprintf
                      "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
@@ -1595,7 +1611,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                           (Handle.to_string me.handle) v.task.round
                           (if body = "" then "" else "\n\n" ^ body)
                       in
-                      match Result.bind (f.get_change n) (fun ch -> f.comment ch text) with
+                      match
+                        Result.bind (f.get_change n) (fun ch ->
+                            if ch.branch = "coalesce/" ^ Id.to_string task then f.comment ch text else Ok ())
+                      with
                       | Ok () -> log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) (Option.get pr))
                       | Error e -> log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
                   | _ -> ())
@@ -1706,10 +1725,23 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         (* Only the task's own pull request, at the head this host pushed
            (field [export]): the [pr] field is no proof (84jyqfmf §2.1). *)
         let own_branch = ch.branch = "coalesce/" ^ ids in
+        let hex s = String.length s >= 7 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s in
+        (* The head this host pushed for the current round (a full sha now;
+           a 12-character prefix from before). *)
         let reviewed_head =
-          match field "export" with
-          | Some h when String.length h >= 7 -> String.starts_with ~prefix:h ch.head
-          | _ -> false
+          (not (submitted v))
+          && match field "export" with Some h when hex h -> String.starts_with ~prefix:h ch.head | _ -> false
+        in
+        let back_to_agent key text why =
+          if field "pr_outcome" <> Some key then begin
+            mark key;
+            note (Printf.sprintf "**Not merged:** %s (%s). Back to its agent." why ch.url);
+            ignore (errors t "withdraw from review" (C.start client config.project id));
+            Hashtbl.replace t.feedback id text;
+            Hashtbl.replace t.pending_resume id v;
+            t.poke ();
+            wake_retry t
+          end
         in
         let refuse key why =
           if field "pr_outcome" <> Some key then begin
@@ -1723,9 +1755,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (Printf.sprintf "the pull request in the field `pr` is for branch %s, not this task's coalesce/%s" ch.branch ids)
         else
         match ch.state with
+        (* Approved before this round's work was pushed: wait for the push. *)
+        | F.Open when approved && submitted v -> ()
         | F.Open when approved && not reviewed_head ->
-            refuse ("moved-" ^ string_of_int v.task.round)
-              "its branch's head is not the work that was pushed for review: submit it again"
+            back_to_agent ("moved-" ^ string_of_int v.task.round)
+              (Printf.sprintf
+                 "Your pull request %s was approved, but its branch's head is not the work that was pushed for review \
+                  (something was pushed to it since). Check what is on your branch, commit what should be there, then \
+                  call complete to submit it again."
+                 ch.url)
+              "its branch's head is not the work that was pushed for review"
         | F.Open when approved -> (
             let title = Printf.sprintf "%s (%s)" v.task.title ids in
             let message = Printf.sprintf "Coalesce-Task: %s\nPull request: %s" ids ch.url in
@@ -1790,7 +1829,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                         let events =
                           Result.bind (f.get_change n) (fun ch ->
                               outcome f v ch;
-                              f.events ch)
+                              (* Another branch's pull request: none of its
+                                 feedback is this task's (84jyqfmf §2.1). *)
+                              if ch.branch <> "coalesce/" ^ Id.to_string id then Ok [] else f.events ch)
                         in
                         match events with
                         | Error e -> log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Coalesce_forge.Forge.error_to_string e))

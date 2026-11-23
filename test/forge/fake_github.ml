@@ -130,7 +130,7 @@ let handle t meth path query (body : Yojson.Safe.t) =
                 body = Option.value (str "body") ~default:"";
                 branch;
                 base;
-                head = "sha-" ^ branch;
+                head = Digest.to_hex (Digest.string branch);
                 state = "open";
                 merged = false;
               }
