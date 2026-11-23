@@ -113,10 +113,14 @@ type t = {
           prompt id: resolved when their response comes (as stale) *)
   mutable poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   mutable export_done : session -> unit;
+  mutable verdict_given : Id.t -> approve:bool -> string -> unit;
+      (** the agent reviewed a task: its verdict on the task's pull request
+          too (SPEC §10.4) *)
       (** with sandboxes, after each turn: export and push the work of the
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
+  review_sessions : (Id.t, unit) Hashtbl.t;  (** sessions reviewing someone else's task (SPEC §10.4, Reviews) *)
   feedback : (Id.t, string) Hashtbl.t;
       (** review feedback for a task's session (SPEC §10.4, Pull requests),
           delivered as a prompt once the session is live *)
@@ -408,6 +412,11 @@ let run_session t s =
        look after each turn. *)
     let finished =
       match errors t "task" (C.task t.client t.config.project s.task) with
+      (* A review: done once its verdict is given (or the task left review). *)
+      | Some v when Hashtbl.mem t.review_sessions s.task ->
+          let owed = Handle.Set.mem t.me.handle (Task.awaiting_review v.task) in
+          if not owed then Hashtbl.remove t.review_sessions s.task;
+          not owed
       | Some v when v.effective_status = Eff.Done ->
           integrate t s v;
           true
@@ -518,6 +527,9 @@ let toolset t task =
   let on_event = function
     | Tools.Asked id -> t.log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
     | Tools.Completed id -> t.log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
+    | Tools.Reviewed { task; approve; body } ->
+        t.log (Printf.sprintf "%s: the agent %s" (Id.to_string task) (if approve then "approved it" else "requested changes"));
+        t.verdict_given task ~approve body
   in
   Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
 
@@ -545,16 +557,19 @@ let mcp_servers_for t (link : link) task : Yojson.Safe.t list =
       ]
 
 (* A new ACP session for [task], recorded in its field acp.session. *)
-let open_session t link task ~cwd =
+let open_session ?(record = true) t link task ~cwd =
   match Acp.new_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~cwd with
   | exception e ->
       fail_session t task "session/new" e;
       None
   | sid ->
       t.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
-      ignore
-        (errors t "record the session"
-           (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ ("acp.session", sid) ] }));
+      (* Recorded on its own tasks only: a task it reviews is someone
+         else's. *)
+      if record then
+        ignore
+          (errors t "record the session"
+             (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ ("acp.session", sid) ] }));
       Some sid
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
@@ -590,6 +605,47 @@ let start_session t task ~acks =
                     acks;
                     close = false;
                   }))
+
+(** A review session (SPEC §10.4, Reviews): [task] is someone else's, in
+    review, and this principal owes a verdict on it. Its sandbox holds the
+    reviewed branch, checked out as review/<task>. *)
+let start_review_session t task ~acks =
+  match errors t "task" (C.task t.client t.config.project task) with
+  | Some v when Handle.Set.mem t.me.handle (Task.awaiting_review v.task) && not (Hashtbl.mem t.sessions task) -> (
+      match (workdir t task, t.link_for task) with
+      | Error e, _ ->
+          t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
+          ack t acks
+      | _, None ->
+          (* Its sandbox is not running yet: asked again on the next look. *)
+          ack t acks
+      | Ok cwd, Some link -> (
+          match open_session ~record:false t link task ~cwd with
+          | None -> ack t acks
+          | Some sid ->
+              Hashtbl.replace t.review_sessions task ();
+              let s = register t link task sid ~transcript:"" in
+              let id = Id.to_string task in
+              enqueue s
+                {
+                  text =
+                    Printf.sprintf
+                      "You are %s, a reviewer working through coalesce (a task tracker shared with humans and other \
+                       agents). Task %s (%s), owned by %s, was submitted for review (round %d), and you are one of \
+                       its reviewers.\n\n\
+                       Its work is checked out in %s on branch review/%s; the project's base branch is beside it \
+                       (compare with `git diff upstream/<base>...HEAD`; `git branch -a` lists them). Read the task \
+                       with the context tool: its description and acceptance criteria say what the work must do.\n\n\
+                       Review the change against them: does it do what the task asks, correctly, with tests where \
+                       they matter, clearly? Do not change the code or the task. To ask its owner something, post a \
+                       message on the task.\n\n\
+                       Then give your verdict with the review tool: approve, or request changes, saying what to \
+                       change and why (concretely: files, lines, the reason). Then end your turn."
+                      (Handle.to_string t.me.handle) id v.task.title (Handle.to_string v.task.owner) v.task.round cwd id;
+                  acks;
+                  close = false;
+                }))
+  | _ -> ack t acks
 
 (** Resume the session of [v] (SPEC §10.4), after a restart of the host:
     reattach to it with session/resume (no replay) or else session/load
@@ -766,6 +822,7 @@ let handle t (n : Notification.t) =
   | "message_posted", Some id when (match field "author" with Some a -> Hashtbl.mem t.answered (id, a) | None -> false) ->
       Hashtbl.remove t.answered (id, Option.get (field "author"));
       ack t acks
+  | "review_requested", Some id -> start_review_session t id ~acks
   | "owner_changed", Some id when field "owner" = Some me -> (
       match Hashtbl.find_opt t.sessions id with
       | Some _ -> ack t acks
@@ -1080,8 +1137,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       stale = Hashtbl.create 4;
       poke = ignore;
       export_done = ignore;
+      verdict_given = (fun _ ~approve:_ _ -> ());
       sessions;
       by_sid;
+      review_sessions = Hashtbl.create 4;
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
       in_flight = Hashtbl.create 16;
@@ -1258,7 +1317,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 || stale_turn_in task
               in
               Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
-          | None -> false
+          (* A review it owes (SPEC §10.4, Reviews). *)
+          | None -> List.exists (Id.equal task) (Sandbox.reviewing ~me:me.handle (views ()))
         in
         let rec wait n =
           match Sandbox.list sb.control ~labels:(labels task) with
@@ -1307,8 +1367,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
               let* () = Code.fetch c in
               let* state = Sandbox.git_status sb.control id in
               let upstream = Option.map (fun (g : Sandbox.git_state) -> g.upstream) state in
-              Code.seed c ~upstream ~start:("coalesce/" ^ Id.to_string root)
-                ~import:(fun ~branch ?start file -> Sandbox.import sb.control ~fs id ~branch ?start file)
+              let import ~branch ?start file = Sandbox.import sb.control ~fs id ~branch ?start file in
+              (* A review sandbox: the reviewed branch, checked out to read. *)
+              let review =
+                match Id.Map.find_opt root (views ()) with
+                | Some v -> not (Handle.equal v.task.owner me.handle)
+                | None -> false
+              in
+              if review then
+                Code.seed_review c ~upstream ~import ~branch:("coalesce/" ^ Id.to_string root)
+                  ~start:("review/" ^ Id.to_string root)
+              else Code.seed c ~upstream ~start:("coalesce/" ^ Id.to_string root) ~import
             in
             match result with
             | Ok `Created -> log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))
@@ -1369,6 +1438,23 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                   retrying (n - 1) f
               | r -> r
             in
+            (* A round's reviewers who review on GitHub (humans with a login:
+               agents give their verdicts in coalesce), asked there. *)
+            let ask_reviewers (f : F.t) (ch : F.change) =
+              if v.task.status = Task.In_review && not (Handle.Set.is_empty v.task.reviewers) then
+                match C.principals client with
+                | Error _ -> ()
+                | Ok ps ->
+                    let logins =
+                      List.filter_map
+                        (fun (p : Principal.t) ->
+                          if Handle.Set.mem p.handle v.task.reviewers && p.kind = Principal.Human then p.github else None)
+                        ps
+                    in
+                    match f.request_review ch ~logins with
+                    | Ok () -> if logins <> [] then log (Printf.sprintf "%s: review asked of %s on GitHub" id (String.concat ", " logins))
+                    | Error e -> log (Printf.sprintf "%s: asking for reviews: %s" id (F.error_to_string e))
+            in
             match make ~url:c.url with
             | Error why ->
                 log (Printf.sprintf "%s: no pull request: %s" id why);
@@ -1380,6 +1466,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 | Ok (Some ch) ->
                     set_pr ch;
                     set_review v "open";
+                    ask_reviewers f ch;
                     log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
                 | Ok None -> (
                     let page = Printf.sprintf "%s/#/p/%s/tasks/%s" server config.project id in
@@ -1391,6 +1478,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     | Ok ch ->
                         set_pr ch;
                         set_review v "open";
+                        ask_reviewers f ch;
                         note (Printf.sprintf "**Pull request** #%d opened on %s: %s" ch.number f.repository ch.url);
                         log (Printf.sprintf "%s: pull request %s opened" id ch.url)
                     | Error e ->
@@ -1472,6 +1560,36 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
                 pull_request c v ~branch:ref_)
       in
+      (* An agent's verdict (it reviewed someone's task), on the task's pull
+         request too, for whoever reads it there: a comment (GitHub refuses
+         approvals from the pull request's own author, the bot account). *)
+      t.verdict_given <-
+        (fun task ~approve body ->
+          match (sb.forge, get_code ()) with
+          | Some make, Some c -> (
+              match C.task client config.project task with
+              | Ok v -> (
+                  let pr = Task.String_map.find_opt "pr" v.task.fields in
+                  let n =
+                    Option.bind pr (fun u ->
+                        match String.rindex_opt u '/' with
+                        | Some i -> int_of_string_opt (String.sub u (i + 1) (String.length u - i - 1))
+                        | None -> None)
+                  in
+                  match (n, make ~url:c.url) with
+                  | Some n, Ok f -> (
+                      let text =
+                        Printf.sprintf "**%s** by %s (coalesce review, round %d)%s"
+                          (if approve then "Approved" else "Changes requested")
+                          (Handle.to_string me.handle) v.task.round
+                          (if body = "" then "" else "\n\n" ^ body)
+                      in
+                      match Result.bind (f.get_change n) (fun ch -> f.comment ch text) with
+                      | Ok () -> log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) (Option.get pr))
+                      | Error e -> log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
+                  | _ -> ())
+              | Error _ -> ())
+          | _ -> ());
       t.export_done <-
         (fun s ->
           match (s.link.root, get_code ()) with
@@ -1614,6 +1732,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
             Hashtbl.iter (fun id _ -> ignore (t.link_for id)) (Hashtbl.copy t.feedback);
+            (* Reviews it owes without a session yet (its sandbox was not
+               running when asked, or the host restarted). *)
+            List.iter
+              (fun id -> if (not (Hashtbl.mem t.sessions id)) && t.link_for id <> None then start_review_session t id ~acks:[])
+              (Sandbox.reviewing ~me:me.handle (views ()));
             loop ()
           in
           loop ());

@@ -405,6 +405,9 @@ let run ctx st op =
         if Handle.Set.mem ctx.actor t.reviewers then Ok ()
         else precondition task (Handle.to_string ctx.actor ^ " is not a reviewer of it")
       in
+      let* () =
+        if Handle.equal ctx.actor t.owner then precondition task "its owner does not review its own work" else Ok ()
+      in
       let verdicts =
         List.filter (fun (v : Task.verdict) -> not (Handle.equal v.reviewer ctx.actor)) t.verdicts
         @ [ { Task.reviewer = ctx.actor; approve; at = ctx.now } ]

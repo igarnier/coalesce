@@ -72,6 +72,32 @@ let seed t ~(import : branch:string -> ?start:string -> string -> (unit, string)
       (try Sys.remove file with Sys_error _ -> ());
       Result.map (fun () -> if upstream = None then `Created else `Updated) r
 
+(** A review sandbox's code (SPEC §10.4, Reviews): the reviewed branch
+    (e.g. coalesce/<task>), checked out as [start], and the base branch
+    beside it, to compare. Once, when the sandbox is new ([upstream] is
+    [None]); then nothing. *)
+let seed_review t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~branch ~start =
+  match upstream with
+  | Some _ -> Ok `Up_to_date
+  | None ->
+      let full = "refs/heads/" ^ branch in
+      let* _ =
+        Result.map_error (fun _ -> branch ^ " is not in the repository (not pushed yet?)")
+          (git t [ "rev-parse"; "--verify"; "--quiet"; full ^ "^{commit}" ])
+      in
+      let file = temp t in
+      let finally () = try Sys.remove file with Sys_error _ -> () in
+      Fun.protect ~finally @@ fun () ->
+      let* _ = git t [ "bundle"; "create"; "--quiet"; file; full ] in
+      let* () = import ~branch ~start file in
+      let* base = bundle t () in
+      match base with
+      | None -> Ok `Created
+      | Some f ->
+          let r = import ~branch:t.branch f in
+          (try Sys.remove f with Sys_error _ -> ());
+          Result.map (fun () -> `Created) r
+
 (** Take a bundle a sandbox exported for branch [ref_] (e.g.
     coalesce/<task>), and push it: [git bundle verify] in the mirror (its
     prerequisites, commits the host gave, must be there), its only head must

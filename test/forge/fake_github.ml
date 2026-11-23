@@ -27,6 +27,7 @@ type t = {
   mutable line_comments : (int * Yojson.Safe.t) list;
   mutable comments : (int * Yojson.Safe.t) list;
   mutable not_modified : int;  (** 304s answered *)
+  mutable requested : (int * string) list;  (** reviews requested: pull, login *)
   mutable next_id : int;
 }
 
@@ -145,6 +146,21 @@ let handle t meth path query (body : Yojson.Safe.t) =
       (200, Some (`List (List.filter_map (fun (m, r) -> if m = int_of_string n then Some r else None) t.line_comments)))
   | `GET, [ "repos"; _; _; "issues"; n; "comments" ] ->
       (200, Some (`List (List.filter_map (fun (m, r) -> if m = int_of_string n then Some r else None) t.comments)))
+  | `POST, [ "repos"; _; _; "pulls"; n; "requested_reviewers" ] -> (
+      match find (int_of_string n) with
+      | None -> error 404 "Not Found"
+      | Some p -> (
+          match member "reviewers" with
+          | `List l ->
+              t.requested <- t.requested @ List.filter_map (function `String s -> Some (p.number, s) | _ -> None) l;
+              (201, Some (pull_json t p))
+          | _ -> error 422 "Validation Failed"))
+  | `POST, [ "repos"; _; _; "issues"; n; "comments" ] -> (
+      match str "body" with
+      | Some b ->
+          comment t ~n:(int_of_string n) ~by:t.login b;
+          (201, Some (`Assoc [ ("id", `Int t.next_id) ]))
+      | None -> error 422 "Validation Failed")
   | `PATCH, [ "repos"; _; _; "pulls"; n ] -> (
       match find (int_of_string n) with
       | None -> error 404 "Not Found"
@@ -189,6 +205,7 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
       line_comments = [];
       comments = [];
       not_modified = 0;
+      requested = [];
       next_id = 100;
     }
   in

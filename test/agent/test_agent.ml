@@ -1275,6 +1275,63 @@ let test_host_sandboxes () =
    the project's repository and seeds a new sandbox with its base branch,
    the agent's branch coalesce/<task> checked out; when the base branch
    moves, the sandbox's upstream follows, the agent's branch untouched. *)
+(* Reviews by an agent (SPEC §10.4, Reviews; 7hdvh66n): rev, an agent
+   reviewer with its own host, gets a review sandbox for bob's submitted
+   task (its branch checked out), a review session, gives its verdict with
+   the review tool; its approval completes the task, and the review sandbox
+   goes, volumes too. *)
+let test_host_review () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:(Handle.of_string_exn "ilias") ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin "Paint the shed" ~owner:bob in
+  (* bob's work, pushed on its branch; then bob submits it. *)
+  let branch = "coalesce/" ^ Id.to_string a in
+  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
+        git_c branch (q work) git_c git_c (q work) branch);
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  Alcotest.(check string) "in review" "in_review" (status admin a);
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop;
+  let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
+  eventually "reviewed" (fun () -> has ("reviewing " ^ Id.to_string a));
+  eventually "approved: done" (fun () -> status admin a = "done");
+  Alcotest.(check bool) "the verdict's message, by rev" true
+    (List.exists
+       (fun (e : Entry.t) -> Handle.equal e.author rev && e.body = "**Approved.**\n\nLooks right.")
+       (ok (C.entries admin "demo" (Entry.Task a))));
+  Alcotest.(check bool) "bob's task untouched by rev's host" true
+    (not (Task.String_map.mem "sandbox" (task admin a).task.fields || Task.String_map.mem "acp.session" (task admin a).task.fields));
+  let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
+  eventually "the review sandbox gone, volumes too" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
+  Eio.Promise.resolve stopper ()
+
 let test_host_code () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
@@ -1797,6 +1854,7 @@ let () =
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
           Alcotest.test_case "the code in, following main" `Quick test_host_code;
+          Alcotest.test_case "reviews by an agent" `Quick test_host_review;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick test_host_restart_in_permission;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;

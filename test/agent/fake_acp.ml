@@ -296,6 +296,17 @@ let () =
                      ] );
                ]);
           if contains text "Stop working" then tool sid "post" (`Assoc [ ("kind", `String "handoff"); ("body", `String "Stopped.") ])
+          else if contains text "submitted for review (round" then begin
+            (* A review (SPEC §10.4): the task's id follows "Task ". *)
+            let i =
+              let n = String.length text and p = "Task " in
+              let rec at i = if i + 5 > n then 0 else if String.sub text i 5 = p then i + 5 else at (i + 1) in
+              at 0
+            in
+            let id = String.sub text i 8 in
+            log "reviewing %s" id;
+            tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String "approve"); ("body", `String "Looks right.") ])
+          end
           else if contains text "Begin." then tool ~replay:true sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
           else if contains text "wrote (message)" then begin
             (* FAKE_ACP_SLOW: a long turn (seconds), e.g. to restart the

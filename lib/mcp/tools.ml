@@ -10,7 +10,10 @@ module C = Coalesce_client.Client
 
 (** Signals for the agent host: the agent asked a question, or completed a
     task. *)
-type event = Asked of Id.t | Completed of Id.t
+type event =
+  | Asked of Id.t
+  | Completed of Id.t
+  | Reviewed of { task : Id.t; approve : bool; body : string }  (** the agent gave its verdict *)
 
 type config = {
   client : C.t;
@@ -378,6 +381,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
           | v -> refuse "verdict: approve or request_changes, not %s" v
         in
         ignore (api "review" (C.review cfg.client p t ~approve ?body:(str_opt args "body") ()));
+        cfg.on_event (Reviewed { task = t; approve; body = Option.value (str_opt args "body") ~default:"" });
         Mcp.ok
           (Printf.sprintf "%s %s." (link cfg t) (if approve then "is approved by you" else "goes back to its owner with your changes")))
   in

@@ -67,6 +67,9 @@ type t = {
   merge : change -> title:string -> message:string -> (unit, error) result;
       (** squashed into one commit on its base, with [title] and [message] *)
   delete_branch : string -> (unit, error) result;  (** done when already gone *)
+  request_review : change -> logins:string list -> (unit, error) result;
+      (** ask these accounts to review it (again) *)
+  comment : change -> string -> (unit, error) result;  (** a comment on it, by the token's account *)
 }
 
 (** "owner/repo" from a repository's URL on [host]: https://HOST/o/r(.git),

@@ -262,10 +262,26 @@ let make ?(api = default_api) ~net ~clock ~token repository =
     (* Oldest first: GitHub's timestamps are ISO 8601, in UTC. *)
     Ok (List.map snd (List.stable_sort (fun (a, _) (b, _) -> compare a b) (review_events @ loose @ comments)))
   in
+  let request_review ch ~logins =
+    if logins = [] then Ok ()
+    else
+      let* _ =
+        call c `POST
+          (Printf.sprintf "%s/%d/requested_reviewers" pulls ch.number)
+          ~body:(`Assoc [ ("reviewers", `List (List.map (fun l -> `String l) logins)) ])
+      in
+      Ok ()
+  in
+  let comment ch body =
+    let* _ = call c `POST (Printf.sprintf "%s/issues/%d/comments" repo ch.number) ~body:(`Assoc [ ("body", `String body) ]) in
+    Ok ()
+  in
   {
     name = "github";
     repository;
     whoami;
+    request_review;
+    comment;
     find_change;
     get_change;
     events;

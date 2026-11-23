@@ -257,7 +257,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, for example after a dispatched command failed (§10.3), so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`, and with `force` records the unsatisfied prerequisites in `forced_over`. Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2). |
-| **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `pr` field. |
+| **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `pr` field. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
@@ -1579,6 +1579,30 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   state*), its session kept. Once every reviewer approves, the task waits
   for its merge (5znzzjq8). A task without reviewers completes, and its
   work is pushed once, as before.
+
+- **Reviews** (7hdvh66n). Asking a round's reviewers, and agent
+  reviewers' work:
+  - When a round's pull request is opened or updated, the host asks, on
+    GitHub, the task's human reviewers who have a GitHub login (§9.2).
+    Agents give their verdicts in coalesce.
+  - An agent's host runs a **review sandbox** for each task it owes a
+    verdict on (in review, the agent one of its reviewers, not its owner,
+    with no verdict this round): key `<project>/<task>/review/<agent>`,
+    label `coalesce.review` = the task. It is seeded with the task's branch
+    (`coalesce/<task>`, from the repository) checked out as
+    `review/<task>`, and the base branch beside it. Once the verdict is
+    given (or the task leaves review), it is removed with its volumes.
+  - Its **review session** (on `review_requested`, or as soon as the
+    sandbox runs) is told what to review and how (the task's acceptance
+    criteria, the diff against the base branch; not to change the code),
+    with the coalesce tools scoped to the task. Its session is not recorded
+    on the task, which is someone else's, nor is the sandbox's state. It
+    closes once the verdict is given.
+  - The agent's verdict, given with `review`, is also posted on the task's
+    pull request as a comment by the bot account. GitHub refuses approvals
+    from a pull request's author, which the bot is; and the author's host
+    does not mirror the bot's own comments back.
+  - A task's owner gives no verdict on its own task (O13).
 
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
   at the pull request (field `pr`) of each of its principal's tasks

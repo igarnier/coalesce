@@ -82,6 +82,23 @@ let task_of (r : record) =
 (** The control plane's key for [task]'s sandbox. *)
 let key ~project task = project ^ "/" ^ Id.to_string task
 
+(** A review sandbox's (SPEC §10.4, Reviews): one per task and reviewer. *)
+let review_key ~project ~me task = key ~project task ^ "/review/" ^ Handle.to_string me
+
+let label_review = "coalesce.review"
+
+(** A sandbox where its principal reviews someone's task. *)
+let is_review (r : record) = List.mem_assoc label_review r.labels
+
+(** The tasks [me] owes a verdict on (SPEC §3.2): in review, [me] one of
+    their reviewers (not their owner), with no verdict this round. *)
+let reviewing ~me (views : Task_view.t Id.Map.t) =
+  Id.Map.fold
+    (fun id (v : Task_view.t) acc ->
+      if v.leaf && (not (Handle.equal v.task.owner me)) && Handle.Set.mem me (Task.awaiting_review v.task) then id :: acc
+      else acc)
+    views []
+
 (* ---------- Control plane client ---------- *)
 
 type control = { http : Cohttp_eio.Client.t; sw : Eio.Switch.t; base : string; token : string }
@@ -564,6 +581,7 @@ type t = {
   mutable refused : string option;
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
+  mutable reviews : Id.Set.t;  (** the tasks it reviews now: their sandboxes are review ones *)
   log : string -> unit;
 }
 
@@ -572,7 +590,8 @@ let field = "sandbox"
 
 let set_field t (v : Task_view.t) value =
   let current = Task.String_map.find_opt field v.task.fields in
-  if current <> value then
+  (* Only its own tasks: a task it reviews is someone else's. *)
+  if current <> value && Handle.equal v.task.owner t.me then
     let patch =
       match value with
       | Some x -> { Op.empty_patch with set_fields = [ (field, x) ] }
@@ -660,8 +679,24 @@ let refuse t (v : Task_view.t) why =
   end
 
 let create t (v : Task_view.t) =
-  let key = key ~project:t.config.project v.task.id in
-  match put t.control ~key (spec t.config ~me:t.me v.task.id) with
+  let review = Id.Set.mem v.task.id t.reviews in
+  let key = if review then review_key ~project:t.config.project ~me:t.me v.task.id else key ~project:t.config.project v.task.id in
+  let spec =
+    let s = spec t.config ~me:t.me v.task.id in
+    if not review then s
+    else
+      match s with
+      | `Assoc l ->
+          `Assoc
+            (List.map
+               (function
+                 | "labels", `Assoc ls -> ("labels", `Assoc (ls @ [ (label_review, `String (Id.to_string v.task.id)) ]))
+                 | kv -> kv)
+               l)
+      | s -> s
+  in
+  let note t task body = if Handle.equal v.task.owner t.me then note t task body else t.log (Id.to_string task ^ ": " ^ body) in
+  match put t.control ~key spec with
   | Error e ->
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
       (* Said on the task, once (not at each retry): e.g. an agent kind or
@@ -690,7 +725,8 @@ let create t (v : Task_view.t) =
       set_field t v (Some "running")
 
 let remove t ?(why = "removed") (r : record) =
-  match delete t.control ~keep_volume:true r.id with
+  (* A review's volumes are of no use once its verdict is given. *)
+  match delete t.control ~keep_volume:(not (is_review r)) r.id with
   | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
   | Error e -> t.log (Printf.sprintf "%s: %s" r.id e)
 
@@ -771,6 +807,14 @@ let pass ?(dry_run = false) t =
           (fun (r, members) -> (r, desired_ws ~busy:(t.busy r) ~attached:(t.attached r) ~me:t.me members))
           (workstreams ~me:t.me views)
       in
+      (* The reviews it owes (SPEC §10.4, Reviews): a sandbox each, while it
+         owes them (or a turn runs there). *)
+      let reviews = reviewing ~me:t.me views in
+      t.reviews <-
+        Id.Set.of_list
+          (reviews
+          @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
+      let wanted = wanted @ List.map (fun id -> (id, Running)) reviews in
       let tasks =
         wanted
         @ List.filter_map
@@ -828,7 +872,7 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -
     | Ok p -> p.Principal.handle
     | Error e -> failwith (Format.asprintf "whoami: %a" C.pp_error e)
   in
-  let t = { config; client; control; me; busy; attached; refused = None; log } in
+  let t = { config; client; control; me; busy; attached; refused = None; reviews = Id.Set.empty; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
