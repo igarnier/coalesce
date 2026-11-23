@@ -314,32 +314,32 @@ let actor_of_commit git commit =
 let sync_unlocked t =
   match Git.rev_parse t.git (ref_ t) with
   | None -> raise (Invalid_store "branch disappeared")
-  | Some head when head = t.snap.commit -> []
+  | Some head when head = t.snap.commit -> ()
   | Some head ->
       let commits = Git.rev_list t.git ~from:(Some t.snap.commit) ~to_:head in
-      let revisions =
-        List.map
-          (fun commit ->
-            let before = t.snap in
-            let after, added, paths = advance t.git before commit in
-            t.snap <- after;
-            let actor = actor_of_commit t.git commit in
-            { commit; actor; events = events_of_step t ~actor before after added; paths })
-          commits
-      in
+      (* Each revision queued as the snapshot passes it ([carried]): an
+         exception half-way loses none (84jyqfmf §3.4). *)
+      List.iter
+        (fun commit ->
+          let before = t.snap in
+          let after, added, paths = advance t.git before commit in
+          let actor = actor_of_commit t.git commit in
+          let rev = { commit; actor; events = events_of_step t ~actor before after added; paths } in
+          t.snap <- after;
+          t.carried <- t.carried @ [ rev ])
+        commits;
       (* A non-fast-forward move (should not happen: pushes must fast-forward)
          leaves rev-list empty: reload from scratch. *)
       if t.snap.commit <> head then begin
         match load_snapshot t.git head with
         | Ok s -> t.snap <- s
         | Error e -> raise (Invalid_store e)
-      end;
-      revisions
+      end
 
 (* Pulled revisions are queued at once ([carried]) and handed out only by
    a call that succeeds: an error, or an exception, leaves them for the next
    write or sync (84jyqfmf §3.4). *)
-let pull_unlocked t = t.carried <- t.carried @ sync_unlocked t
+let pull_unlocked t = sync_unlocked t
 
 let take_pulled t =
   let l = t.carried in
@@ -589,7 +589,7 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
     - questions waiting only on it turn back to their asker; others stop
       waiting on it.
     Each task changed gets a note saying what changed and why. *)
-let leave t ~(ctx : Op.ctx) ?reassign_to h =
+let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
   let prepare (snap : snapshot) =
     let st = snap.state in
     let open_owned =
@@ -599,7 +599,7 @@ let leave t ~(ctx : Op.ctx) ?reassign_to h =
         (List.map snd (Id.Map.bindings (State.tasks st)))
     in
     match (open_owned, reassign_to) with
-    | _ :: _, None -> Error (Holds_tasks (h, open_owned))
+    | _ :: _, None when not keep_tasks -> Error (Holds_tasks (h, open_owned))
     | _ ->
         let hs = Handle.to_string h in
         let changed =
@@ -610,6 +610,11 @@ let leave t ~(ctx : Op.ctx) ?reassign_to h =
               let x' = x in
               let x' =
                 match reassign_to with
+                | None when keep_tasks && List.exists (Id.equal x.id) open_owned ->
+                    (* Disabled before anyone was named (SPEC §1.3): it
+                       stays its own, said so. *)
+                    say "its owner can no longer work on it: assign it to someone";
+                    x'
                 | Some k when List.exists (Id.equal x.id) open_owned ->
                     say (Printf.sprintf "it is now %s's" (Handle.to_string k));
                     let x'' = Op.review_settled ctx { x' with owner = k } in
@@ -644,7 +649,7 @@ let leave t ~(ctx : Op.ctx) ?reassign_to h =
                       { x' with waiting = Some { w with on } })
                 | _ -> x'
               in
-              if Task.equal x x' then None else Some (x', List.rev !said))
+              if Task.equal x x' && !said = [] then None else Some (x', List.rev !said))
             (List.map snd (Id.Map.bindings (State.tasks st)))
         in
         if changed = [] then Ok None

@@ -521,7 +521,7 @@ type relay_agent = {
           on every attach, as abscind's relay does *)
 }
 
-let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?agent ?workspaces f =
+let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?(export_delay = 0.) ?agent ?workspaces f =
   (* What GET /v1/info says (abscind: the least any sandbox gets), and
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
@@ -766,6 +766,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           fake.calls <- ("IMPORT " ^ id) :: fake.calls;
           if import id ~branch ~start file then respond 200 (Some (`Assoc [])) else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
       | `GET, [ "v1"; "sandboxes"; id; "export" ] when workspaces <> None -> (
+          (* A slow export ([export_delay]), as a real one can be. *)
+          if export_delay > 0. then Eio.Time.sleep (Eio.Stdenv.clock env) export_delay;
           let dir = ws id and q = Filename.quote in
           let p k = Uri.get_query_param uri k in
           let ref_ = Option.value (p "ref") ~default:"" in
@@ -1424,7 +1426,7 @@ let test_host_review () =
   eventually "the review sandbox gone, volumes too" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
   Eio.Promise.resolve stopper ()
 
-let test_host_code () =
+let host_code ~forge () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
   let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
@@ -1442,17 +1444,23 @@ let test_host_code () =
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, _, has = fake_host ~tmp () in
-  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
+  (* Its exports slow: the host's loop (every second here) comes round
+     while one is in flight, and must not push the same work twice. *)
+  with_control ~export_delay:2.5 ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
   ignore _fake;
-  (* Its forge: a fake GitHub, where the host opens the pull request. *)
+  (* Its forge: a fake GitHub, where the host opens the pull request (or
+     none: the round pushed is recorded all the same). *)
+  let with_forge = forge in
   let env = env () in
   Eio.Switch.run @@ fun gsw ->
   Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
   let forge =
-    Some
-      (fun ~url ->
-        if url = origin then Ok (Coalesce_forge.Github.make ~api ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed")
-        else Error "not the project's repository")
+    if not with_forge then None
+    else
+      Some
+        (fun ~url ->
+          if url = origin then Ok (Coalesce_forge.Github.make ~api ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed")
+          else Error "not the project's repository")
   in
   let config =
     {
@@ -1519,6 +1527,16 @@ let test_host_code () =
   eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
   Alcotest.(check bool) "the file left out, named" true
     (List.exists (fun (e : Entry.t) -> contains e.body "The work is pushed" && contains e.body "- `NOTES`") (ok (C.entries admin "demo" (Entry.Task a))));
+  if not with_forge then begin
+    (* Without a forge, the round pushed is recorded all the same (it was
+       above: [pushed]), so the sandbox is set aside while in review; and
+       the work was pushed once, the loop's ticks during the slow export
+       notwithstanding. *)
+    eventually "suspended while in review" (fun () -> is_suspended _fake ("demo/" ^ Id.to_string a));
+    Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
+    Eio.Promise.resolve stopper ()
+  end
+  else begin
   (* Its pull request, on the forge: the branch against main, the task's
      title, a link back; the task's field [pr] and a note say so. *)
   let pr_url = "https://github.com/o/shed/pull/1" in
@@ -1546,7 +1564,9 @@ let test_host_code () =
   Fake_github.comment github ~n:1 ~by:"bob-gh" "And the door?";
   eventually "a comment, mirrored" (fun () -> entries_with admin a ~sub:"**Comment** by bob-gh" <> []);
   Alcotest.(check bool) "not the bot's" true (entries_with admin a ~sub:"Pushed." = []);
+  Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
   Eio.Promise.resolve stopper ()
+  end
 
 (* One workstream's sandbox slow to start does not hold up the others
    (ygjg581g): the host attaches in the background, holding that
@@ -1945,7 +1965,8 @@ let () =
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
-          Alcotest.test_case "the code in, following main" `Quick test_host_code;
+          Alcotest.test_case "the code in, following main" `Quick (host_code ~forge:true);
+          Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
           Alcotest.test_case "reviews by an agent" `Quick test_host_review;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;

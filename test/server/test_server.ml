@@ -719,11 +719,19 @@ let test_leaving () =
      more access. *)
   let dave_task = mk dave_c "Dave's work" in
   ignore (ok (C.claim dave_c "demo" dave_task ~steal:false));
-  expect_api ~reason:"holds_tasks" 409 (C.set_disabled admin dave true);
   expect_api 403 (C.set_disabled bob_c dave true);
-  ignore (ok (C.set_disabled ~reassign_to:ilias_h admin dave true));
-  Alcotest.(check string) "reassigned" "ilias" (Handle.to_string (view dave_task).owner);
+  (* Revoke first, clean up after (7nqpj7x0): with no one named, disabled at
+     once all the same; its task stays its own, said so; an admin hands it
+     over later. *)
+  ignore (ok (C.set_disabled admin dave true));
   expect_api 401 (C.whoami dave_c);
+  Alcotest.(check string) "kept" "dave" (Handle.to_string (view dave_task).owner);
+  Alcotest.(check bool) "said so" true
+    (List.exists
+       (fun (e : Entry.t) -> contains ~sub:"assign it to someone" e.body)
+       (ok (C.entries admin "demo" (Entry.Task dave_task))));
+  ignore (ok (C.remove_member ~reassign_to:ilias_h admin "demo" dave));
+  Alcotest.(check string) "handed over" "ilias" (Handle.to_string (view dave_task).owner);
   ignore (ok (C.set_disabled admin dave false));
   Alcotest.(check string) "enabled again" "dave" (Handle.to_string (ok (C.whoami dave_c)).handle);
   (* §1.7 of 84jyqfmf: in two projects, its task in one; reassigned to bob,

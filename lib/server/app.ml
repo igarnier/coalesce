@@ -336,10 +336,10 @@ let can_leave t (p : Registry.project) store ?reassign_to h =
              (Printf.sprintf "%s cannot take %s's tasks in %s: not a member there, other than the one leaving"
                 (Handle.to_string k) (Handle.to_string h) p.id))
 
-let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to h =
-  can_leave t p store ?reassign_to h;
+let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to ?(keep_tasks = false) h =
+  if not keep_tasks then can_leave t p store ?reassign_to h;
   let ctx = { Op.actor = caller.handle; now = Store.now (); is_member = Registry.is_member t.registry p } in
-  (match Store.leave store ~ctx ?reassign_to h with
+  (match Store.leave store ~ctx ?reassign_to ~keep_tasks h with
   | Error e -> fail (store_error e)
   | Ok (pending, own) -> process t p (pending @ Option.to_list own));
   (match
@@ -1058,25 +1058,31 @@ let handle_v1 t (req : request) ~via caller rest =
               if not caller.server_admin then fail (Api_error.forbidden "server admin, to disable or enable a principal");
               if d && not p.disabled then begin
                 if Handle.equal p.handle caller.handle then fail (Api_error.bad_request ~field:"disabled" "not oneself");
+                (* Revoke first, clean up after (ilias, 7nqpj7x0): disabled at
+                   once, whatever its projects hold (it is also what is done
+                   about a leaked token); then, in each project it can be,
+                   it leaves: its open tasks to [reassign_to] where that one
+                   is a member, else kept with a note; a read-only project
+                   is left for later (removing it then cleans up). *)
                 let reassign_to =
                   match List.assoc_opt "reassign_to" fields with
                   | Some (`String s) -> Some (parse_handle s)
                   | _ -> None
                 in
-                let projects =
-                  List.filter (fun (pr : Registry.project) -> Handle.Map.mem p.handle pr.members) t.registry.projects
-                in
+                t.registry.principals <- Handle.Map.add p.handle { p with disabled = true } t.registry.principals;
+                Registry.save t.dd t.registry;
+                Sessions.remove_principal t.sessions p.handle;
                 List.iter
                   (fun (pr : Registry.project) ->
-                    if Handle.Map.find_opt p.handle pr.members = Some Role.Admin && not (keeps_an_admin t pr p.handle) then
-                      fail
-                        (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "last_admin"); ("project", J.string pr.id) ]
-                           ("the last admin of " ^ pr.id));
-                    can_leave t pr (Hashtbl.find t.stores pr.id) ?reassign_to p.handle)
-                  projects;
-                List.iter
-                  (fun (pr : Registry.project) -> leaving t caller pr (Hashtbl.find t.stores pr.id) ?reassign_to p.handle)
-                  projects
+                    if Handle.Map.mem p.handle pr.members then
+                      let store = Hashtbl.find t.stores pr.id in
+                      let reassign_to =
+                        Option.bind reassign_to (fun k ->
+                            if (not (Handle.equal k p.handle)) && Registry.is_member t.registry pr k then Some k else None)
+                      in
+                      try leaving t caller pr store ?reassign_to ~keep_tasks:(reassign_to = None) p.handle
+                      with Fail e -> prerr_endline (Printf.sprintf "coalesce: disabling %s, project %s: %s" (Handle.to_string p.handle) pr.id e.message))
+                  t.registry.projects
               end
           | Some _ -> fail (Api_error.bad_request ~field:"disabled" "a boolean"));
           let disabled = match List.assoc_opt "disabled" fields with Some (`Bool d) -> d | _ -> p.disabled in

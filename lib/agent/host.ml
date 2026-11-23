@@ -713,7 +713,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         match (previous, live) with
         | _, Some sid ->
             t.log (Printf.sprintf "%s: session %s still live in its agent" (Id.to_string task) sid);
-            register_mcp t task;
+            register_mcp ~review:false t task;
             Some (register t link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
@@ -1436,11 +1436,21 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
          withdrawn from review, back to its agent, which is told. *)
       let set_review (v : Task_view.t) value =
         if submitted v then begin
+          (* Withdrawn only if, read again now (before this marks it), its
+             round is still not pushed: a stale view must not undo a push
+             that happened meanwhile. *)
+          let unpushed =
+            value = "failed"
+            &&
+            match C.task client config.project v.task.id with
+            | Ok v' -> v'.task.status = Task.In_review && v'.task.round = v.task.round && submitted v'
+            | Error _ -> false
+          in
           ignore
             (errors t "export_round field"
                (C.edit_task client config.project v.task.id
                   { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round) ] }));
-          if value = "failed" then begin
+          if unpushed then begin
             ignore (errors t "withdraw from review" (C.start client config.project v.task.id));
             Hashtbl.replace t.feedback v.task.id
               "Your submission for review could not be pushed: see the latest note on your task. Fix it (commit, \
@@ -1638,9 +1648,24 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       (* A workstream's work out (SPEC §10.4, Code): after each of its
          turns, and from the loop below for what a turn did not do (the
          host stopped, the sandbox was not running then). *)
+      (* One export at a time per workstream: after a turn, and from the loop,
+         they would otherwise push the same task twice at once (and the
+         second's refused pull request withdraw a submission that was in
+         fact pushed). Each reads the tasks inside the lock: the second
+         finds the work pushed. *)
+      let exporting : (Id.t, Eio.Mutex.t) Hashtbl.t = Hashtbl.create 4 in
       let export_root root =
-          match (Some root, get_code ()) with
-          | Some root, Some c -> (
+        let lock =
+          match Hashtbl.find_opt exporting root with
+          | Some m -> m
+          | None ->
+              let m = Eio.Mutex.create () in
+              Hashtbl.replace exporting root m;
+              m
+        in
+        Eio.Mutex.use_ro lock @@ fun () ->
+          match get_code () with
+          | Some c -> (
               match Sandbox.list sb.control ~labels:(labels root) with
               | Ok (r :: _) when r.state = "running" ->
                   (* The workstream's done tasks not exported yet, and those
@@ -1664,7 +1689,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                         export_task c ~root ~sandbox:r.id v))
                     vs
               | _ -> ())
-          | _ -> ()
+          | None -> ()
       in
       t.export_done <- (fun s -> Option.iter export_root s.link.root);
       (* Review feedback (SPEC §10.4, Pull requests): the pull requests of
@@ -1909,20 +1934,27 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (* Work left unpushed (a submitted round, a done task not
                exported) in a workstream whose sandbox runs and where no
                turn runs: pushed now, level-triggered (84jyqfmf). *)
+            let vs = views () in
             List.iter
-              (fun (root, members) ->
+              (fun (root, _) ->
+                (* Every task of its under the root, done ones included (the
+                   workstream's members are its open tasks only). A done
+                   root has no workstream: its sandbox is not kept for this
+                   (its own task). *)
                 let left =
-                  List.exists
-                    (fun (v : Task_view.t) ->
-                      (v.leaf && submitted v)
-                      || (v.effective_status = Eff.Done && not (Task.String_map.mem "export" v.task.fields)))
-                    members
+                  Id.Map.exists
+                    (fun id (v : Task_view.t) ->
+                      Handle.equal v.task.owner me.handle
+                      && Id.equal (Sandbox.root_of ~me:me.handle vs id) root
+                      && ((v.leaf && submitted v)
+                         || (v.effective_status = Eff.Done && not (Task.String_map.mem "export" v.task.fields))))
+                    vs
                 in
                 let in_turn =
                   Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some root && Hashtbl.mem t.busy s.task)) sessions false
                 in
                 if left && not in_turn then export_root root)
-              (Sandbox.workstreams ~me:me.handle (views ()));
+              (Sandbox.workstreams ~me:me.handle vs);
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter

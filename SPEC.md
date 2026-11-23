@@ -80,10 +80,14 @@ Principals belong to the server, not to a project. A principal has:
   reason `last_admin`).
 - **Disabling** (server admins: `PATCH /api/v1/principals/{h}`
   `{"disabled": true, "reassign_to"?}`, `coalesce principal set H
-  --disable [--reassign-to K]|--enable`, the Principals tab): H leaves every
-  project at once, as above, each checked before any is changed. Its tokens
-  and sessions stop working. Enabling restores access, not memberships'
-  side effects.
+  --disable [--reassign-to K]|--enable`, the Principals tab) is **revoke
+  first, clean up after** (it is also the answer to a leaked token): H is
+  disabled at once, its tokens and sessions stop working, whatever its
+  projects hold. Then, in each project (a read-only one is skipped, logged),
+  it leaves as above: its open tasks go to `reassign_to` where that one is
+  a member, otherwise they stay H's, each with a note asking to assign it
+  to someone (removing H from the project later, with `reassign_to`, hands
+  them over). Enabling restores access, not memberships' side effects.
 - **An agent host cut off** from its project (401, 403 or 404) suspends
   every sandbox it runs there, a turn in progress included. With its token
   revoked or its principal disabled (401 on its inbox), it then stops.
