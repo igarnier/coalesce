@@ -12,6 +12,7 @@ include Api_http
 include Server_state
 open Auth
 open Tasks_api
+open Membership
 
 let server_version = "0.1.0"
 
@@ -26,63 +27,6 @@ let create ?session_ttl ?secure_cookies ~dd ~registry ~init_store ~open_store ~t
 
 let sync_all = Publish.sync_all
 let process = Publish.process
-
-(* [h] may no longer work on project [p] (SPEC §1.3: removed, made a
-   viewer, disabled): its open tasks to [reassign_to] (else Holds_tasks),
-   no longer a watcher or reviewer, its questions back to their askers
-   (Store.leave); out of the project's reviewers; that project's
-   notifications dropped from its inbox. *)
-(* The open tasks [h] owns in a store's current state. *)
-let open_owned store h =
-  let st = (Store.snapshot store).state in
-  List.filter_map
-    (fun ((id : Id.t), (x : Task.t)) -> if Handle.equal x.owner h && not (Eff.is_terminal (State.eff st id)) then Some id else None)
-    (Id.Map.bindings (State.tasks st))
-
-(* Whether [h] can leave [p] now, and with [reassign_to] taking its open
-   tasks: the checks [leaving] makes, made first (so that disabling, over
-   several projects, never stops half-way: 84jyqfmf §1.7). *)
-let can_leave t (p : Registry.project) store ?reassign_to h =
-  (match Store.problems (Store.snapshot store) with
-  | [] -> ()
-  | ps -> fail (Api_error.make 423 "read_only" ~details:[ ("project", J.string p.id); ("problems", J.list J.string ps) ] ("project " ^ p.id ^ " is read-only")));
-  match (open_owned store h, reassign_to) with
-  | [], _ -> ()
-  | ids, None -> fail (store_error (Store.Holds_tasks (h, ids)))
-  | _, Some k ->
-      if Handle.equal k h || not (Registry.is_member t.registry p k) then
-        fail
-          (Api_error.bad_request ~field:"reassign_to"
-             (Printf.sprintf "%s cannot take %s's tasks in %s: not a member there, other than the one leaving"
-                (Handle.to_string k) (Handle.to_string h) p.id))
-
-let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to ?(keep_tasks = false) h =
-  if not keep_tasks then can_leave t p store ?reassign_to h;
-  let ctx = op_ctx t caller p in
-  (match Store.leave store ~ctx ?reassign_to ~keep_tasks h with
-  | Error e -> fail (store_error e)
-  | Ok (pending, own) -> process t p (pending @ Option.to_list own));
-  (* The project's reviewers left with the rest, in the same revision. *)
-  Notifier.forget_project t.notifier ~project:p.id h
-
-let keeps_an_admin t p h = Registry.keeps_an_admin t.registry p h
-
-(* The registry's refusals (its integrity rules) as answers. *)
-let registry_error : Registry.error -> Api_error.t = function
-  | Principal_exists -> conflict ~reason:"already_exists" "principal exists"
-  | No_such_principal -> Api_error.not_found "no such principal"
-  | Profile_for_non_agent -> Api_error.bad_request ~field:"profile" "only agents have a profile"
-  | No_such_profile name -> Api_error.bad_request ~field:"profile" ("no such profile " ^ name)
-  | Profile_not_found -> Api_error.not_found "no such profile"
-  | Profile_in_use users ->
-      conflict ~reason:"in_use" ("the profile is in use by " ^ String.concat ", " (List.map Handle.to_string users))
-  | Github_taken { login; by } ->
-      conflict ~reason:"github_taken" (Printf.sprintf "GitHub login %s is already %s's" login (Handle.to_string by))
-  | Last_admin -> conflict ~reason:"last_admin" "the project's last admin"
-  | Project_exists pid -> conflict ~reason:"already_exists" ("project exists: " ^ pid)
-  | Invalid_profile e -> Api_error.bad_request e
-
-let or_fail = function Ok x -> x | Error e -> fail (registry_error e)
 
 let idempotent t (req : request) caller pid f =
   let run () = try f () with Fail e -> error_response e in
@@ -108,137 +52,6 @@ let idempotent t (req : request) caller pid f =
           error_response
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
-
-let max_warnings = 50
-
-let project_info ?(warnings = false) t (p : Registry.project) role store : Project_info.t =
-  let snap = Store.snapshot store in
-  (* W1–W3 (84jyqfmf §3.2), only when asked ([?warnings=true]: a pass over
-     every task); W3 against membership as the operations see it (a role
-     of member or more, not disabled). At most [max_warnings], then a
-     count. *)
-  let warnings =
-    if not warnings then []
-    else
-      let all =
-        Validate.warnings
-          ~known_principal:(fun h -> Handle.Map.mem h t.registry.principals)
-          ~is_member:(Registry.is_member t.registry p)
-          snap.state
-      in
-      let n = List.length all in
-      List.map (Format.asprintf "%a" Validate.pp_warning) (List.filteri (fun i _ -> i < max_warnings) all)
-      @ if n > max_warnings then [ Printf.sprintf "and %d more" (n - max_warnings) ] else []
-  in
-  {
-    id = p.id;
-    name = p.name;
-    role;
-    revision = Some snap.commit;
-    problems = Store.problems snap;
-    warnings;
-    repository =
-      Option.map
-        (fun (r : Project_file.repository) ->
-          { Project_info.kind = (match r.kind with `Git -> "git"); url = r.url; branch = r.branch })
-        snap.project.repository;
-    reviewers = snap.project.reviewers;
-  }
-
-let handle_project t (req : request) caller pid rest =
-  match Tasks_api.split_log_route rest with
-  | Some (prefix, tail) -> Tasks_api.handle_log t req caller pid prefix tail
-  | None ->
-  let read () = project_for t caller pid ~required:Role.Viewer in
-  match (req.meth, rest) with
-  | `GET, [] ->
-      let p, role, store = read () in
-      json (Project_info.to_json (project_info ~warnings:(query req "warnings" = Some "true") t p role store))
-  | `PATCH, [] -> (
-      (* The project's settings (§7, coalesce.toml): for now its repository;
-         null removes it. *)
-      let p, role, store = project_for t caller pid ~required:Role.Admin in
-      let fields = match body_json req with `Assoc l -> l | _ -> fail (Api_error.bad_request "a JSON object is expected") in
-      (* Reviewers: principals who may work on the project (members or
-         admins), asked to review every pull request. *)
-      let reviewers =
-        match List.assoc_opt "reviewers" fields with
-        | None -> None
-        | Some (`List l) ->
-            Some
-              (List.map
-                 (fun j ->
-                   match j with
-                   | `String s -> (
-                       match Handle.of_string s with
-                       | Error e -> fail (Api_error.bad_request ~field:"reviewers" e)
-                       | Ok h -> (
-                           match Handle.Map.find_opt h t.registry.principals with
-                           | None -> fail (Api_error.bad_request ~field:"reviewers" ("no such principal " ^ s))
-                           | Some pr -> (
-                               match Registry.role t.registry pr p with
-                               | Some (Role.Member | Role.Admin) -> h
-                               | _ -> fail (Api_error.bad_request ~field:"reviewers" (s ^ " is not a member of the project")))))
-                   | _ -> fail (Api_error.bad_request ~field:"reviewers" "handles expected"))
-                 l)
-        | Some _ -> fail (Api_error.bad_request ~field:"reviewers" "a list of handles")
-      in
-      let repository =
-        match `Assoc fields with
-        | `Assoc l -> (
-            match List.assoc_opt "repository" l with
-            | None -> `Keep
-            | Some `Null -> `Remove
-            | Some j -> (
-                match J.decode Project_info.repository_of_json (Yojson.Safe.to_string j) with
-                | Ok r -> `Set r
-                | Error e -> fail (Api_error.bad_request ~field:"repository" e)))
-        | _ -> fail (Api_error.bad_request "a JSON object is expected")
-      in
-      let edit (pf : Project_file.t) =
-        let pf = match reviewers with Some reviewers -> { pf with reviewers } | None -> pf in
-        match repository with
-        | `Keep -> Ok pf
-        | `Remove -> Ok { pf with repository = None }
-        | `Set (r : Project_info.repository) -> (
-            if r.kind <> "git" then Error "repository.kind: only \"git\" is supported"
-            else
-              match Project_file.check_repository { kind = `Git; url = r.url; branch = r.branch } with
-              | Ok repo -> Ok { pf with repository = Some repo }
-              | Error e -> Error e)
-      in
-      match Store.set_project store ~actor:caller.handle edit with
-      | Error e -> error_response (store_error e)
-      | Ok (pending, own) ->
-          process t p (pending @ Option.to_list own);
-          json (Project_info.to_json (project_info t p role store)))
-  | `GET, [ "members" ] ->
-      let p, _, _ = read () in
-      json (J.list (fun (handle, role) -> Member.to_json { handle; role }) (Handle.Map.bindings p.members))
-  | `PUT, [ "members"; h ] ->
-      let p, _, store = project_for t caller pid ~required:Role.Admin in
-      let h = parse_handle h in
-      if not (Handle.Map.mem h t.registry.principals) then fail (registry_error No_such_principal);
-      let role, reassign_to =
-        decode_body req (fun j -> (J.req "role" Role.of_json j, J.opt_field "reassign_to" J.get_handle j))
-      in
-      let previous = Handle.Map.find_opt h p.members in
-      let commit = or_fail (Registry.member_change t.registry p h (Some role)) in
-      (* Made a viewer: it may no longer work on the project. *)
-      if role = Role.Viewer && (previous = Some Role.Member || previous = Some Role.Admin) then
-        leaving t caller p store ?reassign_to h;
-      commit ();
-      json (Member.to_json { handle = h; role })
-  | `DELETE, [ "members"; h ] ->
-      let p, _, store = project_for t caller pid ~required:Role.Admin in
-      let h = parse_handle h in
-      let commit = or_fail (Registry.member_change t.registry p h None) in
-      let reassign_to = Option.map parse_handle (query req "reassign_to") in
-      if Handle.Map.mem h p.members then leaving t caller p store ?reassign_to h;
-      commit ();
-      ok_empty ()
-  | _, "tasks" :: _ -> Tasks_api.handle t req caller pid rest
-  | _ -> error_response (Api_error.not_found "no such endpoint")
 
 (* ---------- Web sessions and passwords (§1.2) ---------- *)
 
@@ -379,7 +192,7 @@ let handle_v1 t (req : request) ~via caller rest =
       or_fail (Registry.create_project t.registry project);
       Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
-  | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> handle_project t req caller pid rest)
+  | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> Project_api.handle t req caller pid rest)
   | `GET, [ "inbox" ] ->
       let project = query req "project" in
       let wait =
