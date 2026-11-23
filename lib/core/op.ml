@@ -23,14 +23,15 @@ type create = {
   acceptance : string option;
   watchers : Handle.Set.t;
   fields : string Task.String_map.t;
+  reviewers : Handle.Set.t option;  (** [None]: the project's default (the server's) *)
 }
 
 let create ~id ~title ~description ?owner ?parent ?(depends_on = Id.Set.empty) ?priority
     ?(labels = Task.String_set.empty) ?due ?(links = []) ?acceptance
-    ?(watchers = Handle.Set.empty) ?(fields = Task.String_map.empty) () =
+    ?(watchers = Handle.Set.empty) ?(fields = Task.String_map.empty) ?reviewers () =
   {
     id; title; description; owner; parent; depends_on; priority; labels; due; links;
-    acceptance; watchers; fields;
+    acceptance; watchers; fields; reviewers;
   }
 
 type patch = {
@@ -44,12 +45,14 @@ type patch = {
   watchers : Handle.Set.t option;
   set_fields : (string * string) list;
   unset_fields : string list;
+  reviewers : Handle.Set.t option;
 }
 
 let empty_patch =
   {
     title = None; description = None; priority = None; labels = None; due = None;
     links = None; acceptance = None; watchers = None; set_fields = []; unset_fields = [];
+    reviewers = None;
   }
 
 type t =
@@ -64,6 +67,10 @@ type t =
   | Claim of { task : Id.t; steal : bool }
       (** O5b: assign to the actor and start, atomically. *)
   | Complete of { task : Id.t; force : bool; reason : string option }
+      (** With reviewers, submits it for review (In_review), or, once they
+          all approved, completes it. *)
+  | Review of { task : Id.t; approve : bool }
+      (** O13: a reviewer's verdict on a task in review. *)
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t
@@ -79,6 +86,7 @@ let name = function
   | Assign _ -> "assign"
   | Claim _ -> "claim"
   | Complete _ -> "complete"
+  | Review _ -> "review"
   | Reopen _ -> "reopen"
   | Cancel _ -> "cancel"
   | Delete _ -> "delete"
@@ -91,6 +99,7 @@ let subject = function
   | Assign { task; _ }
   | Claim { task; _ }
   | Complete { task; _ }
+  | Review { task; _ }
   | Reopen { task; _ }
   | Cancel { task; _ } ->
       task
@@ -187,6 +196,7 @@ let prepare_new_parent st pid =
   if State.is_leaf st pid then
     match p.status with
     | Todo | In_progress -> Ok (Some { p with status = Open })
+    | In_review -> precondition pid "cannot add a child to a task in review"
     | Open -> Ok None
     | Done -> precondition pid "cannot add a child to a done leaf; reopen it first"
     | Cancelled -> precondition pid "cannot add a child to a cancelled task"
@@ -219,6 +229,7 @@ let apply_patch (t : Task.t) (p : patch) : Task.t =
       Option.fold p.acceptance ~none:t.acceptance ~some:(Option.map Text.normalize_body);
     watchers = Option.value p.watchers ~default:t.watchers;
     fields;
+    reviewers = Option.value p.reviewers ~default:t.reviewers;
   }
 
 let run ctx st op =
@@ -229,6 +240,7 @@ let run ctx st op =
       let owner = Option.value c.owner ~default:ctx.actor in
       let* () = check_member ctx owner in
       let* () = check_members ctx c.watchers in
+      let* () = check_members ctx (Option.value c.reviewers ~default:Handle.Set.empty) in
       let* parent_update =
         match c.parent with None -> Ok None | Some p -> prepare_new_parent st p
       in
@@ -237,7 +249,8 @@ let run ctx st op =
           ~description:(Text.normalize_body c.description) ~owner
           ~created_at:ctx.now ~created_by:ctx.actor ?parent:c.parent ~depends_on:c.depends_on
           ?priority:c.priority ~labels:c.labels ?due:c.due ~links:c.links
-          ?acceptance:(Option.map Text.normalize_body c.acceptance) ~watchers:c.watchers ~fields:c.fields ()
+          ?acceptance:(Option.map Text.normalize_body c.acceptance) ~watchers:c.watchers ~fields:c.fields
+          ?reviewers:c.reviewers ()
       in
       Ok (put (put_opt tx parent_update) task)
   | Edit { task; patch } ->
@@ -246,6 +259,11 @@ let run ctx st op =
         match patch.watchers with
         | None -> Ok ()
         | Some ws -> check_members ctx (Handle.Set.diff ws t.watchers)
+      in
+      let* () =
+        match patch.reviewers with
+        | None -> Ok ()
+        | Some rs -> check_members ctx (Handle.Set.diff rs t.reviewers)
       in
       let t' = apply_patch t patch in
       Ok (if Task.equal t' t then tx else put tx t')
@@ -282,8 +300,9 @@ let run ctx st op =
   | Start id ->
       let* t = get st id in
       let* () = check_leaf st t in
+      (* From todo; or, its owner withdrawing it from review. *)
       let* () =
-        if t.status = Todo then Ok ()
+        if t.status = Todo || t.status = In_review then Ok ()
         else precondition id ("cannot start a task that is " ^ Task.status_to_string t.status)
       in
       let* () = check_owner ctx t in
@@ -324,7 +343,8 @@ let run ctx st op =
       | In_progress when Handle.equal t.owner ctx.actor -> Ok tx
       | In_progress when steal -> Ok (put tx { t with owner = ctx.actor })
       | In_progress -> Error (Steal_required { task; owner = t.owner })
-      | Open | Done | Cancelled ->
+      | In_review when Handle.equal t.owner ctx.actor -> Ok tx
+      | In_review | Open | Done | Cancelled ->
           precondition task ("cannot claim a task that is " ^ Task.status_to_string t.status))
   | Complete { task; force; reason } ->
       let* t = get st task in
@@ -341,15 +361,46 @@ let run ctx st op =
         | _ :: _, true -> check_reason task "forced completion" (Option.value reason ~default:"")
       in
       let forced_over = Id.Set.of_list (List.map fst unsatisfied) in
-      Ok
-        (put tx
-           {
-             t with
-             status = Done;
-             closed = close ctx;
-             close_reason = Option.map Text.normalize_body reason;
-             forced_over;
-           })
+      let done_ () =
+        Ok
+          (put tx
+             {
+               t with
+               status = Done;
+               closed = close ctx;
+               close_reason = Option.map Text.normalize_body reason;
+               forced_over;
+             })
+      in
+      if Handle.Set.is_empty t.reviewers then done_ ()
+      else if t.status = In_review && Task.approved t then done_ ()
+      else
+        (* Submitted for review: a new round, earlier verdicts cleared. *)
+        (* Forced prerequisites are recorded at the final completion (with
+           its reason), not at each submission. *)
+        Ok (put tx { t with status = In_review; verdicts = []; round = t.round + 1 })
+  | Review { task; approve } ->
+      let* t = get st task in
+      let* () = check_leaf st t in
+      let* () =
+        if t.status = In_review then Ok ()
+        else precondition task ("cannot review a task that is " ^ Task.status_to_string t.status)
+      in
+      let* () =
+        if Handle.Set.mem ctx.actor t.reviewers then Ok ()
+        else precondition task (Handle.to_string ctx.actor ^ " is not a reviewer of it")
+      in
+      let verdicts =
+        List.filter (fun (v : Task.verdict) -> not (Handle.equal v.reviewer ctx.actor)) t.verdicts
+        @ [ { Task.reviewer = ctx.actor; approve; at = ctx.now } ]
+      in
+      let t = { t with verdicts } in
+      if not approve then Ok (put tx { t with status = In_progress })
+      else if Task.approved t && not (Task.String_map.mem "pr" t.fields) then
+        (* The last approval completes it, unless a pull request is still to
+           be merged (its host completes it then). *)
+        Ok (put tx { t with status = Done; closed = close ctx; close_reason = None })
+      else Ok (put tx t)
   | Reopen { task; reason } ->
       let* t = get st task in
       let* () = check_leaf st t in
@@ -402,7 +453,7 @@ let run ctx st op =
 let may_create_cycle = function
   | Create { parent = None; depends_on; _ } -> not (Id.Set.is_empty depends_on)
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
-  | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Reopen _ | Cancel _ -> false
+  | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ -> false
 
 let apply ctx st op =
   let* tx = run ctx st op in

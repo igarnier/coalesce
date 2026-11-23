@@ -249,6 +249,9 @@ JSON output
     "created_at": "<time>",
     "created_by": "alice",
     "forced_over": [],
+    "reviewers": [],
+    "verdicts": [],
+    "round": 0,
     "etag": "<etag>"
   }
 
@@ -278,6 +281,9 @@ a write result,
       "created_at": "<time>",
       "created_by": "alice",
       "forced_over": [],
+      "reviewers": [],
+      "verdicts": [],
+      "round": 0,
       "etag": "<etag>"
     }
   }

@@ -10,20 +10,12 @@ module C = Coalesce_client.Client
 
 (** Signals for the agent host: the agent asked a question, or completed a
     task. *)
-type event =
-  | Asked of Id.t
-  | Completed of Id.t
-  | Submitted of Id.t  (** for review: see [review] *)
+type event = Asked of Id.t | Completed of Id.t
 
 type config = {
   client : C.t;
   project : string;
   scope : Id.t option;  (** the subtree the agent works on; [None]: the whole project *)
-  review : bool;
-      (** done means merged (SPEC §10.4, Pull requests): [complete] on a leaf
-          submits it for review instead (field [review] = [submitted]); the
-          host pushes it and opens its pull request, and completes it once
-          merged *)
   on_event : event -> unit;
 }
 
@@ -351,23 +343,43 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let t = task_arg cfg args "task" in
         writable cfg t;
         let force = Option.value (bool_opt args "force") ~default:false in
-        if cfg.review && (api "task" (C.task cfg.client p t)).leaf then begin
-          ignore
-            (api "submit"
-               (C.edit_task cfg.client p t { Op.empty_patch with set_fields = [ ("review", "submitted") ] }));
-          cfg.on_event (Submitted t);
-          Mcp.ok
-            (Printf.sprintf
-               "%s is submitted for review: once this turn ends, your branch is pushed and its pull request opened or \
-                updated. The task stays yours, in progress, until the pull request is merged; reviewers' comments \
-                come back to you as prompts. Commit your fixes, then call complete again."
-               (link cfg t))
-        end
-        else begin
-          ignore (api "complete" (C.complete cfg.client p t ~force ?reason:(str_opt args "reason") ()));
-          cfg.on_event (Completed t);
-          Mcp.ok (Printf.sprintf "%s is done." (id t))
-        end)
+        let r = api "complete" (C.complete cfg.client p t ~force ?reason:(str_opt args "reason") ()) in
+        cfg.on_event (Completed t);
+        (* With reviewers, completing submits it (SPEC §3.2). *)
+        match r.task with
+        | Some v when v.task.status = Task.In_review ->
+            Mcp.ok
+              (Printf.sprintf
+                 "%s is submitted for review (%s): it is done once they all approve. Your work is pushed (with a pull \
+                  request, where the project has one) once this turn ends. The task stays yours meanwhile; requests \
+                  for changes come back to you as prompts: commit your fixes, then call complete again."
+                 (link cfg t)
+                 (String.concat ", " (List.map Handle.to_string (Handle.Set.elements v.task.reviewers))))
+        | _ -> Mcp.ok (Printf.sprintf "%s is done." (id t)))
+  in
+  let review_tool =
+    tool "review"
+      "Give your verdict on a task you review, once its owner submitted it (in review): approve it, or request \
+       changes saying what and why. Any task of the project you are a reviewer of, not only below yours."
+      ~required:[ "task"; "verdict" ]
+      [
+        ("task", prop "The task you review (id or prefix)");
+        ("verdict", prop ~enum:[ "approve"; "request_changes" ] "Your verdict");
+        ("body", prop "What you found: for changes, what to change and why (markdown)");
+      ]
+      (fun args ->
+        (* Not confined to the subtree: reviewing others' work is the point;
+           the server checks that the caller is a reviewer. *)
+        let t = resolve cfg (str args "task") in
+        let approve =
+          match str args "verdict" with
+          | "approve" -> true
+          | "request_changes" -> false
+          | v -> refuse "verdict: approve or request_changes, not %s" v
+        in
+        ignore (api "review" (C.review cfg.client p t ~approve ?body:(str_opt args "body") ()));
+        Mcp.ok
+          (Printf.sprintf "%s %s." (link cfg t) (if approve then "is approved by you" else "goes back to its owner with your changes")))
   in
   let edit_tool =
     tool "edit"
@@ -445,6 +457,9 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
             watchers;
             set_fields;
             unset_fields = strings args "unset_fields";
+            (* A task's reviewers are its project admins' to set, never its
+               owner's (it would approve its own work). *)
+            reviewers = None;
           }
         in
         ignore (api "edit" (C.edit_task cfg.client p t patch));
@@ -625,6 +640,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
     task_take = Via "task_claim";
     task_assign = human "giving work to someone else is the sponsor's call (an agent hands off with release)";
     task_complete = one complete_tool;
+    task_review = one review_tool;
     task_reopen = human "reopening done work is a review decision";
     task_cancel = one cancel_tool;
     task_delete = human "deleting erases history; agents cancel instead";

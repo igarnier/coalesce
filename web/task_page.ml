@@ -20,14 +20,15 @@ type form = {
   links : string;  (** one per line: REL TARGET *)
   fields : string;  (** custom fields, one per line: KEY=VALUE *)
   watchers : string;  (** handles, separated by commas or spaces *)
+  reviewers : string;  (** handles: done once they all approve (project admins set them) *)
 }
 
-type form_field = Title | Description | Priority | Labels | Due | Acceptance | Links | Fields | Watchers
+type form_field = Title | Description | Priority | Labels | Due | Acceptance | Links | Fields | Watchers | Reviewers
 
 (** Operations that need a reason. *)
-type reasoned = Reopen | Cancel | Force_done
+type reasoned = Reopen | Cancel | Force_done | Request_changes
 
-type action = Claim | Steal | Take | Start | Release | Done
+type action = Claim | Steal | Take | Start | Release | Done | Submit | Withdraw | Approve
 
 (** The assign prompt: the project's possible owners (None while loading),
     and the chosen handle ("" until one is chosen). *)
@@ -118,7 +119,7 @@ let init ~project id =
       load_error = None;
       form = None;
       form_base =
-        { title = ""; description = ""; priority = ""; labels = ""; due = ""; acceptance = ""; links = ""; fields = ""; watchers = "" };
+        { title = ""; description = ""; priority = ""; labels = ""; due = ""; acceptance = ""; links = ""; fields = ""; watchers = ""; reviewers = "" };
       busy = false;
       error = None;
       reason = None;
@@ -191,6 +192,7 @@ let form_of_task (t : Task.t) =
     links = String.concat "\n" (List.map (fun (l : Task.link) -> Task.link_rel_to_string l.rel ^ " " ^ l.target) t.links);
     fields = String.concat "\n" (List.map (fun (k, v) -> k ^ "=" ^ v) (Task.String_map.bindings t.fields));
     watchers = String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.watchers));
+    reviewers = String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.reviewers));
   }
 
 let split_labels s =
@@ -248,6 +250,13 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
         match Handle.of_string h with Ok h -> Ok (Handle.Set.add h acc) | Error e -> Error ("Watcher: " ^ e))
       (split_labels f.watchers) (Ok Handle.Set.empty)
   in
+  let* reviewers =
+    List.fold_right
+      (fun h acc ->
+        let* acc = acc in
+        match Handle.of_string h with Ok h -> Ok (Handle.Set.add h acc) | Error e -> Error ("Reviewer: " ^ e))
+      (split_labels f.reviewers) (Ok Handle.Set.empty)
+  in
   let acceptance =
     match (String.trim f.acceptance, t.acceptance) with
     | "", None -> None
@@ -269,6 +278,7 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
       watchers = (if Handle.Set.equal watchers t.watchers then None else Some watchers);
       set_fields;
       unset_fields;
+      reviewers = (if Handle.Set.equal reviewers t.reviewers then None else Some reviewers);
     }
 
 (* Reassigning an in-progress leaf takes it from whoever works on it: the
@@ -284,6 +294,9 @@ let action_request m (a : action) =
   | Start -> ("start", Api.action p id "start" [])
   | Release -> ("release", Api.action p id "release" [])
   | Done -> ("done", Api.action p id "complete" [ ("force", `Bool false) ])
+  | Submit -> ("submit for review", Api.action p id "complete" [ ("force", `Bool false) ])
+  | Withdraw -> ("withdraw from review", Api.action p id "start" [])
+  | Approve -> ("approve", Api.action p id "review" [ ("verdict", `String "approve") ])
 
 let reasoned_request m r reason =
   let p = m.project and id = m.id in
@@ -291,6 +304,8 @@ let reasoned_request m r reason =
   | Reopen -> ("reopen", Api.action p id "reopen" [ ("reason", `String reason) ])
   | Cancel -> ("cancel", Api.action p id "cancel" [ ("reason", `String reason) ])
   | Force_done -> ("done", Api.action p id "complete" [ ("force", `Bool true); ("reason", `String reason) ])
+  | Request_changes ->
+      ("request changes", Api.action p id "review" [ ("verdict", `String "request_changes"); ("body", `String reason) ])
 
 let write m (what, req) =
   ({ m with busy = true; error = None }, [ Api.Http (req, fun r -> Written (what, Api.decode V1.Write_result.of_json r)) ])
@@ -309,6 +324,7 @@ let rebase ~base ~fresh (f : form) =
     links = pick base.links fresh.links f.links;
     fields = pick base.fields fresh.fields f.fields;
     watchers = pick base.watchers fresh.watchers f.watchers;
+    reviewers = pick base.reviewers fresh.reviewers f.reviewers;
   }
 
 let update m = function
@@ -350,6 +366,7 @@ let update m = function
             | Links -> { f with links = v }
             | Fields -> { f with fields = v }
             | Watchers -> { f with watchers = v }
+            | Reviewers -> { f with reviewers = v }
           in
           ({ m with form = Some f }, []))
   | Save -> (
@@ -564,14 +581,20 @@ let actions ~me (v : V1.Task_view.t) =
   let t = v.task in
   let mine = Handle.equal t.owner me in
   let terminal = Eff.is_terminal v.effective_status in
+  let reviewed = not (Handle.Set.is_empty t.reviewers) in
+  let in_review = t.status = Task.In_review in
   List.concat
     [
+      (* Review (SPEC §3.2): a reviewer's verdict. *)
+      (if v.leaf && in_review && Handle.Set.mem me t.reviewers then [ `Act Approve; `Ask Request_changes ] else []);
       (if v.leaf && t.status = Task.Todo && not mine then [ `Act Claim ] else []);
       (if v.leaf && t.status = Task.In_progress && not mine then [ `Act Steal ] else []);
-      (if (not terminal) && (not mine) && not (v.leaf && t.status = Task.In_progress) then [ `Act Take ] else []);
+      (if (not terminal) && (not mine) && not (v.leaf && (t.status = Task.In_progress || in_review)) then [ `Act Take ]
+       else []);
       (if v.leaf && t.status = Task.Todo && mine then [ `Act Start ] else []);
-      (if v.leaf && (not terminal) && mine then
-         [ (if v.readiness = Some "ready" then `Act Done else `Ask Force_done) ]
+      (if v.leaf && in_review && mine then [ (if Task.approved t then `Act Done else `Act Withdraw) ] else []);
+      (if v.leaf && (not terminal) && (not in_review) && mine then
+         [ (if v.readiness <> Some "ready" then `Ask Force_done else if reviewed then `Act Submit else `Act Done) ]
        else []);
       (if v.leaf && t.status = Task.In_progress && mine then [ `Act Release ] else []);
       (if v.leaf && t.status = Task.Done then [ `Ask Reopen ] else []);
@@ -586,6 +609,10 @@ let action_label = function
   | `Act Start -> "Start"
   | `Act Release -> "Give back"
   | `Act Done -> "Done"
+  | `Act Submit -> "Submit for review"
+  | `Act Withdraw -> "Withdraw from review"
+  | `Act Approve -> "Approve"
+  | `Ask Request_changes -> "Request changes…"
   | `Ask Force_done -> "Done (force)…"
   | `Ask Reopen -> "Reopen…"
   | `Ask Cancel -> "Cancel…"
@@ -598,12 +625,20 @@ let action_title = function
   | `Act Start -> "Mark it in progress"
   | `Act Release -> "Stop working on it: back to todo, still yours"
   | `Act Done -> "Mark it done"
+  | `Act Submit -> "Done when its reviewers all approve: ask them"
+  | `Act Withdraw -> "Back to in progress, to change it before its reviewers answer"
+  | `Act Approve -> "Approve it: done once every reviewer approves"
+  | `Ask Request_changes -> "Send it back to its owner, saying what to change"
   | `Ask Force_done -> "Some prerequisites are not satisfied: completing needs a reason"
   | `Ask Reopen -> "Back to todo; dependents are notified"
   | `Ask Cancel -> "Cancel it and every open task below it"
   | `Assign -> "Make another member the owner"
 
-let reasoned_label = function Reopen -> "Reopen" | Cancel -> "Cancel the task" | Force_done -> "Complete anyway"
+let reasoned_label = function
+  | Reopen -> "Reopen"
+  | Cancel -> "Cancel the task"
+  | Force_done -> "Complete anyway"
+  | Request_changes -> "Request changes"
 
 (* ---------- View ---------- *)
 
@@ -730,6 +765,8 @@ let edit_form m (f : form) =
         f.links Links;
       field_input ~tag:"textarea" ~cls:"edit-fields" ~label:"Custom fields, one per line: KEY=VALUE" f.fields Fields;
       field_input ~cls:"edit-watchers" ~label:"Watchers (handles)" f.watchers Watchers;
+      field_input ~cls:"edit-reviewers" ~label:"Reviewers (handles; done once they all approve; project admins set them)"
+        f.reviewers Reviewers;
       Vdom.div
         ~a:[ Vdom.class_ "buttons" ]
         [

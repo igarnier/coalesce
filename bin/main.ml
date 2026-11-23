@@ -669,6 +669,12 @@ let task_edit =
      and+ acceptance = text_arg ~name:"acceptance" ~doc:"New acceptance criteria."
      and+ no_acceptance = Arg.(value & flag & info [ "no-acceptance" ])
      and+ watchers = Arg.(value & opt (some string) None & info [ "watchers" ] ~docv:"H1,H2" ~doc:"Replace the watchers.")
+     and+ reviewers =
+       Arg.(
+         value
+         & opt (some string) None
+         & info [ "reviewers" ] ~docv:"H1,H2"
+             ~doc:"Replace the reviewers (project admins): done once they all approve (an empty value: none).")
      and+ links = Arg.(value & opt_all string [] & info [ "link" ] ~docv:"REL=TARGET" ~doc:"Replace the links (repeatable).")
      and+ no_links = Arg.(value & flag & info [ "no-links" ])
      and+ set = Arg.(value & opt_all string [] & info [ "set" ] ~docv:"KEY=VALUE")
@@ -684,6 +690,7 @@ let task_edit =
          links = (if no_links then Some [] else if links = [] then None else Some (List.map parse_link links));
          acceptance = (if no_acceptance then Some None else Option.map Option.some (get_text acceptance));
          watchers = Option.map (fun s -> Handle.Set.of_list (List.map parse_handle (split_commas s))) watchers;
+         reviewers = Option.map (fun s -> Handle.Set.of_list (List.map parse_handle (split_commas s))) reviewers;
          set_fields = List.map parse_kv set;
          unset_fields = unset;
        }
@@ -734,6 +741,17 @@ let task_done =
 
 let task_reopen =
   task_write "reopen" ~doc:"Reopen a done task (O8)." (reason_t ~required:true) (fun client p ?etag id reason -> C.reopen ?etag client p id ~reason)
+
+let task_review =
+  task_write "review" ~doc:"Give your verdict on a task you review, once submitted (O13, SPEC §3.2)."
+    (let+ approve = Arg.(value & flag & info [ "approve" ] ~doc:"Approve it.")
+     and+ changes = Arg.(value & flag & info [ "request-changes" ] ~doc:"Send it back to its owner.")
+     and+ body = Arg.(value & opt (some string) None & info [ "body"; "m" ] ~docv:"TEXT" ~doc:"What you found (markdown).") in
+     match (approve, changes) with
+     | true, false -> (true, body)
+     | false, true -> (false, body)
+     | _ -> usage "give exactly one of --approve and --request-changes")
+    (fun client p ?etag:_ id (approve, body) -> C.review client p id ~approve ?body ())
 
 let task_cancel =
   task_write "cancel" ~doc:"Cancel a task and everything below it (O9)." (reason_t ~required:true)
@@ -966,7 +984,7 @@ let mcp =
      Eio.Switch.run @@ fun sw ->
      let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ?token:c.conf.token () in
      let scope = Option.map (fun t -> ok (C.resolve client p t)) task in
-     let tools = Coalesce_mcp.Tools.server { client; project = p; scope; review = false; on_event = (fun _ -> ()) } in
+     let tools = Coalesce_mcp.Tools.server { client; project = p; scope; on_event = (fun _ -> ()) } in
      Coalesce_mcp.Mcp.serve_stdio tools ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env)
 
 (* The sandbox control plane (abscind's control): its URL, and its token,
@@ -1465,6 +1483,7 @@ let surface : (group option * int Cmd.t) list Operations.offer Operations.t =
     task_take = in_ Task [ task_take ];
     task_assign = in_ Task [ task_assign ];
     task_complete = in_ Task [ task_done ];
+    task_review = in_ Task [ task_review ];
     task_reopen = in_ Task [ task_reopen ];
     task_cancel = in_ Task [ task_cancel ];
     task_delete = in_ Task [ task_delete ];

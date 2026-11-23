@@ -17,6 +17,8 @@ let print (t : Task.t) =
   Option.iter (fun d -> raw b "due" (Date.to_string d)) t.due;
   str_opt b "acceptance" t.acceptance;
   str_list b "watchers" (List.map Handle.to_string (Handle.Set.elements t.watchers));
+  str_list b "reviewers" (List.map Handle.to_string (Handle.Set.elements t.reviewers));
+  if t.round > 0 then raw b "round" (string_of_int t.round);
   raw b "created_at" (Timestamp.to_string t.created_at);
   str b "created_by" (Handle.to_string t.created_by);
   Option.iter
@@ -41,6 +43,13 @@ let print (t : Task.t) =
       str b "rel" (Task.link_rel_to_string l.rel);
       str b "target" l.target)
     t.links;
+  List.iter
+    (fun (v : Task.verdict) ->
+      array_section b "verdicts";
+      str b "reviewer" (Handle.to_string v.reviewer);
+      raw b "approve" (if v.approve then "true" else "false");
+      raw b "at" (Timestamp.to_string v.at))
+    t.verdicts;
   if not (Task.String_map.is_empty t.fields) then begin
     section b "fields";
     Task.String_map.iter (fun k v -> str b k v) t.fields
@@ -65,6 +74,11 @@ let decode ~id toml body : Task.t =
   let due = opt t "due" date in
   let acceptance = string_opt t "acceptance" in
   let watchers = Handle.Set.of_list (list t "watchers" handle) in
+  let reviewers = Handle.Set.of_list (list t "reviewers" handle) in
+  let round =
+    Option.value ~default:0
+      (opt t "round" (fun k -> function Otoml.TomlInteger n when n >= 0 -> n | _ -> fail "%s must be a natural number" k))
+  in
   let created_at = req t "created_at" timestamp in
   let created_by = req t "created_by" handle in
   let closed =
@@ -96,6 +110,17 @@ let decode ~id toml body : Task.t =
         { Task.rel; target })
       (table_list t "links")
   in
+  let verdicts =
+    List.map
+      (fun kvs ->
+        let l = table "verdicts" kvs in
+        let reviewer = req l "reviewer" handle in
+        let approve = req l "approve" (fun k -> function Otoml.TomlBoolean b -> b | _ -> fail "%s must be a boolean" k) in
+        let at = req l "at" timestamp in
+        finish l;
+        { Task.reviewer; approve; at })
+      (table_list t "verdicts")
+  in
   let fields =
     match find t "fields" with
     | None -> Task.String_map.empty
@@ -107,7 +132,7 @@ let decode ~id toml body : Task.t =
   finish t;
   Task.make ~id ~title ~description:(Text.normalize_body body) ~owner ~created_at ~created_by
     ?parent ~depends_on ~status ~priority ~labels ?due ~links ?acceptance ~watchers ~fields
-    ?closed ?close_reason ?cancelled_via ~forced_over ?waiting ()
+    ?closed ?close_reason ?cancelled_via ~forced_over ?waiting ~reviewers ~verdicts ~round ()
 
 let parse ~id src =
   match Front_matter.split src with

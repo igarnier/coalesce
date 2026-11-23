@@ -142,7 +142,7 @@ let random_task rs =
     ~owner:(pick rs handles) ~created_at:(pick rs stamps) ~created_by:(pick rs handles)
     ?parent:(opt (fun () -> pick rs ids))
     ~depends_on:(Id.Set.of_list (set (fun () -> pick rs ids)))
-    ~status:(pick rs [| Task.Todo; In_progress; Done; Cancelled; Open |])
+    ~status:(pick rs [| Task.Todo; In_progress; In_review; Done; Cancelled; Open |])
     ~priority:(pick rs [| Task.P0; P1; P2; P3 |])
     ~labels:(Task.String_set.of_list (set (fun () -> pick rs [| "core"; "a:b/c.d_e-f"; "x" |])))
     ?due:(opt (fun () -> Date.of_string_exn "2026-12-31"))
@@ -168,6 +168,9 @@ let random_task rs =
              turn = pick rs [| Task.On; Task.By |];
              choices = set (fun () -> pick rs [| "Yes"; "No"; "Later, maybe" |]) |> List.sort_uniq compare;
            }))
+    ~reviewers:(Handle.Set.of_list (set (fun () -> pick rs handles)))
+    ~verdicts:(set (fun () -> { Task.reviewer = pick rs handles; approve = Random.State.bool rs; at = pick rs stamps }))
+    ~round:(Random.State.int rs 4)
     ()
 
 let test_roundtrip () =

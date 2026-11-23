@@ -174,7 +174,7 @@ let violations ?(cycles = true) st =
         t.depends_on;
       let leaf = State.is_leaf st id in
       (match (leaf, t.status) with
-      | true, (Todo | In_progress | Done | Cancelled) | false, (Open | Cancelled) -> ()
+      | true, (Todo | In_progress | In_review | Done | Cancelled) | false, (Open | Cancelled) -> ()
       | _ -> v (Status_kind { task = id; status = t.status; leaf }));
       if Task.is_closed_status t.status <> Option.is_some t.closed then v (Closure_mismatch id);
       if

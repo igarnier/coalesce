@@ -444,7 +444,11 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
   let waiting_on_others (v : Task_view.t) =
     match v.task.waiting with Some w -> not (Handle.Set.mem me (Task.waiting_for w)) | None -> false
   in
-  let in_review (v : Task_view.t) = Task.String_map.find_opt "review" v.task.fields = Some "open" in
+  (* In review, and its round's work pushed: nothing to do but wait. *)
+  let in_review (v : Task_view.t) =
+    v.task.status = Task.In_review
+    && Task.String_map.find_opt "export_round" v.task.fields = Some (string_of_int v.task.round)
+  in
   let workable (v : Task_view.t) = v.leaf && v.readiness = Some "ready" && not (in_review v) in
   if not (List.exists workable members) then
     (* In review: set aside even with its session open (the agent comes

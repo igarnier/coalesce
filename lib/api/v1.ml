@@ -108,12 +108,20 @@ module Task_view = struct
                   (if w.choices = [] then None else "choices" @: list string w.choices);
                 ])
             t.waiting;
+          "reviewers" @: list handle (Handle.Set.elements t.reviewers);
+          "verdicts"
+          @: list
+               (fun (x : Task.verdict) ->
+                 obj [ "reviewer" @: handle x.reviewer; "approve" @: bool x.approve; "at" @: timestamp x.at ])
+               t.verdicts;
+          "round" @: int t.round;
           "etag" @: string v.etag;
         ]
 
   let eff_of_string = function
     | "todo" -> Eff.Todo
     | "in_progress" -> Eff.In_progress
+    | "in_review" -> Eff.In_review
     | "done" -> Eff.Done
     | "cancelled" -> Eff.Cancelled
     | s -> J.fail "invalid effective status %S" s
@@ -151,6 +159,13 @@ module Task_view = struct
         ?close_reason:(opt_field "close_reason" get_string j)
         ?cancelled_via:(opt_field "cancelled_via" get_id j)
         ~forced_over:(Id.Set.of_list (list_field "forced_over" get_id j))
+        ~reviewers:(Handle.Set.of_list (list_field "reviewers" get_handle j))
+        ~verdicts:
+          (list_field "verdicts"
+             (fun x ->
+               { Task.reviewer = req "reviewer" get_handle x; approve = req "approve" get_bool x; at = req "at" get_timestamp x })
+             j)
+        ~round:(default "round" get_int 0 j)
         ?waiting:
           (opt_field "waiting"
              (fun w ->
@@ -348,6 +363,7 @@ module Notification = struct
       | Message_posted { target; author } | Mentioned { target; author } ->
           (match target with Entry.Task id -> [ ("task", s id) ] | Entry.Project -> [])
           @ [ ("target", target_string target); ("author", hs author) ]
+      | Review_requested { task; round } -> [ ("task", s task); ("round", string_of_int round) ]
     in
     {
       id = Printf.sprintf "%s-%d" revision index;
@@ -840,6 +856,7 @@ module Request = struct
           nonempty "links" Task_view.link_to_json c.links;
           opt "acceptance" string c.acceptance;
           nonempty "watchers" handle (Handle.Set.elements c.watchers);
+          opt "reviewers" (fun r -> list handle (Handle.Set.elements r)) c.reviewers;
           (if Task.String_map.is_empty c.fields then None
            else "fields" @: `Assoc (List.map (fun (k, v) -> (k, string v)) (Task.String_map.bindings c.fields)));
         ]
@@ -857,6 +874,7 @@ module Request = struct
       ~links:(list_field "links" Task_view.link_of_json j)
       ?acceptance:(opt_field "acceptance" get_string j)
       ~watchers:(Handle.Set.of_list (list_field "watchers" get_handle j))
+      ?reviewers:(Option.map Handle.Set.of_list (opt_field "reviewers" (get_list get_handle) j))
       ~fields:
         (match member "fields" j with
         | None -> Task.String_map.empty
@@ -879,6 +897,7 @@ module Request = struct
            opt "links" (list Task_view.link_to_json) p.links;
            opt "acceptance" (function None -> `Null | Some a -> string a) p.acceptance;
            opt "watchers" (fun w -> list handle (Handle.Set.elements w)) p.watchers;
+           opt "reviewers" (fun w -> list handle (Handle.Set.elements w)) p.reviewers;
          ]
       @ [
           (match (p.set_fields, p.unset_fields) with
@@ -919,5 +938,6 @@ module Request = struct
       watchers = Option.map Handle.Set.of_list (opt_field "watchers" (get_list get_handle) j);
       set_fields;
       unset_fields;
+      reviewers = Option.map Handle.Set.of_list (opt_field "reviewers" (get_list get_handle) j);
     }
 end

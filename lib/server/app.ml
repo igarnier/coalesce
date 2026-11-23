@@ -368,7 +368,9 @@ let list_tasks (req : request) (snap : Store.snapshot) =
        | Some h -> (
            (* Open questions only: a closed task waits on nobody. *)
            (not (Eff.is_terminal (State.eff st id)))
-           && match t.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false)
+           && ((match t.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false)
+              (* A review owed (SPEC §3.2). *)
+              || Handle.Set.mem h (Task.awaiting_review t)))
        | None -> true)
     && (match query req "leaf" with Some b -> string_of_bool (State.is_leaf st id) = b | None -> true)
     && match query req "prefix" with Some p -> Id.has_prefix ~prefix:p id | None -> true
@@ -444,9 +446,33 @@ let task_action t (req : request) caller project store id action =
         Op.Complete { task = id; force = bool "force" j; reason = J.opt_field "reason" J.get_string j }
     | "reopen", `POST -> Op.Reopen { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
     | "cancel", `POST -> Op.Cancel { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
+    | "review", `POST ->
+        let j = body_json req in
+        let approve =
+          match J.req "verdict" J.get_string j with
+          | "approve" -> true
+          | "request_changes" -> false
+          | v -> fail (Api_error.bad_request ~field:"verdict" ("approve or request_changes, not " ^ v))
+        in
+        Op.Review { task = id; approve }
     | _ -> fail (Api_error.not_found "no such endpoint")
   in
-  write_response t project store id (Store.apply store ~ctx ?if_match:(if_match req) op)
+  let result = Store.apply store ~ctx ?if_match:(if_match req) op in
+  let response = write_response t project store id result in
+  (* A verdict comes with a message saying it (and why), which tells the
+     owner and the task's followers. *)
+  (match (op, result) with
+  | Op.Review { approve; _ }, Ok _ -> (
+      let body = String.trim (J.default "body" J.get_string "" (body_json req)) in
+      let head = if approve then "**Approved.**" else "**Changes requested.**" in
+      match
+        Store.post store ~actor:ctx.actor ~now:(Store.now ()) (Entry.Task id) Entry.Message
+          (if body = "" then head else head ^ "\n\n" ^ body)
+      with
+      | Ok (pending, own) -> process t project (pending @ Option.to_list own)
+      | Error _ -> ())
+  | _ -> ());
+  response
 
 let log_target store pid seg =
   match seg with
@@ -633,22 +659,32 @@ let handle_project t (req : request) caller pid rest =
       let _, _, store = read () in
       json (`List (list_tasks req (Store.snapshot store)))
   | `POST, [ "tasks" ] ->
-      let p, _, store = write () in
+      let p, role, store = write () in
       let rec fresh () =
         let id = Id.generate (Random.State.make_self_init ()) in
         if State.mem (Store.snapshot store).state id then fresh () else id
       in
       let id = fresh () in
       let c = decode_body req (Request.create_of_json ~id) in
+      (* Reviewers (SPEC §3.2): the project's by default; others only from
+         its admins, so that no one picks the reviewers of their own work. *)
+      let c =
+        match c.reviewers with
+        | None -> { c with reviewers = Some (Handle.Set.of_list (Store.snapshot store).project.reviewers) }
+        | Some _ when role = Role.Admin || caller.server_admin -> c
+        | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
+      in
       write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create c))
   | `GET, [ "tasks"; id ] ->
       let _, _, store = read () in
       let snap = Store.snapshot store in
       task_response snap (task_or_404 snap (parse_id id))
   | `PATCH, [ "tasks"; id ] ->
-      let p, _, store = write () in
+      let p, role, store = write () in
       let id = parse_id id in
       let patch = decode_body req Request.patch_of_json in
+      if patch.reviewers <> None && not (role = Role.Admin || caller.server_admin) then
+        fail (Api_error.forbidden "a project admin, to change a task's reviewers");
       write_response t p store id
         (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Edit { task = id; patch }))
   | `DELETE, [ "tasks"; id ] ->

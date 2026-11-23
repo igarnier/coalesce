@@ -96,10 +96,12 @@ access, conflicting requirements, out of scope), use `ask` or post a
 `handoff`, and say so plainly; if you cannot do the task at all, post a
 `handoff` and `release` it. Cancel a subtask you created that turned out
 unnecessary, with the reason, rather than leaving it open. Never complete
-a task that is not done. Where your work goes through pull requests,
-`complete` submits it for review: the task stays yours, in progress, until
-the pull request is merged, and reviewers' comments come back to you as
-prompts; commit your fixes and call `complete` again. What concerns the whole project rather than one
+a task that is not done. When your task has reviewers, `complete`
+submits it for review: it is done once they all approve (and, with a pull
+request, once merged). It stays yours meanwhile; requests for changes and
+reviewers' comments come back to you as prompts: commit your fixes, then
+call `complete` again. When you are a task's reviewer, give your verdict
+with `review`: approve, or request changes saying what and why. What concerns the whole project rather than one
 task (e.g. an edit to a file others work on) goes on its log
 (`post_to_project`).
 <!-- end -->

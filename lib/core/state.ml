@@ -120,6 +120,7 @@ let compute_eff st =
                   match t.status with
                   | Todo | Open -> Eff.Todo
                   | In_progress -> Eff.In_progress
+                  | In_review -> Eff.In_review
                   | Done -> Eff.Done
                   | Cancelled -> Eff.Cancelled)
               | _ ->
@@ -133,7 +134,7 @@ let compute_eff st =
                           any_done := true;
                           any_started := true
                       | Eff.Cancelled -> ()
-                      | Eff.In_progress ->
+                      | Eff.In_progress | Eff.In_review ->
                           all_terminal := false;
                           any_started := true
                       | Eff.Todo -> all_terminal := false)
@@ -215,7 +216,7 @@ let prereqs st id =
              match eff st p with
              | Eff.Done -> Satisfied
              | Eff.Cancelled -> Broken
-             | Eff.Todo | Eff.In_progress -> Pending
+             | Eff.Todo | Eff.In_progress | Eff.In_review -> Pending
          in
          (p, s))
 

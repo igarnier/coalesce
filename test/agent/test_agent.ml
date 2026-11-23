@@ -1300,6 +1300,8 @@ let test_host_code () =
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop;
+  (* Its reviewer (SPEC §3.2): the project's, taken by the new task. *)
+  ignore (ok (C.set_reviewers admin "demo" [ Handle.of_string_exn "ilias" ]));
   let a = create admin "Paint the shed" ~owner:bob in
   let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
   eventually "the agent's question" (fun () -> has "begin");
@@ -1330,11 +1332,13 @@ let test_host_code () =
   sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
   sh (Printf.sprintf "cd %s && echo navy > colour && echo done > NOTES" (q dir));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
-  (* With a forge and a repository, done means merged (SPEC §10.4): the
-     agent's complete submits the task for review; it stays in progress. *)
-  let review () = Task.String_map.find_opt "review" (task admin a).task.fields in
-  eventually "in review" (fun () -> review () = Some "open");
-  Alcotest.(check string) "still in progress" "in_progress" (status admin a);
+  (* With a reviewer, the agent's complete submits the task (SPEC §3.2);
+     the host pushes this round's work and records it. *)
+  let pushed () =
+    let v = task admin a in
+    Task.String_map.find_opt "export_round" v.task.fields = Some (string_of_int v.task.round)
+  in
+  eventually "in review, pushed" (fun () -> status admin a = "in_review" && pushed ());
   let branch = "coalesce/" ^ Id.to_string a in
   eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
   let files = out (Printf.sprintf "git -C %s ls-tree --name-only refs/heads/%s" (q origin) branch) in
@@ -1370,7 +1374,7 @@ let test_host_code () =
   Fake_github.review github ~n:1 ~by:"ilias-gh" ~state:"CHANGES_REQUESTED" ~lines:[ ("colour", 1, "Darker.") ] "Not navy.";
   eventually "mirrored" (fun () -> entries_with admin a ~sub:"**Review** by ilias-gh: changes requested" <> []);
   Alcotest.(check bool) "with its line comment" true (entries_with admin a ~sub:"`colour:1`: Darker." <> []);
-  eventually "the agent's again" (fun () -> review () = Some "changes" || review () = Some "submitted" || review () = Some "open");
+  eventually "withdrawn from review, the agent's again" (fun () -> status admin a <> "in_review" || not (pushed ()));
   eventually "resumed, the feedback prompted" (fun () -> has "Feedback on your pull request" && has "Not navy");
   eventually "mirrored once" (fun () -> List.length (entries_with admin a ~sub:"**Review** by ilias-gh") = 1);
   (* The bot's own comments are not feedback. *)

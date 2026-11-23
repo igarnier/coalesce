@@ -282,6 +282,28 @@ let test_reviewers () =
   ignore (ok (C.add_principal admin ~handle:(h "carol") ~kind:Human ()));
   expect_api 400 (C.set_reviewers admin "demo" [ h "carol" ]);
   Alcotest.(check (list string)) "cleared" [] (names (ok (C.set_reviewers admin "demo" [])))
+  ;
+  (* On tasks (§3.2): a new task takes the project's; only admins choose
+     others or change them; a verdict comes with its message. *)
+  ignore (ok (C.set_reviewers admin "demo" [ h "ilias" ]));
+  let mk c title = (Option.get (ok (C.create_task c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:"x" ()))).task).task in
+  let t = mk bob_c "Shed" in
+  Alcotest.(check (list string)) "the project's" [ "ilias" ] (List.map Handle.to_string (Handle.Set.elements t.reviewers));
+  (match C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"x" ~reviewers:Handle.Set.empty ()) with
+  | Error (C.Api { status = 403; _ }) -> ()
+  | _ -> Alcotest.fail "a member chose reviewers");
+  expect_api 403 (C.edit_task bob_c "demo" t.id { Op.empty_patch with reviewers = Some Handle.Set.empty });
+  ignore (ok (C.claim bob_c "demo" t.id ~steal:false));
+  let v = Option.get (ok (C.complete bob_c "demo" t.id ~force:false ())).task in
+  Alcotest.(check string) "submitted" "in_review" (Task.status_to_string v.task.status);
+  ignore (ok (C.review admin "demo" t.id ~approve:false ~body:"Paint it first." ()));
+  let v = ok (C.task admin "demo" t.id) in
+  Alcotest.(check string) "back" "in_progress" (Task.status_to_string v.task.status);
+  Alcotest.(check bool) "the verdict's message" true
+    (List.exists
+       (fun (e : Entry.t) -> e.kind = Entry.Message && e.body = "**Changes requested.**\n\nPaint it first.")
+       (ok (C.entries admin "demo" (Entry.Task t.id))));
+  expect_api 409 (C.review bob_c "demo" t.id ~approve:true ())
 
 (* Leases and presence (§9.2): one agent host per principal; online while
    its lease is held; only the principal itself takes its lease. *)

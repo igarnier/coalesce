@@ -230,6 +230,11 @@ let claim ?etag t p id ~steal = action ?etag t p id "claim" (J.obj J.[ "steal" @
 let complete ?etag t p id ~force ?reason () =
   action ?etag t p id "complete" (J.obj J.[ "force" @: bool force; opt "reason" string reason ])
 
+(** A reviewer's verdict on a task in review (O13), with what to say. *)
+let review t p id ~approve ?(body = "") () =
+  action t p id "review"
+    (J.obj J.[ "verdict" @: string (if approve then "approve" else "request_changes"); "body" @: string body ])
+
 let reopen ?etag t p id ~reason = action ?etag t p id "reopen" (J.obj J.[ "reason" @: string reason ])
 let cancel ?etag t p id ~reason = action ?etag t p id "cancel" (J.obj J.[ "reason" @: string reason ])
 

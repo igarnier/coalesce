@@ -205,6 +205,62 @@ let test_ownership () =
   | Error (Op.Not_member _) -> ()
   | _ -> Alcotest.fail "expected Not_member"
 
+(* Review (SPEC §3.2, O7 with reviewers, O13): complete submits; a request
+   for changes sends it back; done once every reviewer approves, unless a
+   pull request is still to merge; the owner withdraws it with start. *)
+let test_review () =
+  let reviewers l = Op.Edit { task = id "a"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list l) } } in
+  let complete = Op.Complete { task = id "a"; force = false; reason = None } in
+  let review ?(approve = true) () = Op.Review { task = id "a"; approve } in
+  let st = build [ create ~owner:agent "a"; reviewers [ ilias; bob ] ] in
+  let st = apply ~actor:agent st (Op.Start (id "a")) in
+  (* Not in review: no verdict. *)
+  ignore (expect_error ~actor:ilias st (review ()));
+  let st = apply ~actor:agent st complete in
+  check_status st "a" In_review;
+  check_eff st "a" Eff.In_review;
+  Alcotest.(check int) "round 1" 1 (State.get st (id "a")).round;
+  assert_valid st;
+  (* Only reviewers. *)
+  (match expect_error ~actor:agent st (review ()) with
+  | Op.Precondition _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  (* One approval: still in review. *)
+  let st1 = apply ~actor:ilias st (review ()) in
+  check_status st1 "a" In_review;
+  (* A request for changes: back to its owner. *)
+  let back = apply ~actor:bob st1 (review ~approve:false ()) in
+  check_status back "a" In_progress;
+  (* Submitted again: a new round, earlier verdicts gone. *)
+  let again = apply ~actor:agent back complete in
+  Alcotest.(check int) "round 2" 2 (State.get again (id "a")).round;
+  Alcotest.(check int) "verdicts cleared" 0 (List.length (State.get again (id "a")).verdicts);
+  (* Both approve: done. *)
+  let done_ = apply ~actor:bob (apply ~actor:ilias again (review ())) (review ()) in
+  check_status done_ "a" Done;
+  assert_valid done_;
+  (* With a pull request to merge: approved, still in review; its owner
+     completes it (after the merge). *)
+  let pr = Op.Edit { task = id "a"; patch = { Op.empty_patch with set_fields = [ ("pr", "https://x/pull/1") ] } } in
+  let withpr = apply ~actor:bob (apply ~actor:ilias (apply ~actor:agent again pr) (review ())) (review ()) in
+  check_status withpr "a" In_review;
+  Alcotest.(check bool) "approved" true (Task.approved (State.get withpr (id "a")));
+  check_status (apply ~actor:agent withpr complete) "a" Done;
+  (* Withdrawn by its owner. *)
+  check_status (apply ~actor:agent again (Op.Start (id "a"))) "a" In_progress;
+  (* Without reviewers, complete completes. *)
+  let plain = build [ create "b" ] in
+  check_status (apply plain (Op.Complete { task = id "b"; force = false; reason = None })) "b" Done;
+  (* A submission asks its reviewers. *)
+  let events = Event.diff ~actor:(Some agent) back again in
+  Alcotest.(check bool) "review_requested to both" true
+    (List.exists
+       (fun (e : Event.t) ->
+         match e.kind with
+         | Event.Review_requested { round = 2; _ } -> Handle.Set.equal e.recipients (Handle.Set.of_list [ ilias; bob ])
+         | _ -> false)
+       events)
+
 let test_claim () =
   let claim ?(steal = false) name = Op.Claim { task = id name; steal } in
   let owner st name = Handle.to_string (State.get st (id name)).owner in
@@ -686,6 +742,7 @@ let () =
           Alcotest.test_case "complete" `Quick test_complete;
           Alcotest.test_case "ownership" `Quick test_ownership;
           Alcotest.test_case "claim" `Quick test_claim;
+          Alcotest.test_case "review" `Quick test_review;
           Alcotest.test_case "cancel subtree" `Quick test_cancel_subtree;
           Alcotest.test_case "move and delete" `Quick test_move_and_delete;
           Alcotest.test_case "no-op" `Quick test_noop ] );

@@ -25,7 +25,8 @@ type 'o t = {
   task_release : 'o;  (** O5c *)
   task_take : 'o;  (** O6, to oneself *)
   task_assign : 'o;  (** O6, to anyone *)
-  task_complete : 'o;  (** O7, forced included *)
+  task_complete : 'o;  (** O7, forced included; with reviewers, submitting for review *)
+  task_review : 'o;  (** O13: a reviewer's verdict, approve or request changes *)
   task_reopen : 'o;  (** O8 *)
   task_cancel : 'o;  (** O9 *)
   task_delete : 'o;  (** O10 *)
@@ -87,6 +88,7 @@ let to_list
       task_take;
       task_assign;
       task_complete;
+      task_review;
       task_reopen;
       task_cancel;
       task_delete;
@@ -139,6 +141,7 @@ let to_list
     ("task_take", task_take);
     ("task_assign", task_assign);
     ("task_complete", task_complete);
+    ("task_review", task_review);
     ("task_reopen", task_reopen);
     ("task_cancel", task_cancel);
     ("task_delete", task_delete);

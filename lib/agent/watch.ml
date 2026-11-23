@@ -229,7 +229,7 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
             match v.task.status with
             | Todo -> not (config.once && Id.Set.mem id !tried)
             | In_progress -> config.resume && Handle.equal v.task.owner me && not (Id.Set.mem id !tried)
-            | Done | Cancelled | Open -> false)
+            | In_review | Done | Cancelled | Open -> false)
           tasks
         |> List.stable_sort (fun (a : Task_view.t) (b : Task_view.t) ->
                match compare a.task.priority b.task.priority with 0 -> Id.compare a.task.id b.task.id | c -> c)

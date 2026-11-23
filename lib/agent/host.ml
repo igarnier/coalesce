@@ -518,17 +518,8 @@ let toolset t task =
   let on_event = function
     | Tools.Asked id -> t.log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
     | Tools.Completed id -> t.log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
-    | Tools.Submitted id -> t.log (Printf.sprintf "%s: the agent submitted it for review" (Id.to_string id))
   in
-  (* Done means merged (SPEC §10.4, Pull requests) when this host opens pull
-     requests for the project: a forge, and a repository. *)
-  let review =
-    match t.config.sandboxes with
-    | Some { forge = Some _; _ } -> (
-        match C.project t.client t.config.project with Ok { repository = Some _; _ } -> true | _ -> false)
-    | _ -> false
-  in
-  Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; review; on_event }
+  Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
 
 let register_mcp t task = Hashtbl.replace t.mcp_servers (acp_server_id task) (toolset t task)
 
@@ -1333,14 +1324,29 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       (* Its pull request (SPEC §10.4, Pull requests): after a push, the
          open one for the branch, or a new one; the task's field [pr] says
          which. *)
-      (* A task submitted for review (field [review], SPEC §10.4): where it
-         is now. *)
-      let submitted (v : Task_view.t) = Task.String_map.find_opt "review" v.task.fields = Some "submitted" in
+      (* A task in review (SPEC §3.2) whose current round's work this host
+         has not pushed yet (its field [export_round]). *)
+      let submitted (v : Task_view.t) =
+        v.task.status = Task.In_review
+        && Task.String_map.find_opt "export_round" v.task.fields <> Some (string_of_int v.task.round)
+      in
+      (* This round pushed ([open]), or not ([failed]): then the task is
+         withdrawn from review, back to its agent, which is told. *)
       let set_review (v : Task_view.t) value =
-        if submitted v then
+        if submitted v then begin
           ignore
-            (errors t "review field"
-               (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ ("review", value) ] }))
+            (errors t "export_round field"
+               (C.edit_task client config.project v.task.id
+                  { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round) ] }));
+          if value = "failed" then begin
+            ignore (errors t "withdraw from review" (C.start client config.project v.task.id));
+            Hashtbl.replace t.feedback v.task.id
+              "Your submission for review could not be pushed: see the latest note on your task. Fix it (commit, \
+               never rewrite what was submitted), then call complete again.";
+            Hashtbl.replace t.pending_resume v.task.id v;
+            wake_retry t
+          end
+        end
       in
       let pull_request (c : Code.t) (v : Task_view.t) ~branch =
         let module F = Coalesce_forge.Forge in
@@ -1552,8 +1558,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 Id.Map.iter
                   (fun id (v : Task_view.t) ->
                     let field k = Task.String_map.find_opt k v.task.fields in
-                    match (field "review", Option.bind (field "pr") pr_number) with
-                    | Some ("open" | "changes"), Some n when Handle.equal v.task.owner me.handle && v.leaf -> (
+                    match (v.task.status, Option.bind (field "pr") pr_number) with
+                    | (Task.In_review | Task.In_progress), Some n when Handle.equal v.task.owner me.handle && v.leaf -> (
                         match Result.bind (f.get_change n) f.events with
                         | Error e -> log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Coalesce_forge.Forge.error_to_string e))
                         | Ok events -> (
@@ -1575,11 +1581,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                               fresh;
                             let todo = List.filter actionable fresh in
                             if todo <> [] then (
-                              if field "review" <> Some "changes" then
-                                ignore
-                                  (errors t "review field"
-                                     (C.edit_task client config.project id
-                                        { Op.empty_patch with set_fields = [ ("review", "changes") ] }));
+                              (* Back to its agent: withdrawn from review. *)
+                              if v.task.status = Task.In_review then
+                                ignore (errors t "withdraw from review" (C.start client config.project id));
                               let text =
                                 Printf.sprintf
                                   "Feedback on your pull request %s:\n\n%s\n\nAddress it: commit your fixes on your branch, then \
@@ -1598,16 +1602,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                                   (* Its session reopens once the sandbox runs again. *)
                                   Hashtbl.replace t.pending_resume id v;
                                   t.poke ();
-                                  wake_retry t)
-                            else if field "review" = Some "changes" && not (Hashtbl.mem t.fed id || Hashtbl.mem t.feedback id)
-                            then (
-                              (* Feedback an earlier run of the host saw: a reminder. *)
-                              Hashtbl.replace t.pending_resume id v;
-                              Hashtbl.replace t.feedback id
-                                (Printf.sprintf
-                                   "Your pull request %s has review feedback to address: the entries marked Review or \
-                                    Comment on your task since you last submitted it. Commit your fixes, then call complete."
-                                   (Option.value (field "pr") ~default:"")))))
+                                  wake_retry t)))
                     | _ -> ())
                   (views ()))
         | _ -> ()

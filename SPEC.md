@@ -105,18 +105,22 @@ Principals belong to the server, not to a project. A principal has:
 | `close_reason` | string | iff cancelled, or completed with force | user | |
 | `cancelled_via` | task id | no | server | Set on descendants that were cancelled because an ancestor was cancelled. |
 | `forced_over` | set of task ids | no | server | Prerequisites that were unsatisfied when the task was force-completed. |
+| `reviewers` | set of principal handles | no | project admins | Who must approve the task's work before it is done (*Review*, §3.2). A new task takes the project's `reviewers` setting (§10.4) unless a project admin gives others; only project admins change them, never through the owner alone. |
+| `verdicts` | list of `{reviewer, approve: bool, at}` | no | server (via O13) | The reviewers' verdicts in the current round, one per reviewer at most. Stored as `[[verdicts]]` tables. |
+| `round` | natural number | no | server (via O7) | How many times the task was submitted for review. Absent: 0. |
 | `waiting` | `{on: set of handles (non-empty), by: handle, since: timestamp, turn: on\|by, choices: list of strings}` | no | server (via entries) | The open question on the task (§5.1): asked by `by` at `since`, of `on`, offering `choices`; `turn` says whether it waits on `on` (`on`) or on its asker (`by`, after a reply). Stored as `waiting_on`, `waiting_by`, `waiting_since`, `waiting_turn` (absent: `on`), `waiting_choices`. The JSON adds `waiting_for`, the principals whose turn it is. Information only: it does not affect readiness. |
 
 Timestamps are UTC, RFC 3339.
 
 ### 3.2 Stored status
 
-- **Leaf:** `todo | in_progress | done | cancelled`.
+- **Leaf:** `todo | in_progress | in_review | done | cancelled`.
 - **Internal task:** `open | cancelled`. An internal task's completion is never stored; it is derived (§3.3).
 
 When the shape of the tree changes, stored statuses convert as follows:
 - **A leaf gains its first child:**
   - from `todo` or `in_progress`, it becomes `open`;
+  - from `in_review`, the operation is rejected;
   - from `done` or `cancelled`, the operation is rejected. A `done` leaf must be reopened first.
 - **An internal task loses its last child:**
   - from `open`, it becomes `todo`;
@@ -132,7 +136,25 @@ When the shape of the tree changes, stored statuses convert as follows:
    - at least one `in_progress` or `done` → `in_progress`;
    - otherwise → `todo`.
 
+An internal task counts an `in_review` child like an `in_progress` one.
 `done` and `cancelled` are **terminal**. Effective status is never written to the store.
+
+#### Review
+
+A task with `reviewers` is done only once they all approve its work:
+- **Submitting:** its owner's `complete` (O7) moves it to `in_review` and
+  starts a new round (`round` + 1, `verdicts` cleared): approvals are of
+  what was submitted. Each reviewer is notified (`review_requested`), and
+  the task shows on their Waiting page until they give a verdict.
+- **Verdicts** (O13): a reviewer approves, or requests changes, which sends
+  the task back to `in_progress`, to its owner. Each verdict comes with a
+  `message` saying it (and why), which notifies the owner.
+- **Done** once every reviewer's latest verdict in the round approves. A task
+  with a pull request (field `pr`, §10.4) then waits for its merge: its
+  owner (the agent host) completes it once merged (O7 from `in_review` with
+  every approval).
+- **Withdrawing:** the owner's `start` (O5) takes it back to `in_progress`.
+- `in_review` is not terminal: dependents keep waiting.
 
 ### 3.4 Effective prerequisites and readiness
 
@@ -203,11 +225,12 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O2 edit**(id, patch) | The patch touches only `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields`. | Fields updated. |
 | **O3 move**(id, parent \| root) | The new parent is not effectively cancelled and is not a `done` leaf. | `parent` changes. The old and new parents convert per §3.2. |
 | **O4 dep_add**(x, y) / **dep_rm**(x, y) | For `dep_add`: `eff(x)` is not terminal. | `depends_on(x)` updated. |
-| **O5 start**(id) | Leaf, status `todo`. Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
+| **O5 start**(id) | Leaf, status `todo`, or `in_review` (withdrawing it). Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
 | **O5b claim**(id, steal?) | Leaf, status `todo` or `in_progress`. Actor is a project member. If the task is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := actor` and status `in_progress`, in one revision: `take` then `start` as a single operation. Readiness is not required. A no-op if the actor already has it in progress. Of several concurrent claims of a `todo` task, exactly one succeeds; the others fail with `steal_required` (§8.2). |
 | **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, for example after a dispatched command failed (§10.3), so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
-| **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Becomes `done`. Sets `closed_*`. With `force`, records the unsatisfied prerequisites in `forced_over`. |
+| **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`, and with `force` records the unsatisfied prerequisites in `forced_over`. Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2). |
+| **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `pr` field. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
@@ -340,6 +363,7 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `task_edited` | `title`, `description`, `acceptance`, `priority`, `due` or `labels` change | Owner, watchers. Field `fields`: the changed field names, comma-separated |
 | `task_ready` | A task that existed in the previous revision is now a ready leaf and was not one before (unblocked, reopened, or lost its last child). Creating a task never triggers it. | Owner, watchers |
 | `owner_changed` | `owner` changes, or a task is created with an owner | New owner and previous owner (if any) |
+| `review_requested` | a task enters `in_review`, or a new round of it starts | Its reviewers |
 | `message_posted` | A `message` or `question` entry is posted on a task, or by an agent on the project log | Owner and watchers of the task, watchers of its ancestors (watching a task follows the conversation of its whole subtree), and the author's sponsor if the author is an agent; except those mentioned (they get `mentioned`) |
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
 | `replied` | A reply to the task's open question passes the turn back to its asker; the question is still open and nothing is decided (§5.1) | The asker. Field `author`: who replied |
@@ -806,6 +830,7 @@ page, served from the same origin (*Web UI* below):
 | `POST /api/v1/projects/{p}/tasks/{id}/complete` | member | `{force, reason}` | write result (O7) |
 | `POST /api/v1/projects/{p}/tasks/{id}/reopen` | member | `{reason}` | write result (O8) |
 | `POST /api/v1/projects/{p}/tasks/{id}/cancel` | member | `{reason}` | write result (O9) |
+| `POST /api/v1/projects/{p}/tasks/{id}/review` | member (a reviewer) | `{verdict: approve\|request_changes, body?}` | write result (O13); then posts the verdict's message |
 | `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB) | context bundle (§5.3): `{task, ancestors: [Task], prerequisites: [Task], dependents: [Task], children: [Task], timeline: [Timeline item], artifacts: [{path, content?}]}` |
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
 | **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
@@ -921,6 +946,7 @@ coalesce task move T (--parent T | --root)
 coalesce task take T [--steal] | assign T HANDLE [--steal] | start T | release T
 coalesce task claim T [--steal]                            # take and start in one operation (O5b)
 coalesce task done T [--force --reason R] | reopen T --reason R | cancel T --reason R | delete T
+coalesce task review T --approve|--request-changes [--body TEXT]
 coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
 coalesce ready [--owner H | --all]                         # ready leaves, yours by default
 coalesce waiting [--for H] [--all-projects]                # open questions whose turn is yours (§5.1)
@@ -969,7 +995,7 @@ server. After signing in, the page shows the route it was opened on.
 | `#/` | the caller's projects: each with the caller's role, its open tasks, the questions waiting on the caller there, and links to its tree, ready tasks and settings; server admins create a project there (id and name; the id checked before sending, the server's error shown as is) and land in its tree. A revision of a project the page does not know (one just created, or that the caller was just added to) makes it fetch the project list again |
 | `#/me` | the caller, linked from their handle in the header: how they are signed in, their GitHub login (set there), and for a human, setting their password (the current one required from a web session, not with a token: a first password, or a forgotten one) |
 | `#/p/{p}` | the task tree of project `p`. Siblings follow the dependencies: when a task in one sibling's subtree depends on a task in another's, that other comes first (each dependency orders the two children of the tasks' deepest common ancestor that contain them), so that reading top-down follows a feasible schedule; otherwise, and within a cycle, the server's order (priority, then id), the earliest task free to come next first. A task in progress by an agent whose host is not running (§9.2, *Leases and presence*; fetched at sign-in and every 30 seconds) shows its owner as "offline", and so does its page, so that taking it over is an informed decision |
-| `#/p/{p}/tasks/{id}` | a task page. Besides its actions (start, claim, assign, complete, reopen, cancel…), it edits the task (title, description, priority, labels, due, acceptance, links as `REL TARGET` lines, custom fields as `KEY=VALUE` lines, watchers), watches or unwatches it for the caller, moves it (a new parent by id or prefix, or the root), deletes it (a leaf nothing depends on, after a confirmation; then the tree), adds and removes direct prerequisites (by id or unique prefix; inherited ones are removed on their ancestor), and uploads, downloads and removes its artifacts |
+| `#/p/{p}/tasks/{id}` | a task page. Besides its actions (start, claim, assign, complete, reopen, cancel…; with reviewers, "Submit for review", and for its reviewers once in review, Approve and Request changes…, which asks what to change; its owner withdraws it), it edits the task (title, description, priority, labels, due, acceptance, links as `REL TARGET` lines, custom fields as `KEY=VALUE` lines, watchers), watches or unwatches it for the caller, moves it (a new parent by id or prefix, or the root), deletes it (a leaf nothing depends on, after a confirmation; then the tree), adds and removes direct prerequisites (by id or unique prefix; inherited ones are removed on their ancestor), and uploads, downloads and removes its artifacts |
 | `#/p/{p}/log` | the project's own log (entries on the project, not a task: e.g. the agent hosts' sandbox reports), latest first, with a composer (message, note or decision); linked from the header as "Log" |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
@@ -1263,7 +1289,7 @@ in sandboxes*), and then this command is not needed.
     included, not in review;
   - *suspended* while some member's open question (§5.1) waits on someone
     other than the caller, or, when nothing is workable, while some member
-    is in review (field `review` = `open`: *Pull requests*), even with its
+    is `in_review` with its round pushed (*Pull requests*), even with its
     session open;
   - *absent* when nothing in it is workable.
 
@@ -1516,23 +1542,20 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   admins with `PATCH /api/v1/projects/P` `{"reviewers": [...]}`, `coalesce
   project set --reviewers H1,H2|--no-reviewers`, or the web Settings page.
   They are asked to review every pull request (below).
-- **Done means merged** (a8x8dbhw). When the host opens pull requests for
-  the project (a forge, and a repository), the toolset's `complete` on a
-  leaf submits it for review instead of completing it: the task's field
-  `review` becomes `submitted`, the task stays the agent's and in
-  progress, and the agent's turn ends. After the turn, the host exports
-  and pushes it as above (each submission again, so that fixes reach the
-  pull request), opens or finds its pull request, and sets `review` to
-  `open`; any failure sets it to `failed`, with a note, and the agent
-  submits again. While a workstream's member is in review and no turn
-  runs, its sandbox is suspended (*Desired state*), its session kept. The
-  host completes the task once its pull request is merged (5znzzjq8).
-  Humans' own tasks, and a toolset without pull requests (`coalesce mcp`),
-  complete as before.
+- **In review** (a8x8dbhw, d5dp01pc). A task with reviewers goes to
+  `in_review` on its agent's `complete` (*Review*, §3.2). After the turn,
+  the host exports and pushes its work as above, once per round (its field
+  `export_round` records the round pushed), and opens or finds its pull
+  request. A failure is said in a note; the host then withdraws the task
+  from review (O5) and tells its agent. While a workstream's member is in
+  review, pushed, and no turn runs, its sandbox is suspended (*Desired
+  state*), its session kept. Once every reviewer approves, the task waits
+  for its merge (5znzzjq8). A task without reviewers completes, and its
+  work is pushed once, as before.
 
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
-  at the pull request of each of its principal's tasks in review (field
-  `review` = `open` or `changes`, its `pr`): its reviews (with their line
+  at the pull request (field `pr`) of each of its principal's tasks
+  `in_review` or `in_progress`: its reviews (with their line
   comments), line comments outside reviews, and comments, oldest first
   (conditional requests: an unchanged answer costs no rate limit).
   - Each new one is mirrored on the task as a note (`**Review** by LOGIN:
@@ -1541,11 +1564,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     is the record of what was seen, across restarts. The forge account the
     host uses is not mirrored (its own comments).
   - A review asking for changes or commenting, or a comment, makes the task
-    the agent's to work on again (`review` = `changes`: its sandbox
-    resumes) and reaches its session as a prompt (the feedback, then: commit
-    the fixes, call `complete`). Without a live session, the prompt waits
-    and the session is reopened as soon as its sandbox runs; after a restart
-    of the host, a task left in `changes` gets a reminder instead.
+    the agent's to work on again (withdrawn from review if it was: its
+    sandbox resumes) and reaches its session as a prompt (the feedback,
+    then: commit the fixes, call `complete`). Without a live session, the
+    prompt waits and the session is reopened as soon as its sandbox runs.
   - Approvals and dismissals are mirrored only. Merging, and a pull request
     closed without merging, come with 5znzzjq8; asking reviews again after
     fixes, with the reviewers (7hdvh66n).
@@ -1601,7 +1623,8 @@ Which era a transport serves:
   | `create_subtask` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller |
   | `claim` | `task?` | takes the task and starts it (O5b claim: it becomes the caller's, in progress), in the toolset's scope; a task with subtasks, which has no status of its own, is taken (O6) instead, the answer saying to claim a subtask |
   | `create_task` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller: at the project's root without `parent`, which only a toolset with no task of its own allows (`coalesce mcp` without `--task`); with one, only in its subtree |
-  | `complete` | `task?`, `force?`, `reason?` | O7; with pull requests (§10.4), submits a leaf for review instead (field `review`) |
+  | `complete` | `task?`, `force?`, `reason?` | O7: with reviewers, submits it for review (§3.2) |
+  | `review` | `task`, `verdict` (approve, request_changes), `body?` | O13, on any task the caller reviews (not confined to the scope) |
   | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?`, `links?` (`REL:TARGET`), `set_fields?` (`KEY=VALUE`), `unset_fields?`, `watchers?` | O2 |
   | `move` | `task`, `parent` | O3, both in the toolset's scope; not the scope task itself |
   | `release` | `task?` | O5c: gives the task back (todo) |

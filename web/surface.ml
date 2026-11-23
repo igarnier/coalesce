@@ -83,6 +83,10 @@ let surface : offer Operations.offer Operations.t =
           [ tm Task_page.Ask_assign; tm (Task_page.Assign_pick (Handle.to_string e.agent)); tm Task_page.Assign_confirm ])
         (action "assign");
     task_complete = offered "a task's Done button (forced: with a reason)" on_task (act Task_page.Done) (action "complete");
+    task_review =
+      offered "a task in review: Approve, Request changes… (for its reviewers)" on_task
+        (fun _ -> [ tm (Task_page.Ask_reason Request_changes); tm (Task_page.Reason_input "Darker."); tm Task_page.Reason_confirm ])
+        (action "review");
     task_reopen =
       offered "a done task's Reopen… prompt" on_task
         (fun _ -> [ tm (Task_page.Ask_reason Reopen); tm (Task_page.Reason_input "Not finished."); tm Task_page.Reason_confirm ])

@@ -20,6 +20,7 @@ A surface that doesn't address an operation fails to compile.
 | `task_take` | `task take` | a task's Take button | via task_claim |
 | `task_assign` | `task assign` | a task's Assign… prompt | withheld: a human operation: giving work to someone else is the sponsor's call (an agent hands off with release) |
 | `task_complete` | `task done` | a task's Done button (forced: with a reason) | `complete` |
+| `task_review` | `task review` | a task in review: Approve, Request changes… (for its reviewers) | `review` |
 | `task_reopen` | `task reopen` | a done task's Reopen… prompt | withheld: a human operation: reopening done work is a review decision |
 | `task_cancel` | `task cancel` | a task's Cancel… prompt | `cancel` |
 | `task_delete` | `task delete` | a leaf's Delete… button, nothing depending on it | withheld: a human operation: deleting erases history; agents cancel instead |

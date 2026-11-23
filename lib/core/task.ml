@@ -3,13 +3,15 @@
 module String_set = Set.Make (String)
 module String_map = Map.Make (String)
 
-(** Stored status. Leaves use [Todo | In_progress | Done | Cancelled];
-    internal tasks use [Open | Cancelled] (invariant I5). *)
-type status = Todo | In_progress | Done | Cancelled | Open
+(** Stored status. Leaves use [Todo | In_progress | In_review | Done |
+    Cancelled]; internal tasks use [Open | Cancelled] (invariant I5).
+    [In_review]: submitted, waiting on its reviewers (SPEC §3.2). *)
+type status = Todo | In_progress | In_review | Done | Cancelled | Open
 
 let status_to_string = function
   | Todo -> "todo"
   | In_progress -> "in_progress"
+  | In_review -> "in_review"
   | Done -> "done"
   | Cancelled -> "cancelled"
   | Open -> "open"
@@ -17,12 +19,13 @@ let status_to_string = function
 let status_of_string = function
   | "todo" -> Ok Todo
   | "in_progress" -> Ok In_progress
+  | "in_review" -> Ok In_review
   | "done" -> Ok Done
   | "cancelled" -> Ok Cancelled
   | "open" -> Ok Open
   | s -> Error (Printf.sprintf "invalid status %S" s)
 
-let is_closed_status = function Done | Cancelled -> true | Todo | In_progress | Open -> false
+let is_closed_status = function Done | Cancelled -> true | Todo | In_progress | In_review | Open -> false
 
 type priority = P0 | P1 | P2 | P3
 
@@ -71,6 +74,11 @@ type waiting = { on : Handle.Set.t; by : Handle.t; since : Timestamp.t; turn : t
 (** The principals whose turn it is. *)
 let waiting_for w = match w.turn with On -> w.on | By -> Handle.Set.singleton w.by
 
+(** A reviewer's verdict in the current round (SPEC §3.2, review). *)
+type verdict = { reviewer : Handle.t; approve : bool; at : Timestamp.t }
+
+let equal_verdict a b = Handle.equal a.reviewer b.reviewer && a.approve = b.approve && Timestamp.equal a.at b.at
+
 let turn_to_string = function On -> "on" | By -> "by"
 let turn_of_string = function "on" -> Ok On | "by" -> Ok By | s -> Error (Printf.sprintf "invalid turn %S" s)
 
@@ -96,17 +104,31 @@ type t = {
   cancelled_via : Id.t option;
   forced_over : Id.Set.t;
   waiting : waiting option;
+  reviewers : Handle.Set.t;  (** with reviewers, done once they all approve *)
+  verdicts : verdict list;  (** of the current round: one per reviewer at most *)
+  round : int;  (** submissions for review so far *)
 }
+
+(** Every reviewer approves in the current round. *)
+let approved t =
+  (not (Handle.Set.is_empty t.reviewers))
+  && Handle.Set.for_all (fun h -> List.exists (fun v -> Handle.equal v.reviewer h && v.approve) t.verdicts) t.reviewers
+
+(** The reviewers who have no verdict in the current round. *)
+let awaiting_review t =
+  if t.status <> In_review then Handle.Set.empty
+  else Handle.Set.filter (fun h -> not (List.exists (fun v -> Handle.equal v.reviewer h) t.verdicts)) t.reviewers
 
 let make ~id ~title ~description ~owner ~created_at ~created_by ?parent
     ?(depends_on = Id.Set.empty) ?(status = Todo) ?(priority = default_priority)
     ?(labels = String_set.empty) ?due ?(links = []) ?acceptance
     ?(watchers = Handle.Set.empty) ?(fields = String_map.empty) ?closed
-    ?close_reason ?cancelled_via ?(forced_over = Id.Set.empty) ?waiting () =
+    ?close_reason ?cancelled_via ?(forced_over = Id.Set.empty) ?waiting
+    ?(reviewers = Handle.Set.empty) ?(verdicts = []) ?(round = 0) () =
   {
     id; title; description; owner; parent; depends_on; status; priority; labels;
     due; links; acceptance; watchers; fields; created_at; created_by; closed;
-    close_reason; cancelled_via; forced_over; waiting;
+    close_reason; cancelled_via; forced_over; waiting; reviewers; verdicts; round;
   }
 
 let is_label_char = function
@@ -127,7 +149,7 @@ let equal_link (a : link) (b : link) = a.rel = b.rel && String.equal a.target b.
 let equal_closure a b =
   match (a, b) with
   | None, None -> true
-  | Some a, Some b -> Timestamp.equal a.at b.at && Handle.equal a.by b.by
+  | Some (a : closure), Some (b : closure) -> Timestamp.equal a.at b.at && Handle.equal a.by b.by
   | _ -> false
 
 let equal_waiting a b =
@@ -158,3 +180,6 @@ let equal (a : t) (b : t) =
   && Option.equal Id.equal a.cancelled_via b.cancelled_via
   && Id.Set.equal a.forced_over b.forced_over
   && equal_waiting a.waiting b.waiting
+  && Handle.Set.equal a.reviewers b.reviewers
+  && List.equal equal_verdict a.verdicts b.verdicts
+  && a.round = b.round

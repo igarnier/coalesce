@@ -163,7 +163,7 @@ let test_more_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Build the shed" ~owner:bob in
   let outside = create admin "Mow the lawn" in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; review = false; on_event = ignore } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = ignore } in
   Alcotest.(check (list string)) "the surface is consistent" [] (Operations.check (Tools.surface cfg));
   let server = Tools.server cfg in
   let call name args = (List.find (fun (t : Mcp.tool) -> t.name = name) server.tools).call (Yojson.Safe.from_string args) in
@@ -220,26 +220,36 @@ let test_more_tools () =
   Alcotest.(check bool) "read back" true (contains (expect_ok "project_log" "{}") "Editing SPEC.md");
   expect_error "post_to_project" {|{"kind":"question","body":"?"}|} "not note, decision or message"
   ;
-  (* Done means merged (review): complete submits a leaf for review; it
-     stays in progress, and the host is told. *)
-  let events = ref [] in
-  let reviewed = Tools.server { cfg with review = true; on_event = (fun e -> events := e :: !events) } in
+  (* Review (SPEC §3.2): with a reviewer, complete submits the task; the
+     reviewer's verdict, through its own tool, decides. *)
+  let ilias = Handle.of_string_exn "ilias" in
+  ignore (ok (C.edit_task admin "demo" door { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) }));
   ignore (expect_ok "claim" (Printf.sprintf {|{"task":"%s"}|} (s door)));
-  let r =
-    (List.find (fun (t : Mcp.tool) -> t.name = "complete") reviewed.tools).call
-      (Yojson.Safe.from_string (Printf.sprintf {|{"task":"%s"}|} (s door)))
-  in
-  Alcotest.(check bool) ("submitted: " ^ r.text) true ((not r.is_error) && contains r.text "submitted for review");
-  Alcotest.(check (option string)) "review field" (Some "submitted") (Task.String_map.find_opt "review" (view door).task.fields);
-  Alcotest.(check string) "still in progress" "in_progress" (Eff.to_string (view door).effective_status);
-  Alcotest.(check bool) "the host told" true (List.mem (Tools.Submitted door) !events)
+  let r = call "complete" (Printf.sprintf {|{"task":"%s"}|} (s door)) in
+  Alcotest.(check bool) ("submitted: " ^ r.text) true ((not r.is_error) && contains r.text "submitted for review (ilias)");
+  Alcotest.(check string) "in review" "in_review" (Eff.to_string (view door).effective_status);
+  (* Its reviewers are not the owner's to change. *)
+  (match C.edit_task bob_c "demo" door { Op.empty_patch with reviewers = Some Handle.Set.empty } with
+  | Error (C.Api { status = 403; _ }) -> ()
+  | _ -> Alcotest.fail "the owner changed its reviewers");
+  (* The other way round: bob reviews a task of ilias's, outside his subtree. *)
+  let fence = create admin "Paint the fence" in
+  ignore (ok (C.edit_task admin "demo" fence { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) }));
+  ignore (ok (C.claim admin "demo" fence ~steal:false));
+  ignore (ok (C.complete admin "demo" fence ~force:false ()));
+  ignore (expect_ok "review" (Printf.sprintf {|{"task":"%s","verdict":"approve","body":"Even coat."}|} (s fence)));
+  Alcotest.(check string) "approved: done" "done" (Eff.to_string (view fence).effective_status);
+  Alcotest.(check bool) "said on it" true
+    (List.exists (fun (e : Entry.t) -> contains e.body "**Approved.**" && contains e.body "Even coat.")
+       (ok (C.entries admin "demo" (Entry.Task fence))));
+  expect_error "review" (Printf.sprintf {|{"task":"%s","verdict":"approve"}|} (s door)) "not a reviewer"
 
 let test_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Paint the house" ~owner:bob in
   let outside = create admin "Mow the lawn" in
   let events = ref [] in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; review = false; on_event = (fun e -> events := e :: !events) } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = (fun e -> events := e :: !events) } in
   let server = Tools.server cfg in
   let call name args =
     let tool = List.find (fun (t : Mcp.tool) -> t.name = name) server.tools in
@@ -258,7 +268,7 @@ let test_tools () =
   (* The schemas. *)
   Alcotest.(check (list string)) "tools"
     [
-      "create_subtask"; "create_task"; "edit"; "move"; "add_dependency"; "remove_dependency"; "claim"; "release"; "complete";
+      "create_subtask"; "create_task"; "edit"; "move"; "add_dependency"; "remove_dependency"; "claim"; "release"; "complete"; "review";
       "cancel"; "context"; "list"; "post"; "ask"; "resolve"; "project_log"; "post_to_project"; "put_artifact";
       "get_artifact"; "list_artifacts"; "remove_artifact";
     ]

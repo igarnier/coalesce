@@ -17,6 +17,9 @@ type kind =
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
   | Message_posted of { target : Entry.target; author : Handle.t }
   | Mentioned of { target : Entry.target; author : Handle.t }
+  | Review_requested of { task : Id.t; round : int }
+      (** [task] was submitted for review, round [round]. Verdicts come with a
+          message (the review route posts it), which tells the owner. *)
 
 type t = { kind : kind; recipients : Handle.Set.t }
 
@@ -33,6 +36,7 @@ let kind_name = function
   | Owner_changed _ -> "owner_changed"
   | Message_posted _ -> "message_posted"
   | Mentioned _ -> "mentioned"
+  | Review_requested _ -> "review_requested"
 
 let pp_target ppf = function
   | Entry.Task id -> Id.pp ppf id
@@ -62,6 +66,7 @@ let pp_kind ppf k =
       f "%a: owner changed from %a to %a" Id.pp task Handle.pp p Handle.pp owner
   | Message_posted { target; author } -> f "%a: message from %a" pp_target target Handle.pp author
   | Mentioned { target; author } -> f "%a: %a mentioned you" pp_target target Handle.pp author
+  | Review_requested { task; round } -> f "%a: your review is requested (round %d)" Id.pp task round
 
 let pp ppf e =
   Format.fprintf ppf "%a -> %a" pp_kind e.kind
@@ -180,6 +185,11 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
               None entries
           in
           emit (Closed { task = id; by = actor; choice }) (Handle.Set.singleton w.by)
+      | _ -> ());
+      (* Review (SPEC §3.2): a submission asks its reviewers. *)
+      (match old_task with
+      | Some o when t.status = Task.In_review && (o.status <> Task.In_review || o.round <> t.round) ->
+          emit (Review_requested { task = id; round = t.round }) t.reviewers
       | _ -> ());
       (* Readiness. A newly created task does not trigger task_ready. *)
       (match (old_task, readiness after id) with
