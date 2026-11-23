@@ -291,7 +291,13 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
     | [] -> Error (0, "cannot resolve " ^ host)
     | addr :: _ ->
         let raw = Eio.Net.connect ~sw net addr in
-        let release () = try Eio.Flow.close raw with _ -> () in
+        (* Shut down first: Eio defers closing a descriptor another fiber
+           is reading (the pump, waiting on a peer that may never answer a
+           close frame); a shutdown ends that read at once. *)
+        let release () =
+          (try Eio.Flow.shutdown raw `All with _ -> ());
+          try Eio.Flow.close raw with _ -> ()
+        in
         (* Whatever fails from here, the connection is closed (no
            descriptor left per failed handshake). *)
         match
