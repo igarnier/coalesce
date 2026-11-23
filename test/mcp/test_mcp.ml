@@ -335,6 +335,9 @@ let test_tools () =
   Alcotest.(check bool) "instructions: the link format, with the server's URL" true
     (contains instructions (String.sub (url child) 0 (String.length (url child) - 8) ^ "<id>")
     && contains instructions "markdown link");
+  Alcotest.(check bool) "instructions: questions on the board, one per task" true
+    (contains instructions "ask it with the ask tool, on the task it concerns"
+    && contains instructions "asking again replaces it");
   (* Artifacts: attached in the subtree, read anywhere. *)
   Alcotest.(check bool) "none yet" true (contains (expect_ok "list_artifacts" "{}") "No files");
   ignore (expect_ok "put_artifact" {|{"path":"notes/plan.md","content":"# Plan\n\nRed door."}|});

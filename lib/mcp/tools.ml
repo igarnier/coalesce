@@ -697,7 +697,11 @@ let instructions cfg =
      the web UI: %s, with the task's id. When you mention a task to a person anywhere but on the board (in your \
      replies, in a terminal), write it as a markdown link to that page, e.g. %s, with its title when that helps: a \
      bare id cannot be clicked. In posts on the board, a bare id is enough, since the web UI links ids itself. Tool \
-     results give each task as such a link."
+     results give each task as such a link.\n\n\
+     When a decision or an answer is someone else's to give, ask it with the ask tool, on the task it concerns, rather \
+     than only in your conversation: a question asked elsewhere is easily lost, while the board notifies them and \
+     shows who is waiting on whom. A task holds one open question at a time, and asking again replaces it: put several \
+     decisions in one question, numbered, with the options you see and your recommendation."
     cfg.project
     (C.task_url cfg.client cfg.project example |> fun u -> String.sub u 0 (String.length u - 8) ^ "<id>")
     (link cfg example)

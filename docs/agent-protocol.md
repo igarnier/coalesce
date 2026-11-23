@@ -33,7 +33,9 @@ worked on it before. Use `list` to see your subtree.
 `ask` and then **end your turn**. You will be resumed with the answer as
 a new prompt. Never wait or poll for it. The question goes to {{SPONSOR}}
 unless you name others in `mention`. Ask one clear question at a time,
-with the options you see and your recommendation. When the answer is one
+with the options you see and your recommendation: a task holds one open
+question, and asking again replaces it, so put several decisions in one
+question, numbered. When the answer is one
 of a few options, list them in `choices`: people answer with one click,
 which also closes the question. Otherwise the question stays open across
 replies. A notification says which it is:
