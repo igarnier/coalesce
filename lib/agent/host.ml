@@ -277,6 +277,25 @@ let stale_timeout = 1800.
 (* The retry loop, now (or as soon as it is done with its current round). *)
 let wake_retry t = Delivery.wake_retry t.delivery
 
+let enqueue s item = Eio.Stream.add s.queue item
+
+(* Feedback for a task's agent (review feedback, a failed push, a merge
+   conflict, a moved head): to its live session at once; otherwise kept
+   (added to what waits) until its session is resumed for it, which is
+   asked for (its sandbox resumed, the retry loop woken). One way for all,
+   as coalesce-a2 asked (it was four copies, slightly different). *)
+let give_feedback t (v : Task_view.t) text =
+  let id = v.task.id in
+  match Sessions.find t.sessions id with
+  | Some s when s.link.alive ->
+      Hashtbl.replace t.fed id ();
+      enqueue s { text; acks = []; close = false }
+  | _ ->
+      Hashtbl.replace t.feedback id (match Hashtbl.find_opt t.feedback id with Some earlier -> earlier ^ "\n\n" ^ text | None -> text);
+      Hashtbl.replace t.pending_resume id v;
+      t.poke ();
+      wake_retry t
+
 (* A session given up (its agent gone, or its fiber failed): what it held
    (the turn in progress, [queued], whatever else is queued) is held, to be
    handled again; the session is forgotten; the retry loop resumes the
@@ -400,7 +419,6 @@ let run_session t s =
       end
       else loop ()
 
-let enqueue s item = Eio.Stream.add s.queue item
 
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
@@ -1391,194 +1409,27 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
          which. *)
       (* A task in review (SPEC §3.2) whose current round's work this host
          has not pushed yet (its field [export_round]). *)
-      let submitted (v : Task_view.t) =
-        v.task.status = Task.In_review
-        && Task.String_map.find_opt Task.Host.export_round v.task.fields <> Some (string_of_int v.task.round)
+      (* The exports (Exporter), over their context. *)
+      let ex : Exporter.ctx =
+        {
+          client;
+          project = config.project;
+          server;
+          me = me.handle;
+          control = sb.control;
+          fs = (fs :> Eio.Fs.dir_ty Eio.Path.t);
+          clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+          forge = sb.forge;
+          code = get_code;
+          labels;
+          views;
+          feedback = (fun v text -> give_feedback t v text);
+          log;
+          exporting = Hashtbl.create 4;
+        }
       in
-      (* This round pushed ([open]), or not ([failed]): then the task is
-         withdrawn from review, back to its agent, which is told. *)
-      let set_review (v : Task_view.t) value =
-        if submitted v then begin
-          (* Withdrawn only if, read again now (before this marks it), its
-             round is still not pushed: a stale view must not undo a push
-             that happened meanwhile. *)
-          (* A failure that can't be checked marks nothing: the round stays
-             unpushed, and the loop tries again. *)
-          match
-            if value <> "failed" then Ok false
-            else
-              Result.map
-                (fun (v' : Task_view.t) -> v'.task.status = Task.In_review && v'.task.round = v.task.round && submitted v')
-                (C.task client config.project v.task.id)
-          with
-          | Error _ -> ()
-          | Ok unpushed ->
-          ignore
-            (errors t "export_round field"
-               (C.edit_task client config.project v.task.id
-                  { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
-          if unpushed then begin
-            ignore (errors t "withdraw from review" (C.start client config.project v.task.id));
-            Hashtbl.replace t.feedback v.task.id
-              "Your submission for review could not be pushed: see the latest note on your task. Fix it (commit, \
-               never rewrite what was submitted), then call complete again.";
-            Hashtbl.replace t.pending_resume v.task.id v;
-            wake_retry t
-          end
-        end
-      in
-      let pull_request (c : Code.t) (v : Task_view.t) ~branch =
-        let module F = Coalesce_forge.Forge in
-        match sb.forge with
-        | None -> ()
-        | Some make -> (
-            let id = Id.to_string v.task.id in
-            let note body = ignore (errors t "note" (C.post client config.project (Entry.Task v.task.id) Note body)) in
-            let set_pr (ch : F.change) =
-              if Task.String_map.find_opt Task.Host.pr v.task.fields <> Some ch.url then
-                ignore
-                  (errors t "pr field"
-                     (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.pr, ch.url) ] }))
-            in
-            let rec retrying n f =
-              match f () with
-              | Error (F.Rate_limited s) when n > 0 && s <= 120. ->
-                  log (Printf.sprintf "%s: pull request: rate limited, waiting %.0f s" id s);
-                  Eio.Time.sleep clock s;
-                  retrying (n - 1) f
-              | r -> r
-            in
-            (* A round's reviewers who review on GitHub (humans with a login:
-               agents give their verdicts in coalesce), asked there. *)
-            let ask_reviewers (f : F.t) (ch : F.change) =
-              if v.task.status = Task.In_review && not (Handle.Set.is_empty v.task.reviewers) then
-                match C.principals client with
-                | Error _ -> ()
-                | Ok ps ->
-                    let logins =
-                      List.filter_map
-                        (fun (p : Principal.t) ->
-                          if Handle.Set.mem p.handle v.task.reviewers && p.kind = Principal.Human then p.github else None)
-                        ps
-                    in
-                    match f.request_review ch ~logins with
-                    | Ok () -> if logins <> [] then log (Printf.sprintf "%s: review asked of %s on GitHub" id (String.concat ", " logins))
-                    | Error e -> log (Printf.sprintf "%s: asking for reviews: %s" id (F.error_to_string e))
-            in
-            match make ~url:c.url with
-            | Error why ->
-                log (Printf.sprintf "%s: no pull request: %s" id why);
-                if submitted v then (
-                  set_review v "failed";
-                  note (Printf.sprintf "**Not submitted for review:** no pull request can be opened (%s)." why))
-            | Ok f -> (
-                match retrying 2 (fun () -> f.find_change ~branch) with
-                | Ok (Some ch) ->
-                    set_pr ch;
-                    set_review v "open";
-                    ask_reviewers f ch;
-                    log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
-                | Ok None -> (
-                    let page = Printf.sprintf "%s/#/p/%s/tasks/%s" server config.project id in
-                    let body =
-                      Printf.sprintf "%s\n\n---\nCoalesce task [%s](%s), by %s." v.task.description id page
-                        (Handle.to_string me.handle)
-                    in
-                    match retrying 2 (fun () -> f.open_change ~branch ~base:c.branch ~title:v.task.title ~body) with
-                    | Ok ch ->
-                        set_pr ch;
-                        set_review v "open";
-                        ask_reviewers f ch;
-                        note (Printf.sprintf "**Pull request** #%d opened on %s: %s" ch.number f.repository ch.url);
-                        log (Printf.sprintf "%s: pull request %s opened" id ch.url)
-                    | Error e ->
-                        set_review v "failed";
-                        note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e)))
-                | Error e ->
-                    set_review v "failed";
-                    note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e))))
-      in
-      let export_task c ~root ~sandbox (v : Task_view.t) =
-        let id = Id.to_string v.task.id in
-        let ref_ = "coalesce/" ^ id in
-        let mark value = ignore (errors t "export field" (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export, value) ] })) in
-        let note body = ignore (errors t "note" (C.post client config.project (Entry.Task v.task.id) Note body)) in
-        let file = Code.temp c in
-        let finally () = try Sys.remove file with Sys_error _ -> () in
-        Fun.protect ~finally @@ fun () ->
-        let state = match Sandbox.git_status sb.control sandbox with Ok (Some g) -> Some g | _ -> None in
-        let base = Option.bind state (fun (g : Sandbox.git_state) -> List.assoc_opt c.branch g.upstream) in
-        let message = Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title id in
-        let export commit_dirty = Sandbox.export sb.control ~fs sandbox ~ref_ ?base ~commit_dirty ~message file in
-        (* Only the tracked files' changes are committed for the agent: its
-           new files are its to commit, and what it leaves untracked
-           (scratch files, outputs nobody ignores) is listed for the
-           reviewer instead (2t0tjm76). Nothing is committed when another
-           branch is checked out. *)
-        let on_ref = ref true in
-        let exported =
-          match export `Tracked with
-          | Error ("not_on_ref", _) ->
-              on_ref := false;
-              export `No
-          | r -> r
-        in
-        let left_out =
-          match state with
-          | Some g when !on_ref && g.untracked <> [] ->
-              let shown = List.filteri (fun i _ -> i < 20) g.untracked in
-              let more = List.length g.untracked - List.length shown in
-              Printf.sprintf
-                "\n\nLeft out, not committed (files the agent created but did not commit):\n\n%s%s"
-                (String.concat "\n" (List.map (fun f -> "- `" ^ f ^ "`") shown))
-                (if more > 0 || g.untracked_truncated then "\n- and more" else "")
-          | _ -> ""
-        in
-        match exported with
-        | Error ("turn_in_progress", _) -> () (* after the turn running in the workstream *)
-        | Error ("nothing_to_export", _) ->
-            mark "none";
-            set_review v "failed";
-            note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ c.branch left_out)
-        | Error (("not_running" | "unreachable"), e) -> log (Printf.sprintf "%s: export: %s" id e)
-        | Error (_, e) ->
-            mark "failed";
-            set_review v "failed";
-            note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ e)
-        | Ok () -> (
-            match Code.receive c ~ref_ file with
-            | Error e ->
-                mark "failed";
-                set_review v "failed";
-                note (Printf.sprintf "**Push failed** for branch %s: %s" ref_ e)
-            | Ok (sha, n) ->
-                let short = String.sub sha 0 (min 12 (String.length sha)) in
-                let link = { Task.rel = Task.Commit; target = ref_ ^ "@" ^ short } in
-                let links =
-                  List.filter
-                    (fun (l : Task.link) -> l.rel <> Task.Commit || not (String.starts_with ~prefix:(ref_ ^ "@") l.target))
-                    v.task.links
-                in
-                ignore
-                  (errors t "link the work"
-                     (C.edit_task client config.project v.task.id
-                        {
-                          Op.empty_patch with
-                          links = Some (links @ [ link ]);
-                          (* For a task in review, the round now pushed
-                             (with or without a pull request). *)
-                          set_fields =
-                            [ (Task.Host.export, sha) ]
-                            @
-                            if v.task.status = Task.In_review then [ (Task.Host.export_round, string_of_int v.task.round) ] else [];
-                        }));
-                note
-                  (Printf.sprintf
-                     "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
-                     ref_ n (if n = 1 then "" else "s") c.branch short c.url c.url ref_ c.branch left_out);
-                log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
-                pull_request c v ~branch:ref_)
-      in
+      let submitted = Exporter.submitted in
+      let export_root = Exporter.export_root ex in
       (* An agent's verdict (it reviewed someone's task), on the task's pull
          request too, for whoever reads it there: a comment (GitHub refuses
          approvals from the pull request's own author, the bot account). *)
@@ -1612,52 +1463,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                   | _ -> ())
               | Error _ -> ())
           | _ -> ());
-      (* A workstream's work out (SPEC §10.4, Code): after each of its
-         turns, and from the loop below for what a turn did not do (the
-         host stopped, the sandbox was not running then). *)
-      (* One export at a time per workstream: after a turn, and from the loop,
-         they would otherwise push the same task twice at once (and the
-         second's refused pull request withdraw a submission that was in
-         fact pushed). Each reads the tasks inside the lock: the second
-         finds the work pushed. *)
-      let exporting : (Id.t, Eio.Mutex.t) Hashtbl.t = Hashtbl.create 4 in
-      let export_root root =
-        let lock =
-          match Hashtbl.find_opt exporting root with
-          | Some m -> m
-          | None ->
-              let m = Eio.Mutex.create () in
-              Hashtbl.replace exporting root m;
-              m
-        in
-        Eio.Mutex.use_ro lock @@ fun () ->
-          match get_code () with
-          | Some c -> (
-              match Sandbox.list sb.control ~labels:(labels root) with
-              | Ok (r :: _) when r.state = "running" ->
-                  (* The workstream's done tasks not exported yet, and those
-                     submitted for review (again: each submission pushes
-                     the fixes): below the root (itself included), the
-                     principal's. *)
-                  let vs = views () in
-                  let rec under id =
-                    Id.equal id root
-                    || match Id.Map.find_opt id vs with Some { task = { parent = Some p; _ }; _ } -> under p | _ -> false
-                  in
-                  Id.Map.iter
-                    (fun id (v : Task_view.t) ->
-                      if
-                        Handle.equal v.task.owner me.handle
-                        && ((v.effective_status = Eff.Done && not (Task.String_map.mem Task.Host.export v.task.fields))
-                           || (v.leaf && submitted v))
-                        && under id
-                      then (
-                        ignore (Code.fetch c);
-                        export_task c ~root ~sandbox:r.id v))
-                    vs
-              | _ -> ())
-          | None -> ()
-      in
       t.export_done <- (fun s -> Option.iter export_root s.link.root);
       (* Review feedback (SPEC §10.4, Pull requests): the pull requests of
          this principal's tasks in review, looked at every [follow]
@@ -1748,10 +1553,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           then begin
             mark key;
             note (Printf.sprintf "**Not merged:** %s (%s). Back to its agent." why ch.url);
-            Hashtbl.replace t.feedback id text;
-            Hashtbl.replace t.pending_resume id v;
-            t.poke ();
-            wake_retry t
+            give_feedback t v text
           end
         in
         let refuse key why =
@@ -1789,15 +1591,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                   mark ("conflict-" ^ string_of_int v.task.round);
                   note (Printf.sprintf "**Cannot merge** %s: %s. Back to its agent." ch.url why);
                   ignore (errors t "withdraw from review" (C.start client config.project id));
-                  Hashtbl.replace t.feedback id
+                  give_feedback t v
                     (Printf.sprintf
                        "Your pull request %s was approved but cannot be merged (%s). Merge the base branch into yours \
                         (git merge upstream/%s: new commits, never a rewrite), resolve any conflicts, commit, then \
                         call complete: a new round of review."
-                       ch.url why ch.base);
-                  Hashtbl.replace t.pending_resume id v;
-                  t.poke ();
-                  wake_retry t
+                       ch.url why ch.base)
                 end
             | Error e -> log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
         | F.Merged when approved -> finish "by hand, on GitHub"
@@ -1876,17 +1675,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                                   (String.concat "\n\n" (List.map render todo))
                               in
                               log (Printf.sprintf "%s: review feedback (%d)" (Id.to_string id) (List.length todo));
-                              match Sessions.find t.sessions id with
-                              | Some s when s.link.alive ->
-                                  Hashtbl.replace t.fed id ();
-                                  enqueue s { text; acks = []; close = false }
-                              | _ ->
-                                  Hashtbl.replace t.feedback id
-                                    (match Hashtbl.find_opt t.feedback id with Some earlier -> earlier ^ "\n\n" ^ text | None -> text);
-                                  (* Its session reopens once the sandbox runs again. *)
-                                  Hashtbl.replace t.pending_resume id v;
-                                  t.poke ();
-                                  wake_retry t)))
+                              give_feedback t v text)))
                     | _ -> ())
                   (views ()))
         | _ -> ()
