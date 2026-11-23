@@ -328,6 +328,8 @@ let run ctx st op =
               List.fold_left
                 (fun acc a -> match State.find st a with Some x -> Handle.Set.union acc x.reviewers | None -> acc)
                 Handle.Set.empty (p :: State.ancestors st p)
+              (* Not those who can no longer review (as at creation). *)
+              |> Handle.Set.filter ctx.is_member
         in
         let open_leaf id = State.is_leaf st id && not (Eff.is_terminal (State.eff st id)) in
         let add (x : Task.t) =

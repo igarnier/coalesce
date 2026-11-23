@@ -195,6 +195,11 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
       (match old_task with
       | Some o when t.status = Task.In_review && (o.status <> Task.In_review || o.round <> t.round) ->
           emit (Review_requested { task = id; round = t.round }) (Task.effective_reviewers t)
+      (* Reviewers added while it is in review (an admin's edit, a move under
+         a reviewed task): asked too, the others already were. *)
+      | Some o when t.status = Task.In_review ->
+          let added = Handle.Set.diff (Task.effective_reviewers t) (Task.effective_reviewers o) in
+          if not (Handle.Set.is_empty added) then emit (Review_requested { task = id; round = t.round }) added
       | _ -> ());
       (* Readiness. A newly created task does not trigger task_ready. *)
       (match (old_task, readiness after id) with

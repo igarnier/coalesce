@@ -259,7 +259,17 @@ let test_review () =
          match e.kind with
          | Event.Review_requested { round = 2; _ } -> Handle.Set.equal e.recipients (Handle.Set.of_list [ ilias; bob ])
          | _ -> false)
-       events)
+       events);
+  (* A reviewer added while it is in review is asked too, alone. *)
+  let edit_reviewers l = Op.Edit { task = id "a"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list l) } } in
+  let only_ilias = apply again (edit_reviewers [ ilias ]) in
+  check_status only_ilias "a" In_review;
+  let both = apply only_ilias (edit_reviewers [ ilias; bob ]) in
+  Alcotest.(check bool) "the added reviewer asked" true
+    (List.exists
+       (fun (e : Event.t) ->
+         match e.kind with Event.Review_requested _ -> Handle.Set.equal e.recipients (Handle.Set.singleton bob) | _ -> false)
+       (Event.diff ~actor:(Some ilias) only_ilias both))
 
 (* The review fixes of 84jyqfmf (§1.2, §1.3, §1.4). *)
 let test_review_rules () =
