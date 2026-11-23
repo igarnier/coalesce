@@ -133,25 +133,29 @@ let context (req : request) store id =
 let task_action t (req : request) caller project store id action =
   let ctx = op_ctx t caller project in
   let bool k j = J.default k J.get_bool false j in
+  (* Every body through decode_body: a malformed one is the request's 400. *)
+  let body f = decode_body req f in
+  (* A verdict's message, said with it (below). *)
+  let message = ref "" in
   let op =
     match (action, req.meth) with
-    | "move", `POST -> Op.Move { task = id; parent = J.opt_field "parent" J.get_id (body_json req) }
+    | "move", `POST -> Op.Move { task = id; parent = body (J.opt_field "parent" J.get_id) }
     | "start", `POST -> Op.Start id
     | "release", `POST -> Op.Release id
     | "assign", `POST ->
-        let j = body_json req in
-        Op.Assign
-          { task = id; owner = J.default "owner" J.get_handle caller.handle j; steal = bool "steal" j }
-    | "claim", `POST -> Op.Claim { task = id; steal = bool "steal" (body_json req) }
+        let owner, steal = body (fun j -> (J.default "owner" J.get_handle caller.handle j, bool "steal" j)) in
+        Op.Assign { task = id; owner; steal }
+    | "claim", `POST -> Op.Claim { task = id; steal = body (bool "steal") }
     | "complete", `POST ->
-        let j = body_json req in
-        Op.Complete { task = id; force = bool "force" j; reason = J.opt_field "reason" J.get_string j }
-    | "reopen", `POST -> Op.Reopen { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
-    | "cancel", `POST -> Op.Cancel { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
+        let force, reason = body (fun j -> (bool "force" j, J.opt_field "reason" J.get_string j)) in
+        Op.Complete { task = id; force; reason }
+    | "reopen", `POST -> Op.Reopen { task = id; reason = body (J.default "reason" J.get_string "") }
+    | "cancel", `POST -> Op.Cancel { task = id; reason = body (J.default "reason" J.get_string "") }
     | "review", `POST ->
-        let j = body_json req in
+        let verdict, said = body (fun j -> (J.req "verdict" J.get_string j, J.default "body" J.get_string "" j)) in
+        message := said;
         let approve =
-          match J.req "verdict" J.get_string j with
+          match verdict with
           | "approve" -> true
           | "request_changes" -> false
           | v -> fail (Api_error.bad_request ~field:"verdict" ("approve or request_changes, not " ^ v))
@@ -164,7 +168,7 @@ let task_action t (req : request) caller project store id action =
   let say =
     match op with
     | Op.Review { approve; _ } ->
-        let body = String.trim (J.default "body" J.get_string "" (body_json req)) in
+        let body = String.trim !message in
         let head = if approve then "**Approved.**" else "**Changes requested.**" in
         Some (if body = "" then head else head ^ "\n\n" ^ body)
     | _ -> None
