@@ -19,6 +19,9 @@ type t = {
   error : string option;
   saved : string option;  (** what the last write did *)
   reviewers : string;  (** the reviewers field: handles, separated by commas or spaces *)
+  warnings : string list;
+      (** the project's warnings (SPEC §3.6, W1–W4), from the last load
+          (a save's answer has none) *)
 }
 
 type msg =
@@ -32,7 +35,8 @@ type msg =
   | Set_reviewers of string
   | Save_reviewers
 
-let fetch project = Api.Http (Api.get [ "projects"; project ], fun r -> Got_info (Api.decode V1.Project_info.of_json r))
+let fetch project =
+  Api.Http (Api.get ~query:[ ("warnings", "true") ] [ "projects"; project ], fun r -> Got_info (Api.decode V1.Project_info.of_json r))
 
 let init ~project =
   ( {
@@ -46,6 +50,7 @@ let init ~project =
       error = None;
       saved = None;
       reviewers = "";
+      warnings = [];
     },
     [ fetch project ] )
 
@@ -69,7 +74,7 @@ let write ?(field = "repository") m ~what value =
 let update m = function
   (* A load that succeeds clears an earlier one's error (84jyqfmf §5). *)
   | Got_info (Ok i) ->
-      let m = { m with load_error = None } in
+      let m = { m with load_error = None; warnings = i.warnings } in
       ((if m.dirty then { m with info = Some i } else reset m i), [])
   | Got_info (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
   | Refresh -> (m, [ fetch m.project ])
@@ -130,6 +135,17 @@ let view m =
             [
               Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
                 [ Vdom.text (Printf.sprintf "Project %s (%s). Your role: %s." i.name i.id (V1.Role.to_string i.role)) ];
+              (* What is allowed but worth a look (SPEC §3.6): tasks left
+                 with someone who is no longer a member, a review a subtask
+                 escapes, … For the project's admins, who can act on them. *)
+              (match (m.warnings, i.role) with
+              | (_ :: _ as l), V1.Role.Admin ->
+                  Vdom.div ~a:[ Vdom.class_ "warnings" ]
+                    [
+                      Vdom.elt "h3" [ Vdom.text "Warnings" ];
+                      Vdom.elt "ul" (List.map (fun w -> Vdom.elt "li" (Common.linkify i.id w)) l);
+                    ]
+              | _ -> Vdom.text "");
               Vdom.elt "h3" [ Vdom.text "Repository" ];
               Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
                 [

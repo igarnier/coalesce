@@ -1238,7 +1238,7 @@ let test_agents () =
 let test_settings () =
   let repo = ref {|null|} in
   let info id role =
-    Printf.sprintf {|{"id":"%s","name":"%s","role":"%s","problems":[]%s}|} id (String.capitalize_ascii id) role
+    Printf.sprintf {|{"id":"%s","name":"%s","role":"%s","problems":[],"warnings":["aaaa0001: owner dave is not a member of the project"]%s}|} id (String.capitalize_ascii id) role
       (if !repo = "null" then "" else {|,"repository":|} ^ !repo)
   in
   let server (r : Api.request) =
@@ -1262,7 +1262,9 @@ let test_settings () =
   h.log <- [];
   send h (App.Route_changed (Route.Settings "demo"));
   settle h;
-  Alcotest.check strings "fetched, with the members" [ "GET /api/v1/projects/demo"; "GET /api/v1/projects/demo/members"; "GET /api/v1/principals" ] (log h);
+  (* Its warnings, for its admins (SPEC §3.6). *)
+  Alcotest.(check int) "warnings shown" 1 (count (html h) "owner dave is not a member");
+  Alcotest.check strings "fetched, with the members" [ "GET /api/v1/projects/demo?warnings=true"; "GET /api/v1/projects/demo/members"; "GET /api/v1/principals" ] (log h);
   let page = html h in
   Alcotest.(check int) "none yet" 1 (count page "No repository.");
   Alcotest.(check int) "admin: the form" 1 (count page "repository-form");
@@ -1295,7 +1297,7 @@ let test_settings () =
   h.log <- [];
   send h (App.Route_changed (Route.Settings "demo"));
   settle h;
-  Alcotest.check strings "refetched" [ "GET /api/v1/projects/demo"; "GET /api/v1/projects/demo/members"; "GET /api/v1/principals" ] (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
+  Alcotest.check strings "refetched" [ "GET /api/v1/projects/demo?warnings=true"; "GET /api/v1/projects/demo/members"; "GET /api/v1/principals" ] (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
   Alcotest.(check string) "typing kept" "dev" (st ()).branch;
   msg Settings.Remove;
   settle h;

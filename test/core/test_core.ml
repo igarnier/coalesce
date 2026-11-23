@@ -482,7 +482,12 @@ let test_validate_review () =
   let st = build [ create "p"; create ~parent:"p" "c" ] in
   let st = apply st (Op.Edit { task = id "p"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) } }) in
   Alcotest.(check bool) "W4" true
-    (List.exists (function Validate.Reviewer_missing { task; _ } -> Id.equal task (id "c") | _ -> false) (Validate.warnings st))
+    (List.exists (function Validate.Reviewer_missing { task; _ } -> Id.equal task (id "c") | _ -> false) (Validate.warnings st));
+  (* A move under it is no way round: the moved open leaves take its
+     reviewers (a7fbb3f9). *)
+  let st = apply st (Op.Create (Op.create ~id:(id "s") ~title:"s" ~description:"d" ())) in
+  let st = apply st (Op.Move { task = id "s"; parent = Some (id "p") }) in
+  Alcotest.(check bool) "moved: takes p's reviewers" true (Handle.Set.mem bob (State.get st (id "s")).reviewers)
 
 let test_w2 () =
   let st = build [ create "a"; create "b" ~deps:[ "a" ] ] in

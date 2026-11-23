@@ -236,10 +236,13 @@ let project_cmds =
   in
   let show =
     cmd "show" ~doc:"Show the current project."
-    @@ let+ c = common in
+    @@ let+ c = common
+       and+ warnings =
+         Arg.(value & flag & info [ "warnings" ] ~doc:"Also its warnings (SPEC §3.6, W1–W4): allowed, but worth a look.")
+       in
        run @@ fun () ->
        with_client c (fun client ->
-           let p = ok (C.project client (project c)) in
+           let p = ok (C.project ~warnings client (project c)) in
            if c.json then print_json (Project_info.to_json p)
            else begin
              Printf.printf "%s (%s), your role: %s, revision %s\n" p.id p.name (Role.to_string p.role)
@@ -252,7 +255,13 @@ let project_cmds =
              if p.problems <> [] then begin
                print_endline "The store is read-only until these problems are fixed:";
                List.iter (fun s -> print_endline ("  " ^ s)) p.problems
-             end
+             end;
+             if warnings then
+               match p.warnings with
+               | [] -> print_endline "no warnings"
+               | l ->
+                   print_endline "Warnings (allowed, worth a look):";
+                   List.iter (fun s -> print_endline ("  " ^ s)) l
            end)
   in
   let set =
@@ -1463,7 +1472,13 @@ let admin_cmds =
        let dd = Coalesce_server.Datadir.v data in
        let git = Coalesce_store.Git.v (Eio.Stdenv.process_mgr env) ~git_dir:(Coalesce_server.Datadir.store_dir dd pid) in
        let store = Coalesce_store.Store.open_ git ~branch:"coalesce" in
-       match Coalesce_store.Store.problems (Coalesce_store.Store.snapshot store) with
+       let snap = Coalesce_store.Store.snapshot store in
+       (* The warnings too (W1–W4, without the registry: membership and known
+          principals are the server's): said, not failing. *)
+       List.iter
+         (fun w -> Format.printf "warning: %a@." Validate.pp_warning w)
+         (Validate.warnings snap.state);
+       match Coalesce_store.Store.problems snap with
        | [] -> print_endline "ok"
        | ps ->
            List.iter print_endline ps;

@@ -317,7 +317,30 @@ let run ctx st op =
         let* parent_update =
           match parent with None -> Ok None | Some p -> prepare_new_parent st p
         in
-        let tx = put (put_opt tx parent_update) { t with parent } in
+        (* Under its new ancestors' review (a7fbb3f9): the open leaves moved
+           take the reviewers of the new parent and its ancestors that they
+           lack, as a subtask created there would. Adding is always safe (no
+           admin needed); a leaf in review then waits for them too. *)
+        let inherited =
+          match parent with
+          | None -> Handle.Set.empty
+          | Some p ->
+              List.fold_left
+                (fun acc a -> match State.find st a with Some x -> Handle.Set.union acc x.reviewers | None -> acc)
+                Handle.Set.empty (p :: State.ancestors st p)
+        in
+        let open_leaf id = State.is_leaf st id && not (Eff.is_terminal (State.eff st id)) in
+        let add (x : Task.t) =
+          if Handle.Set.subset inherited x.reviewers then x else { x with reviewers = Handle.Set.union x.reviewers inherited }
+        in
+        let moved = { t with parent } in
+        let moved = if open_leaf task then add moved else moved in
+        let tx = put (put_opt tx parent_update) moved in
+        let tx =
+          List.fold_left
+            (fun tx d -> if open_leaf d then put tx (add (State.get st d)) else tx)
+            tx (State.descendants st task)
+        in
         Ok (after_detach tx t.parent)
   | Dep_add { dependent; prereq } ->
       let* t = get st dependent in
