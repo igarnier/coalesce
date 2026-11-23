@@ -2145,16 +2145,15 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                here, one listing of its sandboxes for all of them. (Done
                tasks from before exports existed never get [export]: on
                such a project this listing runs every round.) *)
-            let done_roots =
-              Id.Map.filter
-                (fun id (v : Task_view.t) ->
+            let any_unexported =
+              Id.Map.exists
+                (fun _ (v : Task_view.t) ->
                   Handle.equal v.task.owner me.handle
                   && v.effective_status = Eff.Done
-                  && (not (Task.String_map.mem "export" v.task.fields))
-                  && Id.equal (Sandbox.root_of ~me:me.handle vs id) id)
+                  && not (Task.String_map.mem "export" v.task.fields))
                 vs
             in
-            if (not (Id.Map.is_empty done_roots)) && Option.is_some (get_code ()) then (
+            if any_unexported && Option.is_some (get_code ()) then (
               match
                 Sandbox.list sb.control
                   ~labels:[ (Sandbox.label_project, config.project); (Sandbox.label_principal, Handle.to_string me.handle) ]
@@ -2163,7 +2162,13 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                   List.iter
                     (fun (r : Sandbox.record) ->
                       match Sandbox.task_of r with
-                      | Some id when Id.Map.mem id done_roots && r.state = "running" && not (Sandbox.is_review r) ->
+                      (* The sandboxes the reconciler keeps for it, by the same
+                         predicate: not an open workstream's (handled above). *)
+                      | Some id
+                        when r.state = "running"
+                             && (not (Sandbox.is_review r))
+                             && (not (List.mem_assoc id (Sandbox.workstreams ~me:me.handle vs)))
+                             && Sandbox.unexported_under ~me:me.handle vs id ->
                           let in_turn =
                             Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some id && Hashtbl.mem t.busy s.task)) sessions false
                           in
