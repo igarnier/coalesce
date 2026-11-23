@@ -33,12 +33,6 @@ val create : ctx -> t
 (** In review, its round not pushed yet ([host.export_round]). *)
 val submitted : Task_view.t -> bool
 
-(** The round of a submitted task pushed ("open"), or not ("failed"): then,
-    read again first (a stale view must not undo a push), it is withdrawn
-    from review and its agent told ([ctx.feedback]). A failure that cannot
-    be checked marks nothing. *)
-val set_review : ctx -> Task_view.t -> string -> unit
-
 (** Export, push, and open or update the pull requests of the workstream
     of [root]: its principal's tasks below it that are done and not
     exported, or submitted; when its sandbox runs. One at a time per
