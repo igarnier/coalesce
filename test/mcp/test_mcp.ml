@@ -163,7 +163,7 @@ let test_more_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Build the shed" ~owner:bob in
   let outside = create admin "Mow the lawn" in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = ignore } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; review = false; on_event = ignore } in
   Alcotest.(check (list string)) "the surface is consistent" [] (Operations.check (Tools.surface cfg));
   let server = Tools.server cfg in
   let call name args = (List.find (fun (t : Mcp.tool) -> t.name = name) server.tools).call (Yojson.Safe.from_string args) in
@@ -219,13 +219,27 @@ let test_more_tools () =
   ignore (expect_ok "post_to_project" {|{"kind":"message","body":"Editing SPEC.md: the shed's section."}|});
   Alcotest.(check bool) "read back" true (contains (expect_ok "project_log" "{}") "Editing SPEC.md");
   expect_error "post_to_project" {|{"kind":"question","body":"?"}|} "not note, decision or message"
+  ;
+  (* Done means merged (review): complete submits a leaf for review; it
+     stays in progress, and the host is told. *)
+  let events = ref [] in
+  let reviewed = Tools.server { cfg with review = true; on_event = (fun e -> events := e :: !events) } in
+  ignore (expect_ok "claim" (Printf.sprintf {|{"task":"%s"}|} (s door)));
+  let r =
+    (List.find (fun (t : Mcp.tool) -> t.name = "complete") reviewed.tools).call
+      (Yojson.Safe.from_string (Printf.sprintf {|{"task":"%s"}|} (s door)))
+  in
+  Alcotest.(check bool) ("submitted: " ^ r.text) true ((not r.is_error) && contains r.text "submitted for review");
+  Alcotest.(check (option string)) "review field" (Some "submitted") (Task.String_map.find_opt "review" (view door).task.fields);
+  Alcotest.(check string) "still in progress" "in_progress" (Eff.to_string (view door).effective_status);
+  Alcotest.(check bool) "the host told" true (List.mem (Tools.Submitted door) !events)
 
 let test_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Paint the house" ~owner:bob in
   let outside = create admin "Mow the lawn" in
   let events = ref [] in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = (fun e -> events := e :: !events) } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; review = false; on_event = (fun e -> events := e :: !events) } in
   let server = Tools.server cfg in
   let call name args =
     let tool = List.find (fun (t : Mcp.tool) -> t.name = name) server.tools in

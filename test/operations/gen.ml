@@ -22,7 +22,7 @@ let () =
   Eio.Switch.run @@ fun sw ->
   (* The toolset's record: no request is made to build it. *)
   let client = Coalesce_client.Client.make ~sw ~net:(Eio.Stdenv.net env) ~server:"http://127.0.0.1:1" ~token:"-" () in
-  let mcp = Operations.to_list (Coalesce_mcp.Tools.surface { client; project = "p"; scope = None; on_event = ignore }) in
+  let mcp = Operations.to_list (Coalesce_mcp.Tools.surface { client; project = "p"; scope = None; review = false; on_event = ignore }) in
   let web = Operations.to_list Coalesce_web.Surface.surface in
   let cell s = String.map (function '|' -> '/' | c -> c) s in
   print_string

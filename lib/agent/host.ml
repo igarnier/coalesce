@@ -501,8 +501,17 @@ let toolset t task =
   let on_event = function
     | Tools.Asked id -> t.log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
     | Tools.Completed id -> t.log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
+    | Tools.Submitted id -> t.log (Printf.sprintf "%s: the agent submitted it for review" (Id.to_string id))
   in
-  Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
+  (* Done means merged (SPEC §10.4, Pull requests) when this host opens pull
+     requests for the project: a forge, and a repository. *)
+  let review =
+    match t.config.sandboxes with
+    | Some { forge = Some _; _ } -> (
+        match C.project t.client t.config.project with Ok { repository = Some _; _ } -> true | _ -> false)
+    | _ -> false
+  in
+  Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; review; on_event }
 
 let register_mcp t task = Hashtbl.replace t.mcp_servers (acp_server_id task) (toolset t task)
 
@@ -1296,6 +1305,15 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       (* Its pull request (SPEC §10.4, Pull requests): after a push, the
          open one for the branch, or a new one; the task's field [pr] says
          which. *)
+      (* A task submitted for review (field [review], SPEC §10.4): where it
+         is now. *)
+      let submitted (v : Task_view.t) = Task.String_map.find_opt "review" v.task.fields = Some "submitted" in
+      let set_review (v : Task_view.t) value =
+        if submitted v then
+          ignore
+            (errors t "review field"
+               (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ ("review", value) ] }))
+      in
       let pull_request (c : Code.t) (v : Task_view.t) ~branch =
         let module F = Coalesce_forge.Forge in
         match sb.forge with
@@ -1318,11 +1336,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
               | r -> r
             in
             match make ~url:c.url with
-            | Error why -> log (Printf.sprintf "%s: no pull request: %s" id why)
+            | Error why ->
+                log (Printf.sprintf "%s: no pull request: %s" id why);
+                if submitted v then (
+                  set_review v "failed";
+                  note (Printf.sprintf "**Not submitted for review:** no pull request can be opened (%s)." why))
             | Ok f -> (
                 match retrying 2 (fun () -> f.find_change ~branch) with
                 | Ok (Some ch) ->
                     set_pr ch;
+                    set_review v "open";
                     log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
                 | Ok None -> (
                     let page = Printf.sprintf "%s/#/p/%s/tasks/%s" server config.project id in
@@ -1333,10 +1356,15 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     match retrying 2 (fun () -> f.open_change ~branch ~base:c.branch ~title:v.task.title ~body) with
                     | Ok ch ->
                         set_pr ch;
+                        set_review v "open";
                         note (Printf.sprintf "**Pull request** #%d opened on %s: %s" ch.number f.repository ch.url);
                         log (Printf.sprintf "%s: pull request %s opened" id ch.url)
-                    | Error e -> note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e)))
-                | Error e -> note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e))))
+                    | Error e ->
+                        set_review v "failed";
+                        note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e)))
+                | Error e ->
+                    set_review v "failed";
+                    note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e))))
       in
       let export_task c ~root ~sandbox (v : Task_view.t) =
         let id = Id.to_string v.task.id in
@@ -1378,15 +1406,18 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         | Error ("turn_in_progress", _) -> () (* after the turn running in the workstream *)
         | Error ("nothing_to_export", _) ->
             mark "none";
+            set_review v "failed";
             note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ c.branch left_out)
         | Error (("not_running" | "unreachable"), e) -> log (Printf.sprintf "%s: export: %s" id e)
         | Error (_, e) ->
             mark "failed";
+            set_review v "failed";
             note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ e)
         | Ok () -> (
             match Code.receive c ~ref_ file with
             | Error e ->
                 mark "failed";
+                set_review v "failed";
                 note (Printf.sprintf "**Push failed** for branch %s: %s" ref_ e)
             | Ok (sha, n) ->
                 let short = String.sub sha 0 (min 12 (String.length sha)) in
@@ -1413,8 +1444,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           | Some root, Some c -> (
               match Sandbox.list sb.control ~labels:(labels root) with
               | Ok (r :: _) when r.state = "running" ->
-                  (* The workstream's done tasks not exported yet: below the
-                     root (itself included), the principal's. *)
+                  (* The workstream's done tasks not exported yet, and those
+                     submitted for review (again: each submission pushes
+                     the fixes): below the root (itself included), the
+                     principal's. *)
                   let vs = views () in
                   let rec under id =
                     Id.equal id root
@@ -1424,8 +1457,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     (fun id (v : Task_view.t) ->
                       if
                         Handle.equal v.task.owner me.handle
-                        && v.effective_status = Eff.Done
-                        && (not (Task.String_map.mem "export" v.task.fields))
+                        && ((v.effective_status = Eff.Done && not (Task.String_map.mem "export" v.task.fields))
+                           || (v.leaf && submitted v))
                         && under id
                       then (
                         ignore (Code.fetch c);

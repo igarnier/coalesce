@@ -1330,7 +1330,11 @@ let test_host_code () =
   sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
   sh (Printf.sprintf "cd %s && echo navy > colour && echo done > NOTES" (q dir));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
-  eventually "done" (fun () -> status admin a = "done");
+  (* With a forge and a repository, done means merged (SPEC §10.4): the
+     agent's complete submits the task for review; it stays in progress. *)
+  let review () = Task.String_map.find_opt "review" (task admin a).task.fields in
+  eventually "in review" (fun () -> review () = Some "open");
+  Alcotest.(check string) "still in progress" "in_progress" (status admin a);
   let branch = "coalesce/" ^ Id.to_string a in
   eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
   let files = out (Printf.sprintf "git -C %s ls-tree --name-only refs/heads/%s" (q origin) branch) in
@@ -1359,6 +1363,8 @@ let test_host_code () =
       Alcotest.(check bool) "a link to the task" true (contains p.body ("/#/p/demo/tasks/" ^ Id.to_string a))
   | l -> Alcotest.failf "%d pull requests" (List.length l));
   eventually "said on the task" (fun () -> entries_with admin a ~sub:("**Pull request** #1 opened on o/shed: " ^ pr_url) <> []);
+  (* Waiting on its reviewers: the sandbox set aside, kept. *)
+  eventually "suspended while in review" (fun () -> is_suspended _fake ("demo/" ^ Id.to_string a));
   Eio.Promise.resolve stopper ()
 
 (* One workstream's sandbox slow to start does not hold up the others

@@ -436,13 +436,20 @@ let workstreams ~me (views : Task_view.t Id.Map.t) =
     - suspended while some member's question waits on someone other than
       [me], unless a turn runs ([busy]: the agent may wait for a permission);
     - absent when nothing in it is workable, unless a session is still open
-      on it ([attached]: its last turn, e.g. a handoff). *)
+      on it ([attached]: its last turn, e.g. a handoff); but while some
+      member is in review (field [review] = [open]: its pull request waits
+      on its reviewers) and no turn runs, suspended, kept for the agent to
+      come back to with the reviewers' feedback. *)
 let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t list) =
   let waiting_on_others (v : Task_view.t) =
     match v.task.waiting with Some w -> not (Handle.Set.mem me (Task.waiting_for w)) | None -> false
   in
-  let workable (v : Task_view.t) = v.leaf && v.readiness = Some "ready" in
-  if not (List.exists workable members) then if attached then Running else Absent
+  let in_review (v : Task_view.t) = Task.String_map.find_opt "review" v.task.fields = Some "open" in
+  let workable (v : Task_view.t) = v.leaf && v.readiness = Some "ready" && not (in_review v) in
+  if not (List.exists workable members) then
+    (* In review: set aside even with its session open (the agent comes
+       back to it with the reviewers' feedback), but not mid-turn. *)
+    if (not busy) && List.exists in_review members then Suspended else if attached then Running else Absent
   else if (not busy) && List.exists waiting_on_others members then Suspended
   else Running
 

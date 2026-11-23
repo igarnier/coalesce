@@ -10,12 +10,20 @@ module C = Coalesce_client.Client
 
 (** Signals for the agent host: the agent asked a question, or completed a
     task. *)
-type event = Asked of Id.t | Completed of Id.t
+type event =
+  | Asked of Id.t
+  | Completed of Id.t
+  | Submitted of Id.t  (** for review: see [review] *)
 
 type config = {
   client : C.t;
   project : string;
   scope : Id.t option;  (** the subtree the agent works on; [None]: the whole project *)
+  review : bool;
+      (** done means merged (SPEC §10.4, Pull requests): [complete] on a leaf
+          submits it for review instead (field [review] = [submitted]); the
+          host pushes it and opens its pull request, and completes it once
+          merged *)
   on_event : event -> unit;
 }
 
@@ -343,9 +351,23 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let t = task_arg cfg args "task" in
         writable cfg t;
         let force = Option.value (bool_opt args "force") ~default:false in
-        ignore (api "complete" (C.complete cfg.client p t ~force ?reason:(str_opt args "reason") ()));
-        cfg.on_event (Completed t);
-        Mcp.ok (Printf.sprintf "%s is done." (id t)))
+        if cfg.review && (api "task" (C.task cfg.client p t)).leaf then begin
+          ignore
+            (api "submit"
+               (C.edit_task cfg.client p t { Op.empty_patch with set_fields = [ ("review", "submitted") ] }));
+          cfg.on_event (Submitted t);
+          Mcp.ok
+            (Printf.sprintf
+               "%s is submitted for review: once this turn ends, your branch is pushed and its pull request opened or \
+                updated. The task stays yours, in progress, until the pull request is merged; reviewers' comments \
+                come back to you as prompts. Commit your fixes, then call complete again."
+               (link cfg t))
+        end
+        else begin
+          ignore (api "complete" (C.complete cfg.client p t ~force ?reason:(str_opt args "reason") ()));
+          cfg.on_event (Completed t);
+          Mcp.ok (Printf.sprintf "%s is done." (id t))
+        end)
   in
   let edit_tool =
     tool "edit"

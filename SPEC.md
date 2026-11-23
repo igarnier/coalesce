@@ -1260,9 +1260,11 @@ in sandboxes*), and then this command is not needed.
     workstream of its own.
 - **Desired state** of a workstream's sandbox:
   - *running* while some member is workable: a ready leaf, `in_progress`
-    included;
+    included, not in review;
   - *suspended* while some member's open question (§5.1) waits on someone
-    other than the caller;
+    other than the caller, or, when nothing is workable, while some member
+    is in review (field `review` = `open`: *Pull requests*), even with its
+    session open;
   - *absent* when nothing in it is workable.
 
   With the agent host, a turn in progress prevents suspension, and an open
@@ -1509,6 +1511,20 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     CA certificates); merging is squashing, only the head that was
     reviewed.
 
+- **Done means merged** (a8x8dbhw). When the host opens pull requests for
+  the project (a forge, and a repository), the toolset's `complete` on a
+  leaf submits it for review instead of completing it: the task's field
+  `review` becomes `submitted`, the task stays the agent's and in
+  progress, and the agent's turn ends. After the turn, the host exports
+  and pushes it as above (each submission again, so that fixes reach the
+  pull request), opens or finds its pull request, and sets `review` to
+  `open`; any failure sets it to `failed`, with a note, and the agent
+  submits again. While a workstream's member is in review and no turn
+  runs, its sandbox is suspended (*Desired state*), its session kept. The
+  host completes the task once its pull request is merged (5znzzjq8).
+  Humans' own tasks, and a toolset without pull requests (`coalesce mcp`),
+  complete as before.
+
   Following reviews and merging come with the rest of task 5k2s6f31.
 - **Not yet:** telling the agent that upstream moved.
 
@@ -1560,7 +1576,7 @@ Which era a transport serves:
   | `create_subtask` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller |
   | `claim` | `task?` | takes the task and starts it (O5b claim: it becomes the caller's, in progress), in the toolset's scope; a task with subtasks, which has no status of its own, is taken (O6) instead, the answer saying to claim a subtask |
   | `create_task` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller: at the project's root without `parent`, which only a toolset with no task of its own allows (`coalesce mcp` without `--task`); with one, only in its subtree |
-  | `complete` | `task?`, `force?`, `reason?` | O7 |
+  | `complete` | `task?`, `force?`, `reason?` | O7; with pull requests (§10.4), submits a leaf for review instead (field `review`) |
   | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?`, `links?` (`REL:TARGET`), `set_fields?` (`KEY=VALUE`), `unset_fields?`, `watchers?` | O2 |
   | `move` | `task`, `parent` | O3, both in the toolset's scope; not the scope task itself |
   | `release` | `task?` | O5c: gives the task back (todo) |
