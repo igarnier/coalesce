@@ -1264,6 +1264,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       let stale_turn_in r =
         Hashtbl.fold (fun _ (task, p, _) acc -> acc || ((not (Eio.Promise.is_resolved p)) && Id.equal (root_of task) r)) t.stale false
       in
+      (* A turn runs in the workstream of [root]: one of its sessions in a
+         turn (this run's or an earlier one's), or an earlier run's turn of
+         one of its tasks still awaited. The one question for the
+         reconciler (no suspension mid-turn), [running], and the exports
+         (none while the agent works). *)
+      let turn_in_workstream root =
+        Sessions.exists sessions (fun s -> s.link.root = Some root && Sessions.in_turn s) || stale_turn_in root
+      in
       let wake = Eio.Stream.create 1 in
       (t.poke <- fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
       (* Whether the project has code to push: known once the mirror is set
@@ -1276,7 +1284,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
              it forks its event streams. *)
           Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
-              on_root r (fun s -> Sessions.in_turn s) || stale_turn_in r)
+              turn_in_workstream r)
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~code:(fun () -> !has_code ())
             ~wake ~sw ~clock ~client
@@ -1326,8 +1334,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           match List.assoc_opt task (Sandbox.workstreams ~me:me.handle (views ())) with
           | Some members ->
               let busy =
-                Sessions.exists sessions (fun s -> s.link.root = Some task && Sessions.in_turn s)
-                || stale_turn_in task
+                turn_in_workstream task
               in
               Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
           (* A review it owes (SPEC §10.4, Reviews). *)
@@ -1349,8 +1356,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       (* The project's code (SPEC §10.4, Code): a mirror of its repository,
          and the sandboxes' copies of the base branch kept up to date. *)
       let mirrors = Filename.concat (Filename.dirname sb.state_file) "mirrors" in
-      let code = ref None in
+      let code = ref None and code_lock = Eio.Mutex.create () in
+      (* The project's mirror: set up once, by one fiber at a time (the
+         reconciler's pass and a session's attach could both be first); only
+         a success is kept, so a failure (the network down) is tried again. *)
       let get_code () =
+        Eio.Mutex.use_ro code_lock @@ fun () ->
         match !code with
         | Some _ as c -> c
         | None -> (
@@ -1460,7 +1471,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     vs
                 in
                 let in_turn =
-                  Sessions.exists sessions (fun s -> s.link.root = Some root && Sessions.in_turn s)
+                  turn_in_workstream root
                 in
                 if left && not in_turn then export_root root)
               (Sandbox.workstreams ~me:me.handle vs);
@@ -1495,7 +1506,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                              && (not (List.exists (Id.equal id) open_roots))
                              && Sandbox.unexported_under ~me:me.handle vs id ->
                           let in_turn =
-                            Sessions.exists sessions (fun s -> s.link.root = Some id && Sessions.in_turn s)
+                            turn_in_workstream id
                           in
                           if not in_turn then export_root id
                       | _ -> ())
