@@ -567,14 +567,15 @@ let answerers_of t =
     revision (a verdict's, SPEC §3.2: one operation, one revision, 84jyqfmf
     §3.3), with the effect a message has on the task's open question. *)
 let apply t ~(ctx : Op.ctx) ?if_match ?say op =
+  (* The message, built once and checked as a posted entry is. *)
+  let said_entry = Option.map (Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message) say in
   let prepare (snap : snapshot) =
     let subject = Op.subject op in
     let etag = Id.Map.find_opt subject snap.etags in
     match if_match with
     | Some expected when Some expected <> etag ->
         Error (Precondition_failed { task = subject; expected; actual = etag })
-    (* The message, checked as a posted entry is (Entry.make). *)
-    | _ when (match say with Some b -> Result.is_error (Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message b) | None -> false) ->
+    | _ when (match said_entry with Some (Error _) -> true | _ -> false) ->
         Error (Bad_request "the verdict's message is not a valid entry (empty, or not valid UTF-8)")
     | _ -> (
         match Op.apply ctx snap.state op with
@@ -598,9 +599,8 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
             in
             let summary = Printf.sprintf "%s: %s %s" (Op.name op) (Id.to_string subject) title in
             let said, state, writes =
-              match say with
-              | Some body when State.mem state subject ->
-                  let entry = Result.get_ok (Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message body) in
+              match said_entry with
+              | Some (Ok entry) when State.mem state subject ->
                   let target = Entry.Task subject in
                   let dir = Layout.entries_dir target in
                   let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
