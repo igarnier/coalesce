@@ -71,37 +71,27 @@ let policy_of_string = function "ask" -> `Ask | "allow" -> `Allow | "deny" -> `D
 
 (* A queued prompt, and the notifications it delivers (acknowledged once
    the turn that delivered them ends). *)
-type item = { text : string; acks : string list; close : bool }
+(* The sessions' types (Sessions), in scope here. *)
+type item = Sessions.item = { text : string; acks : string list; close : bool }
 
-(* A connection to an agent process: the one local agent (shared by every
-   session), or a task's agent in its sandbox (one per task). *)
-type link = {
+type link = Sessions.link = {
   conn : string;
-      (** identifies the connection: the relay's channel, or a random id for
-          a local agent; in the idempotency keys of tool calls (§9.2) *)
   acp : Acp.t;
-  load_session : bool;  (** the agent supports session/load *)
-  resume_session : bool;  (** the agent supports session/resume (preferred: no replay) *)
+  load_session : bool;
+  resume_session : bool;
   mcp_mode : [ `Acp | `Http of string | `None ];
-      (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
-          base URL, or not at all *)
   mutable alive : bool;
-  root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
+  root : Id.t option;
   confined : bool;
-      (** in a sandbox whose egress is an allow-list (abscind's
-          "allowlist"): nothing leaves it but through the host, so its tool
-          calls need no approval under [`Auto] *)
 }
 
-type session = {
+type session = Sessions.session = {
   task : Id.t;
   sid : string;
   link : link;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable delivering : string list;
-      (** the notifications of the turn in progress, until acknowledged:
-          held if the session fails (84jyqfmf §2.7) *)
 }
 
 type t = {
@@ -124,8 +114,7 @@ type t = {
           too (SPEC §10.4) *)
       (** with sandboxes, after each turn: export and push the work of the
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
-  sessions : (Id.t, session) Hashtbl.t;
-  by_sid : (string, session) Hashtbl.t;  (** by {!sid_key} *)
+  sessions : Sessions.t;  (** the registry (Sessions) *)
   review_sessions : (Id.t, unit) Hashtbl.t;  (** sessions reviewing someone else's task (SPEC §10.4, Reviews) *)
   feedback : (Id.t, string) Hashtbl.t;
       (** review feedback for a task's session (SPEC §10.4, Pull requests),
@@ -157,7 +146,6 @@ type t = {
   log : string -> unit;
 }
 
-let sid_key (l : link) sid = l.conn ^ "\n" ^ sid
 
 let hold t id = Delivery.hold t.delivery id
 
@@ -284,9 +272,8 @@ let integrate t s (v : Task_view.t) =
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
 let forget_session t s =
-  Hashtbl.remove t.sessions s.task;
+  Sessions.remove t.sessions s;
   Hashtbl.remove t.session_tools s.task;
-  Hashtbl.remove t.by_sid (sid_key s.link s.sid);
   Host_state.set t.state s.task (fun _ -> None);
   (* Its sandbox may go now. *)
   t.poke ()
@@ -443,8 +430,7 @@ let apply_model t s =
 let register t link task sid ~transcript =
   let s = { task; sid; link; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096; delivering = [] } in
   Buffer.add_string s.transcript transcript;
-  Hashtbl.replace t.sessions task s;
-  Hashtbl.replace t.by_sid (sid_key link sid) s;
+  Sessions.add t.sessions s;
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
   let tools_name = Option.map fst (Hashtbl.find_opt t.session_tools task) in
@@ -599,7 +585,7 @@ let start_review_session t task ~acks =
   end
   else
   match errors t "task" (C.task t.client t.config.project task) with
-  | Some v when Handle.Set.mem t.me.handle (Task.awaiting_review v.task) && not (Hashtbl.mem t.sessions task) -> (
+  | Some v when Handle.Set.mem t.me.handle (Task.awaiting_review v.task) && not (Sessions.mem t.sessions task) -> (
       match (workdir t task, t.link_for task) with
       | Error e, _ ->
           t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
@@ -765,7 +751,7 @@ let rec resumable t task =
 (* The session working on [task] or on one of its ancestors (agents create
    subtasks below their task). *)
 let rec session_for t task =
-  match Hashtbl.find_opt t.sessions task with
+  match Sessions.find t.sessions task with
   | Some s -> Some s
   | None -> (
       match errors t "task" (C.task t.client t.config.project task) with
@@ -820,7 +806,7 @@ let handle t (n : Notification.t) =
       ack t acks
   | "review_requested", Some id -> start_review_session t id ~acks
   | "owner_changed", Some id when field "owner" = Some me -> (
-      match Hashtbl.find_opt t.sessions id with
+      match Sessions.find t.sessions id with
       | Some _ -> ack t acks
       | None -> (
           match errors t "task" (C.task t.client t.config.project id) with
@@ -829,18 +815,18 @@ let handle t (n : Notification.t) =
               (* Blocked (or not a leaf): task_ready will start it. *)
               ack t acks))
   | "owner_changed", Some id -> (
-      match Hashtbl.find_opt t.sessions id with
+      match Sessions.find t.sessions id with
       | Some s -> stop_session t s ~reason:(Printf.sprintf "%s was reassigned to %s" (Id.to_string id) (Option.value (field "owner") ~default:"someone else")) ~acks
       | None -> ack t acks)
   | "task_cancelled", Some id -> (
-      match Hashtbl.find_opt t.sessions id with
+      match Sessions.find t.sessions id with
       | Some s -> stop_session t s ~reason:(Id.to_string id ^ " was cancelled") ~acks
       | None -> (
           (* A subtask: tell the session working above it. *)
           match session_for t id with
           | Some s -> enqueue s { text = describe t n; acks; close = false }
           | None -> ack t acks))
-  | "task_ready", Some id when not (Hashtbl.mem t.sessions id) && session_for t id = None ->
+  | "task_ready", Some id when not (Sessions.mem t.sessions id) && session_for t id = None ->
       start_session t id ~acks
   | _, Some id -> (
       match session_for t id with
@@ -856,7 +842,7 @@ let handle t (n : Notification.t) =
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
     the agent. Any other answer rejects. *)
-let ask_permission ?task t ~key (p : Acp.permission) =
+let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
   let reject () = pick [ "reject_once"; "reject_always" ] in
   (* The coalesce tools enforce their own rules (scope): always allowed.
@@ -873,7 +859,7 @@ let ask_permission ?task t ~key (p : Acp.permission) =
   (* A request the relay replays as soon as a new host attaches comes
      before the session is registered again: give it a moment. *)
   let rec session n =
-    match (Hashtbl.find_opt t.by_sid key, task) with
+    match (Sessions.find_sid t.sessions ~conn ~sid, task) with
     | Some s, _ -> Some s
     | None, Some _ when n > 0 ->
         Eio.Time.sleep t.clock 0.5;
@@ -1138,17 +1124,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         renew ()
       in
       renew ());
-  let sessions = Hashtbl.create 8 and by_sid = Hashtbl.create 8 in
+  let sessions = Sessions.create ~log in
   let on_update ~conn ~session = function
     | Acp.Message_chunk s -> (
-        match Hashtbl.find_opt by_sid (conn ^ "\n" ^ session) with
+        match Sessions.find_sid sessions ~conn ~sid:session with
         | Some s' -> Buffer.add_string s'.transcript s
         | None -> ())
     | Acp.Other _ -> ()
   in
   let host = ref None in
   let on_permission ~task ~conn ~session (p : Acp.permission) =
-    match !host with Some t -> ask_permission ?task t ~key:(conn ^ "\n" ^ session) p | None -> None
+    match !host with Some t -> ask_permission ?task t ~conn ~sid:session p | None -> None
   in
   let mcp_servers = Hashtbl.create 8 in
   let t =
@@ -1165,7 +1151,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       export_done = ignore;
       verdict_given = (fun _ ~approve:_ _ -> ());
       sessions;
-      by_sid;
       review_sessions = Hashtbl.create 4;
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
@@ -1305,7 +1290,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       let has_code = ref (fun () -> false) in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           (* By workstream root: a session of the workstream in a turn, or open. *)
-          let on_root r f = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some r && f s)) sessions false in
+          let on_root r f = Sessions.exists sessions (fun s -> s.link.root = Some r && f s) in
           (* It keeps itself going (each pass guarded); called once, as
              it forks its event streams. *)
           Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
@@ -1360,7 +1345,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           match List.assoc_opt task (Sandbox.workstreams ~me:me.handle (views ())) with
           | Some members ->
               let busy =
-                Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some task && Hashtbl.mem t.busy s.task)) sessions false
+                Sessions.exists sessions (fun s -> s.link.root = Some task && Hashtbl.mem t.busy s.task)
                 || stale_turn_in task
               in
               Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
@@ -1928,7 +1913,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                                   (String.concat "\n\n" (List.map render todo))
                               in
                               log (Printf.sprintf "%s: review feedback (%d)" (Id.to_string id) (List.length todo));
-                              match Hashtbl.find_opt t.sessions id with
+                              match Sessions.find t.sessions id with
                               | Some s when s.link.alive ->
                                   Hashtbl.replace t.fed id ();
                                   enqueue s { text; acks = []; close = false }
@@ -1970,7 +1955,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     vs
                 in
                 let in_turn =
-                  Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some root && Hashtbl.mem t.busy s.task)) sessions false
+                  Sessions.exists sessions (fun s -> s.link.root = Some root && Hashtbl.mem t.busy s.task)
                 in
                 if left && not in_turn then export_root root)
               (Sandbox.workstreams ~me:me.handle vs);
@@ -2005,7 +1990,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                              && (not (List.exists (Id.equal id) open_roots))
                              && Sandbox.unexported_under ~me:me.handle vs id ->
                           let in_turn =
-                            Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some id && Hashtbl.mem t.busy s.task)) sessions false
+                            Sessions.exists sessions (fun s -> s.link.root = Some id && Hashtbl.mem t.busy s.task)
                           in
                           if not in_turn then export_root id
                       | _ -> ())
@@ -2014,7 +1999,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter
-              (fun id -> if (not (Hashtbl.mem t.sessions id)) && t.link_for id <> None then start_review_session t id ~acks:[])
+              (fun id -> if (not (Sessions.mem t.sessions id)) && t.link_for id <> None then start_review_session t id ~acks:[])
               (Sandbox.reviewing ~me:me.handle (views ()));
             loop ()
           in
@@ -2110,15 +2095,13 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                         (* Its permission requests will never be answered
                            through it: released (the relay resends them
                            to the next attach). *)
-                        Hashtbl.iter (fun _ s -> if s.link == link then resolve_pending t s.task None) sessions;
-                        Hashtbl.iter (fun _ s -> if s.link == link then end_stale t s.task) sessions;
+                        Sessions.iter sessions (fun s -> if s.link == link then resolve_pending t s.task None);
+                        Sessions.iter sessions (fun s -> if s.link == link then end_stale t s.task);
                         end_stale t task;
                         (match Hashtbl.find_opt links task with Some l when l == link -> Hashtbl.remove links task | _ -> ());
                         log (Printf.sprintf "%s: %s" (Id.to_string task) why);
                         (* Wake its session, which then ends. *)
-                        Hashtbl.iter
-                          (fun _ s -> if s.link == link then enqueue s { text = ""; acks = []; close = false })
-                          sessions;
+                        Sessions.iter sessions (fun s -> if s.link == link then enqueue s { text = ""; acks = []; close = false });
                         `Stop_daemon);
                     Some link))
       in
@@ -2179,7 +2162,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                       t.sandbox_spec <- Option.map (fun (sp : Sandbox.config) -> { sp with model = n.model }) t.sandbox_spec;
                       log (Printf.sprintf "profile %s: model %s, for running sessions from their next turn" name
                              (Option.value n.model ~default:"(the agent's default)"));
-                      Hashtbl.iter (fun _ s -> if s.link.alive then apply_model t s) t.sessions
+                      Sessions.iter t.sessions (fun s -> if s.link.alive then apply_model t s)
                     end;
                     if n.runtime <> o.runtime || n.command <> o.command then
                       log (Printf.sprintf "profile %s: its runtime changed: restart the host to apply it" name);
@@ -2192,8 +2175,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                           t.sandbox_spec;
                       log (Printf.sprintf "profile %s: new sandbox settings, for the sandboxes created from now on" name);
                       (* The workstreams whose sandbox keeps the old ones. *)
-                      Hashtbl.iter
-                        (fun _ s ->
+                      Sessions.iter t.sessions
+                        (fun s ->
                           match s.link.root with
                           | Some r when s.link.alive && Id.equal r s.task ->
                               ignore
@@ -2204,8 +2187,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                                           workstream's sandbox keeps the old ones until it is recreated (when it is \
                                           suspended and resumed, or removed)."
                                          name)))
-                          | _ -> ())
-                        t.sessions;
+                          | _ -> ());
                       t.poke ()
                     end
                 | Ok n, None -> current := Some n
@@ -2224,7 +2206,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
   | Ok l ->
       List.iter
         (fun (v : Task_view.t) ->
-          if Task.String_map.mem Task.Host.acp_session v.task.fields && not (Hashtbl.mem t.sessions v.task.id) then
+          if Task.String_map.mem Task.Host.acp_session v.task.fields && not (Sessions.mem t.sessions v.task.id) then
             ignore (resume_session t v ~prompt:None ~acks:[]))
         l);
   (* Held notifications, handled again from time to time. *)
@@ -2236,7 +2218,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         let pending = Hashtbl.fold (fun task v acc -> (task, v) :: acc) t.pending_resume [] in
         Hashtbl.reset t.pending_resume;
         List.iter
-          (fun (task, v) -> if not (Hashtbl.mem t.sessions task) then ignore (resume_session t v ~prompt:None ~acks:[]))
+          (fun (task, v) -> if not (Sessions.mem t.sessions task) then ignore (resume_session t v ~prompt:None ~acks:[]))
           pending;
         List.iter (handle_guarded t) (Delivery.take_held t.delivery);
         retry ()
