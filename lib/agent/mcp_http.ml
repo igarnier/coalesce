@@ -9,7 +9,7 @@ let respond ~status ?(content_type = "application/json") body =
     ~status:(Http.Status.of_int status) ~body ()
 
 (** Start the endpoint; its base URL ([http://127.0.0.1:PORT]). *)
-let start ~sw ~net ~log (servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t) =
+let start ~sw ~net ~log (servers : string -> Coalesce_mcp.Mcp.t option) =
   let socket =
     Eio.Net.listen ~sw ~backlog:16 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0))
   in
@@ -17,7 +17,7 @@ let start ~sw ~net ~log (servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t) =
   let callback _conn (req : Http.Request.t) body =
     let path = Uri.path (Uri.of_string (Http.Request.resource req)) in
     let secret = match String.split_on_char '/' path with [ ""; "mcp"; s ] -> Some s | _ -> None in
-    match (Http.Request.meth req, Option.bind secret (Hashtbl.find_opt servers)) with
+    match (Http.Request.meth req, Option.bind secret servers) with
     | _, None -> respond ~status:404 {|{"error":"no such MCP endpoint"}|}
     | `POST, Some server ->
         let body = Eio.Buf_read.(parse_exn take_all) body ~max_size:(16 * 1024 * 1024) in

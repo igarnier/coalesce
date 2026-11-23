@@ -134,7 +134,7 @@ type t = {
   mutable model : string option;  (** the model sessions should run on now, likewise *)
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
-  mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
+  mcp_servers : Host_tools.t;  (** the tools' servers, by serverId (ACP) or URL secret (HTTP) *)
   log : string -> unit;
 }
 
@@ -479,7 +479,7 @@ let fail_session t task what = function
    fixed serverId coalesce:<task>, registered before the agent is even
    reached: a relay replays the agent's unanswered tool calls as soon as a
    host attaches. *)
-let acp_server_id task = "coalesce:" ^ Id.to_string task
+let acp_server_id = Host_tools.server_id
 
 let toolset ?review t task =
   let module Tools = Coalesce_mcp.Tools in
@@ -503,7 +503,7 @@ let toolset ?review t task =
   in
   Tools.server ~review { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
 
-let register_mcp ?review t task = Hashtbl.replace t.mcp_servers (acp_server_id task) (toolset ?review t task)
+let register_mcp ?review t task = Host_tools.register t.mcp_servers task (toolset ?review t task)
 
 (* The declarations of that server for session/new and session/load: an
    "acp" server (MCP over ACP) or one at a secret local URL. *)
@@ -514,12 +514,12 @@ let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list * (string 
       register_mcp ?review t task;
       let name = "coalesce_" ^ Secret.hex 8 in
       ( [ `Assoc [ ("type", `String "acp"); ("name", `String name); ("serverId", `String (acp_server_id task)) ] ],
-        Option.map (fun m -> (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task)) )
+        Option.map (fun m -> (name, m)) (Host_tools.registered t.mcp_servers task) )
   | `Http base ->
       let secret = Secret.hex 32 in
       let name = "coalesce_" ^ Secret.hex 8 in
       let server = toolset ?review t task in
-      Hashtbl.replace t.mcp_servers secret server;
+      Host_tools.register_secret t.mcp_servers secret server;
       ( [
         `Assoc
           [
@@ -683,7 +683,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
                the agent's own configuration, as they were; to drop once
                no such session remains. *)
             let name = Option.value (Option.bind (Host_state.find t.state task) (fun a -> a.tools_name)) ~default:"coalesce" in
-            let tools = Option.map (fun m -> (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task)) in
+            let tools = Option.map (fun m -> (name, m)) (Host_tools.registered t.mcp_servers task) in
             Some (register ?tools t link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
@@ -1015,7 +1015,7 @@ let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
    writes nothing twice. *)
 let on_mcp mcp_servers ~conn ~server msg =
   (* MCP over ACP speaks the stateless revision only (the RFD's binding). *)
-  match Hashtbl.find_opt mcp_servers server with
+  match Host_tools.find mcp_servers server with
   | None -> `No_server
   | Some s -> (
       let handle () = Coalesce_mcp.Mcp.handle ~era:Coalesce_mcp.Mcp.Modern s msg in
@@ -1130,7 +1130,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
   let on_permission ~task ~conn ~session (p : Acp.permission) =
     match !host with Some t -> ask_permission ?task t ~conn ~sid:session p | None -> None
   in
-  let mcp_servers = Hashtbl.create 8 in
+  let mcp_servers = Host_tools.create () in
   let t =
     {
       config;
@@ -1232,7 +1232,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       in
       let mcp_mode =
         if info.mcp_acp then `Acp
-        else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log mcp_servers)
+        else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log (Host_tools.find mcp_servers))
         else `None
       in
       log
