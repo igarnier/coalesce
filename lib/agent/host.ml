@@ -96,6 +96,9 @@ type session = {
   link : link;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
+  mutable delivering : string list;
+      (** the notifications of the turn in progress, until acknowledged:
+          held if the session fails (84jyqfmf §2.7) *)
 }
 
 type t = {
@@ -382,6 +385,14 @@ let forget_session t s =
 
 let stale_timeout = 1800.
 
+(* A step after a turn (saving its transcript, exporting, integrating):
+   its failure is logged, and the session goes on (the export is retried by
+   the host's loop). *)
+let after_turn t s what f =
+  try f () with
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | e -> t.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string s.task) what (Printexc.to_string e))
+
 let run_session t s =
   let rec loop () =
     let first = Eio.Stream.take s.queue in
@@ -402,6 +413,7 @@ let run_session t s =
     (* While a turn runs, its sandbox is not suspended (the agent may be
        waiting for a permission). *)
     Hashtbl.replace t.busy s.task ();
+    s.delivering <- acks;
     let on_id id = set_state t s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (* The agent gone (not an error it answered): what this turn was to
        deliver is held, not acknowledged, and handled again later. *)
@@ -416,14 +428,18 @@ let run_session t s =
         raise e
     | exception e -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e)));
     Hashtbl.remove t.busy s.task;
-    set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
-    save_transcript t s;
-    t.export_done s;
+    (* The turn over: what it delivered is acknowledged at once (held if
+       the agent went), before the steps after it, whose failure must not
+       deliver it again. *)
     if !gone then List.iter (hold t) acks
     else begin
       ack t acks;
       List.iter (fun id -> Hashtbl.remove t.in_flight id) acks
     end;
+    s.delivering <- [];
+    set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
+    after_turn t s "saving the transcript" (fun () -> save_transcript t s);
+    after_turn t s "exporting" (fun () -> t.export_done s);
     (* The agent completing its task notifies nobody it would hear from:
        look after each turn. *)
     let finished =
@@ -434,7 +450,7 @@ let run_session t s =
           if not owed then Hashtbl.remove t.review_sessions s.task;
           not owed
       | Some v when v.effective_status = Eff.Done ->
-          integrate t s v;
+          after_turn t s "integrating" (fun () -> integrate t s v);
           true
       | _ -> false
     in
@@ -463,12 +479,12 @@ let run_session t s =
       end_stale t s.task;
       Hashtbl.remove t.busy s.task;
       set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
-      save_transcript t s;
-      t.export_done s;
+      after_turn t s "saving the transcript" (fun () -> save_transcript t s);
+      after_turn t s "exporting" (fun () -> t.export_done s);
       let finished =
         match errors t "task" (C.task t.client t.config.project s.task) with
         | Some v when v.effective_status = Eff.Done ->
-            integrate t s v;
+            after_turn t s "integrating" (fun () -> integrate t s v);
             true
         | _ -> false
       in
@@ -502,7 +518,7 @@ let apply_model t s =
   | _ -> ()
 
 let register t link task sid ~transcript =
-  let s = { task; sid; link; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096 } in
+  let s = { task; sid; link; queue = Eio.Stream.create max_int; transcript = Buffer.create 4096; delivering = [] } in
   Buffer.add_string s.transcript transcript;
   Hashtbl.replace t.sessions task s;
   Hashtbl.replace t.by_sid (sid_key link sid) s;
@@ -532,10 +548,18 @@ let register t link task sid ~transcript =
              forgotten; the retry loop resumes the task with a new one. *)
           Hashtbl.remove t.busy s.task;
           t.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e));
-          let task = Id.to_string s.task in
-          Hashtbl.iter
-            (fun id (n : Notification.t) -> if List.assoc_opt "task" n.fields = Some task then hold t id)
-            t.in_flight;
+          (* Exactly what it held: the turn in progress, and what was
+             queued (notifications of tasks below its own included). *)
+          List.iter (hold t) s.delivering;
+          s.delivering <- [];
+          let rec drain () =
+            match Eio.Stream.take_nonblocking s.queue with
+            | Some i ->
+                List.iter (hold t) i.acks;
+                drain ()
+            | None -> ()
+          in
+          drain ();
           forget_session t s;
           wake_retry t);
       `Stop_daemon);
@@ -1147,7 +1171,10 @@ let rec forever log what f =
    failures it is acknowledged (and said so), rather than failing for
    ever, or stopping the host, and on its restart again. *)
 let handle_guarded t (n : Notification.t) =
-  try handle t n with
+  try
+    handle t n;
+    Hashtbl.remove t.failures n.id
+  with
   | (Eio.Cancel.Cancelled _ | Lease_lost _ | Agent_exited _) as e -> raise e
   | e ->
       let k = 1 + Option.value (Hashtbl.find_opt t.failures n.id) ~default:0 in
@@ -1325,7 +1352,18 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           in
           log ("the agent exited: " ^ why);
           raise (Agent_exited why));
-      let info = Acp.initialize acp in
+      (* An agent that fails at start (a wrong command): said by its exit
+         status, not by the initialize it never answered. *)
+      let info =
+        try Acp.initialize acp
+        with e when Acp.is_gone e ->
+          let why =
+            match Eio.Process.await proc with
+            | `Exited n -> Printf.sprintf "exit code %d" n
+            | `Signaled n -> Printf.sprintf "signal %d" n
+          in
+          raise (Agent_exited why)
+      in
       let mcp_mode =
         if info.mcp_acp then `Acp
         else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log mcp_servers)

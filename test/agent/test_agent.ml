@@ -1562,11 +1562,9 @@ let host_code ~forge () =
       released admin bob;
       let stop2, stopper2 = Eio.Promise.create () in
       run_host ~sw ~client:bob_c config stop2;
-      (* It goes on with what was queued (a turn, asking a permission:
-         answered); the round left unpushed is then exported. *)
-      eventually "a permission asked again" (fun () ->
-          List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ())) >= 2);
-      ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+      (* The turn was acknowledged as it ended, before its export: nothing
+         is delivered again; the new host's loop exports the round left
+         unpushed. *)
       eventually "the new host exports it" (fun () -> !exports >= 2);
       stopper2
     end
