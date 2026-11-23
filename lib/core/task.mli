@@ -1,0 +1,166 @@
+(** Stored task records (SPEC §3.1, §3.2). *)
+
+module String_set : Set.S with type elt = string
+module String_map : Map.S with type key = string
+
+(** {1 Values of the fields} *)
+
+(** Stored status. Leaves use [Todo | In_progress | In_review | Done |
+    Cancelled]; internal tasks use [Open | Cancelled] (invariant I5).
+    [In_review]: submitted, waiting on its reviewers (SPEC §3.2). *)
+type status = Todo | In_progress | In_review | Done | Cancelled | Open
+
+val status_to_string : status -> string
+val status_of_string : string -> (status, string) result
+
+(** Done or cancelled: [closed_at] and [closed_by] are set (I7). *)
+val is_closed_status : status -> bool
+
+type priority = P0 | P1 | P2 | P3
+
+val default_priority : priority
+val priority_to_string : priority -> string
+val priority_of_string : string -> (priority, string) result
+
+type link_rel = Commit | Pr | Issue | File | Url | Other
+
+val link_rel_to_string : link_rel -> string
+val link_rel_of_string : string -> (link_rel, string) result
+
+type link = { rel : link_rel; target : string }
+type closure = { at : Timestamp.t; by : Handle.t }
+
+(** Whose turn it is in an open discussion: those it waits on ([On]), or
+    its asker ([By]). *)
+type turn = On | By
+
+val turn_to_string : turn -> string
+val turn_of_string : string -> (turn, string) result
+
+(** An open question on the task (SPEC §5.1), the start of a discussion:
+    [by] asked it at [since], of [on], offering [choices]. Replies pass the
+    [turn] between [on] and [by] until the question is closed. *)
+type waiting = { on : Handle.Set.t; by : Handle.t; since : Timestamp.t; turn : turn; choices : string list }
+
+(** The principals whose turn it is. *)
+val waiting_for : waiting -> Handle.Set.t
+
+(** A reviewer's verdict in the current round (SPEC §3.2, review). *)
+type verdict = { reviewer : Handle.t; approve : bool; at : Timestamp.t }
+
+(** {1 Tasks} *)
+
+type t = {
+  id : Id.t;
+  title : string;
+  description : string;
+  owner : Handle.t;
+  parent : Id.t option;
+  depends_on : Id.Set.t;
+  status : status;
+  priority : priority;
+  labels : String_set.t;
+  due : Date.t option;
+  links : link list;
+  acceptance : string option;
+  watchers : Handle.Set.t;
+  fields : string String_map.t;  (** the user's, and the agent host's ({!Host}) *)
+  created_at : Timestamp.t;
+  created_by : Handle.t;
+  closed : closure option;  (** [closed_at] / [closed_by] *)
+  close_reason : string option;
+  cancelled_via : Id.t option;  (** the ancestor whose cancellation cascaded to it, as it was then (I10) *)
+  forced_over : Id.Set.t;
+  waiting : waiting option;
+  reviewers : Handle.Set.t;  (** with reviewers, done once they all approve *)
+  verdicts : verdict list;  (** of the current round: one per reviewer at most *)
+  round : int;  (** submissions for review so far *)
+}
+
+val make :
+  id:Id.t ->
+  title:string ->
+  description:string ->
+  owner:Handle.t ->
+  created_at:Timestamp.t ->
+  created_by:Handle.t ->
+  ?parent:Id.t ->
+  ?depends_on:Id.Set.t ->
+  ?status:status ->
+  ?priority:priority ->
+  ?labels:String_set.t ->
+  ?due:Date.t ->
+  ?links:link list ->
+  ?acceptance:string ->
+  ?watchers:Handle.Set.t ->
+  ?fields:string String_map.t ->
+  ?closed:closure ->
+  ?close_reason:string ->
+  ?cancelled_via:Id.t ->
+  ?forced_over:Id.Set.t ->
+  ?waiting:waiting ->
+  ?reviewers:Handle.Set.t ->
+  ?verdicts:verdict list ->
+  ?round:int ->
+  unit ->
+  t
+
+(** {1 Review (SPEC §3.2)} *)
+
+(** The reviewers whose approval it needs: never its owner, who does not
+    review its own work, even when listed (e.g. the project's reviewers,
+    copied to a task one of them owns). *)
+val effective_reviewers : t -> Handle.Set.t
+
+(** Every reviewer approves in the current round. *)
+val approved : t -> bool
+
+(** The reviewers who have no verdict in the current round (none unless in
+    review). *)
+val awaiting_review : t -> Handle.Set.t
+
+(** Waits for its pull request's merge to be done ([host.pr] is set). *)
+val awaits_merge : t -> bool
+
+(** The agent host's state between its runs (SPEC §10.4, 84jyqfmf §3.1):
+    fields under the reserved prefix [host.], written only by the task's
+    owner (its host acts as it), dropped when the owner changes, never by a
+    push. *)
+module Host : sig
+  val prefix : string
+  val is_key : string -> bool
+
+  val pr : string  (** the task's pull request: its merge closes the task *)
+  val pr_outcome : string
+  val export : string
+  val export_round : string
+  val acp_session : string
+  val sandbox : string
+  val sandbox_problems : string
+
+  (** The names before the prefix (renamed once in the live stores at the
+      upgrade, 2026-11-23), old name first: only the agent's edit tool
+      still refuses them, for sessions that learned them earlier. Elsewhere
+      they are ordinary field names. *)
+  val legacy : (string * string) list
+
+  (** The user's fields only. *)
+  val drop : 'a String_map.t -> 'a String_map.t
+
+  (** The host's fields only. *)
+  val only : 'a String_map.t -> 'a String_map.t
+end
+
+(** {1 Well-formedness (SPEC §3.1)} *)
+
+val is_valid_label : string -> bool
+val is_valid_field_key : string -> bool
+
+(** In code points. *)
+val max_title_length : int
+
+(** {1 Equality} *)
+
+val equal : t -> t -> bool
+val equal_verdict : verdict -> verdict -> bool
+val equal_waiting : waiting option -> waiting option -> bool

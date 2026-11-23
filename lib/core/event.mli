@@ -1,0 +1,53 @@
+(** Events (SPEC §6), computed by diffing the derived state of two
+    consecutive revisions, never inside operation handlers. *)
+
+type kind =
+  | Prereq_done of { prereq : Id.t; dependent : Id.t }
+  | Prereq_cancelled of { prereq : Id.t; dependent : Id.t }
+  | Prereq_reopened of { prereq : Id.t; dependent : Id.t }
+  | Task_ready of Id.t
+  | Task_done of { task : Id.t; owner : Handle.t }
+  | Task_cancelled of { task : Id.t; via : Id.t option }
+  | Task_edited of { task : Id.t; fields : string list }
+  | Replied of { task : Id.t; by : Handle.t option }
+      (** [by] replied to the open question on [task]: the turn is back with its asker, the question
+          is still open *)
+  | Closed of { task : Id.t; by : Handle.t option; choice : string option }
+      (** [by] closed the question on [task], picking [choice] if it was one of its choices *)
+  | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
+  | Message_posted of { target : Entry.target; author : Handle.t }
+  | Mentioned of { target : Entry.target; author : Handle.t }
+  | Asked of { task : Id.t; author : Handle.t }
+      (** a question on [task] waits on the recipient, who neither follows
+          the task nor was mentioned (e.g. routed to the project's admins) *)
+  | Review_requested of { task : Id.t; round : int }
+      (** [task] was submitted for review, round [round]. Verdicts come with a
+          message (the review route posts it), which tells the owner. *)
+
+type t = { kind : kind; recipients : Handle.Set.t }
+
+(** Its name in the API (["prereq_done"], …). *)
+val kind_name : kind -> string
+
+val pp_kind : Format.formatter -> kind -> unit
+val pp : Format.formatter -> t -> unit
+
+(** Events for the transition from [before] to [after], with the
+    [entries] the revision added. [actor] is the principal who made the
+    change (the commit author), if known; it receives none of its own
+    events. [sponsor h] is the sponsor of [h] when [h] is an agent: it also
+    receives [task_done] for the agent's tasks (SPEC §6.2). Core knows no
+    principals; the server provides it. *)
+val diff :
+  ?sponsor:(Handle.t -> Handle.t option) ->
+  ?entries:(Entry.target * Entry.t) list ->
+  actor:Handle.t option ->
+  State.t ->
+  State.t ->
+  t list
+
+(** Events caused by posting an entry. Only messages (and questions)
+    notify. A message by an agent also notifies its sponsor ([sponsor], as
+    for [diff]), on a task or on the project log, unless the sponsor is
+    mentioned (SPEC §6.2). *)
+val of_entry : ?sponsor:(Handle.t -> Handle.t option) -> State.t -> Entry.target -> Entry.t -> t list
