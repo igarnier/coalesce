@@ -112,6 +112,7 @@ let record_server sid params =
           let name = str (member "name" s) in
           if String.starts_with ~prefix:"coalesce" name then begin
             Hashtbl.replace server_names sid name;
+            log "tools server %s" name;
             match str (member "type" s) with
             | "acp" -> Hashtbl.replace servers sid (Acp (str (member "serverId" s)))
             | "http" -> Hashtbl.replace servers sid (Http (str (member "url" s)))

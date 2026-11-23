@@ -330,12 +330,18 @@ let released admin h =
    "mcp__coalesce__post; …" is asked about like any other. *)
 let test_host_own_tools () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let config, _, has = fake_host ~tmp () in
+  let config, lines, has = fake_host ~tmp () in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop;
   let a = create admin "Paint the shed" ~owner:bob in
   eventually "the agent's question" (fun () -> has "begin");
+  (* Each session its own name for the tools' server: what one session
+     learns names nothing in the next. *)
+  ignore (create admin "Paint the door" ~owner:bob);
+  let names () = List.sort_uniq compare (List.filter (fun l -> contains l "tools server coalesce_") (lines ())) in
+  eventually "two sessions" (fun () -> List.length (List.filter (fun l -> contains l "begin") (lines ())) >= 2);
+  Alcotest.(check int) "two names" 2 (List.length (names ()));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Spoof."));
   let permission_question () =
     List.exists

@@ -43,6 +43,10 @@ type agent_state = {
   permission : string option;
       (** the request id of the permission question last asked: a request
           with this id is the same one, sent again *)
+  tools_name : string option;
+      (** the name the session knows the coalesce tools' server by
+          ([session_tools]): a session still live in its agent after a
+          restart of the host keeps it *)
 }
 
 type config = {
@@ -160,12 +164,13 @@ type t = {
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
-  mcp_name : string;
-      (** the name the sessions know the coalesce tools' server by, this
-          run's own (coalesce_<random>): its tools, mcp__<name>__<tool>,
-          cannot be named by a server the agent's own configuration
-          declares (a repository's .mcp.json), which would then pass for
-          them (84jyqfmf §2.2) *)
+  session_tools : (Id.t, string * Coalesce_mcp.Mcp.t) Hashtbl.t;
+      (** by task: the name its session knows the coalesce tools' server
+          by, new at each session/new, load and resume (coalesce_<random>),
+          and that server. Its tools, mcp__<name>__<tool>, cannot be named
+          by a server of the agent's own configuration: not one written
+          before (a repository's .mcp.json), nor one an agent plants for a
+          later session, always a session behind (84jyqfmf §2.2) *)
   log : string -> unit;
 }
 
@@ -197,7 +202,7 @@ let load_state file =
                     | _ -> [])
                 | _ -> []
               in
-              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = str "permission" }
+              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = str "permission"; tools_name = str "tools_name" }
           | _ -> ())
         tasks
   | _ -> ()
@@ -217,7 +222,8 @@ let save_state t =
                    ([ ("channel", `String a.channel); ("session", `String a.session) ]
                    @ (match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> [])
                    @ (if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ])
-                   @ match a.permission with Some p -> [ ("permission", `String p) ] | None -> []) )
+                   @ (match a.permission with Some p -> [ ("permission", `String p) ] | None -> [])
+                   @ match a.tools_name with Some n -> [ ("tools_name", `String n) ] | None -> []) )
                :: acc)
              t.state [])
       in
@@ -549,9 +555,10 @@ let register t link task sid ~transcript =
   Hashtbl.replace t.by_sid (sid_key link sid) s;
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
+  let tools_name = Option.map fst (Hashtbl.find_opt t.session_tools task) in
   set_state t task (function
-    | Some a when a.channel = link.conn && a.session = sid -> Some a
-    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None });
+    | Some a when a.channel = link.conn && a.session = sid -> Some { a with tools_name }
+    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name });
   (* The profile's model, if this session is on another. *)
   apply_model t s;
   (* Review feedback waiting for it (its sandbox was suspended). *)
@@ -619,15 +626,20 @@ let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list =
   | `None -> []
   | `Acp ->
       register_mcp ?review t task;
-      [ `Assoc [ ("type", `String "acp"); ("name", `String t.mcp_name); ("serverId", `String (acp_server_id task)) ] ]
+      let name = "coalesce_" ^ Secret.hex 8 in
+      Option.iter (fun m -> Hashtbl.replace t.session_tools task (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task));
+      [ `Assoc [ ("type", `String "acp"); ("name", `String name); ("serverId", `String (acp_server_id task)) ] ]
   | `Http base ->
       let secret = Secret.hex 32 in
-      Hashtbl.replace t.mcp_servers secret (toolset ?review t task);
+      let name = "coalesce_" ^ Secret.hex 8 in
+      let server = toolset ?review t task in
+      Hashtbl.replace t.mcp_servers secret server;
+      Hashtbl.replace t.session_tools task (name, server);
       [
         `Assoc
           [
             ("type", `String "http");
-            ("name", `String t.mcp_name);
+            ("name", `String name);
             ("url", `String (base ^ "/mcp/" ^ secret));
             ("headers", `List []);
           ];
@@ -777,6 +789,10 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | _, Some sid ->
             t.log (Printf.sprintf "%s: session %s still live in its agent" (Id.to_string task) sid);
             register_mcp ~review:false t task;
+            (* The tools' server keeps the name the session was given. *)
+            (match (Option.bind (Hashtbl.find_opt t.state task) (fun a -> a.tools_name), Hashtbl.find_opt t.mcp_servers (acp_server_id task)) with
+            | Some n, Some m -> Hashtbl.replace t.session_tools task (n, m)
+            | _ -> ());
             Some (register t link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
@@ -982,26 +998,14 @@ let ask_permission ?task t ~key (p : Acp.permission) =
   (* The coalesce tools enforce their own rules (scope): always allowed.
      Recognised by what the adapter reports, not by text the agent writes
      (84jyqfmf §2.2): an MCP tool's call is of kind "other" and titled by
-     its name, exactly "mcp__<server>__<tool>" for a tool this host serves,
-     <server> being this run's name for them ([mcp_name]: no server from
-     the agent's own configuration can have it).
+     its name, exactly "mcp__<server>__<tool>" for a tool of the server the
+     host declared to the session the request comes from, <server> being
+     the name it gave that session ([session_tools]: no server from the
+     agent's own configuration can have it).
      A shell command (kind "execute") is titled by the command itself: a
      prefix would let "mcp__coalesce__x; anything" through. (The one other
      "other" titled from its input, a question to the user, gains nothing
      by matching.) *)
-  let own_tool =
-    p.tool_kind = "other"
-    &&
-    let prefix = "mcp__" ^ t.mcp_name ^ "__" in
-    String.starts_with ~prefix p.title
-    &&
-    let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
-    Hashtbl.fold
-      (fun _ (m : Coalesce_mcp.Mcp.t) acc -> acc || List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools)
-      t.mcp_servers false
-  in
-  if own_tool then pick [ "allow_once"; "allow_always" ]
-  else
   (* A request the relay replays as soon as a new host attaches comes
      before the session is registered again: give it a moment. *)
   let rec session n =
@@ -1012,6 +1016,20 @@ let ask_permission ?task t ~key (p : Acp.permission) =
         session (n - 1)
     | None, _ -> None
   in
+  let own_tool =
+    p.tool_kind = "other"
+    &&
+    match Option.bind (if String.starts_with ~prefix:"mcp__coalesce_" p.title then session 60 else None) (fun s -> Hashtbl.find_opt t.session_tools s.task) with
+    | None -> false
+    | Some (server, (m : Coalesce_mcp.Mcp.t)) ->
+        let prefix = "mcp__" ^ server ^ "__" in
+        String.starts_with ~prefix p.title
+        &&
+        let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
+        List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools
+  in
+  if own_tool then pick [ "allow_once"; "allow_always" ]
+  else
   let policy =
     match t.permissions with
     | (`Allow | `Deny | `Ask) as p -> p
@@ -1319,7 +1337,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       model = config.model;
       answered = Hashtbl.create 4;
       mcp_servers;
-      mcp_name = "coalesce_" ^ Secret.hex 4;
+      session_tools = Hashtbl.create 8;
       sw;
       git =
         (fun args ->
