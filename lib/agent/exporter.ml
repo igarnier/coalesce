@@ -9,23 +9,15 @@ open V1
 module C = Coalesce_client.Client
 
 type ctx = {
-  client : C.t;
-  project : string;
+  ws : Workstream.t;
   server : string;  (** the coalesce server's URL, for links back to a task *)
-  me : Handle.t;
   control : Sandbox.control;
   fs : Eio.Fs.dir_ty Eio.Path.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
-  forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;
-  code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   labels : Id.t -> (string * string) list;  (** a workstream's sandbox's labels *)
-  views : unit -> Task_view.t Id.Map.t;
-  feedback : Task_view.t -> string -> unit;
-      (** for the task's agent, which is resumed with it (a failed push) *)
-  log : string -> unit;
 }
 
-let errors ctx what = function Ok x -> Some x | Error e -> ctx.log (Format.asprintf "%s: %a" what C.pp_error e); None
+let errors ctx what r = Workstream.errors ctx.ws what r
 
 let submitted (v : Task_view.t) =
   v.task.status = Task.In_review
@@ -45,17 +37,17 @@ let set_review ctx (v : Task_view.t) value =
       else
         Result.map
           (fun (v' : Task_view.t) -> v'.task.status = Task.In_review && v'.task.round = v.task.round && submitted v')
-          (C.task ctx.client ctx.project v.task.id)
+          (C.task ctx.ws.client ctx.ws.project v.task.id)
     with
     | Error _ -> ()
     | Ok unpushed ->
     ignore
       (errors ctx "export_round field"
-         (C.edit_task ctx.client ctx.project v.task.id
+         (C.edit_task ctx.ws.client ctx.ws.project v.task.id
             { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
     if unpushed then begin
-      ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project v.task.id));
-      ctx.feedback v
+      ignore (errors ctx "withdraw from review" (C.start ctx.ws.client ctx.ws.project v.task.id));
+      ctx.ws.feedback v
         "Your submission for review could not be pushed: see the latest note on your task. Fix it (commit, \
          never rewrite what was submitted), then call complete again."
     end
@@ -63,21 +55,21 @@ let set_review ctx (v : Task_view.t) value =
 
 let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
   let module F = Coalesce_forge.Forge in
-  match ctx.forge with
+  match ctx.ws.forge with
   | None -> ()
   | Some make -> (
       let id = Id.to_string v.task.id in
-      let note body = ignore (errors ctx "note" (C.post ctx.client ctx.project (Entry.Task v.task.id) Note body)) in
+      let note body = ignore (errors ctx "note" (C.post ctx.ws.client ctx.ws.project (Entry.Task v.task.id) Note body)) in
       let set_pr (ch : F.change) =
         if Task.String_map.find_opt Task.Host.pr v.task.fields <> Some ch.url then
           ignore
             (errors ctx "pr field"
-               (C.edit_task ctx.client ctx.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.pr, ch.url) ] }))
+               (C.edit_task ctx.ws.client ctx.ws.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.pr, ch.url) ] }))
       in
       let rec retrying n f =
         match f () with
         | Error (F.Rate_limited s) when n > 0 && s <= 120. ->
-            ctx.log (Printf.sprintf "%s: pull request: rate limited, waiting %.0f s" id s);
+            ctx.ws.log (Printf.sprintf "%s: pull request: rate limited, waiting %.0f s" id s);
             Eio.Time.sleep ctx.clock s;
             retrying (n - 1) f
         | r -> r
@@ -86,7 +78,7 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
          agents give their verdicts in coalesce), asked there. *)
       let ask_reviewers (f : F.t) (ch : F.change) =
         if v.task.status = Task.In_review && not (Handle.Set.is_empty v.task.reviewers) then
-          match C.principals ctx.client with
+          match C.principals ctx.ws.client with
           | Error _ -> ()
           | Ok ps ->
               let logins =
@@ -96,12 +88,12 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
                   ps
               in
               match f.request_review ch ~logins with
-              | Ok () -> if logins <> [] then ctx.log (Printf.sprintf "%s: review asked of %s on GitHub" id (String.concat ", " logins))
-              | Error e -> ctx.log (Printf.sprintf "%s: asking for reviews: %s" id (F.error_to_string e))
+              | Ok () -> if logins <> [] then ctx.ws.log (Printf.sprintf "%s: review asked of %s on GitHub" id (String.concat ", " logins))
+              | Error e -> ctx.ws.log (Printf.sprintf "%s: asking for reviews: %s" id (F.error_to_string e))
       in
       match make ~url:c.url with
       | Error why ->
-          ctx.log (Printf.sprintf "%s: no pull request: %s" id why);
+          ctx.ws.log (Printf.sprintf "%s: no pull request: %s" id why);
           if submitted v then (
             set_review ctx v "failed";
             note (Printf.sprintf "**Not submitted for review:** no pull request can be opened (%s)." why))
@@ -111,12 +103,12 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
               set_pr ch;
               set_review ctx v "open";
               ask_reviewers f ch;
-              ctx.log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
+              ctx.ws.log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
           | Ok None -> (
-              let page = Printf.sprintf "%s/#/p/%s/tasks/%s" ctx.server ctx.project id in
+              let page = Printf.sprintf "%s/#/p/%s/tasks/%s" ctx.server ctx.ws.project id in
               let body =
                 Printf.sprintf "%s\n\n---\nCoalesce task [%s](%s), by %s." v.task.description id page
-                  (Handle.to_string ctx.me)
+                  (Handle.to_string ctx.ws.me)
               in
               match retrying 2 (fun () -> f.open_change ~branch ~base:c.branch ~title:v.task.title ~body) with
               | Ok ch ->
@@ -124,7 +116,7 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
                   set_review ctx v "open";
                   ask_reviewers f ch;
                   note (Printf.sprintf "**Pull request** #%d opened on %s: %s" ch.number f.repository ch.url);
-                  ctx.log (Printf.sprintf "%s: pull request %s opened" id ch.url)
+                  ctx.ws.log (Printf.sprintf "%s: pull request %s opened" id ch.url)
               | Error e ->
                   set_review ctx v "failed";
                   note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e)))
@@ -135,8 +127,8 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
 let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let id = Id.to_string v.task.id in
   let ref_ = "coalesce/" ^ id in
-  let mark value = ignore (errors ctx "export field" (C.edit_task ctx.client ctx.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export, value) ] })) in
-  let note body = ignore (errors ctx "note" (C.post ctx.client ctx.project (Entry.Task v.task.id) Note body)) in
+  let mark value = ignore (errors ctx "export field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export, value) ] })) in
+  let note body = ignore (errors ctx "note" (C.post ctx.ws.client ctx.ws.project (Entry.Task v.task.id) Note body)) in
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
   Fun.protect ~finally @@ fun () ->
@@ -174,7 +166,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
       mark "none";
       set_review ctx v "failed";
       note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ c.branch left_out)
-  | Error (("not_running" | "unreachable"), e) -> ctx.log (Printf.sprintf "%s: export: %s" id e)
+  | Error (("not_running" | "unreachable"), e) -> ctx.ws.log (Printf.sprintf "%s: export: %s" id e)
   | Error (_, e) ->
       mark "failed";
       set_review ctx v "failed";
@@ -195,7 +187,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
           in
           ignore
             (errors ctx "link the work"
-               (C.edit_task ctx.client ctx.project v.task.id
+               (C.edit_task ctx.ws.client ctx.ws.project v.task.id
                   {
                     Op.empty_patch with
                     links = Some (links @ [ link ]);
@@ -210,7 +202,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
             (Printf.sprintf
                "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
                ref_ n (if n = 1 then "" else "s") c.branch short c.url c.url ref_ c.branch left_out);
-          ctx.log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
+          ctx.ws.log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
           pull_request ctx c v ~branch:ref_)
 
 
@@ -224,7 +216,8 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
    finds the work pushed. *)
 type t = { ctx : ctx; exporting : (Id.t, Eio.Mutex.t) Hashtbl.t  (** one export at a time per workstream *) }
 
-let create ctx = { ctx; exporting = Hashtbl.create 4 }
+let create ws ~server ~control ~fs ~clock ~labels =
+  { ctx = { ws; server; control; fs; clock; labels }; exporting = Hashtbl.create 4 }
 
 let export_root t root =
   let ctx = t.ctx in
@@ -237,7 +230,7 @@ let export_root t root =
         m
   in
   Eio.Mutex.use_ro lock @@ fun () ->
-    match ctx.code () with
+    match ctx.ws.code () with
     | Some c -> (
         match Sandbox.list ctx.control ~labels:(ctx.labels root) with
         | Ok (r :: _) when r.state = "running" ->
@@ -245,7 +238,7 @@ let export_root t root =
                submitted for review (again: each submission pushes
                the fixes): below the root (itself included), the
                principal's. *)
-            let vs = ctx.views () in
+            let vs = ctx.ws.views () in
             let rec under id =
               Id.equal id root
               || match Id.Map.find_opt id vs with Some { task = { parent = Some p; _ }; _ } -> under p | _ -> false
@@ -253,7 +246,7 @@ let export_root t root =
             Id.Map.iter
               (fun id (v : Task_view.t) ->
                 if
-                  Handle.equal v.task.owner ctx.me
+                  Handle.equal v.task.owner ctx.ws.me
                   && ((v.effective_status = Eff.Done && not (Task.String_map.mem Task.Host.export v.task.fields))
                      || (v.leaf && submitted v))
                   && under id

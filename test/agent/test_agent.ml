@@ -1909,18 +1909,13 @@ let test_exporter () =
     | Error e -> Alcotest.failf "mirror: %s" e
   in
   let told = ref [] in
-  let ctx : E.ctx =
+  let ws : Coalesce_agent.Workstream.t =
     {
       client = bob_c;
       project = "demo";
-      server = "http://coalesce.test";
       me = bob;
-      control;
-      fs = (Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t);
-      clock = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t);
       forge = None;
       code = (fun () -> Some code);
-      labels;
       views =
         (fun () ->
           List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)));
@@ -1928,7 +1923,10 @@ let test_exporter () =
       log = (if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else ignore);
     }
   in
-  let ex = E.create ctx in
+  let ex =
+    E.create ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) ~labels
+  in
   (* 1. Done, two commits: two exports at once, the first held. *)
   let a = create admin "Paint the shed" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));

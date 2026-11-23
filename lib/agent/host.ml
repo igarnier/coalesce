@@ -1142,27 +1142,28 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       (* A task in review (SPEC §3.2) whose current round's work this host
          has not pushed yet (its field [export_round]). *)
       (* The exports (Exporter), over their context. *)
-      let ex : Exporter.ctx =
+      (* The workstreams' code (Workstream): their exports (Exporter) and
+         their pull requests' following (Forge_follow). *)
+      let ws : Workstream.t =
         {
           client;
           project = config.project;
-          server;
           me = me.handle;
-          control = sb.control;
-          fs = (fs :> Eio.Fs.dir_ty Eio.Path.t);
-          clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
           forge = sb.forge;
           code = get_code;
-          labels;
           views;
           feedback = (fun v text -> give_feedback t v text);
           log;
         }
       in
       let submitted = Exporter.submitted in
-      let export_root = Exporter.export_root (Exporter.create ex) in
-      t.verdict_given <- Forge_follow.verdict ex;
-      let following = Forge_follow.create ex in
+      let export_root =
+        Exporter.export_root
+          (Exporter.create ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
+             ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~labels)
+      in
+      let following = Forge_follow.create ws in
+      t.verdict_given <- Forge_follow.verdict following;
       let follow_reviews () = Forge_follow.follow_reviews following in
       (* The workstreams' agents (Attach_links): what happens to sessions
          is the host's, given as functions. *)

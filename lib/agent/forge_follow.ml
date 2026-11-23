@@ -9,53 +9,12 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-let errors (ctx : Exporter.ctx) what = function
+let errors (ctx : Workstream.t) what = function
   | Ok x -> Some x
   | Error e ->
       ctx.log (Format.asprintf "%s: %a" what C.pp_error e);
       None
 
-(* An agent's verdict (it reviewed someone's task), on the task's pull
-   request too, for whoever reads it there: a comment (GitHub refuses
-   approvals from the pull request's own author, the bot account). *)
-let verdict (ctx : Exporter.ctx) task ~approve body =
-  (
-    match (ctx.forge, ctx.code ()) with
-    | Some make, Some c -> (
-        match C.task ctx.client ctx.project task with
-        | Ok v -> (
-            let pr = Task.String_map.find_opt Task.Host.pr v.task.fields in
-            let n =
-              Option.bind pr (fun u ->
-                  match String.rindex_opt u '/' with
-                  | Some i -> int_of_string_opt (String.sub u (i + 1) (String.length u - i - 1))
-                  | None -> None)
-            in
-            match (n, make ~url:c.url) with
-            | Some n, Ok f -> (
-                let text =
-                  Printf.sprintf "**%s** by %s (coalesce review, round %d)%s"
-                    (if approve then "Approved" else "Changes requested")
-                    (Handle.to_string ctx.me) v.task.round
-                    (if body = "" then "" else "\n\n" ^ body)
-                in
-                match
-                  Result.bind (f.get_change n) (fun ch ->
-                      if ch.branch = "coalesce/" ^ Id.to_string task then f.comment ch text else Ok ())
-                with
-                | Ok () -> ctx.log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) (Option.get pr))
-                | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
-            | _ -> ())
-        | Error _ -> ())
-    | _ -> ())
-
-(* Review feedback (SPEC §10.4, Pull requests): the pull requests of
-   this principal's tasks in review, looked at every [follow]
-   seconds. What was said is mirrored on the task, once (its log is
-   the record: each entry ends with the forge's id); reviews asking
-   for changes, and comments, make the task the agent's to work on
-   again ([review] = [changes]: its sandbox resumes) and reach its
-   session as a prompt. *)
 let mirrored = Printf.sprintf "<!-- forge:%s -->"
 let contains s sub =
   let n = String.length sub in
@@ -86,7 +45,7 @@ let actionable (e : Coalesce_forge.Forge.event) =
 
 (* The host's following: its context, and the forge's own login (the
    bot's: its comments are not feedback), asked once per repository. *)
-type t = { ctx : Exporter.ctx; bots : (string, string option) Hashtbl.t }
+type t = { ctx : Workstream.t; bots : (string, string option) Hashtbl.t }
 
 let create ctx = { ctx; bots = Hashtbl.create 1 }
 
@@ -109,7 +68,7 @@ let pr_number url =
    approved); a pull request closed without merging gives the task
    back, and its sponsor is asked what to do. Notes that should be
    said once are marked by the field [pr_outcome]. *)
-let outcome (ctx : Exporter.ctx) (f : Coalesce_forge.Forge.t) (v : Task_view.t) (ch : Coalesce_forge.Forge.change) =
+let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) (ch : Coalesce_forge.Forge.change) =
   let module F = Coalesce_forge.Forge in
   let id = v.task.id and ids = Id.to_string v.task.id in
   let field k = Task.String_map.find_opt k v.task.fields in
@@ -271,3 +230,45 @@ let follow_reviews t =
             (ctx.views ()))
   | _ -> ()
 
+(* An agent's verdict (it reviewed someone's task), on the task's pull
+   request too, for whoever reads it there: a comment (GitHub refuses
+   approvals from the pull request's own author, the bot account). *)
+let verdict t task ~approve body =
+  let ctx = t.ctx in
+  (
+    match (ctx.forge, ctx.code ()) with
+    | Some make, Some c -> (
+        match C.task ctx.client ctx.project task with
+        | Ok v -> (
+            let pr = Task.String_map.find_opt Task.Host.pr v.task.fields in
+            let n =
+              Option.bind pr (fun u ->
+                  match String.rindex_opt u '/' with
+                  | Some i -> int_of_string_opt (String.sub u (i + 1) (String.length u - i - 1))
+                  | None -> None)
+            in
+            match (n, make ~url:c.url) with
+            | Some n, Ok f -> (
+                let text =
+                  Printf.sprintf "**%s** by %s (coalesce review, round %d)%s"
+                    (if approve then "Approved" else "Changes requested")
+                    (Handle.to_string ctx.me) v.task.round
+                    (if body = "" then "" else "\n\n" ^ body)
+                in
+                match
+                  Result.bind (f.get_change n) (fun ch ->
+                      if ch.branch = "coalesce/" ^ Id.to_string task then f.comment ch text else Ok ())
+                with
+                | Ok () -> ctx.log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) (Option.get pr))
+                | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
+            | _ -> ())
+        | Error _ -> ())
+    | _ -> ())
+
+(* Review feedback (SPEC §10.4, Pull requests): the pull requests of
+   this principal's tasks in review, looked at every [follow]
+   seconds. What was said is mirrored on the task, once (its log is
+   the record: each entry ends with the forge's id); reviews asking
+   for changes, and comments, make the task the agent's to work on
+   again ([review] = [changes]: its sandbox resumes) and reach its
+   session as a prompt. *)

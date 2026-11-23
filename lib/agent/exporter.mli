@@ -6,29 +6,21 @@
 open Coalesce_core
 open Coalesce_api
 open V1
-module C = Coalesce_client.Client
-
-type ctx = {
-  client : C.t;
-  project : string;
-  server : string;  (** the coalesce server's URL, for links back to a task *)
-  me : Handle.t;
-  control : Sandbox.control;
-  fs : Eio.Fs.dir_ty Eio.Path.t;
-  clock : float Eio.Time.clock_ty Eio.Resource.t;
-  forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;
-  code : unit -> Code.t option;  (** the project's mirror, if it has code *)
-  labels : Id.t -> (string * string) list;  (** a workstream's sandbox's labels *)
-  views : unit -> Task_view.t Id.Map.t;
-  feedback : Task_view.t -> string -> unit;
-      (** for the task's agent, which is resumed with it (a failed push) *)
-  log : string -> unit;
-}
 
 (** The host's exporter: its context, and the lock of each workstream. *)
 type t
 
-val create : ctx -> t
+(** Over the workstreams' context, with what exports need besides: the
+    coalesce server's URL (links back to a task), the control plane, the
+    filesystem and clock, a workstream's sandbox's labels. *)
+val create :
+  Workstream.t ->
+  server:string ->
+  control:Sandbox.control ->
+  fs:Eio.Fs.dir_ty Eio.Path.t ->
+  clock:float Eio.Time.clock_ty Eio.Resource.t ->
+  labels:(Id.t -> (string * string) list) ->
+  t
 
 (** In review, its round not pushed yet ([host.export_round]). *)
 val submitted : Task_view.t -> bool
