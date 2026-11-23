@@ -15,6 +15,3 @@ type t = {
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)
 }
-
-(** Before the host has set its agents up: nothing reachable. *)
-val none : t

@@ -102,22 +102,24 @@ type session = Sessions.session = private {
   mutable pending : (string * bool) option Eio.Promise.u option;
 }
 
+(* Where its agents live, and the forge following of its pull requests
+   (sandboxes only): built once the host exists, since their callbacks
+   reach it. *)
+type stack = { agents : Agents.t; following : Forge_follow.t option }
+
 type t = {
   config : config;
   client : C.t;
   me : Principal.t;
-  mutable agents : Agents.t;
-      (** where its agents live (Local, or the sandboxes' links): set up in
-          run *)
+  stack : stack Eio.Promise.t;
+      (** where its agents live (Local, or the sandboxes' links): resolved
+          once, in run, right after the host is built *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   state : Host_state.t;  (** with sandboxes: see {!sandboxes} *)
   stale : (string, Id.t * unit Eio.Promise.t * unit Eio.Promise.u) Hashtbl.t;
       (** turns an earlier run of the host started and did not see end, by
           prompt id: resolved when their response comes (as stale) *)
-  mutable poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
-  mutable verdict_given : Id.t -> approve:bool -> string -> unit;
-      (** the agent reviewed a task: its verdict on the task's pull request
-          too (SPEC §10.4) *)
+  poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
       (** with sandboxes, after each turn: export and push the work of the
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
@@ -128,7 +130,8 @@ type t = {
   pending_resume : (Id.t, Task_view.t) Hashtbl.t;
       (** sessions of an earlier run waiting for their agent (sandbox) *)
   delivery : Delivery.t;  (** what is being delivered, held, retried (Delivery) *)
-  mutable permissions : policy;  (** the policy now: the configuration's, then the profile's *)
+  policy : policy ref;  (** the permission policy now: the configuration's, then the profile's *)
+  asking : Permissions.t;  (** the permission requests (Permissions), over the policy now *)
   mutable sandbox_spec : Sandbox.config option;  (** the sandboxes' settings now, likewise *)
   mutable model : string option;  (** the model sessions should run on now, likewise *)
   sw : Eio.Switch.t;
@@ -139,6 +142,15 @@ type t = {
 
 
 let hold t id = Delivery.hold t.delivery id
+
+(* The stack, once built (at once, after the host: anything asking
+   meanwhile waits). *)
+let agents t = (Eio.Promise.await t.stack).agents
+
+(* The agent reviewed a task: its verdict on the task's pull request too
+   (SPEC §10.4). *)
+let verdict_given t task ~approve body =
+  Option.iter (fun f -> Forge_follow.verdict f task ~approve body) (Eio.Promise.await t.stack).following
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
@@ -169,7 +181,7 @@ let end_stale t task =
 
 (* ---------- Prompts (Host_text) ---------- *)
 
-let protocol t task = t.agents.protocol task
+let protocol t task = (agents t).protocol task
 
 (* The latest entry by [author] on [task], to quote in the prompt. *)
 let latest_entry t task author =
@@ -301,7 +313,7 @@ let run_session t s =
     ignore (Sessions.end_turn s);
     Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-    after_turn t s "exporting" (fun () -> t.agents.after_turn s);
+    after_turn t s "exporting" (fun () -> (agents t).after_turn s);
     (* The agent completing its task notifies nobody it would hear from:
        look after each turn. *)
     let finished =
@@ -309,7 +321,7 @@ let run_session t s =
       (* A review: done once its verdict is given (or the task left review). *)
       | Some v when s.kind = Review -> not (Handle.Set.mem t.me.handle (Task.awaiting_review v.task))
       | Some v when v.effective_status = Eff.Done ->
-          after_turn t s "integrating" (fun () -> t.agents.finished s v);
+          after_turn t s "integrating" (fun () -> (agents t).finished s v);
           true
       | _ -> false
     in
@@ -338,11 +350,11 @@ let run_session t s =
       ignore (Sessions.end_turn s);
       Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
       after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-      after_turn t s "exporting" (fun () -> t.agents.after_turn s);
+      after_turn t s "exporting" (fun () -> (agents t).after_turn s);
       let finished =
         match errors t "task" (C.task t.client t.config.project s.task) with
         | Some v when v.effective_status = Eff.Done ->
-            after_turn t s "integrating" (fun () -> t.agents.finished s v);
+            after_turn t s "integrating" (fun () -> (agents t).finished s v);
             true
         | _ -> false
       in
@@ -421,7 +433,7 @@ let toolset ?review t task =
     | Tools.Completed id -> t.log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
     | Tools.Reviewed { task; approve; body } ->
         t.log (Printf.sprintf "%s: the agent %s" (Id.to_string task) (if approve then "approved it" else "requested changes"));
-        t.verdict_given task ~approve body
+        verdict_given t task ~approve body
   in
   (* A task it does not own is one it reviews: the review tools only. *)
   (* Said by the caller when it knows (a session it starts or resumes on
@@ -496,7 +508,7 @@ let start_session t task ~acks =
       in
       if not claimed then ack t acks
       else
-        match (t.agents.workdir task, t.agents.link_for task) with
+        match ((agents t).workdir task, (agents t).link_for task) with
         | Error e, _ ->
             t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
             ack t acks
@@ -519,7 +531,7 @@ let start_session t task ~acks =
     review, and this principal owes a verdict on it. Its sandbox holds the
     reviewed branch, checked out as review/<task>. *)
 let start_review_session t task ~acks =
-  if not t.agents.reviews then begin
+  if not (agents t).reviews then begin
     (* Reviews need a sandbox holding the reviewed branch: not the
        reviewer's own worktree. *)
     t.log (Printf.sprintf "%s: a review is asked of this agent, which reviews only in sandboxes" (Id.to_string task));
@@ -528,7 +540,7 @@ let start_review_session t task ~acks =
   else
   match errors t "task" (C.task t.client t.config.project task) with
   | Some v when Handle.Set.mem t.me.handle (Task.awaiting_review v.task) && not (Sessions.mem t.sessions task) -> (
-      match (t.agents.workdir task, t.agents.link_for task) with
+      match ((agents t).workdir task, (agents t).link_for task) with
       | Error e, _ ->
           t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
           ack t acks
@@ -572,13 +584,13 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
   let task = v.task.id in
   (* Review feedback waiting for this session (its sandbox was suspended):
      the prompt, told as it is. *)
-  let feedback = if prompt = None && t.agents.link_for task <> None then Hashtbl.find_opt t.feedback task else None in
+  let feedback = if prompt = None && (agents t).link_for task <> None then Hashtbl.find_opt t.feedback task else None in
   if feedback <> None then (
     Hashtbl.remove t.feedback task;
     Hashtbl.replace t.fed task ());
   let prompt = match feedback with Some _ -> feedback | None -> prompt in
   let previous = Task.String_map.find_opt Task.Host.acp_session v.task.fields in
-  match (t.agents.workdir task, t.agents.link_for task) with
+  match ((agents t).workdir task, (agents t).link_for task) with
   | Error e, _ ->
       t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
       ack t acks;
@@ -777,18 +789,7 @@ let handle t (n : Notification.t) =
           | Some v -> ignore (resume_session t v ~prompt:(Some (describe t n)) ~acks)
           | None -> ack t acks))
 
-let ask_permission ?task t =
-  Permissions.ask ?task
-    {
-      client = t.client;
-      project = t.config.project;
-      me = t.me;
-      clock = t.clock;
-      sessions = t.sessions;
-      state = t.state;
-      policy = (fun () -> t.permissions);
-      log = t.log;
-    }
+let ask_permission ?task t = Permissions.ask ?task t.asking
 
 (* A tool call over ACP, keyed for idempotency by the connection, the
    server and the request (SPEC §9.2): replayed on the same connection, it
@@ -906,22 +907,23 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         | None -> ())
     | Acp.Other _ -> ()
   in
-  let host = ref None in
-  let on_permission ~task ~conn ~session (p : Acp.permission) =
-    match !host with Some t -> ask_permission ?task t ~conn ~sid:session p | None -> None
-  in
   let mcp_servers = Host_tools.create () in
+  let state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log in
+  let policy = ref config.permissions in
+  let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
+  (* The sandbox reconciler's wake-up (read only with sandboxes). *)
+  let wake = Eio.Stream.create 1 in
+  let stack, set_stack = Eio.Promise.create () in
   let t =
     {
       config;
       client;
       me;
-      agents = Agents.none;
-      clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
-      state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log;
+      stack;
+      clock = clock_r;
+      state;
       stale = Hashtbl.create 4;
-      poke = ignore;
-      verdict_given = (fun _ ~approve:_ _ -> ());
+      poke = (fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
       sessions;
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
@@ -929,7 +931,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         Delivery.create ~log
           ~ack:(fun ids -> match C.ack client (`Ids ids) with Ok _ -> () | Error e -> log (Format.asprintf "ack: %a" C.pp_error e));
       pending_resume = Hashtbl.create 4;
-      permissions = config.permissions;
+      policy;
+      asking =
+        { client; project = config.project; me; clock = clock_r; sessions; state; policy = (fun () -> !policy); log };
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       model = config.model;
       mcp_servers;
@@ -945,7 +949,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       log;
     }
   in
-  (match config.sandboxes with
+  let on_permission ~task ~conn ~session (p : Acp.permission) = ask_permission ?task t ~conn ~sid:session p in
+  (* The stack, from the host: one or the other. *)
+  let built =
+  match config.sandboxes with
   | None ->
       (* One local agent process for every session. *)
       (* The agent gets no coalesce credential (it uses the tools the host
@@ -1015,11 +1022,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
           ~root:(None) ~confined:(false)
       in
-      t.agents <-
-        Local.agents
-          { client; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log }
-          ~protocol:(Host_text.protocol ~sandboxes:false ~project:config.project ~me)
-          link
+      {
+        agents =
+          Local.agents
+            { client; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log }
+            ~protocol:(Host_text.protocol ~sandboxes:false ~project:config.project ~me)
+            link;
+        following = None;
+      }
   | Some sb ->
       (* A sandbox per task, kept here (so that one is not suspended in the
          middle of a turn), and an agent connection per sandbox. *)
@@ -1053,8 +1063,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
          attaching) must not hold a round back for ever. *)
       let in_turn_here root = Sessions.exists sessions (fun s -> s.link.root = Some root && Sessions.in_turn s) in
       let may_be_in_turn root = in_turn_here root || stale_turn_in root in
-      let wake = Eio.Stream.create 1 in
-      (t.poke <- fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
       (* Whether the project has code to push: known once the mirror is set
          up (below). *)
       let has_code = ref (fun () -> false) in
@@ -1163,7 +1171,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
              ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~labels)
       in
       let following = Forge_follow.create ws in
-      t.verdict_given <- Forge_follow.verdict following;
       let follow_reviews () = Forge_follow.follow_reviews following in
       (* The workstreams' agents (Attach_links): what happens to sessions
          is the host's, given as functions. *)
@@ -1223,7 +1230,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (try follow_reviews () with Eio.Io _ as e -> log ("reviews: " ^ Printexc.to_string e));
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
-            Hashtbl.iter (fun id _ -> ignore (t.agents.link_for id)) (Hashtbl.copy t.feedback);
+            Hashtbl.iter (fun id _ -> ignore ((agents t).link_for id)) (Hashtbl.copy t.feedback);
             (* Work left unpushed (a submitted round, a done task not
                exported) in a workstream whose sandbox runs and where no
                turn runs: pushed now, level-triggered (84jyqfmf). *)
@@ -1288,7 +1295,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter
-              (fun id -> if (not (Sessions.mem t.sessions id)) && t.agents.link_for id <> None then start_review_session t id ~acks:[])
+              (fun id -> if (not (Sessions.mem t.sessions id)) && (agents t).link_for id <> None then start_review_session t id ~acks:[])
               (Sandbox.reviewing ~me:me.handle (views ()));
             loop ()
           in
@@ -1304,7 +1311,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           forever log "following main" follow);
       (* Agents in sandboxes: the workspace volume, the work exported after
          each turn (SPEC §10.4, Code), nothing more once done. *)
-      t.agents <-
+      let agents : Agents.t =
         {
           protocol = Host_text.protocol ~sandboxes:true ~project:config.project ~me;
           reviews = true;
@@ -1312,11 +1319,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           workdir = (fun _ -> Ok "/workspace");
           after_turn = (fun s -> Option.iter export_root s.link.root);
           finished = (fun _ _ -> ());
-        };
+        }
+      in
       log
         (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
-           (Handle.to_string me.handle) sb.control.base epoch));
-  host := Some t;
+           (Handle.to_string me.handle) sb.control.base epoch);
+      { agents; following = Some following }
+  in
+  Eio.Promise.resolve set_stack built;
   (* The principal's profile (§9.2, Profiles), followed: a new permission
      policy applies at once; new sandbox settings apply to the sandboxes
      created from then on (abscind fixes image, agent and egress at
@@ -1339,7 +1349,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 | Ok n, Some o when n <> o ->
                     current := Some n;
                     if n.permissions <> o.permissions then begin
-                      t.permissions <- policy_of_string n.permissions;
+                      t.policy := policy_of_string n.permissions;
                       log (Printf.sprintf "profile %s: permissions %s, from now on" name n.permissions)
                     end;
                     if n.model <> o.model then begin

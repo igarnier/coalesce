@@ -16,13 +16,3 @@ type t = {
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)
 }
-
-let none =
-  {
-    protocol = (fun _ -> "");
-    reviews = false;
-    link_for = (fun _ -> None);
-    workdir = (fun _ -> Error "no agent yet");
-    after_turn = ignore;
-    finished = (fun _ _ -> ());
-  }
