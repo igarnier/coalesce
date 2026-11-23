@@ -719,57 +719,58 @@ let stop_session t s ~reason ~acks =
 
 let handle t (n : Notification.t) =
   let field k = List.assoc_opt k n.fields in
-  let me = Handle.to_string t.me.handle in
   let task = Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)) in
   let acks = [ n.id ] in
   (match (n.kind, task) with
   | ("replied" | "closed"), Some id -> Delivery.note_answer t.delivery n id
   | _ -> ());
-  match (n.kind, task) with
-  | _, None -> ack t acks
-  | ("message_posted" | "mentioned"), Some id when Delivery.is_answer t.delivery n id ->
-      (* The entry that answered: delivered with the reply or closing. *)
-      ack t acks
-  | ("replied" | "closed"), Some id when (match Sessions.find t.sessions id with Some s -> Sessions.awaiting_permission s | None -> false) ->
-      (* The answer to a permission question: back to the agent, not as a
-         prompt. *)
+  match task with
+  | None -> ack t acks
+  | Some id -> (
+      let own = Sessions.find t.sessions id in
+      let above = lazy (session_for t id) in
       let author = field "author" in
-      let body =
-        Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body)
+      let facts : Dispatch.facts =
+        {
+          kind = n.kind;
+          task;
+          author;
+          owner = field "owner";
+          me = Handle.to_string t.me.handle;
+          is_answer = Delivery.is_answer t.delivery n id;
+          awaiting_permission = (match own with Some s -> Sessions.awaiting_permission s | None -> false);
+          answered = (match author with Some a -> Delivery.answered t.delivery id a | None -> false);
+          has_session = own <> None;
+          session_for = lazy (Option.is_some (Lazy.force above));
+        }
       in
-      Option.iter (Delivery.note_answered t.delivery id) author;
-      resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
-      ack t acks
-  | "message_posted", Some id when (match field "author" with Some a -> Delivery.take_answered t.delivery id a | None -> false) ->
-      ack t acks
-  | "review_requested", Some id -> start_review_session t id ~acks
-  | "owner_changed", Some id when field "owner" = Some me -> (
-      match Sessions.find t.sessions id with
-      | Some _ -> ack t acks
-      | None -> (
+      match Dispatch.decide facts with
+      | Ack -> ack t acks
+      | Answer_permission ->
+          (* The answer to a permission question: back to the agent, not
+             as a prompt. *)
+          let body = Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body) in
+          Option.iter (Delivery.note_answered t.delivery id) author;
+          resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
+          ack t acks
+      | Ack_answered ->
+          Option.iter (fun a -> ignore (Delivery.take_answered t.delivery id a)) author;
+          ack t acks
+      | Start_review -> start_review_session t id ~acks
+      | Start_if_ready -> (
           match errors t "task" (C.task t.client t.config.project id) with
           | Some v when v.readiness = Some "ready" || v.task.status = Task.In_progress -> start_session t id ~acks
           | _ ->
               (* Blocked (or not a leaf): task_ready will start it. *)
-              ack t acks))
-  | "owner_changed", Some id -> (
-      match Sessions.find t.sessions id with
-      | Some s -> stop_session t s ~reason:(Printf.sprintf "%s was reassigned to %s" (Id.to_string id) (Option.value (field "owner") ~default:"someone else")) ~acks
-      | None -> ack t acks)
-  | "task_cancelled", Some id -> (
-      match Sessions.find t.sessions id with
-      | Some s -> stop_session t s ~reason:(Id.to_string id ^ " was cancelled") ~acks
-      | None -> (
-          (* A subtask: tell the session working above it. *)
-          match session_for t id with
+              ack t acks)
+      | Start -> start_session t id ~acks
+      | Stop reason -> (
+          match own with Some s -> stop_session t s ~reason ~acks | None -> ack t acks)
+      | Tell -> (
+          match Lazy.force above with
           | Some s -> enqueue s { text = describe t n; acks; close = false }
-          | None -> ack t acks))
-  | "task_ready", Some id when not (Sessions.mem t.sessions id) && session_for t id = None ->
-      start_session t id ~acks
-  | _, Some id -> (
-      match session_for t id with
-      | Some s -> enqueue s { text = describe t n; acks; close = false }
-      | None -> (
+          | None -> ack t acks)
+      | Resume_or_ack -> (
           (* No live session (the host restarted): resume the one that owns
              this task, if any, and deliver it there. *)
           match resumable t id with

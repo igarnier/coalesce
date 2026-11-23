@@ -1785,6 +1785,63 @@ let test_host_restart_after_complete () =
   Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
   Eio.Promise.resolve stopper2 ()
 
+(* The table of notifications (Dispatch.decide), row by row, from data
+   only; and the ancestors read only for the rows that ask. *)
+let test_dispatch () =
+  let module D = Coalesce_agent.Dispatch in
+  let id = Id.of_string_exn "abcd1234" in
+  let forced = ref false in
+  let base =
+    {
+      D.kind = "message_posted";
+      task = Some id;
+      author = Some "ilias";
+      owner = None;
+      me = "bob";
+      is_answer = false;
+      awaiting_permission = false;
+      answered = false;
+      has_session = false;
+      session_for = lazy false;
+    }
+  in
+  let show = function
+    | D.Ack -> "ack"
+    | Answer_permission -> "answer permission"
+    | Ack_answered -> "ack answered"
+    | Start_review -> "start review"
+    | Start_if_ready -> "start if ready"
+    | Start -> "start"
+    | Stop r -> "stop: " ^ r
+    | Tell -> "tell"
+    | Resume_or_ack -> "resume or ack"
+  in
+  let row what expected f = Alcotest.(check string) what expected (show (D.decide f)) in
+  let above b = lazy (forced := true; b) in
+  row "no task" "ack" { base with task = None };
+  row "the entry that answered" "ack" { base with is_answer = true; session_for = above true };
+  row "mentioned, the entry that answered" "ack" { base with kind = "mentioned"; is_answer = true };
+  row "a reply to a waiting permission" "answer permission" { base with kind = "replied"; awaiting_permission = true; session_for = above true };
+  row "a closing of a waiting permission" "answer permission" { base with kind = "closed"; awaiting_permission = true };
+  row "a reply, no permission waiting" "tell" { base with kind = "replied"; session_for = lazy true };
+  row "the message that answered a permission" "ack answered" { base with answered = true; session_for = above true };
+  row "answered, but no author" "tell" { base with answered = true; author = None; session_for = lazy true };
+  row "a review asked" "start review" { base with kind = "review_requested"; has_session = true };
+  row "assigned to me" "start if ready" { base with kind = "owner_changed"; owner = Some "bob" };
+  row "assigned to me, a session already" "ack" { base with kind = "owner_changed"; owner = Some "bob"; has_session = true };
+  row "reassigned, its session stopped" ("stop: " ^ Id.to_string id ^ " was reassigned to carol")
+    { base with kind = "owner_changed"; owner = Some "carol"; has_session = true };
+  row "reassigned, no session" "ack" { base with kind = "owner_changed"; owner = Some "carol"; session_for = above true };
+  row "cancelled, its session stopped" ("stop: " ^ Id.to_string id ^ " was cancelled") { base with kind = "task_cancelled"; has_session = true };
+  row "a subtask cancelled, told above" "tell" { base with kind = "task_cancelled"; session_for = lazy true };
+  row "cancelled, nobody working on it" "ack" { base with kind = "task_cancelled" };
+  row "ready, no session" "start" { base with kind = "task_ready" };
+  row "ready, a session above" "tell" { base with kind = "task_ready"; session_for = lazy true };
+  row "ready, its own session (told)" "tell" { base with kind = "task_ready"; has_session = true; session_for = lazy true };
+  row "anything else, a session" "tell" { base with session_for = lazy true };
+  row "anything else, none live" "resume or ack" base;
+  Alcotest.(check bool) "the ancestors read only where asked" false !forced
+
 (* The own-tool rule (Permissions.own_tool), case by case. *)
 let test_own_tool () =
   let module P = Coalesce_agent.Permissions in
@@ -2517,6 +2574,7 @@ let () =
           Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "the own-tool rule" `Quick test_own_tool;
+          Alcotest.test_case "the table of notifications" `Quick test_dispatch;
           Alcotest.test_case "the host's texts" `Quick test_host_text;
           Alcotest.test_case "notification bookkeeping" `Quick test_delivery;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;

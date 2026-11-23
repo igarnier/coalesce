@@ -79,6 +79,8 @@ let note_answer t (n : Notification.t) task = Hashtbl.replace t.answers (commit_
 let is_answer t (n : Notification.t) task = Hashtbl.mem t.answers (commit_of n.id, task)
 let note_answered t task author = Hashtbl.replace t.answered (task, author) ()
 
+let answered t task author = Hashtbl.mem t.answered (task, author)
+
 let take_answered t task author =
   if Hashtbl.mem t.answered (task, author) then begin
     Hashtbl.remove t.answered (task, author);

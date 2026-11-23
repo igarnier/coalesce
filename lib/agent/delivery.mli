@@ -70,3 +70,6 @@ val note_answered : t -> Id.t -> string -> unit
 
 (** Whether it was, forgetting it. *)
 val take_answered : t -> Id.t -> string -> bool
+
+(** Whether {!take_answered} would say so, without forgetting it. *)
+val answered : t -> Id.t -> string -> bool
