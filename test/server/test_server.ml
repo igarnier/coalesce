@@ -314,6 +314,12 @@ let test_reviewers () =
     (List.exists
        (fun (e : Entry.t) -> e.kind = Entry.Message && e.body = "**Changes requested.**\n\nPaint it first.")
        (ok (C.entries admin "demo" (Entry.Task t.id))));
+  (* Its owner told of it, the verdict and its message being one revision
+     (84jyqfmf §3.3). *)
+  Alcotest.(check bool) "the owner told" true
+    (List.exists
+       (fun (n : V1.Notification.t) -> n.kind = "message_posted" && List.assoc_opt "task" n.fields = Some (Id.to_string t.id))
+       (ok (C.inbox bob_c)));
   expect_api 409 (C.review bob_c "demo" t.id ~approve:true ())
 
 (* Leases and presence (§9.2): one agent host per principal; online while

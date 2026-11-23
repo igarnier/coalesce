@@ -342,14 +342,7 @@ let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to ?
   (match Store.leave store ~ctx ?reassign_to ~keep_tasks h with
   | Error e -> fail (store_error e)
   | Ok (pending, own) -> process t p (pending @ Option.to_list own));
-  (match
-     Store.set_project store ~actor:caller.handle (fun (pf : Project_file.t) ->
-         if List.exists (Handle.equal h) pf.reviewers then
-           Ok { pf with reviewers = List.filter (fun x -> not (Handle.equal x h)) pf.reviewers }
-         else Ok pf)
-   with
-  | Ok (pending, own) -> process t p (pending @ Option.to_list own)
-  | Error _ -> ());
+  (* The project's reviewers left with the rest, in the same revision. *)
   Notifier.forget_project t.notifier ~project:p.id h
 
 (* A project keeps an admin (SPEC §1.3): [h] losing that role must not
@@ -530,22 +523,18 @@ let task_action t (req : request) caller project store id action =
         Op.Review { task = id; approve }
     | _ -> fail (Api_error.not_found "no such endpoint")
   in
-  let result = Store.apply store ~ctx ?if_match:(if_match req) op in
-  let response = write_response t project store id result in
   (* A verdict comes with a message saying it (and why), which tells the
-     owner and the task's followers. *)
-  (match (op, result) with
-  | Op.Review { approve; _ }, Ok _ -> (
-      let body = String.trim (J.default "body" J.get_string "" (body_json req)) in
-      let head = if approve then "**Approved.**" else "**Changes requested.**" in
-      match
-        Store.post store ~actor:ctx.actor ~now:(Store.now ()) (Entry.Task id) Entry.Message
-          (if body = "" then head else head ^ "\n\n" ^ body)
-      with
-      | Ok (pending, own) -> process t project (pending @ Option.to_list own)
-      | Error _ -> ())
-  | _ -> ());
-  response
+     owner and the task's followers: in the same revision (84jyqfmf §3.3). *)
+  let say =
+    match op with
+    | Op.Review { approve; _ } ->
+        let body = String.trim (J.default "body" J.get_string "" (body_json req)) in
+        let head = if approve then "**Approved.**" else "**Changes requested.**" in
+        Some (if body = "" then head else head ^ "\n\n" ^ body)
+    | _ -> None
+  in
+  let result = Store.apply store ~ctx ?if_match:(if_match req) ?say op in
+  write_response t project store id result
 
 let log_target store pid seg =
   match seg with

@@ -558,7 +558,10 @@ let task_files t (snap : snapshot) id =
 (** Apply a task operation (SPEC §4). [if_match] is an etag check on the
     operation's subject (§8.3). Returns the revisions produced: those pulled
     from the branch first, then the operation's own (absent for a no-op). *)
-let apply t ~(ctx : Op.ctx) ?if_match op =
+(** Apply [op]; with [say], a message by the actor on its task in the same
+    revision (a verdict's, SPEC §3.2: one operation, one revision, 84jyqfmf
+    §3.3), with the effect a message has on the task's open question. *)
+let apply t ~(ctx : Op.ctx) ?if_match ?say op =
   let prepare (snap : snapshot) =
     let subject = Op.subject op in
     let etag = Id.Map.find_opt subject snap.etags in
@@ -586,11 +589,35 @@ let apply t ~(ctx : Op.ctx) ?if_match op =
               | None -> (State.get snap.state subject).title
             in
             let summary = Printf.sprintf "%s: %s %s" (Op.name op) (Id.to_string subject) title in
+            let said, state, writes =
+              match say with
+              | Some body when State.mem state subject ->
+                  let entry =
+                    { Entry.author = ctx.actor; at = ctx.now; kind = Entry.Message; body = Text.normalize_body body; choices = []; resolves = false }
+                  in
+                  let target = Entry.Task subject in
+                  let dir = Layout.entries_dir target in
+                  let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
+                  let path = dir ^ "/" ^ Entry_file.filename ~existing entry t.rs in
+                  let task = State.get state subject in
+                  let closed = Eff.is_terminal (State.eff state subject) in
+                  let state, writes =
+                    match Question.waiting_after ~sponsor:t.sponsor ?answerers:t.answerers ~closed task entry with
+                    | Ok w when not (Task.equal_waiting w task.waiting) ->
+                        let task = { task with waiting = w } in
+                        ( State.add state task,
+                          List.filter (fun (p, _) -> p <> Layout.task_file subject) writes
+                          @ [ (Layout.task_file subject, Some (Task_file.print task)) ] )
+                    | _ -> (state, writes)
+                  in
+                  ([ { target; entry } ], state, (path, Some (Entry_file.print entry)) :: writes)
+              | _ -> ([], state, writes)
+            in
             Ok
               (Some
                  ( writes @ deletes,
                    state,
-                   [],
+                   said,
                    message ~summary ?body:(op_body op) ~op:(Op.name op) ~actor:ctx.actor () )))
   in
   write t ~actor:ctx.actor ~prepare
@@ -733,7 +760,18 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
               if Task.equal x x' && !said = [] then None else Some (x', List.rev !said))
             (List.map snd (Id.Map.bindings (State.tasks st)))
         in
-        if changed = [] then Ok None
+        (* The project's reviewers too, in the same revision (84jyqfmf §3.3). *)
+        let project_write =
+          if List.exists (Handle.equal h) snap.project.reviewers then
+            [
+              ( Layout.project_file,
+                Some
+                  (Project_file.print
+                     { snap.project with reviewers = List.filter (fun x -> not (Handle.equal x h)) snap.project.reviewers }) );
+            ]
+          else []
+        in
+        if changed = [] && project_write = [] then Ok None
         else
           let state = List.fold_left (fun st (x, _) -> State.add st x) st changed in
           match Validate.check state with
@@ -762,7 +800,7 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
               let writes = List.map (fun ((x : Task.t), _) -> (Layout.task_file x.id, Some (Task_file.print x))) changed in
               Ok
                 (Some
-                   ( writes @ List.map fst notes,
+                   ( writes @ List.map fst notes @ project_write,
                      state,
                      List.map snd notes,
                      message ~summary:(Printf.sprintf "leave: %s" hs) ~op:"leave" ~actor:ctx.actor () ))

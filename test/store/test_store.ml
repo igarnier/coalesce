@@ -375,6 +375,26 @@ let test_leave_reassignment () =
   Alcotest.(check bool) "no gate" false (Task.awaits_merge a);
   Alcotest.(check string) "its new owner" "ilias" (Handle.to_string a.owner)
 
+(* One operation, one revision (84jyqfmf §3.3): a verdict with its
+   message; leaving with the project's reviewers. *)
+let test_one_revision () =
+  with_store @@ fun store ->
+  let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with reviewers = [ ilias ] })) in
+  let _ = create store "aaaaaaaa" "A" ~owner:bob in
+  let _ = apply store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
+  let _ = apply ~actor:bob store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
+  let git = Store.git store in
+  let count () = int_of_string (String.trim (snd (match git.run [ "--git-dir=" ^ git.git_dir; "rev-list"; "--count"; "HEAD" ] with _, o, _ -> ((), o)))) in
+  let before = count () in
+  let _ = ok (Store.apply store ~ctx:(ctx ()) ~say:"**Approved.**" (Op.Review { task = id "aaaaaaaa"; approve = true })) in
+  Alcotest.(check int) "the verdict and its message: one revision" (before + 1) (count ());
+  Alcotest.(check bool) "the message there" true
+    (List.exists (fun (e : Entry.t) -> e.body = "**Approved.**") (Store.entries store (Entry.Task (id "aaaaaaaa"))));
+  let before = count () in
+  ignore (ok (Store.leave store ~ctx:(ctx ()) ~keep_tasks:true ilias));
+  Alcotest.(check int) "leaving: one revision" (before + 1) (count ());
+  Alcotest.(check (list string)) "the project's reviewers too" [] (List.map Handle.to_string (Store.snapshot store).project.reviewers)
+
 (* Stores created without the hook get it when the server opens them. *)
 let test_hook_install () =
   with_store @@ fun store ->
@@ -459,6 +479,7 @@ let () =
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
           Alcotest.test_case "leaving: the owner changed as by assign" `Quick test_leave_reassignment;
+          Alcotest.test_case "one operation, one revision" `Quick test_one_revision;
           Alcotest.test_case "hook installation" `Quick test_hook_install;
           Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers;
           Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims ] );
