@@ -42,6 +42,10 @@ let fetch project =
     Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r));
   ]
 
+(* Whether the caller may change members, once known (the project list
+   came after the page was opened). *)
+let set_admin m admin = { m with admin }
+
 let init ~project ~admin =
   ( {
       project;

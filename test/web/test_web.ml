@@ -325,9 +325,10 @@ let test_app_login () =
   send h App.Login_submit;
   settle h;
   Alcotest.(check bool) "signed in" true (match h.model.auth with App.Signed_in _ -> true | _ -> false);
+  (* Any token stored is dropped: the session is who the page acts as. *)
   Alcotest.check strings "login, then as with a token"
-    [ {|POST /api/v1/session {"handle":"ilias","password":"right"}|}; "csrf csrf-1"; "GET /api/v1/projects"; "live open" ]
-    (List.filteri (fun i _ -> i < 4) (log h));
+    [ {|POST /api/v1/session {"handle":"ilias","password":"right"}|}; "save token"; "csrf csrf-1"; "GET /api/v1/projects"; "live open" ]
+    (List.filteri (fun i _ -> i < 5) (log h));
   Alcotest.(check (option string)) "no token stored" None h.token;
   h.log <- [];
   send h App.Sign_out;
@@ -479,6 +480,25 @@ let test_late_answer () =
   Alcotest.(check bool) "b's page" true (count html ({|<span class="task-title">|} ^ title_of "bbbb0002") = 1);
   Alcotest.(check int) "not a's" 0 (count html ({|<span class="task-title">|} ^ title_of "aaaa0001"))
 
+(* The reverse: a write on a, away before its answer, back to a (the same
+   page, refreshed): the answer reaches it, which is no longer busy. *)
+let test_answer_after_return () =
+  let h = open_a () in
+  task_msg h Task_page.Edit;
+  task_msg h (Task_page.Set_form (Title, "Away"));
+  task_msg h Task_page.Save;
+  Alcotest.(check bool) "busy" true (page h).busy;
+  let write = List.hd h.pending in
+  h.pending <- List.tl h.pending;
+  send h (App.Route_changed (Route.Tree "demo"));
+  settle h;
+  send h (App.Route_changed (Route.Task ("demo", a)));
+  settle h;
+  let r, k = write in
+  send h (k (task_server r));
+  settle h;
+  Alcotest.(check bool) "no longer busy" false (page h).busy
+
 (* Nor after a sign-out: the page asked for while signed in stays gone. *)
 let test_late_answer_signed_out () =
   let h = open_a () in
@@ -492,7 +512,13 @@ let test_late_answer_signed_out () =
       send h (k (task_server r))
   | None -> Alcotest.fail "no context request");
   Alcotest.(check bool) "signed out" true (match h.model.auth with App.No_token _ -> true | _ -> false);
-  Alcotest.(check bool) "no task page" true (h.model.task_page = None)
+  Alcotest.(check bool) "no task page" true (h.model.task_page = None);
+  (* A request in flight answering 401 once signed out: the login form
+     stays as the user is filling it. *)
+  send h (App.Login_handle "ilias");
+  send h (App.Response ({ status = 401; text = "{}" }, fun _ -> App.Sign_out));
+  Alcotest.(check bool) "the form kept" true
+    (match h.model.auth with App.No_token { handle = "ilias"; error = None; _ } -> true | _ -> false)
 
 let test_task_actions () =
   let views = Lazy.force sample in
@@ -1621,6 +1647,7 @@ let () =
           Alcotest.test_case "view" `Quick test_task_view;
           Alcotest.test_case "a late answer reaches only its page" `Quick test_late_answer;
           Alcotest.test_case "nor after a sign-out" `Quick test_late_answer_signed_out;
+          Alcotest.test_case "an answer after coming back" `Quick test_answer_after_return;
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "prerequisites" `Quick test_task_prereqs;
           Alcotest.test_case "every operation it offers" `Quick test_surface;
