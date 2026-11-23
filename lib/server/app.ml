@@ -67,6 +67,21 @@ let can_answer t pid h =
       | _ -> false)
   | None -> false
 
+(* Whom an agent's questions go to by default in project [pid] (SPEC
+   §5.1): its sponsor, while the sponsor can answer there; otherwise the
+   project's admins. *)
+let answerers t pid h =
+  match sponsor t h with
+  | None -> Handle.Set.empty
+  | Some s when can_answer t pid s -> Handle.Set.singleton s
+  | Some _ -> (
+      match List.find_opt (fun (p : Registry.project) -> p.id = pid) t.registry.Registry.projects with
+      | None -> Handle.Set.empty
+      | Some p ->
+          Handle.Map.fold
+            (fun x role acc -> if role = V1.Role.Admin && can_answer t pid x then Handle.Set.add x acc else acc)
+            p.members Handle.Set.empty)
+
 (* Retire the task_ready notifications that the current state of the
    project contradicts (§6.3), from its members' inboxes. *)
 let retire_stale t (project : Registry.project) =
@@ -110,6 +125,7 @@ let process t (project : Registry.project) (revs : Store.revision list) =
 let catch_up t (project : Registry.project) =
   let store = t.open_store ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
   Store.set_sponsor store (sponsor t);
+  Store.set_answerers store (answerers t project.id);
   Store.set_can_answer store (can_answer t project.id);
   Hashtbl.replace t.stores project.id store;
   let head = (Store.snapshot store).commit in
@@ -204,6 +220,8 @@ let store_error (e : Store.error) =
         ~details:(match actual with Some a -> [ ("etag", J.string a) ] | None -> [])
   | Bad_request m -> Api_error.bad_request m
   | Question_open by -> conflict "question_open" ~details:[ ("asker", J.handle by) ] msg
+  | Holds_tasks (h, ids) ->
+      conflict "holds_tasks" ~details:[ ("principal", J.handle h); ("tasks", J.list J.id ids) ] msg
   | Busy -> Api_error.make 503 "busy" msg
 
 (* ---------- Request decoding ---------- *)
@@ -288,6 +306,43 @@ let authenticate_with t req =
   | _ -> fail (Api_error.unauthenticated "missing bearer token or session cookie")
 
 let authenticate t req = fst (authenticate_with t req)
+
+(* [h] may no longer work on project [p] (SPEC §1.3: removed, made a
+   viewer, disabled): its open tasks to [reassign_to] (else Holds_tasks),
+   no longer a watcher or reviewer, its questions back to their askers
+   (Store.leave); out of the project's reviewers; that project's
+   notifications dropped from its inbox. *)
+let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to h =
+  Option.iter
+    (fun k ->
+      if Handle.equal k h || not (Registry.is_member t.registry p k) then
+        fail
+          (Api_error.bad_request ~field:"reassign_to"
+             (Handle.to_string k ^ " cannot take the tasks: not a member of the project, other than the one leaving")))
+    reassign_to;
+  let ctx = { Op.actor = caller.handle; now = Store.now (); is_member = Registry.is_member t.registry p } in
+  (match Store.leave store ~ctx ?reassign_to h with
+  | Error e -> fail (store_error e)
+  | Ok (pending, own) -> process t p (pending @ Option.to_list own));
+  (match
+     Store.set_project store ~actor:caller.handle (fun (pf : Project_file.t) ->
+         if List.exists (Handle.equal h) pf.reviewers then
+           Ok { pf with reviewers = List.filter (fun x -> not (Handle.equal x h)) pf.reviewers }
+         else Ok pf)
+   with
+  | Ok (pending, own) -> process t p (pending @ Option.to_list own)
+  | Error _ -> ());
+  Notifier.forget_project t.notifier ~project:p.id h
+
+(* A project keeps an admin (SPEC §1.3): [h] losing that role must not
+   leave none. *)
+let keeps_an_admin t (p : Registry.project) h =
+  Handle.Map.exists
+    (fun x role ->
+      (not (Handle.equal x h))
+      && role = Role.Admin
+      && match Handle.Map.find_opt x t.registry.principals with Some pr -> not pr.Principal.disabled | None -> false)
+    p.members
 
 let project_for t (caller : Principal.t) pid ~required =
   match Registry.find_project t.registry pid with
@@ -642,16 +697,30 @@ let handle_project t (req : request) caller pid rest =
       let p, _, _ = read () in
       json (J.list (fun (handle, role) -> Member.to_json { handle; role }) (Handle.Map.bindings p.members))
   | `PUT, [ "members"; h ] ->
-      let p, _, _ = project_for t caller pid ~required:Role.Admin in
+      let p, _, store = project_for t caller pid ~required:Role.Admin in
       let h = parse_handle h in
       if not (Handle.Map.mem h t.registry.principals) then fail (Api_error.not_found "no such principal");
-      let role = decode_body req (J.req "role" Role.of_json) in
+      let role, reassign_to =
+        decode_body req (fun j -> (J.req "role" Role.of_json j, J.opt_field "reassign_to" J.get_handle j))
+      in
+      let previous = Handle.Map.find_opt h p.members in
+      if previous = Some Role.Admin && role <> Role.Admin && not (keeps_an_admin t p h) then
+        fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "last_admin") ] "the project's last admin");
+      (* Made a viewer: it may no longer work on the project. *)
+      if role = Role.Viewer && (previous = Some Role.Member || previous = Some Role.Admin) then
+        leaving t caller p store ?reassign_to h;
+      let p = Option.value (Registry.find_project t.registry pid) ~default:p in
       Registry.update_project t.registry { p with members = Handle.Map.add h role p.members };
       Registry.save t.dd t.registry;
       json (Member.to_json { handle = h; role })
   | `DELETE, [ "members"; h ] ->
-      let p, _, _ = project_for t caller pid ~required:Role.Admin in
+      let p, _, store = project_for t caller pid ~required:Role.Admin in
       let h = parse_handle h in
+      if Handle.Map.find_opt h p.members = Some Role.Admin && not (keeps_an_admin t p h) then
+        fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "last_admin") ] "the project's last admin");
+      let reassign_to = Option.map parse_handle (query req "reassign_to") in
+      if Handle.Map.mem h p.members then leaving t caller p store ?reassign_to h;
+      let p = Option.value (Registry.find_project t.registry pid) ~default:p in
       Registry.update_project t.registry { p with members = Handle.Map.remove h p.members };
       Registry.save t.dd t.registry;
       ok_empty ()
@@ -670,7 +739,15 @@ let handle_project t (req : request) caller pid rest =
          its admins, so that no one picks the reviewers of their own work. *)
       let c =
         match c.reviewers with
-        | None -> { c with reviewers = Some (Handle.Set.of_list (Store.snapshot store).project.reviewers) }
+        | None ->
+            (* Not those who left since (a backstop: leaving removes them). *)
+            {
+              c with
+              reviewers =
+                Some
+                  (Handle.Set.of_list
+                     (List.filter (Registry.is_member t.registry p) (Store.snapshot store).project.reviewers));
+            }
         | Some _ when role = Role.Admin || caller.server_admin -> c
         | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
       in
@@ -849,6 +926,7 @@ let handle_v1 t (req : request) ~via caller rest =
         t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
       in
       Store.set_sponsor store (sponsor t);
+      Store.set_answerers store (answerers t pid);
       Store.set_can_answer store (can_answer t pid);
       Hashtbl.replace t.stores pid store;
       t.registry.projects <- t.registry.projects @ [ project ];
@@ -953,6 +1031,51 @@ let handle_v1 t (req : request) ~via caller rest =
       | Some p ->
           let sponsor = match p.sponsor with Some s -> Handle.equal s caller.handle | None -> false in
           let fields = match body_json req with `Assoc l -> l | _ -> fail (Api_error.bad_request "a JSON object is expected") in
+          (* Disabling (SPEC §1.3): server admins; it leaves every project
+             at once, its open tasks to [reassign_to] (checked everywhere
+             first, so that nothing is half done). *)
+          (match List.assoc_opt "disabled" fields with
+          | None -> ()
+          | Some (`Bool d) ->
+              if not caller.server_admin then fail (Api_error.forbidden "server admin, to disable or enable a principal");
+              if d && not p.disabled then begin
+                if Handle.equal p.handle caller.handle then fail (Api_error.bad_request ~field:"disabled" "not oneself");
+                let reassign_to =
+                  match List.assoc_opt "reassign_to" fields with
+                  | Some (`String s) -> Some (parse_handle s)
+                  | _ -> None
+                in
+                let projects =
+                  List.filter (fun (pr : Registry.project) -> Handle.Map.mem p.handle pr.members) t.registry.projects
+                in
+                List.iter
+                  (fun (pr : Registry.project) ->
+                    if Handle.Map.find_opt p.handle pr.members = Some Role.Admin && not (keeps_an_admin t pr p.handle) then
+                      fail
+                        (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "last_admin"); ("project", J.string pr.id) ]
+                           ("the last admin of " ^ pr.id));
+                    let st = (Store.snapshot (Hashtbl.find t.stores pr.id)).state in
+                    let open_owned =
+                      List.filter_map
+                        (fun ((id : Id.t), (x : Task.t)) ->
+                          if Handle.equal x.owner p.handle && not (Eff.is_terminal (State.eff st id)) then Some id else None)
+                        (Id.Map.bindings (State.tasks st))
+                    in
+                    match reassign_to with
+                    | None when open_owned <> [] -> fail (store_error (Store.Holds_tasks (p.handle, open_owned)))
+                    | Some k when open_owned <> [] && not (Registry.is_member t.registry pr k) ->
+                        fail
+                          (Api_error.bad_request ~field:"reassign_to"
+                             (Handle.to_string k ^ " is not a member of " ^ pr.id ^ ", where tasks are to be taken"))
+                    | _ -> ())
+                  projects;
+                List.iter
+                  (fun (pr : Registry.project) -> leaving t caller pr (Hashtbl.find t.stores pr.id) ?reassign_to p.handle)
+                  projects
+              end
+          | Some _ -> fail (Api_error.bad_request ~field:"disabled" "a boolean"));
+          let disabled = match List.assoc_opt "disabled" fields with Some (`Bool d) -> d | _ -> p.disabled in
+          let fields = List.filter (fun (k, _) -> k <> "disabled" && k <> "reassign_to") fields in
           let self = Handle.equal caller.handle p.handle in
           if not (caller.server_admin || sponsor || (self && List.for_all (fun (k, _) -> k = "github") fields)) then
             fail (Api_error.forbidden "server admin or the agent's sponsor (or oneself, for one's GitHub login)");
@@ -996,7 +1119,7 @@ let handle_v1 t (req : request) ~via caller rest =
                 | Some _ -> fail (Api_error.bad_request ~field:"profile" "a profile name or null"))
             | _ -> fail (Api_error.bad_request "a JSON object is expected")
           in
-          let p = { p with profile; github } in
+          let p = { p with profile; github; disabled } in
           t.registry.principals <- Handle.Map.add h p t.registry.principals;
           Registry.save t.dd t.registry;
           json (Principal.to_json p))

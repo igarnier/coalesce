@@ -59,7 +59,34 @@ Principals belong to the server, not to a project. A principal has:
   - `member`: every task, entry and artifact operation (§4).
   - `admin`: member rights, plus managing project membership, project configuration, and `revert` (§8.5).
 - A **server admin** flag allows managing principals and projects.
-- Every principal named in a task (`owner`, `watchers`) must be a member or admin of the project when the write happens.
+- Every principal named in a task (`owner`, `watchers`, `reviewers`) must be a member or admin of the project when the write happens.
+- **Leaving** (bsterhc5). When a principal H may no longer work on a project
+  (removed from it, made a viewer, or disabled), the same request cleans
+  up after it, by the admin making the change. One revision (`leave: H`)
+  does the following, with a note on each task changed:
+  - H's open tasks go to the principal the request names (`reassign_to`, a
+    member other than H). Without one, the request is refused (409,
+    reason `holds_tasks`, listing them), so nothing is orphaned silently.
+  - H is no longer a watcher, nor a reviewer. A task in review settles
+    (§3.2): every remaining reviewer approving, it is done; none left, it
+    goes back to its owner.
+  - A question waiting only on H turns back to its asker, who asks someone
+    else or closes it. One that also waits on others no longer waits on H.
+
+  H also leaves the project's `reviewers` setting, and its notifications of
+  the project are dropped. An agent whose sponsor cannot answer in a
+  project has its questions go to the project's admins instead (§5.1).
+- **The last admin** of a project can be neither removed nor demoted (409,
+  reason `last_admin`).
+- **Disabling** (server admins: `PATCH /api/v1/principals/{h}`
+  `{"disabled": true, "reassign_to"?}`, `coalesce principal set H
+  --disable [--reassign-to K]|--enable`, the Principals tab): H leaves every
+  project at once, as above, each checked before any is changed. Its tokens
+  and sessions stop working. Enabling restores access, not memberships'
+  side effects.
+- **An agent host cut off** from its project (401, 403 or 404) suspends
+  every sandbox it runs there, a turn in progress included. With its token
+  revoked or its principal disabled (401 on its inbox), it then stops.
 
 ---
 
@@ -813,7 +840,7 @@ page, served from the same origin (*Web UI* below):
 | `PATCH /api/v1/projects/{p}` | admin | `{repository: {kind, url, branch} \| null}` (`null` removes it; §7) | the project, as for `GET` |
 | `GET /api/v1/projects/{p}/members` | viewer | | `[Member]` |
 | `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role}` | Member |
-| `DELETE /api/v1/projects/{p}/members/{h}` | admin | | `{}` |
+| `DELETE /api/v1/projects/{p}/members/{h}[?reassign_to=K]` | admin | | `{}` |
 | **Tasks** | | | |
 | `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question it has the turn in) | `[Task]`, sorted by priority then id |
 | `POST /api/v1/projects/{p}/tasks` | member | O1 fields: `title`, `description`, optional `owner`, `parent`, `depends_on`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields` | write result |

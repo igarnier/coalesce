@@ -650,6 +650,78 @@ let test_github_logins () =
   Alcotest.(check (option string)) "removed" None (ok (C.set_github admin dave None)).github;
   Alcotest.(check (option string)) "free again" (Some "Dave-Bot") (ok (C.set_github carol_c carol (Some "Dave-Bot"))).github
 
+(* Role changes (SPEC §1.3, bsterhc5): someone leaving a project leaves
+   nothing stuck behind. carol (human) owns a task, watches one, reviews
+   one (and is a project reviewer), is asked a question, and sponsors an
+   agent, dave, whose question waits on her. *)
+let test_leaving () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let h s = Result.get_ok (Handle.of_string s) in
+  let carol = h "carol" and dave = h "dave" and ilias_h = h "ilias" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  ignore (ok (C.add_principal admin ~handle:dave ~kind:Agent ~sponsor:carol ()));
+  ignore (ok (C.set_member admin "demo" dave V1.Role.Member));
+  let carol_c = client ~sw ~server (snd (ok (C.create_token admin carol ~name:"t" ()))) in
+  let dave_c = client ~sw ~server (snd (ok (C.create_token admin dave ~name:"t" ()))) in
+  let mk ?owner c title =
+    (Option.get (ok (C.create_task c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:"x" ?owner ()))).task).task.id
+  in
+  let owned = mk carol_c "Carol's" in
+  ignore (ok (C.claim carol_c "demo" owned ~steal:false));
+  let watched = mk admin "Watched" in
+  ignore (ok (C.edit_task admin "demo" watched { Op.empty_patch with watchers = Some (Handle.Set.singleton carol) }));
+  ignore (ok (C.set_reviewers admin "demo" [ carol; ilias_h ]));
+  let reviewed = mk bob_c "Reviewed" in
+  ignore (ok (C.claim bob_c "demo" reviewed ~steal:false));
+  ignore (ok (C.complete bob_c "demo" reviewed ~force:false ()));
+  ignore (ok (C.review admin "demo" reviewed ~approve:true ()));
+  let asked = mk admin "Asks carol" in
+  ignore (ok (C.post admin "demo" (Entry.Task asked) Question "@carol which?"));
+  let agents = mk dave_c "Dave's" in
+  ignore (ok (C.post dave_c "demo" (Entry.Task agents) Question "Go?"));
+  let view id = (ok (C.task admin "demo" id)).task in
+  (* Open tasks and no one named: refused, listing them. *)
+  expect_api ~reason:"holds_tasks" 409 (C.remove_member admin "demo" carol);
+  expect_api 400 (C.remove_member ~reassign_to:carol admin "demo" carol);
+  ignore (ok (C.remove_member ~reassign_to:ilias_h admin "demo" carol));
+  Alcotest.(check string) "its task, reassigned" "ilias" (Handle.to_string (view owned).owner);
+  Alcotest.(check bool) "no longer a watcher" false (Handle.Set.mem carol (view watched).watchers);
+  Alcotest.(check bool) "no longer a reviewer" false (Handle.Set.mem carol (view reviewed).reviewers);
+  Alcotest.(check string) "the others approved: done" "done" (Task.status_to_string (view reviewed).status);
+  Alcotest.(check (list string)) "out of the project's reviewers" [ "ilias" ]
+    (List.map Handle.to_string (ok (C.project admin "demo")).reviewers);
+  (match (view asked).waiting with
+  | Some w -> Alcotest.(check bool) "the question back with its asker" true (w.turn = Task.By && Handle.equal w.by ilias_h)
+  | None -> Alcotest.fail "the question vanished");
+  Alcotest.(check bool) "said on the task" true
+    (List.exists (fun (e : Entry.t) -> contains ~sub:"**carol left the project**" e.body) (ok (C.entries admin "demo" (Entry.Task owned))));
+  Alcotest.(check bool) "carol's inbox: nothing of demo" true
+    (List.for_all (fun (n : V1.Notification.t) -> n.project <> "demo") (ok (C.inbox carol_c)));
+  (* Creating tasks still works. *)
+  ignore (mk admin "After");
+  (* dave's sponsor left: its next question goes to the project's admins. *)
+  ignore (ok (C.post dave_c "demo" (Entry.Task agents) Message "Never mind." ~resolve:true));
+  ignore (ok (C.post dave_c "demo" (Entry.Task agents) Question "Go now?"));
+  (match (view agents).waiting with
+  | Some w -> Alcotest.(check (list string)) "to the admins" [ "ilias" ] (List.map Handle.to_string (Handle.Set.elements w.on))
+  | None -> Alcotest.fail "no question");
+  (* The last admin stays. *)
+  expect_api ~reason:"last_admin" 409 (C.remove_member admin "demo" ilias_h);
+  expect_api ~reason:"last_admin" 409 (C.set_member admin "demo" ilias_h V1.Role.Member);
+  (* Disabling: open tasks need someone; then every project left, and no
+     more access. *)
+  let dave_task = mk dave_c "Dave's work" in
+  ignore (ok (C.claim dave_c "demo" dave_task ~steal:false));
+  expect_api ~reason:"holds_tasks" 409 (C.set_disabled admin dave true);
+  expect_api 403 (C.set_disabled bob_c dave true);
+  ignore (ok (C.set_disabled ~reassign_to:ilias_h admin dave true));
+  Alcotest.(check string) "reassigned" "ilias" (Handle.to_string (view dave_task).owner);
+  expect_api 401 (C.whoami dave_c);
+  ignore (ok (C.set_disabled admin dave false));
+  Alcotest.(check string) "enabled again" "dave" (Handle.to_string (ok (C.whoami dave_c)).handle)
+
 (* A request without Content-Length or Transfer-Encoding has no body: the
    server answers at once, as browsers send a DELETE without a body (removing
    a member from the web UI used to hang). *)
@@ -1035,6 +1107,7 @@ let () =
           Alcotest.test_case "profiles" `Quick test_profiles;
           Alcotest.test_case "GitHub logins" `Quick test_github_logins;
           Alcotest.test_case "reviewers" `Quick test_reviewers;
+          Alcotest.test_case "leaving a project" `Quick test_leaving;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;

@@ -726,6 +726,25 @@ let pass ?(dry_run = false) t =
     ( C.tasks t.client t.config.project C.no_filter,
       list t.control ~labels:[ (label_project, t.config.project); (label_principal, Handle.to_string t.me) ] )
   with
+  (* Cut off from the project (SPEC §1.3: removed, made a viewer, disabled,
+     its token revoked): nothing it runs there may go on, a turn in
+     progress included. Its sandboxes are suspended (kept: someone else
+     may take the work over). *)
+  | Error (C.Api { status = 401 | 403 | 404; _ } as e), Ok records ->
+      let running = List.filter (fun r -> r.suspended = None && r.state <> "deleting") records in
+      if running <> [] then begin
+        t.log
+          (Format.asprintf "cut off from project %s (%a): suspending its %d sandbox(es)" t.config.project C.pp_error e
+             (List.length running));
+        if not dry_run then
+          List.iter
+            (fun r ->
+              match suspend t.control r.id with
+              | Ok () -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
+              | Error `Unsupported -> remove t ~why:"cut off (volumes kept)" r
+              | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e))
+            running
+      end
   | Error e, _ -> t.log (Format.asprintf "tasks: %a" C.pp_error e)
   | _, Error e -> t.log e
   | Ok views, Ok records ->

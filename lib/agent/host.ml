@@ -1842,6 +1842,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       retry ());
   let rec loop backoff =
     match C.inbox ~project:config.project ~wait:60 client with
+    | Error (C.Api { status = 401; _ } as e) ->
+        (* Its token revoked, or its principal disabled (SPEC §1.3): its
+           sandboxes are suspended (the reconciler, cut off, does it), then
+           the host stops. *)
+        log (Format.asprintf "inbox: %a: no longer authorised; suspending the sandboxes, then stopping" C.pp_error e);
+        t.poke ();
+        Eio.Time.sleep clock 10.;
+        failwith "this host's principal is no longer authorised (token revoked, or disabled)"
     | Error e ->
         log (Format.asprintf "inbox: %a" C.pp_error e);
         Eio.Time.sleep clock backoff;

@@ -1196,6 +1196,21 @@ let test_sandbox_failure_said () =
     (List.length (entries_with admin a ~sub:"agent must be one of: mock"))
 
 
+(* Cut off from the project (SPEC §1.3, bsterhc5): its agent removed, the
+   host suspends what it runs there at once, instead of letting it run on. *)
+let test_cut_off () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  pass ();
+  let id = "abscind-demo-" ^ Id.to_string a in
+  Alcotest.(check bool) "running" true (List.exists (fun c -> c = "PUT demo/" ^ Id.to_string a) fake.calls);
+  ignore (ok (C.remove_member ~reassign_to:(Handle.of_string_exn "ilias") admin "demo" bob));
+  pass ();
+  Alcotest.(check string) "suspended" ("SUSPEND " ^ id) (List.hd fake.calls)
+
 (* A control plane without suspend (before abscind's A5): the host suspends
    by deleting the sandbox, volumes kept, as before. *)
 let test_suspend_fallback () =
@@ -1774,6 +1789,7 @@ let () =
           Alcotest.test_case "egress required per sandbox" `Quick test_sandboxes_require;
           Alcotest.test_case "a failed creation said on the task" `Quick test_sandbox_failure_said;
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
+          Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach ]);
       ( "host in sandboxes",

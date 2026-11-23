@@ -214,6 +214,20 @@ let after_detach tx = function
 
 let close ctx = Some { Task.at = ctx.now; by = ctx.actor }
 
+(** A task in review whose reviewers changed (SPEC §3.2): verdicts of
+    former reviewers dropped; with no reviewer left, back to its owner;
+    every one left approving (and no pull request to merge), done. *)
+let review_settled ctx (t : Task.t) =
+  if t.status <> In_review then t
+  else if Handle.Set.is_empty t.reviewers then { t with status = In_progress; verdicts = [] }
+  else
+    let t =
+      { t with verdicts = List.filter (fun (v : Task.verdict) -> Handle.Set.mem v.reviewer t.reviewers) t.verdicts }
+    in
+    if Task.approved t && not (Task.String_map.mem "pr" t.fields) then
+      { t with status = Done; closed = close ctx; close_reason = None }
+    else t
+
 let apply_patch (t : Task.t) (p : patch) : Task.t =
   let fields = List.fold_left (fun m (k, v) -> Task.String_map.add k v m) t.fields p.set_fields in
   let fields = List.fold_left (fun m k -> Task.String_map.remove k m) fields p.unset_fields in
@@ -266,6 +280,7 @@ let run ctx st op =
         | Some rs -> check_members ctx (Handle.Set.diff rs t.reviewers)
       in
       let t' = apply_patch t patch in
+      let t' = if patch.reviewers <> None then review_settled ctx t' else t' in
       Ok (if Task.equal t' t then tx else put tx t')
   | Move { task; parent } ->
       let* t = get st task in

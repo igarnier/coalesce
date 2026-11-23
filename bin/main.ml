@@ -308,6 +308,14 @@ let project_cmds =
   in
   (ls, create, show, set)
 
+(* Who takes the open tasks of someone leaving a project (SPEC §1.3). *)
+let reassign_to_arg =
+  Arg.(
+    value
+    & opt (some string) None
+    & info [ "reassign-to" ] ~docv:"HANDLE"
+        ~doc:"Who takes the open tasks of the principal leaving (removed, made a viewer, disabled).")
+
 let member_cmds =
   let ls =
     cmd "ls" ~doc:"List the members of the project."
@@ -322,14 +330,21 @@ let member_cmds =
     cmd "set" ~doc:"Add a member or change their role (project admins)."
     @@ let+ c = common
        and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE")
-       and+ role = Arg.(required & pos 1 (some (enum [ ("viewer", Role.Viewer); ("member", Role.Member); ("admin", Role.Admin) ])) None & info [] ~docv:"ROLE") in
+       and+ role = Arg.(required & pos 1 (some (enum [ ("viewer", Role.Viewer); ("member", Role.Member); ("admin", Role.Admin) ])) None & info [] ~docv:"ROLE")
+       and+ reassign_to = reassign_to_arg in
        run @@ fun () ->
-       with_client c (fun client -> ignore (ok (C.set_member client (project c) (parse_handle h) role)))
+       with_client c (fun client ->
+           ignore (ok (C.set_member ?reassign_to:(Option.map parse_handle reassign_to) client (project c) (parse_handle h) role)))
   in
   let rm =
-    cmd "rm" ~doc:"Remove a member (project admins)."
-    @@ let+ c = common and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE") in
-       run @@ fun () -> with_client c (fun client -> ok (C.remove_member client (project c) (parse_handle h)))
+    cmd "rm"
+      ~doc:
+        "Remove a member (project admins). It stops watching and reviewing, its questions go back to their askers; \
+         its open tasks need someone to take them ($(b,--reassign-to))."
+    @@ let+ c = common and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE") and+ reassign_to = reassign_to_arg in
+       run @@ fun () ->
+       with_client c (fun client ->
+           ok (C.remove_member ?reassign_to:(Option.map parse_handle reassign_to) client (project c) (parse_handle h)))
   in
   (ls, set, rm)
 
@@ -385,7 +400,16 @@ let principal_cmds =
        and+ none = Arg.(value & flag & info [ "no-profile" ] ~doc:"Remove its profile.")
        and+ github =
          Arg.(value & opt (some string) None & info [ "github" ] ~docv:"LOGIN" ~doc:"Its GitHub login (reviews, SPEC §9.2).")
-       and+ no_github = Arg.(value & flag & info [ "no-github" ] ~doc:"Remove its GitHub login.") in
+       and+ no_github = Arg.(value & flag & info [ "no-github" ] ~doc:"Remove its GitHub login.")
+       and+ disable =
+         Arg.(
+           value & flag
+           & info [ "disable" ]
+               ~doc:
+                 "Disable it (server admins): it leaves every project at once (its open tasks need someone to take \
+                  them: $(b,--reassign-to)), and its tokens and sessions stop working.")
+       and+ enable = Arg.(value & flag & info [ "enable" ] ~doc:"Enable it again (server admins).")
+       and+ reassign_to = reassign_to_arg in
        run @@ fun () ->
        with_client c (fun client ->
            let h = parse_handle h in
@@ -408,8 +432,19 @@ let principal_cmds =
              | None, true -> Some None
              | None, false -> None
            in
-           if github = None && profile = None then usage "nothing to set: give --profile, --no-profile, --github or --no-github";
+           let disabled =
+             match (disable, enable) with
+             | true, true -> usage "--disable and --enable exclude each other"
+             | true, false -> Some true
+             | false, true -> Some false
+             | false, false -> None
+           in
+           if github = None && profile = None && disabled = None then
+             usage "nothing to set: give --profile, --no-profile, --github, --no-github, --disable or --enable";
            let last = ref None in
+           Option.iter
+             (fun d -> last := Some (ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d)))
+             disabled;
            Option.iter (fun p -> last := Some (ok (C.set_profile client h p))) profile;
            Option.iter (fun g -> last := Some (ok (C.set_github client h g))) github;
            Option.iter show !last)
@@ -1507,6 +1542,7 @@ let surface : (group option * int Cmd.t) list Operations.offer Operations.t =
     principals_read = in_ Principal [ principal_ls ];
     principal_add = in_ Principal [ principal_add ];
     principal_edit = in_ Principal [ principal_set ];
+    principal_disable = Via "principal_edit";
     tokens_read = in_ Token [ token_ls ];
     token_create = in_ Token [ token_create ];
     token_revoke = in_ Token [ token_revoke ];

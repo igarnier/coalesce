@@ -44,6 +44,7 @@ A surface that doesn't address an operation fails to compile.
 | `principals_read` | `principal ls` | Agents: Principals | withheld: a human operation: the registry is administration |
 | `principal_add` | `principal add` | Agents: Principals, Add | withheld: a human operation: the registry is administration |
 | `principal_edit` | `principal set` | Agents: Principals, an agent's profile | withheld: a human operation: the registry is administration |
+| `principal_disable` | via principal_edit | Agents: Principals, Disable… (server admins; asks who takes its open tasks) | withheld: a human operation: the registry is administration |
 | `tokens_read` | `token ls` | Agents: Principals, an agent's Tokens | withheld: a human operation: credentials never go through an agent |
 | `token_create` | `token create` | Agents: Principals, an agent's Tokens: New token | withheld: a human operation: credentials never go through an agent |
 | `token_revoke` | `token revoke` | Agents: Principals, an agent's Tokens: Revoke | withheld: a human operation: credentials never go through an agent |

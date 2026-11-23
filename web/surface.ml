@@ -147,12 +147,22 @@ let surface : offer Operations.offer Operations.t =
     member_set =
       offered "the project's Settings: Members, a role or Add"
         (fun e -> Route.Settings e.project)
-        (fun e -> [ App.Members_msg (Members.Set_role (e.agent, "viewer")) ])
+        (fun e ->
+          [
+            App.Members_msg (Members.Set_role (e.agent, "viewer"));
+            App.Members_msg (Members.Leaving_input (Handle.to_string e.me));
+            App.Members_msg Members.Leaving_confirm;
+          ])
         (fun e -> "PUT " ^ api [ "projects"; e.project; "members"; Handle.to_string e.agent ]);
     member_rm =
       offered "the project's Settings: Members, Remove"
         (fun e -> Route.Settings e.project)
-        (fun e -> [ App.Members_msg (Members.Set_role (e.agent, "remove")) ])
+        (fun e ->
+          [
+            App.Members_msg (Members.Set_role (e.agent, "remove"));
+            App.Members_msg (Members.Leaving_input (Handle.to_string e.me));
+            App.Members_msg Members.Leaving_confirm;
+          ])
         (fun e -> "DELETE " ^ api [ "projects"; e.project; "members"; Handle.to_string e.agent ]);
     principals_read = offered "Agents: Principals" (fun _ -> Route.Principals) (fun _ -> []) (fun _ -> get [ "principals" ]);
     principal_add =
@@ -169,6 +179,16 @@ let surface : offer Operations.offer Operations.t =
       offered "Agents: Principals, an agent's profile"
         (fun _ -> Route.Principals)
         (fun e -> [ App.Principals_msg (Principals.Set_profile (e.agent, e.profile)) ])
+        (fun e -> "PATCH " ^ api [ "principals"; Handle.to_string e.agent ]);
+    principal_disable =
+      offered "Agents: Principals, Disable… (server admins; asks who takes its open tasks)"
+        (fun _ -> Route.Principals)
+        (fun e ->
+          [
+            App.Principals_msg (Principals.Ask_disable e.agent);
+            App.Principals_msg (Principals.Disable_input (Handle.to_string e.me));
+            App.Principals_msg Principals.Disable_confirm;
+          ])
         (fun e -> "PATCH " ^ api [ "principals"; Handle.to_string e.agent ]);
     tokens_read =
       offered "Agents: Principals, an agent's Tokens"

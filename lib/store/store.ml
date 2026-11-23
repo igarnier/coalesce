@@ -213,6 +213,7 @@ type t = {
   rs : Random.State.t;
   mutable snap : snapshot;
   mutable sponsor : Handle.t -> Handle.t option;  (** see [set_sponsor] *)
+  mutable answerers : (Handle.t -> Handle.Set.t) option;  (** see [set_answerers] *)
   mutable can_answer : Handle.t -> bool;  (** see [set_can_answer] *)
 }
 
@@ -234,7 +235,7 @@ let open_ git ~branch =
   | Some head -> (
       match load_snapshot git head with
       | Ok snap ->
-          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None); can_answer = (fun _ -> true) }
+          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; sponsor = (fun _ -> None); answerers = None; can_answer = (fun _ -> true) }
       | Error e -> raise (Invalid_store e))
 
 (** Create a bare repository holding an empty project. With [hook_exe],
@@ -267,6 +268,10 @@ type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t li
     The store knows no principals: the server sets this when it opens a
     store. Default: nobody. *)
 let set_sponsor t f = t.sponsor <- f
+
+(** Whom an agent's questions go to by default (SPEC §5.1): its sponsor,
+    or others when its sponsor cannot answer. Default: the sponsor. *)
+let set_answerers t f = t.answerers <- Some f
 
 (** Who may answer a question (SPEC §1.3, §5.1): the project's members and
     admins; a question asked of anyone else is refused. Set by the server,
@@ -337,6 +342,7 @@ type error =
       (** etag mismatch (§8.3) *)
   | Bad_request of string
   | Question_open of Handle.t  (** a question by this principal is open on the task (§5.1) *)
+  | Holds_tasks of Handle.t * Id.t list  (** leaving the project with open tasks, and no one named to take them *)
   | Busy  (** lost the compare-and-swap race too many times *)
 
 let pp_error ppf = function
@@ -345,6 +351,9 @@ let pp_error ppf = function
       Format.fprintf ppf "the store is read-only until fixed: %s" (String.concat "; " ps)
   | Precondition_failed { task; _ } -> Format.fprintf ppf "%a was modified concurrently" Id.pp task
   | Bad_request msg -> Format.pp_print_string ppf msg
+  | Holds_tasks (h, ids) ->
+      Format.fprintf ppf "%a owns open tasks (%s): name who takes them" Handle.pp h
+        (String.concat ", " (List.map Id.to_string ids))
   | Question_open by ->
       Format.fprintf ppf "a question by %a is open on this task: reply in it, or wait until it is closed" Handle.pp by
   | Busy -> Format.pp_print_string ppf "too many concurrent updates; retry"
@@ -500,7 +509,7 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
         | Entry.Task id -> (
             let task = State.get snap.state id in
             let closed = Eff.is_terminal (State.eff snap.state id) in
-            match Question.waiting_after ~sponsor:t.sponsor ~closed task entry with
+            match Question.waiting_after ~sponsor:t.sponsor ?answerers:t.answerers ~closed task entry with
             | Error (`Bad e) -> Error (Bad_request e)
             | Error (`Question_open by) -> Error (Question_open by)
             (* A question waits only on principals who can answer it:
@@ -536,6 +545,106 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
                  message ~summary ~op:"post" ~actor () ))
   in
   write t ~actor ~prepare
+
+(** [h] leaves the project, or may no longer work on it (SPEC §1.3: removed,
+    made a viewer, disabled), in one commit by [ctx.actor]:
+    - its open tasks go to [reassign_to]; without it, refused
+      ([Holds_tasks]) when it has any;
+    - it is no longer a watcher, nor a reviewer (tasks in review settle);
+    - questions waiting only on it turn back to their asker; others stop
+      waiting on it.
+    Each task changed gets a note saying what changed and why. *)
+let leave t ~(ctx : Op.ctx) ?reassign_to h =
+  let prepare (snap : snapshot) =
+    let st = snap.state in
+    let open_owned =
+      List.filter_map
+        (fun (x : Task.t) ->
+          if Handle.equal x.owner h && not (Eff.is_terminal (State.eff st x.id)) then Some x.id else None)
+        (List.map snd (Id.Map.bindings (State.tasks st)))
+    in
+    match (open_owned, reassign_to) with
+    | _ :: _, None -> Error (Holds_tasks (h, open_owned))
+    | _ ->
+        let hs = Handle.to_string h in
+        let changed =
+          List.filter_map
+            (fun (x : Task.t) ->
+              let said = ref [] in
+              let say s = said := s :: !said in
+              let x' = x in
+              let x' =
+                match reassign_to with
+                | Some k when List.exists (Id.equal x.id) open_owned ->
+                    say (Printf.sprintf "it is now %s's" (Handle.to_string k));
+                    { x' with owner = k }
+                | _ -> x'
+              in
+              let x' =
+                if Handle.Set.mem h x'.watchers then (
+                  say "no longer a watcher";
+                  { x' with watchers = Handle.Set.remove h x'.watchers })
+                else x'
+              in
+              let x' =
+                if Handle.Set.mem h x'.reviewers then (
+                  say "no longer a reviewer";
+                  let x'' = Op.review_settled ctx { x' with reviewers = Handle.Set.remove h x'.reviewers } in
+                  if x''.status <> x'.status then
+                    say ("the task is now " ^ Task.status_to_string x''.status);
+                  x'')
+                else x'
+              in
+              let x' =
+                match x'.waiting with
+                | Some w when Handle.Set.mem h w.on ->
+                    let on = Handle.Set.remove h w.on in
+                    if Handle.Set.is_empty on then (
+                      say (Printf.sprintf "the question waiting on it is %s's again: ask someone else, or close it" (Handle.to_string w.by));
+                      { x' with waiting = Some { w with turn = Task.By } })
+                    else (
+                      say "the question no longer waits on it";
+                      { x' with waiting = Some { w with on } })
+                | _ -> x'
+              in
+              if Task.equal x x' then None else Some (x', List.rev !said))
+            (List.map snd (Id.Map.bindings (State.tasks st)))
+        in
+        if changed = [] then Ok None
+        else
+          let state = List.fold_left (fun st (x, _) -> State.add st x) st changed in
+          match Validate.check state with
+          | _ :: _ as vs, _ ->
+              Error (Bad_request (Format.asprintf "%a" (Format.pp_print_list Validate.pp_violation) vs))
+          | [], _ ->
+              let notes =
+                List.map
+                  (fun ((x : Task.t), said) ->
+                    let target = Entry.Task x.id in
+                    let entry =
+                      {
+                        Entry.author = ctx.actor;
+                        at = ctx.now;
+                        kind = Entry.Note;
+                        body = Printf.sprintf "**%s left the project** (or may no longer work on it): %s." hs (String.concat "; " said);
+                        choices = [];
+                        resolves = false;
+                      }
+                    in
+                    let dir = Layout.entries_dir target in
+                    let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
+                    ((dir ^ "/" ^ Entry_file.filename ~existing entry t.rs, Some (Entry_file.print entry)), { target; entry }))
+                  changed
+              in
+              let writes = List.map (fun ((x : Task.t), _) -> (Layout.task_file x.id, Some (Task_file.print x))) changed in
+              Ok
+                (Some
+                   ( writes @ List.map fst notes,
+                     state,
+                     List.map snd notes,
+                     message ~summary:(Printf.sprintf "leave: %s" hs) ~op:"leave" ~actor:ctx.actor () ))
+  in
+  write t ~actor:ctx.actor ~prepare
 
 (** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
 let put_artifact t ~actor target path content =

@@ -1452,6 +1452,9 @@ let test_members () =
   settle h;
   Alcotest.(check (option string)) "role changed" (Some "member") (List.assoc_opt "carol" !members);
   mb (Members.Set_role (Result.get_ok (Handle.of_string "carol"), "remove"));
+  (* Who takes carol's open tasks (SPEC §1.3): asked first. *)
+  Alcotest.(check int) "asked who takes the tasks" 1 (count (html h) "leaving-prompt");
+  mb Members.Leaving_confirm;
   settle h;
   Alcotest.(check int) "removed" 2 (count (html h) {|class="member-row"|});
   (* The Principals tab: each one's projects. *)

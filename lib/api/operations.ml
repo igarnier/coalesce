@@ -54,6 +54,7 @@ type 'o t = {
   principals_read : 'o;
   principal_add : 'o;
   principal_edit : 'o;  (** an agent's profile *)
+  principal_disable : 'o;  (** disabling (leaving every project) or enabling a principal *)
   tokens_read : 'o;
   token_create : 'o;
   token_revoke : 'o;
@@ -112,6 +113,7 @@ let to_list
       principals_read;
       principal_add;
       principal_edit;
+      principal_disable;
       tokens_read;
       token_create;
       token_revoke;
@@ -165,6 +167,7 @@ let to_list
     ("principals_read", principals_read);
     ("principal_add", principal_add);
     ("principal_edit", principal_edit);
+    ("principal_disable", principal_disable);
     ("tokens_read", tokens_read);
     ("token_create", token_create);
     ("token_revoke", token_revoke);

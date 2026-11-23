@@ -16,6 +16,9 @@ type t = {
   add_role : string;
   busy : bool;
   error : string option;
+  leaving : (Handle.t * string * string) option;
+      (** removing someone ("remove") or making them a viewer: whom, how, and
+          who takes their open tasks (SPEC §1.3) *)
 }
 
 type msg =
@@ -27,6 +30,9 @@ type msg =
   | Add
   | Set_role of Handle.t * string  (** "remove" removes *)
   | Done of (unit, Api.error) result
+  | Leaving_input of string
+  | Leaving_confirm
+  | Leaving_cancel
 
 let roles = [ "viewer"; "member"; "admin" ]
 
@@ -37,14 +43,25 @@ let fetch project =
   ]
 
 let init ~project ~admin =
-  ( { project; admin; members = None; principals = []; add_handle = ""; add_role = "member"; busy = false; error = None },
+  ( {
+      project;
+      admin;
+      members = None;
+      principals = [];
+      add_handle = "";
+      add_role = "member";
+      busy = false;
+      error = None;
+      leaving = None;
+    },
     fetch project )
 
 let status_only (r : Api.response) = if Api.ok r then Ok () else Error (Api.error_of_response r)
 
-let put m h role =
+let put ?(reassign_to = "") m h role =
+  let fields = [ ("role", `String role) ] @ if reassign_to = "" then [] else [ ("reassign_to", `String reassign_to) ] in
   Api.Http
-    ( Api.request Api.PUT [ "projects"; m.project; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("role", `String role) ])),
+    ( Api.request Api.PUT [ "projects"; m.project; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc fields)),
       fun r -> Done (status_only r) )
 
 let update m = function
@@ -60,12 +77,28 @@ let update m = function
       match Handle.of_string m.add_handle with
       | Error _ -> ({ m with error = Some "Choose a principal to add." }, [])
       | Ok h -> ({ m with busy = true; error = None; add_handle = "" }, [ put m h m.add_role ]))
-  | Set_role (h, "remove") ->
-      ( { m with busy = true; error = None },
-        [ Api.Http (Api.request Api.DELETE [ "projects"; m.project; "members"; Handle.to_string h ], fun r -> Done (status_only r)) ]
-      )
+  (* Leaving the project, or made a viewer: who takes their open tasks. *)
+  | Set_role (h, ("remove" | "viewer" as how)) -> ({ m with leaving = Some (h, how, ""); error = None }, [])
   | Set_role (h, role) -> ({ m with busy = true; error = None }, [ put m h role ])
-  | Done (Ok ()) -> ({ m with busy = false }, fetch m.project)
+  | Leaving_input k -> ({ m with leaving = Option.map (fun (h, how, _) -> (h, how, k)) m.leaving }, [])
+  | Leaving_cancel -> ({ m with leaving = None }, [ fetch m.project |> List.hd ])
+  | Leaving_confirm when m.busy -> (m, [])
+  | Leaving_confirm -> (
+      match m.leaving with
+      | None -> (m, [])
+      | Some (h, how, k) ->
+          let k = String.trim k in
+          let cmd =
+            if how = "viewer" then put ~reassign_to:k m h "viewer"
+            else
+              Api.Http
+                ( Api.request Api.DELETE
+                    [ "projects"; m.project; "members"; Handle.to_string h ]
+                    ~query:(if k = "" then [] else [ ("reassign_to", k) ]),
+                  fun r -> Done (status_only r) )
+          in
+          ({ m with busy = true; error = None }, [ cmd ]))
+  | Done (Ok ()) -> ({ m with busy = false; leaving = None }, fetch m.project)
   | Done (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, fetch m.project)
 
 (* ---------- View ---------- *)
@@ -139,5 +172,23 @@ let view m =
                ];
            ]
        else Vdom.text "");
+      (match m.leaving with
+      | None -> Vdom.text ""
+      | Some (h, how, k) ->
+          Vdom.elt "form"
+            ~a:[ Vdom.class_ "leaving-prompt"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Leaving_confirm)) ]
+            [
+              Vdom.txt_span
+                (Printf.sprintf
+                   "%s %s: they stop watching and reviewing its tasks, their questions go back to their askers. Who \
+                    takes their open tasks (a member's handle; empty if they have none)?"
+                   (Handle.to_string h)
+                   (if how = "viewer" then "becomes a viewer" else "leaves the project"));
+              Vdom.input ~a:[ Vdom.class_ "reassign-to"; Vdom.value k; Vdom.oninput (fun s -> Leaving_input s) ] [];
+              Vdom.elt "button"
+                ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary danger"; Vdom.disabled m.busy ]
+                [ Vdom.text (if how = "viewer" then "Make a viewer" else "Remove") ];
+              Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Leaving_cancel) ] [ Vdom.text "Back" ];
+            ]);
       Common.error_line m.error;
     ]

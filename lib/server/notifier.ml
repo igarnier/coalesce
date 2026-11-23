@@ -70,6 +70,12 @@ let retire_stale t ~project ~ready h =
   if removed > 0 then save t h keep;
   removed
 
+(** Drop [h]'s notifications of [project]: it left it (SPEC §1.3). *)
+let forget_project t ~project h =
+  let l = load t h in
+  let keep = List.filter (fun (n : Notification.t) -> n.project <> project) l in
+  if List.length keep <> List.length l then save t h keep
+
 let list ?project t h =
   let l = load t h in
   match project with None -> l | Some p -> List.filter (fun (n : Notification.t) -> n.project = p) l

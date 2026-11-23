@@ -139,12 +139,17 @@ let set_reviewers t p reviewers =
 
 let members t p = call t `GET [ "projects"; p; "members" ] (J.get_list Member.of_json)
 
-let set_member t p h role =
+(** [reassign_to]: who takes [h]'s open tasks when it becomes a viewer
+    (SPEC §1.3); without it, a 409 [holds_tasks] lists them. *)
+let set_member ?reassign_to t p h role =
   call t `PUT [ "projects"; p; "members"; h_s h ]
-    ~body:(J.to_string (J.obj J.[ "role" @: Role.to_json role ]))
+    ~body:(J.to_string (J.obj J.[ "role" @: Role.to_json role; opt "reassign_to" handle reassign_to ]))
     Member.of_json
 
-let remove_member t p h = call t `DELETE [ "projects"; p; "members"; h_s h ] ignore_body
+let remove_member ?reassign_to t p h =
+  call t `DELETE [ "projects"; p; "members"; h_s h ]
+    ?query:(Option.map (fun k -> [ ("reassign_to", h_s k) ]) reassign_to)
+    ignore_body
 
 (* ---------- Tasks ---------- *)
 
@@ -395,6 +400,13 @@ let add_principal t ~handle:who ~kind ?display_name ?sponsor ?profile () =
 let set_profile t h profile =
   call t `PATCH [ "principals"; h_s h ]
     ~body:(J.to_string (`Assoc [ ("profile", match profile with Some p -> `String p | None -> `Null) ]))
+    Principal.of_json
+
+(** Disable (leaving every project: its open tasks to [reassign_to]) or
+    enable a principal (server admins, SPEC §1.3). *)
+let set_disabled ?reassign_to t h disabled =
+  call t `PATCH [ "principals"; h_s h ]
+    ~body:(J.to_string (J.obj J.[ "disabled" @: bool disabled; opt "reassign_to" handle reassign_to ]))
     Principal.of_json
 
 (** Set ([Some]) or remove ([None]) a principal's GitHub login (server

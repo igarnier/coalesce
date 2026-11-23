@@ -664,6 +664,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
     principals_read = human "the registry is administration";
     principal_add = human "the registry is administration";
     principal_edit = human "the registry is administration";
+    principal_disable = human "the registry is administration";
     tokens_read = human "credentials never go through an agent";
     token_create = human "credentials never go through an agent";
     token_revoke = human "credentials never go through an agent";

@@ -34,6 +34,7 @@ type t = {
   token_name : string;
   secret : (Handle.t * string) option;  (** a token just created: shown once *)
   config_project : string option;  (** the project its config file names *)
+  disabling : (Handle.t * string) option;  (** the disable prompt: whom, and who takes its open tasks *)
   busy : bool;
   error : string option;
 }
@@ -66,6 +67,12 @@ type msg =
   | Copy of string
   | Dismiss_secret
   | Set_config_project of string  (** "" : none *)
+  | Ask_disable of Handle.t
+  | Disable_input of string  (** who takes its open tasks *)
+  | Disable_confirm
+  | Disable_cancel
+  | Enable of Handle.t
+  | Disabled_set of (V1.Principal.t, Api.error) result
 
 let empty_form (me : V1.Principal.t) =
   { handle = ""; kind = V1.Principal.Agent; display_name = ""; sponsor = Handle.to_string me.handle; profile = "" }
@@ -99,6 +106,7 @@ let init ?(projects = []) ~me ~origin ~project () =
       token_name = "";
       secret = None;
       config_project = None;
+      disabling = None;
       busy = false;
       error = None;
     },
@@ -224,6 +232,33 @@ let update m = function
         },
         [ fetch ] )
   | Added (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
+  | Ask_disable h -> ({ m with disabling = Some (h, ""); error = None }, [])
+  | Disable_input k -> ({ m with disabling = Option.map (fun (h, _) -> (h, k)) m.disabling }, [])
+  | Disable_cancel -> ({ m with disabling = None }, [])
+  | Disable_confirm | Enable _ when m.busy -> (m, [])
+  | Disable_confirm -> (
+      match m.disabling with
+      | None -> (m, [])
+      | Some (h, k) ->
+          (* SPEC §1.3: it leaves every project; its open tasks to [k]. *)
+          let fields = [ ("disabled", `Bool true) ] @ if String.trim k = "" then [] else [ ("reassign_to", `String (String.trim k)) ] in
+          ( { m with busy = true; error = None },
+            [
+              Api.Http
+                ( Api.request Api.PATCH [ "principals"; Handle.to_string h ] ~body:(Api.Json (`Assoc fields)),
+                  fun r -> Disabled_set (Api.decode V1.Principal.of_json r) );
+            ] ))
+  | Enable h ->
+      ( { m with busy = true; error = None },
+        [
+          Api.Http
+            ( Api.request Api.PATCH [ "principals"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("disabled", `Bool false) ])),
+              fun r -> Disabled_set (Api.decode V1.Principal.of_json r) );
+        ] )
+  | Disabled_set (Ok _) -> ({ m with busy = false; disabling = None }, [ fetch ])
+  | Disabled_set (Error e) ->
+      (* Open tasks and no one named: the server lists them; the prompt stays. *)
+      ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Show_tokens h -> ({ m with tokens_of = Some h; tokens = None; token_name = ""; error = None }, [ fetch_tokens h ])
   | Hide_tokens -> ({ m with tokens_of = None; tokens = None }, [])
   | Got_tokens (h, Ok l) when m.tokens_of = Some h -> ({ m with tokens = Some l }, [])
@@ -455,9 +490,28 @@ let row m ~presence (p : V1.Principal.t) =
            (if can_manage_tokens m p.handle then
               if shown then button ~cls:"link" "Hide tokens" Hide_tokens else button ~cls:"link show-tokens" "Tokens" (Show_tokens p.handle)
             else Vdom.text "");
+           (if m.me.server_admin && not (Handle.equal p.handle m.me.handle) then
+              if p.disabled then button ~cls:"link enable" ~disabled:m.busy "Enable" (Enable p.handle)
+              else button ~cls:"link disable" ~disabled:m.busy "Disable…" (Ask_disable p.handle)
+            else Vdom.text "");
          ];
        projects_of m p;
      ]
+    @ (match m.disabling with
+      | Some (h, k) when Handle.equal h p.handle ->
+          [
+            Vdom.elt "form"
+              ~a:[ Vdom.class_ "disable-prompt"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Disable_confirm)) ]
+              [
+                Vdom.txt_span
+                  "Disabled, it leaves every project: it stops watching and reviewing, its questions go back to their \
+                   askers. Who takes its open tasks (a handle; empty if it has none)?";
+                Vdom.input ~a:[ Vdom.class_ "reassign-to"; Vdom.value k; Vdom.oninput (fun s -> Disable_input s) ] [];
+                Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary danger"; Vdom.disabled m.busy ] [ Vdom.text "Disable" ];
+                button "Back" Disable_cancel;
+              ];
+          ]
+      | _ -> [])
     @ (match m.secret with Some (h, s) when Handle.equal h p.handle -> [ secret_box m h s ] | _ -> [])
     @ if shown then [ tokens_box m p.handle ] else [])
 
