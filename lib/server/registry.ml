@@ -261,6 +261,7 @@ type error =
   | Project_exists of string
   | Invalid_profile of string
   | No_sponsor
+  | Sponsor_for_non_agent
   | Sponsor_unknown of Handle.t
   | Sponsor_not_human of Handle.t
   | Sponsor_disabled of Handle.t
@@ -315,7 +316,9 @@ let check_sponsor r (p : Principal.t) =
       | Some sp when sp.kind <> Human -> Error (Sponsor_not_human s)
       | Some sp when sp.disabled -> Error (Sponsor_disabled s)
       | Some _ -> Ok ())
-  | _ -> Ok ()
+  (* Agents only (SPEC §1.1). *)
+  | Human, Some _ -> Error Sponsor_for_non_agent
+  | Human, None -> Ok ()
 
 let add_principal r (p : Principal.t) =
   let* () = check_profile r p in

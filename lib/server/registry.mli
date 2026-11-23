@@ -99,6 +99,7 @@ type error =
   | Project_exists of string
   | Invalid_profile of string  (** why ([Profile.check]) *)
   | No_sponsor  (** an agent without one *)
+  | Sponsor_for_non_agent  (** only agents have a sponsor *)
   | Sponsor_unknown of Handle.t
   | Sponsor_not_human of Handle.t
   | Sponsor_disabled of Handle.t

@@ -41,7 +41,7 @@ Principals belong to the server, not to a project. A principal has:
 - `kind`: `human` or `agent`.
 - `display_name`.
 - `sponsor`: agents only. The human principal accountable for the agent.
-  An agent has one, an existing, enabled human, checked when the agent is
+  An agent has one, an existing, enabled human (a human has none), checked when the agent is
   created and when its sponsor changes (`400`, field `sponsor`). A sponsor
   disabled later leaves its agents as they are, named (below).
 - `disabled`: boolean.

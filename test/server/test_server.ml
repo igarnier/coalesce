@@ -1218,6 +1218,7 @@ let test_registry_rules () =
   ok "an agent with its profile" (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
   (* An agent's sponsor: one, existing, human, enabled. *)
   refused "an agent without a sponsor" R.No_sponsor (R.add_principal r (principal ~kind:Agent "a1"));
+  refused "a human with a sponsor" R.Sponsor_for_non_agent (R.add_principal r (principal ~sponsor:ilias "h1"));
   refused "a sponsor that is nobody" (R.Sponsor_unknown (h "nobody"))
     (R.add_principal r (principal ~kind:Agent ~sponsor:(h "nobody") "a1"));
   refused "an agent's sponsor an agent" (R.Sponsor_not_human (h "claude"))
