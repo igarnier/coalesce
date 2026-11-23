@@ -1425,11 +1425,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           views;
           feedback = (fun v text -> give_feedback t v text);
           log;
-          exporting = Hashtbl.create 4;
         }
       in
       let submitted = Exporter.submitted in
-      let export_root = Exporter.export_root ex in
+      let export_root = Exporter.export_root (Exporter.create ex) in
       (* An agent's verdict (it reviewed someone's task), on the task's pull
          request too, for whoever reads it there: a comment (GitHub refuses
          approvals from the pull request's own author, the bot account). *)

@@ -23,7 +23,6 @@ type ctx = {
   feedback : Task_view.t -> string -> unit;
       (** for the task's agent, which is resumed with it (a failed push) *)
   log : string -> unit;
-  exporting : (Id.t, Eio.Mutex.t) Hashtbl.t;  (** one export at a time per workstream *)
 }
 
 let errors ctx what = function Ok x -> Some x | Error e -> ctx.log (Format.asprintf "%s: %a" what C.pp_error e); None
@@ -223,13 +222,18 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
    second's refused pull request withdraw a submission that was in
    fact pushed). Each reads the tasks inside the lock: the second
    finds the work pushed. *)
-let export_root ctx root =
+type t = { ctx : ctx; exporting : (Id.t, Eio.Mutex.t) Hashtbl.t  (** one export at a time per workstream *) }
+
+let create ctx = { ctx; exporting = Hashtbl.create 4 }
+
+let export_root t root =
+  let ctx = t.ctx in
   let lock =
-    match Hashtbl.find_opt ctx.exporting root with
+    match Hashtbl.find_opt t.exporting root with
     | Some m -> m
     | None ->
         let m = Eio.Mutex.create () in
-        Hashtbl.replace ctx.exporting root m;
+        Hashtbl.replace t.exporting root m;
         m
   in
   Eio.Mutex.use_ro lock @@ fun () ->

@@ -23,8 +23,12 @@ type ctx = {
   feedback : Task_view.t -> string -> unit;
       (** for the task's agent, which is resumed with it (a failed push) *)
   log : string -> unit;
-  exporting : (Id.t, Eio.Mutex.t) Hashtbl.t;  (** one export at a time per workstream *)
 }
+
+(** The host's exporter: its context, and the lock of each workstream. *)
+type t
+
+val create : ctx -> t
 
 (** In review, its round not pushed yet ([host.export_round]). *)
 val submitted : Task_view.t -> bool
@@ -40,4 +44,4 @@ val set_review : ctx -> Task_view.t -> string -> unit
     exported, or submitted; when its sandbox runs. One at a time per
     workstream (after a turn, and from the loop: never the same work twice
     at once). *)
-val export_root : ctx -> Id.t -> unit
+val export_root : t -> Id.t -> unit
