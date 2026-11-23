@@ -304,7 +304,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?profile_interval ~sw ~client config stop =
+let run_host ?profile_interval ?stale_timeout ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -312,7 +312,7 @@ let run_host ?profile_interval ~sw ~client config stop =
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?profile_interval ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () -> Eio.Promise.await stop))
 
@@ -1796,8 +1796,13 @@ let test_host_restart_after_complete () =
   Eio.Promise.resolve stopper1 ();
   released admin bob;
   let stop2, stopper2 = Eio.Promise.create () in
-  run_host ~sw ~client:bob_c config stop2;
+  run_host ~stale_timeout:4. ~sw ~client:bob_c config stop2;
   eventually "the new host pushes the work" (fun () -> Task.String_map.mem "host.export" (task admin a).task.fields);
+  (* The awaited turn, with no session and nothing attaching, given up by
+     its own timer: its saved prompt cleared, for no later run to await. *)
+  let state_file = Filename.concat tmp "host-state.json" in
+  eventually "the saved prompt cleared" (fun () ->
+      not (contains (In_channel.with_open_bin state_file In_channel.input_all) "\"prompt\""));
   let branch = "coalesce/" ^ Id.to_string a in
   Alcotest.(check bool) "on the repository" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);

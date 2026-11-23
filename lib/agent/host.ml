@@ -120,6 +120,7 @@ type t = {
       (** turns an earlier run of the host started and did not see end, by
           prompt id: resolved when their response comes (as stale) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
+  stale_timeout : float;  (** how long an earlier run's turn is awaited at most *)
       (** with sandboxes, after each turn: export and push the work of the
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
@@ -144,7 +145,11 @@ type t = {
 let hold t id = Delivery.hold t.delivery id
 
 (* The stack, once built (at once, after the host: anything asking
-   meanwhile waits). *)
+   meanwhile waits). The rule that keeps this from waiting for ever:
+   nothing called in the building fiber itself, between the promise's
+   creation and its resolution, may ask for the stack (it would wait on
+   itself); fibers forked during the build may, and go on once it is
+   resolved. *)
 let agents t = (Eio.Promise.await t.stack).agents
 
 (* The agent reviewed a task: its verdict on the task's pull request too
@@ -217,7 +222,6 @@ let forget_session t s =
   (* Its sandbox may go now. *)
   t.poke ()
 
-let stale_timeout = 1800.
 
 (* The retry loop, now (or as soon as it is done with its current round). *)
 let wake_retry t = Delivery.wake_retry t.delivery
@@ -337,15 +341,14 @@ let run_session t s =
   in
   (* A turn an earlier run of the host started and did not see end: the
      agent is still in it. Nothing is prompted until it ends (its response
-     comes, as stale) or the agent goes; at most [stale_timeout]. *)
+     comes, as stale) or the agent goes, or its owner (started with the
+     host) gives up on it. *)
   match stale_turn t s.task with
   | None -> loop ()
   | Some ended ->
       t.log (Printf.sprintf "%s: waiting for the turn an earlier run started" (Id.to_string s.task));
       Sessions.begin_stale t.sessions s;
-      (match Eio.Time.with_timeout t.clock stale_timeout (fun () -> Ok (Eio.Promise.await ended)) with
-      | Ok () -> ()
-      | Error `Timeout -> t.log (Printf.sprintf "%s: that turn did not end; going on" (Id.to_string s.task)));
+      Eio.Promise.await ended;
       end_stale t s.task;
       ignore (Sessions.end_turn s);
       Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
@@ -847,7 +850,7 @@ let rec forever log what f =
 let handle_guarded t (n : Notification.t) =
   Delivery.guarded t.delivery ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) (handle t) n
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale_timeout = 1800.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
      taken before anything else, renewed every third of its lifetime, and
@@ -924,6 +927,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       state;
       stale = Hashtbl.create 4;
       poke = (fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
+      stale_timeout;
       sessions;
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
@@ -1089,7 +1093,28 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (fun prompt ->
               let p, u = Eio.Promise.create () in
               Hashtbl.replace t.stale prompt (task, p, u);
-              List.iter (fun id -> Delivery.note_delivered t.delivery id task) a.acks)
+              List.iter (fun id -> Delivery.note_delivered t.delivery id task) a.acks;
+              (* Its owner, whether or not a session ever takes it: the
+                 turn ends by exactly one of its response (on_stale), its
+                 agent's channel ending (end_stale), or this timer,
+                 whichever comes first. *)
+              Eio.Fiber.fork_daemon ~sw (fun () ->
+                  (* Its workstream's link asked for, so that the relay can
+                     deliver the response: through link_for, the same
+                     running test as any attach (no sandbox that should
+                     stay suspended is attached). *)
+                  ignore ((agents t).link_for task);
+                  (match Eio.Time.with_timeout clock stale_timeout (fun () -> Ok (Eio.Promise.await p)) with
+                  | Ok () -> ()
+                  | Error `Timeout ->
+                      log (Printf.sprintf "%s: the turn an earlier run started did not end; given up" (Id.to_string task));
+                      end_stale t task);
+                  (* Its saved prompt cleared, unless a session took the
+                     turn over (it clears it itself): a later run must not
+                     await it again. *)
+                  if not (Sessions.mem t.sessions task) then
+                    Host_state.set t.state task (Option.map (fun (a : agent_state) -> { a with prompt = None; acks = [] }));
+                  `Stop_daemon))
             a.prompt);
       let on_stale ~task id (msg : Yojson.Safe.t) =
         match Hashtbl.find_opt t.stale (Yojson.Safe.to_string id) with
