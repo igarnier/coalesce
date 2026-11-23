@@ -39,6 +39,9 @@ type t = {
   hello_timeout : float;  (** how long the relay has to say hello once upgraded *)
   send_lock : Eio.Mutex.t;
   mutable ws : Websocket.t option;
+  mutable release : unit -> unit;
+      (** the current connection's release: [finish] calls it too, so that
+          a close from this side does not wait on the peer *)
   mutable host_seq : int;
   unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello confirms them. *)
   mutable channel : string option;
@@ -69,7 +72,12 @@ let finish t e =
     Eio.Promise.resolve (snd t.ending) e;
     Eio.Stream.add t.incoming None;
     Option.iter (fun ws -> Websocket.close ws) t.ws;
-    t.ws <- None)
+    t.ws <- None;
+    (* The connection itself, at once: a peer that ignores the close frame
+       would otherwise keep the pump reading, and the connection open. *)
+    let release = t.release in
+    t.release <- ignore;
+    release ())
 
 (** End the channel from this side (an attach given up): the socket
     closed, no reattaching (each attempt first checks {!ending}), {!ending}
@@ -177,6 +185,7 @@ let run t ~first =
     else
       match (try t.connect () with exn -> Error (0, Printexc.to_string exn)) with
       | Ok (ws, release) -> (
+          t.release <- release;
           (* Attached once the hello is in: the channel is known. *)
           (* Steady from its hello only: a connection that never says hello
              is a quick drop however long it lasted (84jyqfmf §6). *)
@@ -194,6 +203,7 @@ let run t ~first =
           in
           t.ws <- None;
           Websocket.close ws;
+          t.release <- ignore;
           release ();
           match r with
           | `Exit status -> finish t (Exited status)
@@ -268,6 +278,7 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       hello_timeout;
       send_lock = Eio.Mutex.create ();
       ws = None;
+      release = ignore;
       host_seq = 0;
       unconfirmed = Queue.create ();
       channel = None;
