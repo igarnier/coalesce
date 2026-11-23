@@ -1,0 +1,25 @@
+; docs/operations.md, generated from the three surfaces' records and
+; checked against the committed page (task 24k5vpe0).
+
+(executable
+ (name gen)
+ (libraries coalesce.api coalesce.client coalesce.mcp coalesce_web eio_main))
+
+(rule
+ (target cli.tsv)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{bin:coalesce} operations))))
+
+(rule
+ (target operations.md)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./gen.exe %{dep:cli.tsv}))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff %{project_root}/docs/operations.md operations.md)))

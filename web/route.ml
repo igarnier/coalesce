@@ -32,6 +32,7 @@ type t =
   | New_task of string * Id.t option  (** project, parent *)
   | Ready of string
   | Settings of string
+  | Project_log of string
   | Unknown of string  (** the fragment, verbatim *)
 
 let of_hash h =
@@ -48,6 +49,7 @@ let of_hash h =
   | [ "p"; p ] -> Tree p
   | [ "p"; p; "ready" ] -> Ready p
   | [ "p"; p; "settings" ] -> Settings p
+  | [ "p"; p; "log" ] -> Project_log p
   | [ "p"; p; "new" ] -> New_task (p, None)
   | [ "p"; p; "tasks"; id; "new" ] -> (
       match Id.of_string id with Ok id -> New_task (p, Some id) | Error _ -> Unknown h)
@@ -66,12 +68,13 @@ let to_hash = function
   | Task (p, id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id
   | Ready p -> "#/p/" ^ p ^ "/ready"
   | Settings p -> "#/p/" ^ p ^ "/settings"
+  | Project_log p -> "#/p/" ^ p ^ "/log"
   | New_task (p, None) -> "#/p/" ^ p ^ "/new"
   | New_task (p, Some id) -> "#/p/" ^ p ^ "/tasks/" ^ Id.to_string id ^ "/new"
   | Unknown h -> h
 
 (** The project a route is about, if any. *)
-let project = function Tree p | Task (p, _) | Ready p | Settings p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Principals | Profiles | Me | Unknown _ -> None
+let project = function Tree p | Task (p, _) | Ready p | Settings p | Project_log p | New_task (p, _) -> Some p | Home | Inbox | Waiting | Agents | Principals | Profiles | Me | Unknown _ -> None
 
 let equal a b =
   match (a, b) with

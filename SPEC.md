@@ -957,7 +957,8 @@ server. After signing in, the page shows the route it was opened on.
 | `#/` | the caller's projects: each with the caller's role, its open tasks, the questions waiting on the caller there, and links to its tree, ready tasks and settings; server admins create a project there (id and name; the id checked before sending, the server's error shown as is) and land in its tree. A revision of a project the page does not know (one just created, or that the caller was just added to) makes it fetch the project list again |
 | `#/me` | the caller, linked from their handle in the header: how they are signed in, and for a human, setting their password (the current one required from a web session, not with a token: a first password, or a forgotten one) |
 | `#/p/{p}` | the task tree of project `p`. Siblings follow the dependencies: when a task in one sibling's subtree depends on a task in another's, that other comes first (each dependency orders the two children of the tasks' deepest common ancestor that contain them), so that reading top-down follows a feasible schedule; otherwise, and within a cycle, the server's order (priority, then id), the earliest task free to come next first. A task in progress by an agent whose host is not running (§9.2, *Leases and presence*; fetched at sign-in and every 30 seconds) shows its owner as "offline", and so does its page, so that taking it over is an informed decision |
-| `#/p/{p}/tasks/{id}` | a task page |
+| `#/p/{p}/tasks/{id}` | a task page. Besides its actions (start, claim, assign, complete, reopen, cancel…), it edits the task (title, description, priority, labels, due, acceptance, links as `REL TARGET` lines, custom fields as `KEY=VALUE` lines, watchers), watches or unwatches it for the caller, moves it (a new parent by id or prefix, or the root), deletes it (a leaf nothing depends on, after a confirmation; then the tree), adds and removes direct prerequisites (by id or unique prefix; inherited ones are removed on their ancestor), and uploads, downloads and removes its artifacts |
+| `#/p/{p}/log` | the project's own log (entries on the project, not a task: e.g. the agent hosts' sandbox reports), latest first, with a composer (message, note or decision); linked from the header as "Log" |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
 | `#/agents` | the Agents area, linked from the header, with three tabs: Activity (here), Profiles and Principals. Activity: what the agents are doing, read-only. It lists every agent principal, those the caller sponsors first. For each: its presence (online with its host, or offline since when: §9.2), then its workstreams (§10.4) in every project. Each workstream shows its root task, its sandbox state (field `sandbox`), and the tasks in it, with their status, open questions and the work pushed (field `export`) |
@@ -1569,7 +1570,12 @@ Which era a transport serves:
   profiles, tokens, project settings: human operations; whoami, the inbox,
   ready tasks and presence: the host's business). A new operation fails to
   compile until the toolset addresses it; the CLI and the web UI are built
-  the same way (task 24k5vpe0).
+  the same way (task 24k5vpe0): the CLI's command groups come from its
+  record (`coalesce operations` prints it), and the web UI's record gives,
+  for each operation, where it is and a scenario its tests replay (the page,
+  the clicks, the request that must go out). `docs/operations.md`, the
+  table of all three, is generated from the records and checked by the
+  tests.
 
   Tasks are named by id or unique prefix. API errors are returned as tool
   errors (`isError`) with the error's message.

@@ -1451,6 +1451,30 @@ let surface : (group option * int Cmd.t) list Operations.offer Operations.t =
     presence_read = Via "principals_read";
   }
 
+(* The CLI's column of docs/operations.md (test/operations): one line per
+   operation, "NAME<TAB>how". *)
+let operations =
+  cmd "operations" ~doc:"Show how this CLI offers each operation of the API (docs/operations.md)."
+  @@ let+ () = Term.const () in
+     List.iter
+       (fun (name, o) ->
+         let how =
+           match o with
+           | Operations.Offered l ->
+               String.concat ", "
+                 (List.map
+                    (fun (g, c) ->
+                      "`"
+                      ^ (match g with Some g -> Cmd.name (Cmd.v (group_info g) (Term.const ())) ^ " " | None -> "")
+                      ^ Cmd.name c ^ "`")
+                    l)
+           | Via other -> "via " ^ other
+           | Withheld why -> "withheld: " ^ why
+         in
+         Printf.printf "%s\t%s\n" name how)
+       (Operations.to_list surface);
+     0
+
 let main =
   let entries = List.concat (Operations.offered surface) in
   let in_group g = List.filter_map (fun (g', c) -> if g' = Some g then Some c else None) entries in
@@ -1458,7 +1482,7 @@ let main =
   Cmd.group
     (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
-    ((login :: top) @ List.map (fun g -> Cmd.group (group_info g) (in_group g)) groups @ [ agent_cmds; mcp; watch; serve; admin_cmds ])
+    ((login :: top) @ List.map (fun g -> Cmd.group (group_info g) (in_group g)) groups @ [ agent_cmds; mcp; watch; serve; admin_cmds; operations ])
 
 (* cmdliner only accepts a command's options after the command, so the common
    options given before the subcommand (`coalesce -p P task ls`) are moved to

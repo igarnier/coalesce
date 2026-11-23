@@ -573,6 +573,46 @@ let test_task_prereqs () =
   refused "aaaa0001" "A task cannot wait for itself.";
   refused "zz" "No task of this project starts with zz."
 
+(* Every operation the web UI offers (Surface, over Operations: 24k5vpe0)
+   works: its page opened and its steps replayed, the request it names goes
+   out. Each Via names an offered operation. *)
+let test_surface () =
+  Alcotest.(check (list string)) "consistent" [] (Operations.check Surface.surface);
+  let ex =
+    {
+      Surface.project = "demo";
+      task = a;
+      prereq = id "ffff0006";
+      other = d;
+      artifact = "notes/result.md";
+      me = Handle.of_string_exn "ilias";
+      agent = Handle.of_string_exn "claude";
+      profile = "default";
+      token_id = "t1";
+      notification = "n1";
+      (* Never read: the request carries it as a blob the harness doesn't open. *)
+      file = Obj.magic ();
+    }
+  in
+  List.iter
+    (fun (name, (o : Surface.offer Operations.offer)) ->
+      match o with
+      | Offered o ->
+          let h = start ~hash:(Route.to_hash (o.route ex)) task_server in
+          settle h;
+          List.iter
+            (fun m ->
+              send h m;
+              settle h)
+            (o.steps ex);
+          let want = o.request ex in
+          (* The request, with or without a query or a body after it. *)
+          let sent l = l = want || String.starts_with ~prefix:(want ^ " ") l || String.starts_with ~prefix:(want ^ "?") l in
+          if not (List.exists sent h.log) then
+            Alcotest.failf "%s (%s): no %S among:\n%s" name o.where want (String.concat "\n" (List.rev h.log))
+      | Via _ | Withheld _ -> ())
+    (Operations.to_list Surface.surface)
+
 (* Assign: a member other than the current owner; aaaa0001 is agent-1's
    task in progress, so assigning it steals it. *)
 let test_task_assign () =
@@ -1481,6 +1521,7 @@ let () =
           Alcotest.test_case "view" `Quick test_task_view;
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "prerequisites" `Quick test_task_prereqs;
+          Alcotest.test_case "every operation it offers" `Quick test_surface;
           Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "settings" `Quick test_settings;
           Alcotest.test_case "login" `Quick test_app_login;

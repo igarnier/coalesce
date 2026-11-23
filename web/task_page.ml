@@ -17,9 +17,12 @@ type form = {
   labels : string;  (** separated by commas or spaces *)
   due : string;  (** YYYY-MM-DD, or empty *)
   acceptance : string;
+  links : string;  (** one per line: REL TARGET *)
+  fields : string;  (** custom fields, one per line: KEY=VALUE *)
+  watchers : string;  (** handles, separated by commas or spaces *)
 }
 
-type form_field = Title | Description | Priority | Labels | Due | Acceptance
+type form_field = Title | Description | Priority | Labels | Due | Acceptance | Links | Fields | Watchers
 
 (** Operations that need a reason. *)
 type reasoned = Reopen | Cancel | Force_done
@@ -55,6 +58,9 @@ type t = {
           neither the item nor the page's known ids change. *)
   offline : Handle.Set.t;  (** agents whose host is not running (presence) *)
   prereq_input : string;  (** the "add a prerequisite" field: an id or a prefix *)
+  move : string option;  (** the move prompt, when open: the new parent (an id or a prefix; empty: the root) *)
+  confirm_delete : bool;  (** the delete confirmation, when open *)
+  deleted : bool;  (** the task was deleted: the app leaves the page *)
 }
 
 type msg =
@@ -77,6 +83,17 @@ type msg =
   | Assign_cancel
   | Written of string * (V1.Write_result.t, Api.error) result  (** what was done, result *)
   | Prereq_input of string
+  | Ask_move
+  | Move_input of string
+  | Move_confirm
+  | Move_cancel
+  | Ask_delete
+  | Delete_confirm
+  | Delete_cancel
+  | Deleted of (unit, Api.error) result
+  | Set_watching of Handle.t * bool  (** watch (true) or stop watching the task, as this principal *)
+  | Remove_artifact of string
+  | Artifact_removed of string * (unit, Api.error) result
   | Add_prereq
   | Remove_prereq of Id.t
   | Composer_input of string
@@ -100,7 +117,8 @@ let init ~project id =
       ctx = None;
       load_error = None;
       form = None;
-      form_base = { title = ""; description = ""; priority = ""; labels = ""; due = ""; acceptance = "" };
+      form_base =
+        { title = ""; description = ""; priority = ""; labels = ""; due = ""; acceptance = ""; links = ""; fields = ""; watchers = "" };
       busy = false;
       error = None;
       reason = None;
@@ -112,6 +130,9 @@ let init ~project id =
       offline = Handle.Set.empty;
       project_ids = Id.Set.empty;
       prereq_input = "";
+      move = None;
+      confirm_delete = false;
+      deleted = false;
     },
     [
       Api.Http (Api.context project id, fun r -> Loaded (Api.decode V1.Context.of_json r));
@@ -167,6 +188,9 @@ let form_of_task (t : Task.t) =
     labels = String.concat ", " (Task.String_set.elements t.labels);
     due = (match t.due with Some d -> Date.to_string d | None -> "");
     acceptance = Option.value t.acceptance ~default:"";
+    links = String.concat "\n" (List.map (fun (l : Task.link) -> Task.link_rel_to_string l.rel ^ " " ^ l.target) t.links);
+    fields = String.concat "\n" (List.map (fun (k, v) -> k ^ "=" ^ v) (Task.String_map.bindings t.fields));
+    watchers = String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.watchers));
   }
 
 let split_labels s =
@@ -193,6 +217,37 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
         | Error e -> Error e)
   in
   let labels = Task.String_set.of_list (split_labels f.labels) in
+  let lines s = String.split_on_char '\n' s |> List.map String.trim |> List.filter (( <> ) "") in
+  let* links =
+    List.fold_right
+      (fun l acc ->
+        let* acc = acc in
+        match String.index_opt l ' ' with
+        | None -> Error (Printf.sprintf "Link %S: give REL TARGET, e.g. pr https://…" l)
+        | Some i -> (
+            let rel = String.sub l 0 i and target = String.trim (String.sub l i (String.length l - i)) in
+            match Task.link_rel_of_string rel with
+            | Ok rel -> Ok ({ Task.rel; target } :: acc)
+            | Error e -> Error ("Link: " ^ e)))
+      (lines f.links) (Ok [])
+  in
+  let* fields =
+    List.fold_right
+      (fun l acc ->
+        let* acc = acc in
+        match String.index_opt l '=' with
+        | Some i when i > 0 ->
+            Ok ((String.trim (String.sub l 0 i), String.trim (String.sub l (i + 1) (String.length l - i - 1))) :: acc)
+        | _ -> Error (Printf.sprintf "Field %S: give KEY=VALUE" l))
+      (lines f.fields) (Ok [])
+  in
+  let* watchers =
+    List.fold_right
+      (fun h acc ->
+        let* acc = acc in
+        match Handle.of_string h with Ok h -> Ok (Handle.Set.add h acc) | Error e -> Error ("Watcher: " ^ e))
+      (split_labels f.watchers) (Ok Handle.Set.empty)
+  in
   let acceptance =
     match (String.trim f.acceptance, t.acceptance) with
     | "", None -> None
@@ -200,15 +255,20 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
     | a, Some o when a = String.trim o -> None
     | _, _ -> Some (Some f.acceptance)
   in
+  let set_fields = List.filter (fun (k, v) -> Task.String_map.find_opt k t.fields <> Some v) fields in
+  let unset_fields = List.filter (fun k -> not (List.mem_assoc k fields)) (List.map fst (Task.String_map.bindings t.fields)) in
   Ok
     {
-      Op.empty_patch with
-      title = changed t.title (String.trim f.title);
+      Op.title = changed t.title (String.trim f.title);
       description = changed t.description f.description;
       priority;
       labels = (if Task.String_set.equal labels t.labels then None else Some labels);
       due;
       acceptance;
+      links = (if links = t.links then None else Some links);
+      watchers = (if Handle.Set.equal watchers t.watchers then None else Some watchers);
+      set_fields;
+      unset_fields;
     }
 
 (* Reassigning an in-progress leaf takes it from whoever works on it: the
@@ -246,6 +306,9 @@ let rebase ~base ~fresh (f : form) =
     labels = pick base.labels fresh.labels f.labels;
     due = pick base.due fresh.due f.due;
     acceptance = pick base.acceptance fresh.acceptance f.acceptance;
+    links = pick base.links fresh.links f.links;
+    fields = pick base.fields fresh.fields f.fields;
+    watchers = pick base.watchers fresh.watchers f.watchers;
   }
 
 let update m = function
@@ -284,6 +347,9 @@ let update m = function
             | Labels -> { f with labels = v }
             | Due -> { f with due = v }
             | Acceptance -> { f with acceptance = v }
+            | Links -> { f with links = v }
+            | Fields -> { f with fields = v }
+            | Watchers -> { f with watchers = v }
           in
           ({ m with form = Some f }, []))
   | Save -> (
@@ -362,6 +428,62 @@ let update m = function
           },
           [ refetch m ] )
       else ({ m with busy = false; error = Some error }, [])
+  | Ask_move -> ({ m with move = Some ""; confirm_delete = false; error = None }, [])
+  | Move_input s -> ({ m with move = Option.map (fun _ -> s) m.move }, [])
+  | Move_cancel -> ({ m with move = None }, [])
+  | Move_confirm when m.busy -> (m, [])
+  | Move_confirm -> (
+      match m.move with
+      | None -> (m, [])
+      | Some input -> (
+          let s = String.lowercase_ascii (String.trim input) in
+          let target =
+            if s = "" then Ok None
+            else
+              match Id.Set.elements (Id.Set.filter (fun id -> String.starts_with ~prefix:s (Id.to_string id)) m.project_ids) with
+              | [ p ] when Id.equal p m.id -> Error "A task cannot be its own parent."
+              | [ p ] -> Ok (Some p)
+              | [] -> Error ("No task of this project starts with " ^ s ^ ".")
+              | _ -> Error ("Several tasks start with " ^ s ^ ": type more of the id.")
+          in
+          match target with
+          | Error e -> ({ m with error = Some e }, [])
+          | Ok parent ->
+              let m, cmds =
+                write m
+                  ( "move",
+                    Api.action m.project m.id "move" [ ("parent", match parent with Some p -> `String (Id.to_string p) | None -> `Null) ] )
+              in
+              ({ m with move = None }, cmds)))
+  | Ask_delete -> ({ m with confirm_delete = true; move = None; error = None }, [])
+  | Delete_cancel -> ({ m with confirm_delete = false }, [])
+  | Delete_confirm when m.busy -> (m, [])
+  | Delete_confirm ->
+      ( { m with busy = true; error = None },
+        [
+          Api.Http
+            ( Api.request Api.DELETE [ "projects"; m.project; "tasks"; Id.to_string m.id ],
+              fun r -> Deleted (if Api.ok r then Ok () else Error (Api.error_of_response r)) );
+        ] )
+  | Deleted (Ok ()) -> ({ m with busy = false; confirm_delete = false; deleted = true }, [])
+  | Deleted (Error e) -> ({ m with busy = false; confirm_delete = false; error = Some ("Cannot delete: " ^ Api.describe e) }, [])
+  | Set_watching (_, _) when m.busy -> (m, [])
+  | Set_watching (h, on) -> (
+      match m.ctx with
+      | None -> (m, [])
+      | Some c ->
+          let w = c.task.task.watchers in
+          let watchers = if on then Handle.Set.add h w else Handle.Set.remove h w in
+          if Handle.Set.equal w watchers then (m, [])
+          else write m ((if on then "watch" else "stop watching"), Api.patch ~etag:c.task.etag m.project m.id { Op.empty_patch with watchers = Some watchers }))
+  | Remove_artifact _ when m.busy -> (m, [])
+  | Remove_artifact path ->
+      ( { m with busy = true; error = None },
+        [
+          Api.Http
+            ( Api.request Api.DELETE (Api.artifact_path m.project m.id path),
+              fun r -> Artifact_removed (path, if Api.ok r then Ok () else Error (Api.error_of_response r)) );
+        ] )
   | Prereq_input s -> ({ m with prereq_input = s }, [])
   | Add_prereq when m.busy -> (m, [])
   | Add_prereq -> (
@@ -429,6 +551,9 @@ let update m = function
           Api.Http
             (Api.put_artifact m.project m.id name file, fun r -> Uploaded (name, Result.map ignore (Api.decode (fun _ -> ()) r)));
         ] )
+  | Artifact_removed (path, Ok ()) -> ({ m with busy = false; upload = Some ("Removed " ^ path ^ ".") }, [ refetch m ])
+  | Artifact_removed (path, Error e) ->
+      ({ m with busy = false; error = Some (Printf.sprintf "Cannot remove %s: %s" path (Api.describe e)) }, [])
   | Uploaded (name, Ok ()) -> ({ m with upload = Some ("Uploaded " ^ name ^ ".") }, [ refetch m ])
   | Uploaded (name, Error e) -> ({ m with upload = Some (Printf.sprintf "Cannot upload %s: %s" name (Api.describe e)) }, [])
 
@@ -601,6 +726,10 @@ let edit_form m (f : form) =
           field_input ~cls:"edit-due" ~label:"Due (YYYY-MM-DD)" f.due Due;
         ];
       field_input ~tag:"textarea" ~cls:"edit-acceptance" ~label:"Acceptance criteria" f.acceptance Acceptance;
+      field_input ~tag:"textarea" ~cls:"edit-links" ~label:"Links, one per line: REL TARGET (rel: commit, pr, issue, file, url, other)"
+        f.links Links;
+      field_input ~tag:"textarea" ~cls:"edit-fields" ~label:"Custom fields, one per line: KEY=VALUE" f.fields Fields;
+      field_input ~cls:"edit-watchers" ~label:"Watchers (handles)" f.watchers Watchers;
       Vdom.div
         ~a:[ Vdom.class_ "buttons" ]
         [
@@ -629,6 +758,31 @@ let rec actions_bar ~me m (v : V1.Task_view.t) =
     (if m.form = None then
        [ Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "action edit-button"; Vdom.onclick (fun _ -> Edit) ] [ Vdom.text "Edit" ] ]
      else [])
+    @ (let watching = Handle.Set.mem me v.task.watchers in
+       [
+         Vdom.elt "button"
+           ~a:
+             [
+               Vdom.type_button;
+               Vdom.class_ "action watch-button";
+               Vdom.attr "title" (if watching then "Stop being notified of its changes" else "Be notified of its changes");
+               Vdom.disabled m.busy;
+               Vdom.onclick (fun _ -> Set_watching (me, not watching));
+             ]
+           [ Vdom.text (if watching then "Unwatch" else "Watch") ];
+         Vdom.elt "button"
+           ~a:[ Vdom.type_button; Vdom.class_ "action move-button"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Ask_move) ]
+           [ Vdom.text "Move…" ];
+       ]
+       (* O10: a leaf nothing depends on. *)
+       @
+       if v.leaf && v.dependents = [] then
+         [
+           Vdom.elt "button"
+             ~a:[ Vdom.type_button; Vdom.class_ "action delete-button"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Ask_delete) ]
+             [ Vdom.text "Delete…" ];
+         ]
+       else [])
     @
     (* O1: the parent is not effectively cancelled and not a done leaf. *)
     if v.effective_status = Eff.Cancelled || (v.leaf && v.task.status = Task.Done) then []
@@ -663,6 +817,41 @@ let rec actions_bar ~me m (v : V1.Task_view.t) =
               Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Reason_cancel) ] [ Vdom.text "Back" ];
             ];
         ])
+    @ (match m.move with
+      | None -> []
+      | Some s ->
+          [
+            Vdom.elt "form"
+              ~a:[ Vdom.class_ "move"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Move_confirm)) ]
+              [
+                Vdom.input
+                  ~a:
+                    [
+                      Vdom.class_ "move-input";
+                      Vdom.attr "placeholder" "New parent: its id or a prefix (empty: the root)";
+                      Vdom.value s;
+                      Vdom.oninput (fun s -> Move_input s);
+                      Vdom.autofocus;
+                    ]
+                  [];
+                Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ]
+                  [ Vdom.text (if String.trim s = "" then "Move to the root" else "Move") ];
+                Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Move_cancel) ] [ Vdom.text "Back" ];
+              ];
+          ])
+    @ (if m.confirm_delete then
+         [
+           Vdom.div
+             ~a:[ Vdom.class_ "confirm-delete" ]
+             [
+               Vdom.txt_span "Delete this task and its log for good? Cancelling keeps the history.";
+               Vdom.elt "button"
+                 ~a:[ Vdom.type_button; Vdom.class_ "primary danger"; Vdom.onclick (fun _ -> Delete_confirm) ]
+                 [ Vdom.text "Delete" ];
+               Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Delete_cancel) ] [ Vdom.text "Back" ];
+             ];
+         ]
+       else [])
     @ match m.assign with None -> [] | Some a -> [ assign_prompt v a ])
 
 and assign_prompt (v : V1.Task_view.t) a =
@@ -843,6 +1032,16 @@ let view ~me m =
                              Vdom.elt "button"
                                ~a:[ Vdom.type_button; Vdom.class_ "link download"; Vdom.onclick (fun _ -> Download path) ]
                                [ Vdom.text path ];
+                             Vdom.text " ";
+                             Vdom.elt "button"
+                               ~a:
+                                 [
+                                   Vdom.type_button;
+                                   Vdom.class_ "link remove-artifact";
+                                   Vdom.disabled m.busy;
+                                   Vdom.onclick (fun _ -> Remove_artifact path);
+                                 ]
+                               [ Vdom.text "Remove" ];
                            ])
                        l));
               Vdom.elt "label"

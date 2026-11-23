@@ -40,6 +40,7 @@ type model = {
   task_page : Task_page.t option;
   new_task : New_task.t option;
   settings : Settings.t option;
+  project_log : Project_log.t option;
   principals : Principals.t option;
   profiles : Profiles.t option;
   members : Members.t option;  (** of the project whose settings are shown *)
@@ -96,6 +97,7 @@ type msg =
   | Task_msg of Task_page.msg
   | New_task_msg of New_task.msg
   | Settings_msg of Settings.msg
+  | Project_log_msg of Project_log.msg
   | Principals_msg of Principals.msg
   | Profiles_msg of Profiles.msg
   | Members_msg of Members.msg
@@ -219,6 +221,15 @@ let load m =
               let mb, mcmds = Members.init ~project:p ~admin:(project_admin m me p) in
               ( { m with settings = Some s; members = Some mb },
                 lift (fun x -> Settings_msg x) cmds @ lift (fun x -> Members_msg x) mcmds @ r ))
+      | Route.Project_log p -> (
+          let m, r = remember m p in
+          match m.project_log with
+          | Some l when l.project = p ->
+              let l, cmds = Project_log.update l Project_log.Refresh in
+              ({ m with project_log = Some l }, lift (fun x -> Project_log_msg x) cmds @ r)
+          | _ ->
+              let l, cmds = Project_log.init ~project:p in
+              ({ m with project_log = Some l }, lift (fun x -> Project_log_msg x) cmds @ r))
       | Route.Ready p ->
           let m, r = remember m p in
           let key = (p, m.ready_all) in
@@ -272,6 +283,7 @@ let init flags =
       task_page = None;
       new_task = None;
       settings = None;
+      project_log = None;
       principals = None;
       profiles = None;
       members = None;
@@ -511,7 +523,8 @@ and update_list m = function
       match m.task_page with
       | Some tp ->
           let tp, cmds = Task_page.update tp tm in
-          ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds)
+          if tp.deleted then ({ m with task_page = None }, [ Effects.Set_route (Route.Tree tp.project) ])
+          else ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds)
       | None -> (m, []))
   | New_task_msg x -> (
       match m.new_task with
@@ -521,6 +534,12 @@ and update_list m = function
           match nt.created with
           | Some id -> ({ m with new_task = None }, cmds @ [ Effects.Set_route (Route.Task (nt.project, id)) ])
           | None -> ({ m with new_task = Some nt }, cmds))
+      | None -> (m, []))
+  | Project_log_msg x -> (
+      match m.project_log with
+      | Some l ->
+          let l, cmds = Project_log.update l x in
+          ({ m with project_log = Some l }, lift (fun x -> Project_log_msg x) cmds)
       | None -> (m, []))
   | Settings_msg x -> (
       match m.settings with
@@ -773,6 +792,7 @@ let header m (p : V1.Principal.t) =
             [
               nav_link ~current:m.route (Route.Tree proj) "Tasks";
               nav_link ~current:m.route (Route.Ready proj) "Ready";
+              nav_link ~current:m.route (Route.Project_log proj) "Log";
               nav_link ~current:m.route (Route.Settings proj) "Settings";
               waiting_link;
               inbox_link;
@@ -834,6 +854,10 @@ let page m =
       match m.profiles with
       | Some pf -> Vdom.div [ Common.agents_tabs Route.Profiles; Vdom.map (fun x -> Profiles_msg x) (Profiles.view pf) ]
       | None -> loading)
+  | Route.Project_log p -> (
+      match m.project_log with
+      | Some l when l.project = p -> Vdom.map (fun x -> Project_log_msg x) (Project_log.view l)
+      | _ -> loading)
   | Route.Settings p -> (
       match m.settings with
       | Some s when s.project = p ->

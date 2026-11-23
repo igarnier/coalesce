@@ -52,7 +52,7 @@ type 'o t = {
   (* The registry *)
   principals_read : 'o;
   principal_add : 'o;
-  principal_edit : 'o;  (** name, sponsor, disabled, profile *)
+  principal_edit : 'o;  (** an agent's profile *)
   tokens_read : 'o;
   token_create : 'o;
   token_revoke : 'o;
