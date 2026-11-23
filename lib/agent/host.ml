@@ -33,9 +33,8 @@ type sandboxes = {
           prompt in flight, for its next run (a restart while a turn runs) *)
 }
 
-(* That state, per task. [prompt]: the id (JSON text) of the session/prompt
-   in flight. *)
-type agent_state = {
+(* The state kept across runs (Host_state), its fields in scope here. *)
+type agent_state = Host_state.agent_state = {
   channel : string;
   session : string;
   prompt : string option;
@@ -114,7 +113,7 @@ type t = {
           its sandbox's (attached on demand) *)
   busy : (Id.t, unit) Hashtbl.t;  (** tasks whose session is in a turn *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
-  state : (Id.t, agent_state) Hashtbl.t;  (** with sandboxes: see {!sandboxes} *)
+  state : Host_state.t;  (** with sandboxes: see {!sandboxes} *)
   stale : (string, Id.t * unit Eio.Promise.t * unit Eio.Promise.u) Hashtbl.t;
       (** turns an earlier run of the host started and did not see end, by
           prompt id: resolved when their response comes (as stale) *)
@@ -183,65 +182,6 @@ let hold t id = if not (List.mem id t.held) then t.held <- id :: t.held
    the commit. *)
 let commit_of id = match String.rindex_opt id '-' with Some i -> String.sub id 0 i | None -> id
 
-(* ---------- State across runs (with sandboxes) ---------- *)
-
-let load_state file =
-  let tbl = Hashtbl.create 8 in
-  (match Yojson.Safe.from_file file with
-  | `Assoc tasks ->
-      List.iter
-        (fun (id, v) ->
-          let str k = match v with `Assoc l -> ( match List.assoc_opt k l with Some (`String s) -> Some s | _ -> None) | _ -> None in
-          match (Id.of_string id, str "channel", str "session") with
-          | Ok id, Some channel, Some session ->
-              let acks =
-                match v with
-                | `Assoc l -> (
-                    match List.assoc_opt "acks" l with
-                    | Some (`List a) -> List.filter_map (function `String s -> Some s | _ -> None) a
-                    | _ -> [])
-                | _ -> []
-              in
-              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = str "permission"; tools_name = str "tools_name" }
-          | _ -> ())
-        tasks
-  | _ -> ()
-  | exception (Sys_error _ | Yojson.Json_error _) -> ());
-  tbl
-
-let save_state t =
-  match t.config.sandboxes with
-  | None -> ()
-  | Some sb -> (
-      let json =
-        `Assoc
-          (Hashtbl.fold
-             (fun id a acc ->
-               ( Id.to_string id,
-                 `Assoc
-                   ([ ("channel", `String a.channel); ("session", `String a.session) ]
-                   @ (match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> [])
-                   @ (if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ])
-                   @ (match a.permission with Some p -> [ ("permission", `String p) ] | None -> [])
-                   @ match a.tools_name with Some n -> [ ("tools_name", `String n) ] | None -> []) )
-               :: acc)
-             t.state [])
-      in
-      let tmp = sb.state_file ^ ".tmp" in
-      try
-        (try Sys.mkdir (Filename.dirname sb.state_file) 0o700 with Sys_error _ -> ());
-        Yojson.Safe.to_file tmp json;
-        Sys.rename tmp sb.state_file
-      with Sys_error e -> t.log ("saving the host's state: " ^ e))
-
-let set_state t task f =
-  if t.config.sandboxes <> None then begin
-    (match f (Hashtbl.find_opt t.state task) with
-    | Some a -> Hashtbl.replace t.state task a
-    | None -> Hashtbl.remove t.state task);
-    save_state t
-  end
-
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
 let ack t ids = if ids <> [] then ignore (errors t "ack" (C.ack t.client (`Ids ids)))
@@ -270,21 +210,11 @@ let end_stale t task =
     t.stale
 
 
-(* ---------- Prompts ---------- *)
+(* ---------- Sessions ---------- *)
 
-(** The agent protocol (docs/agent-protocol.md), below its "---" line, with
-    its placeholders filled. *)
-let protocol t task =
-  let text = Protocol_text.text in
-  let body =
-    match Str_split.after_rule text with Some b -> b | None -> text
-  in
-  let body = Str_split.variant ~keep:(if t.config.sandboxes <> None then "sandbox" else "local") body in
-  let sponsor = match t.me.sponsor with Some s -> Handle.to_string s | None -> "your sponsor" in
-  List.fold_left
-    (fun s (k, v) -> Str_split.replace_all s ~sub:("{{" ^ k ^ "}}") ~by:v)
-    body
-    [ ("TASK", Id.to_string task); ("PROJECT", t.config.project); ("ME", Handle.to_string t.me.handle); ("SPONSOR", sponsor) ]
+(* ---------- Prompts (Host_text) ---------- *)
+
+let protocol t task = Host_text.protocol ~sandboxes:(t.config.sandboxes <> None) ~project:t.config.project ~me:t.me task
 
 (* The latest entry by [author] on [task], to quote in the prompt. *)
 let latest_entry t task author =
@@ -292,18 +222,7 @@ let latest_entry t task author =
   | Some l -> List.find_opt (fun (e : Entry.t) -> Handle.to_string e.author = author) (List.rev l)
   | None -> None
 
-let describe t (n : Notification.t) =
-  let field k = List.assoc_opt k n.fields in
-  let quote =
-    match (n.kind, field "task", field "author") with
-    | ("message_posted" | "mentioned" | "replied" | "closed" | "asked"), Some task, Some author -> (
-        match latest_entry t (Id.of_string_exn task) author with
-        | Some e -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" author (Entry.kind_to_string e.kind) e.body
-        | None -> "")
-    | "task_edited", Some task, _ -> Printf.sprintf "\n\nRe-read it with the context tool (task %s)." task
-    | _ -> ""
-  in
-  Printf.sprintf "[coalesce] %s%s" n.message quote
+let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
 
 (* ---------- Sessions ---------- *)
 
@@ -392,7 +311,7 @@ let forget_session t s =
   Hashtbl.remove t.sessions s.task;
   Hashtbl.remove t.session_tools s.task;
   Hashtbl.remove t.by_sid (sid_key s.link s.sid);
-  set_state t s.task (fun _ -> None);
+  Host_state.set t.state s.task (fun _ -> None);
   (* Its sandbox may go now. *)
   t.poke ()
 
@@ -450,7 +369,7 @@ let run_session t s =
        waiting for a permission). *)
     Hashtbl.replace t.busy s.task ();
     s.delivering <- acks;
-    let on_id id = set_state t s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
+    let on_id id = Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (* The agent gone (not an error it answered): what this turn was to
        deliver is held, not acknowledged, and handled again later. *)
     let gone = ref false in
@@ -473,7 +392,7 @@ let run_session t s =
       List.iter (fun id -> Hashtbl.remove t.in_flight id) acks
     end;
     s.delivering <- [];
-    set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
+    Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     after_turn t s "saving the transcript" (fun () -> save_transcript t s);
     after_turn t s "exporting" (fun () -> t.export_done s);
     (* The agent completing its task notifies nobody it would hear from:
@@ -514,7 +433,7 @@ let run_session t s =
       | Error `Timeout -> t.log (Printf.sprintf "%s: that turn did not end; going on" (Id.to_string s.task)));
       end_stale t s.task;
       Hashtbl.remove t.busy s.task;
-      set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
+      Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
       after_turn t s "saving the transcript" (fun () -> save_transcript t s);
       after_turn t s "exporting" (fun () -> t.export_done s);
       let finished =
@@ -557,7 +476,7 @@ let register t link task sid ~transcript =
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
   let tools_name = Option.map fst (Hashtbl.find_opt t.session_tools task) in
-  set_state t task (function
+  Host_state.set t.state task (function
     | Some a when a.channel = link.conn && a.session = sid -> Some { a with tools_name }
     | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name });
   (* The profile's model, if this session is on another. *)
@@ -781,7 +700,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       (* The same agent, still holding the session (a restart of the host,
          not of its sandbox): nothing to load. *)
       let live =
-        match (previous, Hashtbl.find_opt t.state task) with
+        match (previous, Host_state.find t.state task) with
         | Some sid, Some a when a.channel = link.conn && a.session = sid -> Some sid
         | _ -> None
       in
@@ -797,7 +716,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
                leaves those sessions open to a server named coalesce from
                the agent's own configuration, as they were; to drop once
                no such session remains. *)
-            let name = Option.value (Option.bind (Hashtbl.find_opt t.state task) (fun a -> a.tools_name)) ~default:"coalesce" in
+            let name = Option.value (Option.bind (Host_state.find t.state task) (fun a -> a.tools_name)) ~default:"coalesce" in
             Option.iter (fun m -> Hashtbl.replace t.session_tools task (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task));
             Some (register t link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
@@ -962,38 +881,6 @@ let handle t (n : Notification.t) =
           | Some v -> ignore (resume_session t v ~prompt:(Some (describe t n)) ~acks)
           | None -> ack t acks))
 
-(** Choice labels for permission options (SPEC §5.1 limits): the option's
-    name on one line, cut to fit (at a UTF-8 character boundary, with "…"),
-    numbered when two would collide; at most [Entry.max_choices]. *)
-let choice_labels (options : Acp.option_ list) =
-  let max = Entry.max_choice_length in
-  let one_line s = String.trim (String.map (function '\n' | '\r' | '\t' -> ' ' | c -> c) s) in
-  let cut s n =
-    if String.length s <= n then s
-    else
-      (* Back up to the start of a UTF-8 character. *)
-      let rec start i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then start (i - 1) else i in
-      String.sub s 0 (start (n - 3)) ^ "…"
-  in
-  let used = Hashtbl.create 8 in
-  List.filteri (fun i _ -> i < Entry.max_choices) options
-  |> List.mapi (fun i (o : Acp.option_) ->
-         let base = match one_line o.name with "" -> "Option " ^ string_of_int (i + 1) | n -> n in
-         let label = cut base max in
-         let label =
-           if Hashtbl.mem used label then cut base (max - 5) ^ Printf.sprintf " (%d)" (i + 1) else label
-         in
-         Hashtbl.replace used label ();
-         (label, o))
-
-(** [s] as a fenced code block: a fence of backticks longer than any run
-    of backticks in [s] (at least three). *)
-let code_block s =
-  let longest = ref 0 and cur = ref 0 in
-  String.iter (fun c -> if c = '`' then (incr cur; longest := max !longest !cur) else cur := 0) s;
-  let fence = String.make (max 3 (!longest + 1)) '`' in
-  fence ^ "\n" ^ s ^ "\n" ^ fence
-
 (** A permission request from the session [sid] (SPEC §10.4): with [`Ask],
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
@@ -1068,7 +955,7 @@ let ask_permission ?task t ~key (p : Acp.permission) =
           Eio.Mutex.use_ro lock @@ fun () -> (
           (* Each option as a valid choice (§5.1: one line, at most 100
              bytes, distinct); the answer is matched back through [labels]. *)
-          let labels = choice_labels p.options in
+          let labels = Host_text.choice_labels p.options in
           let choices = List.map fst labels in
           let long = List.filter (fun ((l, o) : string * Acp.option_) -> l <> o.name) labels in
           let body =
@@ -1077,7 +964,7 @@ let ask_permission ?task t ~key (p : Acp.permission) =
                  is a summary, cut short for long commands), in a fenced
                  block: rendered as code, and its "@..." are not mentions
                  (which would address the question to them). *)
-              (code_block (Option.value p.command ~default:p.title))
+              (Host_text.code_block (Option.value p.command ~default:p.title))
               (String.concat ""
                  (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in
@@ -1089,7 +976,7 @@ let ask_permission ?task t ~key (p : Acp.permission) =
              twice. *)
           (* The same request again (same id, recorded when it was asked)? *)
           let resent =
-            match Hashtbl.find_opt t.state s.task with Some a -> a.permission = Some p.request_id | None -> false
+            match Host_state.find t.state s.task with Some a -> a.permission = Some p.request_id | None -> false
           in
           let already_open =
             resent
@@ -1142,7 +1029,7 @@ let ask_permission ?task t ~key (p : Acp.permission) =
               | Some ((_, o) : string * Acp.option_) -> Some o.option_id
               | None -> reject ())
           | None ->
-          set_state t s.task (Option.map (fun a -> { a with permission = Some p.request_id }));
+          Host_state.set t.state s.task (Option.map (fun a -> { a with permission = Some p.request_id }));
           match if already_open then Ok () else Result.map ignore (C.post ~choices t.client t.config.project (Entry.Task s.task) Question body) with
           | Error e ->
               Hashtbl.remove t.pending s.task;
@@ -1318,7 +1205,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       link_for = (fun _ -> None);
       busy = Hashtbl.create 8;
       clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
-      state = (match config.sandboxes with Some sb -> load_state sb.state_file | None -> Hashtbl.create 1);
+      state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log;
       stale = Hashtbl.create 4;
       poke = ignore;
       export_done = ignore;
@@ -1485,15 +1372,13 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       let epoch = int_of_float (Unix.gettimeofday () *. 1000.) in
       (* The turns an earlier run left running: their responses will come
          to us, as stale ones (perhaps as soon as we attach). *)
-      Hashtbl.iter
-        (fun task (a : agent_state) ->
+      Host_state.iter t.state (fun task (a : agent_state) ->
           Option.iter
             (fun prompt ->
               let p, u = Eio.Promise.create () in
               Hashtbl.replace t.stale prompt (task, p, u);
               List.iter (fun id -> Hashtbl.replace t.delivered id task) a.acks)
-            a.prompt)
-        t.state;
+            a.prompt);
       let on_stale ~task id (msg : Yojson.Safe.t) =
         match Hashtbl.find_opt t.stale (Yojson.Safe.to_string id) with
         | Some (_, p, u) ->
@@ -2223,11 +2108,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                    and their turns over if this is another agent. *)
                 let vs = views () in
                 let members =
-                  task :: Hashtbl.fold (fun st _ acc -> if Id.equal (Sandbox.root_of ~me:me.handle vs st) task then st :: acc else acc) t.state []
+                  task :: List.filter (fun st -> Id.equal (Sandbox.root_of ~me:me.handle vs st) task) (Host_state.tasks t.state)
                 in
                 List.iter
                   (fun st ->
-                    (match Hashtbl.find_opt t.state st with
+                    (match Host_state.find t.state st with
                     | Some a when a.channel <> conn -> end_stale t st
                     | _ -> ());
                     register_mcp t st)

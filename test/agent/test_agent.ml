@@ -521,12 +521,31 @@ let test_host ~mcp () =
   Eio.Promise.resolve stopper ()
 
 (* Permission options become valid choices (§5.1), however long. *)
+(* The host's texts (Host_text), without a host. *)
+let test_host_text () =
+  let module T = Coalesce_agent.Host_text in
+  let me =
+    { V1.Principal.handle = Handle.of_string_exn "agent-1"; kind = Agent; display_name = ""; sponsor = Some (Handle.of_string_exn "ilias");
+      disabled = false; server_admin = false; profile = None; github = None }
+  in
+  let task = Id.of_string_exn "abcd1234" in
+  let p = T.protocol ~sandboxes:true ~project:"demo" ~me task in
+  Alcotest.(check bool) "placeholders filled" true (contains p "agent-1" && contains p "abcd1234" && contains p "ilias" && not (contains p "{{"));
+  let n =
+    { V1.Notification.id = "c-0"; project = "demo"; revision = "c"; at = Timestamp.of_string_exn "2026-11-11T12:00:00Z";
+      kind = "message_posted"; message = "abcd1234: message from ilias"; fields = [ ("task", "abcd1234"); ("author", "ilias") ] }
+  in
+  let entry = Entry.stored ~author:(Handle.of_string_exn "ilias") ~at:n.at ~kind:Message ~choices:[] ~resolves:false "Blue, please." in
+  let d = T.describe ~latest_entry:(fun _ a -> if a = "ilias" then Some entry else None) n in
+  Alcotest.(check bool) "the message quoted" true (contains d "ilias wrote (message):" && contains d "Blue, please.");
+  Alcotest.(check string) "a fence longer than the text's" "````\na ``` b\n````" (T.code_block "a ``` b")
+
 let test_choice_labels () =
   let o name = { Coalesce_agent.Acp.option_id = name; kind = "allow_once"; name } in
   let long = "Yes, and don't ask again for `git commit` commands in " ^ String.make 120 'x' ^ "\nsecond line" in
   let accents = "Rejeter définitivement l'accès à ce répertoire " ^ String.concat "" (List.init 40 (fun _ -> "é")) in
   let options = [ o "Allow once"; o long; o long; o accents; o "" ] in
-  let labels = Coalesce_agent.Host.choice_labels options in
+  let labels = Coalesce_agent.Host_text.choice_labels options in
   Alcotest.(check int) "one label per option" (List.length options) (List.length labels);
   (match Entry.check_choices Question (List.map fst labels) with Ok () -> () | Error e -> Alcotest.fail e);
   Alcotest.(check string) "short names kept" "Allow once" (fst (List.hd labels));
@@ -2210,6 +2229,7 @@ let () =
           Alcotest.test_case "its agent dies" `Quick test_host_agent_dies;
           Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
+          Alcotest.test_case "the host's texts" `Quick test_host_text;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;
         ] );
       ( "sandboxes",

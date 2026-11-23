@@ -1,0 +1,67 @@
+(* The texts the agent host gives its agents (SPEC §10.4): the protocol at
+   the start of a session, a notification as a prompt, a permission
+   request as a question. Pure. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+(** The agent protocol (docs/agent-protocol.md), below its "---" line, with
+    its placeholders filled. *)
+let protocol ~sandboxes ~project ~(me : Principal.t) task =
+  let text = Protocol_text.text in
+  let body =
+    match Str_split.after_rule text with Some b -> b | None -> text
+  in
+  let body = Str_split.variant ~keep:(if sandboxes then "sandbox" else "local") body in
+  let sponsor = match me.sponsor with Some s -> Handle.to_string s | None -> "your sponsor" in
+  List.fold_left
+    (fun s (k, v) -> Str_split.replace_all s ~sub:("{{" ^ k ^ "}}") ~by:v)
+    body
+    [ ("TASK", Id.to_string task); ("PROJECT", project); ("ME", Handle.to_string me.handle); ("SPONSOR", sponsor) ]
+
+let describe ~latest_entry (n : Notification.t) =
+  let field k = List.assoc_opt k n.fields in
+  let quote =
+    match (n.kind, field "task", field "author") with
+    | ("message_posted" | "mentioned" | "replied" | "closed" | "asked"), Some task, Some author -> (
+        match latest_entry (Id.of_string_exn task) author with
+        | Some (e : Entry.t) -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" author (Entry.kind_to_string e.kind) e.body
+        | None -> "")
+    | "task_edited", Some task, _ -> Printf.sprintf "\n\nRe-read it with the context tool (task %s)." task
+    | _ -> ""
+  in
+  Printf.sprintf "[coalesce] %s%s" n.message quote
+
+(** Choice labels for permission options (SPEC §5.1 limits): the option's
+    name on one line, cut to fit (at a UTF-8 character boundary, with "…"),
+    numbered when two would collide; at most [Entry.max_choices]. *)
+let choice_labels (options : Acp.option_ list) =
+  let max = Entry.max_choice_length in
+  let one_line s = String.trim (String.map (function '\n' | '\r' | '\t' -> ' ' | c -> c) s) in
+  let cut s n =
+    if String.length s <= n then s
+    else
+      (* Back up to the start of a UTF-8 character. *)
+      let rec start i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then start (i - 1) else i in
+      String.sub s 0 (start (n - 3)) ^ "…"
+  in
+  let used = Hashtbl.create 8 in
+  List.filteri (fun i _ -> i < Entry.max_choices) options
+  |> List.mapi (fun i (o : Acp.option_) ->
+         let base = match one_line o.name with "" -> "Option " ^ string_of_int (i + 1) | n -> n in
+         let label = cut base max in
+         let label =
+           if Hashtbl.mem used label then cut base (max - 5) ^ Printf.sprintf " (%d)" (i + 1) else label
+         in
+         Hashtbl.replace used label ();
+         (label, o))
+
+(** [s] as a fenced code block: a fence of backticks longer than any run
+    of backticks in [s] (at least three). *)
+let code_block s =
+  let longest = ref 0 and cur = ref 0 in
+  String.iter (fun c -> if c = '`' then (incr cur; longest := max !longest !cur) else cur := 0) s;
+  let fence = String.make (max 3 (!longest + 1)) '`' in
+  fence ^ "\n" ^ s ^ "\n" ^ fence
+
