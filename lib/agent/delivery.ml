@@ -54,7 +54,7 @@ let all_tracked t l = List.for_all (fun (n : Notification.t) -> Hashtbl.mem t.in
 let take_held t =
   let ids = List.rev t.held in
   t.held <- [];
-  List.filter_map (Hashtbl.find_opt t.in_flight) (List.rev ids)
+  List.filter_map (Hashtbl.find_opt t.in_flight) ids
 
 let wake_retry t =
   t.retry_asked <- true;

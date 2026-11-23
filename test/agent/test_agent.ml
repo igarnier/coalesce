@@ -549,7 +549,11 @@ let test_delivery () =
   D.note_delivered d "c-1" task;
   Alcotest.(check bool) "skipped" false (D.start d (n "c-1"));
   D.settle_delivered d task ~ended:true;
-  Alcotest.(check bool) "acknowledged when its turn ended" true (List.mem "c-1" !acked)
+  Alcotest.(check bool) "acknowledged when its turn ended" true (List.mem "c-1" !acked);
+  (* Held ones are retried oldest first. *)
+  List.iter (fun id -> ignore (D.start d (n id)); D.hold d id) [ "c-2"; "c-3"; "c-4" ];
+  Alcotest.(check (list string)) "oldest first" [ "c-2"; "c-3"; "c-4" ]
+    (List.map (fun (x : V1.Notification.t) -> x.id) (D.take_held d))
 
 (* The host's texts (Host_text), without a host. *)
 let test_host_text () =

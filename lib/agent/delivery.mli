@@ -28,8 +28,8 @@ val ack : t -> string list -> unit
 (** Held, to be handled again ({!take_held}). *)
 val hold : t -> string -> unit
 
-(** The held notifications, newest first (as the host always took them);
-    none held any more. *)
+(** The held notifications, oldest first: retried in the order they came
+    (84jyqfmf §2.6); none held any more. *)
 val take_held : t -> Notification.t list
 
 (** Handle [n] with [handle]; an exception (other than cancellation and
