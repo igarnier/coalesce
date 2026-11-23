@@ -33,6 +33,13 @@ type live =
 type model = {
   auth : auth;
   route : Route.t;
+  gen : int;
+  session : int;
+      (** one more on each sign-out: the presence polling of an earlier
+          session stops (84jyqfmf §5) *)
+      (** the page's generation: one more on each route change and on
+          sign-out; a page's responses are stamped with it, and dropped
+          once it changed (84jyqfmf §5) *)
   projects : Api.project list remote;
   last_project : string option;  (** remembered by the browser *)
   tree : Tree.t remote;  (** of [tree_project] *)
@@ -77,13 +84,15 @@ type msg =
   | Sign_out
   | Ignore
   | Response of Api.response * (Api.response -> msg)
+  | Stamped of int * msg  (** a sub-page's message, for the page generation it was asked in *)
   | Got_whoami of (V1.Principal.t, Api.error) result
   | Got_projects of (Api.project list, Api.error) result
   | Got_tasks of string * (V1.Task_view.t list, Api.error) result
   | Got_ready of (string * bool) * (V1.Task_view.t list, Api.error) result
   | Got_inbox of (V1.Notification.t list, Api.error) result
-  | Presence_tick  (** look at who is online, every 30 s *)
-  | Got_presence of (V1.Presence.t list, Api.error) result
+  | Presence_tick of int  (** look at who is online, every 30 s, for that session *)
+  | Got_presence of int option * (V1.Presence.t list, Api.error) result
+      (** with the session of the polling it belongs to; None: a one-off *)
   | Got_waiting of string * (V1.Task_view.t list, Api.error) result
   | Got_principals of (V1.Principal.t list, Api.error) result
   | Got_agent_tasks of string * (V1.Task_view.t list, Api.error) result
@@ -120,12 +129,15 @@ type flags = {
    out in one place. *)
 let http req k = Api.Http (req, fun r -> Response (r, k))
 
-(* Commands of a sub-page, as commands of the application. *)
-let lift f cmds =
+(* Commands of a sub-page, as commands of the application: their answers
+   stamped with the page generation, so that one arriving after the page
+   changed (another route, a sign-out) reaches nothing. *)
+let lift (m : model) f cmds =
+  let stamp x = Stamped (m.gen, f x) in
   List.map
     (function
-      | Api.Http (req, k) -> http req (fun r -> f (k r))
-      | Api.Download (req, name, k) -> Api.Download (req, name, fun r -> Response (r, fun r -> f (k r)))
+      | Api.Http (req, k) -> http req (fun r -> stamp (k r))
+      | Api.Download (req, name, k) -> Api.Download (req, name, fun r -> Response (r, fun r -> stamp (k r)))
       | Effects.Copy s -> Effects.Copy s
       | _ -> invalid_arg "App.lift: unknown command")
     cmds
@@ -155,7 +167,10 @@ let fetch_waiting ~me p =
   http (Api.tasks ~query:(Waiting.query ~me) p) (fun r -> Got_waiting (p, Api.decode tasks_decoder r))
 
 let fetch_inbox = http (Api.get [ "inbox" ]) (fun r -> Got_inbox (Api.decode (J.get_list V1.Notification.of_json) r))
-let fetch_presence = http (Api.get [ "presence" ]) (fun r -> Got_presence (Api.decode (J.get_list V1.Presence.of_json) r))
+(* Presence: a one-off fetch (a page that shows it), or the session's
+   polling ([~tick]), the only one that schedules the next. *)
+let fetch_presence_for tick = http (Api.get [ "presence" ]) (fun r -> Got_presence (tick, Api.decode (J.get_list V1.Presence.of_json) r))
+let fetch_presence = fetch_presence_for None
 
 let remember (m : model) p =
   if m.last_project = Some p then (m, []) else ({ m with last_project = Some p }, [ Effects.Remember_project p ])
@@ -193,17 +208,17 @@ let load m =
           match m.task_page with
           | Some tp when tp.project = p && Id.equal tp.id id ->
               let tp, cmds = Task_page.update tp Task_page.Refresh in
-              ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds @ r)
+              ({ m with task_page = Some tp }, lift m (fun x -> Task_msg x) cmds @ r)
           | _ ->
               let tp, cmds = Task_page.init ~project:p id in
-              ({ m with task_page = Some (Task_page.set_offline tp m.offline) }, lift (fun x -> Task_msg x) cmds @ r))
+              ({ m with task_page = Some (Task_page.set_offline tp m.offline) }, lift m (fun x -> Task_msg x) cmds @ r))
       | Route.New_task (p, parent) -> (
           let m, r = remember m p in
           match m.new_task with
           | Some nt when nt.project = p && Option.equal Id.equal nt.parent parent && nt.created = None -> (m, r)
           | _ ->
               let nt, cmds = New_task.init ~project:p parent in
-              ({ m with new_task = Some nt }, lift (fun x -> New_task_msg x) cmds @ r))
+              ({ m with new_task = Some nt }, lift m (fun x -> New_task_msg x) cmds @ r))
       | Route.Settings p -> (
           let m, r = remember m p in
           match m.settings with
@@ -215,21 +230,21 @@ let load m =
                 | _ -> Members.init ~project:p ~admin:(project_admin m me p)
               in
               ( { m with settings = Some s; members = Some mb },
-                lift (fun x -> Settings_msg x) cmds @ lift (fun x -> Members_msg x) mcmds @ r )
+                lift m (fun x -> Settings_msg x) cmds @ lift m (fun x -> Members_msg x) mcmds @ r )
           | _ ->
               let s, cmds = Settings.init ~project:p in
               let mb, mcmds = Members.init ~project:p ~admin:(project_admin m me p) in
               ( { m with settings = Some s; members = Some mb },
-                lift (fun x -> Settings_msg x) cmds @ lift (fun x -> Members_msg x) mcmds @ r ))
+                lift m (fun x -> Settings_msg x) cmds @ lift m (fun x -> Members_msg x) mcmds @ r ))
       | Route.Project_log p -> (
           let m, r = remember m p in
           match m.project_log with
           | Some l when l.project = p ->
               let l, cmds = Project_log.update l Project_log.Refresh in
-              ({ m with project_log = Some l }, lift (fun x -> Project_log_msg x) cmds @ r)
+              ({ m with project_log = Some l }, lift m (fun x -> Project_log_msg x) cmds @ r)
           | _ ->
               let l, cmds = Project_log.init ~project:p in
-              ({ m with project_log = Some l }, lift (fun x -> Project_log_msg x) cmds @ r))
+              ({ m with project_log = Some l }, lift m (fun x -> Project_log_msg x) cmds @ r))
       | Route.Ready p ->
           let m, r = remember m p in
           let key = (p, m.ready_all) in
@@ -249,7 +264,7 @@ let load m =
           match m.principals with
           | Some pp when Handle.equal pp.me.handle me.handle ->
               let pp, cmds = Principals.update pp Principals.Refresh in
-              ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds)
+              ({ m with principals = Some pp }, lift m (fun x -> Principals_msg x) cmds)
           | _ ->
               let project =
                 match (m.last_project, m.projects) with
@@ -260,15 +275,15 @@ let load m =
                 match m.projects with Loaded ps -> List.map (fun (q : Api.project) -> (q.id, q.role)) ps | _ -> []
               in
               let pp, cmds = Principals.init ~projects ~me ~origin:m.origin ~project () in
-              ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds @ [ fetch_presence ]))
+              ({ m with principals = Some pp }, lift m (fun x -> Principals_msg x) cmds @ [ fetch_presence ]))
       | Route.Profiles -> (
           match m.profiles with
           | Some pf when Handle.equal pf.me.handle me.handle ->
               let pf, cmds = Profiles.update pf Profiles.Refresh in
-              ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds)
+              ({ m with profiles = Some pf }, lift m (fun x -> Profiles_msg x) cmds)
           | _ ->
               let pf, cmds = Profiles.init ~offers:(List.filter_map (fun (p : V1.Presence.t) -> p.offers) m.presence) ~me () in
-              ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds))
+              ({ m with profiles = Some pf }, lift m (fun x -> Profiles_msg x) cmds))
       | Route.Unknown _ -> (m, []))
 
 let init flags =
@@ -276,6 +291,8 @@ let init flags =
     {
       auth = Checking;
       route = Route.of_hash flags.hash;
+      gen = 0;
+      session = 0;
       projects = Loading;
       last_project = flags.last_project;
       tree = Loading;
@@ -315,10 +332,12 @@ let init flags =
   in
   (m, batch cmds)
 
-let sign_out ?error (m : model) =
+let sign_out ?error ?(keep_token = false) (m : model) =
   let m0, _ = init { has_token = false; last_project = m.last_project; hash = Route.to_hash m.route; origin = m.origin } in
-  ( { m0 with auth = signed_out ?error () },
-    [ Effects.Save_token None; Effects.Set_csrf None ] @ if m.live = Off then [] else [ Effects.Live_close ] )
+  ( { m0 with auth = signed_out ?error (); gen = m.gen + 1; session = m.session + 1 },
+    (if keep_token then [] else [ Effects.Save_token None ])
+    @ [ Effects.Set_csrf None ]
+    @ if m.live = Off then [] else [ Effects.Live_close ] )
 
 (* ---------- Live updates ---------- *)
 
@@ -372,7 +391,8 @@ and update_list m = function
           | Me.Session -> "Your session has ended (it expired, or you signed out elsewhere). Sign in again."
           | Me.Token -> "The server rejected the token (unknown, expired or revoked). Sign in again.")
   | Response (r, k) -> update_list m (k r)
-  | Route_changed route -> load { m with route }
+  | Stamped (g, msg) -> if g = m.gen then update_list m msg else (m, [])
+  | Route_changed route -> load { m with route; gen = m.gen + 1 }
   | Token_input input -> (
       match m.auth with No_token t -> ({ m with auth = No_token { t with input } }, []) | _ -> (m, []))
   | Login_handle handle -> (
@@ -426,18 +446,28 @@ and update_list m = function
       let m, cmds = load { m with auth = Signed_in p; live = Connecting } in
       ( m,
         (http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r)) :: cmds)
-        @ [ live_open; fetch_presence ] )
-  | Got_whoami (Error e) -> sign_out m ~error:(Api.describe e)
+        @ [ live_open; fetch_presence_for (Some m.session) ] )
+  | Got_whoami (Error e) ->
+      (* Not a rejected token (a 401 signs out above): the server could not
+         be reached, or failed. The token is kept, to try again. *)
+      sign_out m ~keep_token:true ~error:(Api.describe e ^ ". Reload the page to try again.")
   | Got_projects (Ok ps) ->
       (* The home route waits for the projects (to pick one); the waiting
          count needs every project; the Principals tab shows each
          principal's memberships in them. *)
       let m = { m with projects = Loaded ps } in
+      (* A settings page opened before the projects came (a deep link):
+         whether the caller administers it is known only now (84jyqfmf §5). *)
+      let m =
+        match (m.members, m.auth) with
+        | Some mb, Signed_in me -> { m with members = Some { mb with admin = project_admin m me mb.project } }
+        | _ -> m
+      in
       let m, principal_cmds =
         match m.principals with
         | Some pp ->
             let pp, cmds = Principals.update pp (Principals.Set_projects (List.map (fun (q : Api.project) -> (q.id, q.role)) ps)) in
-            ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds)
+            ({ m with principals = Some pp }, lift m (fun x -> Principals_msg x) cmds)
         | None -> (m, [])
       in
       let waiting =
@@ -457,7 +487,7 @@ and update_list m = function
       match m.me_page with
       | Some mp ->
           let mp, cmds = Me.update mp x in
-          ({ m with me_page = Some mp }, lift (fun x -> Me_msg x) cmds)
+          ({ m with me_page = Some mp }, lift m (fun x -> Me_msg x) cmds)
       | None -> (m, []))
   | Got_projects (Error e) -> ({ m with projects = Failed (Api.describe e) }, [])
   | Got_tasks (p, result) when m.tree_project = Some p -> (
@@ -474,8 +504,9 @@ and update_list m = function
       | Error e, _ -> ({ m with ready = Failed (Api.describe e) }, []))
   | Got_ready _ -> (m, [])
   | Got_inbox (Ok l) -> ({ m with inbox = Inbox.merge m.inbox l; inbox_error = None }, [])
-  | Presence_tick -> (m, [ fetch_presence ])
-  | Got_presence r ->
+  | Presence_tick s -> if s = m.session && (match m.auth with Signed_in _ -> true | _ -> false) then (m, [ fetch_presence_for (Some s) ]) else (m, [])
+  | Got_presence (Some s, _) when s <> m.session -> (m, [])
+  | Got_presence (tick, r) ->
       let m =
         match r with
         | Ok l ->
@@ -496,7 +527,8 @@ and update_list m = function
             }
         | Error _ -> m
       in
-      (m, [ Effects.After (30_000, Presence_tick) ])
+      (* The session's polling goes on; a one-off fetch starts none. *)
+      (m, match tick with Some s when s = m.session -> [ Effects.After (30_000, Presence_tick s) ] | _ -> [])
   | Got_inbox (Error e) -> ({ m with inbox_error = Some (Api.describe e) }, [])
   | Got_waiting (p, Ok l) -> ({ m with waiting = Waiting.set m.waiting p l }, [])
   | Got_principals (Ok l) -> ({ m with agents = Agents.set_principals m.agents l }, [])
@@ -524,13 +556,13 @@ and update_list m = function
       | Some tp ->
           let tp, cmds = Task_page.update tp tm in
           if tp.deleted then ({ m with task_page = None }, [ Effects.Set_route (Route.Tree tp.project) ])
-          else ({ m with task_page = Some tp }, lift (fun x -> Task_msg x) cmds)
+          else ({ m with task_page = Some tp }, lift m (fun x -> Task_msg x) cmds)
       | None -> (m, []))
   | New_task_msg x -> (
       match m.new_task with
       | Some nt -> (
           let nt, cmds = New_task.update nt x in
-          let cmds = lift (fun x -> New_task_msg x) cmds in
+          let cmds = lift m (fun x -> New_task_msg x) cmds in
           match nt.created with
           | Some id -> ({ m with new_task = None }, cmds @ [ Effects.Set_route (Route.Task (nt.project, id)) ])
           | None -> ({ m with new_task = Some nt }, cmds))
@@ -539,19 +571,19 @@ and update_list m = function
       match m.project_log with
       | Some l ->
           let l, cmds = Project_log.update l x in
-          ({ m with project_log = Some l }, lift (fun x -> Project_log_msg x) cmds)
+          ({ m with project_log = Some l }, lift m (fun x -> Project_log_msg x) cmds)
       | None -> (m, []))
   | Settings_msg x -> (
       match m.settings with
       | Some s ->
           let s, cmds = Settings.update s x in
-          ({ m with settings = Some s }, lift (fun x -> Settings_msg x) cmds)
+          ({ m with settings = Some s }, lift m (fun x -> Settings_msg x) cmds)
       | None -> (m, []))
   | Members_msg x -> (
       match m.members with
       | Some mb ->
           let mb, cmds = Members.update mb x in
-          ({ m with members = Some mb }, lift (fun x -> Members_msg x) cmds)
+          ({ m with members = Some mb }, lift m (fun x -> Members_msg x) cmds)
       | None -> (m, []))
   | New_project `Open -> ({ m with new_project = Some ("", "", None) }, [])
   | New_project `Close -> ({ m with new_project = None }, [])
@@ -591,13 +623,13 @@ and update_list m = function
       match m.profiles with
       | Some pf ->
           let pf, cmds = Profiles.update pf x in
-          ({ m with profiles = Some pf }, lift (fun x -> Profiles_msg x) cmds)
+          ({ m with profiles = Some pf }, lift m (fun x -> Profiles_msg x) cmds)
       | None -> (m, []))
   | Principals_msg x -> (
       match m.principals with
       | Some pp ->
           let pp, cmds = Principals.update pp x in
-          ({ m with principals = Some pp }, lift (fun x -> Principals_msg x) cmds)
+          ({ m with principals = Some pp }, lift m (fun x -> Principals_msg x) cmds)
       | None -> (m, []))
   | Live_event e -> if m.live = Off then (m, []) else live_event m e
   | Live_closed r when r.status = 401 ->

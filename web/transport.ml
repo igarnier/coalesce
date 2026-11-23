@@ -33,8 +33,16 @@ let set_item k = function
 
 let token_key = "coalesce.token"
 let project_key = "coalesce.project"
-let token () = get_item token_key
-let set_token t = set_item token_key t
+(* The token this page acts with: read from storage once, at load, then
+   held in memory. Another tab storing a token (signing in as someone else)
+   changes nothing here: this page keeps writing as the user it shows
+   (84jyqfmf §5). *)
+let current = lazy (ref (get_item token_key))
+let token () = !(Lazy.force current)
+
+let set_token t =
+  Lazy.force current := t;
+  set_item token_key t
 
 (* ---------- URL fragment ---------- *)
 

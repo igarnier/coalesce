@@ -445,6 +445,55 @@ let test_task_view () =
   send h (App.Route_changed (Route.Task ("demo", a)));
   Alcotest.check strings "refresh" [ "GET /api/v1/projects/demo/tasks/aaaa0001/context" ] (log h)
 
+(* A late answer reaches only the page that asked for it (84jyqfmf §5):
+   a's context, asked first and answered last, does not replace b's page,
+   whose actions would then act on b while showing a. *)
+let test_late_answer () =
+  let context_b =
+    Yojson.Safe.to_string
+      (`Assoc
+         [
+           ("task", sample_obj "bbbb0002");
+           ("ancestors", `List []);
+           ("prerequisites", `List []);
+           ("dependents", `List []);
+           ("children", `List []);
+           ("timeline", `List []);
+           ("artifacts", `List []);
+         ])
+  in
+  let srv (r : Api.request) =
+    match (r.meth, r.path) with
+    | Api.GET, [ "projects"; "demo"; "tasks"; "bbbb0002"; "context" ] -> json 200 context_b
+    | _ -> task_server r
+  in
+  let h = start ~hash:"#/p/demo/tasks/aaaa0001" srv in
+  settle h;
+  send h (App.Route_changed (Route.Task ("demo", a)));
+  send h (App.Route_changed (Route.Task ("demo", Id.of_string_exn "bbbb0002")));
+  (* a's request answered after b's. *)
+  (match h.pending with first :: rest -> h.pending <- rest @ [ first ] | [] -> ());
+  settle h;
+  let html = html h in
+  let title_of i = (List.find (fun (v : V1.Task_view.t) -> Id.to_string v.task.id = i) (Lazy.force sample)).task.title in
+  Alcotest.(check bool) "b's page" true (count html ({|<span class="task-title">|} ^ title_of "bbbb0002") = 1);
+  Alcotest.(check int) "not a's" 0 (count html ({|<span class="task-title">|} ^ title_of "aaaa0001"))
+
+(* Nor after a sign-out: the page asked for while signed in stays gone. *)
+let test_late_answer_signed_out () =
+  let h = open_a () in
+  send h (App.Route_changed (Route.Task ("demo", a)));
+  send h App.Sign_out;
+  (* The context request, answered (by the server, as it was asked with
+     the token) once signed out. *)
+  (match List.find_opt (fun ((r : Api.request), _) -> List.mem "context" r.path) h.pending with
+  | Some (r, k) ->
+      h.pending <- [];
+      send h (k (task_server r))
+  | None -> Alcotest.fail "no context request");
+  Alcotest.(check bool) "signed out" true (match h.model.auth with App.No_token _ -> true | _ -> false);
+  Alcotest.(check bool) "no task page" true (h.model.task_page = None)
+
 let test_task_actions () =
   let views = Lazy.force sample in
   let v i = List.find (fun (v : V1.Task_view.t) -> Id.equal v.task.id i) views in
@@ -1404,6 +1453,54 @@ let test_profiles_tab () =
    tree; the Principals tab shows each principal's projects, editable where
    the caller is admin; a revision of an unknown project refetches the
    project list. *)
+(* A project admin who is not a server admin, opening the settings by
+   their URL (before the project list came): the member controls all the
+   same (84jyqfmf §5). *)
+let test_members_deep_link () =
+  let srv (r : Api.request) =
+    match (r.meth, r.path) with
+    | Api.GET, [ "whoami" ] ->
+        json 200 {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":false}|}
+    | Api.GET, [ "projects"; "demo" ] -> json 200 {|{"id":"demo","name":"Demo","role":"admin","problems":[]}|}
+    | Api.GET, [ "projects"; "demo"; "members" ] -> json 200 {|[{"handle":"ilias","role":"admin"},{"handle":"agent-1","role":"member"}]|}
+    | Api.GET, [ "principals" ] -> json 200 "[]"
+    | _ -> server r
+  in
+  let h = start ~hash:"#/p/demo/settings" srv in
+  settle h;
+  Alcotest.(check int) "editable" 2 (count (html h) {|class="member-role"|})
+
+(* Presence (84jyqfmf §5): one polling per session, whatever else fetches
+   it; it stops at sign-out. A whoami that fails otherwise than 401 keeps
+   the token. *)
+let test_presence_polling () =
+  let h = start ~hash:"#/p/demo" server in
+  settle h;
+  let ticks () = List.length (List.filter (fun (_, msg) -> match msg with App.Presence_tick _ -> true | _ -> false) h.timers) in
+  Alcotest.(check int) "one polling" 1 (ticks ());
+  (* The Principals tab fetches it too: no second polling. *)
+  send h (App.Route_changed Route.Principals);
+  settle h;
+  Alcotest.(check int) "still one" 1 (ticks ());
+  (* Its tick, fired: the next one, only. *)
+  let fire () =
+    let ts = h.timers in
+    h.timers <- [];
+    List.iter (fun (_, msg) -> send h msg) ts;
+    settle h
+  in
+  fire ();
+  Alcotest.(check int) "goes on" 1 (ticks ());
+  send h App.Sign_out;
+  h.log <- [];
+  fire ();
+  Alcotest.(check bool) "stopped at sign-out" false (List.mem "GET /api/v1/presence" h.log);
+  Alcotest.(check int) "no more ticks" 0 (ticks ());
+  (* A failing server at load: the token kept. *)
+  let h = start (fun r -> match r.path with [ "whoami" ] -> json 503 {|{"error":{"code":"unavailable","message":"down"}}|} | _ -> server r) in
+  settle h;
+  Alcotest.(check (option string)) "token kept" (Some "tok") h.token
+
 let test_members () =
   let members = ref [ ("ilias", "admin"); ("agent-1", "member") ] in
   let created = ref false in
@@ -1522,11 +1619,15 @@ let () =
       ( "task page",
         [
           Alcotest.test_case "view" `Quick test_task_view;
+          Alcotest.test_case "a late answer reaches only its page" `Quick test_late_answer;
+          Alcotest.test_case "nor after a sign-out" `Quick test_late_answer_signed_out;
           Alcotest.test_case "assign" `Quick test_task_assign;
           Alcotest.test_case "prerequisites" `Quick test_task_prereqs;
           Alcotest.test_case "every operation it offers" `Quick test_surface;
           Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "settings" `Quick test_settings;
+          Alcotest.test_case "member controls on a deep link" `Quick test_members_deep_link;
+          Alcotest.test_case "presence polling" `Quick test_presence_polling;
           Alcotest.test_case "login" `Quick test_app_login;
           Alcotest.test_case "tree: topological order" `Quick test_tree_topological;
           Alcotest.test_case "principals" `Quick test_principals;
