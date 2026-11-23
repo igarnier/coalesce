@@ -97,7 +97,7 @@ let reviewing ~me (views : Task_view.t Id.Map.t) =
     (fun id (v : Task_view.t) acc ->
       (* Once the round's work is pushed (its host's [export_round]): an
          agent reviews the pushed branch, so not before it exists. *)
-      let pushed = Task.String_map.find_opt "export_round" v.task.fields = Some (string_of_int v.task.round) in
+      let pushed = Task.String_map.find_opt Task.Host.export_round v.task.fields = Some (string_of_int v.task.round) in
       if v.leaf && pushed && (not (Handle.equal v.task.owner me)) && Handle.Set.mem me (Task.awaiting_review v.task) then id :: acc
       else acc)
     views []
@@ -447,7 +447,7 @@ let unexported_under ~me (views : Task_view.t Id.Map.t) root =
     (fun id (v : Task_view.t) ->
       Handle.equal v.task.owner me
       && v.effective_status = Eff.Done
-      && (not (Task.String_map.mem "export" v.task.fields))
+      && (not (Task.String_map.mem Task.Host.export v.task.fields))
       && under id)
     views
 
@@ -486,7 +486,7 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
   (* In review, and its round's work pushed: nothing to do but wait. *)
   let in_review (v : Task_view.t) =
     v.task.status = Task.In_review
-    && Task.String_map.find_opt "export_round" v.task.fields = Some (string_of_int v.task.round)
+    && Task.String_map.find_opt Task.Host.export_round v.task.fields = Some (string_of_int v.task.round)
   in
   let workable (v : Task_view.t) = v.leaf && v.readiness = Some "ready" && not (in_review v) in
   if not (List.exists workable members) then
@@ -611,7 +611,7 @@ type t = {
 }
 
 (** The task field showing the state of its sandbox. *)
-let field = "sandbox"
+let field = Task.Host.sandbox
 
 let set_field t (v : Task_view.t) value =
   let current = Task.String_map.find_opt field v.task.fields in
@@ -641,7 +641,7 @@ let post t target kind body =
 (** The task field listing the problems of its sandbox already reported
     (their keys, space-separated), so that each is said once, across
     restarts of the host. *)
-let problems_field = "sandbox.problems"
+let problems_field = Task.Host.sandbox_problems
 
 (** The kinds that stop the agent's work: reported to the sponsor, and
     again when they clear, by a message on the project log (an agent's

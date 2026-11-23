@@ -88,7 +88,14 @@ module Task_view = struct
           "links" @: list link_to_json t.links;
           opt "acceptance" string t.acceptance;
           "watchers" @: list handle (Handle.Set.elements t.watchers);
-          "fields" @: `Assoc (List.map (fun (k, v) -> (k, string v)) (Task.String_map.bindings t.fields));
+          "fields" @: `Assoc (List.map (fun (k, v) -> (k, string v)) (Task.String_map.bindings (Task.Host.drop t.fields)));
+          (* The agent host's state, apart from the user's fields (SPEC
+             §10.4): keys without their "host." prefix. *)
+          "host"
+          @: `Assoc
+               (List.map
+                  (fun (k, v) -> (String.sub k (String.length Task.Host.prefix) (String.length k - String.length Task.Host.prefix), string v))
+                  (Task.String_map.bindings (Task.Host.only t.fields)));
           "created_at" @: timestamp t.created_at;
           "created_by" @: handle t.created_by;
           opt "closed_at" timestamp (Option.map (fun (c : Task.closure) -> c.at) t.closed);
@@ -141,6 +148,14 @@ module Task_view = struct
           List.fold_left
             (fun m (k, v) -> Task.String_map.add k (in_field k get_string v) m)
             Task.String_map.empty (assoc "fields" f)
+    in
+    let fields =
+      match member "host" j with
+      | None -> fields
+      | Some h ->
+          List.fold_left
+            (fun m (k, v) -> Task.String_map.add (Task.Host.prefix ^ k) (in_field k get_string v) m)
+            fields (assoc "host" h)
     in
     let task =
       Task.make ~id:(req "id" get_id j) ~title:(req "title" get_string j)

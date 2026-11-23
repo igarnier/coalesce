@@ -55,7 +55,20 @@ let make_app ?session_ttl ?secure_cookies env dd ~hook_exe =
     ~open_store:(fun ~git_dir ~branch ->
       let git = Git.v mgr ~git_dir in
       Store.install_hook git ~exe:hook_exe ~branch;
-      Store.open_ git ~branch)
+      let store = Store.open_ git ~branch in
+      (* The agent host's fields under their names before the host. prefix,
+         renamed once (84jyqfmf §3.1), as the first server admin. *)
+      (match
+         Handle.Map.fold
+           (fun h (p : V1.Principal.t) acc -> if acc = None && p.server_admin && not p.disabled then Some h else acc)
+           registry.principals None
+       with
+      | Some actor -> (
+          match Store.rename_legacy_host_fields store ~actor with
+          | Ok _ -> ()
+          | Error e -> log "%s: renaming the host's fields: %s" git_dir (Format.asprintf "%a" Store.pp_error e))
+      | None -> ());
+      store)
     ~timeout:(fun secs f -> ignore (Eio.Time.with_timeout clock secs (fun () -> f (); Ok ())))
     ()
 

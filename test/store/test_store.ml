@@ -346,10 +346,28 @@ let test_push_hook () =
       [ (file "cccccccc", Some (Task_file.print { cc with owner = ilias; status = Done; closed = Some { at = now; by = bob } })) ]
   in
   rejected store "done, its reviewer made owner" ~expect:[ "through the API only" ] (push repo store c);
+  (* The host's fields: not by a push (84jyqfmf §3.1). *)
+  let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with fields = Task.String_map.singleton Task.Host.pr "x" })) ] in
+  rejected store "host fields by a push" ~expect:[ "host.* fields" ] (push repo store c);
   (* Through the API too, an entry must be valid UTF-8. *)
   match Store.post store ~actor:bob ~now (Entry.Task (id "aaaaaaaa")) Note "bad \xff byte" with
   | Error (Store.Bad_request _) -> ()
   | _ -> Alcotest.fail "an invalid UTF-8 entry posted"
+
+(* The host's fields under their names before the host. prefix are
+   renamed once, in one revision; then nothing (84jyqfmf §3.1). *)
+let test_rename_host_fields () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let _ = apply store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with set_fields = [ ("pr", "u"); ("export", "s"); ("mine", "m") ] } }) in
+  let before = head store in
+  (match Store.rename_legacy_host_fields store ~actor:ilias with Ok _ -> () | Error e -> Alcotest.failf "%a" Store.pp_error e);
+  let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
+  Alcotest.(check (list (pair string string))) "renamed" [ ("host.export", "s"); ("host.pr", "u"); ("mine", "m") ] (Task.String_map.bindings a.fields);
+  Alcotest.(check bool) "one revision" true (head store <> before);
+  let after = head store in
+  (match Store.rename_legacy_host_fields store ~actor:ilias with Ok _ -> () | Error e -> Alcotest.failf "%a" Store.pp_error e);
+  Alcotest.(check string) "then nothing" after (head store)
 
 (* Stores created without the hook get it when the server opens them. *)
 let test_hook_install () =
@@ -434,6 +452,7 @@ let () =
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
+          Alcotest.test_case "the host's fields renamed" `Quick test_rename_host_fields;
           Alcotest.test_case "hook installation" `Quick test_hook_install;
           Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers;
           Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims ] );

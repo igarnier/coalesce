@@ -241,7 +241,7 @@ let test_review () =
   assert_valid done_;
   (* With a pull request to merge: approved, still in review; its owner
      completes it (after the merge). *)
-  let pr = Op.Edit { task = id "a"; patch = { Op.empty_patch with set_fields = [ ("pr", "https://x/pull/1") ] } } in
+  let pr = Op.Edit { task = id "a"; patch = { Op.empty_patch with set_fields = [ ("host.pr", "https://x/pull/1") ] } } in
   let withpr = apply ~actor:bob (apply ~actor:ilias (apply ~actor:agent again pr) (review ())) (review ()) in
   check_status withpr "a" In_review;
   Alcotest.(check bool) "approved" true (Task.approved (State.get withpr (id "a")));
@@ -297,8 +297,8 @@ let test_review_rules () =
   assert_valid done_;
   (* With a pull request: approved, then completed by its owner without
      force (after the merge). *)
-  let pr = Op.Edit { task = id "d"; patch = { Op.empty_patch with set_fields = [ ("pr", "https://x/pull/1") ] } } in
-  let st2 = apply st pr |> fun st -> apply st (review "d") in
+  let pr = Op.Edit { task = id "d"; patch = { Op.empty_patch with set_fields = [ ("host.pr", "https://x/pull/1") ] } } in
+  let st2 = apply ~actor:agent st pr |> fun st -> apply st (review "d") in
   check_status st2 "d" In_review;
   let merged = apply ~actor:agent st2 (complete "d") in
   check_status merged "d" Done;
@@ -320,7 +320,25 @@ let test_review_rules () =
   let st4 = build [ create ~owner:agent "f"; reviewers "f" [ bob ] ] in
   let st4 = apply ~actor:agent st4 (complete "f") in
   let reassigned = apply st4 (Op.Assign { task = id "f"; owner = bob; steal = false }) in
-  check_status reassigned "f" In_progress
+  check_status reassigned "f" In_progress;
+  (* 84jyqfmf §3.1: an owner change withdraws a submission (its pull
+     request's gate with it) and drops the host's fields, whoever the new
+     owner; only the owner writes them. *)
+  let st5 = build [ create ~owner:agent "g"; reviewers "g" [ ilias; bob ] ] in
+  let st5 = apply ~actor:agent st5 (complete "g") in
+  let host = Op.Edit { task = id "g"; patch = { Op.empty_patch with set_fields = [ (Task.Host.pr, "https://x/pull/2"); ("mine", "kept") ] } } in
+  (match Op.apply (ctx ~actor:ilias ()) st5 host with
+  | Error (Op.Not_owner _) -> ()
+  | _ -> Alcotest.fail "host.pr written by someone else than the owner");
+  let st5 = apply ~actor:agent st5 host in
+  let st5 = apply ~actor:bob st5 (review "g") in
+  let moved = apply st5 (Op.Assign { task = id "g"; owner = ilias; steal = false }) in
+  let g = State.get moved (id "g") in
+  check_status moved "g" In_progress;
+  Alcotest.(check int) "its verdicts gone" 0 (List.length g.verdicts);
+  Alcotest.(check bool) "host fields dropped" false (Task.awaits_merge g);
+  Alcotest.(check (option string)) "the user's kept" (Some "kept") (Task.String_map.find_opt "mine" g.fields);
+  assert_valid moved
 
 let test_claim () =
   let claim ?(steal = false) name = Op.Claim { task = id name; steal } in

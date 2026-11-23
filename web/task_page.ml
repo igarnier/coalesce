@@ -195,7 +195,9 @@ let form_of_task (t : Task.t) =
     due = (match t.due with Some d -> Date.to_string d | None -> "");
     acceptance = Option.value t.acceptance ~default:"";
     links = String.concat "\n" (List.map (fun (l : Task.link) -> Task.link_rel_to_string l.rel ^ " " ^ l.target) t.links);
-    fields = String.concat "\n" (List.map (fun (k, v) -> k ^ "=" ^ v) (Task.String_map.bindings t.fields));
+    (* The user's fields only: the agent host's (host.) are its state,
+       shown read-only, never in the form (84jyqfmf §3.1). *)
+    fields = String.concat "\n" (List.map (fun (k, v) -> k ^ "=" ^ v) (Task.String_map.bindings (Task.Host.drop t.fields)));
     watchers = String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.watchers));
     reviewers = String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.reviewers));
   }
@@ -243,6 +245,8 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
       (fun l acc ->
         let* acc = acc in
         match String.index_opt l '=' with
+        | Some i when i > 0 && Task.Host.is_key (String.trim (String.sub l 0 i)) ->
+            Error (Printf.sprintf "Field %S: host. fields are the agent host's, not editable here" (String.trim (String.sub l 0 i)))
         | Some i when i > 0 ->
             Ok ((String.trim (String.sub l 0 i), String.trim (String.sub l (i + 1) (String.length l - i - 1))) :: acc)
         | _ -> Error (Printf.sprintf "Field %S: give KEY=VALUE" l))
@@ -270,7 +274,9 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
     | _, _ -> Some (Some f.acceptance)
   in
   let set_fields = List.filter (fun (k, v) -> Task.String_map.find_opt k t.fields <> Some v) fields in
-  let unset_fields = List.filter (fun k -> not (List.mem_assoc k fields)) (List.map fst (Task.String_map.bindings t.fields)) in
+  let unset_fields =
+    List.filter (fun k -> not (List.mem_assoc k fields)) (List.map fst (Task.String_map.bindings (Task.Host.drop t.fields)))
+  in
   Ok
     {
       Op.title = changed t.title (String.trim f.title);
@@ -1009,7 +1015,10 @@ let details ?(offline = Handle.Set.empty) project (v : V1.Task_view.t) =
                           ])
                       l) );
              ]);
-         List.map (fun (k, x) -> (k, Vdom.elt "span" (Common.linkify project x))) (Task.String_map.bindings t.fields);
+         (* Its fields; the agent host's (host.) last, read-only. *)
+         List.map
+           (fun (k, x) -> (k, Vdom.elt "span" (Common.linkify project x)))
+           (Task.String_map.bindings (Task.Host.drop t.fields) @ Task.String_map.bindings (Task.Host.only t.fields));
        ])
 
 let view ~me m =

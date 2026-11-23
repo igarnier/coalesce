@@ -186,7 +186,7 @@ A task with `reviewers` is done only once they all approve its work:
   the task back to `in_progress`, to its owner. Each verdict comes with a
   `message` saying it (and why), which notifies the owner.
 - **Done** once every reviewer's latest verdict in the round approves. A task
-  with a pull request (field `pr`, §10.4) then waits for its merge: its
+  with a pull request (field `host.pr`, §10.4) then waits for its merge: its
   owner (the agent host) completes it once merged (O7 from `in_review` with
   every approval).
 - **Withdrawing:** the owner's `start` (O5) takes it back to `in_progress`,
@@ -281,7 +281,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, for example after a dispatched command failed (§10.3), so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both. |
-| **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `pr` field. |
+| **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
@@ -529,7 +529,7 @@ on the store branch:
 ### 8.4 External changes
 - Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
 - Pushes must be fast-forward.
-- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too; an entry it adds must be valid UTF-8 (as through the API). What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round (a task created by a push has none). Nor may it move a task with reviewers into or out of review, or to done: the review is not bypassed by a push. The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W3) do not reject a push.
+- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too; an entry it adds must be valid UTF-8 (as through the API). What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round, and the agent host's `host.` fields (a task created by a push has none of these). Nor may it move a task with reviewers into or out of review, or to done: the review is not bypassed by a push. The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W3) do not reject a push.
 - **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
 - **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
 - **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.
@@ -1051,7 +1051,7 @@ server. After signing in, the page shows the route it was opened on.
 | `#/p/{p}/log` | the project's own log (entries on the project, not a task: e.g. the agent hosts' sandbox reports), latest first, with a composer (message, note or decision); linked from the header as "Log" |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
-| `#/agents` | the Agents area, linked from the header, with three tabs: Activity (here), Profiles and Principals. Activity: what the agents are doing, read-only. It lists every agent principal, those the caller sponsors first. For each: its presence (online with its host, or offline since when: §9.2), then its workstreams (§10.4) in every project. Each workstream shows its root task, its sandbox state (field `sandbox`), and the tasks in it, with their status, open questions and the work pushed (field `export`) |
+| `#/agents` | the Agents area, linked from the header, with three tabs: Activity (here), Profiles and Principals. Activity: what the agents are doing, read-only. It lists every agent principal, those the caller sponsors first. For each: its presence (online with its host, or offline since when: §9.2), then its workstreams (§10.4) in every project. Each workstream shows its root task, its sandbox state (field `host.sandbox`), and the tasks in it, with their status, open questions and the work pushed (field `host.export`) |
 | `#/p/P/settings` | P's settings, linked from the header: for now its code repository (§7: url and branch). Project admins set, change or remove it (`PATCH /api/v1/projects/P`); the server's errors are shown as is. Others see it read-only. A revision of P refetches it without losing what is being typed. Below, its members with their roles (§1.3): project admins (and server admins) add any principal with a role, change roles and remove members; others see the list |
 | `#/agents/principals` | the Principals tab (also `#/principals`): every principal, with kind, display name, sponsor, GitHub login, profile (agents: changed on its row by server admins and its sponsor), server admin, presence (§9.2). Server admins add one (handle, kind, display name, and for an agent its sponsor and profile), then create its first token: shown once, with the config file that uses it (`server`, `token`, `project`) and buttons copying either; tokens are listed by id and name only, and revoked. Server admins manage anyone's tokens, others their own (§9.2). Each principal's projects and roles are listed on its row, changed or removed in the projects the caller administers, and added to those. The server's errors are shown as is |
 | `#/agents/profiles` | the Profiles tab: agent profiles (§9.2) with their settings and the agents using each; server admins create, edit and delete them (one in use cannot be deleted). The form says what a change does to running agents: a new tool-call policy at once, sandbox settings for new sandboxes only, another runtime after a host restart. The agent kind, image and model are chosen from what the online hosts' control planes offer (*Offers*, §9.2): the models of the chosen agent kind, the control plane's default image named; a value no host offers now stays selectable, marked; with no report yet, text fields |
@@ -1201,7 +1201,7 @@ instruction to work on it; questions and answers go through the board
 - **Sessions:** one ACP session per task. It works in a git worktree of
   `--repo` on branch `coalesce/<task>` (default location `<repo>.worktrees/<task>`),
   or in the host's directory without `--repo`. The session id is recorded
-  in the task's field `acp.session`. The first prompt is the agent protocol
+  in the task's field `host.acp.session`. The first prompt is the agent protocol
   (docs/agent-protocol.md, with the task, project, principal and sponsor
   filled in).
 - **Notifications to prompts:**
@@ -1289,10 +1289,10 @@ instruction to work on it; questions and answers go through the board
   in the agent's own settings for `mcp__coalesce__*` matches nothing: the
   calls come to the host, which allows them at once.
 - **Restarts:** sessions outlive the host through the task's
-  `acp.session` field. At startup, and when a notification concerns a task
+  `host.acp.session` field. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task
   among it and its ancestors that the caller owns, is not closed and has
-  `acp.session`.
+  `host.acp.session`.
   - **With `session/resume`** when the agent advertises it
     (`agentCapabilities.sessionCapabilities.resume`): the conversation
     continues without being replayed. This is preferred: the host keeps its
@@ -1359,7 +1359,7 @@ in sandboxes*), and then this command is not needed.
   With the agent host, a turn in progress prevents suspension, and an open
   session prevents removal (*Sessions in sandboxes*). And when the project has a
   repository, the sandbox of a done task of the caller's (no longer a
-  workstream) is kept running until its work is exported (its `export`
+  workstream) is kept running until its work is exported (its `host.export`
   field set, whatever the outcome): the host exports it then, also when
   its last turn ended while the host was stopped or the sandbox was not
   running. Such a sandbox is never created for it.
@@ -1399,7 +1399,7 @@ in sandboxes*), and then this command is not needed.
     learnt from it, and the command creates no more sandboxes until
     restarted.
   - With `--allow-open-egress`, nothing is required.
-- **State on the task:** field `sandbox` = `running`, `suspended`,
+- **State on the task:** field `host.sandbox` = `running`, `suspended`,
   `refused`, `conflict` or `failed`, unset once the sandbox is gone. A
   creation the control plane refuses (e.g. an agent kind or image it does
   not know) sets `failed` and posts one note with its reason; the host
@@ -1534,7 +1534,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   subject, stable while it lasts, and a message for a person; an event
   when one appears or disappears). On each reconciliation the host
   compares a workstream sandbox's keys with those it reported, kept in
-  the root task's field `sandbox.problems` (space-separated), so each
+  the root task's field `host.sandbox.problems` (space-separated), so each
   problem is said once, across restarts:
   - kinds that stop the work (`proxy-down`, `model-credential-rejected`,
     `model-quota`): a note on the root task, and a message on the project
@@ -1570,7 +1570,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   branch, commit before `complete`, and never rewrite completed work.
 
   After each turn, the host takes every done task of the workstream (the
-  principal's, at or below its root) that has no `export` field yet:
+  principal's, at or below its root) that has no `host.export` field yet:
   1. It exports `<upstream base>..coalesce/<task>` (abscind A3), committing
      the tracked files' changes left uncommitted when HEAD is on that
      branch (`commitDirty=tracked`: `git add -u`). The commit message is
@@ -1586,7 +1586,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   3. It fetches the bundle into the mirror and pushes the branch to the
      repository, neither forced.
   4. It links `coalesce/<task>@<sha>` from the task (`commit`), sets the
-     field `export` to that head, and posts a note on how to review it.
+     field `host.export` to that head, and posts a note on how to review it.
   5. With a forge (below), it opens the branch's pull request, or finds
      the one already open.
 
@@ -1607,7 +1607,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - the branch's open pull request, if any, is the task's; otherwise one
     is opened against the project's branch, titled with the task's title,
     its body the task's description and a link to the task's page;
-  - the task's field `pr` is set to its URL, and a note says it was
+  - the task's field `host.pr` is set to its URL, and a note says it was
     opened; a failure is said in a note (`**Pull request failed**`), with
     the forge's reason; rate limits are waited out (twice, up to 120 s);
   - the client (`coalesce.forge`: a forge-neutral interface, GitHub its
@@ -1623,7 +1623,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 - **In review** (a8x8dbhw, d5dp01pc). A task with reviewers goes to
   `in_review` on its agent's `complete` (*Review*, §3.2). After the turn,
   the host exports and pushes its work as above, once per round (its field
-  `export_round` records the round pushed), and opens or finds its pull
+  `host.export_round` records the round pushed), and opens or finds its pull
   request. A failure is said in a note; the host then withdraws the task
   from review (O5) and tells its agent. While a workstream's member is in
   review, pushed, and no turn runs, its sandbox is suspended (*Desired
@@ -1659,10 +1659,27 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 
 - **Merging** (5znzzjq8). Only a pull request whose branch is the task's
   own (`coalesce/<task>`) is acted on, and merged only at the head this
-  host pushed (field `export`): otherwise a note says why, once. The host's
-  fields (`pr`, `pr_outcome`, `export`, `export_round`, `acp.session`,
-  `sandbox`, `sandbox.problems`, `refused`) are refused to the agent's
-  `edit` tool. On each look at a pull request:
+  host pushed (field `host.export`): otherwise a note says why, once.
+- **The host's fields** (`host.pr`, `host.pr_outcome`, `host.export`,
+  `host.export_round`, `host.acp.session`, `host.sandbox`,
+  `host.sandbox.problems`) are its state between runs, under the reserved
+  prefix `host.`:
+  - only the task's owner writes them (the host acts as it), by PATCH or at
+    creation; others get `not_owner`;
+  - they are dropped whenever the owner changes (assign, steal,
+    reassignment on leaving), and a task in review is then withdrawn from
+    review in the same operation (its verdicts and force cleared): the new
+    owner submits again, its host records its own push and pull request;
+  - a push may not change them, nor create a task with any (§8.4);
+  - the JSON shows them apart from the user's fields, as `host`, keys
+    without the prefix; the web form shows them read-only and the CLI
+    refuses them;
+  - the agent's `edit` tool refuses them (and their names before the
+    prefix);
+  - the server renames the names before the prefix (`pr`, `export`, …) when
+    it opens a store, in one revision.
+
+  The merging, on each look at a pull request:
   - **open, its task in review with every reviewer approving:** the host
     squash-merges it (one commit on the base branch, titled with the
     task's title and id, its message naming the task and the pull request;
@@ -1677,11 +1694,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     agent's), and its agent's question asks its sponsor what to do (cancel
     it, redo it differently, reopen the pull request).
 
-  The field `pr_outcome` marks what was said, so that it is said once.
+  The field `host.pr_outcome` marks what was said, so that it is said once.
   Every reviewer approving is the agreement: a human reviewer's approval is
   needed like anyone's.
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
-  at the pull request (field `pr`) of each of its principal's tasks
+  at the pull request (field `host.pr`) of each of its principal's tasks
   `in_review` or `in_progress`: its reviews (with their line
   comments), line comments outside reviews, and comments, oldest first
   (conditional requests: an unchanged answer costs no rate limit).

@@ -166,9 +166,11 @@ let task_prop = ("task", prop "Task id or unique prefix (at least 4 characters);
 
 let max_artifact = 1024 * 1024
 
-(** The fields the agent host keeps on a task (SPEC §10.4): its record,
-    which its agent must not forge. *)
-let host_fields = [ "pr"; "pr_outcome"; "export"; "export_round"; "acp.session"; "sandbox"; "sandbox.problems"; "refused" ]
+(** The fields the agent host keeps on a task (SPEC §10.4, the host.
+    fields): its record, which its agent must not forge (the server lets
+    the owner write them, and the agent acts as the owner). The names
+    before the prefix too. *)
+let host_field k = Task.Host.is_key k || List.mem_assoc k Task.Host.legacy
 
 (** What a review session may use (SPEC §10.4, Reviews): read, say, and give
     its verdict; nothing that changes the task it reviews. *)
@@ -467,7 +469,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
            write (84jyqfmf §2.1; the server's side: §3.1). *)
         List.iter
           (fun k ->
-            if List.mem k host_fields || String.starts_with ~prefix:"sandbox." k then
+            if host_field k then
               refuse "%s is the agent host's field, not yours to change" k)
           (List.map fst set_fields @ strings args "unset_fields");
         let watchers =

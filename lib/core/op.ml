@@ -226,8 +226,19 @@ let review_settled ctx (t : Task.t) =
       { t with verdicts = List.filter (fun (v : Task.verdict) -> Handle.Set.mem v.reviewer t.reviewers) t.verdicts }
     in
     (* Its close reason, if any, is the forced submission's. *)
-    if Task.approved t && not (Task.String_map.mem "pr" t.fields) then { t with status = Done; closed = close ctx }
+    if Task.approved t && not (Task.awaits_merge t) then { t with status = Done; closed = close ctx }
     else t
+
+(* A task's owner changes (assign, a steal, a reassignment when its owner
+   leaves): its host fields were the previous owner's host's state, dropped;
+   a submission was its owner's, withdrawn (SPEC §3.2, 84jyqfmf §3.1). *)
+let change_owner ctx (t : Task.t) owner =
+  if Handle.equal t.owner owner then t
+  else
+    let t = { t with owner; fields = Task.Host.drop t.fields } in
+    if t.status = In_review then
+      { t with status = In_progress; verdicts = []; forced_over = Id.Set.empty; close_reason = None }
+    else review_settled ctx t
 
 let apply_patch (t : Task.t) (p : patch) : Task.t =
   let fields = List.fold_left (fun m (k, v) -> Task.String_map.add k v m) t.fields p.set_fields in
@@ -254,6 +265,12 @@ let run ctx st op =
       let* () = if State.mem st c.id then Error (Already_exists c.id) else Ok () in
       let owner = Option.value c.owner ~default:ctx.actor in
       let* () = check_member ctx owner in
+      (* Host fields: its owner's (its host), set by no one else. *)
+      let* () =
+        if Task.String_map.exists (fun k _ -> Task.Host.is_key k) c.fields && not (Handle.equal owner ctx.actor) then
+          Error (Not_owner { task = c.id; owner })
+        else Ok ()
+      in
       let* () = check_members ctx c.watchers in
       let* () = check_members ctx (Option.value c.reviewers ~default:Handle.Set.empty) in
       let* parent_update =
@@ -270,6 +287,11 @@ let run ctx st op =
       Ok (put (put_opt tx parent_update) task)
   | Edit { task; patch } ->
       let* t = get st task in
+      let* () =
+        if List.exists (fun (k, _) -> Task.Host.is_key k) patch.set_fields || List.exists Task.Host.is_key patch.unset_fields
+        then check_owner ctx t
+        else Ok ()
+      in
       let* () =
         match patch.watchers with
         | None -> Ok ()
@@ -349,9 +371,7 @@ let run ctx st op =
           then Error (Steal_required { task; owner = t.owner })
           else Ok ()
         in
-        (* A reviewer becoming its owner is no longer counted (SPEC §3.2):
-           the review settles. *)
-        Ok (put tx (review_settled ctx { t with owner }))
+        Ok (put tx (change_owner ctx t owner))
   | Claim { task; steal } ->
       (* SPEC §4 O5b: [take] then [start] as one operation, so that of two
          concurrent claims of a todo task exactly one wins (the loser's
@@ -360,9 +380,9 @@ let run ctx st op =
       let* () = check_leaf st t in
       let* () = check_member ctx ctx.actor in
       (match t.status with
-      | Todo -> Ok (put tx { t with owner = ctx.actor; status = In_progress })
+      | Todo -> Ok (put tx { (change_owner ctx t ctx.actor) with status = In_progress })
       | In_progress when Handle.equal t.owner ctx.actor -> Ok tx
-      | In_progress when steal -> Ok (put tx { t with owner = ctx.actor })
+      | In_progress when steal -> Ok (put tx (change_owner ctx t ctx.actor))
       | In_progress -> Error (Steal_required { task; owner = t.owner })
       | In_review when Handle.equal t.owner ctx.actor -> Ok tx
       | In_review | Open | Done | Cancelled ->
@@ -437,7 +457,7 @@ let run ctx st op =
       (* Changes requested: back to its owner, the round's force with it
          (the verdicts kept, for the record). *)
       if not approve then Ok (put tx { t with status = In_progress; forced_over = Id.Set.empty; close_reason = None })
-      else if Task.approved t && not (Task.String_map.mem "pr" t.fields) then
+      else if Task.approved t && not (Task.awaits_merge t) then
         (* The last approval completes it, unless a pull request is still to
            be merged (its host completes it then); its close reason, if any,
            is its forced submission's. *)

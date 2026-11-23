@@ -73,7 +73,7 @@ let presence_line (p : V1.Presence.t option) =
 let member project (v : V1.Task_view.t) =
   let t = v.task in
   let work =
-    match field v "export" with
+    match field v Task.Host.export with
     | Some "none" -> [ Vdom.txt_span ~a:[ Vdom.class_ "export" ] "nothing to push" ]
     | Some "failed" -> [ Vdom.txt_span ~a:[ Vdom.class_ "export failed" ] "push failed" ]
     | Some sha -> [ Vdom.txt_span ~a:[ Vdom.class_ "export" ] (Printf.sprintf "pushed coalesce/%s@%s" (Id.to_string t.id) sha) ]
@@ -100,7 +100,7 @@ let workstream project (r, members) =
             [
               Vdom.txt_span ~a:[ Vdom.class_ "project" ] project;
               Common.link ~cls:"title" (Common.task_href project r) [ Vdom.text root.task.title ];
-              (match field root "sandbox" with
+              (match field root Task.Host.sandbox with
               | Some s -> Vdom.txt_span ~a:[ Vdom.class_ ("sandbox sandbox-" ^ s) ] ("sandbox: " ^ s)
               | None -> Vdom.text "");
             ];

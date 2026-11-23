@@ -266,7 +266,13 @@ let check_push git ~branch updates =
                         Printf.sprintf "%s: a task with reviewers is submitted, withdrawn and completed through the API only"
                           (Id.to_string id)
                         :: acc
+                    (* The host's state (the host. fields): the owner's host writes it,
+                       through the API only (84jyqfmf §3.1). *)
+                    | Some b when not (Task.String_map.equal String.equal (Task.Host.only b.fields) (Task.Host.only t.fields)) ->
+                        Printf.sprintf "%s: host.* fields change through the API only" (Id.to_string id) :: acc
                     | Some _ -> acc
+                    | None when not (Task.String_map.is_empty (Task.Host.only t.fields)) ->
+                        Printf.sprintf "%s: a task created by a push has no host.* fields" (Id.to_string id) :: acc
                     | None when not (Handle.Set.is_empty t.reviewers && t.verdicts = [] && t.round = 0) ->
                         Printf.sprintf "%s: a task created by a push has no reviewers, verdicts or round" (Id.to_string id)
                         :: acc
@@ -683,7 +689,7 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
                     x'
                 | Some k when List.exists (Id.equal x.id) open_owned ->
                     say (Printf.sprintf "it is now %s's" (Handle.to_string k));
-                    let x'' = Op.review_settled ctx { x' with owner = k } in
+                    let x'' = Op.change_owner ctx x' k in
                     if x''.status <> x'.status then say ("the task is now " ^ Task.status_to_string x''.status);
                     x''
                 | _ -> x'
@@ -753,6 +759,40 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
                      message ~summary:(Printf.sprintf "leave: %s" hs) ~op:"leave" ~actor:ctx.actor () ))
   in
   write t ~actor:ctx.actor ~prepare
+
+(** The agent host's fields under their names before the [host.] prefix,
+    renamed (SPEC §10.4, 84jyqfmf §3.1): one revision, by [actor] (the
+    server, at its start), when any task has one; nothing otherwise. A key
+    already present under its new name keeps the new one. *)
+let rename_legacy_host_fields t ~actor =
+  let prepare (snap : snapshot) =
+    let changed =
+      List.filter_map
+        (fun (x : Task.t) ->
+          let fields =
+            List.fold_left
+              (fun m (old, nu) ->
+                match Task.String_map.find_opt old m with
+                | Some v ->
+                    let m = Task.String_map.remove old m in
+                    if Task.String_map.mem nu m then m else Task.String_map.add nu v m
+                | None -> m)
+              x.fields Task.Host.legacy
+          in
+          if Task.String_map.equal String.equal fields x.fields then None else Some { x with fields })
+        (List.map snd (Id.Map.bindings (State.tasks snap.state)))
+    in
+    if changed = [] then Ok None
+    else
+      let state = List.fold_left State.add snap.state changed in
+      Ok
+        (Some
+           ( List.map (fun (x : Task.t) -> (Layout.task_file x.id, Some (Task_file.print x))) changed,
+             state,
+             [],
+             message ~summary:"rename the agent host's fields (host.)" ~op:"migrate" ~actor () ))
+  in
+  write t ~actor ~prepare
 
 (** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
 let put_artifact t ~actor target path content =

@@ -114,6 +114,42 @@ type t = {
     reviewers, copied to a task one of them owns). *)
 let effective_reviewers t = Handle.Set.remove t.owner t.reviewers
 
+(** The agent host's state between its runs (SPEC §10.4, 84jyqfmf §3.1):
+    fields under the reserved prefix [host.], written only by the task's
+    owner (its host acts as it), dropped when the owner changes, never by
+    a push. *)
+module Host = struct
+  let prefix = "host."
+  let is_key k = String.starts_with ~prefix k
+  let pr = "host.pr"  (** the task's pull request: its merge closes the task *)
+  let pr_outcome = "host.pr_outcome"
+  let export = "host.export"
+  let export_round = "host.export_round"
+  let acp_session = "host.acp.session"
+  let sandbox = "host.sandbox"
+  let sandbox_problems = "host.sandbox.problems"
+
+  (** The names before the prefix, renamed by the server at its start. *)
+  let legacy =
+    [
+      ("pr", pr);
+      ("pr_outcome", pr_outcome);
+      ("export", export);
+      ("export_round", export_round);
+      ("acp.session", acp_session);
+      ("sandbox", sandbox);
+      ("sandbox.problems", sandbox_problems);
+    ]
+
+  (** The user's fields only. *)
+  let drop fields = String_map.filter (fun k _ -> not (is_key k)) fields
+
+  let only fields = String_map.filter (fun k _ -> is_key k) fields
+end
+
+(** Waits for its pull request's merge to be done (SPEC §3.2). *)
+let awaits_merge t = String_map.mem Host.pr t.fields
+
 (** Every reviewer approves in the current round. *)
 let approved t =
   let rs = effective_reviewers t in

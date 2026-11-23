@@ -659,7 +659,7 @@ let open_session ?(record = true) ?review t link task ~cwd =
       if record then
         ignore
           (errors t "record the session"
-             (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ ("acp.session", sid) ] }));
+             (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ (Task.Host.acp_session, sid) ] }));
       Some sid
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
@@ -759,7 +759,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
     Hashtbl.remove t.feedback task;
     Hashtbl.replace t.fed task ());
   let prompt = match feedback with Some _ -> feedback | None -> prompt in
-  let previous = Task.String_map.find_opt "acp.session" v.task.fields in
+  let previous = Task.String_map.find_opt Task.Host.acp_session v.task.fields in
   match (workdir t task, t.link_for task) with
   | Error e, _ ->
       t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
@@ -867,7 +867,7 @@ let rec resumable t task =
       if
         Handle.equal v.task.owner t.me.handle
         && (not (Eff.is_terminal v.effective_status))
-        && Task.String_map.mem "acp.session" v.task.fields
+        && Task.String_map.mem Task.Host.acp_session v.task.fields
       then Some v
       else match v.task.parent with Some p -> resumable t p | None -> None
 
@@ -1611,7 +1611,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
          has not pushed yet (its field [export_round]). *)
       let submitted (v : Task_view.t) =
         v.task.status = Task.In_review
-        && Task.String_map.find_opt "export_round" v.task.fields <> Some (string_of_int v.task.round)
+        && Task.String_map.find_opt Task.Host.export_round v.task.fields <> Some (string_of_int v.task.round)
       in
       (* This round pushed ([open]), or not ([failed]): then the task is
          withdrawn from review, back to its agent, which is told. *)
@@ -1634,7 +1634,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           ignore
             (errors t "export_round field"
                (C.edit_task client config.project v.task.id
-                  { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round) ] }));
+                  { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
           if unpushed then begin
             ignore (errors t "withdraw from review" (C.start client config.project v.task.id));
             Hashtbl.replace t.feedback v.task.id
@@ -1653,10 +1653,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             let id = Id.to_string v.task.id in
             let note body = ignore (errors t "note" (C.post client config.project (Entry.Task v.task.id) Note body)) in
             let set_pr (ch : F.change) =
-              if Task.String_map.find_opt "pr" v.task.fields <> Some ch.url then
+              if Task.String_map.find_opt Task.Host.pr v.task.fields <> Some ch.url then
                 ignore
                   (errors t "pr field"
-                     (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ ("pr", ch.url) ] }))
+                     (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.pr, ch.url) ] }))
             in
             let rec retrying n f =
               match f () with
@@ -1719,7 +1719,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       let export_task c ~root ~sandbox (v : Task_view.t) =
         let id = Id.to_string v.task.id in
         let ref_ = "coalesce/" ^ id in
-        let mark value = ignore (errors t "export field" (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ ("export", value) ] })) in
+        let mark value = ignore (errors t "export field" (C.edit_task client config.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export, value) ] })) in
         let note body = ignore (errors t "note" (C.post client config.project (Entry.Task v.task.id) Note body)) in
         let file = Code.temp c in
         let finally () = try Sys.remove file with Sys_error _ -> () in
@@ -1786,9 +1786,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                           (* For a task in review, the round now pushed
                              (with or without a pull request). *)
                           set_fields =
-                            [ ("export", sha) ]
+                            [ (Task.Host.export, sha) ]
                             @
-                            if v.task.status = Task.In_review then [ ("export_round", string_of_int v.task.round) ] else [];
+                            if v.task.status = Task.In_review then [ (Task.Host.export_round, string_of_int v.task.round) ] else [];
                         }));
                 note
                   (Printf.sprintf
@@ -1806,7 +1806,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           | Some make, Some c -> (
               match C.task client config.project task with
               | Ok v -> (
-                  let pr = Task.String_map.find_opt "pr" v.task.fields in
+                  let pr = Task.String_map.find_opt Task.Host.pr v.task.fields in
                   let n =
                     Option.bind pr (fun u ->
                         match String.rindex_opt u '/' with
@@ -1866,7 +1866,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     (fun id (v : Task_view.t) ->
                       if
                         Handle.equal v.task.owner me.handle
-                        && ((v.effective_status = Eff.Done && not (Task.String_map.mem "export" v.task.fields))
+                        && ((v.effective_status = Eff.Done && not (Task.String_map.mem Task.Host.export v.task.fields))
                            || (v.leaf && submitted v))
                         && under id
                       then (
@@ -1940,7 +1940,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         let mark value =
           ignore
             (errors t "pr_outcome field"
-               (C.edit_task client config.project id { Op.empty_patch with set_fields = [ ("pr_outcome", value) ] }))
+               (C.edit_task client config.project id { Op.empty_patch with set_fields = [ (Task.Host.pr_outcome, value) ] }))
         in
         let finish how =
           match C.complete client config.project id ~force:false () with
@@ -1959,10 +1959,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
            a 12-character prefix from before). *)
         let reviewed_head =
           (not (submitted v))
-          && match field "export" with Some h when hex h -> String.starts_with ~prefix:h ch.head | _ -> false
+          && match field Task.Host.export with Some h when hex h -> String.starts_with ~prefix:h ch.head | _ -> false
         in
         let back_to_agent key text why =
-          if field "pr_outcome" <> Some key && Option.is_some (errors t "withdraw from review" (C.start client config.project id))
+          if field Task.Host.pr_outcome <> Some key && Option.is_some (errors t "withdraw from review" (C.start client config.project id))
           then begin
             mark key;
             note (Printf.sprintf "**Not merged:** %s (%s). Back to its agent." why ch.url);
@@ -1973,7 +1973,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           end
         in
         let refuse key why =
-          if field "pr_outcome" <> Some key then begin
+          if field Task.Host.pr_outcome <> Some key then begin
             mark key;
             note (Printf.sprintf "**Not merged:** %s (%s)." why ch.url);
             log (Printf.sprintf "%s: not merged: %s" ids why)
@@ -2003,7 +2003,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 (* Not mergeable as reviewed: back to its agent, to bring the
                    base branch in (new commits: never rewritten), then a new
                    round of review. *)
-                if field "pr_outcome" <> Some ("conflict-" ^ string_of_int v.task.round) then begin
+                if field Task.Host.pr_outcome <> Some ("conflict-" ^ string_of_int v.task.round) then begin
                   mark ("conflict-" ^ string_of_int v.task.round);
                   note (Printf.sprintf "**Cannot merge** %s: %s. Back to its agent." ch.url why);
                   ignore (errors t "withdraw from review" (C.start client config.project id));
@@ -2020,7 +2020,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             | Error e -> log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
         | F.Merged when approved -> finish "by hand, on GitHub"
         | F.Merged ->
-            if field "pr_outcome" <> Some "merged" then begin
+            if field Task.Host.pr_outcome <> Some "merged" then begin
               mark "merged";
               note
                 (Printf.sprintf
@@ -2029,7 +2029,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                    ch.url)
             end
         | F.Closed ->
-            if field "pr_outcome" <> Some "closed" then begin
+            if field Task.Host.pr_outcome <> Some "closed" then begin
               mark "closed";
               if v.task.status = Task.In_review then ignore (errors t "withdraw from review" (C.start client config.project id));
               ignore (errors t "give back" (C.release client config.project id));
@@ -2053,7 +2053,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 Id.Map.iter
                   (fun id (v : Task_view.t) ->
                     let field k = Task.String_map.find_opt k v.task.fields in
-                    match (v.task.status, Option.bind (field "pr") pr_number) with
+                    match (v.task.status, Option.bind (field Task.Host.pr) pr_number) with
                     | (Task.In_review | Task.In_progress), Some n when Handle.equal v.task.owner me.handle && v.leaf -> (
                         let events =
                           Result.bind (f.get_change n) (fun ch ->
@@ -2090,7 +2090,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                                 Printf.sprintf
                                   "Feedback on your pull request %s:\n\n%s\n\nAddress it: commit your fixes on your branch, then \
                                    call complete to push them to the pull request (ask, if something is unclear)."
-                                  (Option.value (field "pr") ~default:"")
+                                  (Option.value (field Task.Host.pr) ~default:"")
                                   (String.concat "\n\n" (List.map render todo))
                               in
                               log (Printf.sprintf "%s: review feedback (%d)" (Id.to_string id) (List.length todo));
@@ -2132,7 +2132,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                       Handle.equal v.task.owner me.handle
                       && Id.equal (Sandbox.root_of ~me:me.handle vs id) root
                       && ((v.leaf && submitted v)
-                         || (v.effective_status = Eff.Done && not (Task.String_map.mem "export" v.task.fields))))
+                         || (v.effective_status = Eff.Done && not (Task.String_map.mem Task.Host.export v.task.fields))))
                     vs
                 in
                 let in_turn =
@@ -2150,7 +2150,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 (fun _ (v : Task_view.t) ->
                   Handle.equal v.task.owner me.handle
                   && v.effective_status = Eff.Done
-                  && not (Task.String_map.mem "export" v.task.fields))
+                  && not (Task.String_map.mem Task.Host.export v.task.fields))
                 vs
             in
             if any_unexported && Option.is_some (get_code ()) then (
@@ -2390,7 +2390,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
   | Ok l ->
       List.iter
         (fun (v : Task_view.t) ->
-          if Task.String_map.mem "acp.session" v.task.fields && not (Hashtbl.mem t.sessions v.task.id) then
+          if Task.String_map.mem Task.Host.acp_session v.task.fields && not (Hashtbl.mem t.sessions v.task.id) then
             ignore (resume_session t v ~prompt:None ~acks:[]))
         l);
   (* Held notifications, handled again from time to time. *)

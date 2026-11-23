@@ -464,7 +464,7 @@ let test_host ~mcp () =
          (List.filter (fun (e : Entry.t) -> e.body = "Which colour?") (ok (C.entries admin "demo" (Entry.Task a)))));
   Alcotest.(check string) "claimed" "in_progress" (status admin a);
   Alcotest.(check (option string)) "session recorded" (Some "fake-1")
-    (Task.String_map.find_opt "acp.session" (task admin a).task.fields);
+    (Task.String_map.find_opt "host.acp.session" (task admin a).task.fields);
   Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
   Alcotest.(check bool) "git identity of the agent" true (has "git author bob");
   Alcotest.(check bool) "no coalesce credential" true (has "coalesce env: COALESCE_CONFIG=/dev/null");
@@ -1003,7 +1003,7 @@ let test_sandboxes () =
                 ] ) ))
         fake.sandboxes
   in
-  let problems_field () = Task.String_map.find_opt "sandbox.problems" (task admin a).task.fields in
+  let problems_field () = Task.String_map.find_opt "host.sandbox.problems" (task admin a).task.fields in
   let kinds_of sub = List.map (fun (e : Entry.t) -> e.kind) (entries_with admin a ~sub) in
   set_problems [ ("egress-refused:www.iana.org:443", "egress-refused"); ("proxy-down", "proxy-down") ];
   pass ();
@@ -1370,12 +1370,12 @@ let test_host_merging () =
     let a = create admin title ~owner:bob in
     let ch = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string a) ~base:"main" ~title ~body:"") in
     ignore (ok (C.claim bob_c "demo" a ~steal:false));
-    ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("pr", ch.url) ] }));
+    ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.pr", ch.url) ] }));
     let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
     ignore
       (ok
          (C.edit_task bob_c "demo" a
-            { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round); ("export", ch.head) ] }));
+            { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round); ("host.export", ch.head) ] }));
     (a, ch.number)
   in
   let merged, _ = submitted "Paint the shed" in
@@ -1385,7 +1385,12 @@ let test_host_merging () =
      the work was pushed, is not merged. *)
   let foreign, _ = submitted "Paint the gate" in
   let other = Result.get_ok (forge.open_change ~branch:"feature/other" ~base:"main" ~title:"Other" ~body:"") in
-  ignore (ok (C.edit_task admin "demo" foreign { Op.empty_patch with set_fields = [ ("pr", other.url) ] }));
+  (* Forged by its owner's token (as an agent holding it could): no one
+     else may write host.pr (84jyqfmf §3.1). *)
+  (match C.edit_task admin "demo" foreign { Op.empty_patch with set_fields = [ ("host.pr", other.url) ] } with
+  | Error (C.Api { status = 409; _ }) -> ()
+  | _ -> Alcotest.fail "an admin wrote another's host.pr");
+  ignore (ok (C.edit_task bob_c "demo" foreign { Op.empty_patch with set_fields = [ ("host.pr", other.url) ] }));
   let moved, n_moved = submitted "Paint the roof" in
   (List.find (fun (p : Fake_github.pull) -> p.number = n_moved) github.pulls).head <- "unreviewed-commit";
   let base, _, _ = fake_host ~tmp () in
@@ -1470,7 +1475,7 @@ let test_host_review () =
   Alcotest.(check string) "in review" "in_review" (status admin a);
   (* bob's host pushed this round (as its export_round says): rev may start. *)
   ignore
-    (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round) ] }));
+    (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, _, has = fake_host ~tmp () in
@@ -1496,7 +1501,7 @@ let test_host_review () =
        (fun (e : Entry.t) -> Handle.equal e.author rev && e.body = "**Approved.**\n\nLooks right.")
        (ok (C.entries admin "demo" (Entry.Task a))));
   Alcotest.(check bool) "bob's task untouched by rev's host" true
-    (not (Task.String_map.mem "sandbox" (task admin a).task.fields || Task.String_map.mem "acp.session" (task admin a).task.fields));
+    (not (Task.String_map.mem "host.sandbox" (task admin a).task.fields || Task.String_map.mem "host.acp.session" (task admin a).task.fields));
   let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
   eventually "the review sandbox gone, volumes too" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
   Eio.Promise.resolve stopper ()
@@ -1588,7 +1593,7 @@ let host_code ~forge ?(reviewers = true) () =
      the host pushes this round's work and records it. *)
   let pushed () =
     let v = task admin a in
-    Task.String_map.find_opt "export_round" v.task.fields = Some (string_of_int v.task.round)
+    Task.String_map.find_opt "host.export_round" v.task.fields = Some (string_of_int v.task.round)
   in
   (* The turn's export held: its turn over, its round not pushed yet,
      what the host's loop looks for. The loop comes round (every second
@@ -1616,7 +1621,7 @@ let host_code ~forge ?(reviewers = true) () =
   Eio.Promise.resolve open_gate ();
   if reviewers then eventually "in review, pushed" (fun () -> status admin a = "in_review" && pushed ())
   else
-    eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "export" (task admin a).task.fields);
+    eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
   let branch = "coalesce/" ^ Id.to_string a in
   eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
   let files = out (Printf.sprintf "git -C %s ls-tree --name-only refs/heads/%s" (q origin) branch) in
@@ -1647,7 +1652,7 @@ let host_code ~forge ?(reviewers = true) () =
   (* Its pull request, on the forge: the branch against main, the task's
      title, a link back; the task's field [pr] and a note say so. *)
   let pr_url = "https://github.com/o/shed/pull/1" in
-  eventually "the pull request's field" (fun () -> Task.String_map.find_opt "pr" (task admin a).task.fields = Some pr_url);
+  eventually "the pull request's field" (fun () -> Task.String_map.find_opt "host.pr" (task admin a).task.fields = Some pr_url);
   (match github.pulls with
   | [ p ] ->
       Alcotest.(check string) "the task's branch" branch p.branch;

@@ -600,6 +600,9 @@ let task_new =
      run @@ fun () ->
      let description = match get_text description with Some d -> d | None -> usage "--description or --description-file is required" in
      let acceptance = get_text acceptance in
+     List.iter
+       (fun s -> let k = fst (parse_kv s) in if Task.Host.is_key k then usage "%s: host. fields are the agent host's state" k)
+       fields;
      with_client c (fun client ->
          let p = project c in
          let res s = ok (C.resolve client p s) in
@@ -729,6 +732,11 @@ let task_edit =
      and+ set = Arg.(value & opt_all string [] & info [ "set" ] ~docv:"KEY=VALUE")
      and+ unset = Arg.(value & opt_all string [] & info [ "unset" ] ~docv:"KEY") in
      run @@ fun () ->
+     (* The agent host's fields are its own (SPEC §10.4): said here, rather
+        than a patch the server refuses. *)
+     List.iter
+       (fun k -> if Task.Host.is_key k then usage "%s: host. fields are the agent host's state, not editable" k)
+       (List.map (fun s -> fst (parse_kv s)) set @ unset);
      let patch =
        {
          Op.title;
