@@ -119,21 +119,7 @@ let handle_v1 t (req : request) ~via caller rest =
                 { Presence.handle; online; host = l.host; since = l.since; last_seen = l.renewed; offers = (if online then l.offers else None) })
               (List.sort (fun (a, _) (b, _) -> Handle.compare a b) (Lease.bindings t.leases))))
   | _, "principals" :: _ -> Principals_api.handle t req ~via caller rest
-  | `GET, [ "profiles" ] -> json (J.list Profile.to_json t.registry.profiles)
-  | `GET, [ "profiles"; name ] -> (
-      match List.find_opt (fun (x : Profile.t) -> x.name = name) t.registry.profiles with
-      | Some x -> json (Profile.to_json x)
-      | None -> fail (Api_error.not_found "no such profile"))
-  | `PUT, [ "profiles"; name ] ->
-      (* Created or replaced whole, by server admins (§9.2, Profiles). *)
-      require_server_admin caller;
-      let x = decode_body req (fun j -> Profile.of_json (match j with `Assoc l -> `Assoc (("name", `String name) :: List.remove_assoc "name" l) | j -> j)) in
-      let existed = or_fail (Registry.put_profile t.registry x) in
-      json ~status:(if existed then 200 else 201) (Profile.to_json x)
-  | `DELETE, [ "profiles"; name ] ->
-      require_server_admin caller;
-      or_fail (Registry.delete_profile t.registry name);
-      ok_empty ()
+  | _, "profiles" :: _ -> Profiles_api.handle t req caller rest
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
 let handle t (req : request) =
