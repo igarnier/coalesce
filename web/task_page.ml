@@ -54,6 +54,7 @@ type t = {
       (** The timeline as [Vdom.memo] arguments: physically unchanged while
           neither the item nor the page's known ids change. *)
   offline : Handle.Set.t;  (** agents whose host is not running (presence) *)
+  prereq_input : string;  (** the "add a prerequisite" field: an id or a prefix *)
 }
 
 type msg =
@@ -75,6 +76,9 @@ type msg =
   | Assign_confirm
   | Assign_cancel
   | Written of string * (V1.Write_result.t, Api.error) result  (** what was done, result *)
+  | Prereq_input of string
+  | Add_prereq
+  | Remove_prereq of Id.t
   | Composer_input of string
   | Composer_kind of string
   | Post
@@ -107,6 +111,7 @@ let init ~project id =
       rows = [];
       offline = Handle.Set.empty;
       project_ids = Id.Set.empty;
+      prereq_input = "";
     },
     [
       Api.Http (Api.context project id, fun r -> Loaded (Api.decode V1.Context.of_json r));
@@ -357,6 +362,29 @@ let update m = function
           },
           [ refetch m ] )
       else ({ m with busy = false; error = Some error }, [])
+  | Prereq_input s -> ({ m with prereq_input = s }, [])
+  | Add_prereq when m.busy -> (m, [])
+  | Add_prereq -> (
+      (* An id, or a prefix of exactly one of the project's tasks. *)
+      let s = String.lowercase_ascii (String.trim m.prereq_input) in
+      let matches = Id.Set.filter (fun id -> String.starts_with ~prefix:s (Id.to_string id)) m.project_ids in
+      match Id.Set.elements matches with
+      | _ when s = "" -> (m, [])
+      | [ p ] when Id.equal p m.id -> ({ m with error = Some "A task cannot wait for itself." }, [])
+      | [ p ] ->
+          let m, cmds =
+            write m
+              ( "add the prerequisite",
+                Api.request Api.PUT [ "projects"; m.project; "tasks"; Id.to_string m.id; "deps"; Id.to_string p ] )
+          in
+          ({ m with prereq_input = "" }, cmds)
+      | [] -> ({ m with error = Some ("No task of this project starts with " ^ s ^ ".") }, [])
+      | _ -> ({ m with error = Some ("Several tasks start with " ^ s ^ ": type more of the id.") }, []))
+  | Remove_prereq _ when m.busy -> (m, [])
+  | Remove_prereq p ->
+      write m
+        ( "remove the prerequisite",
+          Api.request Api.DELETE [ "projects"; m.project; "tasks"; Id.to_string m.id; "deps"; Id.to_string p ] )
   | Composer_input s -> ({ m with composer = s }, [])
   | Composer_kind k -> ({ m with composer_kind = k }, [])
   | Post ->
@@ -766,9 +794,37 @@ let view ~me m =
                      task_line project p
                        ([ Vdom.txt_span ~a:[ Vdom.class_ ("badge prereq-" ^ st) ] st ]
                        @
-                       if Id.Set.mem p.task.id direct then []
-                       else [ Vdom.txt_span ~a:[ Vdom.class_ "via"; Vdom.attr "title" "Inherited from an ancestor" ] "inherited" ]))
+                       if Id.Set.mem p.task.id direct then
+                         [
+                           Vdom.elt "button"
+                             ~a:
+                               [
+                                 Vdom.type_button;
+                                 Vdom.class_ "link remove-prereq";
+                                 Vdom.attr "title" "This task no longer waits for it";
+                                 Vdom.disabled m.busy;
+                                 Vdom.onclick (fun _ -> Remove_prereq p.task.id);
+                               ]
+                             [ Vdom.text "Remove" ];
+                         ]
+                       else [ Vdom.txt_span ~a:[ Vdom.class_ "via"; Vdom.attr "title" "Inherited from an ancestor: remove it there" ] "inherited" ]))
                    c.prerequisites);
+              Vdom.elt "form"
+                ~a:[ Vdom.class_ "add-prereq"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Add_prereq)) ]
+                [
+                  Vdom.input
+                    ~a:
+                      [
+                        Vdom.class_ "add-prereq-input";
+                        Vdom.attr "placeholder" "Wait for another task: its id or a prefix";
+                        Vdom.value m.prereq_input;
+                        Vdom.oninput (fun s -> Prereq_input s);
+                      ]
+                    [];
+                  Vdom.elt "button"
+                    ~a:[ Vdom.type_ "submit"; Vdom.disabled (m.busy || String.trim m.prereq_input = "") ]
+                    [ Vdom.text "Add" ];
+                ];
             ];
           section "Dependents"
             [ task_list ~empty:"No task depends on this one." (List.map (fun d -> task_line project d []) c.dependents) ];

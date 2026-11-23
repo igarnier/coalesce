@@ -180,7 +180,7 @@ let test_tools () =
   (* The schemas. *)
   Alcotest.(check (list string)) "tools"
     [
-      "context"; "post"; "ask"; "resolve"; "create_subtask"; "create_task"; "claim"; "complete"; "edit"; "add_dependency"; "put_artifact"; "get_artifact";
+      "context"; "post"; "ask"; "resolve"; "create_subtask"; "create_task"; "claim"; "complete"; "edit"; "add_dependency"; "remove_dependency"; "put_artifact"; "get_artifact";
       "list_artifacts"; "list";
     ]
     (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
@@ -203,6 +203,16 @@ let test_tools () =
     (Option.map Id.to_string (ok (C.task admin "demo" child)).task.parent);
   ignore (expect_ok "edit" (Printf.sprintf {|{"task":"%s","title":"Paint the front door","priority":"p1"}|} (Id.to_string child)));
   Alcotest.(check string) "edited" "Paint the front door" (ok (C.task admin "demo" child)).task.title;
+  ignore
+    (expect_ok "add_dependency"
+       (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
+  (* remove_dependency: the reverse (then added back, for what follows). *)
+  let deps () = Id.Set.elements (ok (C.task admin "demo" child)).task.depends_on in
+  Alcotest.(check int) "waits" 1 (List.length (deps ()));
+  ignore
+    (expect_ok "remove_dependency"
+       (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
+  Alcotest.(check int) "no longer waits" 0 (List.length (deps ()));
   ignore
     (expect_ok "add_dependency"
        (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} (Id.to_string child) (Id.to_string outside)));
@@ -266,6 +276,7 @@ let test_tools () =
   expect_error "complete" (Printf.sprintf {|{"task":"%s"}|} o) "outside your subtree";
   expect_error "edit" (Printf.sprintf {|{"task":"%s","title":"x"}|} (String.sub o 0 5)) "outside your subtree";
   expect_error "add_dependency" (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} o (Id.to_string child)) "outside your subtree";
+  expect_error "remove_dependency" (Printf.sprintf {|{"dependent":"%s","prerequisite":"%s"}|} o (Id.to_string child)) "outside your subtree";
   expect_error "create_subtask" (Printf.sprintf {|{"title":"t","description":"d","parent":"%s"}|} o) "outside your subtree";
   (* API errors come back as tool errors: the child waits for its prerequisite. *)
   expect_error "complete" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string child)) "not ready";

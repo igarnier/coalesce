@@ -1550,6 +1550,7 @@ Which era a transport serves:
   | `complete` | `task?`, `force?`, `reason?` | O7 |
   | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?` | O2 |
   | `add_dependency` | `dependent`, `prerequisite` | O4; the prerequisite may be anywhere |
+  | `remove_dependency` | `dependent`, `prerequisite` | O4 (dep_rm); the dependent in the toolset's scope |
   | `put_artifact` | `path`, `content` (text, at most 1 MiB), `task?` | creates or replaces an artifact (§5.2) |
   | `get_artifact` | `path`, `task?` | reads an artifact, anywhere in the project (text only) |
   | `list_artifacts` | `task?` | the task's artifacts |

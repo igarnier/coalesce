@@ -379,6 +379,15 @@ let tools cfg : Mcp.tool list =
         writable cfg dependent;
         ignore (api "add dependency" (C.dep_add cfg.client p ~dependent ~prereq));
         Mcp.ok (Printf.sprintf "%s now waits for %s." (id dependent) (id prereq)));
+    tool "remove_dependency"
+      "Stop a task in your subtree from waiting for another task: the reverse of add_dependency."
+      ~required:[ "dependent"; "prerequisite" ]
+      [ ("dependent", prop "The task that waits (id or prefix)"); ("prerequisite", prop "The task it waits for (id or prefix)") ]
+      (fun args ->
+        let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
+        writable cfg dependent;
+        ignore (api "remove dependency" (C.dep_rm cfg.client p ~dependent ~prereq));
+        Mcp.ok (Printf.sprintf "%s no longer waits for %s." (id dependent) (id prereq)));
     tool "put_artifact"
       "Attach a text file to a task in your subtree (default: your task), or replace it: a report, a design note, a \
        diagram source. People see it on the task page. Code belongs in your git worktree instead."

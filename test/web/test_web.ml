@@ -544,6 +544,35 @@ let test_task_operations () =
   Alcotest.(check bool) "prompt closed" true ((page h).reason = None);
   Alcotest.(check (option string)) "no error" None (page h).error
 
+(* Prerequisites: a direct one can be removed; one is added by its id or a
+   unique prefix (aaaa0001 waits for ffff0006). *)
+let test_task_prereqs () =
+  let h = open_a () in
+  Alcotest.(check int) "a remove button for the direct prerequisite" 1 (count (html h) "remove-prereq");
+  Alcotest.(check int) "the add field" 1 (count (html h) "add-prereq-input");
+  task_msg h (Task_page.Remove_prereq (id "ffff0006"));
+  settle h;
+  Alcotest.check strings "removed, then a refetch"
+    [ "DELETE /api/v1/projects/demo/tasks/aaaa0001/deps/ffff0006"; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    (log h);
+  h.log <- [];
+  task_msg h (Task_page.Prereq_input " DDDD ");
+  task_msg h Task_page.Add_prereq;
+  settle h;
+  Alcotest.check strings "added by a unique prefix"
+    [ "PUT /api/v1/projects/demo/tasks/aaaa0001/deps/dddd0004"; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    (log h);
+  Alcotest.(check string) "the field cleared" "" (page h).prereq_input;
+  h.log <- [];
+  let refused input expected =
+    task_msg h (Task_page.Prereq_input input);
+    task_msg h Task_page.Add_prereq;
+    Alcotest.check strings ("nothing sent: " ^ input) [] (log h);
+    Alcotest.(check (option string)) input (Some expected) (page h).error
+  in
+  refused "aaaa0001" "A task cannot wait for itself.";
+  refused "zz" "No task of this project starts with zz."
+
 (* Assign: a member other than the current owner; aaaa0001 is agent-1's
    task in progress, so assigning it steals it. *)
 let test_task_assign () =
@@ -1451,6 +1480,7 @@ let () =
         [
           Alcotest.test_case "view" `Quick test_task_view;
           Alcotest.test_case "assign" `Quick test_task_assign;
+          Alcotest.test_case "prerequisites" `Quick test_task_prereqs;
           Alcotest.test_case "new task" `Quick test_new_task;
           Alcotest.test_case "settings" `Quick test_settings;
           Alcotest.test_case "login" `Quick test_app_login;
