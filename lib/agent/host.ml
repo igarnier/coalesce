@@ -65,9 +65,9 @@ type config = {
   model : string option;  (** the model sessions run on (the profile's); none: the agent's own *)
 }
 
-type policy = [ `Auto | `Ask | `Allow | `Deny ]
+type policy = Permissions.policy
 
-let policy_of_string = function "ask" -> `Ask | "allow" -> `Allow | "deny" -> `Deny | _ -> `Auto
+let policy_of_string = Permissions.policy_of_string
 
 (* A queued prompt, and the notifications it delivers (acknowledged once
    the turn that delivered them ends). *)
@@ -776,172 +776,18 @@ let handle t (n : Notification.t) =
           | Some v -> ignore (resume_session t v ~prompt:(Some (describe t n)) ~acks)
           | None -> ack t acks))
 
-(** A permission request from the session [sid] (SPEC §10.4): with [`Ask],
-    a question on its task whose choices are the request's options, asked
-    of the sponsor; the answer, matched to an option by name, goes back to
-    the agent. Any other answer rejects. *)
-let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
-  let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
-  let reject () = pick [ "reject_once"; "reject_always" ] in
-  (* The coalesce tools enforce their own rules (scope): always allowed.
-     Recognised by what the adapter reports, not by text the agent writes
-     (84jyqfmf §2.2): an MCP tool's call is of kind "other" and titled by
-     its name, exactly "mcp__<server>__<tool>" for a tool of the server the
-     host declared to the session the request comes from, <server> being
-     the name it gave that session (its [tools]: no server from the
-     agent's own configuration can have it).
-     A shell command (kind "execute") is titled by the command itself: a
-     prefix would let "mcp__coalesce__x; anything" through. (The one other
-     "other" titled from its input, a question to the user, gains nothing
-     by matching.) *)
-  (* A request the relay replays as soon as a new host attaches comes
-     before the session is registered again: give it a moment. *)
-  let rec session n =
-    match (Sessions.find_sid t.sessions ~conn ~sid, task) with
-    | Some s, _ -> Some s
-    | None, Some _ when n > 0 ->
-        Eio.Time.sleep t.clock 0.5;
-        session (n - 1)
-    | None, _ -> None
-  in
-  let own_tool =
-    p.tool_kind = "other"
-    &&
-    match Option.bind (if String.starts_with ~prefix:"mcp__coalesce_" p.title then session 60 else None) (fun s -> s.tools) with
-    | None -> false
-    | Some (server, (m : Coalesce_mcp.Mcp.t)) ->
-        let prefix = "mcp__" ^ server ^ "__" in
-        String.starts_with ~prefix p.title
-        &&
-        let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
-        List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools
-  in
-  if own_tool then pick [ "allow_once"; "allow_always" ]
-  else
-  let policy =
-    match t.permissions with
-    | (`Allow | `Deny | `Ask) as p -> p
-    | `Auto -> (
-        (* In a sandbox with an allow-list, the agent's work stays there
-           until the host exports it: no approval (SPEC §10.4). *)
-        match session 60 with
-        | Some s when s.link.confined ->
-            t.log (Printf.sprintf "%s: allowed (sandbox with an allow-list): %s" (Id.to_string s.task) p.title);
-            `Allow
-        | _ -> `Ask)
-  in
-  match policy with
-  | `Allow -> pick [ "allow_once"; "allow_always" ]
-  | `Deny -> reject ()
-  | `Ask -> (
-      match session 60 with
-      | None -> reject ()
-      | Some s ->
-          Sessions.permission_lock s @@ fun () -> (
-          (* Each option as a valid choice (§5.1: one line, at most 100
-             bytes, distinct); the answer is matched back through [labels]. *)
-          let labels = Host_text.choice_labels p.options in
-          let choices = List.map fst labels in
-          let long = List.filter (fun ((l, o) : string * Acp.option_) -> l <> o.name) labels in
-          let body =
-            Printf.sprintf "The agent asks permission to run:\n\n%s\n\nAnswer with one of the choices (anything else rejects).%s"
-              (* The full command when the request has it (Claude's title
-                 is a summary, cut short for long commands), in a fenced
-                 block: rendered as code, and its "@..." are not mentions
-                 (which would address the question to them). *)
-              (Host_text.code_block (Option.value p.command ~default:p.title))
-              (String.concat ""
-                 (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
-          in
-          let promise = Sessions.await_permission t.sessions s in
-          (* The same request again (a relay resends the agent's unanswered
-             requests to a new host): the question asked for it is still
-             open, with the same choices; it is answered there, not asked
-             twice. *)
-          (* The same request again (same id, recorded when it was asked)? *)
-          let resent =
-            match Host_state.find t.state s.task with Some a -> a.permission = Some p.request_id | None -> false
-          in
-          let already_open =
-            resent
-            &&
-            match C.task t.client t.config.project s.task with
-            | Ok v -> (
-                match v.task.waiting with
-                | Some w ->
-                    (* Still asked of the sponsor: one asked of someone
-                       else (a mention in the command, before commands
-                       were fenced) is asked again, which replaces it. *)
-                    let of_sponsor = match t.me.sponsor with Some sp -> Handle.Set.mem sp w.on | None -> true in
-                    Handle.equal w.by t.me.handle && w.turn = Task.On && w.choices = choices && of_sponsor
-                | None -> false)
-            | Error _ -> false
-          in
-          (* Or it was already answered, before this host got the request
-             again: the latest such question of ours, closed by a choice. *)
-          let answered_before =
-            if already_open || not resent then None
-            else
-              match C.entries t.client t.config.project (Entry.Task s.task) with
-              | Error _ -> None
-              | Ok entries -> (
-                  let rec after_ours = function
-                    | [] -> None
-                    | (e : Entry.t) :: rest ->
-                        if e.kind = Question && Handle.equal e.author t.me.handle && e.choices = choices then
-                          match after_ours rest with Some _ as later -> later | None -> Some rest
-                        else after_ours rest
-                  in
-                  match after_ours entries with
-                  | None -> None
-                  | Some later ->
-                      let norm x = String.lowercase_ascii (String.trim x) in
-                      List.find_map
-                        (fun (e : Entry.t) ->
-                          if (not (Handle.equal e.author t.me.handle)) && e.kind = Message
-                             && List.exists (fun c -> norm c = norm e.body) choices
-                          then Some e.body
-                          else None)
-                        later)
-          in
-          match answered_before with
-          | Some answer ->
-              Sessions.clear_permission s;
-              t.log (Printf.sprintf "%s: permission already answered: %s" (Id.to_string s.task) answer);
-              let norm x = String.lowercase_ascii (String.trim x) in
-              (match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
-              | Some ((_, o) : string * Acp.option_) -> Some o.option_id
-              | None -> reject ())
-          | None ->
-          Host_state.set t.state s.task (Option.map (fun a -> { a with permission = Some p.request_id }));
-          match if already_open then Ok () else Result.map ignore (C.post ~choices t.client t.config.project (Entry.Task s.task) Question body) with
-          | Error e ->
-              Sessions.clear_permission s;
-              t.log (Format.asprintf "permission question: %a" C.pp_error e);
-              reject ()
-          | Ok _ -> (
-              t.log
-                (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
-                   (if already_open then "still asked" else "asked") p.title);
-              match Eio.Promise.await promise with
-              | None -> None
-              | Some (answer, closed) -> (
-                  let norm x = String.lowercase_ascii (String.trim x) in
-                  match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
-                  | Some (_, o) ->
-                      (* A choice: that closed the question. *)
-                      t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) o.name);
-                      Some o.option_id
-                  | None ->
-                      (* Any other reply rejects, and the host, which asked,
-                         closes the question (§5.1), unless the reply did. *)
-                      (match
-                         C.post ~resolve:(not closed) t.client t.config.project (Entry.Task s.task) Note
-                           "Permission rejected: the reply was not one of the choices."
-                       with
-                      | Ok _ -> ()
-                      | Error e -> t.log (Format.asprintf "closing the permission question: %a" C.pp_error e));
-                      reject ()))))
+let ask_permission ?task t =
+  Permissions.ask ?task
+    {
+      client = t.client;
+      project = t.config.project;
+      me = t.me;
+      clock = t.clock;
+      sessions = t.sessions;
+      state = t.state;
+      policy = (fun () -> t.permissions);
+      log = t.log;
+    }
 
 (* A tool call over ACP, keyed for idempotency by the connection, the
    server and the request (SPEC §9.2): replayed on the same connection, it
