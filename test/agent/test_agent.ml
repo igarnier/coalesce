@@ -1501,7 +1501,7 @@ let test_host_review () =
   eventually "the review sandbox gone, volumes too" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
   Eio.Promise.resolve stopper ()
 
-let host_code ~forge () =
+let host_code ~forge ?(reviewers = true) () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
   let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
@@ -1549,8 +1549,11 @@ let host_code ~forge () =
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop;
-  (* Its reviewer (SPEC §3.2): the project's, taken by the new task. *)
-  ignore (ok (C.set_reviewers admin "demo" [ Handle.of_string_exn "ilias" ]));
+  (* Its reviewer (SPEC §3.2): the project's, taken by the new task.
+     Without ([reviewers] false), completing makes it done: its sandbox is
+     kept, across the restart below, until its work is exported
+     (0s9a39pm). *)
+  if reviewers then ignore (ok (C.set_reviewers admin "demo" [ Handle.of_string_exn "ilias" ]));
   let a = create admin "Paint the shed" ~owner:bob in
   let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
   eventually "the agent's question" (fun () -> has "begin");
@@ -1611,7 +1614,9 @@ let host_code ~forge () =
     end
   in
   Eio.Promise.resolve open_gate ();
-  eventually "in review, pushed" (fun () -> status admin a = "in_review" && pushed ());
+  if reviewers then eventually "in review, pushed" (fun () -> status admin a = "in_review" && pushed ())
+  else
+    eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "export" (task admin a).task.fields);
   let branch = "coalesce/" ^ Id.to_string a in
   eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
   let files = out (Printf.sprintf "git -C %s ls-tree --name-only refs/heads/%s" (q origin) branch) in
@@ -1633,7 +1638,8 @@ let host_code ~forge () =
        above: [pushed]), so the sandbox is set aside while in review; and
        the work was pushed once, the loop's ticks during the slow export
        notwithstanding. *)
-    eventually "suspended while in review" (fun () -> is_suspended _fake ("demo/" ^ Id.to_string a));
+    if reviewers then eventually "suspended while in review" (fun () -> is_suspended _fake ("demo/" ^ Id.to_string a))
+    else eventually "removed once exported" (fun () -> not (List.mem_assoc ("demo/" ^ Id.to_string a) _fake.sandboxes));
     Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
     Eio.Promise.resolve stopper ()
   end
@@ -2220,6 +2226,7 @@ let () =
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
           Alcotest.test_case "the code in, following main" `Quick (host_code ~forge:true);
           Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
+          Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "reviews by an agent" `Quick test_host_review;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;

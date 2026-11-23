@@ -583,6 +583,9 @@ type t = {
   me : Handle.t;
   busy : Id.t -> bool;  (** a session in a turn: not suspended meanwhile *)
   attached : Id.t -> bool;  (** a session open on it: not removed meanwhile *)
+  code : unit -> bool;
+      (** the project has code the host pushes: a done task's sandbox stays
+          until its work is exported *)
   mutable refused : string option;
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
@@ -820,6 +823,29 @@ let pass ?(dry_run = false) t =
           (reviews
           @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
       let wanted = wanted @ List.map (fun id -> (id, Running)) reviews in
+      (* A done task of its, at the root of a sandbox it still has, whose
+         work is not exported yet (the host stopped, or the sandbox was not
+         running, when its last turn ended): that sandbox runs until the
+         export is tried (every outcome but a transient one sets [export]),
+         never created for it (0s9a39pm). *)
+      let wanted =
+        if not (t.code ()) then wanted
+        else
+          wanted
+          @ List.filter_map
+              (fun rec_ ->
+                match task_of rec_ with
+                | Some r when (not (is_review rec_)) && not (List.mem_assoc r wanted) -> (
+                    match Id.Map.find_opt r views with
+                    | Some v
+                      when Handle.equal v.task.owner t.me
+                           && v.effective_status = Eff.Done
+                           && not (Task.String_map.mem "export" v.task.fields) ->
+                        Some (r, Running)
+                    | _ -> None)
+                | _ -> None)
+              records
+      in
       let tasks =
         wanted
         @ List.filter_map
@@ -871,13 +897,13 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (** Reconcile until killed (or once, with [once]). [wake] (capacity 1)
     lets the caller ask for a pass; [busy] and [attached] say which tasks
     have a session in a turn, or open (see {!desired}). *)
-let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?wake ?current ~sw ~clock ~client ~control config =
+let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?wake ?current ~sw ~clock ~client ~control config =
   let me =
     match C.whoami client with
     | Ok p -> p.Principal.handle
     | Error e -> failwith (Format.asprintf "whoami: %a" C.pp_error e)
   in
-  let t = { config; client; control; me; busy; attached; refused = None; reviews = Id.Set.empty; log } in
+  let t = { config; client; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

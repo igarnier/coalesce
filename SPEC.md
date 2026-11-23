@@ -1352,7 +1352,12 @@ in sandboxes*), and then this command is not needed.
   - *absent* when nothing in it is workable.
 
   With the agent host, a turn in progress prevents suspension, and an open
-  session prevents removal (*Sessions in sandboxes*).
+  session prevents removal (*Sessions in sandboxes*). And when the project has a
+  repository, the sandbox of a done task of the caller's (no longer a
+  workstream) is kept running until its work is exported (its `export`
+  field set, whatever the outcome): the host exports it then, also when
+  its last turn ended while the host was stopped or the sandbox was not
+  running. Such a sandbox is never created for it.
 - **Actions:** a missing sandbox that should run is created
   (`PUT /v1/sandboxes/<project>/<root task>`, idempotent; labels
   `coalesce.task` = the root too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the

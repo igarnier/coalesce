@@ -1464,6 +1464,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       in
       let wake = Eio.Stream.create 1 in
       (t.poke <- fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
+      (* Whether the project has code to push: known once the mirror is set
+         up (below). *)
+      let has_code = ref (fun () -> false) in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           (* By workstream root: a session of the workstream in a turn, or open. *)
           let on_root r f = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some r && f s)) sessions false in
@@ -1473,6 +1476,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             ~busy:(fun r ->
               on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
             ~attached:(fun r -> on_root r (fun _ -> true))
+            ~code:(fun () -> !has_code ())
             ~wake ~sw ~clock ~client
             ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
             ~control:sb.control spec;
@@ -1567,6 +1571,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             | Some { repository = None; _ } -> None
             | None -> None)
       in
+      (has_code := fun () -> Option.is_some (get_code ()));
       let seed_sandbox ~root id =
         match get_code () with
         | None -> ()
@@ -2135,6 +2140,35 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 in
                 if left && not in_turn then export_root root)
               (Sandbox.workstreams ~me:me.handle vs);
+            (* Done roots of its whose work is not exported, their sandbox
+               kept for it by the reconciler (0s9a39pm): exported from
+               here, one listing of its sandboxes for all of them. *)
+            let done_roots =
+              Id.Map.filter
+                (fun id (v : Task_view.t) ->
+                  Handle.equal v.task.owner me.handle
+                  && v.effective_status = Eff.Done
+                  && (not (Task.String_map.mem "export" v.task.fields))
+                  && Id.equal (Sandbox.root_of ~me:me.handle vs id) id)
+                vs
+            in
+            if (not (Id.Map.is_empty done_roots)) && Option.is_some (get_code ()) then (
+              match
+                Sandbox.list sb.control
+                  ~labels:[ (Sandbox.label_project, config.project); (Sandbox.label_principal, Handle.to_string me.handle) ]
+              with
+              | Ok records ->
+                  List.iter
+                    (fun (r : Sandbox.record) ->
+                      match Sandbox.task_of r with
+                      | Some id when Id.Map.mem id done_roots && r.state = "running" && not (Sandbox.is_review r) ->
+                          let in_turn =
+                            Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some id && Hashtbl.mem t.busy s.task)) sessions false
+                          in
+                          if not in_turn then export_root id
+                      | _ -> ())
+                    records
+              | Error e -> log ("sandboxes: " ^ e));
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter
