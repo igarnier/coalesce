@@ -135,9 +135,6 @@ let attach t task =
                 Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
                   ~root:(Some task) ~confined:(r.egress = "allowlist")
               in
-              Hashtbl.replace t.links task link;
-              (* The code, before any session starts in it. *)
-              seed ctx ~root:task r.id;
               Eio.Fiber.fork_daemon ~sw:ctx.sw (fun () ->
                   let why =
                     match Eio.Promise.await (Attach.ending a) with
@@ -148,6 +145,12 @@ let attach t task =
                   (match Hashtbl.find_opt t.links task with Some l when l == link -> Hashtbl.remove t.links task | _ -> ());
                   ctx.on_link_end ~root:task link why;
                   `Stop_daemon);
+              (* The code, before any session starts in it: the link is
+                 handed out (in the table, which link_for answers from) only
+                 once seeded, so that no session starts in an empty
+                 workspace or under an import. *)
+              seed ctx ~root:task r.id;
+              if link.alive then Hashtbl.replace t.links task link;
               Some link))
 
 (* Attaching (waiting for the sandbox, connecting, seeding the code) happens
