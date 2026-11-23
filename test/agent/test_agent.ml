@@ -521,7 +521,7 @@ type relay_agent = {
           on every attach, as abscind's relay does *)
 }
 
-let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?(export_delay = 0.) ?agent ?workspaces f =
+let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?export_gate ?agent ?workspaces f =
   (* What GET /v1/info says (abscind: the least any sandbox gets), and
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
@@ -766,8 +766,13 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           fake.calls <- ("IMPORT " ^ id) :: fake.calls;
           if import id ~branch ~start file then respond 200 (Some (`Assoc [])) else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
       | `GET, [ "v1"; "sandboxes"; id; "export" ] when workspaces <> None -> (
-          (* A slow export ([export_delay]), as a real one can be. *)
-          if export_delay > 0. then Eio.Time.sleep (Eio.Stdenv.clock env) export_delay;
+          (* Exports counted, and held until the test opens the gate
+             ([export_gate]): a slow export, deterministically. *)
+          Option.iter
+            (fun (count, gate) ->
+              incr count;
+              Eio.Promise.await gate)
+            export_gate;
           let dir = ws id and q = Filename.quote in
           let p k = Uri.get_query_param uri k in
           let ref_ = Option.value (p "ref") ~default:"" in
@@ -1446,7 +1451,9 @@ let host_code ~forge () =
   let base, _, has = fake_host ~tmp () in
   (* Its exports slow: the host's loop (every second here) comes round
      while one is in flight, and must not push the same work twice. *)
-  with_control ~export_delay:2.5 ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
+  let exports = ref 0 in
+  let gate, open_gate = Eio.Promise.create () in
+  with_control ~export_gate:(exports, gate) ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
   ignore _fake;
   (* Its forge: a fake GitHub, where the host opens the pull request (or
      none: the round pushed is recorded all the same). *)
@@ -1510,6 +1517,13 @@ let host_code ~forge () =
     let v = task admin a in
     Task.String_map.find_opt "export_round" v.task.fields = Some (string_of_int v.task.round)
   in
+  (* The turn's export held: its turn over, its round not pushed yet,
+     what the host's loop looks for. The loop comes round (every second
+     here) and must wait for it, not export the same work again. *)
+  eventually "the export asked" (fun () -> !exports >= 1);
+  Eio.Time.sleep (Eio.Stdenv.clock env) 3.5;
+  Alcotest.(check int) "one export at a time" 1 !exports;
+  Eio.Promise.resolve open_gate ();
   eventually "in review, pushed" (fun () -> status admin a = "in_review" && pushed ());
   let branch = "coalesce/" ^ Id.to_string a in
   eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);

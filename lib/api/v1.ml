@@ -530,6 +530,34 @@ module Principal = struct
       profile = J.opt_field "profile" J.get_string j;
       github = J.opt_field "github" J.get_string j;
     }
+
+  (** What disabling left in one project (SPEC §1.3), in the answer to the
+      PATCH that disabled: open tasks still its own, the project skipped
+      (left for later, and why), no enabled admin left there. *)
+  type left = { project : string; kept_tasks : string list; skipped : string option; no_admin : bool }
+
+  let left_of_json j =
+    {
+      project = J.req "project" J.get_string j;
+      kept_tasks = J.list_field "kept_tasks" J.get_string j;
+      skipped = J.opt_field "skipped" J.get_string j;
+      no_admin = J.default "no_admin" J.get_bool false j;
+    }
+
+  (** The principal, and what disabling it left. *)
+  let disabled_of_json j = (of_json j, J.list_field "disabling" left_of_json j)
+
+  let describe_left l =
+    String.concat "; "
+      (List.concat
+         [
+           (match l.kept_tasks with
+           | [] -> []
+           | ts -> [ Printf.sprintf "its open tasks %s stay its own: assign them" (String.concat ", " ts) ]);
+           (match l.skipped with Some why -> [ "skipped (" ^ why ^ "): remove it from the project later" ] | None -> []);
+           (if l.no_admin then [ "no enabled admin left" ] else []);
+         ])
+    |> Printf.sprintf "%s: %s" l.project
 end
 
 (** An agent profile (§9.2, Profiles): how an agent runs, set by server

@@ -87,7 +87,12 @@ Principals belong to the server, not to a project. A principal has:
   it leaves as above: its open tasks go to `reassign_to` where that one is
   a member, otherwise they stay H's, each with a note asking to assign it
   to someone (removing H from the project later, with `reassign_to`, hands
-  them over). Enabling restores access, not memberships' side effects.
+  them over). A project's failure (read-only, or any other) skips it, and
+  the others go on. Disabling is the one exception to "a project keeps an
+  admin": H's access must stop even if it is the last one. The answer says
+  what was left (`"disabling"`: per project, `kept_tasks`, `skipped` and
+  why, `no_admin`), and the CLI and the Principals tab show it. Enabling
+  restores access, not memberships' side effects.
 - **An agent host cut off** from its project (401, 403 or 404) suspends
   every sandbox it runs there, a turn in progress included. With its token
   revoked or its principal disabled (401 on its inbox), it then stops.

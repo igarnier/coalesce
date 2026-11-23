@@ -1439,13 +1439,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           (* Withdrawn only if, read again now (before this marks it), its
              round is still not pushed: a stale view must not undo a push
              that happened meanwhile. *)
-          let unpushed =
-            value = "failed"
-            &&
-            match C.task client config.project v.task.id with
-            | Ok v' -> v'.task.status = Task.In_review && v'.task.round = v.task.round && submitted v'
-            | Error _ -> false
-          in
+          (* A failure that can't be checked marks nothing: the round stays
+             unpushed, and the loop tries again. *)
+          match
+            if value <> "failed" then Ok false
+            else
+              Result.map
+                (fun (v' : Task_view.t) -> v'.task.status = Task.In_review && v'.task.round = v.task.round && submitted v')
+                (C.task client config.project v.task.id)
+          with
+          | Error _ -> ()
+          | Ok unpushed ->
           ignore
             (errors t "export_round field"
                (C.edit_task client config.project v.task.id

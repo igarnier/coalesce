@@ -402,12 +402,13 @@ let set_profile t h profile =
     ~body:(J.to_string (`Assoc [ ("profile", match profile with Some p -> `String p | None -> `Null) ]))
     Principal.of_json
 
-(** Disable (leaving every project: its open tasks to [reassign_to]) or
-    enable a principal (server admins, SPEC §1.3). *)
+(** Disable (revoked at once, then leaving every project: its open tasks to
+    [reassign_to]) or enable a principal (server admins, SPEC §1.3); with
+    what disabling left, per project. *)
 let set_disabled ?reassign_to t h disabled =
   call t `PATCH [ "principals"; h_s h ]
     ~body:(J.to_string (J.obj J.[ "disabled" @: bool disabled; opt "reassign_to" handle reassign_to ]))
-    Principal.of_json
+    Principal.disabled_of_json
 
 (** Set ([Some]) or remove ([None]) a principal's GitHub login (server
     admins, its sponsor, or the principal itself). *)

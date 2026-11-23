@@ -443,7 +443,10 @@ let principal_cmds =
              usage "nothing to set: give --profile, --no-profile, --github, --no-github, --disable or --enable";
            let last = ref None in
            Option.iter
-             (fun d -> last := Some (ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d)))
+             (fun d ->
+               let p, left = ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d) in
+               List.iter (fun l -> prerr_endline ("left: " ^ V1.Principal.describe_left l)) left;
+               last := Some p)
              disabled;
            Option.iter (fun p -> last := Some (ok (C.set_profile client h p))) profile;
            Option.iter (fun g -> last := Some (ok (C.set_github client h g))) github;

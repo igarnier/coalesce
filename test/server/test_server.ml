@@ -723,8 +723,12 @@ let test_leaving () =
   (* Revoke first, clean up after (7nqpj7x0): with no one named, disabled at
      once all the same; its task stays its own, said so; an admin hands it
      over later. *)
-  ignore (ok (C.set_disabled admin dave true));
+  let _, left = ok (C.set_disabled admin dave true) in
   expect_api 401 (C.whoami dave_c);
+  (* What it left, told to the caller. *)
+  (match List.find_opt (fun (l : V1.Principal.left) -> l.project = "demo") left with
+  | Some l -> Alcotest.(check bool) "kept, said" true (List.mem (Id.to_string dave_task) l.kept_tasks)
+  | None -> Alcotest.fail "nothing said about demo");
   Alcotest.(check string) "kept" "dave" (Handle.to_string (view dave_task).owner);
   Alcotest.(check bool) "said so" true
     (List.exists

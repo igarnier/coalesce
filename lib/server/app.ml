@@ -1052,6 +1052,10 @@ let handle_v1 t (req : request) ~via caller rest =
           (* Disabling (SPEC §1.3): server admins; it leaves every project
              at once, its open tasks to [reassign_to] (checked everywhere
              first, so that nothing is half done). *)
+          (* What disabling left, per project, for the caller to see (SPEC
+             §1.3): tasks kept by the disabled principal, a project skipped
+             (left for later), a project without an enabled admin. *)
+          let report = ref [] in
           (match List.assoc_opt "disabled" fields with
           | None -> ()
           | Some (`Bool d) ->
@@ -1074,14 +1078,40 @@ let handle_v1 t (req : request) ~via caller rest =
                 Sessions.remove_principal t.sessions p.handle;
                 List.iter
                   (fun (pr : Registry.project) ->
-                    if Handle.Map.mem p.handle pr.members then
-                      let store = Hashtbl.find t.stores pr.id in
+                    if Handle.Map.mem p.handle pr.members then begin
                       let reassign_to =
                         Option.bind reassign_to (fun k ->
                             if (not (Handle.equal k p.handle)) && Registry.is_member t.registry pr k then Some k else None)
                       in
-                      try leaving t caller pr store ?reassign_to ~keep_tasks:(reassign_to = None) p.handle
-                      with Fail e -> prerr_endline (Printf.sprintf "coalesce: disabling %s, project %s: %s" (Handle.to_string p.handle) pr.id e.message))
+                      let no_admin = Handle.Map.find_opt p.handle pr.members = Some Role.Admin && not (keeps_an_admin t pr p.handle) in
+                      (* One project's failure, whatever it is, does not stop
+                         the others': it is reported as skipped. *)
+                      let kept, skipped =
+                        try
+                          let store = Hashtbl.find t.stores pr.id in
+                          let owned = open_owned store p.handle in
+                          leaving t caller pr store ?reassign_to ~keep_tasks:(reassign_to = None) p.handle;
+                          ((if reassign_to = None then owned else []), None)
+                        with
+                        | Eio.Cancel.Cancelled _ as e -> raise e
+                        | Fail e -> ([], Some e.message)
+                        | e -> ([], Some (Printexc.to_string e))
+                      in
+                      Option.iter
+                        (fun why ->
+                          prerr_endline (Printf.sprintf "coalesce: disabling %s, project %s skipped: %s" (Handle.to_string p.handle) pr.id why))
+                        skipped;
+                      if kept <> [] || skipped <> None || no_admin then
+                        report :=
+                          J.obj
+                            J.[
+                                "project" @: string pr.id;
+                                "kept_tasks" @: list (fun i -> string (Id.to_string i)) kept;
+                                opt "skipped" string skipped;
+                                "no_admin" @: bool no_admin;
+                              ]
+                          :: !report
+                    end)
                   t.registry.projects
               end
           | Some _ -> fail (Api_error.bad_request ~field:"disabled" "a boolean"));
@@ -1133,7 +1163,9 @@ let handle_v1 t (req : request) ~via caller rest =
           let p = { p with profile; github; disabled } in
           t.registry.principals <- Handle.Map.add h p t.registry.principals;
           Registry.save t.dd t.registry;
-          json (Principal.to_json p))
+          match (Principal.to_json p, !report) with
+          | `Assoc l, (_ :: _ as r) -> json (`Assoc (l @ [ ("disabling", `List (List.rev r)) ]))
+          | j, _ -> json j)
   | `GET, [ "profiles" ] -> json (J.list Profile.to_json t.registry.profiles)
   | `GET, [ "profiles"; name ] -> (
       match List.find_opt (fun (x : Profile.t) -> x.name = name) t.registry.profiles with
