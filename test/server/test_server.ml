@@ -858,7 +858,7 @@ let contains s sub =
   go 0
 
 let test_web_ui () =
-  with_server @@ fun ~sw ~server ~token:_ ~data:_ ->
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
   let check_status what expected (status, _, _) = Alcotest.(check int) what expected status in
   let content_type (_, header, _) = Option.value (header "content-type") ~default:"" in
   (* GET / is the page, which loads the bundle from /assets/main.js. *)
@@ -866,6 +866,18 @@ let test_web_ui () =
   check_status "GET /" 200 page;
   Alcotest.(check string) "page type" "text/html; charset=utf-8" (content_type page);
   Alcotest.(check bool) "loads /assets/main.js" true (contains html {|<script src="/assets/main.js"></script>|});
+  (* An artifact's bytes (anyone with post rights chose them): an
+     attachment, sniffed by nothing, sandboxed; nosniff on API answers. *)
+  let admin, _ = setup ~sw ~server ~token in
+  let a = Option.get (ok (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"T" ~description:"d" ()))).task in
+  ignore (ok (C.put_artifact admin "demo" (Entry.Task a.task.id) "x.html" "<script>alert(1)</script>"));
+  let _, ah, _ =
+    http ~sw ~headers:[ ("authorization", "Bearer " ^ Option.get token) ]
+      (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/artifacts/x.html" server (Id.to_string a.task.id))
+  in
+  Alcotest.(check (option string)) "an attachment" (Some "attachment") (ah "content-disposition");
+  Alcotest.(check (option string)) "nosniff" (Some "nosniff") (ah "x-content-type-options");
+  Alcotest.(check bool) "sandboxed" true (match ah "content-security-policy" with Some c -> contains c "sandbox" | None -> false);
   (* Its Content-Security-Policy: scripts from the server only (s958jbcb). *)
   Alcotest.(check bool) "a CSP" true
     (match header "content-security-policy" with Some c -> contains c "script-src 'self'" && contains c "frame-ancestors 'none'" | None -> false);

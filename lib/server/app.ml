@@ -575,7 +575,19 @@ let handle_log t (req : request) caller pid prefix tail =
   | `GET, "artifacts" :: (_ :: _ as path) -> (
       let _, _, store = read () in
       match Store.artifact store (log_target store pid prefix) (String.concat "/" path) with
-      | Some content -> { status = 200; headers = [ ("content-type", "application/octet-stream") ]; body = content }
+      | Some content ->
+          (* Bytes anyone with post rights chose (an agent included), from
+             the page's own origin: downloaded, never rendered here. *)
+          {
+            status = 200;
+            headers =
+              [
+                ("content-type", "application/octet-stream");
+                ("content-disposition", "attachment");
+                ("content-security-policy", "default-src 'none'; sandbox");
+              ];
+            body = content;
+          }
       | None -> error_response (Api_error.not_found "no such artifact"))
   | (`PUT | `DELETE), "artifacts" :: (_ :: _ as path) ->
       let p, _, store = write () in

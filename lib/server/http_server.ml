@@ -27,7 +27,12 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
   in
   let req = to_request req body in
   let respond (r : App.response) =
-    Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list r.headers)
+    (* No content sniffing, on every answer (the static ones set it too). *)
+    let headers =
+      if List.mem_assoc "x-content-type-options" r.headers then r.headers
+      else ("x-content-type-options", "nosniff") :: r.headers
+    in
+    Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list headers)
       ~status:(Http.Status.of_int r.status) ~body:r.body ()
   in
   (* GET /api/v1/events streams server-sent events (Live_endpoint). *)
