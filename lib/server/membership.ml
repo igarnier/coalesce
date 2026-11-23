@@ -1,6 +1,6 @@
 (* Membership changes that reach into a project's store (SPEC §1.3): a
    principal leaving a project (removed, made a viewer, disabled), its
-   open tasks reassigned or kept; and the registry's refusals as answers. *)
+   open tasks reassigned or kept; and the admin a project keeps. *)
 
 open Coalesce_core
 open Coalesce_store
@@ -48,21 +48,3 @@ let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to ?
   Notifier.forget_project t.notifier ~project:p.id h
 
 let keeps_an_admin t p h = Registry.keeps_an_admin t.registry p h
-
-(* The registry's refusals (its integrity rules) as answers. *)
-let registry_error : Registry.error -> Api_error.t = function
-  | Principal_exists -> conflict ~reason:"already_exists" "principal exists"
-  | No_such_principal -> Api_error.not_found "no such principal"
-  | Profile_for_non_agent -> Api_error.bad_request ~field:"profile" "only agents have a profile"
-  | No_such_profile name -> Api_error.bad_request ~field:"profile" ("no such profile " ^ name)
-  | Profile_not_found -> Api_error.not_found "no such profile"
-  | Profile_in_use users ->
-      conflict ~reason:"in_use" ("the profile is in use by " ^ String.concat ", " (List.map Handle.to_string users))
-  | Github_taken { login; by } ->
-      conflict ~reason:"github_taken" (Printf.sprintf "GitHub login %s is already %s's" login (Handle.to_string by))
-  | Last_admin -> conflict ~reason:"last_admin" "the project's last admin"
-  | Project_exists pid -> conflict ~reason:"already_exists" ("project exists: " ^ pid)
-  | Invalid_profile e -> Api_error.bad_request e
-
-let or_fail = function Ok x -> x | Error e -> fail (registry_error e)
-

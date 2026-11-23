@@ -1,6 +1,6 @@
 (** Membership changes that reach into a project's store (SPEC §1.3): a
     principal leaving a project (removed, made a viewer, disabled), its
-    open tasks reassigned or kept; and the registry's refusals as answers. *)
+    open tasks reassigned or kept; and the admin a project keeps. *)
 
 open Coalesce_core
 open Coalesce_store
@@ -20,9 +20,3 @@ val leaving :
   Server_state.t -> Principal.t -> Registry.project -> Store.t -> ?reassign_to:Handle.t -> ?keep_tasks:bool -> Handle.t -> unit
 
 val keeps_an_admin : Server_state.t -> Registry.project -> Handle.t -> bool
-
-(** The registry's refusals (its integrity rules) as answers. *)
-val registry_error : Registry.error -> Api_error.t
-
-(** The result's value, or the refusal raised as its answer. *)
-val or_fail : ('a, Registry.error) result -> 'a

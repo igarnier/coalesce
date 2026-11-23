@@ -89,6 +89,23 @@ let store_error (e : Store.error) =
       conflict "holds_tasks" ~details:[ ("principal", J.handle h); ("tasks", J.list J.id ids) ] msg
   | Busy -> Api_error.make 503 "busy" msg
 
+(* The registry's refusals (its integrity rules) as answers. *)
+let registry_error : Registry.error -> Api_error.t = function
+  | Principal_exists -> conflict ~reason:"already_exists" "principal exists"
+  | No_such_principal -> Api_error.not_found "no such principal"
+  | Profile_for_non_agent -> Api_error.bad_request ~field:"profile" "only agents have a profile"
+  | No_such_profile name -> Api_error.bad_request ~field:"profile" ("no such profile " ^ name)
+  | Profile_not_found -> Api_error.not_found "no such profile"
+  | Profile_in_use users ->
+      conflict ~reason:"in_use" ("the profile is in use by " ^ String.concat ", " (List.map Handle.to_string users))
+  | Github_taken { login; by } ->
+      conflict ~reason:"github_taken" (Printf.sprintf "GitHub login %s is already %s's" login (Handle.to_string by))
+  | Last_admin -> conflict ~reason:"last_admin" "the project's last admin"
+  | Project_exists pid -> conflict ~reason:"already_exists" ("project exists: " ^ pid)
+  | Invalid_profile e -> Api_error.bad_request e
+
+let or_fail = function Ok x -> x | Error e -> fail (registry_error e)
+
 (* ---------- Request decoding ---------- *)
 
 let body_json (req : request) = match J.decode Fun.id (if req.body = "" then "{}" else req.body) with

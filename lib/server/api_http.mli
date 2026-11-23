@@ -34,6 +34,12 @@ val conflict : ?reason:string -> ?details:(string * J.t) list -> string -> Api_e
 
 val store_error : Store.error -> Api_error.t
 
+(** The registry's refusals (its integrity rules) as answers. *)
+val registry_error : Registry.error -> Api_error.t
+
+(** The result's value, or the refusal raised as its answer. *)
+val or_fail : ('a, Registry.error) result -> 'a
+
 (** The request's body as JSON (empty: [{}]); a 400 if it is not JSON. *)
 val body_json : request -> J.t
 
