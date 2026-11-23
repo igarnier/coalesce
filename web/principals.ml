@@ -37,7 +37,7 @@ type t = {
   disabling : (Handle.t * string) option;  (** the disable prompt: whom, and who takes its open tasks *)
   busy : bool;
   error : string option;
-  notice : string option;  (** a success with something to say (what disabling left) *)
+  notice : (string * string list) option;  (** a success with something to say (what disabling left), one line per project *)
 }
 
 type msg =
@@ -260,8 +260,8 @@ let update m = function
   | Disabled_set (Ok (_, [])) -> ({ m with busy = false; disabling = None }, [ fetch ])
   | Disabled_set (Ok (p, left)) ->
       (* Disabled; what it left, said (SPEC §1.3). *)
-      let said = String.concat "\n" (List.map V1.Principal.describe_left left) in
-      ({ m with busy = false; disabling = None; notice = Some (Handle.to_string p.handle ^ " is disabled. Left:\n" ^ said) }, [ fetch ])
+      ( { m with busy = false; disabling = None; notice = Some (Handle.to_string p.handle ^ " is disabled. Left:", List.map V1.Principal.describe_left left) },
+        [ fetch ] )
   | Disabled_set (Error e) ->
       (* Refused (not a server admin, oneself): the prompt stays. *)
       ({ m with busy = false; error = Some (Api.describe e) }, [])
@@ -598,7 +598,9 @@ let view ~presence m =
       (match m.added with Some h when m.secret = None || Option.map fst m.secret <> Some h -> next_steps m h | _ -> Vdom.text "");
       Common.error_line m.error;
       (match m.notice with
-      | Some n -> Vdom.elt "p" ~a:[ Vdom.class_ "notice" ] [ Vdom.text n ]
+      | Some (n, lines) ->
+          Vdom.div ~a:[ Vdom.class_ "notice" ]
+            [ Vdom.elt "p" [ Vdom.text n ]; Vdom.elt "ul" (List.map (fun l -> Vdom.elt "li" [ Vdom.text l ]) lines) ]
       | None -> Vdom.text "");
       (match (m.principals, m.load_error) with
       | _, Some e -> Common.error_line (Some e)
