@@ -189,7 +189,7 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
       (* Review (SPEC §3.2): a submission asks its reviewers. *)
       (match old_task with
       | Some o when t.status = Task.In_review && (o.status <> Task.In_review || o.round <> t.round) ->
-          emit (Review_requested { task = id; round = t.round }) t.reviewers
+          emit (Review_requested { task = id; round = t.round }) (Task.effective_reviewers t)
       | _ -> ());
       (* Readiness. A newly created task does not trigger task_ready. *)
       (match (old_task, readiness after id) with

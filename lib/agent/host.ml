@@ -531,7 +531,11 @@ let toolset t task =
         t.log (Printf.sprintf "%s: the agent %s" (Id.to_string task) (if approve then "approved it" else "requested changes"));
         t.verdict_given task ~approve body
   in
-  Tools.server { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
+  (* A task it does not own is one it reviews: the review tools only. *)
+  let review =
+    match C.task t.client t.config.project task with Ok v -> not (Handle.equal v.task.owner t.me.handle) | Error _ -> false
+  in
+  Tools.server ~review { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
 
 let register_mcp t task = Hashtbl.replace t.mcp_servers (acp_server_id task) (toolset t task)
 
@@ -610,6 +614,13 @@ let start_session t task ~acks =
     review, and this principal owes a verdict on it. Its sandbox holds the
     reviewed branch, checked out as review/<task>. *)
 let start_review_session t task ~acks =
+  if t.config.sandboxes = None then begin
+    (* Reviews need a sandbox holding the reviewed branch: not the
+       reviewer's own worktree. *)
+    t.log (Printf.sprintf "%s: a review is asked of this agent, which reviews only in sandboxes" (Id.to_string task));
+    ack t acks
+  end
+  else
   match errors t "task" (C.task t.client t.config.project task) with
   | Some v when Handle.Set.mem t.me.handle (Task.awaiting_review v.task) && not (Hashtbl.mem t.sessions task) -> (
       match (workdir t task, t.link_for task) with
@@ -1692,7 +1703,29 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           | Error e -> log (Format.asprintf "%s: completing after the merge: %a" ids C.pp_error e)
         in
         let approved = v.task.status = Task.In_review && Task.approved v.task in
+        (* Only the task's own pull request, at the head this host pushed
+           (field [export]): the [pr] field is no proof (84jyqfmf §2.1). *)
+        let own_branch = ch.branch = "coalesce/" ^ ids in
+        let reviewed_head =
+          match field "export" with
+          | Some h when String.length h >= 7 -> String.starts_with ~prefix:h ch.head
+          | _ -> false
+        in
+        let refuse key why =
+          if field "pr_outcome" <> Some key then begin
+            mark key;
+            note (Printf.sprintf "**Not merged:** %s (%s)." why ch.url);
+            log (Printf.sprintf "%s: not merged: %s" ids why)
+          end
+        in
+        if not own_branch then
+          refuse "wrong-branch"
+            (Printf.sprintf "the pull request in the field `pr` is for branch %s, not this task's coalesce/%s" ch.branch ids)
+        else
         match ch.state with
+        | F.Open when approved && not reviewed_head ->
+            refuse ("moved-" ^ string_of_int v.task.round)
+              "its branch's head is not the work that was pushed for review: submit it again"
         | F.Open when approved -> (
             let title = Printf.sprintf "%s (%s)" v.task.title ids in
             let message = Printf.sprintf "Coalesce-Task: %s\nPull request: %s" ids ch.url in

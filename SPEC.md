@@ -180,7 +180,17 @@ A task with `reviewers` is done only once they all approve its work:
   with a pull request (field `pr`, §10.4) then waits for its merge: its
   owner (the agent host) completes it once merged (O7 from `in_review` with
   every approval).
-- **Withdrawing:** the owner's `start` (O5) takes it back to `in_progress`.
+- **Withdrawing:** the owner's `start` (O5) takes it back to `in_progress`,
+  ending the round (its verdicts, and a forced submission's force).
+- **The owner is never a reviewer** of its own task, even when listed (e.g.
+  the project's reviewers copied to a task one of them owns): it is not
+  counted, and gives no verdict. A task whose only listed reviewer is its
+  owner has none.
+- **Once in review,** `complete` is refused until every reviewer approves:
+  withdraw it to change it and submit it again (a new round). An agent
+  retrying `complete` cannot erase the verdicts given.
+- **A forced submission** (unsatisfied prerequisites, with a reason) keeps
+  its `forced_over` and reason through the review, to the completion.
 - `in_review` is not terminal: dependents keep waiting.
 
 ### 3.4 Effective prerequisites and readiness
@@ -256,7 +266,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O5b claim**(id, steal?) | Leaf, status `todo` or `in_progress`. Actor is a project member. If the task is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := actor` and status `in_progress`, in one revision: `take` then `start` as a single operation. Readiness is not required. A no-op if the actor already has it in progress. Of several concurrent claims of a `todo` task, exactly one succeeds; the others fail with `steal_required` (§8.2). |
 | **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, for example after a dispatched command failed (§10.3), so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
-| **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force`. `force` requires `reason`. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`, and with `force` records the unsatisfied prerequisites in `forced_over`. Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2). |
+| **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both. |
 | **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `pr` field. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
@@ -1595,7 +1605,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - Its **review session** (on `review_requested`, or as soon as the
     sandbox runs) is told what to review and how (the task's acceptance
     criteria, the diff against the base branch; not to change the code),
-    with the coalesce tools scoped to the task. Its session is not recorded
+    with only the read tools, `post` and `review` (nothing that changes
+    the task). Reviews need sandboxes: a host without them only logs that
+    one was asked. Its session is not recorded
     on the task, which is someone else's, nor is the sandbox's state. It
     closes once the verdict is given.
   - The agent's verdict, given with `review`, is also posted on the task's
@@ -1604,7 +1616,12 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     does not mirror the bot's own comments back.
   - A task's owner gives no verdict on its own task (O13).
 
-- **Merging** (5znzzjq8). On each look at a pull request:
+- **Merging** (5znzzjq8). Only a pull request whose branch is the task's
+  own (`coalesce/<task>`) is acted on, and merged only at the head this
+  host pushed (field `export`): otherwise a note says why, once. The host's
+  fields (`pr`, `pr_outcome`, `export`, `export_round`, `acp.session`,
+  `sandbox`, `sandbox.problems`, `refused`) are refused to the agent's
+  `edit` tool. On each look at a pull request:
   - **open, its task in review with every reviewer approving:** the host
     squash-merges it (one commit on the base branch, titled with the
     task's title and id, its message naming the task and the pull request;

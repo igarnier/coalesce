@@ -261,6 +261,54 @@ let test_review () =
          | _ -> false)
        events)
 
+(* The review fixes of 84jyqfmf (§1.2, §1.3, §1.4). *)
+let test_review_rules () =
+  let reviewers name l =
+    Op.Edit { task = id name; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list l) } }
+  in
+  let complete ?(force = false) ?reason name = Op.Complete { task = id name; force; reason } in
+  let review ?(approve = true) name = Op.Review { task = id name; approve } in
+  (* §1.2: the owner listed among its reviewers is not counted. *)
+  let st = build [ create ~owner:ilias "a"; reviewers "a" [ ilias; bob ]; create ~owner:ilias "b"; reviewers "b" [ ilias ] ] in
+  let st = apply st (complete "a") in
+  check_status st "a" In_review;
+  check_status (apply ~actor:bob st (review "a")) "a" Done;
+  check_status (apply st (complete "b")) "b" Done;
+  (* §1.4: complete again while in review: refused, the verdicts kept. *)
+  let st = build [ create ~owner:agent "c"; reviewers "c" [ ilias; bob ] ] in
+  let st = apply ~actor:ilias (apply ~actor:agent st (complete "c")) (review "c") in
+  (match expect_error ~actor:agent st (complete "c") with
+  | Op.Precondition _ -> ()
+  | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
+  Alcotest.(check int) "verdict kept" 1 (List.length (State.get st (id "c")).verdicts);
+  (* Withdrawn, then submitted again: a new round. *)
+  let again = apply ~actor:agent (apply ~actor:agent st (Op.Start (id "c"))) (complete "c") in
+  Alcotest.(check int) "round 2, no verdict" 0 (List.length (State.get again (id "c")).verdicts);
+  (* §1.3: a forced submission keeps its force and reason to the end. *)
+  let st = build [ create "p"; create ~owner:agent ~deps:[ "p" ] "d"; reviewers "d" [ ilias ] ] in
+  let st = apply ~actor:agent st (complete ~force:true ~reason:"urgent" "d") in
+  check_status st "d" In_review;
+  assert_valid st;
+  let done_ = apply st (review "d") in
+  check_status done_ "d" Done;
+  let d = State.get done_ (id "d") in
+  Alcotest.(check bool) "forced over p" true (Id.Set.mem (id "p") d.forced_over);
+  Alcotest.(check (option string)) "its reason" (Some "urgent") d.close_reason;
+  assert_valid done_;
+  (* With a pull request: approved, then completed by its owner without
+     force (after the merge). *)
+  let pr = Op.Edit { task = id "d"; patch = { Op.empty_patch with set_fields = [ ("pr", "https://x/pull/1") ] } } in
+  let st2 = apply st pr |> fun st -> apply st (review "d") in
+  check_status st2 "d" In_review;
+  let merged = apply ~actor:agent st2 (complete "d") in
+  check_status merged "d" Done;
+  Alcotest.(check (option string)) "still its reason" (Some "urgent") (State.get merged (id "d")).close_reason;
+  assert_valid merged;
+  (* Withdrawing ends the round, force and all. *)
+  let w = apply ~actor:agent st (Op.Start (id "d")) in
+  Alcotest.(check bool) "force gone" true (Id.Set.is_empty (State.get w (id "d")).forced_over);
+  assert_valid w
+
 let test_claim () =
   let claim ?(steal = false) name = Op.Claim { task = id name; steal } in
   let owner st name = Handle.to_string (State.get st (id name)).owner in
@@ -743,6 +791,7 @@ let () =
           Alcotest.test_case "ownership" `Quick test_ownership;
           Alcotest.test_case "claim" `Quick test_claim;
           Alcotest.test_case "review" `Quick test_review;
+          Alcotest.test_case "review rules (84jyqfmf)" `Quick test_review_rules;
           Alcotest.test_case "cancel subtree" `Quick test_cancel_subtree;
           Alcotest.test_case "move and delete" `Quick test_move_and_delete;
           Alcotest.test_case "no-op" `Quick test_noop ] );

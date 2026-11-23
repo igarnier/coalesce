@@ -199,6 +199,13 @@ let test_more_tools () =
   Alcotest.(check (option string)) "field unset" None (Task.String_map.find_opt "size" (view walls).task.fields);
   expect_error "edit" (Printf.sprintf {|{"task":"%s","links":["nowhere"]}|} (s walls)) "REL:TARGET";
   expect_error "edit" (Printf.sprintf {|{"task":"%s","set_fields":["=x"]}|} (s walls)) "KEY=VALUE";
+  (* The host's fields are not the agent's (84jyqfmf §2.1). *)
+  expect_error "edit" (Printf.sprintf {|{"task":"%s","set_fields":["pr=https://x/pull/9"]}|} (s walls)) "agent host's field";
+  expect_error "edit" (Printf.sprintf {|{"task":"%s","unset_fields":["export"]}|} (s walls)) "agent host's field";
+  (* A review session's tools (§2.4): read, post, review; nothing else. *)
+  Alcotest.(check (list string)) "review tools"
+    [ "review"; "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]
+    (List.map (fun (t : Mcp.tool) -> t.name) (Tools.server ~review:true cfg).tools);
   (* cancel: below the session's task, with a reason; not its own task. *)
   ignore (expect_ok "cancel" (Printf.sprintf {|{"task":"%s","reason":"A tarp will do."}|} (s roof)));
   Alcotest.(check string) "cancelled" "cancelled" (Eff.to_string (view roof).effective_status);

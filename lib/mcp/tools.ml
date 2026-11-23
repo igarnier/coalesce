@@ -166,6 +166,14 @@ let task_prop = ("task", prop "Task id or unique prefix (at least 4 characters);
 
 let max_artifact = 1024 * 1024
 
+(** The fields the agent host keeps on a task (SPEC §10.4): its record,
+    which its agent must not forge. *)
+let host_fields = [ "pr"; "pr_outcome"; "export"; "export_round"; "acp.session"; "sandbox"; "sandbox.problems"; "refused" ]
+
+(** What a review session may use (SPEC §10.4, Reviews): read, say, and give
+    its verdict; nothing that changes the task it reviews. *)
+let review_tools = [ "context"; "list"; "get_artifact"; "list_artifacts"; "project_log"; "post"; "review" ]
+
 let surface cfg : Mcp.tool list Operations.offer Operations.t =
   let tool name description ?required props call =
     {
@@ -440,6 +448,11 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
               | _ -> refuse "set_fields: %s is not KEY=VALUE" kv)
             (strings args "set_fields")
         in
+        (* The agent host's own record of the task: not the agent's to
+           write (84jyqfmf §2.1; the server's side: §3.1). *)
+        List.iter
+          (fun k -> if List.mem k host_fields then refuse "%s is the agent host's field, not yours to change" k)
+          (List.map fst set_fields @ strings args "unset_fields");
         let watchers =
           if not (given "watchers") then None
           else
@@ -684,8 +697,12 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
     presence_read = Withheld "the host's own business";
   }
 
-(** The tools, in the order of the operations. *)
-let tools cfg = List.concat (Operations.offered (surface cfg))
+(** The tools, in the order of the operations; for a review session, only
+    {!review_tools}. *)
+let tools ?(review = false) cfg =
+  List.filter
+    (fun (t : Mcp.tool) -> (not review) || List.mem t.name review_tools)
+    (List.concat (Operations.offered (surface cfg)))
 
 (** What the client tells its model about these tools (MCP server
     instructions): above all, that a task mentioned to a person is a link
@@ -706,4 +723,4 @@ let instructions cfg =
     (C.task_url cfg.client cfg.project example |> fun u -> String.sub u 0 (String.length u - 8) ^ "<id>")
     (link cfg example)
 
-let server ?(name = "coalesce") cfg = Mcp.make ~instructions:(instructions cfg) ~name ~version:"1" (tools cfg)
+let server ?(name = "coalesce") ?review cfg = Mcp.make ~instructions:(instructions cfg) ~name ~version:"1" (tools ?review cfg)

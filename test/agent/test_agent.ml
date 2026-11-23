@@ -1296,12 +1296,21 @@ let test_host_merging () =
     ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("pr", ch.url) ] }));
     let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
     ignore
-      (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round) ] }));
+      (ok
+         (C.edit_task bob_c "demo" a
+            { Op.empty_patch with set_fields = [ ("export_round", string_of_int v.task.round); ("export", ch.head) ] }));
     (a, ch.number)
   in
   let merged, _ = submitted "Paint the shed" in
   let closed, n_closed = submitted "Paint the fence" in
   let by_hand, n_hand = submitted "Paint the door" in
+  (* §2.1: a pull request that is not the task's, or whose head moved after
+     the work was pushed, is not merged. *)
+  let foreign, _ = submitted "Paint the gate" in
+  let other = Result.get_ok (forge.open_change ~branch:"feature/other" ~base:"main" ~title:"Other" ~body:"") in
+  ignore (ok (C.edit_task admin "demo" foreign { Op.empty_patch with set_fields = [ ("pr", other.url) ] }));
+  let moved, n_moved = submitted "Paint the roof" in
+  (List.find (fun (p : Fake_github.pull) -> p.number = n_moved) github.pulls).head <- "unreviewed-commit";
   let base, _, _ = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
   Eio.Switch.run @@ fun sw ->
@@ -1347,6 +1356,12 @@ let test_host_merging () =
   ignore (ok (C.review admin "demo" by_hand ~approve:true ()));
   eventually "done once approved" (fun () -> status admin by_hand = "done");
   Alcotest.(check int) "not merged again" 1 (List.length github.merges);
+  ignore (ok (C.review admin "demo" foreign ~approve:true ()));
+  ignore (ok (C.review admin "demo" moved ~approve:true ()));
+  eventually "another branch's pull request: not merged" (fun () -> entries_with admin foreign ~sub:"**Not merged:**" <> []);
+  eventually "a moved head: not merged" (fun () -> entries_with admin moved ~sub:"not the work that was pushed" <> []);
+  Alcotest.(check int) "neither merged" 1 (List.length github.merges);
+  Alcotest.(check string) "still in review" "in_review" (status admin moved);
   Eio.Promise.resolve stopper ()
 
 (* Reviews by an agent (SPEC §10.4, Reviews; 7hdvh66n): rev, an agent

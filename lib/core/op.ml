@@ -219,13 +219,14 @@ let close ctx = Some { Task.at = ctx.now; by = ctx.actor }
     every one left approving (and no pull request to merge), done. *)
 let review_settled ctx (t : Task.t) =
   if t.status <> In_review then t
-  else if Handle.Set.is_empty t.reviewers then { t with status = In_progress; verdicts = [] }
+  else if Handle.Set.is_empty (Task.effective_reviewers t) then
+    { t with status = In_progress; verdicts = []; forced_over = Id.Set.empty; close_reason = None }
   else
     let t =
       { t with verdicts = List.filter (fun (v : Task.verdict) -> Handle.Set.mem v.reviewer t.reviewers) t.verdicts }
     in
-    if Task.approved t && not (Task.String_map.mem "pr" t.fields) then
-      { t with status = Done; closed = close ctx; close_reason = None }
+    (* Its close reason, if any, is the forced submission's. *)
+    if Task.approved t && not (Task.String_map.mem "pr" t.fields) then { t with status = Done; closed = close ctx }
     else t
 
 let apply_patch (t : Task.t) (p : patch) : Task.t =
@@ -315,13 +316,16 @@ let run ctx st op =
   | Start id ->
       let* t = get st id in
       let* () = check_leaf st t in
-      (* From todo; or, its owner withdrawing it from review. *)
+      (* From todo; or, its owner withdrawing it from review (the round
+         ends: its verdicts, and its forced submission, with it). *)
       let* () =
         if t.status = Todo || t.status = In_review then Ok ()
         else precondition id ("cannot start a task that is " ^ Task.status_to_string t.status)
       in
       let* () = check_owner ctx t in
-      Ok (put tx { t with status = In_progress })
+      if t.status = In_review then
+        Ok (put tx { t with status = In_progress; verdicts = []; forced_over = Id.Set.empty; close_reason = None })
+      else Ok (put tx { t with status = In_progress })
   | Release id ->
       let* t = get st id in
       let* () = check_leaf st t in
@@ -369,31 +373,36 @@ let run ctx st op =
       let unsatisfied =
         List.filter (fun (_, s) -> s <> State.Prereq.Satisfied) (State.prereqs st task)
       in
-      let* () =
+      let check_force () =
         match (unsatisfied, force) with
         | [], _ -> Ok ()
         | _ :: _, false -> Error (Not_ready { task; unsatisfied })
         | _ :: _, true -> check_reason task "forced completion" (Option.value reason ~default:"")
       in
-      let forced_over = Id.Set.of_list (List.map fst unsatisfied) in
-      let done_ () =
-        Ok
-          (put tx
-             {
-               t with
-               status = Done;
-               closed = close ctx;
-               close_reason = Option.map Text.normalize_body reason;
-               forced_over;
-             })
+      (* Forced: the unsatisfied prerequisites, and the reason (only then). *)
+      let forced () =
+        let over = Id.Set.of_list (List.map fst unsatisfied) in
+        (over, if Id.Set.is_empty over then None else Option.map Text.normalize_body reason)
       in
-      if Handle.Set.is_empty t.reviewers then done_ ()
-      else if t.status = In_review && Task.approved t then done_ ()
+      if t.status = In_review then
+        if not (Task.approved t) then
+          precondition task "already in review: withdraw it (start) to change it and submit it again"
+        else if not (Id.Set.is_empty t.forced_over) then
+          (* Forced when submitted: the force and its reason stand. *)
+          Ok (put tx { t with status = Done; closed = close ctx })
+        else
+          let* () = check_force () in
+          let forced_over, close_reason = forced () in
+          Ok (put tx { t with status = Done; closed = close ctx; forced_over; close_reason })
       else
-        (* Submitted for review: a new round, earlier verdicts cleared. *)
-        (* Forced prerequisites are recorded at the final completion (with
-           its reason), not at each submission. *)
-        Ok (put tx { t with status = In_review; verdicts = []; round = t.round + 1 })
+        let* () = check_force () in
+        let forced_over, close_reason = forced () in
+        if Handle.Set.is_empty (Task.effective_reviewers t) then
+          Ok (put tx { t with status = Done; closed = close ctx; close_reason; forced_over })
+        else
+          (* Submitted for review: a new round, earlier verdicts cleared; a
+             forced submission keeps its force and reason to the end. *)
+          Ok (put tx { t with status = In_review; verdicts = []; round = t.round + 1; forced_over; close_reason })
   | Review { task; approve } ->
       let* t = get st task in
       let* () = check_leaf st t in
@@ -416,8 +425,9 @@ let run ctx st op =
       if not approve then Ok (put tx { t with status = In_progress })
       else if Task.approved t && not (Task.String_map.mem "pr" t.fields) then
         (* The last approval completes it, unless a pull request is still to
-           be merged (its host completes it then). *)
-        Ok (put tx { t with status = Done; closed = close ctx; close_reason = None })
+           be merged (its host completes it then); its close reason, if any,
+           is its forced submission's. *)
+        Ok (put tx { t with status = Done; closed = close ctx })
       else Ok (put tx t)
   | Reopen { task; reason } ->
       let* t = get st task in

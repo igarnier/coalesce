@@ -109,15 +109,21 @@ type t = {
   round : int;  (** submissions for review so far *)
 }
 
+(** The reviewers whose approval it needs: never its owner (SPEC §3.2), who
+    does not review its own work, even when listed (e.g. the project's
+    reviewers, copied to a task one of them owns). *)
+let effective_reviewers t = Handle.Set.remove t.owner t.reviewers
+
 (** Every reviewer approves in the current round. *)
 let approved t =
-  (not (Handle.Set.is_empty t.reviewers))
-  && Handle.Set.for_all (fun h -> List.exists (fun v -> Handle.equal v.reviewer h && v.approve) t.verdicts) t.reviewers
+  let rs = effective_reviewers t in
+  (not (Handle.Set.is_empty rs))
+  && Handle.Set.for_all (fun h -> List.exists (fun v -> Handle.equal v.reviewer h && v.approve) t.verdicts) rs
 
 (** The reviewers who have no verdict in the current round. *)
 let awaiting_review t =
   if t.status <> In_review then Handle.Set.empty
-  else Handle.Set.filter (fun h -> not (List.exists (fun v -> Handle.equal v.reviewer h) t.verdicts)) t.reviewers
+  else Handle.Set.filter (fun h -> not (List.exists (fun v -> Handle.equal v.reviewer h) t.verdicts)) (effective_reviewers t)
 
 let make ~id ~title ~description ~owner ~created_at ~created_by ?parent
     ?(depends_on = Id.Set.empty) ?(status = Todo) ?(priority = default_priority)
