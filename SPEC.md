@@ -241,7 +241,7 @@ linear in the number of tasks plus the number of edges.
 The store must satisfy these at every revision. Writes that would break them
 are rejected (§8.4).
 
-- **I1** — Every task has the required fields, well-formed per §3.1.
+- **I1** — Every task has the required fields, well-formed per §3.1. Every text is valid UTF-8 (description, acceptance, close reason, field values, link targets), and an open question's choices follow §5.1.
 - **I2** — Every `parent` and `depends_on` reference resolves to an existing task in the same project. No task depends on itself.
 - **I3** — The parent relation is acyclic, so the tasks form a forest.
 - **I4** — The constraint graph (§3.5) is acyclic. Consequence: a dependency between a task and one of its ancestors or descendants is always rejected. The server reports this case with its own error code, `dep_ancestry`.
@@ -249,6 +249,8 @@ are rejected (§8.4).
 - **I6** — Every task below a task stored `cancelled` is effectively terminal (`done` or `cancelled`, §3.3).
 - **I7** — `closed_at` and `closed_by` are present exactly when the stored status is `done` or `cancelled`.
 - **I8** — Every stored-`cancelled` task has a `close_reason`. So does every task with a non-empty `forced_over`.
+- **I9** — Review state (§3.2): `round` is never negative. A task `in_review` has reviewers other than its owner and has been submitted (`round` ≥ 1), and its verdicts are by its reviewers. No reviewer has two verdicts.
+- **I10** — `cancelled_via` is set only on a stored-`cancelled` task. It names the ancestor whose cancellation cascaded, as it was then; the task may have moved since, or that ancestor been deleted.
 
 These conditions are allowed but reported as **warnings**:
 - **W1** — `owner`, a watcher, or `created_by` names a principal unknown to this server. This can happen when the store is imported.
@@ -524,7 +526,7 @@ on the store branch:
 ### 8.4 External changes
 - Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
 - Pushes must be fast-forward.
-- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I8 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Warnings (W1, W2) do not reject a push.
+- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected. Warnings (W1, W2) do not reject a push.
 - **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
 - **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
 - **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.

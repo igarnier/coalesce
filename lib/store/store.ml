@@ -213,10 +213,24 @@ let check_push git ~branch updates =
             (fun ((path, _), content) -> match Entry_file.parse content with Ok _ -> None | Error msg -> Some (path, msg))
             (List.combine entries (Git.cat_blobs git (List.map snd entries)))
         in
+        (* Entries are append-only (SPEC §7): a push adds entry files, and
+           never modifies or deletes one. *)
+        let rewritten () =
+          if is_zero_oid old_ then []
+          else
+            List.filter_map
+              (fun (d : Git.diff_entry) ->
+                match (Layout.classify d.path, d.change) with
+                | Entry _, Modified -> Some (Printf.sprintf "%s: entries are append-only: it cannot be modified" d.path)
+                | Entry _, Deleted -> Some (Printf.sprintf "%s: entries are append-only: it cannot be deleted" d.path)
+                | _ -> None)
+              (Git.diff_tree git old_ new_)
+        in
         match load_snapshot git new_ with
         | Error e -> [ e ]
         | Ok snap ->
-            List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) (snap.parse_errors @ entry_errors ())
+            rewritten ()
+            @ List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) (snap.parse_errors @ entry_errors ())
             @ List.map
                 (fun v ->
                   Format.asprintf "%s %s: %a" (Validate.invariant v) (Validate.code v) Validate.pp_violation v)

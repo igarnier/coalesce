@@ -12,6 +12,8 @@ type violation =
   | Live_under_cancelled of { task : Id.t; cancelled : Id.t }  (** I6 *)
   | Closure_mismatch of Id.t  (** I7 *)
   | Missing_close_reason of Id.t  (** I8 *)
+  | Review_state of { task : Id.t; reason : string }  (** I9 *)
+  | Bad_cancelled_via of { task : Id.t; via : Id.t }  (** I10 *)
 
 type warning =
   | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)
@@ -26,6 +28,8 @@ let invariant = function
   | Live_under_cancelled _ -> "I6"
   | Closure_mismatch _ -> "I7"
   | Missing_close_reason _ -> "I8"
+  | Review_state _ -> "I9"
+  | Bad_cancelled_via _ -> "I10"
 
 let code = function
   | Malformed _ -> "malformed"
@@ -39,6 +43,8 @@ let code = function
   | Live_under_cancelled _ -> "live_under_cancelled"
   | Closure_mismatch _ -> "closure_mismatch"
   | Missing_close_reason _ -> "missing_close_reason"
+  | Review_state _ -> "review_state"
+  | Bad_cancelled_via _ -> "bad_cancelled_via"
 
 let pp_ids = Format.pp_print_list ~pp_sep:(fun ppf () -> Format.pp_print_string ppf ", ") Id.pp
 
@@ -60,6 +66,8 @@ let pp_violation ppf v =
       f "%a is not terminal but its ancestor %a is cancelled" Id.pp task Id.pp cancelled
   | Closure_mismatch t -> f "%a: closed_at/closed_by must be set exactly when closed" Id.pp t
   | Missing_close_reason t -> f "%a: close_reason is required" Id.pp t
+  | Review_state { task; reason } -> f "%a: review: %s" Id.pp task reason
+  | Bad_cancelled_via { task; via } -> f "%a: cancelled via %a, but not cancelled" Id.pp task Id.pp via
 
 let pp_warning ppf = function
   | Unknown_principal { task; field; handle } ->
@@ -101,7 +109,41 @@ let check_fields (t : Task.t) =
        else None);
       (match t.close_reason with
       | Some r when Text.is_blank r -> bad "close_reason" "must not be empty when present"
+      | Some r when not (Text.is_valid_utf8 r) -> bad "close_reason" "invalid UTF-8"
       | _ -> None);
+      (match t.acceptance with
+      | Some a when not (Text.is_valid_utf8 a) -> bad "acceptance" "invalid UTF-8"
+      | _ -> None);
+      (match Task.String_map.fold (fun k v acc -> if Text.is_valid_utf8 v then acc else Some k) t.fields None with
+      | Some k -> bad "fields" (Printf.sprintf "value of %S: invalid UTF-8" k)
+      | None -> None);
+      (if List.exists (fun (l : Task.link) -> not (Text.is_valid_utf8 l.target)) t.links then bad "links" "invalid UTF-8"
+       else None);
+      (match t.waiting with
+      | Some w -> (
+          match Entry.check_choices Entry.Question w.choices with
+          | Error e -> bad "waiting" ("choices: " ^ e)
+          | Ok () -> None)
+      | None -> None);
+    ]
+
+(* I9: a task in review has reviewers other than its owner and has been
+   submitted (round >= 1); its verdicts are by its reviewers, one each;
+   the round count is never negative. *)
+let check_review (t : Task.t) =
+  let bad reason = Some (Review_state { task = t.id; reason }) in
+  let by = List.map (fun (v : Task.verdict) -> v.reviewer) t.verdicts in
+  List.filter_map Fun.id
+    [
+      (if t.round < 0 then bad "negative round" else None);
+      (if t.status = In_review && Handle.Set.is_empty (Task.effective_reviewers t) then
+         bad "in review without reviewers other than its owner"
+       else None);
+      (if t.status = In_review && t.round < 1 then bad "in review, never submitted (round 0)" else None);
+      (if t.status = In_review && List.exists (fun h -> not (Handle.Set.mem h t.reviewers)) by then
+         bad "a verdict by someone not among its reviewers"
+       else None);
+      (if List.length (List.sort_uniq Handle.compare by) <> List.length by then bad "two verdicts by one reviewer" else None);
     ]
 
 (* I3: parent cycles, linear time. *)
@@ -164,6 +206,13 @@ let violations ?(cycles = true) st =
   Id.Map.iter
     (fun id (t : Task.t) ->
       List.iter v (check_fields t);
+      List.iter v (check_review t);
+      (* I10: [cancelled_via] only on a cancelled task. (It names the
+         ancestor whose cancellation cascaded, as it was then: the task may
+         have moved since, or that ancestor been deleted.) *)
+      (match t.cancelled_via with
+      | Some via when t.status <> Cancelled -> v (Bad_cancelled_via { task = id; via })
+      | _ -> ());
       (match t.parent with
       | Some p when not (State.mem st p) -> v (Dangling_parent { task = id; parent = p })
       | _ -> ());

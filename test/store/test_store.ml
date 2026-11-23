@@ -298,7 +298,27 @@ let test_push_hook () =
   rejected store "delete" ~expect:[ "cannot be deleted" ] (push repo store "");
   (* The server's own writes do not go through the hook. *)
   let _ = apply store (Op.Start (id "bbbbbbbb")) in
-  ()
+  (* Entries are append-only (84jyqfmf §3.2): a push may not modify or
+     delete one. *)
+  let _ = ok (Store.post store ~actor:bob ~now (Entry.Task (id "bbbbbbbb")) Note "Said once.") in
+  let base = head store in
+  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (Store.git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  | 0, _, _ -> ()
+  | _, _, e -> Alcotest.failf "fetch: %s" e);
+  let entry =
+    List.find_map
+      (fun (e : Git.entry) -> match Layout.classify e.path with Entry _ -> Some e.path | _ -> None)
+      (Git.ls_tree (Store.git store) base)
+    |> Option.get
+  in
+  let c = commit_on repo ~parent:base [ (entry, Some "+++\nauthor = \"bob\"\n+++\nSaid otherwise.\n") ] in
+  rejected store "entry modified" ~expect:[ "append-only" ] (push repo store c);
+  let c = commit_on repo ~parent:base [ (entry, None) ] in
+  rejected store "entry deleted" ~expect:[ "append-only" ] (push repo store c);
+  (* I9: in review without reviewers. *)
+  let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
+  let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with status = In_review; round = 1 })) ] in
+  rejected store "in review without reviewers" ~expect:[ "I9 review_state" ] (push repo store c)
 
 (* Stores created without the hook get it when the server opens them. *)
 let test_hook_install () =

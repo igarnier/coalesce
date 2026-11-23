@@ -422,6 +422,25 @@ let test_validate_malformed () =
   let codes = List.map Validate.code vs in
   Alcotest.(check (list string)) "violations" [ "malformed"; "malformed"; "closure_mismatch" ] codes
 
+(* I9, I10 (84jyqfmf §3.2): review state and cancelled_via. *)
+let test_validate_review () =
+  let mk ?(status = Task.In_progress) ?(reviewers = []) ?(verdicts = []) ?(round = 0) ?cancelled_via i =
+    Task.make ~id:(id i) ~title:"t" ~description:"d" ~owner:ilias ~created_at:now ~created_by:ilias ~status
+      ~reviewers:(Handle.Set.of_list reviewers) ~verdicts ~round ?cancelled_via ()
+  in
+  let codes t = List.map Validate.code (fst (Validate.check (State.of_tasks [ t ]))) in
+  let verdict h = { Task.reviewer = h; approve = true; at = now } in
+  Alcotest.(check (list string)) "in review without reviewers" [ "review_state" ] (codes (mk "a" ~status:In_review ~round:1));
+  Alcotest.(check (list string)) "only its owner reviews" [ "review_state" ]
+    (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ ilias ]));
+  Alcotest.(check (list string)) "never submitted" [ "review_state" ] (codes (mk "a" ~status:In_review ~reviewers:[ bob ]));
+  Alcotest.(check (list string)) "a verdict by a stranger" [ "review_state" ]
+    (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict ilias ]));
+  Alcotest.(check (list string)) "two verdicts by one" [ "review_state" ]
+    (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob; verdict bob ]));
+  Alcotest.(check (list string)) "a sound review" [] (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob ]));
+  Alcotest.(check (list string)) "cancelled_via, not cancelled" [ "bad_cancelled_via" ] (codes (mk "a" ~cancelled_via:(id "b")))
+
 let test_w2 () =
   let st = build [ create "a"; create "b" ~deps:[ "a" ] ] in
   let st = apply st (Op.Complete { task = id "a"; force = false; reason = None }) in
@@ -809,7 +828,7 @@ let () =
           Alcotest.test_case "move and delete" `Quick test_move_and_delete;
           Alcotest.test_case "no-op" `Quick test_noop ] );
       ( "validation",
-        [ Alcotest.test_case "malformed" `Quick test_validate_malformed;
+        [ Alcotest.test_case "malformed" `Quick test_validate_malformed; Alcotest.test_case "review state, cancelled_via" `Quick test_validate_review;
           Alcotest.test_case "W2 after reopen" `Quick test_w2 ] );
       ( "events",
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
