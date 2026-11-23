@@ -724,13 +724,17 @@ let rec session_for t task =
 
 (* Whether this principal owes an answer on [task] (SPEC §10.4, Questions
    on others' tasks): not its own, open, its question waiting on it, and
-   no open task of its own above it (whose session answers instead). *)
+   no open task of its own above it with a session recorded (that session
+   answers instead; one never started would not). Sandbox.answering's
+   rule. *)
 let owes_answer t task =
   let me = t.me.handle in
   let rec under_own_open id =
     match errors t "task" (C.task t.client t.config.project id) with
     | Some v ->
-        (Handle.equal v.task.owner me && not (Eff.is_terminal v.effective_status))
+        (Handle.equal v.task.owner me
+        && (not (Eff.is_terminal v.effective_status))
+        && Task.String_map.mem Task.Host.acp_session v.task.fields)
         || (match v.task.parent with Some p -> under_own_open p | None -> false)
     | None -> false
   in

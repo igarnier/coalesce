@@ -454,13 +454,16 @@ let unexported_under ~me (views : Task_view.t Id.Map.t) root =
 (** The open workstreams: each root with its members (the root first). *)
 (* The questions it owes on others' tasks (SPEC §10.4, Questions on
    others' tasks): a task not its own, open, not under an open task of its
-   own (its own session there answers it), not one it reviews (the review
-   covers it), whose question waits on it. *)
+   own with a session recorded (that session answers it, live or resumed:
+   one never started would not), not one it reviews (the review covers
+   it), whose question waits on it. *)
 let answering ~me (views : Task_view.t Id.Map.t) =
   let reviews = reviewing ~me views in
   let rec under_own_open id =
     match Id.Map.find_opt id views with
-    | Some v -> (Handle.equal v.task.owner me && open_ v) || (match v.task.parent with Some p -> under_own_open p | None -> false)
+    | Some v ->
+        (Handle.equal v.task.owner me && open_ v && Task.String_map.mem Task.Host.acp_session v.task.fields)
+        || (match v.task.parent with Some p -> under_own_open p | None -> false)
     | None -> false
   in
   Id.Map.fold

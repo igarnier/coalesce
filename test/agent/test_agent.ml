@@ -1880,7 +1880,7 @@ let test_dispatch () =
 (* The questions an agent owes on others' tasks (Sandbox.answering,
    7rda5b1p), as the host sees them. *)
 let test_answering () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:_ ->
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   let views () =
     List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks admin "demo" C.no_filter))
   in
@@ -1888,18 +1888,27 @@ let test_answering () =
   (* ilias's task, asked of bob: owed. *)
   let theirs = create admin "Paint the shed" in
   ask theirs;
-  (* A task under bob's own open task, not his: his session there answers. *)
+  (* A task under bob's own open task with a session, not his: that
+     session answers. *)
   let own = create admin "Build the shed" ~owner:bob in
+  ignore (ok (C.edit_task bob_c "demo" own { Op.empty_patch with set_fields = [ (Task.Host.acp_session, "s-1") ] }));
   let below = create admin "Order the wood" ~parent:own in
   ask below;
+  (* Under bob's own task never started (no session): nobody of his would
+     answer, so it is owed. *)
+  let idle = create admin "Paint the fence" ~owner:bob in
+  let under_idle = create admin "Buy the paint" ~parent:idle in
+  ask under_idle;
   (* bob's own task: his own session's. *)
   let mine = create admin "Fix the gate" ~owner:bob in
   ask mine;
   let owed = Coalesce_agent.Sandbox.answering ~me:bob (views ()) in
-  Alcotest.(check (list string)) "owed: the other's task only" [ Id.to_string theirs ] (List.map Id.to_string owed);
+  Alcotest.(check (list string)) "owed: the other's task, and the one under a task never started"
+    (List.sort compare [ Id.to_string theirs; Id.to_string under_idle ])
+    (List.sort compare (List.map Id.to_string owed));
   (* Closed by its asker: owed no more. *)
   ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task theirs) Message "Never mind."));
-  Alcotest.(check (list string)) "closed, owed no more" []
+  Alcotest.(check (list string)) "closed, owed no more" [ Id.to_string under_idle ]
     (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~me:bob (views ())))
 
 (* The own-tool rule (Permissions.own_tool), case by case. *)
