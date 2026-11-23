@@ -82,42 +82,7 @@ let handle_v1 t (req : request) ~via caller rest =
       Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
   | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> Project_api.handle t req caller pid rest)
-  | `GET, [ "inbox" ] ->
-      let project = query req "project" in
-      let wait =
-        match query req "wait" with
-        | None -> 0.
-        | Some s -> (
-            match float_of_string_opt s with
-            | Some w when w >= 0. -> Float.min w 300.
-            | _ -> fail (Api_error.bad_request ~field:"wait" "wait must be a number of seconds"))
-      in
-      let deadline = Unix.gettimeofday () +. wait in
-      let rec loop () =
-        let l = Notifier.list ?project t.notifier caller.handle in
-        let remaining = deadline -. Unix.gettimeofday () in
-        if l <> [] || remaining <= 0. then l
-        else begin
-          t.timeout remaining (fun () -> Eio.Condition.await_no_mutex (Notifier.changed t.notifier));
-          loop ()
-        end
-      in
-      json (J.list Notification.to_json (loop ()))
-  | `POST, [ "inbox"; "ack" ] ->
-      let which =
-        decode_body req (fun j ->
-            if J.default "all" J.get_bool false j then `All else `Ids (J.list_field "ids" J.get_string j))
-      in
-      json (J.obj J.[ "acked" @: int (Notifier.ack t.notifier caller.handle which) ])
-  | `GET, [ "presence" ] ->
-      let now = Unix.gettimeofday () in
-      json
-        (J.list Presence.to_json
-           (List.map
-              (fun (handle, (l : Lease.lease)) ->
-                let online = Lease.online l ~now in
-                { Presence.handle; online; host = l.host; since = l.since; last_seen = l.renewed; offers = (if online then l.offers else None) })
-              (List.sort (fun (a, _) (b, _) -> Handle.compare a b) (Lease.bindings t.leases))))
+  | _, ("inbox" | "presence") :: _ -> Inbox_api.handle t req caller rest
   | _, "principals" :: _ -> Principals_api.handle t req ~via caller rest
   | _, "profiles" :: _ -> Profiles_api.handle t req caller rest
   | _ -> error_response (Api_error.not_found "no such endpoint")
