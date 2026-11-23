@@ -839,7 +839,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects/{p}` | viewer | | `{id, name, role, revision, problems: [string], repository?: {kind, url, branch}}` |
 | `PATCH /api/v1/projects/{p}` | admin | `{repository: {kind, url, branch} \| null}` (`null` removes it; §7) | the project, as for `GET` |
 | `GET /api/v1/projects/{p}/members` | viewer | | `[Member]` |
-| `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role}` | Member |
+| `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role, reassign_to?}` | Member |
 | `DELETE /api/v1/projects/{p}/members/{h}[?reassign_to=K]` | admin | | `{}` |
 | **Tasks** | | | |
 | `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question it has the turn in) | `[Task]`, sorted by priority then id |
