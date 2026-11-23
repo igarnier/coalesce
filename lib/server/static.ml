@@ -27,11 +27,32 @@ let matches etag = function
     the page with the URL fragment, so the server needs no fallback. Assets
     carry an ETag and must be revalidated (no-cache), so a new server
     version is picked up on the next load. *)
+(* The UI's Content-Security-Policy (s958jbcb): its script, its API and its
+   event stream from this server only, no inline script, no framing, no
+   plugins; inline styles allowed (the page's own <style>, and style
+   attributes the UI sets, e.g. a markdown table's alignment). Agent-written
+   text is rendered as text nodes; this is the second line. *)
+let csp =
+  String.concat "; "
+    [
+      "default-src 'self'";
+      "script-src 'self'";
+      "style-src 'self' 'unsafe-inline'";
+      "img-src 'self' data:";
+      "connect-src 'self'";
+      "object-src 'none'";
+      "base-uri 'none'";
+      "form-action 'self'";
+      "frame-ancestors 'none'";
+    ]
+
 let serve ~(meth : Http.Method.t) ~header path =
   match List.assoc_opt path routes with
   | None -> text 404 "Not found"
   | Some _ when meth <> `GET -> (405, [ ("allow", "GET"); ("content-type", "text/plain; charset=utf-8") ], "Method not allowed\n")
   | Some a ->
-      let headers = [ ("etag", a.etag); ("cache-control", "no-cache"); ("x-content-type-options", "nosniff") ] in
+      let headers =
+        [ ("etag", a.etag); ("cache-control", "no-cache"); ("x-content-type-options", "nosniff"); ("content-security-policy", csp) ]
+      in
       if matches a.etag (header "if-none-match") then (304, headers, "")
       else (200, ("content-type", a.content_type) :: headers, a.body)

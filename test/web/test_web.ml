@@ -1159,6 +1159,12 @@ let test_markdown () =
     {|<p><a href="https://x.org/a" rel="noopener noreferrer" target="_blank">site</a> and <a href="https://y.org/b" rel="noopener noreferrer" target="_blank">https://y.org/b</a>.</p>|}
     "[site](https://x.org/a) and https://y.org/b.";
   check "unsafe link stays text" "<p>[x](javascript:alert(1))</p>" "[x](javascript:alert(1))";
+  (* Unmatched delimiters, many of them: rendered in about linear time
+     (each used to scan to the end of the text: s958jbcb). *)
+  let long = String.concat "" (List.init 40_000 (fun _ -> "[*_`")) ^ "](x" in
+  let t0 = Unix.gettimeofday () in
+  ignore (md long);
+  Alcotest.(check bool) "unmatched delimiters, fast" true (Unix.gettimeofday () -. t0 < 2.0);
   (* A bare URL's _ and * are its own, not emphasis (84jyqfmf §5). *)
   check "a bare URL taken whole"
     {|<p>see <a href="https://x.org/a_b_c/*d*" rel="noopener noreferrer" target="_blank">https://x.org/a_b_c/*d*</a> and <em>this</em></p>|}

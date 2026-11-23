@@ -58,6 +58,34 @@ let find s from delim =
   let rec go i = if i + d > n then None else if String.sub s i d = delim then Some i else go (i + 1) in
   go from
 
+(* [find] for one text, in O(log n) a query: each delimiter's positions are
+   listed once (O(n)), then searched. Otherwise every unmatched delimiter
+   scanned to the end of the text, and a long entry of them (anyone who may
+   post can write one) froze the task page for whoever opened it: quadratic
+   (s958jbcb). *)
+let finder s =
+  let n = String.length s in
+  let positions = Hashtbl.create 4 in
+  let occurrences delim =
+    match Hashtbl.find_opt positions delim with
+    | Some a -> a
+    | None ->
+        let d = String.length delim in
+        let l = ref [] in
+        for i = n - d downto 0 do
+          if String.unsafe_get s i = delim.[0] && String.sub s i d = delim then l := i :: !l
+        done;
+        let a = Array.of_list !l in
+        Hashtbl.replace positions delim a;
+        a
+  in
+  fun from delim ->
+    let a = occurrences delim in
+    (* The first position >= from. *)
+    let rec search lo hi = if lo >= hi then lo else let mid = (lo + hi) / 2 in if a.(mid) < from then search (mid + 1) hi else search lo mid in
+    let k = search 0 (Array.length a) in
+    if k < Array.length a then Some a.(k) else None
+
 let is_space c = c = ' ' || c = '\t' || c = '\n'
 
 (* Where a bare URL starting at [i] ends (as [with_urls] reads it, before
@@ -79,6 +107,8 @@ let bare_url_end s i =
 
 let rec inline ~text s =
   let n = String.length s in
+  let find_in = finder s in
+  let find _ from delim = find_in from delim in
   let buf = Buffer.create n in
   let out = ref [] in
   let flush () =
@@ -135,7 +165,7 @@ let rec inline ~text s =
               go (i + 1))
       | '[' -> (
           match find s (i + 1) "](" with
-          | Some j when not (String.contains (String.sub s i (j - i)) '\n') -> (
+          | Some j when (match find s i "\n" with Some k -> k > j | None -> true) -> (
               match find s (j + 2) ")" with
               | Some k ->
                   let label = String.sub s (i + 1) (j - i - 1) and url = String.sub s (j + 2) (k - j - 2) in
