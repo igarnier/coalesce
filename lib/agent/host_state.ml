@@ -17,7 +17,7 @@ type agent_state = {
           with this id is the same one, sent again *)
   tools_name : string option;
       (** the name the session knows the coalesce tools' server by
-          ([session_tools]): a session still live in its agent after a
+          (the session's [tools]): a session still live in its agent after a
           restart of the host keeps it *)
 }
 

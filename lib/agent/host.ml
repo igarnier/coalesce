@@ -44,7 +44,7 @@ type agent_state = Host_state.agent_state = {
           with this id is the same one, sent again *)
   tools_name : string option;
       (** the name the session knows the coalesce tools' server by
-          ([session_tools]): a session still live in its agent after a
+          (the session's [tools]): a session still live in its agent after a
           restart of the host keeps it *)
 }
 
@@ -94,6 +94,7 @@ type session = Sessions.session = private {
   sid : string;
   link : link;
   kind : kind;
+  tools : (string * Coalesce_mcp.Mcp.t) option;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
@@ -139,13 +140,6 @@ type t = {
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
-  session_tools : (Id.t, string * Coalesce_mcp.Mcp.t) Hashtbl.t;
-      (** by task: the name its session knows the coalesce tools' server
-          by, new at each session/new, load and resume (coalesce_<random>),
-          and that server. Its tools, mcp__<name>__<tool>, cannot be named
-          by a server of the agent's own configuration: not one written
-          before (a repository's .mcp.json), nor one an agent plants for a
-          later session, always a session behind (84jyqfmf §2.2) *)
   log : string -> unit;
 }
 
@@ -278,7 +272,6 @@ let forget_session t s =
   (* What is kept by task (its tools, its saved state) is that session's
      only if it was the one registered. *)
   if Sessions.remove t.sessions s then begin
-    Hashtbl.remove t.session_tools s.task;
     Host_state.set t.state s.task (fun _ -> None)
   end;
   (* Its sandbox may go now. *)
@@ -429,12 +422,12 @@ let apply_model t s =
       | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: choosing model %s: %s" (Id.to_string s.task) want message))
   | _ -> ()
 
-let register ?(kind = Own) t link task sid ~transcript =
-  let s = Sessions.make_session ~task ~sid ~link ~kind ~transcript in
+let register ?(kind = Own) ?tools t link task sid ~transcript =
+  let s = Sessions.make_session ~task ~sid ~link ~kind ~tools ~transcript in
   Sessions.add t.sessions s;
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
-  let tools_name = Option.map fst (Hashtbl.find_opt t.session_tools task) in
+  let tools_name = Option.map fst tools in
   Host_state.set t.state task (function
     | Some a when a.channel = link.conn && a.session = sid -> Some { a with tools_name }
     | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name });
@@ -499,21 +492,20 @@ let register_mcp ?review t task = Hashtbl.replace t.mcp_servers (acp_server_id t
 
 (* The declarations of that server for session/new and session/load: an
    "acp" server (MCP over ACP) or one at a secret local URL. *)
-let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list =
+let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list * (string * Coalesce_mcp.Mcp.t) option =
   match link.mcp_mode with
-  | `None -> []
+  | `None -> ([], None)
   | `Acp ->
       register_mcp ?review t task;
       let name = "coalesce_" ^ Secret.hex 8 in
-      Option.iter (fun m -> Hashtbl.replace t.session_tools task (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task));
-      [ `Assoc [ ("type", `String "acp"); ("name", `String name); ("serverId", `String (acp_server_id task)) ] ]
+      ( [ `Assoc [ ("type", `String "acp"); ("name", `String name); ("serverId", `String (acp_server_id task)) ] ],
+        Option.map (fun m -> (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task)) )
   | `Http base ->
       let secret = Secret.hex 32 in
       let name = "coalesce_" ^ Secret.hex 8 in
       let server = toolset ?review t task in
       Hashtbl.replace t.mcp_servers secret server;
-      Hashtbl.replace t.session_tools task (name, server);
-      [
+      ( [
         `Assoc
           [
             ("type", `String "http");
@@ -521,11 +513,13 @@ let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list =
             ("url", `String (base ^ "/mcp/" ^ secret));
             ("headers", `List []);
           ];
-      ]
+      ],
+        Some (name, server) )
 
 (* A new ACP session for [task], recorded in its field acp.session. *)
 let open_session ?(record = true) ?review t link task ~cwd =
-  match Acp.new_session ~mcp_servers:(mcp_servers_for ?review t link task) link.acp ~cwd with
+  let mcp_servers, tools = mcp_servers_for ?review t link task in
+  match Acp.new_session ~mcp_servers link.acp ~cwd with
   | exception e ->
       fail_session t task "session/new" e;
       None
@@ -537,7 +531,7 @@ let open_session ?(record = true) ?review t link task ~cwd =
         ignore
           (errors t "record the session"
              (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ (Task.Host.acp_session, sid) ] }));
-      Some sid
+      Some (sid, tools)
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. *)
@@ -564,8 +558,8 @@ let start_session t task ~acks =
         | Ok cwd, Some link -> (
             match open_session ~review:false t link task ~cwd with
             | None -> ack t acks
-            | Some sid ->
-                let s = register t link task sid ~transcript:"" in
+            | Some (sid, tools) ->
+                let s = register ?tools t link task sid ~transcript:"" in
                 enqueue s
                   {
                     text = protocol t task ^ Printf.sprintf "\n\nYour task: %s (%s). Begin." v.task.title (Id.to_string task);
@@ -596,8 +590,8 @@ let start_review_session t task ~acks =
       | Ok cwd, Some link -> (
           match open_session ~record:false ~review:true t link task ~cwd with
           | None -> ack t acks
-          | Some sid ->
-              let s = register ~kind:Review t link task sid ~transcript:"" in
+          | Some (sid, tools) ->
+              let s = register ~kind:Review ?tools t link task sid ~transcript:"" in
               let id = Id.to_string task in
               enqueue s
                 {
@@ -674,25 +668,27 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
                the agent's own configuration, as they were; to drop once
                no such session remains. *)
             let name = Option.value (Option.bind (Host_state.find t.state task) (fun a -> a.tools_name)) ~default:"coalesce" in
-            Option.iter (fun m -> Hashtbl.replace t.session_tools task (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task));
-            Some (register t link task sid ~transcript:(transcript sid))
+            let tools = Option.map (fun m -> (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task)) in
+            Some (register ?tools t link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
                the conversation (the transcript artifact). *)
-            match Acp.resume_session ~mcp_servers:(mcp_servers_for ~review:false t link task) link.acp ~session:sid ~cwd with
+            let mcp_servers, tools = mcp_servers_for ~review:false t link task in
+            match Acp.resume_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
-                Some (register t link task sid ~transcript:(transcript sid))
+                Some (register ?tools t link task sid ~transcript:(transcript sid))
             | exception e ->
                 fail_session t task "session/resume" e;
                 None)
         | Some sid, None when link.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
-            match Acp.load_session ~mcp_servers:(mcp_servers_for ~review:false t link task) link.acp ~session:sid ~cwd with
+            let mcp_servers, tools = mcp_servers_for ~review:false t link task in
+            match Acp.load_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
-                Some (register t link task sid ~transcript:(transcript sid))
+                Some (register ?tools t link task sid ~transcript:(transcript sid))
             | exception e ->
                 fail_session t task "session/load" e;
                 None)
@@ -701,7 +697,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       let session, fresh =
         match loaded with
         | Some s -> (Some s, false)
-        | None -> (Option.map (fun sid -> register t link task sid ~transcript:"") (open_session ~review:false t link task ~cwd), true)
+        | None -> (Option.map (fun (sid, tools) -> register ?tools t link task sid ~transcript:"") (open_session ~review:false t link task ~cwd), true)
       in
       match session with
       | None ->
@@ -849,7 +845,7 @@ let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
      (84jyqfmf §2.2): an MCP tool's call is of kind "other" and titled by
      its name, exactly "mcp__<server>__<tool>" for a tool of the server the
      host declared to the session the request comes from, <server> being
-     the name it gave that session ([session_tools]: no server from the
+     the name it gave that session (its [tools]: no server from the
      agent's own configuration can have it).
      A shell command (kind "execute") is titled by the command itself: a
      prefix would let "mcp__coalesce__x; anything" through. (The one other
@@ -868,7 +864,7 @@ let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
   let own_tool =
     p.tool_kind = "other"
     &&
-    match Option.bind (if String.starts_with ~prefix:"mcp__coalesce_" p.title then session 60 else None) (fun s -> Hashtbl.find_opt t.session_tools s.task) with
+    match Option.bind (if String.starts_with ~prefix:"mcp__coalesce_" p.title then session 60 else None) (fun s -> s.tools) with
     | None -> false
     | Some (server, (m : Coalesce_mcp.Mcp.t)) ->
         let prefix = "mcp__" ^ server ^ "__" in
@@ -1161,7 +1157,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       model = config.model;
       mcp_servers;
-      session_tools = Hashtbl.create 8;
       sw;
       git =
         (fun args ->

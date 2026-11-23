@@ -40,6 +40,9 @@ type session = {
   sid : string;
   link : link;
   kind : kind;
+  tools : (string * Coalesce_mcp.Mcp.t) option;
+      (** the name its coalesce tools' server was given for it, and that
+          server (84jyqfmf §2.2); none without MCP *)
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
@@ -57,10 +60,10 @@ let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined
 
 let link_gone l = l.alive <- false
 
-let make_session ~task ~sid ~link ~kind ~transcript =
+let make_session ~task ~sid ~link ~kind ~tools ~transcript =
   let b = Buffer.create 4096 in
   Buffer.add_string b transcript;
-  { task; sid; link; kind; queue = Eio.Stream.create max_int; transcript = b; turn = Idle }
+  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = b; turn = Idle }
 
 (* The transitions of [turn], each checked from the state it starts from:
    said in the log when it is not the expected one (a convention broken). *)
