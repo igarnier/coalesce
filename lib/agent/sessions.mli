@@ -46,6 +46,11 @@ type session = private {
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
+  asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
+      second request waits for the first (84jyqfmf §2.3) *)
+  mutable pending : (string * bool) option Eio.Promise.u option;
+      (** the permission question waiting for its answer: the reply's body,
+          and whether it closed the question *)
       (** changed only by the transitions below (a turn's notifications,
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
@@ -88,6 +93,23 @@ val end_turn : session -> string list
 
 (** In a turn, this run's or an earlier one's. *)
 val in_turn : session -> bool
+
+(** {1 Its permission question} *)
+
+(** One at a time: [f] under the session's lock. *)
+val permission_lock : session -> (unit -> 'a) -> 'a
+
+(** A question asked: its answer, when it comes (the reply's body, and
+    whether it closed the question), or [None] (released). *)
+val await_permission : t -> session -> (string * bool) option Eio.Promise.t
+
+(** The answer, to the question waiting (if any). *)
+val resolve_permission : session -> (string * bool) option -> unit
+
+(** No longer waiting (answered otherwise, or not asked after all). *)
+val clear_permission : session -> unit
+
+val awaiting_permission : session -> bool
 
 (** {1 The registry} *)
 

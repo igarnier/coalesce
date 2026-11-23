@@ -98,6 +98,8 @@ type session = Sessions.session = private {
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
+  asking : Eio.Mutex.t;
+  mutable pending : (string * bool) option Eio.Promise.u option;
 }
 
 type t = {
@@ -130,13 +132,6 @@ type t = {
   mutable permissions : policy;  (** the policy now: the configuration's, then the profile's *)
   mutable sandbox_spec : Sandbox.config option;  (** the sandboxes' settings now, likewise *)
   mutable model : string option;  (** the model sessions should run on now, likewise *)
-  pending : (Id.t, (string * bool) option Eio.Promise.u) Hashtbl.t;
-  asking : (Id.t, Eio.Mutex.t) Hashtbl.t;
-      (** one permission question at a time per task (it holds one open
-          question): a second request waits for the first (84jyqfmf §2.3) *)
-      (** permission questions waiting for their answer: the reply's body,
-          and whether it closed the question *)
-      (** permission questions waiting for an answer, by task *)
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
@@ -753,12 +748,7 @@ let rec session_for t task =
       | Some { task = { parent = Some p; _ }; _ } -> session_for t p
       | _ -> None)
 
-let resolve_pending t task answer =
-  match Hashtbl.find_opt t.pending task with
-  | Some r ->
-      Hashtbl.remove t.pending task;
-      Eio.Promise.resolve r answer
-  | None -> ()
+let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
 
 let stop_session t s ~reason ~acks =
   resolve_pending t s.task None;
@@ -787,7 +777,7 @@ let handle t (n : Notification.t) =
   | ("message_posted" | "mentioned"), Some id when Delivery.is_answer t.delivery n id ->
       (* The entry that answered: delivered with the reply or closing. *)
       ack t acks
-  | ("replied" | "closed"), Some id when Hashtbl.mem t.pending id ->
+  | ("replied" | "closed"), Some id when (match Sessions.find t.sessions id with Some s -> Sessions.awaiting_permission s | None -> false) ->
       (* The answer to a permission question: back to the agent, not as a
          prompt. *)
       let author = field "author" in
@@ -894,17 +884,7 @@ let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
       match session 60 with
       | None -> reject ()
       | Some s ->
-          let lock =
-            match Hashtbl.find_opt t.asking s.task with
-            | Some m -> m
-            | None ->
-                let m = Eio.Mutex.create () in
-                Hashtbl.replace t.asking s.task m;
-                m
-          in
-          (* Read-only use: it guards no data, so an exception must not
-             poison it for the task's later requests. *)
-          Eio.Mutex.use_ro lock @@ fun () -> (
+          Sessions.permission_lock s @@ fun () -> (
           (* Each option as a valid choice (§5.1: one line, at most 100
              bytes, distinct); the answer is matched back through [labels]. *)
           let labels = Host_text.choice_labels p.options in
@@ -920,8 +900,7 @@ let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
               (String.concat ""
                  (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in
-          let promise, resolver = Eio.Promise.create () in
-          Hashtbl.replace t.pending s.task resolver;
+          let promise = Sessions.await_permission t.sessions s in
           (* The same request again (a relay resends the agent's unanswered
              requests to a new host): the question asked for it is still
              open, with the same choices; it is answered there, not asked
@@ -974,7 +953,7 @@ let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
           in
           match answered_before with
           | Some answer ->
-              Hashtbl.remove t.pending s.task;
+              Sessions.clear_permission s;
               t.log (Printf.sprintf "%s: permission already answered: %s" (Id.to_string s.task) answer);
               let norm x = String.lowercase_ascii (String.trim x) in
               (match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
@@ -984,7 +963,7 @@ let ask_permission ?task t ~conn ~sid (p : Acp.permission) =
           Host_state.set t.state s.task (Option.map (fun a -> { a with permission = Some p.request_id }));
           match if already_open then Ok () else Result.map ignore (C.post ~choices t.client t.config.project (Entry.Task s.task) Question body) with
           | Error e ->
-              Hashtbl.remove t.pending s.task;
+              Sessions.clear_permission s;
               t.log (Format.asprintf "permission question: %a" C.pp_error e);
               reject ()
           | Ok _ -> (
@@ -1151,8 +1130,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         Delivery.create ~log
           ~ack:(fun ids -> match C.ack client (`Ids ids) with Ok _ -> () | Error e -> log (Format.asprintf "ack: %a" C.pp_error e));
       pending_resume = Hashtbl.create 4;
-      pending = Hashtbl.create 4;
-      asking = Hashtbl.create 4;
       permissions = config.permissions;
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       model = config.model;
@@ -2071,7 +2048,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                         (* Its permission requests will never be answered
                            through it: released (the relay resends them
                            to the next attach). *)
-                        Sessions.iter sessions (fun s -> if s.link == link then resolve_pending t s.task None);
+                        Sessions.iter sessions (fun s -> if s.link == link then Sessions.resolve_permission s None);
                         Sessions.iter sessions (fun s -> if s.link == link then end_stale t s.task);
                         end_stale t task;
                         (match Hashtbl.find_opt links task with Some l when l == link -> Hashtbl.remove links task | _ -> ());

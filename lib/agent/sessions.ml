@@ -46,6 +46,11 @@ type session = {
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
+  asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
+      second request waits for the first (84jyqfmf §2.3) *)
+  mutable pending : (string * bool) option Eio.Promise.u option;
+      (** the permission question waiting for its answer: the reply's body,
+          and whether it closed the question *)
       (** changed only by the transitions below (a turn's notifications,
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
@@ -63,7 +68,7 @@ let link_gone l = l.alive <- false
 let make_session ~task ~sid ~link ~kind ~tools ~transcript =
   let b = Buffer.create 4096 in
   Buffer.add_string b transcript;
-  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = b; turn = Idle }
+  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = b; turn = Idle; asking = Eio.Mutex.create (); pending = None }
 
 (* The transitions of [turn], each checked from the state it starts from:
    said in the log when it is not the expected one (a convention broken). *)
@@ -81,6 +86,29 @@ let end_turn s =
   acks
 
 let in_turn s = s.turn <> Idle
+
+(* Its permission question: one at a time ([permission_lock], read-only
+   use: it guards no data, so an exception must not poison it), its answer
+   awaited through [pending]. *)
+let permission_lock s f = Eio.Mutex.use_ro s.asking f
+
+let await_permission t s =
+  (match s.pending with
+  | Some _ -> t.log (Printf.sprintf "%s: a permission question while one waits" (Id.to_string s.task))
+  | None -> ());
+  let p, u = Eio.Promise.create () in
+  s.pending <- Some u;
+  p
+
+let resolve_permission s answer =
+  match s.pending with
+  | Some u ->
+      s.pending <- None;
+      Eio.Promise.resolve u answer
+  | None -> ()
+
+let clear_permission s = s.pending <- None
+let awaiting_permission s = Option.is_some s.pending
 
 let add t s =
   (match Hashtbl.find_opt t.by_task s.task with
