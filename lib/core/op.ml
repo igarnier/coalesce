@@ -553,3 +553,77 @@ let apply ctx st op =
     Invariants.violations ~cycles:(may_create_cycle op) tx.st with
     | [] -> Ok (tx.st, tx.change)
     | vs -> Error (Invariant vs)
+
+(** [h] leaves the project, or may no longer work on it (SPEC §1.3: removed,
+    made a viewer, disabled): the tasks that change, each with what changed
+    (for a note), and the new state, checked.
+    - its open tasks go to [reassign_to] (as by assign: {!change_owner});
+      without it, [`Holds_tasks] when it has any, unless [keep_tasks]
+      (disabling before anyone was named: they stay its own, said so);
+    - it is no longer a watcher, nor a reviewer (tasks in review settle);
+    - questions waiting only on it turn back to their asker; others stop
+      waiting on it. *)
+let leave ctx st ?reassign_to ~keep_tasks h =
+    let open_owned =
+      List.filter_map
+        (fun (x : Task.t) ->
+          if Handle.equal x.owner h && not (Eff.is_terminal (State.eff st x.id)) then Some x.id else None)
+        (List.map snd (Id.Map.bindings (State.tasks st)))
+    in
+    match (open_owned, reassign_to) with
+    | _ :: _, None when not keep_tasks -> Error (`Holds_tasks open_owned)
+    | _ ->
+        let changed =
+          List.filter_map
+            (fun (x : Task.t) ->
+              let said = ref [] in
+              let say s = said := s :: !said in
+              let x' = x in
+              let x' =
+                match reassign_to with
+                | None when keep_tasks && List.exists (Id.equal x.id) open_owned ->
+                    (* Disabled before anyone was named (SPEC §1.3): it
+                       stays its own, said so. *)
+                    say "its owner can no longer work on it: assign it to someone";
+                    x'
+                | Some k when List.exists (Id.equal x.id) open_owned ->
+                    say (Printf.sprintf "it is now %s's" (Handle.to_string k));
+                    let x'' = change_owner ctx x' k in
+                    if x''.status <> x'.status then say ("the task is now " ^ Task.status_to_string x''.status);
+                    x''
+                | _ -> x'
+              in
+              let x' =
+                if Handle.Set.mem h x'.watchers then (
+                  say "no longer a watcher";
+                  { x' with watchers = Handle.Set.remove h x'.watchers })
+                else x'
+              in
+              let x' =
+                if Handle.Set.mem h x'.reviewers then (
+                  say "no longer a reviewer";
+                  let x'' = review_settled ctx { x' with reviewers = Handle.Set.remove h x'.reviewers } in
+                  if x''.status <> x'.status then
+                    say ("the task is now " ^ Task.status_to_string x''.status);
+                  x'')
+                else x'
+              in
+              let x' =
+                match x'.waiting with
+                | Some w when Handle.Set.mem h w.on ->
+                    let on = Handle.Set.remove h w.on in
+                    if Handle.Set.is_empty on then (
+                      say (Printf.sprintf "the question waiting on it is %s's again: ask someone else, or close it" (Handle.to_string w.by));
+                      { x' with waiting = Some { w with turn = Task.By } })
+                    else (
+                      say "the question no longer waits on it";
+                      { x' with waiting = Some { w with on } })
+                | _ -> x'
+              in
+              if Task.equal x x' && !said = [] then None else Some (x', List.rev !said))
+            (List.map snd (Id.Map.bindings (State.tasks st)))
+        in
+        let state = List.fold_left (fun st (x, _) -> State.add st x) st changed in
+        match Validate.violations state with
+        | [] -> Ok (state, changed)
+        | vs -> Error (`Invalid vs)

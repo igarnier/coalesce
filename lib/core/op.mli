@@ -108,15 +108,22 @@ val is_noop : change -> bool
 (** The new state and what changed; a no-op leaves the state as it was. *)
 val apply : ctx -> State.t -> t -> (State.t * change, error) result
 
-(** {1 For the store's multi-task changes (leaving)} *)
+(** {1 Leaving (SPEC §1.3)} *)
 
-(** A task in review whose reviewers changed (SPEC §3.2): verdicts of
-    former reviewers dropped; with no reviewer left, back to its owner;
-    every one left approving (and no pull request to merge), done. *)
-val review_settled : ctx -> Task.t -> Task.t
-
-(** A task's owner changes (assign, a steal, a reassignment when its owner
-    leaves): its host fields, the previous owner's host's state, are
-    dropped; a submission, its owner's, is withdrawn (SPEC §3.2, 84jyqfmf
-    §3.1). *)
-val change_owner : ctx -> Task.t -> Handle.t -> Task.t
+(** [h] leaves the project, or may no longer work on it (removed, made a
+    viewer, disabled): the tasks that change, each with what changed (one
+    phrase each, for a note on it), and the new state, checked.
+    - its open tasks go to [reassign_to], as by assign: a task in review is
+      withdrawn, the host's fields dropped. Without [reassign_to],
+      [`Holds_tasks] lists them, unless [keep_tasks] (disabled before
+      anyone was named: they stay its own, said so);
+    - it is no longer a watcher, nor a reviewer (tasks in review settle);
+    - questions waiting only on it turn back to their asker; others stop
+      waiting on it. *)
+val leave :
+  ctx ->
+  State.t ->
+  ?reassign_to:Handle.t ->
+  keep_tasks:bool ->
+  Handle.t ->
+  (State.t * (Task.t * string list) list, [ `Holds_tasks of Id.t list | `Invalid of Validate.violation list ]) result

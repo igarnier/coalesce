@@ -97,7 +97,7 @@ let retire_stale t (project : Registry.project) =
             else n)
           t.registry.principals 0
       in
-      if removed > 0 then Eio.Condition.broadcast t.notifier.changed
+      if removed > 0 then Eio.Condition.broadcast (Notifier.changed t.notifier)
 
 let process t (project : Registry.project) (revs : Store.revision list) =
   List.iter
@@ -749,8 +749,7 @@ let handle_project t (req : request) caller pid rest =
       if role = Role.Viewer && (previous = Some Role.Member || previous = Some Role.Admin) then
         leaving t caller p store ?reassign_to h;
       let p = Option.value (Registry.find_project t.registry pid) ~default:p in
-      Registry.update_project t.registry { p with members = Handle.Map.add h role p.members };
-      Registry.save t.dd t.registry;
+      Registry.update_project t.dd t.registry { p with members = Handle.Map.add h role p.members };
       json (Member.to_json { handle = h; role })
   | `DELETE, [ "members"; h ] ->
       let p, _, store = project_for t caller pid ~required:Role.Admin in
@@ -760,8 +759,7 @@ let handle_project t (req : request) caller pid rest =
       let reassign_to = Option.map parse_handle (query req "reassign_to") in
       if Handle.Map.mem h p.members then leaving t caller p store ?reassign_to h;
       let p = Option.value (Registry.find_project t.registry pid) ~default:p in
-      Registry.update_project t.registry { p with members = Handle.Map.remove h p.members };
-      Registry.save t.dd t.registry;
+      Registry.update_project t.dd t.registry { p with members = Handle.Map.remove h p.members };
       ok_empty ()
   | `GET, [ "tasks" ] ->
       let _, _, store = read () in
@@ -935,8 +933,7 @@ let set_password t (req : request) ~via (caller : Principal.t) h =
              "wrong or missing current_password")
   | _ -> ());
   let encoded = Password.hash password in
-  t.registry.passwords <- Handle.Map.add h encoded t.registry.passwords;
-  Registry.save t.dd t.registry;
+  Registry.set_password t.dd t.registry h encoded;
   (* The principal's other sessions end. *)
   Sessions.remove_principal ?except:(match via with Session id -> Some id | Token -> None) t.sessions h;
   json (`Assoc [])
@@ -970,8 +967,7 @@ let handle_v1 t (req : request) ~via caller rest =
       Store.set_answerers store (answerers t pid);
       Store.set_can_answer store (can_answer t pid);
       Hashtbl.replace t.stores pid store;
-      t.registry.projects <- t.registry.projects @ [ project ];
-      Registry.save t.dd t.registry;
+      Registry.add_project t.dd t.registry project;
       Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
   | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> handle_project t req caller pid rest)
@@ -991,7 +987,7 @@ let handle_v1 t (req : request) ~via caller rest =
         let remaining = deadline -. Unix.gettimeofday () in
         if l <> [] || remaining <= 0. then l
         else begin
-          t.timeout remaining (fun () -> Eio.Condition.await_no_mutex t.notifier.changed);
+          t.timeout remaining (fun () -> Eio.Condition.await_no_mutex (Notifier.changed t.notifier));
           loop ()
         end
       in
@@ -1059,8 +1055,7 @@ let handle_v1 t (req : request) ~via caller rest =
       | _ -> ());
       if Handle.Map.mem p.handle t.registry.principals then
         fail (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "already_exists") ] "principal exists");
-      t.registry.principals <- Handle.Map.add p.handle p t.registry.principals;
-      Registry.save t.dd t.registry;
+      Registry.set_principal t.dd t.registry p;
       json ~status:201 (Principal.to_json p)
   | `PATCH, [ "principals"; h ] -> (
       (* An agent's profile: server admins, or its sponsor choosing among
@@ -1097,8 +1092,7 @@ let handle_v1 t (req : request) ~via caller rest =
                   | Some (`String s) -> Some (parse_handle s)
                   | _ -> None
                 in
-                t.registry.principals <- Handle.Map.add p.handle { p with disabled = true } t.registry.principals;
-                Registry.save t.dd t.registry;
+                Registry.set_principal t.dd t.registry { p with disabled = true };
                 Sessions.remove_principal t.sessions p.handle;
                 List.iter
                   (fun (pr : Registry.project) ->
@@ -1189,8 +1183,7 @@ let handle_v1 t (req : request) ~via caller rest =
             | _ -> fail (Api_error.bad_request "a JSON object is expected")
           in
           let p = { p with profile; github; disabled } in
-          t.registry.principals <- Handle.Map.add h p t.registry.principals;
-          Registry.save t.dd t.registry;
+          Registry.set_principal t.dd t.registry p;
           match (Principal.to_json p, !report) with
           | `Assoc l, (_ :: _ as r) -> json (`Assoc (l @ [ ("disabling", `List (List.rev r)) ]))
           | j, _ -> json j)
@@ -1205,10 +1198,7 @@ let handle_v1 t (req : request) ~via caller rest =
       let x = decode_body req (fun j -> Profile.of_json (match j with `Assoc l -> `Assoc (("name", `String name) :: List.remove_assoc "name" l) | j -> j)) in
       (match Profile.check x with Error e -> fail (Api_error.bad_request e) | Ok () -> ());
       let existed = List.exists (fun (y : Profile.t) -> y.name = name) t.registry.profiles in
-      t.registry.profiles <-
-        (if existed then List.map (fun (y : Profile.t) -> if y.name = name then x else y) t.registry.profiles
-         else t.registry.profiles @ [ x ]);
-      Registry.save t.dd t.registry;
+      Registry.set_profile t.dd t.registry x;
       json ~status:(if existed then 200 else 201) (Profile.to_json x)
   | `DELETE, [ "profiles"; name ] ->
       require_server_admin caller;
@@ -1221,8 +1211,7 @@ let handle_v1 t (req : request) ~via caller rest =
         fail
           (Api_error.make 409 "conflict" ~details:[ ("reason", J.string "in_use") ]
              ("the profile is in use by " ^ String.concat ", " (List.rev users)));
-      t.registry.profiles <- List.filter (fun (y : Profile.t) -> y.name <> name) t.registry.profiles;
-      Registry.save t.dd t.registry;
+      Registry.remove_profile t.dd t.registry name;
       ok_empty ()
   | `GET, [ "principals"; h; "tokens" ] ->
       let h = parse_handle h in
@@ -1240,18 +1229,13 @@ let handle_v1 t (req : request) ~via caller rest =
       let name, expires_at =
         decode_body req (fun j -> (J.default "name" J.get_string "" j, J.opt_field "expires_at" J.get_timestamp j))
       in
-      let tok, secret = Registry.new_token t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
-      Registry.save t.dd t.registry;
+      let tok, secret = Registry.new_token t.dd t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
       json ~status:201 (J.obj J.[ "id" @: string tok.id; "token" @: string secret ])
   | `PUT, [ "principals"; h; "password" ] -> set_password t req ~via caller (parse_handle h)
   | `DELETE, [ "principals"; h; "tokens"; tid ] ->
       let h = parse_handle h in
       require_self_or_admin caller h;
-      let before = List.length t.registry.tokens in
-      t.registry.tokens <-
-        List.filter (fun (tok : Registry.token) -> not (tok.id = tid && Handle.equal tok.principal h)) t.registry.tokens;
-      if List.length t.registry.tokens = before then fail (Api_error.not_found "no such token");
-      Registry.save t.dd t.registry;
+      if not (Registry.remove_token t.dd t.registry ~principal:h ~id:tid) then fail (Api_error.not_found "no such token");
       ok_empty ()
   | _ -> error_response (Api_error.not_found "no such endpoint")
 

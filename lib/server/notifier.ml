@@ -13,6 +13,7 @@ type t = {
 }
 
 let v dd = { dd; inboxes = Handle.Map.empty; changed = Eio.Condition.create () }
+let changed t = t.changed
 
 let load t h =
   match Handle.Map.find_opt h t.inboxes with

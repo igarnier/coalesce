@@ -118,19 +118,49 @@ let load dd =
 
 let save dd r = Datadir.atomic_write (Datadir.registry_file dd) (J.to_pretty_string (to_json r) ^ "\n")
 
+(* ---------- Changes: each one saved ---------- *)
+
+let set_principal dd r (p : Principal.t) =
+  r.principals <- Handle.Map.add p.handle p r.principals;
+  save dd r
+
+let set_password dd r h encoded =
+  r.passwords <- Handle.Map.add h encoded r.passwords;
+  save dd r
+
+let set_profile dd r (x : Profile.t) =
+  r.profiles <-
+    (if List.exists (fun (y : Profile.t) -> y.name = x.name) r.profiles then
+       List.map (fun (y : Profile.t) -> if y.name = x.name then x else y) r.profiles
+     else r.profiles @ [ x ]);
+  save dd r
+
+let remove_profile dd r name =
+  r.profiles <- List.filter (fun (y : Profile.t) -> y.name <> name) r.profiles;
+  save dd r
+
 (* ---------- Tokens ---------- *)
 
 let hash_token token = Digest.BLAKE256.to_hex (Digest.BLAKE256.string token)
 
 (** Create a token for [principal]; returns the token info and the secret,
     which is not stored. *)
-let new_token r ~principal ~name ~now ?expires_at () =
+let new_token dd r ~principal ~name ~now ?expires_at () =
   let secret = "coa_" ^ Datadir.hex (Datadir.random_bytes 32) in
   let t : token =
     { id = Datadir.random_id 8; principal; hash = hash_token secret; name; created_at = now; expires_at }
   in
   r.tokens <- r.tokens @ [ t ];
+  save dd r;
   (t, secret)
+
+(** Revoke [principal]'s token [id]: whether there was one. *)
+let remove_token dd r ~principal ~id =
+  let before = List.length r.tokens in
+  r.tokens <- List.filter (fun (tok : token) -> not (tok.id = id && Handle.equal tok.principal principal)) r.tokens;
+  let removed = List.length r.tokens < before in
+  if removed then save dd r;
+  removed
 
 let authenticate r ~now secret =
   let h = hash_token secret in
@@ -150,8 +180,13 @@ let token_info (t : token) = { Token_info.id = t.id; name = t.name; created_at =
 
 let find_project r id = List.find_opt (fun (p : project) -> p.id = id) r.projects
 
-let update_project r (p : project) =
-  r.projects <- List.map (fun (q : project) -> if q.id = p.id then p else q) r.projects
+let update_project dd r (p : project) =
+  r.projects <- List.map (fun (q : project) -> if q.id = p.id then p else q) r.projects;
+  save dd r
+
+let add_project dd r (p : project) =
+  r.projects <- r.projects @ [ p ];
+  save dd r
 
 (** The caller's role in a project. Server admins are admins everywhere. *)
 let role _r (principal : Principal.t) (p : project) =

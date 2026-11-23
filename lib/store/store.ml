@@ -701,67 +701,11 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
     Each task changed gets a note saying what changed and why. *)
 let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
   let prepare (snap : snapshot) =
-    let st = snap.state in
-    let open_owned =
-      List.filter_map
-        (fun (x : Task.t) ->
-          if Handle.equal x.owner h && not (Eff.is_terminal (State.eff st x.id)) then Some x.id else None)
-        (List.map snd (Id.Map.bindings (State.tasks st)))
-    in
-    match (open_owned, reassign_to) with
-    | _ :: _, None when not keep_tasks -> Error (Holds_tasks (h, open_owned))
-    | _ ->
+    match Op.leave ctx snap.state ?reassign_to ~keep_tasks h with
+    | Error (`Holds_tasks ids) -> Error (Holds_tasks (h, ids))
+    | Error (`Invalid vs) -> Error (Bad_request (Format.asprintf "%a" (Format.pp_print_list Validate.pp_violation) vs))
+    | Ok (state, changed) ->
         let hs = Handle.to_string h in
-        let changed =
-          List.filter_map
-            (fun (x : Task.t) ->
-              let said = ref [] in
-              let say s = said := s :: !said in
-              let x' = x in
-              let x' =
-                match reassign_to with
-                | None when keep_tasks && List.exists (Id.equal x.id) open_owned ->
-                    (* Disabled before anyone was named (SPEC §1.3): it
-                       stays its own, said so. *)
-                    say "its owner can no longer work on it: assign it to someone";
-                    x'
-                | Some k when List.exists (Id.equal x.id) open_owned ->
-                    say (Printf.sprintf "it is now %s's" (Handle.to_string k));
-                    let x'' = Op.change_owner ctx x' k in
-                    if x''.status <> x'.status then say ("the task is now " ^ Task.status_to_string x''.status);
-                    x''
-                | _ -> x'
-              in
-              let x' =
-                if Handle.Set.mem h x'.watchers then (
-                  say "no longer a watcher";
-                  { x' with watchers = Handle.Set.remove h x'.watchers })
-                else x'
-              in
-              let x' =
-                if Handle.Set.mem h x'.reviewers then (
-                  say "no longer a reviewer";
-                  let x'' = Op.review_settled ctx { x' with reviewers = Handle.Set.remove h x'.reviewers } in
-                  if x''.status <> x'.status then
-                    say ("the task is now " ^ Task.status_to_string x''.status);
-                  x'')
-                else x'
-              in
-              let x' =
-                match x'.waiting with
-                | Some w when Handle.Set.mem h w.on ->
-                    let on = Handle.Set.remove h w.on in
-                    if Handle.Set.is_empty on then (
-                      say (Printf.sprintf "the question waiting on it is %s's again: ask someone else, or close it" (Handle.to_string w.by));
-                      { x' with waiting = Some { w with turn = Task.By } })
-                    else (
-                      say "the question no longer waits on it";
-                      { x' with waiting = Some { w with on } })
-                | _ -> x'
-              in
-              if Task.equal x x' && !said = [] then None else Some (x', List.rev !said))
-            (List.map snd (Id.Map.bindings (State.tasks st)))
-        in
         (* The project's reviewers too, in the same revision (84jyqfmf §3.3). *)
         let project_write =
           if List.exists (Handle.equal h) snap.project.reviewers then
@@ -775,11 +719,6 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
         in
         if changed = [] && project_write = [] then Ok None
         else
-          let state = List.fold_left (fun st (x, _) -> State.add st x) st changed in
-          match Validate.check state with
-          | _ :: _ as vs, _ ->
-              Error (Bad_request (Format.asprintf "%a" (Format.pp_print_list Validate.pp_violation) vs))
-          | [], _ ->
               let notes =
                 List.map
                   (fun ((x : Task.t), said) ->

@@ -112,9 +112,8 @@ let admin_init ~data ~handle ~display_name =
   let p =
     { V1.Principal.handle; kind = Human; display_name; sponsor = None; disabled = false; server_admin = true; profile = None; github = None }
   in
-  r.principals <- Handle.Map.singleton handle p;
-  let _, secret = Registry.new_token r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in
-  Registry.save dd r;
+  Registry.set_principal dd r p;
+  let _, secret = Registry.new_token dd r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in
   secret
 
 (** Set a human principal's password directly in a data directory (no
@@ -130,7 +129,6 @@ let admin_set_password ~data ~handle password =
   | Some _ -> failwith "agents authenticate with API tokens only"
   | None -> failwith ("no such principal " ^ Handle.to_string handle));
   (match Password.check password with Ok () -> () | Error e -> failwith e);
-  r.passwords <- Handle.Map.add handle (Password.hash_blocking password) r.passwords;
-  Registry.save dd r;
+  Registry.set_password dd r handle (Password.hash_blocking password);
   let sessions = Sessions.load dd in
   Sessions.remove_principal sessions handle
