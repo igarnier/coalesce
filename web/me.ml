@@ -21,11 +21,31 @@ type t = {
   busy : bool;
   error : string option;
   done_ : bool;
+  github : string;  (** the GitHub login field *)
+  github_saved : bool;
 }
 
-type msg = Set of field * string | Submit | Changed of (unit, Api.error) result
+type msg =
+  | Set of field * string
+  | Submit
+  | Changed of (unit, Api.error) result
+  | Set_github of string
+  | Save_github
+  | Github_saved of (V1.Principal.t, Api.error) result
 
-let init ~me ~via = { me; via; current = ""; password = ""; again = ""; busy = false; error = None; done_ = false }
+let init ~me ~via =
+  {
+    me;
+    via;
+    current = "";
+    password = "";
+    again = "";
+    busy = false;
+    error = None;
+    done_ = false;
+    github = Option.value me.V1.Principal.github ~default:"";
+    github_saved = false;
+  }
 
 let update m = function
   | Set (f, v) ->
@@ -50,6 +70,24 @@ let update m = function
               ( Api.request Api.PUT [ "principals"; Handle.to_string m.me.handle; "password" ] ~body:(Api.Json body),
                 fun r -> Changed (if Api.ok r then Ok () else Error (Api.error_of_response r)) );
           ] )
+  | Set_github s -> ({ m with github = s; github_saved = false }, [])
+  | Save_github when m.busy -> (m, [])
+  | Save_github -> (
+      let s = String.trim m.github in
+      let check = if s = "" then Ok None else Result.map Option.some (V1.Principal.check_github s) in
+      match check with
+      | Error e -> ({ m with error = Some e }, [])
+      | Ok login ->
+          ( { m with busy = true; error = None; github_saved = false },
+            [
+              Api.Http
+                ( Api.request Api.PATCH [ "principals"; Handle.to_string m.me.handle ]
+                    ~body:(Api.Json (`Assoc [ ("github", match login with Some l -> `String l | None -> `Null) ])),
+                  fun r -> Github_saved (Api.decode V1.Principal.of_json r) );
+            ] ))
+  | Github_saved (Ok p) ->
+      ({ m with busy = false; me = p; github = Option.value p.github ~default:""; github_saved = true }, [])
+  | Github_saved (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Changed (Ok ()) -> ({ m with busy = false; done_ = true; current = ""; password = ""; again = "" }, [])
   | Changed (Error e) ->
       let error =
@@ -90,6 +128,21 @@ let view m =
                  (match m.via with Session -> "with your password" | Token -> "with an API token");
                  ".";
                ]);
+        ];
+      Vdom.elt "h3" [ Vdom.text "GitHub" ];
+      Vdom.elt "form"
+        ~a:[ Vdom.class_ "edit github-form"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Save_github)) ]
+        [
+          Vdom.elt "label"
+            ~a:[ Vdom.class_ "field" ]
+            [
+              Vdom.txt_span "Your GitHub login: your reviews on pull requests are known as yours, and reviews are asked of you there";
+              Vdom.input ~a:[ Vdom.class_ "github-login"; Vdom.value m.github; Vdom.oninput (fun s -> Set_github s) ] [];
+            ];
+          Vdom.div
+            ~a:[ Vdom.class_ "buttons" ]
+            ([ Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Save" ] ]
+            @ if m.github_saved then [ Vdom.txt_span ~a:[ Vdom.class_ "saved muted" ] "Saved." ] else []);
         ];
       (match p.kind with
       | V1.Principal.Agent -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "Agents sign in with API tokens only." ]

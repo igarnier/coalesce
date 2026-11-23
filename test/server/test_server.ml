@@ -587,6 +587,29 @@ let test_profiles () =
   ignore (ok (C.delete_profile admin "strict"));
   Alcotest.(check (list string)) "deleted" [ "dev" ] (List.map (fun (x : V1.Profile.t) -> x.name) (ok (C.profiles admin)))
 
+(* GitHub logins (5k2s6f31): set by oneself, an agent's sponsor or a server
+   admin; GitHub's rule; one principal per login, case aside. *)
+let test_github_logins () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let h s = Result.get_ok (Handle.of_string s) in
+  let carol = h "carol" and dave = h "dave" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ()));
+  ignore (ok (C.add_principal admin ~handle:dave ~kind:Agent ~sponsor:carol ()));
+  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
+  let carol_c = client ~sw ~server carol_token in
+  let github who = (List.find (fun (x : V1.Principal.t) -> Handle.equal x.handle who) (ok (C.principals admin))).github in
+  Alcotest.(check (option string)) "oneself" (Some "carol-gh") (ok (C.set_github carol_c carol (Some "carol-gh"))).github;
+  Alcotest.(check (option string)) "listed" (Some "carol-gh") (github carol);
+  Alcotest.(check (option string)) "an agent, by its sponsor" (Some "dave-bot") (ok (C.set_github carol_c dave (Some "dave-bot"))).github;
+  expect_api 403 (C.set_github bob_c carol (Some "nope"));
+  (* Oneself: one's login only, not one's profile. *)
+  expect_api 403 (C.set_profile carol_c carol None);
+  List.iter (fun bad -> expect_api 400 (C.set_github carol_c carol (Some bad))) [ "-x"; "x-"; "a--b"; "a b"; String.make 40 'a' ];
+  expect_api 409 (C.set_github admin carol (Some "Dave-Bot"));
+  Alcotest.(check (option string)) "removed" None (ok (C.set_github admin dave None)).github;
+  Alcotest.(check (option string)) "free again" (Some "Dave-Bot") (ok (C.set_github carol_c carol (Some "Dave-Bot"))).github
+
 (* A request without Content-Length or Transfer-Encoding has no body: the
    server answers at once, as browsers send a DELETE without a body (removing
    a member from the web UI used to hang). *)
@@ -970,6 +993,7 @@ let () =
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;
+          Alcotest.test_case "GitHub logins" `Quick test_github_logins;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;

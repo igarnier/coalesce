@@ -326,8 +326,9 @@ let principal_cmds =
                    | Some x -> Printf.sprintf " [offline since %s]" (Timestamp.to_string x.last_seen)
                    | None -> ""
                  in
-                 Printf.printf "%-20s %-6s %s%s%s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
+                 Printf.printf "%-20s %-6s %s%s%s%s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
                    p.display_name
+                   (match p.github with Some g -> " (GitHub " ^ g ^ ")" | None -> "")
                    (if p.disabled then " (disabled)" else "")
                    where)
                l)
@@ -348,19 +349,44 @@ let principal_cmds =
            Printf.printf "added %s\n" (Handle.to_string p.handle))
   in
   let set =
-    cmd "set" ~doc:"Set or remove an agent's profile (server admins, or the agent's sponsor)."
+    cmd "set"
+      ~doc:
+        "Set or remove an agent's profile (server admins, or the agent's sponsor), or a principal's GitHub login (also \
+         the principal itself)."
     @@ let+ c = common
        and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE")
        and+ profile = Arg.(value & opt (some string) None & info [ "profile" ] ~docv:"PROFILE" ~doc:"The profile.")
-       and+ none = Arg.(value & flag & info [ "no-profile" ] ~doc:"Remove its profile.") in
+       and+ none = Arg.(value & flag & info [ "no-profile" ] ~doc:"Remove its profile.")
+       and+ github =
+         Arg.(value & opt (some string) None & info [ "github" ] ~docv:"LOGIN" ~doc:"Its GitHub login (reviews, SPEC §9.2).")
+       and+ no_github = Arg.(value & flag & info [ "no-github" ] ~doc:"Remove its GitHub login.") in
        run @@ fun () ->
        with_client c (fun client ->
-           match (profile, none) with
-           | Some _, true | None, false -> failwith "give --profile PROFILE or --no-profile"
-           | p, _ ->
-               let p = ok (C.set_profile client (parse_handle h) p) in
-               Printf.printf "%s: %s\n" (Handle.to_string p.handle)
-                 (match p.profile with Some x -> "profile " ^ x | None -> "no profile"))
+           let h = parse_handle h in
+           let show (p : Principal.t) =
+             Printf.printf "%s: %s, %s\n" (Handle.to_string p.handle)
+               (match p.profile with Some x -> "profile " ^ x | None -> "no profile")
+               (match p.github with Some g -> "GitHub " ^ g | None -> "no GitHub login")
+           in
+           let github =
+             match (github, no_github) with
+             | Some _, true -> usage "--github and --no-github exclude each other"
+             | Some g, false -> Some (Some g)
+             | None, true -> Some None
+             | None, false -> None
+           in
+           let profile =
+             match (profile, none) with
+             | Some _, true -> usage "--profile and --no-profile exclude each other"
+             | Some p, false -> Some (Some p)
+             | None, true -> Some None
+             | None, false -> None
+           in
+           if github = None && profile = None then usage "nothing to set: give --profile, --no-profile, --github or --no-github";
+           let last = ref None in
+           Option.iter (fun p -> last := Some (ok (C.set_profile client h p))) profile;
+           Option.iter (fun g -> last := Some (ok (C.set_github client h g))) github;
+           Option.iter show !last)
   in
   (ls, add, set)
 

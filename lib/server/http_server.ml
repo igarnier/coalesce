@@ -105,7 +105,7 @@ let admin_init ~data ~handle ~display_name =
   if Registry.load dd <> None then failwith (data ^ " is already initialized");
   let r = Registry.empty () in
   let p =
-    { V1.Principal.handle; kind = Human; display_name; sponsor = None; disabled = false; server_admin = true; profile = None }
+    { V1.Principal.handle; kind = Human; display_name; sponsor = None; disabled = false; server_admin = true; profile = None; github = None }
   in
   r.principals <- Handle.Map.singleton handle p;
   let _, secret = Registry.new_token r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in

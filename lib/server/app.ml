@@ -867,6 +867,7 @@ let handle_v1 t (req : request) ~via caller rest =
               disabled = false;
               server_admin = false;
               profile = J.opt_field "profile" J.get_string j;
+              github = None;
             })
       in
       (match p.profile with
@@ -881,15 +882,45 @@ let handle_v1 t (req : request) ~via caller rest =
       json ~status:201 (Principal.to_json p)
   | `PATCH, [ "principals"; h ] -> (
       (* An agent's profile: server admins, or its sponsor choosing among
-         the existing ones (§9.2, Profiles). null removes it. *)
+         the existing ones (§9.2, Profiles). Its GitHub login: also the
+         principal itself. null removes either. *)
       let h = parse_handle h in
       match Handle.Map.find_opt h t.registry.principals with
       | None -> fail (Api_error.not_found "no such principal")
       | Some p ->
           let sponsor = match p.sponsor with Some s -> Handle.equal s caller.handle | None -> false in
-          if not (caller.server_admin || sponsor) then fail (Api_error.forbidden "server admin or the agent's sponsor");
+          let fields = match body_json req with `Assoc l -> l | _ -> fail (Api_error.bad_request "a JSON object is expected") in
+          let self = Handle.equal caller.handle p.handle in
+          if not (caller.server_admin || sponsor || (self && List.for_all (fun (k, _) -> k = "github") fields)) then
+            fail (Api_error.forbidden "server admin or the agent's sponsor (or oneself, for one's GitHub login)");
+          let github =
+            match List.assoc_opt "github" fields with
+            | None -> p.github
+            | Some `Null -> None
+            | Some (`String s) -> (
+                match Principal.check_github s with
+                | Error e -> fail (Api_error.bad_request ~field:"github" e)
+                | Ok s ->
+                    (* One principal per login: reviews map back to it. *)
+                    let lower = String.lowercase_ascii s in
+                    (match
+                       Handle.Map.fold
+                         (fun _ (o : Principal.t) acc ->
+                           match o.github with
+                           | Some g when String.lowercase_ascii g = lower && not (Handle.equal o.handle p.handle) -> Some o.handle
+                           | _ -> acc)
+                         t.registry.principals None
+                     with
+                    | Some other ->
+                        fail
+                          (Api_error.make 409 "conflict"
+                             (Printf.sprintf "GitHub login %s is already %s's" s (Handle.to_string other)))
+                    | None -> ());
+                    Some s)
+            | Some _ -> fail (Api_error.bad_request ~field:"github" "a GitHub login or null")
+          in
           let profile =
-            match body_json req with
+            match `Assoc fields with
             | `Assoc l -> (
                 match List.assoc_opt "profile" l with
                 | None -> p.profile
@@ -902,7 +933,7 @@ let handle_v1 t (req : request) ~via caller rest =
                 | Some _ -> fail (Api_error.bad_request ~field:"profile" "a profile name or null"))
             | _ -> fail (Api_error.bad_request "a JSON object is expected")
           in
-          let p = { p with profile } in
+          let p = { p with profile; github } in
           t.registry.principals <- Handle.Map.add h p t.registry.principals;
           Registry.save t.dd t.registry;
           json (Principal.to_json p))

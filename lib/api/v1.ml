@@ -464,9 +464,24 @@ module Principal = struct
     disabled : bool;
     server_admin : bool;
     profile : string option;  (** an agent's profile (§9.2, Profiles): how it runs *)
+    github : string option;
+        (** its GitHub login (§9.2): whose reviews are whose, and whom to
+            ask for one *)
   }
 
   let kind_to_string = function Human -> "human" | Agent -> "agent"
+
+  (** GitHub's rule for logins: 1 to 39 letters, digits and single hyphens,
+      not at either end. *)
+  let check_github s =
+    let n = String.length s in
+    let ok_char = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' -> true | _ -> false in
+    if n = 0 || n > 39 then Error "a GitHub login has 1 to 39 characters"
+    else if not (String.for_all ok_char s) then Error "a GitHub login has only letters, digits and hyphens"
+    else if s.[0] = '-' || s.[n - 1] = '-' then Error "a GitHub login neither starts nor ends with a hyphen"
+    else
+      let rec double i = i + 1 < n && ((s.[i] = '-' && s.[i + 1] = '-') || double (i + 1)) in
+      if double 0 then Error "a GitHub login has no two hyphens in a row" else Ok s
 
   let kind_of_string = function
     | "human" -> Ok Human
@@ -484,6 +499,7 @@ module Principal = struct
           "disabled" @: bool p.disabled;
           "server_admin" @: bool p.server_admin;
           opt "profile" string p.profile;
+          opt "github" string p.github;
         ]
 
   let of_json j =
@@ -495,6 +511,7 @@ module Principal = struct
       disabled = J.default "disabled" J.get_bool false j;
       server_admin = J.default "server_admin" J.get_bool false j;
       profile = J.opt_field "profile" J.get_string j;
+      github = J.opt_field "github" J.get_string j;
     }
 end
 

@@ -444,6 +444,9 @@ let row m ~presence (p : V1.Principal.t) =
            Vdom.txt_span ~a:[ Vdom.class_ "kind" ] (" " ^ V1.Principal.kind_to_string p.kind);
            (if p.display_name = "" then Vdom.text "" else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (" " ^ p.display_name));
            (match p.sponsor with Some s -> Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (", sponsored by " ^ Handle.to_string s) | None -> Vdom.text "");
+           (match p.github with
+           | Some g -> Vdom.txt_span ~a:[ Vdom.class_ "muted github" ] (", GitHub " ^ g)
+           | None -> Vdom.text "");
            (if p.server_admin then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "server admin" else Vdom.text "");
            (if p.disabled then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "disabled" else Vdom.text "");
            profile_of m p;

@@ -387,6 +387,13 @@ let set_profile t h profile =
     ~body:(J.to_string (`Assoc [ ("profile", match profile with Some p -> `String p | None -> `Null) ]))
     Principal.of_json
 
+(** Set ([Some]) or remove ([None]) a principal's GitHub login (server
+    admins, its sponsor, or the principal itself). *)
+let set_github t h login =
+  call t `PATCH [ "principals"; h_s h ]
+    ~body:(J.to_string (`Assoc [ ("github", match login with Some l -> `String l | None -> `Null) ]))
+    Principal.of_json
+
 (** Agent profiles (§9.2). *)
 let profiles t = call t `GET [ "profiles" ] (J.get_list Profile.of_json)
 
