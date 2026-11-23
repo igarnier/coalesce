@@ -1785,6 +1785,27 @@ let test_host_restart_after_complete () =
   Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
   Eio.Promise.resolve stopper2 ()
 
+(* The own-tool rule (Permissions.own_tool), case by case. *)
+let test_own_tool () =
+  let module P = Coalesce_agent.Permissions in
+  let module M = Coalesce_mcp.Mcp in
+  let tool name = { M.name; description = ""; input_schema = `Assoc []; call = (fun _ -> assert false) } in
+  let server = M.make ~name:"coalesce" ~version:"0" [ tool "post"; tool "complete" ] in
+  let named = Some ("coalesce_0123456789abcdef", server) in
+  let req ?(kind = "other") title =
+    { Coalesce_agent.Acp.title; options = []; command = None; request_id = "1"; tool_kind = kind }
+  in
+  let check what expected tools title ?kind () = Alcotest.(check bool) what expected (P.own_tool tools (req ?kind title)) in
+  check "its tool, by its server's name" true named "mcp__coalesce_0123456789abcdef__post" ();
+  check "a shell command starting with the prefix" false named "mcp__coalesce_0123456789abcdef__post; touch PWNED" ~kind:"execute" ();
+  check "a shell command titled exactly so" false named "mcp__coalesce_0123456789abcdef__post" ~kind:"execute" ();
+  check "another server's tool of the same name" false named "mcp__other__post" ();
+  check "the fixed name, against a session named otherwise" false named "mcp__coalesce__post" ();
+  check "a tool its server does not have" false named "mcp__coalesce_0123456789abcdef__delete" ();
+  check "a longer server name sharing the prefix" false named "mcp__coalesce_0123456789abcdef0__post" ();
+  check "no tools at all" false None "mcp__coalesce_0123456789abcdef__post" ();
+  check "the legacy name, for a legacy session" true (Some ("coalesce", server)) "mcp__coalesce__post" ()
+
 (* The Exporter on its own (SPEC §10.4, Code), over its context: the real
    server, the fake control plane, a real mirror; no host. Two exports of
    one workstream at once push its work once (the second finds it pushed);
@@ -2495,6 +2516,7 @@ let () =
           Alcotest.test_case "its agent dies" `Quick test_host_agent_dies;
           Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
+          Alcotest.test_case "the own-tool rule" `Quick test_own_tool;
           Alcotest.test_case "the host's texts" `Quick test_host_text;
           Alcotest.test_case "notification bookkeeping" `Quick test_delivery;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;

@@ -24,6 +24,15 @@ type t = {
   log : string -> unit;
 }
 
+(** The rule that lets a tool call through without a question (84jyqfmf
+    §2.2): a tool of the host's own server for that session, as the
+    adapter reports it: of kind "other", titled exactly
+    [mcp__<server>__<tool>], <server> the name the host gave the session's
+    server ([tools]: none from the agent's own configuration can have it),
+    <tool> one that server has. Never a shell command (titled by the
+    command itself). *)
+val own_tool : (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
+
 (** The option chosen for the request from session [sid] on connection
     [conn] ([None]: no answer, the request is abandoned). [task] is the
     workstream's root when the request comes through a sandbox's link: a

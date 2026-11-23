@@ -27,6 +27,18 @@ type t = {
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
     the agent. Any other answer rejects. *)
+let own_tool (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission) =
+  p.tool_kind = "other"
+  &&
+  match tools with
+  | None -> false
+  | Some (server, m) ->
+      let prefix = "mcp__" ^ server ^ "__" in
+      String.starts_with ~prefix p.title
+      &&
+      let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
+      List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools
+
 let ask ?task t ~conn ~sid (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
   let reject () = pick [ "reject_once"; "reject_always" ] in
@@ -51,19 +63,13 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
         session (n - 1)
     | None, _ -> None
   in
-  let own_tool =
+  (* Only a title that could name one of ours waits for its session. *)
+  let own =
     p.tool_kind = "other"
-    &&
-    match Option.bind (if String.starts_with ~prefix:"mcp__coalesce_" p.title then session 60 else None) (fun s -> s.tools) with
-    | None -> false
-    | Some (server, (m : Coalesce_mcp.Mcp.t)) ->
-        let prefix = "mcp__" ^ server ^ "__" in
-        String.starts_with ~prefix p.title
-        &&
-        let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
-        List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools
+    && String.starts_with ~prefix:"mcp__coalesce_" p.title
+    && own_tool (Option.bind (session 60) (fun (s : Sessions.session) -> s.tools)) p
   in
-  if own_tool then pick [ "allow_once"; "allow_always" ]
+  if own then pick [ "allow_once"; "allow_always" ]
   else
   let policy =
     match t.policy () with
