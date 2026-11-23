@@ -452,6 +452,29 @@ let unexported_under ~me (views : Task_view.t Id.Map.t) root =
     views
 
 (** The open workstreams: each root with its members (the root first). *)
+(* The questions it owes on others' tasks (SPEC §10.4, Questions on
+   others' tasks): a task not its own, open, not under an open task of its
+   own (its own session there answers it), not one it reviews (the review
+   covers it), whose question waits on it. *)
+let answering ~me (views : Task_view.t Id.Map.t) =
+  let reviews = reviewing ~me views in
+  let rec under_own_open id =
+    match Id.Map.find_opt id views with
+    | Some v -> (Handle.equal v.task.owner me && open_ v) || (match v.task.parent with Some p -> under_own_open p | None -> false)
+    | None -> false
+  in
+  Id.Map.fold
+    (fun id (v : Task_view.t) acc ->
+      let asked = match v.task.waiting with Some w -> Handle.Set.mem me (Task.waiting_for w) | None -> false in
+      if
+        asked && open_ v
+        && (not (Handle.equal v.task.owner me))
+        && (not (match v.task.parent with Some p -> under_own_open p | None -> false))
+        && not (List.exists (Id.equal id) reviews)
+      then id :: acc
+      else acc)
+    views []
+
 let workstreams ~me (views : Task_view.t Id.Map.t) =
   let tbl = Hashtbl.create 8 in
   Id.Map.iter

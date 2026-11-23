@@ -1828,6 +1828,8 @@ let test_dispatch () =
       answered = false;
       has_session = false;
       session_for = lazy false;
+      resumable = lazy false;
+      owes_answer = lazy false;
     }
   in
   let show = function
@@ -1839,7 +1841,8 @@ let test_dispatch () =
     | Start -> "start"
     | Stop r -> "stop: " ^ r
     | Tell -> "tell"
-    | Resume_or_ack -> "resume or ack"
+    | Resume -> "resume"
+    | Start_answer -> "start answer"
   in
   let row what expected f = Alcotest.(check string) what expected (show (D.decide f)) in
   let above b = lazy (forced := true; b) in
@@ -1864,8 +1867,40 @@ let test_dispatch () =
   row "ready, a session above" "tell" { base with kind = "task_ready"; session_for = lazy true };
   row "ready, its own session (told)" "tell" { base with kind = "task_ready"; has_session = true; session_for = lazy true };
   row "anything else, a session" "tell" { base with session_for = lazy true };
-  row "anything else, none live" "resume or ack" base;
+  row "anything else, an earlier session owns it" "resume" { base with resumable = lazy true };
+  row "anything else, nothing of ours" "ack" base;
+  (* A question it owes on another's task (7rda5b1p): only when nobody of
+     its own has the context. *)
+  row "owed, nothing of ours" "start answer" { base with kind = "mentioned"; owes_answer = lazy true };
+  row "owed, asked" "start answer" { base with kind = "asked"; owes_answer = lazy true };
+  row "owed, but a session above has the context" "tell" { base with owes_answer = above true; session_for = lazy true };
+  row "owed, but an earlier session owns it" "resume" { base with owes_answer = above true; resumable = lazy true };
   Alcotest.(check bool) "the ancestors read only where asked" false !forced
+
+(* The questions an agent owes on others' tasks (Sandbox.answering,
+   7rda5b1p), as the host sees them. *)
+let test_answering () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:_ ->
+  let views () =
+    List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks admin "demo" C.no_filter))
+  in
+  let ask id = ignore (ok (C.post admin "demo" (Entry.Task id) Question "@bob which colour?")) in
+  (* ilias's task, asked of bob: owed. *)
+  let theirs = create admin "Paint the shed" in
+  ask theirs;
+  (* A task under bob's own open task, not his: his session there answers. *)
+  let own = create admin "Build the shed" ~owner:bob in
+  let below = create admin "Order the wood" ~parent:own in
+  ask below;
+  (* bob's own task: his own session's. *)
+  let mine = create admin "Fix the gate" ~owner:bob in
+  ask mine;
+  let owed = Coalesce_agent.Sandbox.answering ~me:bob (views ()) in
+  Alcotest.(check (list string)) "owed: the other's task only" [ Id.to_string theirs ] (List.map Id.to_string owed);
+  (* Closed by its asker: owed no more. *)
+  ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task theirs) Message "Never mind."));
+  Alcotest.(check (list string)) "closed, owed no more" []
+    (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~me:bob (views ())))
 
 (* The own-tool rule (Permissions.own_tool), case by case. *)
 let test_own_tool () =
@@ -2598,6 +2633,7 @@ let () =
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "the own-tool rule" `Quick test_own_tool;
           Alcotest.test_case "the table of notifications" `Quick test_dispatch;
+          Alcotest.test_case "questions owed on others' tasks" `Quick test_answering;
           Alcotest.test_case "the host's texts" `Quick test_host_text;
           Alcotest.test_case "notification bookkeeping" `Quick test_delivery;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;

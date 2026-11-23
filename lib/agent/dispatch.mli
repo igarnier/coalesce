@@ -17,6 +17,11 @@ type facts = {
       (** a session works on the task or on one of its ancestors (lazy: it
           may read the ancestors from the server, only for the rows that
           ask) *)
+  resumable : bool Lazy.t;  (** an earlier session of this principal owns it, or a task above it *)
+  owes_answer : bool Lazy.t;
+      (** a task not its own, open, not under an open task of its own, whose
+          question waits on this principal (SPEC §10.4, Questions on others'
+          tasks) *)
 }
 
 type action =
@@ -28,7 +33,8 @@ type action =
   | Start
   | Stop of string  (** the task's session, told why *)
   | Tell  (** to the session working on it or above *)
-  | Resume_or_ack  (** the session of an earlier run that owns it, resumed with it; or acknowledged *)
+  | Resume  (** the session of an earlier run that owns it, resumed with it *)
+  | Start_answer  (** a short session answering the question it owes there *)
 
 (** The row of the table for these facts. *)
 val decide : facts -> action

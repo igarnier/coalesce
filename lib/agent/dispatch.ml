@@ -17,6 +17,11 @@ type facts = {
       (** a session works on the task or on one of its ancestors (lazy: it
           may read the ancestors from the server, only for the rows that
           ask) *)
+  resumable : bool Lazy.t;  (** an earlier session of this principal owns it, or a task above it *)
+  owes_answer : bool Lazy.t;
+      (** a task not its own, open, not under an open task of its own, whose
+          question waits on this principal (SPEC §10.4, Questions on others'
+          tasks) *)
 }
 
 type action =
@@ -28,7 +33,8 @@ type action =
   | Start
   | Stop of string  (** the task's session, told why *)
   | Tell  (** to the session working on it or above *)
-  | Resume_or_ack  (** the session of an earlier run that owns it, resumed with it; or acknowledged *)
+  | Resume  (** the session of an earlier run that owns it, resumed with it *)
+  | Start_answer  (** a short session answering the question it owes there *)
 
 let decide f =
   match (f.kind, f.task) with
@@ -45,4 +51,11 @@ let decide f =
   | "task_cancelled", Some id ->
       if f.has_session then Stop (Id.to_string id ^ " was cancelled") else if Lazy.force f.session_for then Tell else Ack
   | "task_ready", Some _ when (not f.has_session) && not (Lazy.force f.session_for) -> Start
-  | _, Some _ -> if Lazy.force f.session_for then Tell else Resume_or_ack
+  (* Whoever has the context answers: a session on it or above, else an
+     earlier one owning it; only otherwise a visit, if it owes an answer
+     there. *)
+  | _, Some _ ->
+      if Lazy.force f.session_for then Tell
+      else if Lazy.force f.resumable then Resume
+      else if Lazy.force f.owes_answer then Start_answer
+      else Ack

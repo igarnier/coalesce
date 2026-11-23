@@ -715,6 +715,26 @@ let rec session_for t task =
       | Some { task = { parent = Some p; _ }; _ } -> session_for t p
       | _ -> None)
 
+(* Whether this principal owes an answer on [task] (SPEC §10.4, Questions
+   on others' tasks): not its own, open, its question waiting on it, and
+   no open task of its own above it (whose session answers instead). *)
+let owes_answer t task =
+  let me = t.me.handle in
+  let rec under_own_open id =
+    match errors t "task" (C.task t.client t.config.project id) with
+    | Some v ->
+        (Handle.equal v.task.owner me && not (Eff.is_terminal v.effective_status))
+        || (match v.task.parent with Some p -> under_own_open p | None -> false)
+    | None -> false
+  in
+  match errors t "task" (C.task t.client t.config.project task) with
+  | Some v ->
+      (match v.task.waiting with Some w -> Handle.Set.mem me (Task.waiting_for w) | None -> false)
+      && (not (Eff.is_terminal v.effective_status))
+      && (not (Handle.equal v.task.owner me))
+      && not (match v.task.parent with Some p -> under_own_open p | None -> false)
+  | None -> false
+
 let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
 
 let stop_session t s ~reason ~acks =
@@ -743,6 +763,7 @@ let handle t (n : Notification.t) =
   | Some id -> (
       let own = Sessions.find t.sessions id in
       let above = lazy (session_for t id) in
+      let resumed = lazy (resumable t id) in
       let author = field "author" in
       let facts : Dispatch.facts =
         {
@@ -756,6 +777,8 @@ let handle t (n : Notification.t) =
           answered = (match author with Some a -> Delivery.answered t.delivery id a | None -> false);
           has_session = own <> None;
           session_for = lazy (Option.is_some (Lazy.force above));
+          resumable = lazy (Option.is_some (Lazy.force resumed));
+          owes_answer = lazy (owes_answer t id);
         }
       in
       match Dispatch.decide facts with
@@ -784,12 +807,17 @@ let handle t (n : Notification.t) =
           match Lazy.force above with
           | Some s -> enqueue s { text = describe t n; acks; close = false }
           | None -> ack t acks)
-      | Resume_or_ack -> (
+      | Resume -> (
           (* No live session (the host restarted): resume the one that owns
-             this task, if any, and deliver it there. *)
-          match resumable t id with
+             this task, and deliver it there. *)
+          match Lazy.force resumed with
           | Some v -> ignore (resume_session t v ~prompt:(Some (describe t n)) ~acks)
-          | None -> ack t acks))
+          | None -> ack t acks)
+      | Start_answer ->
+          (* Answer sessions: the next step (7rda5b1p); acknowledged as
+             before meanwhile. *)
+          t.log (Printf.sprintf "%s: a question waits on this agent here (answer sessions not yet)" (Id.to_string id));
+          ack t acks)
 
 let ask_permission ?task t = Permissions.ask ?task t.asking
 
