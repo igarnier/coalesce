@@ -324,6 +324,31 @@ let released admin h =
 (* A host restarted while its agent waits for an answer reattaches to the
    session (session/load) without prompting it; the answer then reaches
    the reattached session, which completes the task. *)
+(* The host's own tools, allowed without asking, are recognised by what
+   the adapter reports (kind "other", the exact name of a tool it serves),
+   not by a title the agent writes (84jyqfmf §2.2): a shell command titled
+   "mcp__coalesce__post; …" is asked about like any other. *)
+let test_host_own_tools () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, has = fake_host ~tmp () in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "the agent's question" (fun () -> has "begin");
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Spoof."));
+  let permission_question () =
+    List.exists
+      (fun (e : Entry.t) -> e.kind = Question && e.choices <> [] && contains e.body "touch PWNED")
+      (ok (C.entries admin "demo" (Entry.Task a)))
+  in
+  eventually "the spoofing command, asked" permission_question;
+  Alcotest.(check bool) "not allowed meanwhile" false (has "spoof selected allow");
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Reject"));
+  eventually "rejected" (fun () -> has "spoof selected reject");
+  eventually "the real tool, allowed without asking" (fun () -> has "own selected allow");
+  Eio.Promise.resolve stopper ()
+
 (* A local agent that dies (84jyqfmf §2.7): the host stops, saying so (its
    supervisor restarts it), and the notification its turn was delivering
    is not acknowledged: still in the inbox, for the next host. *)
@@ -2047,6 +2072,7 @@ let () =
           Alcotest.test_case "reattach with session/load" `Quick (test_host_resume ~resume:false);
           Alcotest.test_case "reattach with session/resume" `Quick (test_host_resume ~resume:true);
           Alcotest.test_case "its agent dies" `Quick test_host_agent_dies;
+          Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;
         ] );

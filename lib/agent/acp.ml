@@ -33,6 +33,9 @@ type permission = {
   request_id : string;
       (** the request's JSON-RPC id, as JSON text: the same when a relay sends
           the request again *)
+  tool_kind : string;
+      (** the tool call's [kind] (ACP: read, edit, execute, fetch, …,
+          other), as the adapter reports it *)
 }
 
 type t = {
@@ -140,6 +143,7 @@ let handle_permission t id params =
   let title =
     match member "toolCall" params with Some tc -> str (member "title" tc) | None -> ""
   in
+  let tool_kind = match member "toolCall" params with Some tc -> str (member "kind" tc) | None -> "" in
   let command =
     match member "toolCall" params with
     | Some tc -> (
@@ -160,7 +164,7 @@ let handle_permission t id params =
     | _ -> []
   in
   let outcome =
-    match t.on_permission ~session { title; options; command; request_id = Yojson.Safe.to_string id } with
+    match t.on_permission ~session { title; options; command; request_id = Yojson.Safe.to_string id; tool_kind } with
     | Some option_id -> `Assoc [ ("outcome", `String "selected"); ("optionId", `String option_id) ]
     | None -> `Assoc [ ("outcome", `String "cancelled") ]
   in

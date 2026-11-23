@@ -1270,8 +1270,12 @@ instruction to work on it; questions and answers go through the board
   review, and the model API is reached only with the control plane's
   credential), and asks otherwise: local agents, and sandboxes with
   another egress (accepted with `--allow-open-egress`). Requests for the coalesce tools themselves
-  (titles starting with `mcp__coalesce__`) are always allowed: the tools
-  enforce their own scope.
+  are always allowed: the tools enforce their own scope. They are
+  recognised by what the adapter reports, never by a prefix of text the
+  agent writes: a tool call of kind `other` whose title is exactly
+  `mcp__coalesce__<tool>` for a tool the host serves. A shell command,
+  titled by the command itself (kind `execute`), is asked about whatever
+  it starts with.
 - **Restarts:** sessions outlive the host through the task's
   `acp.session` field. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task

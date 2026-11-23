@@ -193,7 +193,7 @@ let tool ?(replay = false) sid name (args : Yojson.Safe.t) =
 
 (* ---------- Permissions ---------- *)
 
-let request_permission sid title =
+let request_permission ?(kind = "execute") ?(cut = true) sid title =
   let r =
     call_client "session/request_permission"
       (`Assoc
@@ -205,7 +205,8 @@ let request_permission sid title =
              `Assoc
                [
                  ("toolCallId", `String "call-1");
-                 ("title", `String (if String.length title > 12 then String.sub title 0 9 ^ "..." else title));
+                 ("title", `String (if cut && String.length title > 12 then String.sub title 0 9 ^ "..." else title));
+                 ("kind", `String kind);
                  ("rawInput", `Assoc [ ("command", `String title) ]);
                ] );
            ( "options",
@@ -308,6 +309,12 @@ let () =
             tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String "approve"); ("body", `String "Looks right.") ])
           end
           else if contains text "Begin." then tool ~replay:true sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
+          else if contains text "Spoof" then begin
+            (* A shell command titled like a coalesce tool: asked; then a
+               coalesce tool as the adapter reports one: allowed at once. *)
+            log "spoof %s" (request_permission ~cut:false sid "mcp__coalesce__post; touch PWNED");
+            log "own %s" (request_permission ~kind:"other" ~cut:false sid "mcp__coalesce__post")
+          end
           else if contains text "Die now" then begin
             (* The agent dies mid-turn, without answering. *)
             log "dying";

@@ -385,6 +385,30 @@ let forget_session t s =
 
 let stale_timeout = 1800.
 
+(* The retry loop, now (or as soon as it is done with its current round). *)
+let wake_retry t =
+  t.retry_asked <- true;
+  Eio.Condition.broadcast t.retry_now
+
+(* A session given up (its agent gone, or its fiber failed): what it held
+   (the turn in progress, [queued], whatever else is queued) is held, to be
+   handled again; the session is forgotten; the retry loop resumes the
+   task with a new one. *)
+let abandon t s ~queued =
+  List.iter (fun i -> List.iter (hold t) i.acks) queued;
+  List.iter (hold t) s.delivering;
+  s.delivering <- [];
+  let rec drain () =
+    match Eio.Stream.take_nonblocking s.queue with
+    | Some i ->
+        List.iter (hold t) i.acks;
+        drain ()
+    | None -> ()
+  in
+  drain ();
+  forget_session t s;
+  wake_retry t
+
 (* A step after a turn (saving its transcript, exporting, integrating):
    its failure is logged, and the session goes on (the export is retried by
    the host's loop). *)
@@ -402,8 +426,7 @@ let run_session t s =
       (* The agent is gone (its sandbox stopped or was suspended): what was
          queued is not delivered: held, it is handled again later, which
          resumes the task with a new agent. *)
-      List.iter (fun i -> List.iter (fun id -> hold t id) i.acks) items;
-      forget_session t s;
+      abandon t s ~queued:items;
       t.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
     end
     else
@@ -496,10 +519,6 @@ let run_session t s =
 
 let enqueue s item = Eio.Stream.add s.queue item
 
-(* The retry loop, now (or as soon as it is done with its current round). *)
-let wake_retry t =
-  t.retry_asked <- true;
-  Eio.Condition.broadcast t.retry_now
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. *)
@@ -548,20 +567,7 @@ let register t link task sid ~transcript =
              forgotten; the retry loop resumes the task with a new one. *)
           Hashtbl.remove t.busy s.task;
           t.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e));
-          (* Exactly what it held: the turn in progress, and what was
-             queued (notifications of tasks below its own included). *)
-          List.iter (hold t) s.delivering;
-          s.delivering <- [];
-          let rec drain () =
-            match Eio.Stream.take_nonblocking s.queue with
-            | Some i ->
-                List.iter (hold t) i.acks;
-                drain ()
-            | None -> ()
-          in
-          drain ();
-          forget_session t s;
-          wake_retry t);
+          abandon t s ~queued:[]);
       `Stop_daemon);
   s
 
@@ -967,8 +973,25 @@ let code_block s =
 let ask_permission ?task t ~key (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
   let reject () = pick [ "reject_once"; "reject_always" ] in
-  (* The coalesce tools enforce their own rules (scope): always allowed. *)
-  let own_tool = String.starts_with ~prefix:"mcp__coalesce__" p.title in
+  (* The coalesce tools enforce their own rules (scope): always allowed.
+     Recognised by what the adapter reports, not by text the agent writes
+     (84jyqfmf §2.2): an MCP tool's call is of kind "other" and titled by
+     its name, exactly "mcp__coalesce__<tool>" for a tool this host serves.
+     A shell command (kind "execute") is titled by the command itself: a
+     prefix would let "mcp__coalesce__x; anything" through. (The one other
+     "other" titled from its input, a question to the user, gains nothing
+     by matching.) *)
+  let own_tool =
+    p.tool_kind = "other"
+    &&
+    let prefix = "mcp__coalesce__" in
+    String.starts_with ~prefix p.title
+    &&
+    let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
+    Hashtbl.fold
+      (fun _ (m : Coalesce_mcp.Mcp.t) acc -> acc || List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools)
+      t.mcp_servers false
+  in
   if own_tool then pick [ "allow_once"; "allow_always" ]
   else
   (* A request the relay replays as soon as a new host attaches comes
