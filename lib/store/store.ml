@@ -233,9 +233,11 @@ let check_push git ~branch updates =
                 | _ -> None)
               (Git.diff_tree git old_ new_)
         in
-        (* What has an operation of its own, checked against roles there
-           (reviewers: project admins; verdicts: reviewers), a push may not
-           change: a task's reviewers, verdicts and round (84jyqfmf §3.2). *)
+        (* The review is not bypassed by a push (84jyqfmf §3.2): what has an
+           operation of its own, checked against roles there (reviewers:
+           project admins; verdicts: reviewers), a push may not change (a
+           task's reviewers, verdicts and round), nor may it move a task with
+           reviewers into or out of review, or to done. *)
         let review_changes (snap : snapshot) =
           if is_zero_oid old_ then []
           else
@@ -251,6 +253,13 @@ let check_push git ~branch updates =
                              && List.equal Task.equal_verdict b.verdicts t.verdicts
                              && b.round = t.round) ->
                         Printf.sprintf "%s: reviewers, verdicts and rounds change through the API only (review, edit)"
+                          (Id.to_string id)
+                        :: acc
+                    | Some b
+                      when b.status <> t.status
+                           && (not (Handle.Set.is_empty (Task.effective_reviewers t)))
+                           && (t.status = In_review || b.status = In_review || t.status = Done) ->
+                        Printf.sprintf "%s: a task with reviewers is submitted, withdrawn and completed through the API only"
                           (Id.to_string id)
                         :: acc
                     | Some _ -> acc

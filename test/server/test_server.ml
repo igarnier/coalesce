@@ -730,6 +730,13 @@ let test_leaving () =
   | Some l -> Alcotest.(check bool) "kept, said" true (List.mem (Id.to_string dave_task) l.kept_tasks)
   | None -> Alcotest.fail "nothing said about demo");
   Alcotest.(check string) "kept" "dave" (Handle.to_string (view dave_task).owner);
+  (* W3: its open tasks' owner, disabled, is no member as the operations
+     see it: listed when asked, and only then. *)
+  let has_w3 (info : V1.Project_info.t) =
+    List.exists (fun w -> contains ~sub:"owner dave is not a member" w) info.warnings
+  in
+  Alcotest.(check bool) "W3 when asked" true (has_w3 (ok (C.project ~warnings:true admin "demo")));
+  Alcotest.(check bool) "not otherwise" false (has_w3 (ok (C.project admin "demo")));
   Alcotest.(check bool) "said so" true
     (List.exists
        (fun (e : Entry.t) -> contains ~sub:"assign it to someone" e.body)

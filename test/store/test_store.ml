@@ -329,6 +329,17 @@ let test_push_hook () =
   (* A task deleted by a push goes with its entries. *)
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", None); (entry, None) ] in
   (match push repo store c with Ok () -> () | Error e -> Alcotest.failf "deleting a task with its entries:\n%s" e);
+  (* A task with reviewers is not completed by a push: the review would be
+     bypassed. *)
+  let _ = create store "cccccccc" "C" ~owner:bob in
+  let _ = apply store (Op.Edit { task = id "cccccccc"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
+  let base = head store in
+  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (Store.git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  | 0, _, _ -> ()
+  | _, _, e -> Alcotest.failf "fetch: %s" e);
+  let cc = State.get (Store.snapshot store).state (id "cccccccc") in
+  let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with status = Done; closed = Some { at = now; by = bob } })) ] in
+  rejected store "done by a push, past its reviewers" ~expect:[ "through the API only" ] (push repo store c);
   (* Through the API too, an entry must be valid UTF-8. *)
   match Store.post store ~actor:bob ~now (Entry.Task (id "aaaaaaaa")) Note "bad \xff byte" with
   | Error (Store.Bad_request _) -> ()

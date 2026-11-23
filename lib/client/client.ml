@@ -120,7 +120,9 @@ let create_project t ~id ~name =
   call t `POST [ "projects" ] ~body:(J.to_string (`Assoc [ ("id", `String id); ("name", `String name) ]))
     project_entry_of_json
 
-let project t p = call t `GET [ "projects"; p ] Project_info.of_json
+(** [warnings]: with its warnings W1–W3 (SPEC §3.6), computed on demand. *)
+let project ?(warnings = false) t p =
+  call t `GET [ "projects"; p ] ~query:(if warnings then [ ("warnings", "true") ] else []) Project_info.of_json
 
 (** The web UI's page of a task (SPEC §10.2), on this client's server. *)
 let task_url t p id =

@@ -624,16 +624,26 @@ let idempotent t (req : request) caller pid f =
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
 
-let project_info t (p : Registry.project) role store : Project_info.t =
+let max_warnings = 50
+
+let project_info ?(warnings = false) t (p : Registry.project) role store : Project_info.t =
   let snap = Store.snapshot store in
-  (* W1–W3: allowed, said (84jyqfmf §3.2): W3 against the project's
-     members. *)
+  (* W1–W3 (84jyqfmf §3.2), only when asked ([?warnings=true]: a pass over
+     every task); W3 against membership as the operations see it (a role
+     of member or more, not disabled). At most [max_warnings], then a
+     count. *)
   let warnings =
-    List.map (Format.asprintf "%a" Validate.pp_warning)
-      (Validate.warnings
-         ~known_principal:(fun h -> Handle.Map.mem h t.registry.principals)
-         ~is_member:(fun h -> Handle.Map.mem h p.members)
-         snap.state)
+    if not warnings then []
+    else
+      let all =
+        Validate.warnings
+          ~known_principal:(fun h -> Handle.Map.mem h t.registry.principals)
+          ~is_member:(Registry.is_member t.registry p)
+          snap.state
+      in
+      let n = List.length all in
+      List.map (Format.asprintf "%a" Validate.pp_warning) (List.filteri (fun i _ -> i < max_warnings) all)
+      @ if n > max_warnings then [ Printf.sprintf "and %d more" (n - max_warnings) ] else []
   in
   {
     id = p.id;
@@ -662,7 +672,7 @@ let handle_project t (req : request) caller pid rest =
   match (req.meth, rest) with
   | `GET, [] ->
       let p, role, store = read () in
-      json (Project_info.to_json (project_info t p role store))
+      json (Project_info.to_json (project_info ~warnings:(query req "warnings" = Some "true") t p role store))
   | `PATCH, [] -> (
       (* The project's settings (§7, coalesce.toml): for now its repository;
          null removes it. *)
