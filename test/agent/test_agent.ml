@@ -521,6 +521,36 @@ let test_host ~mcp () =
   Eio.Promise.resolve stopper ()
 
 (* Permission options become valid choices (§5.1), however long. *)
+(* The notification bookkeeping (Delivery), without a host: a
+   notification whose handling fails is held, and given up (acknowledged)
+   at the third failure; one an earlier run's turn delivered is not
+   handled again until that turn is settled. *)
+let test_delivery () =
+  let module D = Coalesce_agent.Delivery in
+  let acked = ref [] in
+  let d = D.create ~ack:(fun ids -> acked := !acked @ ids) ~log:ignore in
+  let n id =
+    { V1.Notification.id; project = "demo"; revision = "c"; at = Timestamp.of_string_exn "2026-11-11T12:00:00Z";
+      kind = "task_ready"; message = ""; fields = [] }
+  in
+  let failing _ = failwith "boom" in
+  Alcotest.(check bool) "new" true (D.start d (n "c-0"));
+  Alcotest.(check bool) "not twice" false (D.start d (n "c-0"));
+  D.guarded d ~fatal:(fun _ -> false) failing (n "c-0");
+  Alcotest.(check (list string)) "held" [ "c-0" ] (List.map (fun (x : V1.Notification.t) -> x.id) (D.take_held d));
+  D.guarded d ~fatal:(fun _ -> false) failing (n "c-0");
+  ignore (D.take_held d);
+  D.guarded d ~fatal:(fun _ -> false) failing (n "c-0");
+  Alcotest.(check (list string)) "given up at the third failure" [ "c-0" ] !acked;
+  Alcotest.(check bool) "nothing held" true (D.take_held d = []);
+  Alcotest.(check bool) "forgotten once acknowledged" true (D.start d (n "c-0"));
+  (* Delivered by an earlier run's turn: skipped until settled. *)
+  let task = Id.of_string_exn "abcd1234" in
+  D.note_delivered d "c-1" task;
+  Alcotest.(check bool) "skipped" false (D.start d (n "c-1"));
+  D.settle_delivered d task ~ended:true;
+  Alcotest.(check bool) "acknowledged when its turn ended" true (List.mem "c-1" !acked)
+
 (* The host's texts (Host_text), without a host. *)
 let test_host_text () =
   let module T = Coalesce_agent.Host_text in
@@ -2230,6 +2260,7 @@ let () =
           Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "the host's texts" `Quick test_host_text;
+          Alcotest.test_case "notification bookkeeping" `Quick test_delivery;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;
         ] );
       ( "sandboxes",

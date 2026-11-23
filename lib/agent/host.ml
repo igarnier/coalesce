@@ -131,22 +131,9 @@ type t = {
       (** review feedback for a task's session (SPEC §10.4, Pull requests),
           delivered as a prompt once the session is live *)
   fed : (Id.t, unit) Hashtbl.t;  (** tasks whose feedback this run delivered *)
-  in_flight : (string, Notification.t) Hashtbl.t;  (** notifications being delivered *)
-  failures : (string, int) Hashtbl.t;  (** notifications whose handling raised, how many times *)
-  mutable held : string list;
-  retry_now : Eio.Condition.t;  (** handle the held notifications now (an agent became reachable) *)
-  mutable retry_asked : bool;  (** [retry_now] was signalled while the retry loop was busy: not lost *)
   pending_resume : (Id.t, Task_view.t) Hashtbl.t;
       (** sessions of an earlier run waiting for their agent (sandbox) *)
-  answers : (string * Id.t, unit) Hashtbl.t;
-      (** (commit, task) of a reply to, or the closing of, the agent's
-          question: that entry's message_posted or mentioned (same commit)
-          is the same answer, not delivered again *)
-  delivered : (string, Id.t) Hashtbl.t;
-      (** notifications (and their task) that a turn an earlier run left
-          running delivered: not handled again while it may still end *)
-      (** notifications (in [in_flight]) for a task without an agent now (its
-          sandbox suspended or not yet running): handled again later *)
+  delivery : Delivery.t;  (** what is being delivered, held, retried (Delivery) *)
   mutable permissions : policy;  (** the policy now: the configuration's, then the profile's *)
   mutable sandbox_spec : Sandbox.config option;  (** the sandboxes' settings now, likewise *)
   mutable model : string option;  (** the model sessions should run on now, likewise *)
@@ -157,9 +144,6 @@ type t = {
       (** permission questions waiting for their answer: the reply's body,
           and whether it closed the question *)
       (** permission questions waiting for an answer, by task *)
-  answered : (Id.t * string, unit) Hashtbl.t;
-      (** (task, author) of an answer to a permission question, whose
-          message_posted is not delivered to the session *)
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
@@ -175,24 +159,16 @@ type t = {
 
 let sid_key (l : link) sid = l.conn ^ "\n" ^ sid
 
-(* Held notifications keep their order. *)
-let hold t id = if not (List.mem id t.held) then t.held <- id :: t.held
-
-(* A notification id is <commit>-<index>: the events of one revision share
-   the commit. *)
-let commit_of id = match String.rindex_opt id '-' with Some i -> String.sub id 0 i | None -> id
+let hold t id = Delivery.hold t.delivery id
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
-let ack t ids = if ids <> [] then ignore (errors t "ack" (C.ack t.client (`Ids ids)))
+let ack t ids = Delivery.ack t.delivery ids
 
 (* The notifications the turn an earlier run left running on [task]
    delivered: acknowledged once it ends ([~ended:true]), or handled again
    when it was lost. *)
-let settle_delivered t task ~ended =
-  let ids = Hashtbl.fold (fun id task' acc -> if Id.equal task task' then id :: acc else acc) t.delivered [] in
-  List.iter (Hashtbl.remove t.delivered) ids;
-  if ended then ack t ids
+let settle_delivered t task ~ended = Delivery.settle_delivered t.delivery task ~ended
 
 (* The turn an earlier run left running on [task], if any: done once its
    stale response comes, or the agent goes. *)
@@ -318,9 +294,7 @@ let forget_session t s =
 let stale_timeout = 1800.
 
 (* The retry loop, now (or as soon as it is done with its current round). *)
-let wake_retry t =
-  t.retry_asked <- true;
-  Eio.Condition.broadcast t.retry_now
+let wake_retry t = Delivery.wake_retry t.delivery
 
 (* A session given up (its agent gone, or its fiber failed): what it held
    (the turn in progress, [queued], whatever else is queued) is held, to be
@@ -389,7 +363,6 @@ let run_session t s =
     if !gone then List.iter (hold t) acks
     else begin
       ack t acks;
-      List.iter (fun id -> Hashtbl.remove t.in_flight id) acks
     end;
     s.delivering <- [];
     Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
@@ -415,7 +388,6 @@ let run_session t s =
       let rest = drain [] in
       let acks = List.concat_map (fun i -> i.acks) rest in
       ack t acks;
-      List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
       t.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
     end
     else loop ()
@@ -827,11 +799,11 @@ let handle t (n : Notification.t) =
   let task = Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)) in
   let acks = [ n.id ] in
   (match (n.kind, task) with
-  | ("replied" | "closed"), Some id -> Hashtbl.replace t.answers (commit_of n.id, id) ()
+  | ("replied" | "closed"), Some id -> Delivery.note_answer t.delivery n id
   | _ -> ());
   match (n.kind, task) with
   | _, None -> ack t acks
-  | ("message_posted" | "mentioned"), Some id when Hashtbl.mem t.answers (commit_of n.id, id) ->
+  | ("message_posted" | "mentioned"), Some id when Delivery.is_answer t.delivery n id ->
       (* The entry that answered: delivered with the reply or closing. *)
       ack t acks
   | ("replied" | "closed"), Some id when Hashtbl.mem t.pending id ->
@@ -841,11 +813,10 @@ let handle t (n : Notification.t) =
       let body =
         Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body)
       in
-      Option.iter (fun a -> Hashtbl.replace t.answered (id, a) ()) author;
+      Option.iter (Delivery.note_answered t.delivery id) author;
       resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
       ack t acks
-  | "message_posted", Some id when (match field "author" with Some a -> Hashtbl.mem t.answered (id, a) | None -> false) ->
-      Hashtbl.remove t.answered (id, Option.get (field "author"));
+  | "message_posted", Some id when (match field "author" with Some a -> Delivery.take_answered t.delivery id a | None -> false) ->
       ack t acks
   | "review_requested", Some id -> start_review_session t id ~acks
   | "owner_changed", Some id when field "owner" = Some me -> (
@@ -1113,24 +1084,7 @@ let rec forever log what f =
    failures it is acknowledged (and said so), rather than failing for
    ever, or stopping the host, and on its restart again. *)
 let handle_guarded t (n : Notification.t) =
-  try
-    handle t n;
-    Hashtbl.remove t.failures n.id
-  with
-  | (Eio.Cancel.Cancelled _ | Lease_lost _ | Agent_exited _) as e -> raise e
-  | e ->
-      let k = 1 + Option.value (Hashtbl.find_opt t.failures n.id) ~default:0 in
-      t.log (Printf.sprintf "notification %s (%s): %s (failure %d)" n.id n.kind (Printexc.to_string e) k);
-      if k >= 3 then begin
-        Hashtbl.remove t.failures n.id;
-        Hashtbl.remove t.in_flight n.id;
-        t.log (Printf.sprintf "notification %s: given up, acknowledged" n.id);
-        ack t [ n.id ]
-      end
-      else begin
-        Hashtbl.replace t.failures n.id k;
-        hold t n.id
-      end
+  Delivery.guarded t.delivery ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) (handle t) n
 
 let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
@@ -1215,20 +1169,15 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       review_sessions = Hashtbl.create 4;
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
-      in_flight = Hashtbl.create 16;
-      failures = Hashtbl.create 4;
-      held = [];
-      retry_now = Eio.Condition.create ();
-      retry_asked = false;
+      delivery =
+        Delivery.create ~log
+          ~ack:(fun ids -> match C.ack client (`Ids ids) with Ok _ -> () | Error e -> log (Format.asprintf "ack: %a" C.pp_error e));
       pending_resume = Hashtbl.create 4;
-      delivered = Hashtbl.create 4;
-      answers = Hashtbl.create 8;
       pending = Hashtbl.create 4;
       asking = Hashtbl.create 4;
       permissions = config.permissions;
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       model = config.model;
-      answered = Hashtbl.create 4;
       mcp_servers;
       session_tools = Hashtbl.create 8;
       sw;
@@ -1377,7 +1326,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (fun prompt ->
               let p, u = Eio.Promise.create () in
               Hashtbl.replace t.stale prompt (task, p, u);
-              List.iter (fun id -> Hashtbl.replace t.delivered id task) a.acks)
+              List.iter (fun id -> Delivery.note_delivered t.delivery id task) a.acks)
             a.prompt);
       let on_stale ~task id (msg : Yojson.Safe.t) =
         match Hashtbl.find_opt t.stale (Yojson.Safe.to_string id) with
@@ -2282,18 +2231,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec retry () =
         (* Every 15 seconds, or as soon as an agent becomes reachable. *)
-        if not t.retry_asked then
-          ignore (Eio.Time.with_timeout clock 15. (fun () -> Ok (Eio.Condition.await_no_mutex t.retry_now)));
-        t.retry_asked <- false;
+        Delivery.await_retry t.delivery ~clock ~every:15.;
         (* Sessions of an earlier run whose agent was not reachable yet. *)
         let pending = Hashtbl.fold (fun task v acc -> (task, v) :: acc) t.pending_resume [] in
         Hashtbl.reset t.pending_resume;
         List.iter
           (fun (task, v) -> if not (Hashtbl.mem t.sessions task) then ignore (resume_session t v ~prompt:None ~acks:[]))
           pending;
-        let ids = List.rev t.held in
-        t.held <- [];
-        List.iter (fun id -> Option.iter (handle_guarded t) (Hashtbl.find_opt t.in_flight id)) (List.rev ids);
+        List.iter (handle_guarded t) (Delivery.take_held t.delivery);
         retry ()
       in
       forever t.log "the retry loop" retry);
@@ -2314,14 +2259,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
     | Ok l ->
         List.iter
           (fun (n : Notification.t) ->
-            if not (Hashtbl.mem t.in_flight n.id || Hashtbl.mem t.delivered n.id) then begin
-              Hashtbl.replace t.in_flight n.id n;
-              handle_guarded t n
-            end)
+            if Delivery.start t.delivery n then handle_guarded t n)
           l;
         (* Everything still in the inbox is being delivered: wait for new
            ones without spinning. *)
-        if l <> [] && List.for_all (fun (n : Notification.t) -> Hashtbl.mem t.in_flight n.id || Hashtbl.mem t.delivered n.id) l then
+        if l <> [] && Delivery.all_tracked t.delivery l then
           Eio.Time.sleep clock 1.;
         loop 1.
   in
