@@ -520,24 +520,30 @@ let test_late_answer_signed_out () =
   Alcotest.(check bool) "the form kept" true
     (match h.model.auth with App.No_token { handle = "ilias"; error = None; _ } -> true | _ -> false)
 
-(* Smaller fixes of the review (84jyqfmf §5, qw6m1vyf). *)
-let test_review_smalls () =
-  (* #/agents by its URL: every project's tasks, once the projects came. *)
+(* Smaller fixes of the review (84jyqfmf §5, qw6m1vyf), one case each. *)
+
+(* #/agents by its URL: every project's tasks, once the projects came. *)
+let test_agents_by_url () =
   let h = start ~hash:"#/agents" server in
   settle h;
   let l = log h in
   Alcotest.(check bool) "demo's tasks" true (List.mem "GET /api/v1/projects/demo/tasks" l);
-  Alcotest.(check bool) "other's tasks" true (List.mem "GET /api/v1/projects/other/tasks" l);
-  (* The settings page: a load that succeeds clears an earlier failure. *)
+  Alcotest.(check bool) "other's tasks" true (List.mem "GET /api/v1/projects/other/tasks" l)
+
+(* The settings page: a load that succeeds clears an earlier failure. *)
+let test_settings_error_cleared () =
   let st, _ = Settings.init ~project:"demo" in
   let err : Api.error = { status = 500; code = "internal"; message = "down"; details = [] } in
   let st, _ = Settings.update st (Settings.Got_info (Error err)) in
   Alcotest.(check bool) "failed" true (st.load_error <> None);
   let info = match J.decode V1.Project_info.of_json {|{"id":"demo","name":"Demo","role":"admin","problems":[]}|} with Ok i -> i | Error e -> failwith e in
   let st, _ = Settings.update st (Settings.Got_info (Ok info)) in
-  Alcotest.(check bool) "then loaded" true (st.load_error = None);
-  (* An open edit form, its title edited; someone else changes the title
-     meanwhile: said, not overwritten silently. *)
+  Alcotest.(check bool) "then loaded" true (st.load_error = None)
+
+(* An open edit form, its title edited; someone else changes the title
+   meanwhile: said beside Save until the form closes, whatever else the
+   page does meanwhile; not overwritten silently. *)
+let test_form_conflicts () =
   let h = open_a () in
   task_msg h Task_page.Edit;
   task_msg h (Task_page.Set_form (Title, "Mine"));
@@ -559,9 +565,17 @@ let test_review_smalls () =
   in
   let c = match J.decode V1.Context.of_json changed with Ok c -> c | Error e -> failwith e in
   task_msg h (Task_page.Loaded (Ok c));
-  Alcotest.(check bool) "said" true
-    (match (page h).error with Some e -> count e "Changed meanwhile by someone else: title" = 1 | None -> false);
-  Alcotest.(check bool) "the edit kept" true (match (page h).form with Some f -> f.title = "Mine" | None -> false)
+  let said () = count (html h) "Changed meanwhile by someone else: title" = 1 in
+  Alcotest.(check bool) "said" true (said ());
+  Alcotest.(check bool) "the edit kept" true (match (page h).form with Some f -> f.title = "Mine" | None -> false);
+  (* Another action of the page (a post) does not clear it. *)
+  task_msg h (Task_page.Composer_input "A note.");
+  task_msg h Task_page.Post;
+  (* Right away (its refetch, settled below, would find it again). *)
+  Alcotest.(check bool) "still said after a post" true (said ());
+  settle h;
+  task_msg h Task_page.Edit_cancel;
+  Alcotest.(check bool) "gone with the form" false (said ())
 
 let test_task_actions () =
   let views = Lazy.force sample in
@@ -1149,6 +1163,9 @@ let test_markdown () =
   check "a bare URL taken whole"
     {|<p>see <a href="https://x.org/a_b_c/*d*" rel="noopener noreferrer" target="_blank">https://x.org/a_b_c/*d*</a> and <em>this</em></p>|}
     "see https://x.org/a_b_c/*d* and _this_";
+  check "emphasis closing right after a URL"
+    {|<p><em>see <a href="https://x.org/a" rel="noopener noreferrer" target="_blank">https://x.org/a</a></em> <strong><a href="https://y.org" rel="noopener noreferrer" target="_blank">https://y.org</a></strong></p>|}
+    "*see https://x.org/a* **https://y.org**";
   (* Tables (GitHub's): alignment, inline markup in cells, escaped and
      code pipes, short rows padded; the paragraph before ends at the table. *)
   check "table"
@@ -1702,7 +1719,9 @@ let () =
           Alcotest.test_case "settings" `Quick test_settings;
           Alcotest.test_case "member controls on a deep link" `Quick test_members_deep_link;
           Alcotest.test_case "presence polling" `Quick test_presence_polling;
-          Alcotest.test_case "the review's smaller fixes" `Quick test_review_smalls;
+          Alcotest.test_case "agents by URL" `Quick test_agents_by_url;
+          Alcotest.test_case "settings: an error cleared" `Quick test_settings_error_cleared;
+          Alcotest.test_case "form: conflicts said" `Quick test_form_conflicts;
           Alcotest.test_case "login" `Quick test_app_login;
           Alcotest.test_case "tree: topological order" `Quick test_tree_topological;
           Alcotest.test_case "principals" `Quick test_principals;

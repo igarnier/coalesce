@@ -70,6 +70,9 @@ let bare_url_end s i =
   then begin
     let j = ref i in
     while !j < n && not (match s.[!j] with ' ' | '\t' | '\n' | '<' | '>' | '"' -> true | _ -> false) do incr j done;
+    (* A run of * or _ at its very end closes emphasis around it: inside
+       the URL they are its own, at its end they are markup. *)
+    while !j > i && (match s.[!j - 1] with '*' | '_' -> true | _ -> false) do decr j done;
     Some !j
   end
   else None

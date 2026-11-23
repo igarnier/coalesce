@@ -44,6 +44,10 @@ type t = {
   load_error : string option;
   form : form option;  (** the edit form, when open *)
   form_base : form;  (** the task's values the form started from *)
+  form_conflicts : string list;
+      (** fields edited in the open form and changed meanwhile by someone
+          else (all the refreshes since it opened): shown beside Save, which
+          would replace them; cleared when it is saved or cancelled *)
   busy : bool;  (** a write is in flight *)
   error : string option;  (** of the last write *)
   reason : (reasoned * string) option;  (** the reason prompt, when open *)
@@ -120,6 +124,7 @@ let init ~project id =
       form = None;
       form_base =
         { title = ""; description = ""; priority = ""; labels = ""; due = ""; acceptance = ""; links = ""; fields = ""; watchers = ""; reviewers = "" };
+      form_conflicts = [];
       busy = false;
       error = None;
       reason = None;
@@ -353,18 +358,11 @@ let update m = function
       let m =
         match m.form with
         | Some f when fresh <> m.form_base ->
-            (* A field edited here and changed meanwhile: said, not
-               overwritten silently on save (84jyqfmf §5). *)
-            let error =
-              match conflicts ~base:m.form_base ~fresh f with
-              | [] -> m.error
-              | l ->
-                  Some
-                    (Printf.sprintf
-                       "Changed meanwhile by someone else: %s. Your edits are kept; saving replaces what they wrote."
-                       (String.concat ", " l))
-            in
-            { m with form = Some (rebase ~base:m.form_base ~fresh f); form_base = fresh; error }
+            (* A field edited here and changed meanwhile: said beside Save
+               until the form closes, not overwritten silently (84jyqfmf §5). *)
+            let found = conflicts ~base:m.form_base ~fresh f in
+            let form_conflicts = m.form_conflicts @ List.filter (fun x -> not (List.mem x m.form_conflicts)) found in
+            { m with form = Some (rebase ~base:m.form_base ~fresh f); form_base = fresh; form_conflicts }
         | _ -> m
       in
       (m, [])
@@ -378,9 +376,9 @@ let update m = function
       match m.ctx with
       | Some c ->
           let f = form_of_task c.task.task in
-          ({ m with form = Some f; form_base = f; error = None }, [])
+          ({ m with form = Some f; form_base = f; form_conflicts = []; error = None }, [])
       | None -> (m, []))
-  | Edit_cancel -> ({ m with form = None; error = None }, [])
+  | Edit_cancel -> ({ m with form = None; form_conflicts = []; error = None }, [])
   | Set_form (field, v) -> (
       match m.form with
       | None -> (m, [])
@@ -458,8 +456,8 @@ let update m = function
         | Some c, Some v -> Some { c with task = Common.merge_view (Some c.task) v }
         | c, _ -> c
       in
-      let form = if what = "edit" then None else m.form in
-      ({ m with ctx; busy = false; form }, [ refetch m ])
+      let form, form_conflicts = if what = "edit" then (None, []) else (m.form, m.form_conflicts) in
+      ({ m with ctx; busy = false; form; form_conflicts }, [ refetch m ])
   | Written (what, Error e) ->
       let error = Printf.sprintf "Cannot %s: %s" what (Api.describe e) in
       (* 412: someone changed the task meanwhile. Show the current version and
@@ -799,10 +797,18 @@ let edit_form m (f : form) =
         f.reviewers Reviewers;
       Vdom.div
         ~a:[ Vdom.class_ "buttons" ]
-        [
-          Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary save"; Vdom.disabled m.busy ] [ Vdom.text "Save" ];
-          Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Edit_cancel) ] [ Vdom.text "Cancel" ];
-        ];
+        ([
+           Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary save"; Vdom.disabled m.busy ] [ Vdom.text "Save" ];
+           Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Edit_cancel) ] [ Vdom.text "Cancel" ];
+         ]
+        @
+        match m.form_conflicts with
+        | [] -> []
+        | l ->
+            [
+              Vdom.txt_span ~a:[ Vdom.class_ "form-conflicts" ]
+                (Printf.sprintf "Changed meanwhile by someone else: %s. Saving replaces what they wrote." (String.concat ", " l));
+            ]);
     ]
 
 let rec actions_bar ~me m (v : V1.Task_view.t) =
