@@ -1213,4 +1213,8 @@ let handle t (req : request) =
   (* Anything else is a bug: answered, not a dropped connection. Eio's
      cancellation is not ours to catch. *)
   | Eio.Cancel.Cancelled _ as e -> raise e
-  | e -> error_response (Api_error.make 500 "internal" (Printexc.to_string e))
+  | e ->
+      (* The detail in the server's log, not to the client: it may name the
+         data directory's paths. *)
+      prerr_endline ("coalesce: internal error: " ^ Printexc.to_string e);
+      error_response (Api_error.make 500 "internal" "internal error (see the server's log)")

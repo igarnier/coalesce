@@ -336,13 +336,20 @@ let sync_unlocked t =
       end;
       revisions
 
-(* The revisions pulled since, with those an earlier failed write carried. *)
-let pull_unlocked t =
-  let carried = t.carried in
-  t.carried <- [];
-  carried @ sync_unlocked t
+(* Pulled revisions are queued at once ([carried]) and handed out only by
+   a call that succeeds: an error, or an exception, leaves them for the next
+   write or sync (84jyqfmf §3.4). *)
+let pull_unlocked t = t.carried <- t.carried @ sync_unlocked t
 
-let sync t = Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> pull_unlocked t)
+let take_pulled t =
+  let l = t.carried in
+  t.carried <- [];
+  l
+
+let sync t =
+  Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
+      pull_unlocked t;
+      take_pulled t)
 
 (** Events of the revisions after [from] up to the current head, recomputed
     from git (used to catch up after a restart, §9.3). *)
@@ -396,22 +403,17 @@ let retries = ref 0
    the new state and the commit message, or an error. *)
 let write t ~actor ~prepare =
   Eio.Mutex.use_rw ~protect:true t.mutex @@ fun () ->
-  (* An error keeps what was pulled meanwhile for the next caller. *)
-  let failed pending e =
-    t.carried <- t.carried @ pending;
-    Error e
-  in
-  let rec attempt n pending =
-    let pending = pending @ pull_unlocked t in
-    if n > max_attempts then failed pending Busy
+  let rec attempt n =
+    pull_unlocked t;
+    if n > max_attempts then Error Busy
     else
       let snap = t.snap in
       match problems snap with
-      | _ :: _ as ps -> failed pending (Read_only ps)
+      | _ :: _ as ps -> Error (Read_only ps)
       | [] -> (
           match prepare snap with
-          | Error e -> failed pending e
-          | Ok None -> Ok (pending, None)
+          | Error e -> Error e
+          | Ok None -> Ok (take_pulled t, None)
           | Ok (Some (changes, state, added, message)) -> (
               let date = Timestamp.to_string (now ()) in
               let tree = Git.write_tree t.git ~base:(Some snap.commit) changes in
@@ -423,7 +425,7 @@ let write t ~actor ~prepare =
               match Git.update_ref t.git ~ref_:(ref_ t) ~old:(Some snap.commit) ~new_:commit with
               | Error `Conflict ->
                   retries := !retries + 1;
-                  attempt (n + 1) pending
+                  attempt (n + 1)
               | Ok () ->
                   (* Etags of rewritten task files. *)
                   let etags =
@@ -457,9 +459,9 @@ let write t ~actor ~prepare =
                       paths = List.map fst changes;
                     }
                   in
-                  Ok (pending, Some rev)))
+                  Ok (take_pulled t, Some rev)))
   in
-  attempt 0 []
+  attempt 0
 
 let trailers ~op ~actor =
   Printf.sprintf "Coalesce-Op: %s\nCoalesce-Actor: %s\n" op (Handle.to_string actor)
@@ -610,7 +612,9 @@ let leave t ~(ctx : Op.ctx) ?reassign_to h =
                 match reassign_to with
                 | Some k when List.exists (Id.equal x.id) open_owned ->
                     say (Printf.sprintf "it is now %s's" (Handle.to_string k));
-                    Op.review_settled ctx { x' with owner = k }
+                    let x'' = Op.review_settled ctx { x' with owner = k } in
+                    if x''.status <> x'.status then say ("the task is now " ^ Task.status_to_string x''.status);
+                    x''
                 | _ -> x'
               in
               let x' =

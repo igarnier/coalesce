@@ -280,7 +280,7 @@ let describe t (n : Notification.t) =
   let field k = List.assoc_opt k n.fields in
   let quote =
     match (n.kind, field "task", field "author") with
-    | ("message_posted" | "mentioned" | "replied" | "closed"), Some task, Some author -> (
+    | ("message_posted" | "mentioned" | "replied" | "closed" | "asked"), Some task, Some author -> (
         match latest_entry t (Id.of_string_exn task) author with
         | Some e -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" author (Entry.kind_to_string e.kind) e.body
         | None -> "")
@@ -525,7 +525,7 @@ let fail_session t task what = function
    host attaches. *)
 let acp_server_id task = "coalesce:" ^ Id.to_string task
 
-let toolset t task =
+let toolset ?review t task =
   let module Tools = Coalesce_mcp.Tools in
   let on_event = function
     | Tools.Asked id -> t.log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
@@ -535,27 +535,31 @@ let toolset t task =
         t.verdict_given task ~approve body
   in
   (* A task it does not own is one it reviews: the review tools only. *)
+  (* Said by the caller when it knows (a session it starts or resumes on
+     its own task; a review session); else looked up, failing closed. *)
   let review =
-    Hashtbl.mem t.review_sessions task
-    ||
-    (* Not known to be its own: the restricted set (fails closed). *)
-    match C.task t.client t.config.project task with Ok v -> not (Handle.equal v.task.owner t.me.handle) | Error _ -> true
+    match review with
+    | Some r -> r
+    | None -> (
+        Hashtbl.mem t.review_sessions task
+        ||
+        match C.task t.client t.config.project task with Ok v -> not (Handle.equal v.task.owner t.me.handle) | Error _ -> true)
   in
   Tools.server ~review { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
 
-let register_mcp t task = Hashtbl.replace t.mcp_servers (acp_server_id task) (toolset t task)
+let register_mcp ?review t task = Hashtbl.replace t.mcp_servers (acp_server_id task) (toolset ?review t task)
 
 (* The declarations of that server for session/new and session/load: an
    "acp" server (MCP over ACP) or one at a secret local URL. *)
-let mcp_servers_for t (link : link) task : Yojson.Safe.t list =
+let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list =
   match link.mcp_mode with
   | `None -> []
   | `Acp ->
-      register_mcp t task;
+      register_mcp ?review t task;
       [ `Assoc [ ("type", `String "acp"); ("name", `String "coalesce"); ("serverId", `String (acp_server_id task)) ] ]
   | `Http base ->
       let secret = Secret.hex 32 in
-      Hashtbl.replace t.mcp_servers secret (toolset t task);
+      Hashtbl.replace t.mcp_servers secret (toolset ?review t task);
       [
         `Assoc
           [
@@ -567,8 +571,8 @@ let mcp_servers_for t (link : link) task : Yojson.Safe.t list =
       ]
 
 (* A new ACP session for [task], recorded in its field acp.session. *)
-let open_session ?(record = true) t link task ~cwd =
-  match Acp.new_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~cwd with
+let open_session ?(record = true) ?review t link task ~cwd =
+  match Acp.new_session ~mcp_servers:(mcp_servers_for ?review t link task) link.acp ~cwd with
   | exception e ->
       fail_session t task "session/new" e;
       None
@@ -605,7 +609,7 @@ let start_session t task ~acks =
             t.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
             List.iter (fun id -> hold t id) acks
         | Ok cwd, Some link -> (
-            match open_session t link task ~cwd with
+            match open_session ~review:false t link task ~cwd with
             | None -> ack t acks
             | Some sid ->
                 let s = register t link task sid ~transcript:"" in
@@ -637,7 +641,7 @@ let start_review_session t task ~acks =
           (* Its sandbox is not running yet: asked again on the next look. *)
           ack t acks
       | Ok cwd, Some link -> (
-          match open_session ~record:false t link task ~cwd with
+          match open_session ~record:false ~review:true t link task ~cwd with
           | None -> ack t acks
           | Some sid ->
               Hashtbl.replace t.review_sessions task ();
@@ -714,7 +718,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
                the conversation (the transcript artifact). *)
-            match Acp.resume_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~session:sid ~cwd with
+            match Acp.resume_session ~mcp_servers:(mcp_servers_for ~review:false t link task) link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
                 Some (register t link task sid ~transcript:(transcript sid))
@@ -724,7 +728,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | Some sid, None when link.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
-            match Acp.load_session ~mcp_servers:(mcp_servers_for t link task) link.acp ~session:sid ~cwd with
+            match Acp.load_session ~mcp_servers:(mcp_servers_for ~review:false t link task) link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
                 Some (register t link task sid ~transcript:(transcript sid))
@@ -736,7 +740,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       let session, fresh =
         match loaded with
         | Some s -> (Some s, false)
-        | None -> (Option.map (fun sid -> register t link task sid ~transcript:"") (open_session t link task ~cwd), true)
+        | None -> (Option.map (fun sid -> register t link task sid ~transcript:"") (open_session ~review:false t link task ~cwd), true)
       in
       match session with
       | None ->
@@ -953,7 +957,9 @@ let ask_permission ?task t ~key (p : Acp.permission) =
                 Hashtbl.replace t.asking s.task m;
                 m
           in
-          Eio.Mutex.use_rw ~protect:false lock @@ fun () -> (
+          (* Read-only use: it guards no data, so an exception must not
+             poison it for the task's later requests. *)
+          Eio.Mutex.use_ro lock @@ fun () -> (
           (* Each option as a valid choice (§5.1: one line, at most 100
              bytes, distinct); the answer is matched back through [labels]. *)
           let labels = choice_labels p.options in
@@ -1579,7 +1585,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                 ignore
                   (errors t "link the work"
                      (C.edit_task client config.project v.task.id
-                        { Op.empty_patch with links = Some (links @ [ link ]); set_fields = [ ("export", sha) ] }));
+                        {
+                          Op.empty_patch with
+                          links = Some (links @ [ link ]);
+                          (* For a task in review, the round now pushed
+                             (with or without a pull request). *)
+                          set_fields =
+                            [ ("export", sha) ]
+                            @
+                            if v.task.status = Task.In_review then [ ("export_round", string_of_int v.task.round) ] else [];
+                        }));
                 note
                   (Printf.sprintf
                      "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
@@ -1620,9 +1635,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                   | _ -> ())
               | Error _ -> ())
           | _ -> ());
-      t.export_done <-
-        (fun s ->
-          match (s.link.root, get_code ()) with
+      (* A workstream's work out (SPEC §10.4, Code): after each of its
+         turns, and from the loop below for what a turn did not do (the
+         host stopped, the sandbox was not running then). *)
+      let export_root root =
+          match (Some root, get_code ()) with
           | Some root, Some c -> (
               match Sandbox.list sb.control ~labels:(labels root) with
               | Ok (r :: _) when r.state = "running" ->
@@ -1647,7 +1664,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                         export_task c ~root ~sandbox:r.id v))
                     vs
               | _ -> ())
-          | _ -> ());
+          | _ -> ()
+      in
+      t.export_done <- (fun s -> Option.iter export_root s.link.root);
       (* Review feedback (SPEC §10.4, Pull requests): the pull requests of
          this principal's tasks in review, looked at every [follow]
          seconds. What was said is mirrored on the task, once (its log is
@@ -1733,10 +1752,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           && match field "export" with Some h when hex h -> String.starts_with ~prefix:h ch.head | _ -> false
         in
         let back_to_agent key text why =
-          if field "pr_outcome" <> Some key then begin
+          if field "pr_outcome" <> Some key && Option.is_some (errors t "withdraw from review" (C.start client config.project id))
+          then begin
             mark key;
             note (Printf.sprintf "**Not merged:** %s (%s). Back to its agent." why ch.url);
-            ignore (errors t "withdraw from review" (C.start client config.project id));
             Hashtbl.replace t.feedback id text;
             Hashtbl.replace t.pending_resume id v;
             t.poke ();
@@ -1887,6 +1906,23 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
             Hashtbl.iter (fun id _ -> ignore (t.link_for id)) (Hashtbl.copy t.feedback);
+            (* Work left unpushed (a submitted round, a done task not
+               exported) in a workstream whose sandbox runs and where no
+               turn runs: pushed now, level-triggered (84jyqfmf). *)
+            List.iter
+              (fun (root, members) ->
+                let left =
+                  List.exists
+                    (fun (v : Task_view.t) ->
+                      (v.leaf && submitted v)
+                      || (v.effective_status = Eff.Done && not (Task.String_map.mem "export" v.task.fields)))
+                    members
+                in
+                let in_turn =
+                  Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some root && Hashtbl.mem t.busy s.task)) sessions false
+                in
+                if left && not in_turn then export_root root)
+              (Sandbox.workstreams ~me:me.handle (views ()));
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter
@@ -1983,6 +2019,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                           | Attach.Lost why -> why
                         in
                         link.alive <- false;
+                        (* Its permission requests will never be answered
+                           through it: released (the relay resends them
+                           to the next attach). *)
+                        Hashtbl.iter (fun _ s -> if s.link == link then resolve_pending t s.task None) sessions;
                         Hashtbl.iter (fun _ s -> if s.link == link then end_stale t s.task) sessions;
                         end_stale t task;
                         (match Hashtbl.find_opt links task with Some l when l == link -> Hashtbl.remove links task | _ -> ());
