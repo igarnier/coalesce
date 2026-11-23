@@ -390,6 +390,7 @@ let integrate t s (v : Task_view.t) =
    delivered together as the next prompt. *)
 let forget_session t s =
   Hashtbl.remove t.sessions s.task;
+  Hashtbl.remove t.session_tools s.task;
   Hashtbl.remove t.by_sid (sid_key s.link s.sid);
   set_state t s.task (fun _ -> None);
   (* Its sandbox may go now. *)
@@ -789,10 +790,15 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | _, Some sid ->
             t.log (Printf.sprintf "%s: session %s still live in its agent" (Id.to_string task) sid);
             register_mcp ~review:false t task;
-            (* The tools' server keeps the name the session was given. *)
-            (match (Option.bind (Hashtbl.find_opt t.state task) (fun a -> a.tools_name), Hashtbl.find_opt t.mcp_servers (acp_server_id task)) with
-            | Some n, Some m -> Hashtbl.replace t.session_tools task (n, m)
-            | _ -> ());
+            (* The tools' server keeps the name the session was given. A
+               session recorded by a host from before per-session names
+               (no [tools_name]) was given the fixed "coalesce": kept for it
+               until its next resume or load, which names it anew. That
+               leaves those sessions open to a server named coalesce from
+               the agent's own configuration, as they were; to drop once
+               no such session remains. *)
+            let name = Option.value (Option.bind (Hashtbl.find_opt t.state task) (fun a -> a.tools_name)) ~default:"coalesce" in
+            Option.iter (fun m -> Hashtbl.replace t.session_tools task (name, m)) (Hashtbl.find_opt t.mcp_servers (acp_server_id task));
             Some (register t link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of

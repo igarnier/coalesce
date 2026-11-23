@@ -1704,10 +1704,15 @@ let test_host_slow_sandbox () =
    the sandbox (a turn of the earlier run is in flight, so it is not
    suspended for the question waiting on ilias) and reuses the open
    question instead of asking twice. *)
-let test_host_restart_in_permission () =
+let test_host_restart_in_permission ?own () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, _, has = fake_host ~tmp () in
-  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  (* [own]: the agent then calls a coalesce tool, by the name its session
+     was given: allowed without a question by the new host (the name kept
+     across the restart), "legacy" for a session of a host from before
+     per-session names. *)
+  let env = match own with Some m -> ("FAKE_ACP_OWN", m) :: base.env | None -> base.env in
+  with_control ~agent:(base.argv, env) @@ fun fake control ->
   let config =
     { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. }; repo = None }
   in
@@ -1726,6 +1731,17 @@ let test_host_restart_in_permission () =
   (* The host goes while the agent waits for the answer; another comes. *)
   Eio.Promise.resolve stopper1 ();
   released admin bob;
+  let state_file = Filename.concat tmp "host-state.json" in
+  if own = Some "legacy" then begin
+    (* As an earlier host wrote it: no tools_name. *)
+    let rec strip = function
+      | `Assoc l -> `Assoc (List.filter_map (fun (k, v) -> if k = "tools_name" then None else Some (k, strip v)) l)
+      | j -> j
+    in
+    let j = Yojson.Safe.from_file state_file in
+    Alcotest.(check bool) "the name recorded" true (contains (Yojson.Safe.to_string j) "tools_name");
+    Yojson.Safe.to_file state_file (strip j)
+  end;
   let suspensions () = List.length (List.filter (( = ) ("SUSPEND " ^ id)) fake.calls) in
   let before = suspensions () in
   let attaches () = List.length (List.filter (( = ) ("ATTACH " ^ id)) fake.calls) in
@@ -1743,6 +1759,10 @@ let test_host_restart_in_permission () =
   Alcotest.(check int) "not suspended mid-turn" before (suspensions ());
   Alcotest.(check int) "not asked twice" 1 (permission_questions ());
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  if own <> None then begin
+    eventually "its coalesce tool, allowed" (fun () -> has "own selected allow");
+    Alcotest.(check int) "without a question" 1 (permission_questions ())
+  end;
   eventually "completed" (fun () -> status admin a = "done");
   Alcotest.(check int) "still not suspended" before (suspensions ());
   Eio.Promise.resolve stopper2 ()
@@ -2114,7 +2134,9 @@ let () =
           Alcotest.test_case "reviews by an agent" `Quick test_host_review;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
-          Alcotest.test_case "restart while a permission waits" `Quick test_host_restart_in_permission;
+          Alcotest.test_case "restart while a permission waits" `Quick (test_host_restart_in_permission ?own:None);
+          Alcotest.test_case "restart: its tools' name kept" `Quick (test_host_restart_in_permission ~own:"named");
+          Alcotest.test_case "restart: a session of an earlier host" `Quick (test_host_restart_in_permission ~own:"legacy");
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
         ] );

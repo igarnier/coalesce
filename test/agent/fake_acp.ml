@@ -347,6 +347,15 @@ let () =
                 work ()
             | None -> ());
             log "permission %s" (request_permission sid "dune build @runtest && git commit -m work");
+            (* FAKE_ACP_OWN: then a coalesce tool, by the name its server was
+               given ("legacy": the fixed name hosts gave before). *)
+            (match Sys.getenv_opt "FAKE_ACP_OWN" with
+            | Some mode ->
+                let name =
+                  if mode = "legacy" then "coalesce" else Option.value (Hashtbl.find_opt server_names sid) ~default:"none"
+                in
+                log "own %s" (request_permission ~kind:"other" ~cut:false sid ("mcp__" ^ name ^ "__post"))
+            | None -> ());
             (match Hashtbl.find_opt cwds sid with
             (* Never a real sandbox's workspace: these tests' sandboxes are
                fakes, and when the tests themselves run in a sandbox,
