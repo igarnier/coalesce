@@ -260,6 +260,10 @@ type error =
   | Last_admin
   | Project_exists of string
   | Invalid_profile of string
+  | No_sponsor
+  | Sponsor_unknown of Handle.t
+  | Sponsor_not_human of Handle.t
+  | Sponsor_disabled of Handle.t
 
 let keeps_an_admin r (p : project) h =
   Handle.Map.exists
@@ -296,9 +300,27 @@ let check_github r (p : Principal.t) =
       | Some by -> Error (Github_taken { login = s; by })
       | None -> Ok ())
 
+(* An agent's sponsor (SPEC §1.3, "the human principal accountable for
+   the agent"): one, existing, human, enabled. Checked when an agent is
+   created and when its kind or sponsor changes; what is there already
+   stays acceptable (a sponsor disabled later, say). Kind cannot change
+   through the API today: if it ever can, this applies there too, and to
+   a sponsor whose kind changes. *)
+let check_sponsor r (p : Principal.t) =
+  match (p.kind, p.sponsor) with
+  | Agent, None -> Error No_sponsor
+  | Agent, Some s -> (
+      match Handle.Map.find_opt s r.principals with
+      | None -> Error (Sponsor_unknown s)
+      | Some sp when sp.kind <> Human -> Error (Sponsor_not_human s)
+      | Some sp when sp.disabled -> Error (Sponsor_disabled s)
+      | Some _ -> Ok ())
+  | _ -> Ok ()
+
 let add_principal r (p : Principal.t) =
   let* () = check_profile r p in
   let* () = check (not (Handle.Map.mem p.handle r.principals)) Principal_exists in
+  let* () = check_sponsor r p in
   set_principal r p;
   Ok ()
 
@@ -307,6 +329,7 @@ let update_principal r (p : Principal.t) =
   | None -> Error No_such_principal
   | Some old ->
       (* Only what changes is checked: what is there stays acceptable. *)
+      let* () = if p.kind <> old.kind || p.sponsor <> old.sponsor then check_sponsor r p else Ok () in
       let* () = if p.github <> old.github then check_github r p else Ok () in
       let* () = if p.profile <> old.profile then check_profile r p else Ok () in
       set_principal r p;
@@ -359,3 +382,9 @@ let put_profile r (x : Profile.t) =
       let existed = List.exists (fun (y : Profile.t) -> y.name = x.name) r.profiles in
       set_profile r x;
       Ok existed
+
+let unsponsored r h =
+  Handle.Map.fold
+    (fun _ (p : Principal.t) acc -> if p.kind = Agent && p.sponsor = Some h && not p.disabled then p.handle :: acc else acc)
+    r.principals []
+  |> List.rev

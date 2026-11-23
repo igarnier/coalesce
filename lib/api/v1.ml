@@ -566,8 +566,18 @@ module Principal = struct
           "no_admin" @: bool l.no_admin;
         ]
 
-  (** The principal, and what disabling it left. *)
-  let disabled_of_json j = (of_json j, J.list_field "disabling" left_of_json j)
+  (** The principal, what disabling it left in each project, and the
+      agents it sponsored, now without an enabled sponsor (a server admin
+      can give them another). *)
+  let disabled_of_json j =
+    (of_json j, J.list_field "disabling" left_of_json j, J.list_field "agents_without_sponsor" J.get_handle j)
+
+  let describe_unsponsored = function
+    | [] -> None
+    | l ->
+        Some
+          (Printf.sprintf "agents without an enabled sponsor: %s (a server admin can give them another)"
+             (String.concat ", " (List.map Handle.to_string l)))
 
   let describe_left l =
     String.concat "; "

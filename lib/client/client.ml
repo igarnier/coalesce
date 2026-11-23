@@ -412,6 +412,12 @@ let set_disabled ?reassign_to t h disabled =
     ~body:(J.to_string (J.obj J.[ "disabled" @: bool disabled; opt "reassign_to" handle reassign_to ]))
     Principal.disabled_of_json
 
+(** An agent's sponsor (server admins): an existing, enabled human. *)
+let set_sponsor t h sponsor =
+  call t `PATCH [ "principals"; h_s h ]
+    ~body:(J.to_string (`Assoc [ ("sponsor", match sponsor with Some s -> `String (h_s s) | None -> `Null) ]))
+    Principal.of_json
+
 (** Set ([Some]) or remove ([None]) a principal's GitHub login (server
     admins, its sponsor, or the principal itself). *)
 let set_github t h login =

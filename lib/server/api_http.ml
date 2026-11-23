@@ -103,6 +103,10 @@ let registry_error : Registry.error -> Api_error.t = function
   | Last_admin -> conflict ~reason:"last_admin" "the project's last admin"
   | Project_exists pid -> conflict ~reason:"already_exists" ("project exists: " ^ pid)
   | Invalid_profile e -> Api_error.bad_request e
+  | No_sponsor -> Api_error.bad_request ~field:"sponsor" "an agent needs a sponsor (the human accountable for it)"
+  | Sponsor_unknown s -> Api_error.bad_request ~field:"sponsor" ("no such principal " ^ Handle.to_string s)
+  | Sponsor_not_human s -> Api_error.bad_request ~field:"sponsor" (Handle.to_string s ^ " is not a human")
+  | Sponsor_disabled s -> Api_error.bad_request ~field:"sponsor" (Handle.to_string s ^ " is disabled")
 
 let or_fail = function Ok x -> x | Error e -> fail (registry_error e)
 

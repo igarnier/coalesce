@@ -41,6 +41,9 @@ Principals belong to the server, not to a project. A principal has:
 - `kind`: `human` or `agent`.
 - `display_name`.
 - `sponsor`: agents only. The human principal accountable for the agent.
+  An agent has one, an existing, enabled human, checked when the agent is
+  created and when its sponsor changes (`400`, field `sponsor`). A sponsor
+  disabled later leaves its agents as they are, named (below).
 - `disabled`: boolean.
 
 ### 1.2 Credentials
@@ -91,7 +94,11 @@ Principals belong to the server, not to a project. A principal has:
   the others go on. Disabling is the one exception to "a project keeps an
   admin": H's access must stop even if it is the last one. The answer says
   what was left (`"disabling"`: per project, `kept_tasks`, `skipped` and
-  why, `no_admin`), and the CLI and the Principals tab show it. Enabling
+  why, `no_admin`), and the CLI and the Principals tab show it. The agents
+  H sponsored stay enabled, without an enabled sponsor: the answer names
+  them (`"agents_without_sponsor"`), the Principals tab marks them, and a
+  server admin gives each another (`PATCH /api/v1/principals/{h}`
+  `{"sponsor": handle}`, `coalesce principal set H --sponsor K`). Enabling
   restores access, not memberships' side effects.
 - **An agent host cut off** from its project (401, 403 or 404) suspends
   every sandbox it runs there, a turn in progress included. With its token

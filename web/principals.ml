@@ -73,7 +73,7 @@ type msg =
   | Disable_confirm
   | Disable_cancel
   | Enable of Handle.t
-  | Disabled_set of (V1.Principal.t * V1.Principal.left list, Api.error) result
+  | Disabled_set of (V1.Principal.t * V1.Principal.left list * Handle.t list, Api.error) result
 
 let empty_form (me : V1.Principal.t) =
   { handle = ""; kind = V1.Principal.Agent; display_name = ""; sponsor = Handle.to_string me.handle; profile = "" }
@@ -257,10 +257,19 @@ let update m = function
             ( Api.request Api.PATCH [ "principals"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("disabled", `Bool false) ])),
               fun r -> Disabled_set (Api.decode V1.Principal.disabled_of_json r) );
         ] )
-  | Disabled_set (Ok (_, [])) -> ({ m with busy = false; disabling = None }, [ fetch ])
-  | Disabled_set (Ok (p, left)) ->
-      (* Disabled; what it left, said (SPEC §1.3). *)
-      ( { m with busy = false; disabling = None; notice = Some (Handle.to_string p.handle ^ " is disabled. Left:", List.map V1.Principal.describe_left left) },
+  | Disabled_set (Ok (_, [], [])) -> ({ m with busy = false; disabling = None }, [ fetch ])
+  | Disabled_set (Ok (p, left, unsponsored)) ->
+      (* Disabled; what it left, and the agents it sponsored, said (SPEC
+         §1.3). *)
+      ( {
+          m with
+          busy = false;
+          disabling = None;
+          notice =
+            Some
+              ( Handle.to_string p.handle ^ " is disabled. Left:",
+                List.map V1.Principal.describe_left left @ Option.to_list (V1.Principal.describe_unsponsored unsponsored) );
+        },
         [ fetch ] )
   | Disabled_set (Error e) ->
       (* Refused (not a server admin, oneself): the prompt stays. *)
@@ -485,6 +494,19 @@ let row m ~presence (p : V1.Principal.t) =
            Vdom.txt_span ~a:[ Vdom.class_ "kind" ] (" " ^ V1.Principal.kind_to_string p.kind);
            (if p.display_name = "" then Vdom.text "" else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (" " ^ p.display_name));
            (match p.sponsor with Some s -> Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (", sponsored by " ^ Handle.to_string s) | None -> Vdom.text "");
+           (* An enabled agent whose sponsor is disabled (or gone): nobody
+              answers for it until a server admin gives it another. *)
+           (let unsponsored =
+              p.kind = V1.Principal.Agent && (not p.disabled)
+              &&
+              match p.sponsor with
+              | None -> true
+              | Some s -> (
+                  match Option.bind m.principals (List.find_opt (fun (x : V1.Principal.t) -> Handle.equal x.handle s)) with
+                  | Some sp -> sp.disabled
+                  | None -> m.principals <> None)
+            in
+            if unsponsored then Vdom.txt_span ~a:[ Vdom.class_ "badge warning" ] "no enabled sponsor" else Vdom.text "");
            (match p.github with
            | Some g -> Vdom.txt_span ~a:[ Vdom.class_ "muted github" ] (", GitHub " ^ g)
            | None -> Vdom.text "");

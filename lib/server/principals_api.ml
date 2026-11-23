@@ -78,6 +78,7 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
              §1.3): tasks kept by the disabled principal, a project skipped
              (left for later), a project without an enabled admin. *)
           let report = ref [] in
+          let unsponsored = ref [] in
           (match List.assoc_opt "disabled" fields with
           | None -> ()
           | Some (`Bool d) ->
@@ -96,6 +97,9 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
                   | _ -> None
                 in
                 or_fail (Registry.disable t.registry p.handle);
+                (* The agents it sponsors, now without an enabled sponsor:
+                   said (their sponsor can be changed by a server admin). *)
+                unsponsored := Registry.unsponsored t.registry p.handle;
                 Sessions.remove_principal t.sessions p.handle;
                 List.iter
                   (fun (pr : Registry.project) ->
@@ -143,6 +147,9 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
           let disabled = match List.assoc_opt "disabled" fields with Some (`Bool d) -> d | _ -> p.disabled in
           let fields = List.filter (fun (k, _) -> k <> "disabled" && k <> "reassign_to") fields in
           let self = Handle.equal caller.handle p.handle in
+          (* An agent's sponsor: server admins (the rule: Registry). *)
+          if List.mem_assoc "sponsor" fields && not caller.server_admin then
+            fail (Api_error.forbidden "server admin, to change an agent's sponsor");
           if not (caller.server_admin || sponsor || (self && List.for_all (fun (k, _) -> k = "github") fields)) then
             fail (Api_error.forbidden "server admin or the agent's sponsor (or oneself, for one's GitHub login)");
           let github =
@@ -167,11 +174,23 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
                 | Some _ -> fail (Api_error.bad_request ~field:"profile" "a profile name or null"))
             | _ -> fail (Api_error.bad_request "a JSON object is expected")
           in
-          let p = { p with profile; github; disabled } in
+          let new_sponsor =
+            match List.assoc_opt "sponsor" fields with
+            | None -> p.sponsor
+            | Some `Null -> None
+            | Some (`String s) -> (
+                match Handle.of_string s with
+                | Ok s -> Some s
+                | Error e -> fail (Api_error.bad_request ~field:"sponsor" e))
+            | Some _ -> fail (Api_error.bad_request ~field:"sponsor" "a handle or null")
+          in
+          let p = { p with profile; github; disabled; sponsor = new_sponsor } in
           or_fail (Registry.update_principal t.registry p);
-          match (Principal.to_json p, !report) with
-          | `Assoc l, (_ :: _ as r) -> json (`Assoc (l @ [ ("disabling", `List (List.rev r)) ]))
-          | j, _ -> json j)
+          let extra =
+            (match !report with [] -> [] | r -> [ ("disabling", `List (List.rev r)) ])
+            @ match !unsponsored with [] -> [] | l -> [ ("agents_without_sponsor", J.list J.handle l) ]
+          in
+          match Principal.to_json p with `Assoc l when extra <> [] -> json (`Assoc (l @ extra)) | j -> json j)
   | `GET, [ "principals"; h; "tokens" ] ->
       let h = parse_handle h in
       require_self_or_admin caller h;

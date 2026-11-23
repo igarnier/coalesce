@@ -98,16 +98,21 @@ type error =
   | Last_admin  (** a project keeps an enabled admin *)
   | Project_exists of string
   | Invalid_profile of string  (** why ([Profile.check]) *)
+  | No_sponsor  (** an agent without one *)
+  | Sponsor_unknown of Handle.t
+  | Sponsor_not_human of Handle.t
+  | Sponsor_disabled of Handle.t
 
 (** Whether [p] keeps an enabled admin other than [h]. *)
 val keeps_an_admin : t -> project -> Handle.t -> bool
 
-(** A new principal: its profile (an agent's, existing), its handle not
-    taken. *)
+(** A new principal: an agent's sponsor (one, existing, human, enabled),
+    its profile (an agent's, existing), its handle not taken. *)
 val add_principal : t -> Principal.t -> (unit, error) result
 
-(** A principal changed: what changes is checked (its GitHub login one
-    principal's, its profile an agent's and existing). *)
+(** A principal changed: what changes is checked (an agent's sponsor,
+    when its kind or sponsor changes; its GitHub login one principal's;
+    its profile an agent's and existing). *)
 val update_principal : t -> Principal.t -> (unit, error) result
 
 (** A profile removed: it exists and no principal uses it. *)
@@ -129,3 +134,7 @@ val disable : t -> Handle.t -> (unit, error) result
 (** A profile created or replaced whole, if valid ([Profile.check]):
     whether it existed. *)
 val put_profile : t -> Profile.t -> (bool, error) result
+
+(** The enabled agents [h] sponsors: those left without an enabled sponsor
+    when [h] is disabled. *)
+val unsponsored : t -> Handle.t -> Handle.t list

@@ -665,7 +665,21 @@ let test_github_logins () =
   List.iter (fun bad -> expect_api 400 (C.set_github carol_c carol (Some bad))) [ "-x"; "x-"; "a--b"; "a b"; String.make 40 'a' ];
   expect_api 409 (C.set_github admin carol (Some "Dave-Bot"));
   Alcotest.(check (option string)) "removed" None (ok (C.set_github admin dave None)).github;
-  Alcotest.(check (option string)) "free again" (Some "Dave-Bot") (ok (C.set_github carol_c carol (Some "Dave-Bot"))).github
+  Alcotest.(check (option string)) "free again" (Some "Dave-Bot") (ok (C.set_github carol_c carol (Some "Dave-Bot"))).github;
+  (* An agent's sponsor (2cm1vc5k): changed by server admins only, to an
+     existing, enabled human. *)
+  expect_api 403 (C.set_sponsor carol_c dave (Some carol));
+  expect_api 400 (C.set_sponsor admin dave None);
+  expect_api 400 (C.set_sponsor admin dave (Some dave));
+  expect_api 400 (C.set_sponsor admin dave (Some (h "nobody")));
+  expect_api 400 (C.add_principal admin ~handle:(h "erin") ~kind:Agent ());
+  (* Its sponsor disabled: the agent stays, named in the answer; a server
+     admin gives it another. *)
+  let _, _, unsponsored = ok (C.set_disabled admin carol true) in
+  Alcotest.(check (list string)) "named" [ "dave" ] (List.map Handle.to_string unsponsored);
+  Alcotest.(check (option string)) "re-sponsored" (Some "ilias")
+    (Option.map Handle.to_string (ok (C.set_sponsor admin dave (Some ilias))).sponsor);
+  expect_api 400 (C.set_sponsor admin dave (Some carol))
 
 (* Role changes (SPEC §1.3, bsterhc5): someone leaving a project leaves
    nothing stuck behind. carol (human) owns a task, watches one, reviews
@@ -740,7 +754,7 @@ let test_leaving () =
   (* Revoke first, clean up after (7nqpj7x0): with no one named, disabled at
      once all the same; its task stays its own, said so; an admin hands it
      over later. *)
-  let _, left = ok (C.set_disabled admin dave true) in
+  let _, left, _ = ok (C.set_disabled admin dave true) in
   expect_api 401 (C.whoami dave_c);
   (* What it left, told to the caller. *)
   (match List.find_opt (fun (l : V1.Principal.left) -> l.project = "demo") left with
@@ -1202,6 +1216,24 @@ let test_registry_rules () =
     (match R.put_profile r { (profile "p") with permissions = "sometimes" } with Error (R.Invalid_profile _) -> true | _ -> false);
   Alcotest.(check bool) "a new profile" false (ok "a profile" (R.put_profile r (profile "p")));
   ok "an agent with its profile" (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
+  (* An agent's sponsor: one, existing, human, enabled. *)
+  refused "an agent without a sponsor" R.No_sponsor (R.add_principal r (principal ~kind:Agent "a1"));
+  refused "a sponsor that is nobody" (R.Sponsor_unknown (h "nobody"))
+    (R.add_principal r (principal ~kind:Agent ~sponsor:(h "nobody") "a1"));
+  refused "an agent's sponsor an agent" (R.Sponsor_not_human (h "claude"))
+    (R.add_principal r (principal ~kind:Agent ~sponsor:(h "claude") "a1"));
+  ok "an agent sponsored" (R.add_principal r (principal ~kind:Agent ~sponsor:ilias "a1"));
+  refused "its sponsor removed" R.No_sponsor (R.update_principal r (principal ~kind:Agent "a1"));
+  (* A sponsor disabled later: its agents stay, named; acceptable as they
+     are, but no agent gets a disabled sponsor. *)
+  ok "carol" (R.add_principal r (principal "carol"));
+  ok "a2, carol's" (R.add_principal r (principal ~kind:Agent ~sponsor:(h "carol") "a2"));
+  Alcotest.(check (list string)) "carol's agents" [ "a2" ] (List.map Handle.to_string (R.unsponsored r (h "carol")));
+  ok "carol disabled" (R.disable r (h "carol"));
+  ok "a2 edited, its sponsor unchanged" (R.update_principal r (principal ~kind:Agent ~sponsor:(h "carol") ~github:"a2-gh" "a2"));
+  refused "a disabled sponsor given" (R.Sponsor_disabled (h "carol"))
+    (R.update_principal r (principal ~kind:Agent ~sponsor:(h "carol") "a1"));
+  ok "a2 re-sponsored" (R.update_principal r (principal ~kind:Agent ~sponsor:ilias ~github:"a2-gh" "a2"));
   (* GitHub logins: one principal's, whatever the case. *)
   ok "a login" (R.update_principal r (principal ~github:"Ilias-GH" "ilias"));
   ok "bob" (R.add_principal r (principal "bob"));

@@ -418,6 +418,12 @@ let principal_cmds =
                  "Disable it (server admins): it leaves every project at once (its open tasks need someone to take \
                   them: $(b,--reassign-to)), and its tokens and sessions stop working.")
        and+ enable = Arg.(value & flag & info [ "enable" ] ~doc:"Enable it again (server admins).")
+       and+ sponsor =
+         Arg.(
+           value
+           & opt (some string) None
+           & info [ "sponsor" ] ~docv:"HANDLE"
+               ~doc:"An agent's sponsor (server admins): an existing, enabled human, accountable for it.")
        and+ reassign_to = reassign_to_arg in
        run @@ fun () ->
        with_client c (fun client ->
@@ -448,18 +454,22 @@ let principal_cmds =
              | false, true -> Some false
              | false, false -> None
            in
-           if github = None && profile = None && disabled = None then
-             usage "nothing to set: give --profile, --no-profile, --github, --no-github, --disable or --enable";
+           if github = None && profile = None && disabled = None && sponsor = None then
+             usage "nothing to set: give --profile, --no-profile, --github, --no-github, --sponsor, --disable or --enable";
            let last = ref None and left = ref [] in
            Option.iter
              (fun d ->
-               let p, l = ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d) in
-               if not c.json then List.iter (fun l -> prerr_endline ("left: " ^ V1.Principal.describe_left l)) l;
+               let p, l, unsponsored = ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d) in
+               if not c.json then begin
+                 List.iter (fun l -> prerr_endline ("left: " ^ V1.Principal.describe_left l)) l;
+                 Option.iter prerr_endline (V1.Principal.describe_unsponsored unsponsored)
+               end;
                left := l;
                last := Some p)
              disabled;
            Option.iter (fun p -> last := Some (ok (C.set_profile client h p))) profile;
            Option.iter (fun g -> last := Some (ok (C.set_github client h g))) github;
+           Option.iter (fun s -> last := Some (ok (C.set_sponsor client h (Some (parse_handle s))))) sponsor;
            (* --json: the answer as the API gives it (with what disabling
               left, SPEC §1.3). *)
            Option.iter
