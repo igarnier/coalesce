@@ -60,6 +60,20 @@ let find s from delim =
 
 let is_space c = c = ' ' || c = '\t' || c = '\n'
 
+(* Where a bare URL starting at [i] ends (as [with_urls] reads it, before
+   trailing punctuation), when one starts there. *)
+let bare_url_end s i =
+  let n = String.length s in
+  let starts p = n - i >= String.length p && String.sub s i (String.length p) = p in
+  if (starts "https://" || starts "http://")
+     && (i = 0 || not (match s.[i - 1] with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false))
+  then begin
+    let j = ref i in
+    while !j < n && not (match s.[!j] with ' ' | '\t' | '\n' | '<' | '>' | '"' -> true | _ -> false) do incr j done;
+    Some !j
+  end
+  else None
+
 let rec inline ~text s =
   let n = String.length s in
   let buf = Buffer.create n in
@@ -78,6 +92,12 @@ let rec inline ~text s =
     if i >= n then ()
     else
       match s.[i] with
+      (* A bare URL is taken whole: its _ and * are not emphasis
+         (84jyqfmf §5). *)
+      | 'h' when Option.is_some (bare_url_end s i) ->
+          let j = Option.get (bare_url_end s i) in
+          Buffer.add_string buf (String.sub s i (j - i));
+          go j
       | '`' -> (
           match find s (i + 1) "`" with
           | Some j when j > i + 1 ->

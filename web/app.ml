@@ -503,10 +503,13 @@ and update_list m = function
         | Signed_in me -> List.map (fun (p : Api.project) -> fetch_waiting ~me:me.handle p.id) ps
         | _ -> []
       in
+      (* The agents page opened by its URL waited for the projects too:
+         every project's tasks, now (84jyqfmf §5). *)
+      let agent_tasks = if m.route = Route.Agents then List.map (fun (p : Api.project) -> fetch_agent_tasks p.id) ps else [] in
       if m.route = Route.Home then
         let m, cmds = load m in
         (m, cmds @ waiting @ principal_cmds)
-      else (m, waiting @ principal_cmds)
+      else (m, waiting @ principal_cmds @ agent_tasks)
   | Got_open_count (p, Ok l) ->
       let n = List.length (List.filter (fun (v : V1.Task_view.t) -> not (Eff.is_terminal v.effective_status)) l) in
       ({ m with open_counts = (p, n) :: List.remove_assoc p m.open_counts }, [])

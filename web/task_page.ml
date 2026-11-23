@@ -327,6 +327,24 @@ let rebase ~base ~fresh (f : form) =
     reviewers = pick base.reviewers fresh.reviewers f.reviewers;
   }
 
+(* The fields changed both in the open form and by someone else since it
+   started from [base], to different values: those a save would overwrite. *)
+let conflicts ~base ~fresh (f : form) =
+  let c name b n f = if f <> b && n <> b && n <> f then [ name ] else [] in
+  List.concat
+    [
+      c "title" base.title fresh.title f.title;
+      c "description" base.description fresh.description f.description;
+      c "priority" base.priority fresh.priority f.priority;
+      c "labels" base.labels fresh.labels f.labels;
+      c "due date" base.due fresh.due f.due;
+      c "acceptance criteria" base.acceptance fresh.acceptance f.acceptance;
+      c "links" base.links fresh.links f.links;
+      c "fields" base.fields fresh.fields f.fields;
+      c "watchers" base.watchers fresh.watchers f.watchers;
+      c "reviewers" base.reviewers fresh.reviewers f.reviewers;
+    ]
+
 let update m = function
   | Loaded (Ok c) ->
       let c = merge_context m.ctx c in
@@ -334,7 +352,19 @@ let update m = function
       let fresh = form_of_task c.task.task in
       let m =
         match m.form with
-        | Some f when fresh <> m.form_base -> { m with form = Some (rebase ~base:m.form_base ~fresh f); form_base = fresh }
+        | Some f when fresh <> m.form_base ->
+            (* A field edited here and changed meanwhile: said, not
+               overwritten silently on save (84jyqfmf §5). *)
+            let error =
+              match conflicts ~base:m.form_base ~fresh f with
+              | [] -> m.error
+              | l ->
+                  Some
+                    (Printf.sprintf
+                       "Changed meanwhile by someone else: %s. Your edits are kept; saving replaces what they wrote."
+                       (String.concat ", " l))
+            in
+            { m with form = Some (rebase ~base:m.form_base ~fresh f); form_base = fresh; error }
         | _ -> m
       in
       (m, [])

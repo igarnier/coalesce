@@ -67,7 +67,10 @@ let write ?(field = "repository") m ~what value =
     ] )
 
 let update m = function
-  | Got_info (Ok i) -> ((if m.dirty then { m with info = Some i } else reset m i), [])
+  (* A load that succeeds clears an earlier one's error (84jyqfmf §5). *)
+  | Got_info (Ok i) ->
+      let m = { m with load_error = None } in
+      ((if m.dirty then { m with info = Some i } else reset m i), [])
   | Got_info (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
   | Refresh -> (m, [ fetch m.project ])
   | Set_url url -> ({ m with url; dirty = true; saved = None }, [])
