@@ -722,6 +722,7 @@ module Project_info = struct
     revision : string option;
     problems : string list;
     repository : repository option;
+    reviewers : Handle.t list;  (** asked to review every pull request (SPEC §10.4) *)
   }
 
   let repository_to_json r = J.obj J.[ "kind" @: string r.kind; "url" @: string r.url; "branch" @: string r.branch ]
@@ -739,6 +740,7 @@ module Project_info = struct
           opt "revision" string p.revision;
           "problems" @: list string p.problems;
           opt "repository" repository_to_json p.repository;
+          "reviewers" @: list handle p.reviewers;
         ]
 
   let of_json j =
@@ -749,6 +751,7 @@ module Project_info = struct
       revision = J.opt_field "revision" J.get_string j;
       problems = J.list_field "problems" J.get_string j;
       repository = J.opt_field "repository" repository_of_json j;
+      reviewers = J.list_field "reviewers" J.get_handle j;
     }
 end
 

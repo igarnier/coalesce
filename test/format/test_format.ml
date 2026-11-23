@@ -213,7 +213,7 @@ let test_entry () =
   Alcotest.(check int) "distinct" 200 (List.length (List.sort_uniq compare names))
 
 let test_project_file () =
-  let p = { Project_file.id = "coalesce"; name = "Coalesce \"tracker\""; repository = None } in
+  let p = { Project_file.id = "coalesce"; name = "Coalesce \"tracker\""; repository = None; reviewers = [] } in
   (match Project_file.parse (Project_file.print p) with
   | Ok p' -> Alcotest.(check bool) "project round trip" true (p = p')
   | Error e -> Alcotest.fail e);

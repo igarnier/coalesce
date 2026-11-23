@@ -265,6 +265,24 @@ let test_repository () =
   let p = ok (C.set_repository admin "demo" None) in
   Alcotest.(check bool) "removed" true (p.repository = None)
 
+(* Reviewers (§10.4): project admins set them, members of the project only;
+   kept in coalesce.toml beside the repository. *)
+let test_reviewers () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let h s = Result.get_ok (Handle.of_string s) in
+  let names (p : V1.Project_info.t) = List.map Handle.to_string p.reviewers in
+  Alcotest.(check (list string)) "none" [] (names (ok (C.project bob_c "demo")));
+  Alcotest.(check (list string)) "set" [ "bob" ] (names (ok (C.set_reviewers admin "demo" [ h "bob" ])));
+  Alcotest.(check (list string)) "read back" [ "bob" ] (names (ok (C.project bob_c "demo")));
+  let r = { V1.Project_info.kind = "git"; url = "git@github.com:me/demo.git"; branch = "main" } in
+  Alcotest.(check (list string)) "kept when the repository changes" [ "bob" ] (names (ok (C.set_repository admin "demo" (Some r))));
+  expect_api 403 (C.set_reviewers bob_c "demo" []);
+  expect_api 400 (C.set_reviewers admin "demo" [ h "nobody" ]);
+  ignore (ok (C.add_principal admin ~handle:(h "carol") ~kind:Human ()));
+  expect_api 400 (C.set_reviewers admin "demo" [ h "carol" ]);
+  Alcotest.(check (list string)) "cleared" [] (names (ok (C.set_reviewers admin "demo" [])))
+
 (* Leases and presence (§9.2): one agent host per principal; online while
    its lease is held; only the principal itself takes its lease. *)
 let test_leases () =
@@ -994,6 +1012,7 @@ let () =
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;
           Alcotest.test_case "GitHub logins" `Quick test_github_logins;
+          Alcotest.test_case "reviewers" `Quick test_reviewers;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;

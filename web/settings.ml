@@ -5,6 +5,7 @@
    writes are Api commands that app.ml lifts. A revision of the project
    refetches it (Refresh) without losing what is being typed. *)
 
+open Coalesce_core
 open Coalesce_api
 
 type t = {
@@ -17,6 +18,7 @@ type t = {
   busy : bool;
   error : string option;
   saved : string option;  (** what the last write did *)
+  reviewers : string;  (** the reviewers field: handles, separated by commas or spaces *)
 }
 
 type msg =
@@ -27,23 +29,37 @@ type msg =
   | Save
   | Remove
   | Saved of string * (V1.Project_info.t, Api.error) result
+  | Set_reviewers of string
+  | Save_reviewers
 
 let fetch project = Api.Http (Api.get [ "projects"; project ], fun r -> Got_info (Api.decode V1.Project_info.of_json r))
 
 let init ~project =
-  ( { project; info = None; load_error = None; url = ""; branch = "main"; dirty = false; busy = false; error = None; saved = None },
+  ( {
+      project;
+      info = None;
+      load_error = None;
+      url = "";
+      branch = "main";
+      dirty = false;
+      busy = false;
+      error = None;
+      saved = None;
+      reviewers = "";
+    },
     [ fetch project ] )
 
 (* The form as the fetched settings have it. *)
 let reset m (i : V1.Project_info.t) =
+  let m = { m with reviewers = String.concat ", " (List.map Handle.to_string i.reviewers) } in
   match i.repository with
   | Some r -> { m with info = Some i; url = r.url; branch = r.branch; dirty = false }
   | None -> { m with info = Some i; url = ""; branch = "main"; dirty = false }
 
 let is_admin m = match m.info with Some i -> i.role = V1.Role.Admin | None -> false
 
-let write m ~what repository =
-  let body = Api.Json (`Assoc [ ("repository", repository) ]) in
+let write ?(field = "repository") m ~what value =
+  let body = Api.Json (`Assoc [ (field, value) ]) in
   ( { m with busy = true; error = None; saved = None },
     [
       Api.Http
@@ -67,6 +83,17 @@ let update m = function
         write m ~what:"Saved."
           (V1.Project_info.repository_to_json { kind = "git"; url; branch }))
   | Remove -> write m ~what:"Removed." `Null
+  | Set_reviewers s -> ({ m with reviewers = s; dirty = true; saved = None }, [])
+  | Save_reviewers when m.busy -> (m, [])
+  | Save_reviewers ->
+      let l =
+        String.split_on_char ',' m.reviewers
+        |> List.concat_map (String.split_on_char ' ')
+        |> List.map String.trim
+        |> List.filter (( <> ) "")
+      in
+      (* The server checks each is a member: its message shown as is. *)
+      write ~field:"reviewers" m ~what:"Reviewers saved." (`List (List.map (fun h -> `String h) l))
   | Saved (what, Ok i) -> ({ (reset m i) with busy = false; saved = Some what }, [])
   | Saved (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
 
@@ -132,6 +159,24 @@ let view m =
                        @ match m.saved with Some s -> [ Vdom.txt_span ~a:[ Vdom.class_ "saved muted" ] s ] | None -> []);
                    ]
                else Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "Only the project's admins can change it." ]);
+              Vdom.elt "h3" [ Vdom.text "Reviewers" ];
+              Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
+                [
+                  Vdom.text
+                    "Asked to review every pull request: humans on GitHub (their GitHub login, set on their page), \
+                     agents in a review task of their own.";
+                ];
+              (if is_admin m then
+                 Vdom.elt "form"
+                   ~a:[ Vdom.class_ "edit reviewers-form"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Save_reviewers)) ]
+                   [
+                     field ~cls:"edit-reviewers" ~label:"Handles" ~placeholder:"ilias, reviewer-bot" m.reviewers (fun s ->
+                         Set_reviewers s);
+                     Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Save" ];
+                   ]
+               else
+                 Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
+                   [ Vdom.text (match i.reviewers with [] -> "None." | l -> String.concat ", " (List.map Handle.to_string l)) ]);
               Common.error_line m.error;
             ]);
     ]

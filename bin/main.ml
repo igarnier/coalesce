@@ -247,6 +247,8 @@ let project_cmds =
              Option.iter
                (fun (r : Project_info.repository) -> Printf.printf "repository: %s (%s), branch %s\n" r.url r.kind r.branch)
                p.repository;
+             if p.reviewers <> [] then
+               Printf.printf "reviewers: %s\n" (String.concat ", " (List.map Handle.to_string p.reviewers));
              if p.problems <> [] then begin
                print_endline "The store is read-only until these problems are fixed:";
                List.iter (fun s -> print_endline ("  " ^ s)) p.problems
@@ -254,7 +256,8 @@ let project_cmds =
            end)
   in
   let set =
-    cmd "set" ~doc:"Set the current project's settings (project admins): its code repository (SPEC §7)."
+    cmd "set"
+      ~doc:"Set the current project's settings (project admins): its code repository (SPEC §7), its reviewers (§10.4)."
     @@ let+ c = common
        and+ url =
          Arg.(
@@ -263,22 +266,45 @@ let project_cmds =
            & info [ "repository" ] ~docv:"URL" ~doc:"The project's git repository, as git accepts it (https, ssh, scp-like).")
        and+ branch =
          Arg.(value & opt string "main" & info [ "branch" ] ~docv:"BRANCH" ~doc:"Its base branch (with $(b,--repository)).")
-       and+ none = Arg.(value & flag & info [ "no-repository" ] ~doc:"Remove the project's repository.") in
+       and+ none = Arg.(value & flag & info [ "no-repository" ] ~doc:"Remove the project's repository.")
+       and+ reviewers =
+         Arg.(
+           value
+           & opt (some (list string)) None
+           & info [ "reviewers" ] ~docv:"H1,H2"
+               ~doc:"The principals asked to review every pull request (members of the project).")
+       and+ no_reviewers = Arg.(value & flag & info [ "no-reviewers" ] ~doc:"No reviewers.") in
        run @@ fun () ->
        let r =
          match (url, none) with
          | Some _, true -> usage "--repository and --no-repository exclude each other"
-         | Some url, false -> Some { Project_info.kind = "git"; url; branch }
-         | None, true -> None
-         | None, false -> usage "nothing to set: give --repository URL [--branch B], or --no-repository"
+         | Some url, false -> Some (Some { Project_info.kind = "git"; url; branch })
+         | None, true -> Some None
+         | None, false -> None
        in
+       let rv =
+         match (reviewers, no_reviewers) with
+         | Some _, true -> usage "--reviewers and --no-reviewers exclude each other"
+         | Some l, false -> Some (List.map parse_handle l)
+         | None, true -> Some []
+         | None, false -> None
+       in
+       if r = None && rv = None then
+         usage "nothing to set: give --repository URL [--branch B], --no-repository, --reviewers or --no-reviewers";
        with_client c (fun client ->
-           let p = ok (C.set_repository client (project c) r) in
-           if c.json then print_json (Project_info.to_json p)
-           else
-             match p.repository with
-             | Some r -> Printf.printf "%s: repository %s, branch %s\n" p.id r.url r.branch
-             | None -> Printf.printf "%s: no repository\n" p.id)
+           let last = ref None in
+           Option.iter (fun r -> last := Some (ok (C.set_repository client (project c) r))) r;
+           Option.iter (fun l -> last := Some (ok (C.set_reviewers client (project c) l))) rv;
+           Option.iter
+             (fun (p : Project_info.t) ->
+               if c.json then print_json (Project_info.to_json p)
+               else (
+                 (match p.repository with
+                 | Some r -> Printf.printf "%s: repository %s, branch %s\n" p.id r.url r.branch
+                 | None -> Printf.printf "%s: no repository\n" p.id);
+                 Printf.printf "reviewers: %s\n"
+                   (match p.reviewers with [] -> "none" | l -> String.concat ", " (List.map Handle.to_string l))))
+             !last)
   in
   (ls, create, show, set)
 

@@ -1511,6 +1511,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     CA certificates); merging is squashing, only the head that was
     reviewed.
 
+- **Reviewers** (7hdvh66n): a project setting, `reviewers` in
+  `coalesce.toml` (handles of the project's members or admins), set by its
+  admins with `PATCH /api/v1/projects/P` `{"reviewers": [...]}`, `coalesce
+  project set --reviewers H1,H2|--no-reviewers`, or the web Settings page.
+  They are asked to review every pull request (below).
 - **Done means merged** (a8x8dbhw). When the host opens pull requests for
   the project (a forge, and a repository), the toolset's `complete` on a
   leaf submits it for review instead of completing it: the task's field

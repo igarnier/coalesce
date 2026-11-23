@@ -538,6 +538,7 @@ let project_info (p : Registry.project) role store : Project_info.t =
         (fun (r : Project_file.repository) ->
           { Project_info.kind = (match r.kind with `Git -> "git"); url = r.url; branch = r.branch })
         snap.project.repository;
+    reviewers = snap.project.reviewers;
   }
 
 let handle_project t (req : request) caller pid rest =
@@ -557,8 +558,33 @@ let handle_project t (req : request) caller pid rest =
       (* The project's settings (§7, coalesce.toml): for now its repository;
          null removes it. *)
       let p, role, store = project_for t caller pid ~required:Role.Admin in
+      let fields = match body_json req with `Assoc l -> l | _ -> fail (Api_error.bad_request "a JSON object is expected") in
+      (* Reviewers: principals who may work on the project (members or
+         admins), asked to review every pull request. *)
+      let reviewers =
+        match List.assoc_opt "reviewers" fields with
+        | None -> None
+        | Some (`List l) ->
+            Some
+              (List.map
+                 (fun j ->
+                   match j with
+                   | `String s -> (
+                       match Handle.of_string s with
+                       | Error e -> fail (Api_error.bad_request ~field:"reviewers" e)
+                       | Ok h -> (
+                           match Handle.Map.find_opt h t.registry.principals with
+                           | None -> fail (Api_error.bad_request ~field:"reviewers" ("no such principal " ^ s))
+                           | Some pr -> (
+                               match Registry.role t.registry pr p with
+                               | Some (Role.Member | Role.Admin) -> h
+                               | _ -> fail (Api_error.bad_request ~field:"reviewers" (s ^ " is not a member of the project")))))
+                   | _ -> fail (Api_error.bad_request ~field:"reviewers" "handles expected"))
+                 l)
+        | Some _ -> fail (Api_error.bad_request ~field:"reviewers" "a list of handles")
+      in
       let repository =
-        match body_json req with
+        match `Assoc fields with
         | `Assoc l -> (
             match List.assoc_opt "repository" l with
             | None -> `Keep
@@ -570,6 +596,7 @@ let handle_project t (req : request) caller pid rest =
         | _ -> fail (Api_error.bad_request "a JSON object is expected")
       in
       let edit (pf : Project_file.t) =
+        let pf = match reviewers with Some reviewers -> { pf with reviewers } | None -> pf in
         match repository with
         | `Keep -> Ok pf
         | `Remove -> Ok { pf with repository = None }
@@ -783,7 +810,7 @@ let handle_v1 t (req : request) ~via caller rest =
       in
       Datadir.mkdir_p (Datadir.project_dir t.dd pid);
       let store =
-        t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname; repository = None } ~actor:caller.handle
+        t.init_store ~git_dir:(Datadir.store_dir t.dd pid) { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
       in
       Store.set_sponsor store (sponsor t);
       Store.set_can_answer store (can_answer t pid);

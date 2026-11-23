@@ -1,5 +1,7 @@
 (* coalesce.toml at the store root (SPEC §7). *)
 
+open Coalesce_core
+
 let format_version = 1
 
 (** The project's code repository (SPEC §7): git only, for now; [kind]
@@ -7,7 +9,12 @@ let format_version = 1
     and their work is proposed to. *)
 type repository = { kind : [ `Git ]; url : string; branch : string }
 
-type t = { id : string; name : string; repository : repository option }
+type t = {
+  id : string;
+  name : string;
+  repository : repository option;
+  reviewers : Handle.t list;  (** asked to review every pull request (SPEC §10.4) *)
+}
 
 (* Project ids follow the same rule as handles: [a-z][a-z0-9-]{1,31}. *)
 let valid_id s = Result.is_ok (Coalesce_core.Handle.of_string s)
@@ -41,6 +48,7 @@ let print p =
   raw b "format_version" (string_of_int format_version);
   str b "id" p.id;
   str b "name" p.name;
+  str_list b "reviewers" (List.map Handle.to_string p.reviewers);
   Option.iter
     (fun r ->
       section b "repository";
@@ -75,8 +83,9 @@ let parse src =
           finish r;
           match check_repository repo with Ok repo -> repo | Error e -> fail "repository: %s" e)
     in
+    let reviewers = list t "reviewers" handle in
     finish t;
-    { id; name; repository }
+    { id; name; repository; reviewers }
   with
   | p -> Ok p
   | exception Toml_in.Error e -> Error e
