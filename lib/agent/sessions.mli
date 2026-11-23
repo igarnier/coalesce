@@ -26,6 +26,10 @@ type link = private {
           calls need no approval under [`Auto] *)
 }
 
+(** A session on one of its own tasks, or reviewing someone else's (SPEC
+    §10.4, Reviews: the review tools only). *)
+type kind = Own | Review
+
 (** Where a session's agent is: between turns; in a turn this host started,
     delivering those notifications; in a turn an earlier run of the host
     started (its response comes as stale). *)
@@ -35,6 +39,7 @@ type session = private {
   task : Id.t;
   sid : string;
   link : link;
+  kind : kind;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
@@ -62,7 +67,7 @@ val make_link :
 val link_gone : link -> unit
 
 (** A new session, idle, its transcript so far given. *)
-val make_session : task:Id.t -> sid:string -> link:link -> transcript:string -> session
+val make_session : task:Id.t -> sid:string -> link:link -> kind:kind -> transcript:string -> session
 
 (** {1 Turns}: each transition checked from the state it starts from (said
     in the log when it is not the expected one). *)

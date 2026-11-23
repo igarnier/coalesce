@@ -26,6 +26,10 @@ type link = {
           calls need no approval under [`Auto] *)
 }
 
+(** A session on one of its own tasks, or reviewing someone else's (SPEC
+    §10.4, Reviews: the review tools only). *)
+type kind = Own | Review
+
 (** Where a session's agent is: between turns; in a turn this host started,
     delivering those notifications; in a turn an earlier run of the host
     started (its response comes as stale). *)
@@ -35,6 +39,7 @@ type session = {
   task : Id.t;
   sid : string;
   link : link;
+  kind : kind;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
@@ -52,10 +57,10 @@ let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined
 
 let link_gone l = l.alive <- false
 
-let make_session ~task ~sid ~link ~transcript =
+let make_session ~task ~sid ~link ~kind ~transcript =
   let b = Buffer.create 4096 in
   Buffer.add_string b transcript;
-  { task; sid; link; queue = Eio.Stream.create max_int; transcript = b; turn = Idle }
+  { task; sid; link; kind; queue = Eio.Stream.create max_int; transcript = b; turn = Idle }
 
 (* The transitions of [turn], each checked from the state it starts from:
    said in the log when it is not the expected one (a convention broken). *)

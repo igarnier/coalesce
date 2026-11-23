@@ -87,10 +87,13 @@ type link = Sessions.link = private {
 
 type turn = Sessions.turn = Idle | In_turn of string list | Stale
 
+type kind = Sessions.kind = Own | Review
+
 type session = Sessions.session = private {
   task : Id.t;
   sid : string;
   link : link;
+  kind : kind;
   queue : item Eio.Stream.t;
   transcript : Buffer.t;
   mutable turn : turn;
@@ -116,7 +119,6 @@ type t = {
       (** with sandboxes, after each turn: export and push the work of the
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
-  review_sessions : (Id.t, unit) Hashtbl.t;  (** sessions reviewing someone else's task (SPEC §10.4, Reviews) *)
   feedback : (Id.t, string) Hashtbl.t;
       (** review feedback for a task's session (SPEC §10.4, Pull requests),
           delivered as a prompt once the session is live *)
@@ -345,7 +347,6 @@ let run_session t s =
         ignore (Sessions.end_turn s);
         raise e
     | exception e -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e)));
-    ignore (Sessions.end_turn s);
     (* The turn over: what it delivered is acknowledged at once (held if
        the agent went), before the steps after it, whose failure must not
        deliver it again. *)
@@ -353,6 +354,9 @@ let run_session t s =
     else begin
       ack t acks;
     end;
+    (* Out of its turn only once that is recorded: an exception before
+       (the acknowledgement itself) finds them in the turn, held. *)
+    ignore (Sessions.end_turn s);
     Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     after_turn t s "saving the transcript" (fun () -> save_transcript t s);
     after_turn t s "exporting" (fun () -> t.export_done s);
@@ -361,10 +365,7 @@ let run_session t s =
     let finished =
       match errors t "task" (C.task t.client t.config.project s.task) with
       (* A review: done once its verdict is given (or the task left review). *)
-      | Some v when Hashtbl.mem t.review_sessions s.task ->
-          let owed = Handle.Set.mem t.me.handle (Task.awaiting_review v.task) in
-          if not owed then Hashtbl.remove t.review_sessions s.task;
-          not owed
+      | Some v when s.kind = Review -> not (Handle.Set.mem t.me.handle (Task.awaiting_review v.task))
       | Some v when v.effective_status = Eff.Done ->
           after_turn t s "integrating" (fun () -> integrate t s v);
           true
@@ -428,8 +429,8 @@ let apply_model t s =
       | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: choosing model %s: %s" (Id.to_string s.task) want message))
   | _ -> ()
 
-let register t link task sid ~transcript =
-  let s = Sessions.make_session ~task ~sid ~link ~transcript in
+let register ?(kind = Own) t link task sid ~transcript =
+  let s = Sessions.make_session ~task ~sid ~link ~kind ~transcript in
   Sessions.add t.sessions s;
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
@@ -488,7 +489,7 @@ let toolset ?review t task =
     match review with
     | Some r -> r
     | None -> (
-        Hashtbl.mem t.review_sessions task
+        (match Sessions.find t.sessions task with Some s -> s.kind = Review | None -> false)
         ||
         match C.task t.client t.config.project task with Ok v -> not (Handle.equal v.task.owner t.me.handle) | Error _ -> true)
   in
@@ -596,8 +597,7 @@ let start_review_session t task ~acks =
           match open_session ~record:false ~review:true t link task ~cwd with
           | None -> ack t acks
           | Some sid ->
-              Hashtbl.replace t.review_sessions task ();
-              let s = register t link task sid ~transcript:"" in
+              let s = register ~kind:Review t link task sid ~transcript:"" in
               let id = Id.to_string task in
               enqueue s
                 {
@@ -1149,7 +1149,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       export_done = ignore;
       verdict_given = (fun _ ~approve:_ _ -> ());
       sessions;
-      review_sessions = Hashtbl.create 4;
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
       delivery =
