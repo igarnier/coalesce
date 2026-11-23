@@ -1049,9 +1049,10 @@ let handle_v1 t (req : request) ~via caller rest =
       | Some p ->
           let sponsor = match p.sponsor with Some s -> Handle.equal s caller.handle | None -> false in
           let fields = match body_json req with `Assoc l -> l | _ -> fail (Api_error.bad_request "a JSON object is expected") in
-          (* Disabling (SPEC §1.3): server admins; it leaves every project
-             at once, its open tasks to [reassign_to] (checked everywhere
-             first, so that nothing is half done). *)
+          (* Disabling (SPEC §1.3): server admins; revoked at once, then
+             it leaves each project it can, its open tasks to
+             [reassign_to] where that one is a member (else kept); a
+             project that fails is skipped; all of it reported. *)
           (* What disabling left, per project, for the caller to see (SPEC
              §1.3): tasks kept by the disabled principal, a project skipped
              (left for later), a project without an enabled admin. *)
@@ -1086,16 +1087,20 @@ let handle_v1 t (req : request) ~via caller rest =
                       let no_admin = Handle.Map.find_opt p.handle pr.members = Some Role.Admin && not (keeps_an_admin t pr p.handle) in
                       (* One project's failure, whatever it is, does not stop
                          the others': it is reported as skipped. *)
+                      (* Its open tasks, read first: skipped, they stay its own
+                         too, and are reported. *)
+                      let owned = try Option.fold ~none:[] ~some:(fun s -> open_owned s p.handle) (Hashtbl.find_opt t.stores pr.id) with
+                        | Eio.Cancel.Cancelled _ as e -> raise e
+                        | _ -> [] in
                       let kept, skipped =
                         try
                           let store = Hashtbl.find t.stores pr.id in
-                          let owned = open_owned store p.handle in
                           leaving t caller pr store ?reassign_to ~keep_tasks:(reassign_to = None) p.handle;
                           ((if reassign_to = None then owned else []), None)
                         with
                         | Eio.Cancel.Cancelled _ as e -> raise e
-                        | Fail e -> ([], Some e.message)
-                        | e -> ([], Some (Printexc.to_string e))
+                        | Fail e -> (owned, Some e.message)
+                        | e -> (owned, Some (Printexc.to_string e))
                       in
                       Option.iter
                         (fun why ->

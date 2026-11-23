@@ -37,6 +37,7 @@ type t = {
   disabling : (Handle.t * string) option;  (** the disable prompt: whom, and who takes its open tasks *)
   busy : bool;
   error : string option;
+  notice : string option;  (** a success with something to say (what disabling left) *)
 }
 
 type msg =
@@ -109,6 +110,7 @@ let init ?(projects = []) ~me ~origin ~project () =
       disabling = None;
       busy = false;
       error = None;
+      notice = None;
     },
     fetch :: fetch_profiles :: List.map (fun (p, _) -> fetch_members p) projects )
 
@@ -153,7 +155,7 @@ let ignore_body (r : Api.response) = if Api.ok r then Ok () else Error (Api.erro
 (* Set [h]'s role in project [p] ("remove": take it out of the project). *)
 let update_membership m (p, h, role) =
   let done_ r = Membership_done (p, if Api.ok r then Ok () else Error (Api.error_of_response r)) in
-  ( { m with busy = true; error = None },
+  ( { m with busy = true; error = None; notice = None },
     [
       (if role = "remove" then Api.Http (Api.request Api.DELETE [ "projects"; p; "members"; Handle.to_string h ], done_)
        else
@@ -182,7 +184,7 @@ let update m = function
   | Membership_done (p, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [ fetch_members p ])
   | Got_profiles (Error _) -> (m, [])
   | Set_profile (h, name) ->
-      ( { m with busy = true; error = None },
+      ( { m with busy = true; error = None; notice = None },
         [
           Api.Http
             ( Api.request Api.PATCH [ "principals"; Handle.to_string h ]
@@ -215,7 +217,7 @@ let update m = function
             @ (if f.kind = V1.Principal.Agent && f.sponsor <> "" then [ ("sponsor", `String f.sponsor) ] else [])
             @ if f.kind = V1.Principal.Agent && f.profile <> "" then [ ("profile", `String f.profile) ] else []
           in
-          ( { m with busy = true; error = None },
+          ( { m with busy = true; error = None; notice = None },
             [
               Api.Http
                 (Api.request Api.POST [ "principals" ] ~body:(Api.Json (`Assoc fields)), fun r ->
@@ -242,14 +244,14 @@ let update m = function
       | Some (h, k) ->
           (* SPEC §1.3: it leaves every project; its open tasks to [k]. *)
           let fields = [ ("disabled", `Bool true) ] @ if String.trim k = "" then [] else [ ("reassign_to", `String (String.trim k)) ] in
-          ( { m with busy = true; error = None },
+          ( { m with busy = true; error = None; notice = None },
             [
               Api.Http
                 ( Api.request Api.PATCH [ "principals"; Handle.to_string h ] ~body:(Api.Json (`Assoc fields)),
                   fun r -> Disabled_set (Api.decode V1.Principal.disabled_of_json r) );
             ] ))
   | Enable h ->
-      ( { m with busy = true; error = None },
+      ( { m with busy = true; error = None; notice = None },
         [
           Api.Http
             ( Api.request Api.PATCH [ "principals"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("disabled", `Bool false) ])),
@@ -259,9 +261,9 @@ let update m = function
   | Disabled_set (Ok (p, left)) ->
       (* Disabled; what it left, said (SPEC §1.3). *)
       let said = String.concat "\n" (List.map V1.Principal.describe_left left) in
-      ({ m with busy = false; disabling = None; error = Some (Handle.to_string p.handle ^ " is disabled. Left:\n" ^ said) }, [ fetch ])
+      ({ m with busy = false; disabling = None; notice = Some (Handle.to_string p.handle ^ " is disabled. Left:\n" ^ said) }, [ fetch ])
   | Disabled_set (Error e) ->
-      (* Open tasks and no one named: the server lists them; the prompt stays. *)
+      (* Refused (not a server admin, oneself): the prompt stays. *)
       ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Show_tokens h -> ({ m with tokens_of = Some h; tokens = None; token_name = ""; error = None }, [ fetch_tokens h ])
   | Hide_tokens -> ({ m with tokens_of = None; tokens = None }, [])
@@ -285,7 +287,7 @@ let update m = function
         [ fetch_tokens h ] )
   | Token_created (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
   | Revoke (h, id) ->
-      ( { m with busy = true; error = None },
+      ( { m with busy = true; error = None; notice = None },
         [ Api.Http (Api.request Api.DELETE [ "principals"; Handle.to_string h; "tokens"; id ], fun r -> Revoked (h, ignore_body r)) ] )
   | Revoked (h, Ok ()) -> ({ m with busy = false }, [ fetch_tokens h ])
   | Revoked (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
@@ -508,8 +510,9 @@ let row m ~presence (p : V1.Principal.t) =
               ~a:[ Vdom.class_ "disable-prompt"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Disable_confirm)) ]
               [
                 Vdom.txt_span
-                  "Disabled, it leaves every project: it stops watching and reviewing, its questions go back to their \
-                   askers. Who takes its open tasks (a handle; empty if it has none)?";
+                  "Disabled at once, its access stops; then it leaves every project: it stops watching and reviewing, \
+                   its questions go back to their askers. Who takes its open tasks (a handle, optional: empty, they \
+                   stay its own until assigned)?";
                 Vdom.input ~a:[ Vdom.class_ "reassign-to"; Vdom.value k; Vdom.oninput (fun s -> Disable_input s) ] [];
                 Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary danger"; Vdom.disabled m.busy ] [ Vdom.text "Disable" ];
                 button "Back" Disable_cancel;
@@ -594,6 +597,9 @@ let view ~presence m =
       (if m.adding then add_form m else Vdom.text "");
       (match m.added with Some h when m.secret = None || Option.map fst m.secret <> Some h -> next_steps m h | _ -> Vdom.text "");
       Common.error_line m.error;
+      (match m.notice with
+      | Some n -> Vdom.elt "p" ~a:[ Vdom.class_ "notice" ] [ Vdom.text n ]
+      | None -> Vdom.text "");
       (match (m.principals, m.load_error) with
       | _, Some e -> Common.error_line (Some e)
       | None, None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]

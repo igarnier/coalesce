@@ -544,6 +544,16 @@ module Principal = struct
       no_admin = J.default "no_admin" J.get_bool false j;
     }
 
+  let left_to_json l =
+    J.obj
+      J.
+        [
+          "project" @: string l.project;
+          "kept_tasks" @: list string l.kept_tasks;
+          opt "skipped" string l.skipped;
+          "no_admin" @: bool l.no_admin;
+        ]
+
   (** The principal, and what disabling it left. *)
   let disabled_of_json j = (of_json j, J.list_field "disabling" left_of_json j)
 

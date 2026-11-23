@@ -441,16 +441,27 @@ let principal_cmds =
            in
            if github = None && profile = None && disabled = None then
              usage "nothing to set: give --profile, --no-profile, --github, --no-github, --disable or --enable";
-           let last = ref None in
+           let last = ref None and left = ref [] in
            Option.iter
              (fun d ->
-               let p, left = ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d) in
-               List.iter (fun l -> prerr_endline ("left: " ^ V1.Principal.describe_left l)) left;
+               let p, l = ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d) in
+               if not c.json then List.iter (fun l -> prerr_endline ("left: " ^ V1.Principal.describe_left l)) l;
+               left := l;
                last := Some p)
              disabled;
            Option.iter (fun p -> last := Some (ok (C.set_profile client h p))) profile;
            Option.iter (fun g -> last := Some (ok (C.set_github client h g))) github;
-           Option.iter show !last)
+           (* --json: the answer as the API gives it (with what disabling
+              left, SPEC §1.3). *)
+           Option.iter
+             (fun p ->
+               if c.json then
+                 print_json
+                   (match (Principal.to_json p, !left) with
+                   | `Assoc l, (_ :: _ as r) -> `Assoc (l @ [ ("disabling", `List (List.map V1.Principal.left_to_json r)) ])
+                   | j, _ -> j)
+               else show p)
+             !last)
   in
   (ls, add, set)
 

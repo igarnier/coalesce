@@ -1523,6 +1523,25 @@ let host_code ~forge () =
   eventually "the export asked" (fun () -> !exports >= 1);
   Eio.Time.sleep (Eio.Stdenv.clock env) 3.5;
   Alcotest.(check int) "one export at a time" 1 !exports;
+  (* Without a forge: the host stops while its export is held (never
+     answered to it); another starts, and exports the round left unpushed,
+     from its loop. *)
+  let stopper =
+    if with_forge then stopper
+    else begin
+      Eio.Promise.resolve stopper ();
+      released admin bob;
+      let stop2, stopper2 = Eio.Promise.create () in
+      run_host ~sw ~client:bob_c config stop2;
+      (* It goes on with what was queued (a turn, asking a permission:
+         answered); the round left unpushed is then exported. *)
+      eventually "a permission asked again" (fun () ->
+          List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ())) >= 2);
+      ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+      eventually "the new host exports it" (fun () -> !exports >= 2);
+      stopper2
+    end
+  in
   Eio.Promise.resolve open_gate ();
   eventually "in review, pushed" (fun () -> status admin a = "in_review" && pushed ());
   let branch = "coalesce/" ^ Id.to_string a in
