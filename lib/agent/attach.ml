@@ -33,6 +33,7 @@ type t = {
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   log : string -> unit;
   patience : float;
+  steady : float;  (** how long a connection must last to count as one (no backoff after it) *)
   send_lock : Eio.Mutex.t;
   mutable ws : Websocket.t option;
   mutable host_seq : int;
@@ -88,27 +89,40 @@ let receive t = Eio.Stream.take t.incoming
 
 (* The hello: the relay has our frames up to [last_host]; send the rest
    again, in order, before anything new. *)
+(* [`New_channel] when the relay now speaks for another agent process:
+   the sessions this link held are gone with the earlier one. *)
 let handle_hello t ws hello =
-  (match member "channel" hello with
-  | Some (`String c) ->
-      if t.channel <> None && t.channel <> Some c then (
-        (* Another agent process: its seqs start again. *)
-        t.log "attach: a new channel";
-        t.last_seq <- 0);
-      t.channel <- Some c
-  | _ -> ());
+  match member "channel" hello with
+  | Some (`String c) when t.channel <> None && t.channel <> Some c -> `New_channel
+  | ch ->
+  (match ch with Some (`String c) -> t.channel <- Some c | _ -> ());
   let last_host = match member "lastHostSeq" hello with Some (`Int n) -> n | _ -> 0 in
   Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
       while (match Queue.peek_opt t.unconfirmed with Some (s, _) -> s <= last_host | None -> false) do
         ignore (Queue.pop t.unconfirmed)
       done;
       t.ws <- Some ws;
-      Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed)
+      Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed);
+  `Same
 
-(* Frames until the connection ends: [`Exit] or [`Dropped]. *)
+(* How long the relay has to say hello once the connection is upgraded. *)
+let hello_timeout = 30.
+
+(* Frames until the connection ends: [`Exit], [`Dropped] (also when no
+   hello comes within [hello_timeout]), or [`New_channel]. *)
 let pump ?(on_hello = ignore) t ws =
+  let greeted = ref false in
+  let receive () =
+    if !greeted then Websocket.receive ws
+    else
+      match Eio.Time.with_timeout t.clock hello_timeout (fun () -> Ok (Websocket.receive ws)) with
+      | Ok r -> r
+      | Error `Timeout ->
+          t.log "attach: no hello from the relay";
+          Error None
+  in
   let rec loop () =
-    match Websocket.receive ws with
+    match receive () with
     | Error _ -> `Dropped
     | Ok (Websocket.Binary _) -> loop ()
     | Ok (Websocket.Text text) -> (
@@ -118,10 +132,13 @@ let pump ?(on_hello = ignore) t ws =
             loop ()
         | frame -> (
             match (member "hello" frame, member "seq" frame, member "exit" frame) with
-            | Some h, _, _ ->
-                handle_hello t ws h;
-                on_hello ();
-                loop ()
+            | Some h, _, _ -> (
+                match handle_hello t ws h with
+                | `New_channel -> `New_channel
+                | `Same ->
+                    greeted := true;
+                    on_hello ();
+                    loop ())
             | None, Some (`Int seq), _ ->
                 if seq > t.last_seq then (
                   t.last_seq <- seq;
@@ -156,6 +173,7 @@ let run t ~first =
       match (try t.connect () with exn -> Error (0, Printexc.to_string exn)) with
       | Ok (ws, release) -> (
           (* Attached once the hello is in: the channel is known. *)
+          let connected = Eio.Time.now t.clock in
           let r =
             try pump t ws ~on_hello:(fun () -> resolve_first (Ok ())) with
             | Eio.Cancel.Cancelled _ as e -> raise e
@@ -168,9 +186,28 @@ let run t ~first =
           release ();
           match r with
           | `Exit status -> finish t (Exited status)
+          | `New_channel ->
+              (* Another agent process (restarted): this link's sessions
+                 are gone; it ends, and the host starts again with it. *)
+              let ending = Lost "the agent was restarted (a new channel)" in
+              resolve_first (Error ending);
+              finish t ending
           | `Dropped ->
-              t.log "attach: the connection dropped; attaching again";
-              attempt ~dropped:true ~since:(Eio.Time.now t.clock) ~delay:0.2 ())
+              (* A connection that lasted: attach again at once, with fresh
+                 patience. One that dropped soon (no hello, a relay that
+                 fails each time): backing off, within the same patience. *)
+              let now = Eio.Time.now t.clock in
+              if now -. connected > t.steady then (
+                t.log "attach: the connection dropped; attaching again";
+                attempt ~dropped:true ~since:now ~delay:0.2 ())
+              else if now -. since > t.patience then (
+                let ending = Lost "the connection keeps dropping" in
+                resolve_first (Error ending);
+                finish t ending)
+              else (
+                t.log (Printf.sprintf "attach: the connection dropped soon; again in %.1fs" delay);
+                Eio.Time.sleep t.clock delay;
+                attempt ~dropped:true ~since ~delay:(Float.min 5.0 (delay *. 2.)) ()))
       (* Gone after a drop: removed (e.g. once its session closed), not a
          failure. *)
       | Error (404, _) when dropped -> finish t (Lost "its sandbox was removed")
@@ -198,7 +235,7 @@ let run t ~first =
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds. The connection is kept, and
     reopened, until the channel ends or [sw] does. *)
-let connect ?(log = ignore) ?(patience = 120.) ~sw ~net ~clock config =
+let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ~sw ~net ~clock config =
   (* The scheme says how: http, or https (TLS, its certificate checked);
      nothing else, and never the token in clear for an https URL
      (84jyqfmf §6). *)
@@ -216,6 +253,7 @@ let connect ?(log = ignore) ?(patience = 120.) ~sw ~net ~clock config =
       clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
       log;
       patience;
+      steady;
       send_lock = Eio.Mutex.create ();
       ws = None;
       host_seq = 0;

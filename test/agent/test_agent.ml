@@ -1926,10 +1926,79 @@ let test_attach () =
   | Error (A.Exited _) -> ()
   | Error (A.Lost why) -> Alcotest.failf "expected Exited, got Lost %s" why
   | Ok _ -> Alcotest.fail "expected an ending");
+  (* The relay now speaks for another agent process (a new channel on
+     reattach): the link ends, its sessions gone with the earlier one. *)
+  Eio.Fiber.fork ~sw (fun () ->
+      let flow, ws = accept (fun _ -> Ok ()) in
+      let ws = Option.get ws in
+      W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c1"); ("lastHostSeq", `Int 0) ]) ]));
+      Eio.Time.sleep clock 1.;
+      Eio.Flow.close flow;
+      let flow, ws = accept (fun _ -> Ok ()) in
+      let ws = Option.get ws in
+      W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c2"); ("lastHostSeq", `Int 0) ]) ]));
+      Eio.Time.sleep clock 0.5;
+      Eio.Flow.close flow);
+  (match A.connect ~steady:0.5 ~sw ~net ~clock { config with epoch = 9 } with
+  | Ok link -> (
+      match Eio.Time.with_timeout_exn clock 30. (fun () -> Eio.Promise.await (A.ending link)) with
+      | A.Lost why -> Alcotest.(check bool) "a new channel ends it" true (contains why "new channel")
+      | A.Exited _ -> Alcotest.fail "expected Lost")
+  | Error _ -> Alcotest.fail "the first attach");
   (* Neither http nor https: refused, nothing sent. *)
   match A.connect ~sw ~net ~clock { config with base = Uri.of_string (Printf.sprintf "ftp://127.0.0.1:%d" port) } with
   | Error (A.Lost why) -> Alcotest.(check bool) "unsupported scheme" true (contains why "unsupported scheme")
   | _ -> Alcotest.fail "expected a refusal"
+
+(* What a sandbox exports is checked before it is pushed (SPEC §10.4,
+   Code): a bundle that carries another branch, or more than its own, is
+   refused, and nothing reaches the repository. *)
+let test_code_receive_refusals () =
+  Eio.Switch.run @@ fun _ ->
+  let env = env () in
+  let tmp = Filename.temp_dir "coalesce-code" "" in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git init -q -b main %s" (q origin) (q work));
+  let commit msg = sh (Printf.sprintf "cd %s && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m %s" (q work) (q msg)) in
+  commit "init";
+  sh (Printf.sprintf "cd %s && git push -q %s main" (q work) (q origin));
+  let git args =
+    let out = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents out)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let module Code = Coalesce_agent.Code in
+  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  let bundle name refs =
+    let f = Filename.concat tmp (name ^ ".bundle") in
+    sh (Printf.sprintf "cd %s && git bundle create -q %s %s" (q work) (q f) refs);
+    f
+  in
+  sh (Printf.sprintf "cd %s && git checkout -q -b coalesce/aaaa0001" (q work));
+  commit "work";
+  sh (Printf.sprintf "cd %s && git branch -q other" (q work));
+  let refused what file =
+    match Code.receive c ~ref_:"coalesce/aaaa0001" file with
+    | Ok _ -> Alcotest.failf "%s: accepted" what
+    | Error _ -> ()
+  in
+  refused "another branch" (bundle "other" "main..other");
+  refused "more than its branch" (bundle "two" "main..coalesce/aaaa0001 main..other");
+  Alcotest.(check bool) "nothing pushed" false
+    (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/aaaa0001 >/dev/null 2>&1" (q origin)) = 0);
+  (* Its own branch only: pushed. *)
+  match Code.receive c ~ref_:"coalesce/aaaa0001" (bundle "own" "main..coalesce/aaaa0001") with
+  | Ok (_, n) -> Alcotest.(check int) "one commit over main" 1 n
+  | Error e -> Alcotest.fail e
+
+(* WebSocket's handshake against RFC 6455's own example (§1.3). *)
+let test_websocket_known_answer () =
+  Alcotest.(check string) "the accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    (Coalesce_agent.Websocket.accept_key "dGhlIHNhbXBsZSBub25jZQ==")
 
 (* An ACP request made after the agent is gone fails at once (84jyqfmf
    §6): the channel ends right after the first message, as an agent that
@@ -2124,7 +2193,7 @@ let () =
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
-      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end ]);
+      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

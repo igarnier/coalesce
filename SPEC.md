@@ -1430,7 +1430,11 @@ and an ACP request made after the agent is gone fails at once.
   are dropped. The host keeps its own frames until a hello's
   `lastHostSeq` covers them, and sends the rest again, in order, before
   anything new. Failures to connect are retried with backoff for two
-  minutes.
+  minutes; so are connections that drop soon after they open (within ten
+  seconds) or whose relay says no hello within thirty, while one that
+  lasted is reattached at once. A hello for another channel than the
+  link's (the agent process restarted) ends the link: its sessions went
+  with the earlier process, and the host starts again with the new one.
 - **Ending:** the exit frame ends the channel with the agent's status. A
   refusal before the upgrade with the sandbox's record ends it too: with
   its `exitStatus` when the agent has exited and agentd is gone; as lost
