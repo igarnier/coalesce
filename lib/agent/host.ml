@@ -2142,7 +2142,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
               (Sandbox.workstreams ~me:me.handle vs);
             (* Done roots of its whose work is not exported, their sandbox
                kept for it by the reconciler (0s9a39pm): exported from
-               here, one listing of its sandboxes for all of them. *)
+               here, one listing of its sandboxes for all of them. (Done
+               tasks from before exports existed never get [export]: on
+               such a project this listing runs every round.) *)
             let done_roots =
               Id.Map.filter
                 (fun id (v : Task_view.t) ->

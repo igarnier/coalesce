@@ -829,22 +829,31 @@ let pass ?(dry_run = false) t =
          export is tried (every outcome but a transient one sets [export]),
          never created for it (0s9a39pm). *)
       let wanted =
-        if not (t.code ()) then wanted
-        else
-          wanted
-          @ List.filter_map
-              (fun rec_ ->
-                match task_of rec_ with
-                | Some r when (not (is_review rec_)) && not (List.mem_assoc r wanted) -> (
-                    match Id.Map.find_opt r views with
-                    | Some v
-                      when Handle.equal v.task.owner t.me
-                           && v.effective_status = Eff.Done
-                           && not (Task.String_map.mem "export" v.task.fields) ->
-                        Some (r, Running)
-                    | _ -> None)
-                | _ -> None)
-              records
+        (* Its done tasks without [export], and whether one is [r] or below
+           it (by the parent chain, as the host's export follows it). *)
+        let unexported =
+          Id.Map.filter
+            (fun _ (v : Task_view.t) ->
+              Handle.equal v.task.owner t.me
+              && v.effective_status = Eff.Done
+              && not (Task.String_map.mem "export" v.task.fields))
+            views
+        in
+        let rec under r id =
+          Id.equal r id
+          || match Option.bind (Id.Map.find_opt id views) (fun (v : Task_view.t) -> v.task.parent) with Some p -> under r p | None -> false
+        in
+        let candidates =
+          List.filter_map
+            (fun rec_ ->
+              match task_of rec_ with
+              | Some r when (not (is_review rec_)) && (not (List.mem_assoc r wanted)) && Id.Map.exists (fun id _ -> under r id) unexported ->
+                  Some (r, Running)
+              | _ -> None)
+            records
+        in
+        (* Whether the project has code: asked only when it matters. *)
+        if candidates <> [] && t.code () then wanted @ candidates else wanted
       in
       let tasks =
         wanted
