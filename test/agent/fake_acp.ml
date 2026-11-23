@@ -101,6 +101,7 @@ let call_client meth params =
 type mcp = Acp of string (* serverId *) | Http of string (* URL *)
 
 let servers = Hashtbl.create 4 (* session id -> how to reach its coalesce tools *)
+let server_names = Hashtbl.create 4 (* session id -> the name it has: coalesce_<random> *)
 let mcp_requests = ref 0
 
 let record_server sid params =
@@ -108,11 +109,14 @@ let record_server sid params =
   | Some (`List l) ->
       List.iter
         (fun s ->
-          if str (member "name" s) = "coalesce" then
+          let name = str (member "name" s) in
+          if String.starts_with ~prefix:"coalesce" name then begin
+            Hashtbl.replace server_names sid name;
             match str (member "type" s) with
             | "acp" -> Hashtbl.replace servers sid (Acp (str (member "serverId" s)))
             | "http" -> Hashtbl.replace servers sid (Http (str (member "url" s)))
-            | t -> log "unexpected MCP server type %s" t)
+            | t -> log "unexpected MCP server type %s" t
+          end)
         l
   | _ -> ()
 
@@ -313,7 +317,12 @@ let () =
             (* A shell command titled like a coalesce tool: asked; then a
                coalesce tool as the adapter reports one: allowed at once. *)
             log "spoof %s" (request_permission ~cut:false sid "mcp__coalesce__post; touch PWNED");
-            log "own %s" (request_permission ~kind:"other" ~cut:false sid "mcp__coalesce__post")
+            (* A server of the agent's own configuration named coalesce (a
+               repository's .mcp.json): its tool looks like ours but for
+               this run's name. *)
+            log "lookalike %s" (request_permission ~kind:"other" ~cut:false sid "mcp__coalesce__post");
+            let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"coalesce" in
+            log "own %s" (request_permission ~kind:"other" ~cut:false sid ("mcp__" ^ name ^ "__post"))
           end
           else if contains text "Die now" then begin
             (* The agent dies mid-turn, without answering. *)

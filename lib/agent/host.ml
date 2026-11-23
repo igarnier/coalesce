@@ -160,6 +160,12 @@ type t = {
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   mcp_servers : (string, Coalesce_mcp.Mcp.t) Hashtbl.t;  (** by serverId (ACP) or URL secret (HTTP) *)
+  mcp_name : string;
+      (** the name the sessions know the coalesce tools' server by, this
+          run's own (coalesce_<random>): its tools, mcp__<name>__<tool>,
+          cannot be named by a server the agent's own configuration
+          declares (a repository's .mcp.json), which would then pass for
+          them (84jyqfmf §2.2) *)
   log : string -> unit;
 }
 
@@ -613,7 +619,7 @@ let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list =
   | `None -> []
   | `Acp ->
       register_mcp ?review t task;
-      [ `Assoc [ ("type", `String "acp"); ("name", `String "coalesce"); ("serverId", `String (acp_server_id task)) ] ]
+      [ `Assoc [ ("type", `String "acp"); ("name", `String t.mcp_name); ("serverId", `String (acp_server_id task)) ] ]
   | `Http base ->
       let secret = Secret.hex 32 in
       Hashtbl.replace t.mcp_servers secret (toolset ?review t task);
@@ -621,7 +627,7 @@ let mcp_servers_for ?review t (link : link) task : Yojson.Safe.t list =
         `Assoc
           [
             ("type", `String "http");
-            ("name", `String "coalesce");
+            ("name", `String t.mcp_name);
             ("url", `String (base ^ "/mcp/" ^ secret));
             ("headers", `List []);
           ];
@@ -976,7 +982,9 @@ let ask_permission ?task t ~key (p : Acp.permission) =
   (* The coalesce tools enforce their own rules (scope): always allowed.
      Recognised by what the adapter reports, not by text the agent writes
      (84jyqfmf §2.2): an MCP tool's call is of kind "other" and titled by
-     its name, exactly "mcp__coalesce__<tool>" for a tool this host serves.
+     its name, exactly "mcp__<server>__<tool>" for a tool this host serves,
+     <server> being this run's name for them ([mcp_name]: no server from
+     the agent's own configuration can have it).
      A shell command (kind "execute") is titled by the command itself: a
      prefix would let "mcp__coalesce__x; anything" through. (The one other
      "other" titled from its input, a question to the user, gains nothing
@@ -984,7 +992,7 @@ let ask_permission ?task t ~key (p : Acp.permission) =
   let own_tool =
     p.tool_kind = "other"
     &&
-    let prefix = "mcp__coalesce__" in
+    let prefix = "mcp__" ^ t.mcp_name ^ "__" in
     String.starts_with ~prefix p.title
     &&
     let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
@@ -1311,6 +1319,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       model = config.model;
       answered = Hashtbl.create 4;
       mcp_servers;
+      mcp_name = "coalesce_" ^ Secret.hex 4;
       sw;
       git =
         (fun args ->

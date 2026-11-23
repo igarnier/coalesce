@@ -346,6 +346,16 @@ let test_host_own_tools () =
   Alcotest.(check bool) "not allowed meanwhile" false (has "spoof selected allow");
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Reject"));
   eventually "rejected" (fun () -> has "spoof selected reject");
+  (* A tool named like ours by a server of the agent's own configuration:
+     asked too. *)
+  let lookalike_question () =
+    List.exists
+      (fun (e : Entry.t) -> e.kind = Question && e.choices <> [] && contains e.body "mcp__coalesce__post" && not (contains e.body "PWNED"))
+      (ok (C.entries admin "demo" (Entry.Task a)))
+  in
+  eventually "the lookalike, asked" lookalike_question;
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Reject"));
+  eventually "rejected too" (fun () -> has "lookalike selected reject");
   eventually "the real tool, allowed without asking" (fun () -> has "own selected allow");
   Eio.Promise.resolve stopper ()
 
