@@ -26,6 +26,8 @@ let fail e = raise (Fail e)
 let json ?(status = 200) ?(headers = []) j =
   { status; headers = ("content-type", "application/json") :: headers; body = J.to_string j ^ "\n" }
 
+let ok_empty () = json (`Assoc [])
+
 let error_response (e : Api_error.t) =
   let headers =
     match (e.code, List.assoc_opt "retry_after" e.details) with

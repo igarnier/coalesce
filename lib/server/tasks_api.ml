@@ -1,0 +1,309 @@
+(* The tasks of a project in API v1 (SPEC §9.2): their views (a task, the
+   list, its context, its timeline), their changes (create, edit, delete,
+   dependencies, actions), and the log of entries and artifacts on a task
+   or the project. *)
+
+open Coalesce_core
+open Coalesce_format
+open Coalesce_store
+open Coalesce_api
+open V1
+open Api_http
+open Server_state
+open Auth
+
+(* ---------- Views ---------- *)
+
+let view (snap : Store.snapshot) id =
+  Task_view.of_state snap.state ~etag:(Option.value (Id.Map.find_opt id snap.etags) ~default:"") id
+
+let task_or_404 (snap : Store.snapshot) id =
+  if State.mem snap.state id then id else fail (Api_error.not_found ("no such task " ^ Id.to_string id))
+
+let task_response snap id =
+  let v = view snap id in
+  json ~headers:[ ("etag", "\"" ^ v.etag ^ "\"") ] (Task_view.to_json v)
+
+let write_response t project store subject result =
+  match result with
+  | Error e -> error_response (store_error e)
+  | Ok (pending, own) ->
+      Publish.process t project (pending @ Option.to_list own);
+      let snap = Store.snapshot store in
+      json
+        (Write_result.to_json
+           {
+             revision = Option.map (fun (r : Store.revision) -> r.commit) own;
+             task = (if State.mem snap.state subject then Some (view snap subject) else None);
+           })
+
+let revision_response t project result =
+  match result with
+  | Error e -> error_response (store_error e)
+  | Ok (pending, own) ->
+      Publish.process t project (pending @ Option.to_list own);
+      json (J.obj J.[ "revision" @: (match own with Some (r : Store.revision) -> string r.commit | None -> `Null) ])
+
+let if_match (req : request) =
+  Option.map
+    (fun s ->
+      let s = String.trim s in
+      if String.length s >= 2 && s.[0] = '"' && s.[String.length s - 1] = '"' then String.sub s 1 (String.length s - 2)
+      else s)
+    (req.header "if-match")
+
+let priority_rank (p : Task.priority) = match p with P0 -> 0 | P1 -> 1 | P2 -> 2 | P3 -> 3
+
+let list_tasks (req : request) (snap : Store.snapshot) =
+  let st = snap.state in
+  let under = Option.map (fun s -> Id.Set.of_list (State.descendants st (parse_id s))) (query req "under") in
+  let owner = Option.map parse_handle (query req "owner") in
+  let waiting_on = Option.map parse_handle (query req "waiting_on") in
+  let keep id =
+    let t = State.get st id in
+    (match under with Some s -> Id.Set.mem id s | None -> true)
+    && (match owner with Some h -> Handle.equal t.owner h | None -> true)
+    && (match query req "status" with Some s -> Eff.to_string (State.eff st id) = s | None -> true)
+    && (match query req "label" with Some l -> Task.String_set.mem l t.labels | None -> true)
+    && (match query req "readiness" with
+       | Some r -> Option.map State.Readiness.to_string (State.readiness st id) = Some r
+       | None -> true)
+    && (match waiting_on with
+       | Some h -> (
+           (* Open questions only: a closed task waits on nobody. *)
+           (not (Eff.is_terminal (State.eff st id)))
+           && ((match t.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false)
+              (* A review owed (SPEC §3.2). *)
+              || Handle.Set.mem h (Task.awaiting_review t)))
+       | None -> true)
+    && (match query req "leaf" with Some b -> string_of_bool (State.is_leaf st id) = b | None -> true)
+    && match query req "prefix" with Some p -> Id.has_prefix ~prefix:p id | None -> true
+  in
+  Id.Map.fold (fun id _ acc -> if keep id then id :: acc else acc) (State.tasks st) []
+  |> List.map (fun id -> (State.get st id, id))
+  |> List.sort (fun ((a : Task.t), _) ((b : Task.t), _) ->
+         compare (priority_rank a.priority, a.id) (priority_rank b.priority, b.id))
+  |> List.map (fun (_, id) -> Task_view.to_json (view snap id))
+
+let timeline store id =
+  let entries = List.map (fun e -> Timeline.Entry e) (Store.entries store (Entry.Task id)) in
+  let revisions =
+    List.filter_map
+      (fun (l : Git.log_entry) ->
+        match Timestamp.of_string l.date with
+        | Ok at ->
+            Some (Timeline.Revision { revision = l.commit; at; actor = l.author; op = l.op; summary = l.subject })
+        | Error _ -> None)
+      (List.rev (Store.task_history store id))
+  in
+  (* Stable merge by time: revisions before entries at equal times. *)
+  List.stable_sort (fun a b -> Timestamp.compare (Timeline.at a) (Timeline.at b)) (revisions @ entries)
+
+let max_inline = 64 * 1024
+
+let context (req : request) store id =
+  let snap = Store.snapshot store in
+  let st = snap.state in
+  let views ids = List.map (view snap) ids in
+  let inline = query req "inline" = Some "true" in
+  let target = Entry.Task id in
+  {
+    Context.task = view snap id;
+    ancestors = views (List.rev (State.ancestors st id));
+    prerequisites = views (List.filter (State.mem st) (List.map fst (State.prereqs st id)));
+    dependents = views (Id.Set.elements (State.dependents st id));
+    children = views (Id.Set.elements (State.children st id));
+    timeline = timeline store id;
+    artifacts =
+      List.map
+        (fun path ->
+          let content =
+            if not inline then None
+            else
+              match Store.artifact store target path with
+              | Some c when String.length c <= max_inline && Text.is_valid_utf8 c -> Some c
+              | _ -> None
+          in
+          (path, content))
+        (Store.artifacts store target);
+  }
+
+(* ---------- Handlers ---------- *)
+
+let task_action t (req : request) caller project store id action =
+  let ctx = op_ctx t caller project in
+  let bool k j = J.default k J.get_bool false j in
+  let op =
+    match (action, req.meth) with
+    | "move", `POST -> Op.Move { task = id; parent = J.opt_field "parent" J.get_id (body_json req) }
+    | "start", `POST -> Op.Start id
+    | "release", `POST -> Op.Release id
+    | "assign", `POST ->
+        let j = body_json req in
+        Op.Assign
+          { task = id; owner = J.default "owner" J.get_handle caller.handle j; steal = bool "steal" j }
+    | "claim", `POST -> Op.Claim { task = id; steal = bool "steal" (body_json req) }
+    | "complete", `POST ->
+        let j = body_json req in
+        Op.Complete { task = id; force = bool "force" j; reason = J.opt_field "reason" J.get_string j }
+    | "reopen", `POST -> Op.Reopen { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
+    | "cancel", `POST -> Op.Cancel { task = id; reason = J.default "reason" J.get_string "" (body_json req) }
+    | "review", `POST ->
+        let j = body_json req in
+        let approve =
+          match J.req "verdict" J.get_string j with
+          | "approve" -> true
+          | "request_changes" -> false
+          | v -> fail (Api_error.bad_request ~field:"verdict" ("approve or request_changes, not " ^ v))
+        in
+        Op.Review { task = id; approve }
+    | _ -> fail (Api_error.not_found "no such endpoint")
+  in
+  (* A verdict comes with a message saying it (and why), which tells the
+     owner and the task's followers: in the same revision (84jyqfmf §3.3). *)
+  let say =
+    match op with
+    | Op.Review { approve; _ } ->
+        let body = String.trim (J.default "body" J.get_string "" (body_json req)) in
+        let head = if approve then "**Approved.**" else "**Changes requested.**" in
+        Some (if body = "" then head else head ^ "\n\n" ^ body)
+    | _ -> None
+  in
+  let result = Store.apply store ~ctx ?if_match:(if_match req) ?say op in
+  write_response t project store id result
+
+let log_target store pid seg =
+  match seg with
+  | [ "project" ] -> Entry.Project
+  | [ "tasks"; id ] ->
+      let id = parse_id id in
+      ignore (task_or_404 (Store.snapshot store) id);
+      Entry.Task id
+  | _ -> fail (Api_error.not_found ("no such endpoint in project " ^ pid))
+
+(* Routes under .../project/... and .../tasks/{id}/{entries,artifacts}/... *)
+let split_log_route = function
+  | "project" :: tail -> Some ([ "project" ], tail)
+  | "tasks" :: id :: (("entries" | "artifacts") :: _ as tail) -> Some ([ "tasks"; id ], tail)
+  | _ -> None
+
+let handle_log t (req : request) caller pid prefix tail =
+  let read () = project_for t caller pid ~required:Role.Viewer in
+  let write () = project_for t caller pid ~required:Role.Member in
+  match (req.meth, tail) with
+  | `GET, [ "entries" ] ->
+      let _, _, store = read () in
+      json (J.list Entry_json.to_json (Store.entries store (log_target store pid prefix)))
+  | `POST, [ "entries" ] ->
+      let p, _, store = write () in
+      let target = log_target store pid prefix in
+      let kind, body, choices, resolves =
+        decode_body req (fun j ->
+            ( J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j,
+              J.req "body" J.get_string j,
+              J.list_field "choices" J.get_string j,
+              Option.value ~default:false (J.opt_field "resolve" J.get_bool j) ))
+      in
+      revision_response t p (Store.post ~choices ~resolves store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
+  | `GET, [ "artifacts" ] ->
+      let _, _, store = read () in
+      json (J.list J.string (Store.artifacts store (log_target store pid prefix)))
+  | `GET, "artifacts" :: (_ :: _ as path) -> (
+      let _, _, store = read () in
+      match Store.artifact store (log_target store pid prefix) (String.concat "/" path) with
+      | Some content ->
+          (* Bytes anyone with post rights chose (an agent included), from
+             the page's own origin: downloaded, never rendered here. *)
+          {
+            status = 200;
+            headers =
+              [
+                ("content-type", "application/octet-stream");
+                ("content-disposition", "attachment");
+                ("content-security-policy", "default-src 'none'; sandbox");
+              ];
+            body = content;
+          }
+      | None -> error_response (Api_error.not_found "no such artifact"))
+  | (`PUT | `DELETE), "artifacts" :: (_ :: _ as path) ->
+      let p, _, store = write () in
+      let target = log_target store pid prefix in
+      let content = if req.meth = `PUT then Some req.body else None in
+      revision_response t p (Store.put_artifact store ~actor:caller.handle target (String.concat "/" path) content)
+  | _ -> error_response (Api_error.not_found "no such endpoint")
+
+(* Writes with an Idempotency-Key header (§9.2): a repeat of the same
+   request gets the first response, marked with Idempotent-Replayed; the
+   same key with another request is refused. Server errors are not
+   recorded. *)
+
+let handle t (req : request) caller pid rest =
+  let read () = project_for t caller pid ~required:Role.Viewer in
+  let write () = project_for t caller pid ~required:Role.Member in
+  let ctx (project : Registry.project) = op_ctx t caller project in
+  match (req.meth, rest) with
+  | `GET, [ "tasks" ] ->
+      let _, _, store = read () in
+      json (`List (list_tasks req (Store.snapshot store)))
+  | `POST, [ "tasks" ] ->
+      let p, role, store = write () in
+      let rec fresh () =
+        let id = Id.generate (Random.State.make_self_init ()) in
+        if State.mem (Store.snapshot store).state id then fresh () else id
+      in
+      let id = fresh () in
+      let c = decode_body req (Request.create_of_json ~id) in
+      (* Reviewers (SPEC §3.2): a subtask's parent's by default, as they
+         are when it is created (splitting a task does not escape its review:
+         a7fbb3f9), otherwise the project's; others only from its admins, so
+         that no one picks the reviewers of their own work. *)
+      let c =
+        match c.reviewers with
+        | None ->
+            let snap = Store.snapshot store in
+            let default =
+              match Option.bind c.parent (State.find snap.state) with
+              | Some parent -> Handle.Set.elements parent.reviewers
+              | None -> snap.project.reviewers
+            in
+            (* Not those who left since (a backstop: leaving removes them). *)
+            { c with reviewers = Some (Handle.Set.of_list (List.filter (Registry.is_member t.registry p) default)) }
+        | Some _ when role = Role.Admin || caller.server_admin -> c
+        | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
+      in
+      write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create c))
+  | `GET, [ "tasks"; id ] ->
+      let _, _, store = read () in
+      let snap = Store.snapshot store in
+      task_response snap (task_or_404 snap (parse_id id))
+  | `PATCH, [ "tasks"; id ] ->
+      let p, role, store = write () in
+      let id = parse_id id in
+      let patch = decode_body req Request.patch_of_json in
+      if patch.reviewers <> None && not (role = Role.Admin || caller.server_admin) then
+        fail (Api_error.forbidden "a project admin, to change a task's reviewers");
+      write_response t p store id
+        (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Edit { task = id; patch }))
+  | `DELETE, [ "tasks"; id ] ->
+      let p, _, store = write () in
+      let id = parse_id id in
+      write_response t p store id (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Delete id))
+  | (`PUT | `DELETE), [ "tasks"; id; "deps"; prereq ] ->
+      let p, _, store = write () in
+      let dependent = parse_id id and prereq = parse_id prereq in
+      let op =
+        if req.meth = `PUT then Op.Dep_add { dependent; prereq } else Op.Dep_rm { dependent; prereq }
+      in
+      write_response t p store dependent (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) op)
+  | `GET, [ "tasks"; id; "context" ] ->
+      let _, _, store = read () in
+      let id = task_or_404 (Store.snapshot store) (parse_id id) in
+      json (Context.to_json (context req store id))
+  | `GET, [ "tasks"; id; "timeline" ] ->
+      let _, _, store = read () in
+      let id = task_or_404 (Store.snapshot store) (parse_id id) in
+      json (J.list Timeline.to_json (timeline store id))
+  | `POST, [ "tasks"; id; action ] ->
+      let p, _, store = write () in
+      task_action t req caller p store (task_or_404 (Store.snapshot store) (parse_id id)) action
+  | _ -> error_response (Api_error.not_found "no such endpoint")

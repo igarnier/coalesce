@@ -23,6 +23,9 @@ exception Fail of Api_error.t
 val fail : Api_error.t -> 'a
 
 val json : ?status:int -> ?headers:(string * string) list -> J.t -> response
+(** [{}], status 200. *)
+val ok_empty : unit -> response
+
 val error_response : Api_error.t -> response
 
 (** A 409: its [reason] (a word for clients to branch on), more [details],
