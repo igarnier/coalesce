@@ -76,3 +76,20 @@ val role : t -> Principal.t -> project -> Role.t option
 (** Members (role at least [Member], not disabled) may own and watch tasks,
     and review (§1.3). *)
 val is_member : t -> project -> Handle.t -> bool
+
+(** {1 Who answers (SPEC §5.1)} *)
+
+(** An agent's sponsor, if it is an agent and has one. *)
+val sponsor : t -> Handle.t -> Handle.t option
+
+(** Whether [h] may answer a question in project [pid]: a member or admin
+    there (server admins included), enabled. *)
+val can_answer : t -> string -> Handle.t -> bool
+
+(** Whom an agent's questions go to by default in project [pid]: its
+    sponsor while the sponsor can answer there, otherwise the project's
+    admins who can. *)
+val answerers : t -> string -> Handle.t -> Handle.Set.t
+
+(** What a project's store knows of principals, from the registry now. *)
+val store_principals : t -> string -> Coalesce_store.Store.principals

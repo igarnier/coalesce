@@ -202,3 +202,43 @@ let is_member r (p : project) h =
       | Some role -> Role.at_least role ~required:Role.Member
       | None -> false)
   | _ -> false
+
+let find_principal r h = Handle.Map.find_opt h r.principals
+
+let sponsor r h =
+  match Handle.Map.find_opt h r.principals with
+  | Some { V1.Principal.kind = Agent; sponsor; _ } -> sponsor
+  | _ -> None
+
+(* Who may answer a question in project [pid]: a principal whose role
+   there is member or admin (§1.3), as the registry says now; not a
+   viewer, a disabled principal, or a handle that is nobody. *)
+let can_answer r pid h =
+  match List.find_opt (fun (p : project) -> p.id = pid) r.projects with
+  | Some p -> (
+      (* Server admins too: they act as admins of every project. *)
+      match Handle.Map.find_opt h r.principals with
+      | Some ({ disabled = false; _ } as principal) -> (
+          match role r principal p with
+          | Some role -> V1.Role.at_least role ~required:V1.Role.Member
+          | None -> false)
+      | _ -> false)
+  | None -> false
+
+(* Whom an agent's questions go to by default in project [pid] (SPEC
+   §5.1): its sponsor, while the sponsor can answer there; otherwise the
+   project's admins. *)
+let answerers r pid h =
+  match sponsor r h with
+  | None -> Handle.Set.empty
+  | Some s when can_answer r pid s -> Handle.Set.singleton s
+  | Some _ -> (
+      match List.find_opt (fun (p : project) -> p.id = pid) r.projects with
+      | None -> Handle.Set.empty
+      | Some p ->
+          Handle.Map.fold
+            (fun x role acc -> if role = V1.Role.Admin && can_answer r pid x then Handle.Set.add x acc else acc)
+            p.members Handle.Set.empty)
+
+let store_principals r pid =
+  { Coalesce_store.Store.sponsor = sponsor r; answerers = answerers r pid; can_answer = can_answer r pid }

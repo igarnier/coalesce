@@ -11,7 +11,7 @@ type response = { status : int; headers : (string * string) list; body : string 
 
 type request = {
   meth : Http.Method.t;
-  path : string list;  (** decoded segments *)
+  path : string list;  (** as received, still percent-encoded (review.md 1.9) *)
   query : (string * string) list;
   header : string -> string option;
   body : string;

@@ -9,148 +9,21 @@ open Coalesce_api
 open V1
 
 include Api_http
+include Server_state
 
 let server_version = "0.1.0"
 
 
-type t = {
-  dd : Datadir.t;
-  registry : Registry.t;
-  notifier : Notifier.t;
-  live : Live_hub.t;  (** events for the SSE streams (Live_endpoint) *)
-  sessions : Sessions.t;  (** web sessions (§1.2) *)
-  login_limiter : Sessions.Limiter.t;
-  secure_cookies : bool;  (** always mark the session cookie [Secure] *)
-  stores : (string, Store.t) Hashtbl.t;
-  init_store : principals:Store.principals -> git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t;
-  open_store : principals:Store.principals -> git_dir:string -> branch:string -> Store.t;
-  timeout : float -> (unit -> unit) -> unit;
-      (** [timeout secs f] runs [f], cancelling it after [secs] seconds *)
-  idempotency : response Idempotency.t;  (** responses to writes by key (§9.2) *)
-  leases : Lease.t;  (** agent hosts' leases on their principals (§9.2) *)
-}
 
 
 
-(* ---------- Events and cursors ---------- *)
-
-(** Turn revisions into notifications for project members, then advance the
-    project's cursor (§9.3: notifications first, cursor second). Each
-    revision and its notifications are also published to the live streams. *)
-let sponsor t h =
-  match Handle.Map.find_opt h t.registry.Registry.principals with
-  | Some { V1.Principal.kind = Agent; sponsor; _ } -> sponsor
-  | _ -> None
-
-(* Who may answer a question in project [pid]: a principal whose role
-   there is member or admin (§1.3), as the registry says now; not a
-   viewer, a disabled principal, or a handle that is nobody. *)
-let can_answer t pid h =
-  match List.find_opt (fun (p : Registry.project) -> p.id = pid) t.registry.Registry.projects with
-  | Some p -> (
-      (* Server admins too: they act as admins of every project. *)
-      match Handle.Map.find_opt h t.registry.Registry.principals with
-      | Some ({ disabled = false; _ } as principal) -> (
-          match Registry.role t.registry principal p with
-          | Some role -> V1.Role.at_least role ~required:V1.Role.Member
-          | None -> false)
-      | _ -> false)
-  | None -> false
-
-(* Whom an agent's questions go to by default in project [pid] (SPEC
-   §5.1): its sponsor, while the sponsor can answer there; otherwise the
-   project's admins. *)
-let answerers t pid h =
-  match sponsor t h with
-  | None -> Handle.Set.empty
-  | Some s when can_answer t pid s -> Handle.Set.singleton s
-  | Some _ -> (
-      match List.find_opt (fun (p : Registry.project) -> p.id = pid) t.registry.Registry.projects with
-      | None -> Handle.Set.empty
-      | Some p ->
-          Handle.Map.fold
-            (fun x role acc -> if role = V1.Role.Admin && can_answer t pid x then Handle.Set.add x acc else acc)
-            p.members Handle.Set.empty)
-
-(* Retire the task_ready notifications that the current state of the
-   project contradicts (§6.3), from its members' inboxes. *)
-let retire_stale t (project : Registry.project) =
-  match Hashtbl.find_opt t.stores project.id with
-  | None -> ()
-  | Some store ->
-      let st = (Store.snapshot store).state in
-      let ready id = State.mem st id && State.readiness st id = Some State.Readiness.Ready in
-      let removed =
-        Handle.Map.fold
-          (fun h _ n ->
-            if Registry.is_member t.registry project h then n + Notifier.retire_stale t.notifier ~project:project.id ~ready h
-            else n)
-          t.registry.principals 0
-      in
-      if removed > 0 then Eio.Condition.broadcast (Notifier.changed t.notifier)
-
-let process t (project : Registry.project) (revs : Store.revision list) =
-  List.iter
-    (fun (r : Store.revision) ->
-      let at = Store.now () in
-      let pairs =
-        List.concat
-          (List.mapi
-             (fun index (e : Event.t) ->
-               let n = Notification.of_event ~project:project.id ~revision:r.commit ~at ~index e in
-               Handle.Set.elements e.recipients
-               |> List.filter (Registry.is_member t.registry project)
-               |> List.map (fun h -> (h, n)))
-             r.events)
-      in
-      Notifier.deliver t.notifier pairs;
-      Live_hub.publish t.live (Live_hub.revision_event ~project:project.id r);
-      List.iter (fun (h, n) -> Live_hub.publish t.live (Live_hub.Notification (h, n))) pairs;
-      Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (r.commit ^ "\n"))
-    revs;
-  if revs <> [] then retire_stale t project
-
-(* What a project's store knows of principals (Store.principals). *)
-let store_principals t pid = { Store.sponsor = sponsor t; answerers = answerers t pid; can_answer = can_answer t pid }
-
-(** On startup: open the store and deliver the notifications of revisions
-    made while the server was down. *)
-let catch_up t (project : Registry.project) =
-  let store = t.open_store ~principals:(store_principals t project.id) ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
-  Hashtbl.replace t.stores project.id store;
-  let head = (Store.snapshot store).commit in
-  match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
-  | Some c when String.trim c <> head -> process t project (Store.events_since store ~from:(String.trim c))
-  | Some _ -> retire_stale t project
-  | None -> Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (head ^ "\n")
-
-let sync_project t (project : Registry.project) =
-  match Hashtbl.find_opt t.stores project.id with
-  | Some store -> process t project (Store.sync store)
-  | None -> ()
-
-let sync_all t = List.iter (sync_project t) t.registry.projects
-
-let create ?session_ttl ?(secure_cookies = false) ~dd ~registry ~init_store ~open_store ~timeout () =
-  let t =
-    {
-      dd;
-      registry;
-      notifier = Notifier.v dd;
-      live = Live_hub.v ();
-      sessions = Sessions.load ?ttl:session_ttl dd;
-      login_limiter = Sessions.Limiter.v ();
-      secure_cookies;
-      stores = Hashtbl.create 8;
-      init_store;
-      open_store;
-      timeout;
-      idempotency = Idempotency.v ();
-      leases = Lease.v ();
-    }
-  in
-  List.iter (catch_up t) registry.projects;
+let create ?session_ttl ?secure_cookies ~dd ~registry ~init_store ~open_store ~timeout () =
+  let t = Server_state.create ?session_ttl ?secure_cookies ~dd ~registry ~init_store ~open_store ~timeout () in
+  List.iter (Publish.catch_up t) registry.projects;
   t
+
+let sync_all = Publish.sync_all
+let process = Publish.process
 
 (* ---------- Authentication and authorization ---------- *)
 
@@ -252,7 +125,7 @@ let can_leave t (p : Registry.project) store ?reassign_to h =
 
 let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to ?(keep_tasks = false) h =
   if not keep_tasks then can_leave t p store ?reassign_to h;
-  let ctx = { Op.actor = caller.handle; now = Store.now (); is_member = Registry.is_member t.registry p } in
+  let ctx = op_ctx t caller p in
   (match Store.leave store ~ctx ?reassign_to ~keep_tasks h with
   | Error e -> fail (store_error e)
   | Ok (pending, own) -> process t p (pending @ Option.to_list own));
@@ -409,7 +282,7 @@ let context (req : request) store id =
 let ok_empty () = json (`Assoc [])
 
 let task_action t (req : request) caller project store id action =
-  let ctx = { Op.actor = caller.Principal.handle; now = Store.now (); is_member = Registry.is_member t.registry project } in
+  let ctx = op_ctx t caller project in
   let bool k j = J.default k J.get_bool false j in
   let op =
     match (action, req.meth) with
@@ -581,8 +454,7 @@ let handle_project t (req : request) caller pid rest =
   | None ->
   let read () = project_for t caller pid ~required:Role.Viewer in
   let write () = project_for t caller pid ~required:Role.Member in
-  let ctx (project : Registry.project) =
-    { Op.actor = caller.handle; now = Store.now (); is_member = Registry.is_member t.registry project }
+  let ctx (project : Registry.project) = op_ctx t caller project
   in
   match (req.meth, rest) with
   | `GET, [] ->
@@ -874,7 +746,7 @@ let handle_v1 t (req : request) ~via caller rest =
       in
       Datadir.mkdir_p (Datadir.project_dir t.dd pid);
       let store =
-        t.init_store ~principals:(store_principals t pid) ~git_dir:(Datadir.store_dir t.dd pid)
+        t.init_store ~principals:(Registry.store_principals t.registry pid) ~git_dir:(Datadir.store_dir t.dd pid)
           { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
       in
       Hashtbl.replace t.stores pid store;
