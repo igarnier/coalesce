@@ -169,7 +169,7 @@ let end_stale t task =
 
 (* ---------- Prompts (Host_text) ---------- *)
 
-let protocol t task = Host_text.protocol ~sandboxes:t.agents.sandboxes ~project:t.config.project ~me:t.me task
+let protocol t task = t.agents.protocol task
 
 (* The latest entry by [author] on [task], to quote in the prompt. *)
 let latest_entry t task author =
@@ -1179,6 +1179,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       t.agents <-
         Local.agents
           { client; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log }
+          ~protocol:(Host_text.protocol ~sandboxes:false ~project:config.project ~me)
           link
   | Some sb ->
       (* A sandbox per task, kept here (so that one is not suspended in the
@@ -1580,7 +1581,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
          each turn (SPEC §10.4, Code), nothing more once done. *)
       t.agents <-
         {
-          sandboxes = true;
+          protocol = Host_text.protocol ~sandboxes:true ~project:config.project ~me;
           reviews = true;
           link_for;
           workdir = (fun _ -> Ok "/workspace");

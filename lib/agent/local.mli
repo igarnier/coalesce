@@ -19,4 +19,4 @@ type ctx = {
 (** The local agent's place, for its one [link]: every task's session on
     it, in its worktree, integrated once done; no reviews (they need a
     sandbox holding the reviewed branch). *)
-val agents : ctx -> Sessions.link -> Agents.t
+val agents : ctx -> protocol:(Coalesce_core.Id.t -> string) -> Sessions.link -> Agents.t

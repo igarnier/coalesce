@@ -84,5 +84,5 @@ let integrate ctx (s : Sessions.session) (v : Task_view.t) =
                      (branch s.task) n (if n = 1 then "" else "s") sha dir repo (branch s.task) (branch s.task)))))
 
 
-let agents ctx link : Agents.t =
-  { sandboxes = false; reviews = false; link_for = (fun _ -> Some link); workdir = workdir ctx; after_turn = ignore; finished = integrate ctx }
+let agents ctx ~protocol link : Agents.t =
+  { protocol; reviews = false; link_for = (fun _ -> Some link); workdir = workdir ctx; after_turn = ignore; finished = integrate ctx }
