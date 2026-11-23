@@ -1,0 +1,28 @@
+(* Where the agent host's agents live (SPEC §10.4): a local agent with a
+   worktree per task (Local), or an agent per workstream in a sandbox (its
+   attach links). What the runner needs of either, so that it never asks
+   which. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type t = {
+  sandboxes : bool;  (** which variant of the protocol its agents get *)
+  reviews : bool;  (** agents can review here (a sandbox holds the reviewed branch) *)
+  link_for : Id.t -> Sessions.link option;
+      (** the agent connection for a task's session, if reachable now *)
+  workdir : Id.t -> (string, string) result;  (** a session's working directory *)
+  after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
+  finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)
+}
+
+let none =
+  {
+    sandboxes = false;
+    reviews = false;
+    link_for = (fun _ -> None);
+    workdir = (fun _ -> Error "no agent yet");
+    after_turn = ignore;
+    finished = (fun _ _ -> ());
+  }

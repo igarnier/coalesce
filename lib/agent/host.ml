@@ -106,16 +106,15 @@ type t = {
   config : config;
   client : C.t;
   me : Principal.t;
-  mutable link_for : Id.t -> link option;
-      (** the agent connection for a task's session: the local agent, or
-          its sandbox's (attached on demand) *)
+  mutable agents : Agents.t;
+      (** where its agents live (Local, or the sandboxes' links): set up in
+          run *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   state : Host_state.t;  (** with sandboxes: see {!sandboxes} *)
   stale : (string, Id.t * unit Eio.Promise.t * unit Eio.Promise.u) Hashtbl.t;
       (** turns an earlier run of the host started and did not see end, by
           prompt id: resolved when their response comes (as stale) *)
   mutable poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
-  mutable export_done : session -> unit;
   mutable verdict_given : Id.t -> approve:bool -> string -> unit;
       (** the agent reviewed a task: its verdict on the task's pull request
           too (SPEC §10.4) *)
@@ -170,7 +169,7 @@ let end_stale t task =
 
 (* ---------- Prompts (Host_text) ---------- *)
 
-let protocol t task = Host_text.protocol ~sandboxes:(t.config.sandboxes <> None) ~project:t.config.project ~me:t.me task
+let protocol t task = Host_text.protocol ~sandboxes:t.agents.sandboxes ~project:t.config.project ~me:t.me task
 
 (* The latest entry by [author] on [task], to quote in the prompt. *)
 let latest_entry t task author =
@@ -183,23 +182,6 @@ let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
 (* ---------- Sessions ---------- *)
 
 let git t args = t.git args
-let worktree t task = Filename.concat t.config.worktrees (Id.to_string task)
-let branch task = "coalesce/" ^ Id.to_string task
-
-(* The session's working directory: a worktree of the code repository on
-   branch coalesce/<task>, reused if it exists. *)
-let workdir t task =
-  match (t.config.sandboxes, t.config.repo) with
-  | Some _, _ -> Ok "/workspace" (* the sandbox's workspace volume *)
-  | None, None -> Ok (Sys.getcwd ())
-  | None, Some repo ->
-      let dir = worktree t task in
-      if Sys.file_exists dir then Ok dir
-      else
-        match git t [ "-C"; repo; "worktree"; "add"; "-b"; branch task; dir ] with
-        | Ok _ -> Ok dir
-        | Error _ -> Result.map (fun _ -> dir) (git t [ "-C"; repo; "worktree"; "add"; dir; branch task ])
-
 let max_transcript = 256 * 1024
 
 let save_transcript t s =
@@ -211,55 +193,6 @@ let save_transcript t s =
   ignore
     (errors t "transcript"
        (C.put_artifact t.client t.config.project (Entry.Task s.task) ("transcripts/" ^ s.sid ^ ".md") content))
-
-(** Once the session's task is done (SPEC §10.4): commit what the agent left
-    in the worktree on its branch, under the agent's name, link the branch's
-    head from the task and say how to merge it. *)
-let integrate t s (v : Task_view.t) =
-  match (t.config.sandboxes, t.config.repo) with
-  | Some _, _ -> (* Exported and pushed after the turn (export_done). *) ()
-  | None, None -> ()
-  | None, Some repo -> (
-      let dir = worktree t s.task and me = Handle.to_string t.me.handle in
-      let p = t.config.project in
-      let ( let* ) = Result.bind in
-      let result =
-        let* _ = git t [ "-C"; dir; "add"; "-A" ] in
-        let staged = Result.is_error (git t [ "-C"; dir; "diff"; "--cached"; "--quiet" ]) in
-        let* _ =
-          if staged then
-            git t
-              [
-                (* The agent as the author: --author, since GIT_AUTHOR_* in
-                   the host's environment (a sandbox's, say) would win over
-                   -c user.name. The committer is whoever runs the host. *)
-                "-C"; dir; "-c"; "user.name=" ^ me; "-c"; "user.email=" ^ me ^ "@coalesce"; "commit"; "-q";
-                "--author=" ^ me ^ " <" ^ me ^ "@coalesce>"; "-m";
-                Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title (Id.to_string s.task);
-              ]
-          else Ok ""
-        in
-        let* sha = git t [ "-C"; dir; "rev-parse"; "--short"; "HEAD" ] in
-        let* count = git t [ "-C"; repo; "rev-list"; "--count"; "HEAD.." ^ branch s.task ] in
-        Ok (String.trim sha, int_of_string_opt (String.trim count) |> Option.value ~default:0)
-      in
-      match result with
-      | Error e -> t.log (Printf.sprintf "%s: cannot commit the work: %s" (Id.to_string s.task) e)
-      | Ok (_, 0) ->
-          ignore
-            (errors t "note"
-               (C.post t.client p (Entry.Task s.task) Note
-                  (Printf.sprintf "No changes to the code repository: branch %s has nothing to merge." (branch s.task))))
-      | Ok (sha, n) ->
-          let link = { Task.rel = Task.Commit; target = branch s.task ^ "@" ^ sha } in
-          let links = List.filter (fun (l : Task.link) -> l.rel <> Task.Commit || not (String.starts_with ~prefix:(branch s.task ^ "@") l.target)) v.task.links in
-          ignore (errors t "link the work" (C.edit_task t.client p s.task { Op.empty_patch with links = Some (links @ [ link ]) }));
-          ignore
-            (errors t "note"
-               (C.post t.client p (Entry.Task s.task) Note
-                  (Printf.sprintf
-                     "The work is on branch %s (%d commit%s, head %s), in the worktree %s. To review and merge, in %s:\n\n    git log -p HEAD..%s\n    git merge %s"
-                     (branch s.task) n (if n = 1 then "" else "s") sha dir repo (branch s.task) (branch s.task)))))
 
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
@@ -368,7 +301,7 @@ let run_session t s =
     ignore (Sessions.end_turn s);
     Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-    after_turn t s "exporting" (fun () -> t.export_done s);
+    after_turn t s "exporting" (fun () -> t.agents.after_turn s);
     (* The agent completing its task notifies nobody it would hear from:
        look after each turn. *)
     let finished =
@@ -376,7 +309,7 @@ let run_session t s =
       (* A review: done once its verdict is given (or the task left review). *)
       | Some v when s.kind = Review -> not (Handle.Set.mem t.me.handle (Task.awaiting_review v.task))
       | Some v when v.effective_status = Eff.Done ->
-          after_turn t s "integrating" (fun () -> integrate t s v);
+          after_turn t s "integrating" (fun () -> t.agents.finished s v);
           true
       | _ -> false
     in
@@ -405,11 +338,11 @@ let run_session t s =
       ignore (Sessions.end_turn s);
       Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
       after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-      after_turn t s "exporting" (fun () -> t.export_done s);
+      after_turn t s "exporting" (fun () -> t.agents.after_turn s);
       let finished =
         match errors t "task" (C.task t.client t.config.project s.task) with
         | Some v when v.effective_status = Eff.Done ->
-            after_turn t s "integrating" (fun () -> integrate t s v);
+            after_turn t s "integrating" (fun () -> t.agents.finished s v);
             true
         | _ -> false
       in
@@ -563,7 +496,7 @@ let start_session t task ~acks =
       in
       if not claimed then ack t acks
       else
-        match (workdir t task, t.link_for task) with
+        match (t.agents.workdir task, t.agents.link_for task) with
         | Error e, _ ->
             t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
             ack t acks
@@ -586,7 +519,7 @@ let start_session t task ~acks =
     review, and this principal owes a verdict on it. Its sandbox holds the
     reviewed branch, checked out as review/<task>. *)
 let start_review_session t task ~acks =
-  if t.config.sandboxes = None then begin
+  if not t.agents.reviews then begin
     (* Reviews need a sandbox holding the reviewed branch: not the
        reviewer's own worktree. *)
     t.log (Printf.sprintf "%s: a review is asked of this agent, which reviews only in sandboxes" (Id.to_string task));
@@ -595,7 +528,7 @@ let start_review_session t task ~acks =
   else
   match errors t "task" (C.task t.client t.config.project task) with
   | Some v when Handle.Set.mem t.me.handle (Task.awaiting_review v.task) && not (Sessions.mem t.sessions task) -> (
-      match (workdir t task, t.link_for task) with
+      match (t.agents.workdir task, t.agents.link_for task) with
       | Error e, _ ->
           t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
           ack t acks
@@ -639,13 +572,13 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
   let task = v.task.id in
   (* Review feedback waiting for this session (its sandbox was suspended):
      the prompt, told as it is. *)
-  let feedback = if prompt = None && t.link_for task <> None then Hashtbl.find_opt t.feedback task else None in
+  let feedback = if prompt = None && t.agents.link_for task <> None then Hashtbl.find_opt t.feedback task else None in
   if feedback <> None then (
     Hashtbl.remove t.feedback task;
     Hashtbl.replace t.fed task ());
   let prompt = match feedback with Some _ -> feedback | None -> prompt in
   let previous = Task.String_map.find_opt Task.Host.acp_session v.task.fields in
-  match (workdir t task, t.link_for task) with
+  match (t.agents.workdir task, t.agents.link_for task) with
   | Error e, _ ->
       t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
       ack t acks;
@@ -1136,12 +1069,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       config;
       client;
       me;
-      link_for = (fun _ -> None);
+      agents = Agents.none;
       clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
       state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log;
       stale = Hashtbl.create 4;
       poke = ignore;
-      export_done = ignore;
       verdict_given = (fun _ ~approve:_ _ -> ());
       sessions;
       feedback = Hashtbl.create 4;
@@ -1244,7 +1176,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
         Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
           ~root:(None) ~confined:(false)
       in
-      t.link_for <- (fun _ -> Some link)
+      t.agents <-
+        Local.agents
+          { client; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log }
+          link
   | Some sb ->
       (* A sandbox per task, kept here (so that one is not suspended in the
          middle of a turn), and an agent connection per sandbox. *)
@@ -1447,7 +1382,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       let submitted = Exporter.submitted in
       let export_root = Exporter.export_root (Exporter.create ex) in
       t.verdict_given <- Forge_follow.verdict ex;
-      t.export_done <- (fun s -> Option.iter export_root s.link.root);
       let following = Forge_follow.create ex in
       let follow_reviews () = Forge_follow.follow_reviews following in
       Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -1456,7 +1390,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (try follow_reviews () with Eio.Io _ as e -> log ("reviews: " ^ Printexc.to_string e));
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
-            Hashtbl.iter (fun id _ -> ignore (t.link_for id)) (Hashtbl.copy t.feedback);
+            Hashtbl.iter (fun id _ -> ignore (t.agents.link_for id)) (Hashtbl.copy t.feedback);
             (* Work left unpushed (a submitted round, a done task not
                exported) in a workstream whose sandbox runs and where no
                turn runs: pushed now, level-triggered (84jyqfmf). *)
@@ -1521,7 +1455,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter
-              (fun id -> if (not (Sessions.mem t.sessions id)) && t.link_for id <> None then start_review_session t id ~acks:[])
+              (fun id -> if (not (Sessions.mem t.sessions id)) && t.agents.link_for id <> None then start_review_session t id ~acks:[])
               (Sandbox.reviewing ~me:me.handle (views ()));
             loop ()
           in
@@ -1625,8 +1559,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
          workstream's notifications are held, and handled again as soon as
          the agent is reachable. *)
       let attaching : (Id.t, unit) Hashtbl.t = Hashtbl.create 4 in
-      t.link_for <-
-        (fun task ->
+      let link_for task =
           let root = root_of task in
           match Hashtbl.find_opt links root with
           | Some l when l.alive -> Some l
@@ -1641,7 +1574,19 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
                     Hashtbl.remove attaching root;
                     `Stop_daemon)
               end;
-              None);
+              None
+      in
+      (* Agents in sandboxes: the workspace volume, the work exported after
+         each turn (SPEC §10.4, Code), nothing more once done. *)
+      t.agents <-
+        {
+          sandboxes = true;
+          reviews = true;
+          link_for;
+          workdir = (fun _ -> Ok "/workspace");
+          after_turn = (fun s -> Option.iter export_root s.link.root);
+          finished = (fun _ _ -> ());
+        };
       log
         (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
            (Handle.to_string me.handle) sb.control.base epoch));
