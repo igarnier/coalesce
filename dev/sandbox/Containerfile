@@ -22,7 +22,7 @@ USER root
 # Build tools, opam, node (the web UI's DOM tests), libargon2 (passwords).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      build-essential pkg-config opam nodejs libargon2-dev ca-certificates curl unzip bubblewrap \
+      build-essential pkg-config opam nodejs libargon2-dev libgmp-dev ca-certificates curl unzip bubblewrap \
  && rm -rf /var/lib/apt/lists/*
 
 # One opam root for everyone, read-only for the agent: OCaml 5.3 and
