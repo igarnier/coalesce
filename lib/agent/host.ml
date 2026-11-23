@@ -85,6 +85,7 @@ type link = Sessions.link = private {
   confined : bool;
 }
 
+
 type turn = Sessions.turn = Idle | In_turn of string list | Stale
 
 type kind = Sessions.kind = Own | Review
@@ -181,8 +182,6 @@ let end_stale t task =
       else Some e)
     t.stale
 
-
-(* ---------- Sessions ---------- *)
 
 (* ---------- Prompts (Host_text) ---------- *)
 
@@ -1099,6 +1098,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                  agent's channel ending (end_stale), or this timer,
                  whichever comes first. *)
               Eio.Fiber.fork_daemon ~sw (fun () ->
+                  (* Guarded: whatever it raises ends this fiber, logged,
+                     never the host. *)
+                  (try
                   (* Its workstream's link asked for, so that the relay can
                      deliver the response: through link_for, the same
                      running test as any attach (no sandbox that should
@@ -1113,7 +1115,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                      turn over (it clears it itself): a later run must not
                      await it again. *)
                   if not (Sessions.mem t.sessions task) then
-                    Host_state.set t.state task (Option.map (fun (a : agent_state) -> { a with prompt = None; acks = [] }));
+                    Host_state.set t.state task (Option.map (fun (a : agent_state) -> { a with prompt = None; acks = [] }))
+                  with
+                  | Eio.Cancel.Cancelled _ as e -> raise e
+                  | e -> log (Printf.sprintf "%s: the earlier run's turn: %s" (Id.to_string task) (Printexc.to_string e)));
                   `Stop_daemon))
             a.prompt);
       let on_stale ~task id (msg : Yojson.Safe.t) =

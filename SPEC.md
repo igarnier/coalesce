@@ -1235,6 +1235,11 @@ instruction to work on it; questions and answers go through the board
     not deliver them again. It acknowledges them when that turn ends, and
     handles them again only if the turn was lost (another agent, or the
     timeout).
+    The new host awaits that turn whether or not a session for its task
+    resumes. It asks for the sandbox's link (only if that sandbox should
+    run), and gives the turn up after 30 minutes. Once the turn has ended,
+    the host forgets its prompt, so a later restart does not await it
+    again.
 - **Integration:** after each turn the host looks at the session's task.
   Once it is done (`eff = done`, including through subtasks), the host
   commits whatever is left in the worktree on `coalesce/<task>`, under the
@@ -1489,8 +1494,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     waiting for the sandbox, connecting, initializing, seeding the code.
     Meanwhile that workstream's notifications are held, and the earlier
     run's sessions wait for it. Both are handled again as soon as the
-    agent is reachable, and otherwise every 15 seconds. Other workstreams'
-    notifications are not held up.
+    agent is reachable, and otherwise every 15 seconds, held notifications
+    oldest first. Other workstreams' notifications are not held up. No
+    session starts in a sandbox before its code is seeded.
   - The epoch is the host's start time in milliseconds. JSON-RPC ids are
     `"<epoch>:<n>"`.
   - The host sends `initialize` on every attach, including to an agent
