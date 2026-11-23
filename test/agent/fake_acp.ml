@@ -308,6 +308,11 @@ let () =
             tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String "approve"); ("body", `String "Looks right.") ])
           end
           else if contains text "Begin." then tool ~replay:true sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
+          else if contains text "Die now" then begin
+            (* The agent dies mid-turn, without answering. *)
+            log "dying";
+            exit 3
+          end
           else if contains text "wrote (message)" then begin
             (* FAKE_ACP_SLOW: a long turn (seconds), e.g. to restart the
                host in the middle of it. *)

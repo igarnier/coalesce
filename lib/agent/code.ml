@@ -66,9 +66,10 @@ let bundle t ?since () =
     upstream refs ([None]: no repository yet, which the first import creates
     on branch [start]). *)
 let seed t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~start =
-  locked t @@ fun () ->
   let since = Option.bind upstream (List.assoc_opt t.branch) in
-  let* file = bundle t ?since () in
+  (* The mirror locked while the bundle is made (its own file), not while
+     it is uploaded. *)
+  let* file = locked t (fun () -> bundle t ?since ()) in
   match file with
   | None -> Ok `Up_to_date
   | Some file ->
@@ -85,21 +86,24 @@ let seed t ~(import : branch:string -> ?start:string -> string -> (unit, string)
     beside it, to compare. Once, when the sandbox is new ([upstream] is
     [None]); then nothing. *)
 let seed_review t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~branch ~start =
-  locked t @@ fun () ->
   match upstream with
   | Some _ -> Ok `Up_to_date
   | None ->
       let full = "refs/heads/" ^ branch in
-      let* _ =
-        Result.map_error (fun _ -> branch ^ " is not in the repository (not pushed yet?)")
-          (git t [ "rev-parse"; "--verify"; "--quiet"; full ^ "^{commit}" ])
-      in
       let file = temp t in
       let finally () = try Sys.remove file with Sys_error _ -> () in
       Fun.protect ~finally @@ fun () ->
-      let* _ = git t [ "bundle"; "create"; "--quiet"; file; full ] in
+      (* The mirror locked for the git commands only, not the uploads. *)
+      let* _ =
+        locked t (fun () ->
+            let* _ =
+              Result.map_error (fun _ -> branch ^ " is not in the repository (not pushed yet?)")
+                (git t [ "rev-parse"; "--verify"; "--quiet"; full ^ "^{commit}" ])
+            in
+            git t [ "bundle"; "create"; "--quiet"; file; full ])
+      in
       let* () = import ~branch ~start file in
-      let* base = bundle t () in
+      let* base = locked t (fun () -> bundle t ()) in
       match base with
       | None -> Ok `Created
       | Some f ->

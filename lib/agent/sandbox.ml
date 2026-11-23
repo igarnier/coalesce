@@ -108,8 +108,9 @@ type control = { http : Cohttp_eio.Client.t; sw : Eio.Switch.t; base : string; t
 
 let control ~sw ~net ~base ~token =
   let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
-  (* https as the forge does it (the system's CA certificates). *)
-  { http = Cohttp_eio.Client.make ~https:(Some (Coalesce_forge.Github.https ())) net; sw; base; token }
+  (* https as the forge does it (the system's CA certificates, read at the
+     first https connection only). *)
+  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token }
 
 (* [path] is already encoded. *)
 let request c meth ?body path =
@@ -893,7 +894,9 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -
                | _ -> `Continue)
            with
           | Ok () -> ()
-          | Error e -> log (Format.asprintf "events: %a" C.pp_error e));
+          | Error e -> log (Format.asprintf "events: %a" C.pp_error e)
+          | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+          | exception e -> log ("events: " ^ Printexc.to_string e));
           Eio.Time.sleep clock 5.;
           poke ();
           follow ()
@@ -904,7 +907,7 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -
     Eio.Fiber.fork_daemon ~sw (fun () ->
         let labels = [ (label_project, config.project); (label_principal, Handle.to_string me) ] in
         let rec follow () =
-          match events control ~labels (fun _ -> poke ()) with
+          match try events control ~labels (fun _ -> poke ()) with Eio.Cancel.Cancelled _ as e -> raise e | e -> Error (Printexc.to_string e) with
           | Error e when String.starts_with ~prefix:"control plane: 404" e ->
               log "the control plane has no event stream: relying on the timer";
               `Stop_daemon
@@ -925,8 +928,14 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -
     let rec loop () =
       (* The configuration as it is now ([current]: the agent's profile,
          which may change), for the sandboxes created from here on. *)
-      Option.iter (fun f -> t.config <- f ()) current;
-      pass ~dry_run t;
+      (* A pass that fails (a transport failure, a bug) is logged, and the
+         next one comes, at the next poke (84jyqfmf §2.7). *)
+      (try
+         Option.iter (fun f -> t.config <- f ()) current;
+         pass ~dry_run t
+       with
+      | Eio.Cancel.Cancelled _ as e -> raise e
+      | e -> log ("a pass failed: " ^ Printexc.to_string e));
       Eio.Stream.take wake;
       loop ()
     in

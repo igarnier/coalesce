@@ -660,9 +660,9 @@ and update_list m = function
           ({ m with principals = Some pp }, lift m `Principals (fun x -> Principals_msg x) cmds)
       | None -> (m, []))
   | Live_event e -> if m.live = Off then (m, []) else live_event m e
+  | Live_closed _ when m.live = Off -> (m, [])
   | Live_closed r when r.status = 401 ->
       sign_out { m with live = Off } ~error:"The server rejected the token (unknown, expired or revoked). Paste a valid one."
-  | Live_closed _ when m.live = Off -> (m, [])
   | Live_closed _ ->
       (* A stream that had connected starts over at 1 s. *)
       let failures = if m.live = Connected then 1 else m.live_failures + 1 in

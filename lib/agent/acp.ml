@@ -9,6 +9,12 @@ type json = Yojson.Safe.t
 
 exception Rpc_error of { code : int; message : string }
 
+(** The code of the [Rpc_error] that says the agent is gone (its channel
+    ended, or can no longer be written to), unlike an error it answered. *)
+let gone_code = -32098
+
+let is_gone = function Rpc_error { code; _ } -> code = gone_code | _ -> false
+
 (** What the agent tells the client while it works. *)
 type update =
   | Message_chunk of string  (** agent_message_chunk, text *)
@@ -59,7 +65,13 @@ type t = {
 let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
 let str = function Some (`String s) -> s | _ -> ""
 
-let send t (j : json) = t.transmit j
+(* An answer or a notification to the agent: once it is gone there is
+   nothing to do but say so (an exception here would stop the host, from
+   the fibers that answer the agent's requests: 84jyqfmf §2.7). *)
+let send t (j : json) =
+  try t.transmit j with
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | e -> t.log ("not sent to the agent: " ^ Printexc.to_string e)
 
 let respond t id result = send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("result", result) ])
 
@@ -87,11 +99,11 @@ let request ?(on_id = ignore) t meth params =
       Hashtbl.replace t.pending key r;
       (* A failure to send (the agent's pipe closed: EPIPE; a closed
          channel) is the agent being gone, as callers handle it. *)
-      (try send t (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("method", `String meth); ("params", params) ]) with
+      (try t.transmit (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("method", `String meth); ("params", params) ]) with
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e ->
           Hashtbl.remove t.pending key;
-          raise (Rpc_error { code = -1; message = "sending to the agent: " ^ Printexc.to_string e }));
+          raise (Rpc_error { code = gone_code; message = "sending to the agent: " ^ Printexc.to_string e }));
       match Eio.Promise.await p with Ok j -> j | Error e -> raise e)
 
 let notify t meth params =
@@ -263,7 +275,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
       (try loop () with
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e -> log ("reading from the agent: " ^ Printexc.to_string e));
-      let e = Rpc_error { code = -1; message = "the agent exited" } in
+      let e = Rpc_error { code = gone_code; message = "the agent exited" } in
       t.ended <- Some e;
       Hashtbl.iter (fun _ r -> Eio.Promise.resolve r (Error e)) t.pending;
       Hashtbl.reset t.pending;
@@ -283,7 +295,9 @@ let start ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
   let write_lock = Eio.Mutex.create () in
   let send j =
     let line = Yojson.Safe.to_string j ^ "\n" in
-    Eio.Mutex.use_rw ~protect:true write_lock (fun () -> Eio.Flow.copy_string line to_child)
+    (* Read-only use: a failed write (the agent gone) must not poison the
+       lock for the writes after it. *)
+    Eio.Mutex.use_ro write_lock (fun () -> Eio.Flow.copy_string line to_child)
   in
   let r = Eio.Buf_read.of_flow from_child ~max_size:(64 * 1024 * 1024) in
   let rec receive () =

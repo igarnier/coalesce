@@ -126,6 +126,7 @@ type t = {
           delivered as a prompt once the session is live *)
   fed : (Id.t, unit) Hashtbl.t;  (** tasks whose feedback this run delivered *)
   in_flight : (string, Notification.t) Hashtbl.t;  (** notifications being delivered *)
+  failures : (string, int) Hashtbl.t;  (** notifications whose handling raised, how many times *)
   mutable held : string list;
   retry_now : Eio.Condition.t;  (** handle the held notifications now (an agent became reachable) *)
   mutable retry_asked : bool;  (** [retry_now] was signalled while the retry loop was busy: not lost *)
@@ -402,9 +403,14 @@ let run_session t s =
        waiting for a permission). *)
     Hashtbl.replace t.busy s.task ();
     let on_id id = set_state t s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
+    (* The agent gone (not an error it answered): what this turn was to
+       deliver is held, not acknowledged, and handled again later. *)
+    let gone = ref false in
     (match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
     | stop -> t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop)
-    | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message)
+    | exception (Acp.Rpc_error { message; _ } as e) ->
+        gone := Acp.is_gone e;
+        t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message)
     | exception (Eio.Cancel.Cancelled _ as e) ->
         Hashtbl.remove t.busy s.task;
         raise e
@@ -413,8 +419,11 @@ let run_session t s =
     set_state t s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
     save_transcript t s;
     t.export_done s;
-    ack t acks;
-    List.iter (fun id -> Hashtbl.remove t.in_flight id) acks;
+    if !gone then List.iter (hold t) acks
+    else begin
+      ack t acks;
+      List.iter (fun id -> Hashtbl.remove t.in_flight id) acks
+    end;
     (* The agent completing its task notifies nobody it would hear from:
        look after each turn. *)
     let finished =
@@ -518,8 +527,17 @@ let register t link task sid ~transcript =
       (try run_session t s with
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e ->
+          (* As when its agent goes: what was being delivered to it
+             (queued, or in the turn that failed) is held, the session
+             forgotten; the retry loop resumes the task with a new one. *)
           Hashtbl.remove t.busy s.task;
-          t.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e)));
+          t.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e));
+          let task = Id.to_string s.task in
+          Hashtbl.iter
+            (fun id (n : Notification.t) -> if List.assoc_opt "task" n.fields = Some task then hold t id)
+            t.in_flight;
+          forget_session t s;
+          wake_retry t);
       `Stop_daemon);
   s
 
@@ -1101,18 +1119,49 @@ let random_hex = Secret.hex
     ends. *)
 exception Lease_lost of string
 
+(** The host's local agent (no sandboxes: one agent for every session)
+    exited: the host stops, for its supervisor to start it again, rather
+    than run on with nothing behind it (84jyqfmf §2.7). *)
+exception Agent_exited of string
+
+let () =
+  Printexc.register_printer (function
+    | Agent_exited why -> Some ("the agent exited (" ^ why ^ "): the host stops; start it again")
+    | Lease_lost why -> Some ("lease lost: " ^ why)
+    | _ -> None)
+
 (* A background loop of the host, kept going: an exception in it (a
    transport failure, a bug) is logged and the loop starts again (each
    begins with a wait); only cancellation and a lost lease stop it
    (84jyqfmf §2.7). *)
-let rec forever ?(pause = ignore) log what f =
+let rec forever log what f =
   match f () with
   | v -> v
-  | exception ((Eio.Cancel.Cancelled _ | Lease_lost _) as e) -> raise e
+  | exception ((Eio.Cancel.Cancelled _ | Lease_lost _ | Agent_exited _) as e) -> raise e
   | exception e ->
       log (Printf.sprintf "%s: %s (going on)" what (Printexc.to_string e));
-      pause ();
-      forever ~pause log what f
+      forever log what f
+
+(* Handling one notification, guarded (84jyqfmf §2.7): an exception is
+   logged and the notification held, to be handled again; after three
+   failures it is acknowledged (and said so), rather than failing for
+   ever, or stopping the host, and on its restart again. *)
+let handle_guarded t (n : Notification.t) =
+  try handle t n with
+  | (Eio.Cancel.Cancelled _ | Lease_lost _ | Agent_exited _) as e -> raise e
+  | e ->
+      let k = 1 + Option.value (Hashtbl.find_opt t.failures n.id) ~default:0 in
+      t.log (Printf.sprintf "notification %s (%s): %s (failure %d)" n.id n.kind (Printexc.to_string e) k);
+      if k >= 3 then begin
+        Hashtbl.remove t.failures n.id;
+        Hashtbl.remove t.in_flight n.id;
+        t.log (Printf.sprintf "notification %s: given up, acknowledged" n.id);
+        ack t [ n.id ]
+      end
+      else begin
+        Hashtbl.replace t.failures n.id k;
+        hold t n.id
+      end
 
 let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
@@ -1198,6 +1247,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
       in_flight = Hashtbl.create 16;
+      failures = Hashtbl.create 4;
       held = [];
       retry_now = Eio.Condition.create ();
       retry_asked = false;
@@ -1263,10 +1313,18 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           @ List.map (fun (k, v) -> k ^ "=" ^ v) overrides)
       in
       let conn = random_hex 16 in
-      let acp, _proc =
+      let acp, proc =
         Acp.start ~sw ~process_mgr ~env ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:None ~conn)
           ~on_mcp:(on_mcp mcp_servers ~conn) ~log:(fun m -> log ("agent: " ^ m)) config.argv
       in
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          let why =
+            match Eio.Process.await proc with
+            | `Exited n -> Printf.sprintf "exit code %d" n
+            | `Signaled n -> Printf.sprintf "signal %d" n
+          in
+          log ("the agent exited: " ^ why);
+          raise (Agent_exited why));
       let info = Acp.initialize acp in
       let mcp_mode =
         if info.mcp_acp then `Acp
@@ -1315,14 +1373,15 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       Eio.Fiber.fork_daemon ~sw (fun () ->
           (* By workstream root: a session of the workstream in a turn, or open. *)
           let on_root r f = Hashtbl.fold (fun _ s acc -> acc || (s.link.root = Some r && f s)) sessions false in
-          forever ~pause:(fun () -> Eio.Time.sleep clock 5.) log "sandboxes" (fun () ->
-              Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
-                ~busy:(fun r ->
-                  on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
-                ~attached:(fun r -> on_root r (fun _ -> true))
-                ~wake ~sw ~clock ~client
-                ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
-                ~control:sb.control spec);
+          (* It keeps itself going (each pass guarded); called once, as
+             it forks its event streams. *)
+          Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
+            ~busy:(fun r ->
+              on_root r (fun s -> Hashtbl.mem t.busy s.task) || stale_turn_in r)
+            ~attached:(fun r -> on_root r (fun _ -> true))
+            ~wake ~sw ~clock ~client
+            ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
+            ~control:sb.control spec;
           `Stop_daemon);
       (* Higher than any earlier host's: milliseconds. *)
       let epoch = int_of_float (Unix.gettimeofday () *. 1000.) in
@@ -2213,7 +2272,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           pending;
         let ids = List.rev t.held in
         t.held <- [];
-        List.iter (fun id -> Option.iter (handle t) (Hashtbl.find_opt t.in_flight id)) (List.rev ids);
+        List.iter (fun id -> Option.iter (handle_guarded t) (Hashtbl.find_opt t.in_flight id)) (List.rev ids);
         retry ()
       in
       forever t.log "the retry loop" retry);
@@ -2236,7 +2295,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
           (fun (n : Notification.t) ->
             if not (Hashtbl.mem t.in_flight n.id || Hashtbl.mem t.delivered n.id) then begin
               Hashtbl.replace t.in_flight n.id n;
-              handle t n
+              handle_guarded t n
             end)
           l;
         (* Everything still in the inbox is being delivered: wait for new

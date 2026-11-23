@@ -324,6 +324,35 @@ let released admin h =
 (* A host restarted while its agent waits for an answer reattaches to the
    session (session/load) without prompting it; the answer then reaches
    the reattached session, which completes the task. *)
+(* A local agent that dies (84jyqfmf §2.7): the host stops, saying so (its
+   supervisor restarts it), and the notification its turn was delivering
+   is not acknowledged: still in the inbox, for the next host. *)
+let test_host_agent_dies () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, has = fake_host ~tmp () in
+  let server, _ = !last_server in
+  let a = create admin "Paint the shed" ~owner:bob in
+  let outcome =
+    Eio.Time.with_timeout_exn (clock ()) 30. @@ fun () ->
+    match
+      Eio.Switch.run @@ fun hsw ->
+      Eio.Fiber.fork ~sw:hsw (fun () ->
+          eventually "the agent's question" (fun () -> has "begin");
+          ignore (ok (C.post admin "demo" (Entry.Task a) Message "Die now.")));
+      Coalesce_agent.Host.run ~log:quiet ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ()))
+        ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) ~client:bob_c ~server config
+    with
+    | () -> "returned"
+    | exception Coalesce_agent.Host.Agent_exited why -> why
+  in
+  Alcotest.(check bool) "stopped: the agent exited" true (contains outcome "exit code 3");
+  Alcotest.(check bool) "it died" true (has "dying");
+  Alcotest.(check bool) "the message not acknowledged" true
+    (List.exists
+       (* The answer to its question: "replied". *)
+       (fun (n : V1.Notification.t) -> n.kind = "replied" && List.assoc_opt "task" n.fields = Some (Id.to_string a))
+       (ok (C.inbox bob_c)))
+
 let test_host_resume ~resume () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   (* With both, session/resume is preferred: no replay. *)
@@ -2019,6 +2048,7 @@ let () =
           Alcotest.test_case "minimum loop, MCP over HTTP" `Quick (test_host ~mcp:"http");
           Alcotest.test_case "reattach with session/load" `Quick (test_host_resume ~resume:false);
           Alcotest.test_case "reattach with session/resume" `Quick (test_host_resume ~resume:true);
+          Alcotest.test_case "its agent dies" `Quick test_host_agent_dies;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;
         ] );

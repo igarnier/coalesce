@@ -208,7 +208,7 @@ let connect ?(log = ignore) ?(patience = 120.) ~sw ~net ~clock config =
   let tls = scheme = Some "https" in
   let host = Option.value (Uri.host config.base) ~default:"127.0.0.1" in
   let port = Option.value (Uri.port config.base) ~default:(if tls then 443 else 80) in
-  let wrap = if tls then Some (Coalesce_forge.Github.https ()) else None in
+  let wrap = if tls then Some Coalesce_forge.Https.connect else None in
   let rec t =
     {
       config;

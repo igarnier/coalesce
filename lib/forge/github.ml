@@ -9,23 +9,7 @@ let default_api = "https://api.github.com"
 
 (* ---------- HTTPS ---------- *)
 
-let rng_ready = lazy (Mirage_crypto_rng_unix.use_default ())
-
-(** The HTTPS hook of a cohttp-eio client: TLS over the connection,
-    checked against the system's CA certificates. *)
-let https () =
-  Lazy.force rng_ready;
-  let authenticator =
-    match Ca_certs.authenticator () with Ok a -> a | Error (`Msg m) -> failwith ("CA certificates: " ^ m)
-  in
-  let config = match Tls.Config.client ~authenticator () with Ok c -> c | Error (`Msg m) -> failwith ("TLS: " ^ m) in
-  fun uri raw ->
-    (* The certificate is checked against the host's name: without one
-       that parses (an IP address, a malformed name), no connection, rather
-       than a certificate accepted for any name (84jyqfmf §6). *)
-    match Option.bind (Uri.host uri) (fun h -> Result.to_option (Result.bind (Domain_name.of_string h) Domain_name.host)) with
-    | Some host -> Tls_eio.client_of_flow config ~host raw
-    | None -> failwith (Printf.sprintf "TLS: %s is not a host name: its certificate cannot be checked" (Option.value (Uri.host uri) ~default:"(none)"))
+(* TLS: {!Https}. *)
 
 (* ---------- Requests ---------- *)
 
@@ -141,7 +125,7 @@ let enc = Uri.pct_encode ~component:`Path
     Enterprise with its [api] (e.g. https://ghe.example.com/api/v3). *)
 let make ?(api = default_api) ~net ~clock ~token repository =
   let api = if String.ends_with ~suffix:"/" api then String.sub api 0 (String.length api - 1) else api in
-  let https = if String.starts_with ~prefix:"https:" api then Some (https ()) else None in
+  let https = if String.starts_with ~prefix:"https:" api then Some Https.connect else None in
   let c =
     {
       http = Cohttp_eio.Client.make ~https net;
