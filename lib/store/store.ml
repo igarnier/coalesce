@@ -568,6 +568,9 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
     match if_match with
     | Some expected when Some expected <> etag ->
         Error (Precondition_failed { task = subject; expected; actual = etag })
+    (* The message, checked as a posted entry is (84jyqfmf §3.2). *)
+    | _ when (match say with Some b -> not (Text.is_valid_utf8 b) | None -> false) ->
+        Error (Bad_request "the entry is not valid UTF-8")
     | _ -> (
         match Op.apply ctx snap.state op with
         | Error e -> Error (Op_error e)

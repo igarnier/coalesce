@@ -386,6 +386,10 @@ let test_one_revision () =
   let git = Store.git store in
   let count () = int_of_string (String.trim (snd (match git.run [ "--git-dir=" ^ git.git_dir; "rev-list"; "--count"; "HEAD" ] with _, o, _ -> ((), o)))) in
   let before = count () in
+  (match Store.apply store ~ctx:(ctx ()) ~say:"bad \xff" (Op.Review { task = id "aaaaaaaa"; approve = true }) with
+  | Error (Store.Bad_request _) -> ()
+  | _ -> Alcotest.fail "a verdict's message, not valid UTF-8, accepted");
+  Alcotest.(check int) "nothing written" before (count ());
   let _ = ok (Store.apply store ~ctx:(ctx ()) ~say:"**Approved.**" (Op.Review { task = id "aaaaaaaa"; approve = true })) in
   Alcotest.(check int) "the verdict and its message: one revision" (before + 1) (count ());
   Alcotest.(check bool) "the message there" true
