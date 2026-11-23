@@ -65,3 +65,13 @@ let code_block s =
   let fence = String.make (max 3 (!longest + 1)) '`' in
   fence ^ "\n" ^ s ^ "\n" ^ fence
 
+
+(** How an agent reopens sessions, for the host's log. *)
+let reopening (info : Acp.agent_info) =
+  if info.resume_session then "sessions resumed" else if info.load_session then "sessions loaded" else "no reopening"
+
+(** How sessions reach the coalesce tools, for the host's log. *)
+let describe_mode = function
+  | `Acp -> "over ACP"
+  | `Http base -> "at " ^ base
+  | `None -> "unavailable: the agent supports neither MCP over ACP nor HTTP"

@@ -1098,14 +1098,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       log;
     }
   in
-  let reopening (info : Acp.agent_info) =
-    if info.resume_session then "sessions resumed" else if info.load_session then "sessions loaded" else "no reopening"
-  in
-  let describe_mode = function
-    | `Acp -> "over ACP"
-    | `Http base -> "at " ^ base
-    | `None -> "unavailable: the agent supports neither MCP over ACP nor HTTP"
-  in
   (match config.sandboxes with
   | None ->
       (* One local agent process for every session. *)
@@ -1170,8 +1162,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       log
         (Printf.sprintf "%s on %s, as %s (agent: %s; coalesce tools %s)" config.project server
            (Handle.to_string me.handle)
-           (reopening info)
-           (describe_mode mcp_mode));
+           (Host_text.reopening info)
+           (Host_text.describe_mode mcp_mode));
       let link =
         Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
           ~root:(None) ~confined:(false)
@@ -1261,40 +1253,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             Hashtbl.remove t.stale (Yojson.Safe.to_string id)
         | None -> log (Printf.sprintf "%s: response to unknown request %s" (Id.to_string task) (Yojson.Safe.to_string id))
       in
-      let links : (Id.t, link) Hashtbl.t = Hashtbl.create 8 in
-      let labels task =
-        [
-          (Sandbox.label_project, config.project);
-          (Sandbox.label_principal, Handle.to_string me.handle);
-          (Sandbox.label_task, Id.to_string task);
-        ]
-      in
-      (* The task's sandbox once running, if it should run: waits a while
-         for the reconciler to create it. *)
-      let running task =
-        let wanted () =
-          match List.assoc_opt task (Sandbox.workstreams ~me:me.handle (views ())) with
-          | Some members ->
-              let busy =
-                may_be_in_turn task
-              in
-              Sandbox.desired_ws ~busy ~me:me.handle members = Sandbox.Running
-          (* A review it owes (SPEC §10.4, Reviews). *)
-          | None -> List.exists (Id.equal task) (Sandbox.reviewing ~me:me.handle (views ()))
-        in
-        let rec wait n =
-          match Sandbox.list sb.control ~labels:(labels task) with
-          | Ok rs when List.exists (fun (r : Sandbox.record) -> r.state = "running") rs ->
-              List.find_opt (fun (r : Sandbox.record) -> r.state = "running") rs
-          | r ->
-              (match r with Error e -> log e | Ok _ -> ());
-              if n = 0 then None
-              else (
-                Eio.Time.sleep clock 2.;
-                wait (n - 1))
-        in
-        if wanted () then wait 60 else None
-      in
+      let labels = Attach_links.sandbox_labels ~project:config.project ~me:me.handle in
       (* The project's code (SPEC §10.4, Code): a mirror of its repository,
          and the sandboxes' copies of the base branch kept up to date. *)
       let mirrors = Filename.concat (Filename.dirname sb.state_file) "mirrors" in
@@ -1325,33 +1284,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
             | None -> None)
       in
       (has_code := fun () -> Option.is_some (get_code ()));
-      let seed_sandbox ~root id =
-        match get_code () with
-        | None -> ()
-        | Some c -> (
-            let result =
-              let ( let* ) = Result.bind in
-              let* () = Code.fetch c in
-              let* state = Sandbox.git_status sb.control id in
-              let upstream = Option.map (fun (g : Sandbox.git_state) -> g.upstream) state in
-              let import ~branch ?start file = Sandbox.import sb.control ~fs id ~branch ?start file in
-              (* A review sandbox: the reviewed branch, checked out to read. *)
-              let review =
-                match Id.Map.find_opt root (views ()) with
-                | Some v -> not (Handle.equal v.task.owner me.handle)
-                | None -> false
-              in
-              if review then
-                Code.seed_review c ~upstream ~import ~branch:("coalesce/" ^ Id.to_string root)
-                  ~start:("review/" ^ Id.to_string root)
-              else Code.seed c ~upstream ~start:("coalesce/" ^ Id.to_string root) ~import
-            in
-            match result with
-            | Ok `Created -> log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))
-            | Ok `Updated -> log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) c.branch)
-            | Ok `Up_to_date -> ()
-            | Error e -> log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e))
-      in
       (* A done task's work out: export coalesce/<task> from the sandbox,
          check it, fetch it into the mirror and push it; then link it from
          the task and say so. The task's field [export] records it (the
@@ -1385,6 +1317,58 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       t.verdict_given <- Forge_follow.verdict ex;
       let following = Forge_follow.create ex in
       let follow_reviews () = Forge_follow.follow_reviews following in
+      (* The workstreams' agents (Attach_links): what happens to sessions
+         is the host's, given as functions. *)
+      let links =
+        Attach_links.create
+          {
+            control = sb.control;
+            connect = (fun ~log cfg -> Attach.connect ~log ~sw ~net ~clock cfg);
+            clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+            fs = (fs :> Eio.Fs.dir_ty Eio.Path.t);
+            sw;
+            epoch;
+            me = me.handle;
+            project = config.project;
+            views;
+            may_be_in_turn;
+            code = get_code;
+            open_acp =
+              (fun ~task ~conn ~send ~receive ->
+                Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send ~receive
+                  ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
+                  ~on_mcp:(on_mcp mcp_servers ~conn)
+                  ~log:(fun m -> log (Id.to_string task ^ ": agent: " ^ m))
+                  ());
+            (* The sessions an earlier run had in this workstream: their
+               tools first (the relay replays their unanswered calls), and
+               their turns over if this is another agent. *)
+            prepare =
+              (fun ~root ~conn ->
+                let vs = views () in
+                let members =
+                  root :: List.filter (fun st -> Id.equal (Sandbox.root_of ~me:me.handle vs st) root) (Host_state.tasks t.state)
+                in
+                List.iter
+                  (fun st ->
+                    (match Host_state.find t.state st with Some a when a.channel <> conn -> end_stale t st | _ -> ());
+                    register_mcp t st)
+                  (List.sort_uniq Id.compare members));
+            on_link_end =
+              (fun ~root link why ->
+                (* Its permission requests will never be answered through
+                   it: released (the relay resends them to the next
+                   attach). *)
+                Sessions.iter sessions (fun s -> if s.link == link then Sessions.resolve_permission s None);
+                Sessions.iter sessions (fun s -> if s.link == link then end_stale t s.task);
+                end_stale t root;
+                log (Printf.sprintf "%s: %s" (Id.to_string root) why);
+                (* Wake its sessions, which then end. *)
+                Sessions.iter sessions (fun s -> if s.link == link then enqueue s { text = ""; acks = []; close = false }));
+            on_attached = (fun () -> wake_retry t);
+            log;
+          }
+      in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           let rec loop () =
             Eio.Time.sleep clock sb.follow;
@@ -1466,124 +1450,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ~sw ~ne
       Eio.Fiber.fork_daemon ~sw (fun () ->
           let rec follow () =
             Eio.Time.sleep clock sb.follow;
-            Hashtbl.iter
-              (fun root (l : link) ->
-                if l.alive then
-                  match Sandbox.list sb.control ~labels:(labels root) with
-                  | Ok (r :: _) when r.state = "running" -> seed_sandbox ~root r.id
-                  | _ -> ())
-              (Hashtbl.copy links);
+            Attach_links.follow_main links;
             follow ()
           in
           forever log "following main" follow);
-      let attach task =
-        match running task with
-        | None -> None
-        | Some r -> (
-            let cfg =
-              { Attach.base = Uri.of_string sb.control.base; token = sb.control.token; sandbox = r.id; epoch }
-            in
-            match Attach.connect ~log:(fun m -> log (Id.to_string task ^ ": " ^ m)) ~sw ~net ~clock cfg with
-            | Error (Attach.Lost why) ->
-                log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
-                None
-            | Error (Attach.Exited status) ->
-                log (Printf.sprintf "%s: the agent has exited (%s)" (Id.to_string task) (Yojson.Safe.to_string status));
-                None
-            | Ok a -> (
-                let conn = Option.value (Attach.channel a) ~default:(random_hex 16) in
-                (* Another agent than the one an earlier run left in a turn:
-                   that turn is over. *)
-                (* The sessions an earlier run had in this workstream: their
-                   tools first (the relay replays their unanswered calls),
-                   and their turns over if this is another agent. *)
-                let vs = views () in
-                let members =
-                  task :: List.filter (fun st -> Id.equal (Sandbox.root_of ~me:me.handle vs st) task) (Host_state.tasks t.state)
-                in
-                List.iter
-                  (fun st ->
-                    (match Host_state.find t.state st with
-                    | Some a when a.channel <> conn -> end_stale t st
-                    | _ -> ());
-                    register_mcp t st)
-                  (List.sort_uniq Id.compare members);
-                let acp =
-                  Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send:(Attach.send a)
-                    ~receive:(fun () -> Attach.receive a)
-                    ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
-                    ~on_mcp:(on_mcp mcp_servers ~conn)
-                    ~log:(fun m -> log (Id.to_string task ^ ": agent: " ^ m))
-                    ()
-                in
-                match Acp.initialize acp with
-                | exception Acp.Rpc_error { message; _ } ->
-                    log (Printf.sprintf "%s: initialize: %s" (Id.to_string task) message);
-                    None
-                | info ->
-                    let mcp_mode = if info.mcp_acp then `Acp else `None in
-                    log
-                      (Printf.sprintf "%s: attached to sandbox %s (agent: %s; coalesce tools %s)"
-                         (Id.to_string task) r.id
-                         (reopening info)
-                         (describe_mode mcp_mode));
-                    let link =
-                      Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
-                        ~root:(Some task) ~confined:(r.egress = "allowlist")
-                    in
-                    Hashtbl.replace links task link;
-                    (* The code, before any session starts in it. *)
-                    seed_sandbox ~root:task r.id;
-                    Eio.Fiber.fork_daemon ~sw (fun () ->
-                        let why =
-                          match Eio.Promise.await (Attach.ending a) with
-                          | Attach.Exited status -> "the agent exited: " ^ Yojson.Safe.to_string status
-                          | Attach.Lost why -> why
-                        in
-                        Sessions.link_gone link;
-                        (* Its permission requests will never be answered
-                           through it: released (the relay resends them
-                           to the next attach). *)
-                        Sessions.iter sessions (fun s -> if s.link == link then Sessions.resolve_permission s None);
-                        Sessions.iter sessions (fun s -> if s.link == link then end_stale t s.task);
-                        end_stale t task;
-                        (match Hashtbl.find_opt links task with Some l when l == link -> Hashtbl.remove links task | _ -> ());
-                        log (Printf.sprintf "%s: %s" (Id.to_string task) why);
-                        (* Wake its session, which then ends. *)
-                        Sessions.iter sessions (fun s -> if s.link == link then enqueue s { text = ""; acks = []; close = false });
-                        `Stop_daemon);
-                    Some link))
-      in
-      (* Attaching (waiting for the sandbox, connecting, seeding the code)
-         happens in the background, one at a time per workstream, so that
-         the notification loop never waits on it: meanwhile the
-         workstream's notifications are held, and handled again as soon as
-         the agent is reachable. *)
-      let attaching : (Id.t, unit) Hashtbl.t = Hashtbl.create 4 in
-      let link_for task =
-          let root = root_of task in
-          match Hashtbl.find_opt links root with
-          | Some l when l.alive -> Some l
-          | _ ->
-              if not (Hashtbl.mem attaching root) then begin
-                Hashtbl.replace attaching root ();
-                Eio.Fiber.fork_daemon ~sw (fun () ->
-                    (match attach root with
-                    | Some _ -> wake_retry t
-                    | None -> ()
-                    | exception e -> log (Printf.sprintf "%s: attaching: %s" (Id.to_string root) (Printexc.to_string e)));
-                    Hashtbl.remove attaching root;
-                    `Stop_daemon)
-              end;
-              None
-      in
       (* Agents in sandboxes: the workspace volume, the work exported after
          each turn (SPEC §10.4, Code), nothing more once done. *)
       t.agents <-
         {
           protocol = Host_text.protocol ~sandboxes:true ~project:config.project ~me;
           reviews = true;
-          link_for;
+          link_for = Attach_links.link_for links;
           workdir = (fun _ -> Ok "/workspace");
           after_turn = (fun s -> Option.iter export_root s.link.root);
           finished = (fun _ _ -> ());

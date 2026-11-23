@@ -1,0 +1,55 @@
+(** The agent host's agents in sandboxes (SPEC §10.4, Sessions in
+    sandboxes): one link per workstream, to the agent of its sandbox,
+    attached on demand in the background; the project's code seeded into
+    the sandbox and kept up to date. Over an explicit context: what the
+    host does with a link's sessions are its functions, so that a fake
+    control plane and relay can drive it without a host. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type ctx = {
+  control : Sandbox.control;
+  connect : log:(string -> unit) -> Attach.config -> (Attach.t, Attach.ending) result;
+      (** a channel to a sandbox's agent through its relay ({!Attach.connect}) *)
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  fs : Eio.Fs.dir_ty Eio.Path.t;
+  sw : Eio.Switch.t;
+  epoch : int;  (** this run's: higher than any earlier one's *)
+  me : Handle.t;
+  project : string;
+  views : unit -> Task_view.t Id.Map.t;
+  may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
+  code : unit -> Code.t option;  (** the project's mirror, if it has code *)
+  open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
+      (** the ACP client over a new channel, with the host's callbacks *)
+  prepare : root:Id.t -> conn:string -> unit;
+      (** before a channel's first message: the tools of the workstream's
+          sessions registered (a relay replays their calls at once), an
+          earlier run's turns over if [conn] is another agent *)
+  on_link_end : root:Id.t -> Sessions.link -> string -> unit;
+      (** the link's agent is gone (the link already marked so and
+          forgotten), and why: what becomes of its sessions *)
+  on_attached : unit -> unit;  (** an agent became reachable *)
+  log : string -> unit;
+}
+
+type t
+
+val create : ctx -> t
+
+(** A workstream's sandbox's labels (the principal's, in the project, for
+    that root). *)
+val sandbox_labels : project:string -> me:Handle.t -> Id.t -> (string * string) list
+
+(** The live link of the task's workstream, if any; otherwise [None], and
+    an attach started in the background (one at a time per workstream):
+    waiting for its sandbox to run if it should, connecting, the code
+    seeded; {!ctx.on_attached} once reachable. *)
+val link_for : t -> Id.t -> Sessions.link option
+
+(** The base branch moving: the live links' sandboxes' copies brought up
+    to date (only their upstream refs; the agent's work is never
+    touched). *)
+val follow_main : t -> unit

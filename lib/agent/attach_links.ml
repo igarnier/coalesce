@@ -1,0 +1,173 @@
+(* The agent host's agents in sandboxes (SPEC §10.4, Sessions in sandboxes):
+   one link per workstream, to the agent of its sandbox, attached on demand
+   in the background; the project's code seeded into the sandbox and kept
+   up to date. Over an explicit context: what the host does with a link's
+   sessions are its functions. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type ctx = {
+  control : Sandbox.control;
+  connect : log:(string -> unit) -> Attach.config -> (Attach.t, Attach.ending) result;
+      (** a channel to a sandbox's agent through its relay ({!Attach.connect}) *)
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  fs : Eio.Fs.dir_ty Eio.Path.t;
+  sw : Eio.Switch.t;
+  epoch : int;  (** this run's: higher than any earlier one's *)
+  me : Handle.t;
+  project : string;
+  views : unit -> Task_view.t Id.Map.t;
+  may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
+  code : unit -> Code.t option;  (** the project's mirror, if it has code *)
+  open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
+      (** the ACP client over a new channel, with the host's callbacks *)
+  prepare : root:Id.t -> conn:string -> unit;
+      (** before a channel's first message: the tools of the workstream's
+          sessions registered (a relay replays their calls at once), an
+          earlier run's turns over if [conn] is another agent *)
+  on_link_end : root:Id.t -> Sessions.link -> string -> unit;
+      (** the link's agent is gone (the link already marked so and
+          forgotten), and why: what becomes of its sessions *)
+  on_attached : unit -> unit;  (** an agent became reachable *)
+  log : string -> unit;
+}
+
+type t = { ctx : ctx; links : (Id.t, Sessions.link) Hashtbl.t; attaching : (Id.t, unit) Hashtbl.t }
+
+let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4 }
+
+(* A workstream's sandbox's labels (the principal's, in the project, for
+   that root). *)
+let sandbox_labels ~project ~me task =
+  [ (Sandbox.label_project, project); (Sandbox.label_principal, Handle.to_string me); (Sandbox.label_task, Id.to_string task) ]
+
+let labels ctx task = sandbox_labels ~project:ctx.project ~me:ctx.me task
+
+let root_of ctx task = Sandbox.root_of ~me:ctx.me (ctx.views ()) task
+
+(* The task's sandbox once running, if it should run: waits a while for
+   the reconciler to create it. *)
+let running ctx task =
+  let wanted () =
+    match List.assoc_opt task (Sandbox.workstreams ~me:ctx.me (ctx.views ())) with
+    | Some members -> Sandbox.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox.Running
+    (* A review it owes (SPEC §10.4, Reviews). *)
+    | None -> List.exists (Id.equal task) (Sandbox.reviewing ~me:ctx.me (ctx.views ()))
+  in
+  let rec wait n =
+    match Sandbox.list ctx.control ~labels:(labels ctx task) with
+    | Ok rs when List.exists (fun (r : Sandbox.record) -> r.state = "running") rs ->
+        List.find_opt (fun (r : Sandbox.record) -> r.state = "running") rs
+    | r ->
+        (match r with Error e -> ctx.log e | Ok _ -> ());
+        if n = 0 then None
+        else (
+          Eio.Time.sleep ctx.clock 2.;
+          wait (n - 1))
+  in
+  if wanted () then wait 60 else None
+
+(* The project's code (SPEC §10.4, Code) in a sandbox: the base branch, kept
+   up to date; for a review, the reviewed branch, checked out to read. *)
+let seed ctx ~root id =
+  match ctx.code () with
+  | None -> ()
+  | Some c -> (
+      let result =
+        let ( let* ) = Result.bind in
+        let* () = Code.fetch c in
+        let* state = Sandbox.git_status ctx.control id in
+        let upstream = Option.map (fun (g : Sandbox.git_state) -> g.upstream) state in
+        let import ~branch ?start file = Sandbox.import ctx.control ~fs:ctx.fs id ~branch ?start file in
+        let review =
+          match Id.Map.find_opt root (ctx.views ()) with
+          | Some v -> not (Handle.equal v.task.owner ctx.me)
+          | None -> false
+        in
+        if review then
+          Code.seed_review c ~upstream ~import ~branch:("coalesce/" ^ Id.to_string root) ~start:("review/" ^ Id.to_string root)
+        else Code.seed c ~upstream ~start:("coalesce/" ^ Id.to_string root) ~import
+      in
+      match result with
+      | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))
+      | Ok `Updated -> ctx.log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) c.branch)
+      | Ok `Up_to_date -> ()
+      | Error e -> ctx.log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e))
+
+let follow_main t =
+  Hashtbl.iter
+    (fun root (l : Sessions.link) ->
+      if l.alive then
+        match Sandbox.list t.ctx.control ~labels:(labels t.ctx root) with
+        | Ok (r :: _) when r.state = "running" -> seed t.ctx ~root r.id
+        | _ -> ())
+    (Hashtbl.copy t.links)
+
+let attach t task =
+  let ctx = t.ctx in
+  match running ctx task with
+  | None -> None
+  | Some r -> (
+      let cfg = { Attach.base = Uri.of_string ctx.control.base; token = ctx.control.token; sandbox = r.id; epoch = ctx.epoch } in
+      match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) cfg with
+      | Error (Attach.Lost why) ->
+          ctx.log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
+          None
+      | Error (Attach.Exited status) ->
+          ctx.log (Printf.sprintf "%s: the agent has exited (%s)" (Id.to_string task) (Yojson.Safe.to_string status));
+          None
+      | Ok a -> (
+          let conn = Option.value (Attach.channel a) ~default:(Secret.hex 16) in
+          ctx.prepare ~root:task ~conn;
+          let acp = ctx.open_acp ~task ~conn ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) in
+          match Acp.initialize acp with
+          | exception Acp.Rpc_error { message; _ } ->
+              ctx.log (Printf.sprintf "%s: initialize: %s" (Id.to_string task) message);
+              None
+          | info ->
+              let mcp_mode = if info.mcp_acp then `Acp else `None in
+              ctx.log
+                (Printf.sprintf "%s: attached to sandbox %s (agent: %s; coalesce tools %s)" (Id.to_string task) r.id
+                   (Host_text.reopening info) (Host_text.describe_mode mcp_mode));
+              let link =
+                Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
+                  ~root:(Some task) ~confined:(r.egress = "allowlist")
+              in
+              Hashtbl.replace t.links task link;
+              (* The code, before any session starts in it. *)
+              seed ctx ~root:task r.id;
+              Eio.Fiber.fork_daemon ~sw:ctx.sw (fun () ->
+                  let why =
+                    match Eio.Promise.await (Attach.ending a) with
+                    | Attach.Exited status -> "the agent exited: " ^ Yojson.Safe.to_string status
+                    | Attach.Lost why -> why
+                  in
+                  Sessions.link_gone link;
+                  (match Hashtbl.find_opt t.links task with Some l when l == link -> Hashtbl.remove t.links task | _ -> ());
+                  ctx.on_link_end ~root:task link why;
+                  `Stop_daemon);
+              Some link))
+
+(* Attaching (waiting for the sandbox, connecting, seeding the code) happens
+   in the background, one at a time per workstream, so that the
+   notification loop never waits on it: meanwhile the workstream's
+   notifications are held, and handled again as soon as the agent is
+   reachable. *)
+let link_for t task =
+  let root = root_of t.ctx task in
+  match Hashtbl.find_opt t.links root with
+  | Some l when l.alive -> Some l
+  | _ ->
+      if not (Hashtbl.mem t.attaching root) then begin
+        Hashtbl.replace t.attaching root ();
+        Eio.Fiber.fork_daemon ~sw:t.ctx.sw (fun () ->
+            (match attach t root with
+            | Some _ -> t.ctx.on_attached ()
+            | None -> ()
+            | exception e -> t.ctx.log (Printf.sprintf "%s: attaching: %s" (Id.to_string root) (Printexc.to_string e)));
+            Hashtbl.remove t.attaching root;
+            `Stop_daemon)
+      end;
+      None

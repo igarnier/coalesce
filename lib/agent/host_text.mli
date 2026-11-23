@@ -21,6 +21,12 @@ val describe : latest_entry:(Id.t -> string -> Entry.t option) -> Notification.t
     numbered when two would collide; at most [Entry.max_choices]. *)
 val choice_labels : Acp.option_ list -> (string * Acp.option_) list
 
+(** How an agent reopens sessions, for the host's log. *)
+val reopening : Acp.agent_info -> string
+
+(** How sessions reach the coalesce tools, for the host's log. *)
+val describe_mode : [ `Acp | `Http of string | `None ] -> string
+
 (** [s] as a fenced code block: a fence of backticks longer than any run
     of backticks in [s] (at least three). *)
 val code_block : string -> string
