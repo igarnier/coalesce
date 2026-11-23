@@ -280,7 +280,7 @@ let project_cmds =
              | Some r -> Printf.printf "%s: repository %s, branch %s\n" p.id r.url r.branch
              | None -> Printf.printf "%s: no repository\n" p.id)
   in
-  Cmd.group (Cmd.info "project" ~doc:"Manage projects.") [ ls; create; show; set ]
+  (ls, create, show, set)
 
 let member_cmds =
   let ls =
@@ -305,7 +305,7 @@ let member_cmds =
     @@ let+ c = common and+ h = Arg.(required & pos 0 (some string) None & info [] ~docv:"HANDLE") in
        run @@ fun () -> with_client c (fun client -> ok (C.remove_member client (project c) (parse_handle h)))
   in
-  Cmd.group (Cmd.info "member" ~doc:"Manage project members.") [ ls; set; rm ]
+  (ls, set, rm)
 
 let principal_cmds =
   let ls =
@@ -362,7 +362,7 @@ let principal_cmds =
                Printf.printf "%s: %s\n" (Handle.to_string p.handle)
                  (match p.profile with Some x -> "profile " ^ x | None -> "no profile"))
   in
-  Cmd.group (Cmd.info "principal" ~doc:"Manage principals.") [ ls; add; set ]
+  (ls, add, set)
 
 let profile_cmds =
   let show_profile (p : Profile.t) =
@@ -418,7 +418,7 @@ let profile_cmds =
     @@ let+ c = common and+ name = Arg.(required & pos 0 (some string) None & info [] ~docv:"PROFILE") in
        run @@ fun () -> with_client c (fun client -> ok (C.delete_profile client name))
   in
-  Cmd.group (Cmd.info "profile" ~doc:"Manage agent profiles: how agents run (SPEC §9.2).") [ ls; show; set; rm ]
+  (ls, show, set, rm)
 
 let token_cmds =
   let for_ = Arg.(value & opt (some string) None & info [ "for" ] ~docv:"HANDLE" ~doc:"Principal (default: yourself).") in
@@ -450,7 +450,7 @@ let token_cmds =
     @@ let+ c = common and+ h = for_ and+ tid = Arg.(required & pos 0 (some string) None & info [] ~docv:"TOKEN_ID") in
        run @@ fun () -> with_client c (fun client -> ok (C.revoke_token client (who client h) tid))
   in
-  Cmd.group (Cmd.info "token" ~doc:"Manage API tokens.") [ ls; create; revoke ]
+  (ls, create, revoke)
 
 (* A password is never an argument (argv is visible to other users): it is
    read from a file or stdin, without one trailing newline. *)
@@ -477,7 +477,7 @@ let password_cmds =
            let who = match h with Some h -> parse_handle h | None -> me client in
            ok (C.set_password client who password))
   in
-  Cmd.group (Cmd.info "password" ~doc:"Manage web UI passwords (SPEC §1.2).") [ set ]
+  set
 
 (* ---------- tasks ---------- *)
 
@@ -709,10 +709,6 @@ let task_context =
          let ctx = ok (C.context ~inline client p (ok (C.resolve client p t))) in
          if c.json then print_json (Context.to_json ctx) else Render.context ctx)
 
-let task_cmds =
-  Cmd.group (Cmd.info "task" ~doc:"Create, inspect and update tasks.")
-    [ task_new; task_show; task_ls; task_edit; task_move; task_take; task_assign; task_start; task_release; task_claim; task_done; task_reopen; task_cancel; task_delete; task_context ]
-
 let dep_cmds =
   let mk name ~doc f =
     cmd name ~doc
@@ -722,8 +718,7 @@ let dep_cmds =
            let p = project c in
            print_write c (ok (f client p ~dependent:(ok (C.resolve client p d)) ~prereq:(ok (C.resolve client p q)))))
   in
-  Cmd.group (Cmd.info "dep" ~doc:"Manage dependencies (O4).")
-    [ mk "add" ~doc:"DEPENDENT can only complete after PREREQUISITE." C.dep_add; mk "rm" ~doc:"Remove a dependency." C.dep_rm ]
+  (mk "add" ~doc:"DEPENDENT can only complete after PREREQUISITE." C.dep_add, mk "rm" ~doc:"Remove a dependency." C.dep_rm)
 
 (* ---------- log ---------- *)
 
@@ -806,7 +801,7 @@ let artifact_cmds =
            let p = project c in
            print_revision c (ok (C.remove_artifact client p (resolve_target client p t) path)))
   in
-  Cmd.group (Cmd.info "artifact" ~doc:"Manage artifacts (SPEC §5.2).") [ ls; get; put; rm ]
+  (ls, get, put, rm)
 
 (* ---------- inbox ---------- *)
 
@@ -1370,14 +1365,100 @@ let admin_cmds =
   in
   Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; password; validate; pre_receive ]
 
+(* ---------- The command tree, from the operations (24k5vpe0) ----------
+
+   The CLI addresses every operation of the API (Coalesce_api.Operations):
+   a field missing here fails to compile, and the command groups are built
+   from this record, so a command it doesn't list isn't reachable. The
+   commands that are no operation of the API (login, agent, mcp, watch,
+   serve, admin) are added after. *)
+
+type group = Project | Member | Principal | Profile | Token | Password | Task | Dep | Artifact
+
+let group_info = function
+  | Project -> Cmd.info "project" ~doc:"Manage projects."
+  | Member -> Cmd.info "member" ~doc:"Manage project members."
+  | Principal -> Cmd.info "principal" ~doc:"Manage principals."
+  | Profile -> Cmd.info "profile" ~doc:"Manage agent profiles: how agents run (SPEC §9.2)."
+  | Token -> Cmd.info "token" ~doc:"Manage API tokens."
+  | Password -> Cmd.info "password" ~doc:"Manage web UI passwords (SPEC §1.2)."
+  | Task -> Cmd.info "task" ~doc:"Create, inspect and update tasks."
+  | Dep -> Cmd.info "dep" ~doc:"Manage dependencies (O4)."
+  | Artifact -> Cmd.info "artifact" ~doc:"Manage artifacts (SPEC §5.2)."
+
+let groups = [ Project; Member; Principal; Profile; Token; Password; Task; Dep; Artifact ]
+
+let surface : (group option * int Cmd.t) list Operations.offer Operations.t =
+  let project_ls, project_create, project_show, project_set = project_cmds in
+  let member_ls, member_set, member_rm = member_cmds in
+  let principal_ls, principal_add, principal_set = principal_cmds in
+  let profile_ls, profile_show, profile_set, profile_rm = profile_cmds in
+  let token_ls, token_create, token_revoke = token_cmds in
+  let dep_add, dep_rm = dep_cmds in
+  let artifact_ls, artifact_get, artifact_put, artifact_rm = artifact_cmds in
+  let in_ g cmds = Operations.Offered (List.map (fun c -> (Some g, c)) cmds) in
+  let top cmds = Operations.Offered (List.map (fun c -> (None, c)) cmds) in
+  {
+    Operations.task_create = in_ Task [ task_new ];
+    task_edit = in_ Task [ task_edit ];
+    task_links = Via "task_edit";
+    task_fields = Via "task_edit";
+    task_watchers = Via "task_edit";
+    task_move = in_ Task [ task_move ];
+    dep_add = in_ Dep [ dep_add ];
+    dep_rm = in_ Dep [ dep_rm ];
+    task_start = in_ Task [ task_start ];
+    task_claim = in_ Task [ task_claim ];
+    task_release = in_ Task [ task_release ];
+    task_take = in_ Task [ task_take ];
+    task_assign = in_ Task [ task_assign ];
+    task_complete = in_ Task [ task_done ];
+    task_reopen = in_ Task [ task_reopen ];
+    task_cancel = in_ Task [ task_cancel ];
+    task_delete = in_ Task [ task_delete ];
+    task_read = Offered [ (Some Task, task_show); (Some Task, task_context); (None, log) ];
+    task_list = in_ Task [ task_ls ];
+    post = top [ post ];
+    ask = Via "post";
+    resolve = Via "post";
+    project_log_read = Via "task_read";
+    project_log_post = Via "post";
+    artifact_put = in_ Artifact [ artifact_put ];
+    artifact_get = in_ Artifact [ artifact_get ];
+    artifact_list = in_ Artifact [ artifact_ls ];
+    artifact_rm = in_ Artifact [ artifact_rm ];
+    project_create = in_ Project [ project_create ];
+    project_read = in_ Project [ project_ls; project_show ];
+    project_settings = in_ Project [ project_set ];
+    members_read = in_ Member [ member_ls ];
+    member_set = in_ Member [ member_set ];
+    member_rm = in_ Member [ member_rm ];
+    principals_read = in_ Principal [ principal_ls ];
+    principal_add = in_ Principal [ principal_add ];
+    principal_edit = in_ Principal [ principal_set ];
+    tokens_read = in_ Token [ token_ls ];
+    token_create = in_ Token [ token_create ];
+    token_revoke = in_ Token [ token_revoke ];
+    password_set = in_ Password [ password_cmds ];
+    profiles_read = in_ Profile [ profile_ls; profile_show ];
+    profile_set = in_ Profile [ profile_set ];
+    profile_rm = in_ Profile [ profile_rm ];
+    whoami = top [ whoami ];
+    inbox_read = top [ inbox_cmds ];
+    inbox_ack = Via "inbox_read";
+    waiting_read = top [ waiting ];
+    ready_read = top [ ready ];
+    presence_read = Via "principals_read";
+  }
+
 let main =
+  let entries = List.concat (Operations.offered surface) in
+  let in_group g = List.filter_map (fun (g', c) -> if g' = Some g then Some c else None) entries in
+  let top = List.filter_map (fun (g, c) -> if g = None then Some c else None) entries in
   Cmd.group
     (Cmd.info "coalesce" ~version:Coalesce_server.App.server_version
        ~doc:"Hierarchical task tracking with dependencies, versioned in git.")
-    [
-      login; whoami; project_cmds; member_cmds; principal_cmds; profile_cmds; token_cmds; password_cmds; task_cmds; dep_cmds; ready; waiting; agent_cmds; mcp; log;
-      post; artifact_cmds; inbox_cmds; watch; serve; admin_cmds;
-    ]
+    ((login :: top) @ List.map (fun g -> Cmd.group (group_info g) (in_group g)) groups @ [ agent_cmds; mcp; watch; serve; admin_cmds ])
 
 (* cmdliner only accepts a command's options after the command, so the common
    options given before the subcommand (`coalesce -p P task ls`) are moved to
@@ -1407,4 +1488,12 @@ let hoist_common argv =
     let before, after = split [] rest in
     Array.of_list ((argv.(0) :: before) @ moved @ after)
 
-let () = exit (Cmd.eval' ~argv:(hoist_common Sys.argv) main)
+let () =
+  (* Each Via names an offered operation (checked here, where every test
+     running the CLI sees it). *)
+  (match Operations.check surface with
+  | [] -> ()
+  | l ->
+      prerr_endline ("coalesce: inconsistent CLI surface: " ^ String.concat "; " l);
+      exit 125);
+  exit (Cmd.eval' ~argv:(hoist_common Sys.argv) main)
