@@ -42,12 +42,12 @@ let encode e = Sse.encode (Live.to_sse e)
 
 (* Open a stream for [req], or fail with an API error. [on_close] registers
    a function to run when the connection ends. *)
-let open_stream ~clock ~keepalive ~on_close (app : App.t) (req : App.request) =
-  let caller = App.authenticate app req in
+let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_http.request) =
+  let caller = Auth.authenticate app req in
   let filter =
     Option.map
       (fun s -> List.filter (( <> ) "") (String.split_on_char ',' s))
-      (App.query req "project")
+      (Api_http.query req "project")
   in
   let wanted pid = match filter with None -> true | Some l -> List.mem pid l in
   (* Check the filter, and pick up pushed commits so the heads are current. *)
@@ -60,7 +60,7 @@ let open_stream ~clock ~keepalive ~on_close (app : App.t) (req : App.request) =
             if Registry.role app.registry caller p <> None then Some p.id else None)
           app.registry.projects
   in
-  List.iter (fun pid -> ignore (App.project_for app caller pid ~required:Role.Viewer)) projects;
+  List.iter (fun pid -> ignore (Auth.project_for app caller pid ~required:Role.Viewer)) projects;
   (* From here on nothing yields: an event published before the cursor is
      reflected in the heads and the inbox read below, a later one is
      streamed. *)
@@ -87,7 +87,7 @@ let open_stream ~clock ~keepalive ~on_close (app : App.t) (req : App.request) =
   in
   (* The caller as of now: a revoked token or a disabled principal ends the
      stream, and a changed role applies to the next events. *)
-  let current_caller () = match App.authenticate app req with p -> Some p | exception App.Fail _ -> None in
+  let current_caller () = match Auth.authenticate app req with p -> Some p | exception Api_http.Fail _ -> None in
   let render (caller : Principal.t) = function
     | Live_hub.Revision r ->
         let member =
@@ -125,12 +125,12 @@ let open_stream ~clock ~keepalive ~on_close (app : App.t) (req : App.request) =
   source next
 
 (** [Some] response when [req] is for this endpoint: a stream, or an error. *)
-let handle ~clock ?(keepalive = default_keepalive) ~on_close app (req : App.request) =
+let handle ~clock ?(keepalive = default_keepalive) ~on_close app (req : Api_http.request) =
   match (req.meth, req.path) with
   | `GET, p when p = path -> (
       match open_stream ~clock ~keepalive ~on_close app req with
       | s -> Some (`Stream (headers, s))
-      | exception App.Fail e -> Some (`Response (App.error_response e))
+      | exception Api_http.Fail e -> Some (`Response (Api_http.error_response e))
       | exception (Store.Invalid_store msg | Failure msg) ->
-          Some (`Response (App.error_response (Api_error.make 500 "internal" msg))))
+          Some (`Response (Api_http.error_response (Api_error.make 500 "internal" msg))))
   | _ -> None
