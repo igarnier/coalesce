@@ -548,6 +548,18 @@ let test_delivery () =
   let task = Id.of_string_exn "abcd1234" in
   D.note_delivered d "c-1" task;
   Alcotest.(check bool) "skipped" false (D.start d (n "c-1"));
+  (* The answers remembered are bounded, the oldest forgotten first. *)
+  let more = D.recent_limit + 44 in
+  for i = 1 to more do
+    D.note_answer d (n (Printf.sprintf "a%d-0" i)) task;
+    D.note_answered d task (Printf.sprintf "p%d" i)
+  done;
+  Alcotest.(check (pair int int)) "bounded" (D.recent_limit, D.recent_limit) (D.remembered d);
+  Alcotest.(check bool) "the latest answer kept" true (D.is_answer d (n (Printf.sprintf "a%d-1" more)) task);
+  Alcotest.(check bool) "the oldest forgotten" false (D.is_answer d (n "a1-1") task);
+  Alcotest.(check bool) "the latest answered kept" true (D.answered d task (Printf.sprintf "p%d" more));
+  Alcotest.(check bool) "taken once" true (D.take_answered d task (Printf.sprintf "p%d" more) && not (D.answered d task (Printf.sprintf "p%d" more)));
+  Alcotest.(check bool) "the oldest answered forgotten" false (D.answered d task "p1");
   D.settle_delivered d task ~ended:true;
   Alcotest.(check bool) "acknowledged when its turn ended" true (List.mem "c-1" !acked);
   (* Held ones are retried oldest first. *)

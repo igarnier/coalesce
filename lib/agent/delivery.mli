@@ -71,5 +71,11 @@ val note_answered : t -> Id.t -> string -> unit
 (** Whether it was, forgetting it. *)
 val take_answered : t -> Id.t -> string -> bool
 
+(** How many answers and answered permissions are remembered: each at
+    most {!recent_limit}, the oldest forgotten first. *)
+val remembered : t -> int * int
+
+val recent_limit : int
+
 (** Whether {!take_answered} would say so, without forgetting it. *)
 val answered : t -> Id.t -> string -> bool

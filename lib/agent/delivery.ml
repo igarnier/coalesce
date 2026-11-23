@@ -7,6 +7,33 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
+(* A set that keeps its [limit] most recent members, the oldest forgotten
+   first: for facts that matter only a short while (a reply and the
+   message it carried arrive together), and that nothing else removes. *)
+module Recent = struct
+  type 'a t = { limit : int; members : ('a, unit) Hashtbl.t; order : 'a Queue.t }
+
+  let create limit = { limit; members = Hashtbl.create 8; order = Queue.create () }
+  let mem t x = Hashtbl.mem t.members x
+
+  let add t x =
+    if not (Hashtbl.mem t.members x) then begin
+      Hashtbl.replace t.members x ();
+      Queue.push x t.order;
+      (* Members removed meanwhile are skipped as they come out. One
+         removed and added again is queued twice: its older place may
+         forget it early, which only shortens what is kept. *)
+      while Hashtbl.length t.members > t.limit do
+        Hashtbl.remove t.members (Queue.pop t.order)
+      done
+    end
+
+  let remove t x = Hashtbl.remove t.members x
+  let length t = Hashtbl.length t.members
+end
+
+let recent_limit = 256
+
 type t = {
   ack_api : string list -> unit;  (** acknowledge on the server *)
   log : string -> unit;
@@ -14,8 +41,8 @@ type t = {
   mutable held : string list;  (** newest first *)
   failures : (string, int) Hashtbl.t;
   delivered : (string, Id.t) Hashtbl.t;
-  answers : (string * Id.t, unit) Hashtbl.t;
-  answered : (Id.t * string, unit) Hashtbl.t;
+  answers : (string * Id.t) Recent.t;  (** bounded: needed only until the rest of its commit is handled *)
+  answered : (Id.t * string) Recent.t;  (** bounded likewise *)
   retry_now : Eio.Condition.t;
   mutable retry_asked : bool;
 }
@@ -28,8 +55,8 @@ let create ~ack ~log =
     held = [];
     failures = Hashtbl.create 4;
     delivered = Hashtbl.create 8;
-    answers = Hashtbl.create 8;
-    answered = Hashtbl.create 4;
+    answers = Recent.create recent_limit;
+    answered = Recent.create recent_limit;
     retry_now = Eio.Condition.create ();
     retry_asked = false;
   }
@@ -75,15 +102,17 @@ let settle_delivered t task ~ended =
    the commit. *)
 let commit_of id = match String.rindex_opt id '-' with Some i -> String.sub id 0 i | None -> id
 
-let note_answer t (n : Notification.t) task = Hashtbl.replace t.answers (commit_of n.id, task) ()
-let is_answer t (n : Notification.t) task = Hashtbl.mem t.answers (commit_of n.id, task)
-let note_answered t task author = Hashtbl.replace t.answered (task, author) ()
+let note_answer t (n : Notification.t) task = Recent.add t.answers (commit_of n.id, task)
+let is_answer t (n : Notification.t) task = Recent.mem t.answers (commit_of n.id, task)
+let note_answered t task author = Recent.add t.answered (task, author)
 
-let answered t task author = Hashtbl.mem t.answered (task, author)
+let answered t task author = Recent.mem t.answered (task, author)
+
+let remembered t = (Recent.length t.answers, Recent.length t.answered)
 
 let take_answered t task author =
-  if Hashtbl.mem t.answered (task, author) then begin
-    Hashtbl.remove t.answered (task, author);
+  if Recent.mem t.answered (task, author) then begin
+    Recent.remove t.answered (task, author);
     true
   end
   else false
