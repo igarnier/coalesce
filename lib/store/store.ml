@@ -214,6 +214,13 @@ let check_push git ~branch updates =
               match Entry_file.parse content with
               | Ok e when not (Text.is_valid_utf8 e.Entry.body && List.for_all Text.is_valid_utf8 e.choices) ->
                   Some (path, "not valid UTF-8")
+              (* The file's name is the entry's key in its log: named after
+                 its time (log order and identity rest on it). *)
+              | Ok e
+                when match Entry.Key.of_filename (Filename.basename path) with
+                     | Some key -> not (Entry.Key.at_matches key e.at)
+                     | None -> true ->
+                  Some (path, "its file name is not named after the entry's time (at)")
               | Ok _ -> None
               | Error msg -> Some (path, msg))
             (List.combine entries (Git.cat_blobs git (List.map snd entries)))

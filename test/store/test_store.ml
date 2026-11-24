@@ -338,6 +338,16 @@ let test_push_hook () =
   rejected store "entry modified" ~expect:[ "append-only" ] (push repo store c);
   let c = commit_on repo ~parent:base [ (entry, None) ] in
   rejected store "entry deleted" ~expect:[ "append-only" ] (push repo store c);
+  (* Its name is its key (m734h6yy): not renamed, and named after its time. *)
+  let content = Option.get (Git.show (store_git store) base entry) in
+  let renamed = Filename.concat (Filename.dirname entry) "20261112T110000Z-zzzz.md" in
+  let c = commit_on repo ~parent:base [ (entry, None); (renamed, Some content) ] in
+  rejected store "entry renamed" ~expect:[ "append-only" ] (push repo store c);
+  let misnamed = Layout.entries_dir (Entry.Task (id "bbbbbbbb")) ^ "/20261112T110000Z-c3d5.md" in
+  let c =
+    commit_on repo ~parent:base [ (misnamed, Some "+++\nauthor = \"bob\"\nat = 2026-11-12T11:00:01Z\nkind = \"note\"\n+++\nLate.\n") ]
+  in
+  rejected store "entry named for another time" ~expect:[ "named after the entry's time" ] (push repo store c);
   (* I9: in review without reviewers. *)
   let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with status = In_review; round = 1 })) ] in
