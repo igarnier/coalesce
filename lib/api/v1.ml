@@ -958,6 +958,10 @@ module Context = struct
     dependents : Task_view.t list;
     children : Task_view.t list;
     timeline : Timeline.item list;
+    timeline_total : int;  (** items in the whole timeline (j8kjmqq1) *)
+    timeline_earlier : string option;
+        (** when items come before those given: the cursor to ask for the
+            page before them ([before]) *)
     artifacts : (string * string option) list;  (** path, inlined content *)
   }
 
@@ -972,6 +976,8 @@ module Context = struct
           "dependents" @: views c.dependents;
           "children" @: views c.children;
           "timeline" @: list Timeline.to_json c.timeline;
+          "timeline_total" @: int c.timeline_total;
+          opt "timeline_earlier" string c.timeline_earlier;
           "artifacts"
           @: list (fun (path, content) -> obj [ "path" @: string path; opt "content" string content ]) c.artifacts;
         ]
@@ -985,6 +991,11 @@ module Context = struct
       dependents = views "dependents";
       children = views "children";
       timeline = (match J.member "timeline" j with Some t -> Timeline.list_of_json t | None -> []);
+      timeline_total =
+        J.default "timeline_total" J.get_int
+          (match J.member "timeline" j with Some (`List l) -> List.length l | _ -> 0)
+          j;
+      timeline_earlier = J.opt_field "timeline_earlier" J.get_string j;
       artifacts =
         J.list_field "artifacts"
           (fun a -> (J.req "path" J.get_string a, J.opt_field "content" J.get_string a))

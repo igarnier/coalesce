@@ -987,8 +987,17 @@ page, served from the same origin (*Web UI* below):
 | `POST /api/v1/projects/{p}/tasks/{id}/reopen` | member | `{reason}` | write result (O8) |
 | `POST /api/v1/projects/{p}/tasks/{id}/cancel` | member | `{reason}` | write result (O9) |
 | `POST /api/v1/projects/{p}/tasks/{id}/review` | member (a reviewer) | `{verdict: approve\|request_changes, body?}` | write result (O13); then posts the verdict's message |
-| `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB) | context bundle (§5.3): `{task, ancestors: [Task], prerequisites: [Task], dependents: [Task], children: [Task], timeline: [Timeline item], artifacts: [{path, content?}]}` |
-| `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
+| `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB); `limit` (1 to 1000) and `before` (a cursor): a page of the timeline, as below | context bundle (§5.3): `{task, ancestors: [Task], prerequisites: [Task], dependents: [Task], children: [Task], timeline: [Timeline item], timeline_total, timeline_earlier?, artifacts: [{path, content?}]}`; `timeline_total`: items in the whole timeline; `timeline_earlier`: when items come before those given, the cursor to pass as `before` for the page before them |
+| `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | query: `limit`, `before`, as for the context | `[Timeline item]` |
+
+A timeline's **page** (j8kjmqq1): the latest `limit` items before the item
+named by `before` (all of them, without either). A cursor is opaque and
+names an item (an entry by its key, a history item by its commit), not a
+position: the timeline is ordered by time and a push may add an entry
+earlier than others, so an item added since, earlier than the cursor,
+comes in the next page, once, and nothing is skipped. An unknown cursor is
+a `400`.
+
 | **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
 | `GET /api/v1/projects/{p}/{t}/entries` | viewer | | `[Entry]` |
 | `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1). Header `X-Coalesce-Via: host`: written by the agent's host as itself, stored as `via_host` (§5.1); an agent principal's only (else `400`), any other value `400`; ignored on other routes | `{revision, entry, asks?}`: `entry`, the new entry's key in its log (§7); `asks`, for a question it opens, whom it waits on (§5.1) (O11) |

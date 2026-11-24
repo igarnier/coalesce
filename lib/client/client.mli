@@ -136,8 +136,12 @@ val reopen : ?etag:string -> t -> string -> Id.t -> reason:string -> (Write_resu
 val cancel : ?etag:string -> t -> string -> Id.t -> reason:string -> (Write_result.t, error) result
 val dep_add : t -> string -> dependent:Id.t -> prereq:Id.t -> (Write_result.t, error) result
 val dep_rm : t -> string -> dependent:Id.t -> prereq:Id.t -> (Write_result.t, error) result
-val context : ?inline:bool -> t -> string -> Id.t -> (Context.t, error) result
-val timeline : t -> string -> Id.t -> (Timeline.item list, error) result
+(** A task's context; [limit] and [before]: a page of its timeline (the
+    latest [limit] items, before the item whose cursor is [before]; the
+    context says the total, and the cursor of the page before). *)
+val context : ?inline:bool -> ?limit:int -> ?before:string -> t -> string -> Id.t -> (Context.t, error) result
+
+val timeline : ?limit:int -> ?before:string -> t -> string -> Id.t -> (Timeline.item list, error) result
 
 (** {1 Logs and artifacts} *)
 

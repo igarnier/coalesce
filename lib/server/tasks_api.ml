@@ -85,19 +85,55 @@ let list_tasks (req : request) (snap : Store.snapshot) =
          compare (priority_rank a.priority, a.id) (priority_rank b.priority, b.id))
   |> List.map (fun (_, id) -> Task_view.to_json (view snap id))
 
-let timeline store id =
-  let entries = List.map (fun (l : Entry.logged) -> Timeline.Entry l.entry) (Store.entries store (Entry.Task id)) in
+(* A task's timeline, each item with its cursor: what identifies it (an
+   entry's key, a revision's commit), opaque to clients (j8kjmqq1). *)
+let timeline_items store id =
+  let entries =
+    List.map (fun (l : Entry.logged) -> ("e:" ^ Entry.Key.to_string l.key, Timeline.Entry l.entry)) (Store.entries store (Entry.Task id))
+  in
   let revisions =
     List.filter_map
       (fun (l : Git.log_entry) ->
         match Timestamp.of_string l.date with
         | Ok at ->
-            Some (Timeline.Revision { revision = l.commit; at; actor = l.author; op = l.op; summary = l.subject })
+            Some ("r:" ^ l.commit, Timeline.Revision { revision = l.commit; at; actor = l.author; op = l.op; summary = l.subject })
         | Error _ -> None)
       (List.rev (Store.task_history store id))
   in
   (* Stable merge by time: revisions before entries at equal times. *)
-  List.stable_sort (fun a b -> Timestamp.compare (Timeline.at a) (Timeline.at b)) (revisions @ entries)
+  List.stable_sort (fun (_, a) (_, b) -> Timestamp.compare (Timeline.at a) (Timeline.at b)) (revisions @ entries)
+
+let timeline store id = List.map snd (timeline_items store id)
+
+(* A page of the timeline: the [limit] latest items before the item
+   [before] names (all of them, without either). A cursor names an item,
+   not a position: an item added since, earlier in time than the cursor,
+   comes in the next page, once. With the total, and the cursor of the
+   page before, if there is one. *)
+let timeline_page ?limit ?before items =
+  let total = List.length items in
+  let upto =
+    match before with
+    | None -> total
+    | Some c -> (
+        let rec find i = function [] -> None | (k, _) :: rest -> if k = c then Some i else find (i + 1) rest in
+        match find 0 items with Some i -> i | None -> fail (Api_error.bad_request ~field:"before" "no item has this cursor"))
+  in
+  let from = match limit with Some n -> max 0 (upto - n) | None -> 0 in
+  let page = List.filteri (fun i _ -> i >= from && i < upto) items in
+  let earlier = if from > 0 then Some (fst (List.nth items from)) else None in
+  (List.map snd page, total, earlier)
+
+let page_params req =
+  let limit =
+    match query req "limit" with
+    | None -> None
+    | Some s -> (
+        match int_of_string_opt s with
+        | Some n when n >= 1 && n <= 1000 -> Some n
+        | _ -> fail (Api_error.bad_request ~field:"limit" "limit: 1 to 1000"))
+  in
+  (limit, query req "before")
 
 let max_inline = 64 * 1024
 
@@ -107,13 +143,17 @@ let context (req : request) store id =
   let views ids = List.map (view snap) ids in
   let inline = query req "inline" = Some "true" in
   let target = Entry.Task id in
+  let limit, before = page_params req in
+  let page, total, earlier = timeline_page ?limit ?before (timeline_items store id) in
   {
     Context.task = view snap id;
     ancestors = views (List.rev (State.ancestors st id));
     prerequisites = views (List.filter (State.mem st) (List.map fst (State.prereqs st id)));
     dependents = views (Id.Set.elements (State.dependents st id));
     children = views (Id.Set.elements (State.children st id));
-    timeline = timeline store id;
+    timeline = page;
+    timeline_total = total;
+    timeline_earlier = earlier;
     artifacts =
       List.map
         (fun path ->
@@ -347,7 +387,9 @@ let handle t (req : request) caller pid rest =
   | `GET, [ "tasks"; id; "timeline" ] ->
       let _, _, store = read () in
       let id = task_or_404 (Store.snapshot store) (parse_id id) in
-      json (J.list Timeline.to_json (timeline store id))
+      let limit, before = page_params req in
+      let page, _, _ = timeline_page ?limit ?before (timeline_items store id) in
+      json (J.list Timeline.to_json page)
   | `POST, [ "tasks"; id; action ] ->
       let p, _, store = write () in
       task_action t req caller p store (task_or_404 (Store.snapshot store) (parse_id id)) action

@@ -340,6 +340,10 @@ module Context : sig
     dependents : Task_view.t list;
     children : Task_view.t list;
     timeline : Timeline.item list;
+    timeline_total : int;  (** items in the whole timeline (j8kjmqq1) *)
+    timeline_earlier : string option;
+        (** when items come before those given: the cursor to ask for the
+            page before them ([before]) *)
     artifacts : (string * string option) list;  (** path, inlined content *)
   }
 

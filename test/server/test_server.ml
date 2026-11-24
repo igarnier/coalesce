@@ -585,6 +585,36 @@ let test_push () =
   List.iter (fun (n : V1.Notification.t) -> Alcotest.(check string) "revision" c n.revision) notes;
   ignore (ok (C.start admin "demo" b))
 
+(* The timeline paged (j8kjmqq1): the latest [limit] items, the total, and
+   the cursor of the page before; a cursor names an item, so an entry
+   pushed since with an earlier time comes in the next page, once, and
+   nothing is skipped. *)
+let test_timeline_pages () =
+  with_server @@ fun ~sw ~server ~token ~data ->
+  let admin, _ = setup ~sw ~server ~token in
+  let a = create admin "A" ~owner:bob in
+  for k = 1 to 5 do ignore (ok (C.post admin "demo" (Entry.Task a) Note (Printf.sprintf "note %d" k))) done;
+  let body = function V1.Timeline.Entry e -> Some e.body | V1.Timeline.Revision _ -> None in
+  let all = (ok (C.context admin "demo" a)).timeline in
+  let first = ok (C.context ~limit:2 admin "demo" a) in
+  Alcotest.(check int) "the total" (List.length all) first.timeline_total;
+  Alcotest.(check (list (option string))) "the latest two" [ Some "note 4"; Some "note 5" ] (List.map body first.timeline);
+  let earlier = Option.get first.timeline_earlier in
+  expect_api 400 (C.context ~before:"e:nope" admin "demo" a);
+  (* Pushed since: an entry dated before every note (2026-11-12). *)
+  let old = Entry.stored ~via_host:false ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false "pushed, older" in
+  (match push_as_bob ~data [ (Layout.entries_dir (Entry.Task a) ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print old)) ] with
+  | Ok _ -> ()
+  | Error e -> Alcotest.failf "push: %s" e);
+  let rest = ok (C.context ~limit:1000 ~before:earlier admin "demo" a) in
+  let seen = List.filter_map body (first.timeline @ rest.timeline) in
+  Alcotest.(check int) "the pushed one, once" 1 (List.length (List.filter (( = ) "pushed, older") seen));
+  Alcotest.(check (list string)) "every note once, none skipped" [ "note 1"; "note 2"; "note 3"; "note 4"; "note 5" ]
+    (List.sort compare (List.filter (fun b -> String.starts_with ~prefix:"note" b) seen));
+  Alcotest.(check bool) "nothing before the first page" true (rest.timeline_earlier = None);
+  (* The timeline route pages the same way. *)
+  Alcotest.(check int) "timeline ?limit" 2 (List.length (ok (C.timeline ~limit:2 admin "demo" a)))
+
 (* A store created before hooks existed gets one when the server opens it. *)
 let test_hook_upgrade () =
   let base = Filename.temp_dir "coalesce-upgrade" "" in
@@ -1895,6 +1925,7 @@ let () =
           Alcotest.test_case "restricted tokens: every route" `Quick test_restricted_routes;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
+          Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
           Alcotest.test_case "web UI" `Quick test_web_ui;
           Alcotest.test_case "SSE decoder" `Quick test_sse_decoder;
