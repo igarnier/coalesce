@@ -1967,6 +1967,18 @@ let test_answering () =
     (List.sort compare (List.map Id.to_string owed));
   (* Closed by its asker: owed no more. *)
   ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task theirs) Message "Never mind."));
+  (* What each task's sandbox is for (Attach_links.purpose_in), whatever
+     its workstream's desired state. *)
+  let purpose id =
+    match Coalesce_agent.Attach_links.purpose_in ~me:bob (views ()) id with
+    | Some Own -> "own" | Some Review -> "review" | Some Answer -> "answer" | None -> "none"
+  in
+  Alcotest.(check string) "his own task, never started" "own" (purpose idle);
+  Alcotest.(check string) "his own task with a session" "own" (purpose own);
+  Alcotest.(check string) "another's, asked" "answer" (purpose under_idle);
+  Alcotest.(check string) "another's, a review it does" "review" (purpose pushed);
+  Alcotest.(check string) "another's, its question closed" "none" (purpose theirs);
+  Alcotest.(check string) "another's, nothing owed" "none" (purpose (create admin "Sweep the yard"));
   Alcotest.(check bool) "the pushed review covers its question" true (Id.Set.mem pushed (Id.Set.of_list (Coalesce_agent.Sandbox.reviewing ~me:bob (views ()))));
   Alcotest.(check (list string)) "closed, owed no more" (List.sort compare [ Id.to_string under_idle; Id.to_string unpushed ])
     (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~me:bob) ~me:bob (views ()))))

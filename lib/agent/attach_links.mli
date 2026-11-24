@@ -49,6 +49,12 @@ val sandbox_labels : project:string -> me:Handle.t -> Id.t -> (string * string) 
     seeded; {!ctx.on_attached} once reachable. *)
 val link_for : t -> Id.t -> Sessions.link option
 
+(** What [task]'s sandbox is for, as [me] sees the views: its own work
+    ([Own]: a task of its own, or one it cannot see); for another's task,
+    the visit owed there now ([Review], [Answer]), or [None]. Not whether
+    it should run. A live link is handed out for it by this alone. *)
+val purpose_in : me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> Sessions.kind option
+
 (** The base branch moving: the live links' sandboxes' copies brought up
     to date (only their upstream refs; the agent's work is never
     touched). *)

@@ -1706,7 +1706,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     turn whose prompt failed (the agent answered an error, or went) is not
     counted as the agent's: the visit ends and is started again, so for a
     question the three-session cap does count such failures; a review's
-    restarts are not capped.
+    restarts are not capped. What the host posts about one thing owed
+    (turning a question back, a review's note) is bounded by the host
+    itself: three posts at most, whatever the server does with the turn.
   - **Its sandbox** (an answer sandbox), like a review's: key
     `<project>/<task>/answer/<agent>`, label `coalesce.answer` = the task;
     seeded with the task's branch (`coalesce/<task>`) if it was pushed,

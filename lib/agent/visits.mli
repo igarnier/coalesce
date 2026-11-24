@@ -59,5 +59,7 @@ val given_up : t -> owed -> bool
     with the turn after them. *)
 val max_said : int
 
+(** Once the cap is reached, the thing owed counts as given up although
+    nothing was said that time (the host has said it enough). *)
 val may_say : t -> owed -> bool
 val said : t -> owed -> unit

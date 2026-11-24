@@ -61,16 +61,16 @@ let root_of ctx task = Sandbox.root_of ~me:ctx.me (ctx.views ()) task
    it cannot see); for another's (a visit), what is owed there now (a
    review it does, SPEC §10.4, Reviews; a question it owes, Questions on
    others' tasks), or nothing. Not whether it should run. *)
-let purpose ctx task : Sessions.kind option =
-  let vs = ctx.views () in
-  match Id.Map.find_opt task vs with
-  | Some v when not (Handle.equal v.task.owner ctx.me) ->
-      if List.exists (Id.equal task) (Sandbox.reviewing ~me:ctx.me vs) then Some Review
+let purpose_in ~me (views : Task_view.t Id.Map.t) task : Sessions.kind option =
+  match Id.Map.find_opt task views with
+  | Some v when not (Handle.equal v.task.owner me) ->
+      if Owed.reviews ~me v then Some Review
       (* The reconciler's rule (a review it does covers the question). *)
-      else if List.exists (Id.equal task) (Sandbox.answering ~review_runs:(Owed.reviews ~me:ctx.me) ~me:ctx.me vs) then
-        Some Answer
+      else if Owed.owes_answer ~review_runs:(Owed.reviews ~me) ~me (fun i -> Id.Map.find_opt i views) v then Some Answer
       else None
   | _ -> Some Own
+
+let purpose ctx task = purpose_in ~me:ctx.me (ctx.views ()) task
 
 (* Whether a sandbox for [purpose] should run now: a workstream's, as its
    desired state says; a visit's, while owed (its purpose says so). *)
