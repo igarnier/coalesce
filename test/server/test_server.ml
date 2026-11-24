@@ -836,6 +836,22 @@ let test_restricted_tokens () =
   ignore (ok (C.tasks bob_r "demo" C.no_filter));
   expect_api 404 (C.tasks bob_r "other" C.no_filter);
   ignore (ok (C.tasks bob_c "other" C.no_filter));
+  (* Its views of server-level lists (step 3): only its projects. bob gets
+     a notification in each project (assigned a task there). *)
+  ignore (create_in admin "other" "Mow the lawn" ~owner:bob);
+  ignore (create admin "Rake the leaves" ~owner:bob);
+  let projects_of l = List.sort_uniq compare (List.map (fun (n : V1.Notification.t) -> n.project) l) in
+  Alcotest.(check (list string)) "bob's inbox: both" [ "demo"; "other" ] (projects_of (ok (C.inbox bob_c)));
+  Alcotest.(check (list string)) "restricted: demo's only" [ "demo" ] (projects_of (ok (C.inbox bob_r)));
+  Alcotest.(check (list string)) "and with ?project=other: nothing" [] (projects_of (ok (C.inbox ~project:"other" bob_r)));
+  ignore (ok (C.ack bob_r `All));
+  Alcotest.(check (list string)) "acking all: demo's only" [ "other" ] (projects_of (ok (C.inbox bob_c)));
+  Alcotest.(check (list string)) "the project list: demo only" [ "demo" ]
+    (List.map (fun (p : C.project_entry) -> p.id) (ok (C.projects bob_r)));
+  (match C.events bob_r (fun _ -> `Stop) with Ok () -> () | Error e -> Alcotest.failf "events: %a" C.pp_error e);
+  let hello = ref [] in
+  ignore (C.events bob_r (function V1.Live.Hello hs -> hello := List.map (fun (h : V1.Live.head) -> h.project) hs; `Stop | _ -> `Stop));
+  Alcotest.(check (list string)) "the live stream's hello: demo only" [ "demo" ] !hello;
   (* Listed with its restriction. *)
   Alcotest.(check bool) "listed with it" true
     (List.exists (fun (t : V1.Token_info.t) -> t.projects = Some [ "demo" ] && t.role_cap = None) (ok (C.tokens admin bob)));

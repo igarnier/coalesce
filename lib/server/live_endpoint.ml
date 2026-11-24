@@ -73,7 +73,9 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
          projects)
   in
   let unread =
-    List.filter (fun (n : Notification.t) -> wanted n.project) (Notifier.list app.notifier (Caller.handle caller))
+    List.filter
+      (fun (n : Notification.t) -> wanted n.project && Caller.sees_project caller n.project)
+      (Notifier.list app.notifier (Caller.handle caller))
   in
   let initial = hello :: List.map (fun n -> Live.Notification n) unread in
   let first = ref (Some (String.concat "" (List.map encode initial))) in
@@ -97,7 +99,9 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
         in
         if member && wanted r.project then Some (encode (Revision r)) else None
     | Notification (h, n) ->
-        if Handle.equal h (Caller.handle caller) && wanted n.project then Some (encode (Notification n)) else None
+        if Handle.equal h (Caller.handle caller) && wanted n.project && Caller.sees_project caller n.project then
+          Some (encode (Notification n))
+        else None
   in
   let rec next () =
     match !first with

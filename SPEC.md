@@ -73,6 +73,11 @@ Principals belong to the server, not to a project. A principal has:
       restriction.
     - `whoami` says its restriction (`restriction: {projects, role_cap}`),
       so a client can tell why it sees less.
+    - What it reads at server level is of its projects only: the project
+      list, its inbox (and what acknowledging it reaches: another
+      project's notification is as if absent), the live stream's hello,
+      revisions and notifications. The principals and the presence are
+      not filtered.
     - Its idempotency keys (§9.2) are its own: a key used by its
       principal's other tokens or sessions never replays for it, nor the
       reverse.

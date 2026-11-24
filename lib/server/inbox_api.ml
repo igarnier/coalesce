@@ -7,6 +7,10 @@ open V1
 open Api_http
 open Server_state
 
+(* A restricted token's inbox holds only its projects' notifications
+   (wq8n4gkc): the others are as if absent, to read and to acknowledge. *)
+let visible caller (n : Notification.t) = Caller.sees_project caller n.project
+
 let handle t (req : request) (caller : Caller.t) rest =
   match (req.meth, rest) with
   | `GET, [ "inbox" ] ->
@@ -21,7 +25,7 @@ let handle t (req : request) (caller : Caller.t) rest =
       in
       let deadline = Unix.gettimeofday () +. wait in
       let rec loop () =
-        let l = Notifier.list ?project t.notifier (Caller.handle caller) in
+        let l = List.filter (visible caller) (Notifier.list ?project t.notifier (Caller.handle caller)) in
         let remaining = deadline -. Unix.gettimeofday () in
         if l <> [] || remaining <= 0. then l
         else begin
@@ -34,6 +38,12 @@ let handle t (req : request) (caller : Caller.t) rest =
       let which =
         decode_body req (fun j ->
             if J.default "all" J.get_bool false j then `All else `Ids (J.list_field "ids" J.get_string j))
+      in
+      let which =
+        if not (Caller.restricted caller) then which
+        else
+          let mine = List.filter_map (fun (n : Notification.t) -> if visible caller n then Some n.id else None) (Notifier.list t.notifier (Caller.handle caller)) in
+          match which with `All -> `Ids mine | `Ids l -> `Ids (List.filter (fun id -> List.mem id mine) l)
       in
       json (J.obj J.[ "acked" @: int (Notifier.ack t.notifier (Caller.handle caller) which) ])
   | `GET, [ "presence" ] ->
