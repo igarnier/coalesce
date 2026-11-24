@@ -1338,6 +1338,7 @@ let test_settings () =
   Alcotest.(check int) "none yet" 1 (count page "No repository.");
   Alcotest.(check int) "admin: the form" 1 (count page "repository-form");
   Alcotest.(check int) "nothing to remove" 0 (count page "remove-repository");
+  Alcotest.(check int) "the artifact limit shown (the default)" 1 (count page "At most 1000 a task");
   let msg x = send h (App.Settings_msg x) in
   let st () = match h.model.settings with Some s -> s | None -> Alcotest.fail "no settings" in
   h.log <- [];

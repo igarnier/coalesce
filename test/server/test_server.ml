@@ -278,6 +278,8 @@ let test_reviewers () =
   let r = { V1.Project_info.kind = "git"; url = "git@github.com:me/demo.git"; branch = "main" } in
   Alcotest.(check (list string)) "kept when the repository changes" [ "bob" ] (names (ok (C.set_repository admin "demo" (Some r))));
   expect_api 403 (C.set_reviewers bob_c "demo" []);
+  (* The artifact limit too: project admins only (ydc9why4). *)
+  expect_api 403 (C.set_max_artifacts bob_c "demo" 5);
   expect_api 400 (C.set_reviewers admin "demo" [ h "nobody" ]);
   ignore (ok (C.add_principal admin ~handle:(h "carol") ~kind:Human ()));
   expect_api 400 (C.set_reviewers admin "demo" [ h "carol" ]);

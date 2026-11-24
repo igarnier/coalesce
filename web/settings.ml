@@ -196,6 +196,15 @@ let view m =
                else
                  Dom.elt "p" ~a:[ Dom.class_ "muted" ]
                    [ Dom.text (match i.reviewers with [] -> "None." | l -> String.concat ", " (List.map Handle.to_string l)) ]);
+              (* The artifact limit (ydc9why4): shown; changed with
+                 coalesce project set --max-artifacts (editing here: frpf4jfv). *)
+              Dom.elt "h3" [ Dom.text "Artifacts" ];
+              Dom.elt "p" ~a:[ Dom.class_ "max-artifacts" ]
+                [
+                  Dom.text
+                    (Printf.sprintf "At most %d a task (or the project). Project admins change it with coalesce project set --max-artifacts N."
+                       i.max_artifacts);
+                ];
               Common.error_line m.error;
             ]);
     ]

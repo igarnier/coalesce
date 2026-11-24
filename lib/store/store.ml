@@ -234,6 +234,17 @@ let check_push git ~branch updates =
       else if (not (is_zero_oid old_)) && not (Git.is_ancestor git ~ancestor:old_ new_) then
         [ Printf.sprintf "%s: not a fast-forward of %s; merge or rebase, then push again" ref_name old_ ]
       else
+        (* The state before the push, loaded once for every rule below
+           (None: a first push, or a state that does not load: a push is
+           also how a broken store is repaired). *)
+        let before = if is_zero_oid old_ then None else Result.to_option (load_snapshot git old_) in
+        (* The project file before the push, read by itself (it parses on
+           its own, whatever else is broken): what the artifact limit's
+           rules judge by. *)
+        let project_before =
+          if is_zero_oid old_ then None
+          else Option.bind (Git.show git old_ Layout.project_file) (fun c -> Result.to_option (Project_file.parse c))
+        in
         (* As the server will take it (84jyqfmf §1.8): the whole snapshot,
            and the entries the push adds, parsed as [advance] parses them
            (a first push: all of them). *)
@@ -291,11 +302,9 @@ let check_push git ~branch updates =
            task's reviewers, verdicts and round), nor may it move a task with
            reviewers into or out of review, or to done. *)
         let review_changes (snap : snapshot) =
-          if is_zero_oid old_ then []
-          else
-            match load_snapshot git old_ with
-            | Error _ -> []
-            | Ok before ->
+          match before with
+          | None -> []
+          | Some before ->
                 Id.Map.fold
                   (fun id (t : Task.t) acc ->
                     match State.find before.state id with
@@ -344,7 +353,6 @@ let check_push git ~branch updates =
            changes: the tasks the push changes (their changed fields), the
            artifacts it adds or modifies. What was there before still loads. *)
         let size_changes (snap : snapshot) =
-          let before = if is_zero_oid old_ then None else Result.to_option (load_snapshot git old_) in
           let tasks =
             Id.Map.fold
               (fun id (t : Task.t) acc ->
@@ -419,8 +427,7 @@ let check_push git ~branch updates =
              below): a target the push adds an artifact to may not end up
              past it. *)
           let limit =
-            if is_zero_oid old_ then Project_file.default_max_artifacts
-            else match load_snapshot git old_ with Ok b -> Project_file.max_artifacts b.project | Error _ -> Project_file.default_max_artifacts
+            match project_before with Some p -> Project_file.max_artifacts p | None -> Project_file.default_max_artifacts
           in
           let added_to =
             let added =
@@ -442,12 +449,8 @@ let check_push git ~branch updates =
         (* The artifact limit changes through the API only (project admins):
            the hook does not know who pushes (§8.4). *)
         let limit_changed (snap : snapshot) =
-          if is_zero_oid old_ then (if snap.project.max_artifacts = None then [] else [ Layout.project_file ^ ": max_artifacts changes through the API only" ])
-          else
-            match load_snapshot git old_ with
-            | Ok b when b.project.max_artifacts <> snap.project.max_artifacts ->
-                [ Layout.project_file ^ ": max_artifacts changes through the API only" ]
-            | _ -> []
+          let was = Option.bind project_before (fun (p : Project_file.t) -> p.max_artifacts) in
+          if was <> snap.project.max_artifacts then [ Layout.project_file ^ ": max_artifacts changes through the API only" ] else []
         in
         match load_snapshot git new_ with
         | Error e -> [ e ]
