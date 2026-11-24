@@ -55,7 +55,9 @@ val at_risk_to_string : at_risk -> string
     [force], when something is {!at_risk} or cannot be told. Refused for
     another server's sandbox, or an unlabelled one under a key not ours.
     The agent's session in it is always lost. [Ok] gives what was at
-    risk (lost, when forced). *)
+    risk (lost, when forced), and what could not be recorded on the board
+    afterwards (the note, a session field: the reset happened all the
+    same). *)
 val reset :
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->
@@ -63,4 +65,4 @@ val reset :
   force:bool ->
   log:(string -> unit) ->
   Id.t ->
-  (at_risk, string) result
+  (at_risk * string list, string) result

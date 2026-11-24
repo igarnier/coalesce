@@ -157,17 +157,26 @@ let reset ~client ~control ~project ~force ~log task =
         Error ("would lose: " ^ at_risk_to_string risk ^ ". Push it first, or give --force to reset anyway")
       else
         let* () = destroy control ~log (Reset_by me) owned in
+        (* The reset happened: what records it is said if it fails, never
+           a failure of the command (the person can write it by hand). *)
+        let unrecorded = ref [] in
+        let note_failed what e = unrecorded := Format.asprintf "%s: %a" what C.pp_error e :: !unrecorded in
         (* The sessions it recorded are in the deleted volumes. *)
         List.iter
           (fun (v : Task_view.t) ->
             if Task.String_map.mem Task.Host.acp_session v.task.fields then
-              ignore (C.edit_task client project v.task.id { Op.empty_patch with unset_fields = [ Task.Host.acp_session ] }))
+              match C.edit_task client project v.task.id { Op.empty_patch with unset_fields = [ Task.Host.acp_session ] } with
+              | Ok _ -> ()
+              | Error e -> note_failed ("the session field of " ^ Id.to_string v.task.id ^ " could not be cleared") e)
           members;
         let lost = if nothing_at_risk risk then "" else " Lost (forced): " ^ at_risk_to_string risk ^ "." in
-        ignore
-          (C.As_host.post (C.As_host.of_client client) project (Entry.Task root) Note
+        (match
+           C.As_host.post (C.As_host.of_client client) project (Entry.Task root) Note
              (Printf.sprintf
                 "**Reset** by whoever runs %s's agent host: this workstream's sandbox and its volumes are deleted, \
                  the agent's session with them; the next sandbox starts from scratch.%s"
-                (Handle.to_string me) lost));
-        Ok risk
+                (Handle.to_string me) lost)
+         with
+        | Ok _ -> ()
+        | Error e -> note_failed ("the note on " ^ Id.to_string root ^ " could not be posted") e);
+        Ok (risk, List.rev !unrecorded)

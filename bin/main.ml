@@ -1589,10 +1589,11 @@ let agent_cmds =
            let task = ok (C.resolve client project t) in
            match Coalesce_agent.Sandbox_admin.reset ~client ~control ~project ~force ~log:(fun m -> Stdlib.prerr_endline m) task with
            | Error e -> die 1 "%s" e
-           | Ok risk ->
+           | Ok (risk, unrecorded) ->
                line [ lit "Reset: its sandbox and volumes are deleted; the agent's session in it is lost." ];
                if not (Coalesce_agent.Sandbox_admin.nothing_at_risk risk) then
-                 line [ lit "Lost (forced): "; esc (Coalesce_agent.Sandbox_admin.at_risk_to_string risk) ])
+                 line [ lit "Lost (forced): "; esc (Coalesce_agent.Sandbox_admin.at_risk_to_string risk) ];
+               List.iter (fun m -> line [ lit "Reset done, but "; esc m ]) unrecorded)
   in
   Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach; volumes; reset ]
 

@@ -1198,7 +1198,11 @@ let test_reset () =
   refused "unpushed work" "branch work" (reset a);
   Alcotest.(check (list string)) "nothing deleted yet" before (deletions ());
   (* Forced: destroyed (no keepVolume), the note posted. *)
-  (match reset ~force:true a with Ok risk -> Alcotest.(check bool) "what was lost, said" false (A.nothing_at_risk risk) | Error m -> Alcotest.fail m);
+  (match reset ~force:true a with
+  | Ok (risk, unrecorded) ->
+      Alcotest.(check bool) "what was lost, said" false (A.nothing_at_risk risk);
+      Alcotest.(check (list string)) "all recorded" [] unrecorded
+  | Error m -> Alcotest.fail m);
   Alcotest.(check bool) "destroyed" true (List.mem ("DELETE " ^ id_of (key a)) fake.calls);
   Alcotest.(check bool) "the note" true
     (List.exists (fun (en : Entry.t) -> en.via_host && contains en.body "**Reset**" && contains en.body "Lost (forced)") (ok (C.entries admin "demo" (Entry.Task a))));
