@@ -113,6 +113,7 @@ type error =
   | Precondition_failed of { task : Id.t; expected : string; actual : string option }  (** if-match (§8.3) *)
   | Bad_request of string
   | Question_open of Handle.t  (** asked by *)
+  | Host_question of Handle.t  (** its agent host's question (§5.1), which the agent's own write would replace or close *)
   | Holds_tasks of Handle.t * Id.t list  (** leaving with open tasks and no one to take them *)
   | Busy  (** lost too many races in a row *)
 
@@ -132,6 +133,9 @@ val apply :
 (** Append an entry to a task's or the project's log (SPEC §5.1), checked
     ({!Entry.make}); a question or an answer changes the task's [waiting]
     state in the same commit. *)
+(* [via_host]: only the entries route passes it, from the host's header
+   (SPEC §5.1); unmarked otherwise. [apply]'s [say] entries are never
+   marked. *)
 val post :
   ?choices:string list ->
   ?resolves:bool ->

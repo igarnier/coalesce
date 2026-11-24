@@ -117,24 +117,33 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
             match Host_state.find t.state s.task with Some (a : Host_state.agent_state) -> a.permission = Some p.request_id | None -> false
           in
           let already_open =
-            resent
-            &&
-            match C.task t.client t.project s.task with
-            | Ok v -> (
-                match v.task.waiting with
-                | Some w ->
-                    (* Still asked of the sponsor: one asked of someone
-                       else (a mention in the command, before commands
-                       were fenced) is asked again, which replaces it. *)
-                    let of_sponsor = match t.me.sponsor with Some sp -> Handle.Set.mem sp w.on | None -> true in
-                    Handle.equal w.by t.me.handle && w.turn = Task.On && w.choices = choices && of_sponsor
-                | None -> false)
-            | Error _ -> false
+            if not resent then None
+            else
+              match C.task t.client t.project s.task with
+              | Ok v -> (
+                  match v.task.waiting with
+                  | Some w ->
+                      (* Still asked of the sponsor: one asked of someone
+                         else (a mention in the command, before commands
+                         were fenced) is asked again, which replaces it. *)
+                      let of_sponsor = match t.me.sponsor with Some sp -> Handle.Set.mem sp w.on | None -> true in
+                      (* And the host's own (marked), not one its agent
+                         asked with the same choices. *)
+                      let marked () =
+                        match C.log t.client t.project (Entry.Task s.task) with
+                        | Ok l -> List.exists (fun (l : Entry.logged) -> Entry.Key.equal l.key w.entry && l.entry.via_host) l
+                        | Error _ -> false
+                      in
+                      if Handle.equal w.by t.me.handle && w.turn = Task.On && w.choices = choices && of_sponsor && marked ()
+                      then Some w.entry
+                      else None
+                  | None -> None)
+              | Error _ -> None
           in
           (* Or it was already answered, before this host got the request
              again: the latest such question of ours, closed by a choice. *)
           let answered_before =
-            if already_open || not resent then None
+            if already_open <> None || not resent then None
             else
               match C.entries t.client t.project (Entry.Task s.task) with
               | Error _ -> None
@@ -142,13 +151,19 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
                   let rec after_ours = function
                     | [] -> None
                     | (e : Entry.t) :: rest ->
-                        if e.kind = Question && Handle.equal e.author t.me.handle && e.choices = choices then
+                        if e.kind = Question && Handle.equal e.author t.me.handle && e.via_host && e.choices = choices then
                           match after_ours rest with Some _ as later -> later | None -> Some rest
                         else after_ours rest
                   in
                   match after_ours entries with
                   | None -> None
                   | Some later ->
+                      (* Answers to it: until another question is asked. *)
+                      let rec until_question = function
+                        | (e : Entry.t) :: rest when e.kind <> Question -> e :: until_question rest
+                        | _ -> []
+                      in
+                      let later = until_question later in
                       let norm x = String.lowercase_ascii (String.trim x) in
                       List.find_map
                         (fun (e : Entry.t) ->
@@ -168,18 +183,46 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
               | None -> reject ())
           | None ->
           Host_state.set t.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with permission = Some p.request_id }));
-          match if already_open then Ok () else Result.map ignore (C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body) with
+          (* Its question, by its entry: the one open, or the one posted. *)
+          let asked =
+            match already_open with
+            | Some key -> Ok (Some key)
+            | None -> Result.map (fun (r : C.posted) -> r.entry) (C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body)
+          in
+          match asked with
           | Error e ->
               Sessions.clear_permission s;
               t.log (Format.asprintf "permission question: %a" C.pp_error e);
               reject ()
-          | Ok _ -> (
+          | Ok None ->
+              Sessions.clear_permission s;
+              t.log (Printf.sprintf "%s: permission question: posted, but its entry is unknown" (Id.to_string s.task));
+              reject ()
+          | Ok (Some question) -> (
               t.log
                 (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
-                   (if already_open then "still asked" else "asked") p.title);
+                   (if already_open <> None then "still asked" else "asked") p.title);
               match Eio.Promise.await promise with
               | None -> None
-              | Some (answer, closed) -> (
+              (* Only a reply to that very question, the host's own, answers
+                 it (ymjr1x7s): one to another question (one its agent
+                 asked, swapped in) rejects the permission, said in a note,
+                 which closes the permission's question if still open. *)
+              | Some r when not (Sessions.answers ~question r) ->
+                  t.log (Printf.sprintf "%s: a reply to another question than the permission's: rejected" (Id.to_string s.task));
+                  let still_open =
+                    match C.task t.client t.project s.task with
+                    | Ok v -> ( match v.task.waiting with Some w -> Entry.Key.equal w.entry question | None -> false)
+                    | Error _ -> false
+                  in
+                  (match
+                     C.As_host.post ~resolve:still_open t.poster t.project (Entry.Task s.task) Note
+                       "Permission rejected: the reply answered another question than the permission's."
+                   with
+                  | Ok _ -> ()
+                  | Error e -> t.log (Format.asprintf "rejecting the permission: %a" C.pp_error e));
+                  reject ()
+              | Some { body = answer; closed; _ } -> (
                   let norm x = String.lowercase_ascii (String.trim x) in
                   match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
                   | Some (_, o) ->

@@ -497,6 +497,9 @@ type error =
       (** etag mismatch (§8.3) *)
   | Bad_request of string
   | Question_open of Handle.t  (** a question by this principal is open on the task (§5.1) *)
+  | Host_question of Handle.t
+      (** its agent host's open question, which this agent's own write
+          would replace or close (§5.1) *)
   | Holds_tasks of Handle.t * Id.t list  (** leaving the project with open tasks, and no one named to take them *)
   | Busy  (** lost the compare-and-swap race too many times *)
 
@@ -511,6 +514,10 @@ let pp_error ppf = function
         (String.concat ", " (List.map Id.to_string ids))
   | Question_open by ->
       Format.fprintf ppf "a question by %a is open on this task: reply in it, or wait until it is closed" Handle.pp by
+  | Host_question h ->
+      Format.fprintf ppf
+        "the open question on this task is %a's agent host's: only the host replaces or closes it, or those it asks answer it"
+        Handle.pp h
   | Busy -> Format.pp_print_string ppf "too many concurrent updates; retry"
 
 let max_attempts = 5
@@ -676,6 +683,16 @@ let target_exists snap = function
 let target_name = function Entry.Project -> "project" | Entry.Task id -> Id.to_string id
 
 (** Append an entry to a task's or the project's log (SPEC §5.1). *)
+(* [author]'s write takes [before], an open question its agent host asked
+   (an entry marked via_host), to [after]: another question, or none. *)
+let replaces_host_question t (snap : snapshot) id ~author (before : Task.waiting option) (after : Task.waiting option) =
+  match before with
+  | Some w when Handle.equal author w.by && not (Option.fold ~none:false ~some:(fun (a : Task.waiting) -> Entry.Key.equal a.entry w.entry) after) -> (
+      match Git.show t.git snap.commit (Layout.entries_dir (Entry.Task id) ^ "/" ^ Entry.Key.filename w.entry) with
+      | Some src -> ( match Entry_file.parse src with Ok e -> e.via_host | Error _ -> false)
+      | None -> false)
+  | _ -> false
+
 let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now target kind body =
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
@@ -710,6 +727,11 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
                      (Printf.sprintf "%s cannot answer a question here (not a member of the project): ask a member"
                         (String.concat ", " (List.map Handle.to_string cannot))))
             | Ok w when Task.equal_waiting w task.waiting -> Ok None
+            (* The host's question (§5.1, ymjr1x7s): its asker's own
+               (unmarked) write may not replace or close it. Answering it is
+               for those it asks; the host's own writes are marked. *)
+            | Ok waiting when (not via_host) && replaces_host_question t snap id ~author:actor task.waiting waiting ->
+                Error (Host_question actor)
             | Ok waiting -> Ok (Some { task with waiting }))
       in
       match task_change with

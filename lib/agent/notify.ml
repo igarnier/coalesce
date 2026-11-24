@@ -33,6 +33,13 @@ let latest_entry t task author =
 
 let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
 
+(* [author]'s latest entry on [task], as a reply to a permission question:
+   with the question it answers, the latest asked before it (by its entry
+   in the log). *)
+let permission_reply t task author ~closed =
+  Option.bind (Host_ctx.errors t.base "entries" (C.log t.base.client t.base.project (Entry.Task task))) (fun l ->
+      Sessions.reply_in l ~author ~closed)
+
 
 
 let resumable t task = Owed.recorded_session ~me:t.base.me (lookup t) task
@@ -91,9 +98,9 @@ let handle t (n : Notification.t) =
       | Answer_permission ->
           (* The answer to a permission question: back to the agent, not
              as a prompt. *)
-          let body = Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body) in
+          let reply = Option.bind author (fun a -> permission_reply t id a ~closed:(n.kind = "closed")) in
           Option.iter (Delivery.note_answered t.delivery id) author;
-          resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
+          resolve_pending t id reply;
           Runner.ack t.runner acks
       | Ack_answered ->
           Option.iter (fun a -> ignore (Delivery.take_answered t.delivery id a)) author;

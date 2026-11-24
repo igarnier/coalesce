@@ -44,6 +44,11 @@ val mode_of_kind : kind -> Coalesce_mcp.Tools.mode
     started (its response comes as stale). *)
 type turn = Idle | In_turn of string list | Stale
 
+(** A reply to a permission question: its body, whether it closed the
+    question, and the question it answers (the latest asked before it in
+    the log; [None] if none). *)
+type reply = { body : string; closed : bool; question : Entry.logged option }
+
 type session = private {
   task : Id.t;
   sid : string;
@@ -57,9 +62,7 @@ type session = private {
   mutable turn : turn;
   asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
       second request waits for the first (84jyqfmf §2.3) *)
-  mutable pending : (string * bool) option Eio.Promise.u option;
-      (** the permission question waiting for its answer: the reply's body,
-          and whether it closed the question *)
+  mutable pending : reply option Eio.Promise.u option;  (** the permission question waiting for its answer *)
       (** changed only by the transitions below (a turn's notifications,
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
@@ -108,15 +111,23 @@ val in_turn : session -> bool
 (** One at a time: [f] under the session's lock. *)
 val permission_lock : session -> (unit -> 'a) -> 'a
 
-(** A question asked: its answer, when it comes (the reply's body, and
-    whether it closed the question), or [None] (released). *)
-val await_permission : t -> session -> (string * bool) option Eio.Promise.t
+(** A question asked: its answer, when it comes, or [None] (released). *)
+val await_permission : t -> session -> reply option Eio.Promise.t
 
 (** The answer, to the question waiting (if any). *)
-val resolve_permission : session -> (string * bool) option -> unit
+val resolve_permission : session -> reply option -> unit
 
 (** No longer waiting (answered otherwise, or not asked after all). *)
 val clear_permission : session -> unit
+
+(** [author]'s latest entry in a task's [log], as a reply: with the question
+    it answers, the latest asked before it. *)
+val reply_in : Entry.logged list -> author:string -> closed:bool -> reply option
+
+(** The reply answers [question], the host's own: that very entry, and
+    marked as the host's ([via_host], SPEC §5.1). A reply to any other
+    question (one its agent asked, or one asked since) does not. *)
+val answers : question:Entry.Key.t -> reply -> bool
 
 val awaiting_permission : session -> bool
 

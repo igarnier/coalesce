@@ -1016,6 +1016,39 @@ let test_host_mark () =
       Alcotest.(check string) "shown" "bob (its agent host)"
         (Entry.author_shown (List.hd (ok (C.entries admin "demo" (Entry.Task !a))))))
 
+(* The host's question (§5.1, ymjr1x7s): its agent's own (unmarked)
+   writes cannot replace or close it; the host's can; those it asks answer
+   it. *)
+let test_host_question () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let a = create admin "A" ~owner:bob in
+  let target = Entry.Task a in
+  let host = C.As_host.of_client bob_c in
+  let waiting_entry () = Option.map (fun (w : Task.waiting) -> w.entry) (ok (C.task admin "demo" a)).task.waiting in
+  let posted = ok (C.As_host.post host ~choices:[ "Allow"; "Deny" ] "demo" target Question "@ilias may bob run `make`?") in
+  let asked = waiting_entry () in
+  Alcotest.(check bool) "asked" true (asked <> None);
+  (* The post returns the new entry's key: the question's. *)
+  Alcotest.(check bool) "its key returned" true (Option.equal Entry.Key.equal posted.entry asked);
+  expect_api 409 ~reason:"host_question" (C.post bob_c ~choices:[ "Allow"; "Deny" ] "demo" target Question "@ilias may bob run `rm`?");
+  expect_api 409 ~reason:"host_question" (C.post bob_c ~resolve:true "demo" target Note "Never mind.");
+  Alcotest.(check bool) "still the host's question" true (waiting_entry () = asked);
+  (* Its agent may still write beside it, leaving it as it is. *)
+  ignore (ok (C.post bob_c "demo" target Note "Waiting for the permission."));
+  Alcotest.(check bool) "a note leaves it" true (waiting_entry () = asked);
+  (* The host replaces its own. *)
+  ignore (ok (C.As_host.post host ~choices:[ "Allow"; "Deny" ] "demo" target Question "@ilias may bob run `make test`?"));
+  let replaced = waiting_entry () in
+  Alcotest.(check bool) "replaced by the host" true (replaced <> asked && replaced <> None);
+  (* Those it asks answer it. *)
+  ignore (ok (C.post admin "demo" target Message "Allow"));
+  Alcotest.(check bool) "answered" true (waiting_entry () = None);
+  (* The agent's own question is its own to replace. *)
+  ignore (ok (C.post bob_c "demo" target Question "@ilias which colour?"));
+  ignore (ok (C.post bob_c "demo" target Question "@ilias which shade?"));
+  Alcotest.(check bool) "its own, replaced" true (waiting_entry () <> None)
+
 (* Idempotency keys (§9.2): a write repeated with its key acts once and
    gets the first response; the same key with another request is refused;
    keys are per principal. *)
@@ -1387,6 +1420,7 @@ let () =
           Alcotest.test_case "leases and presence" `Quick test_leases;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "the host's mark" `Quick test_host_mark;
+          Alcotest.test_case "the host's question" `Quick test_host_question;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;

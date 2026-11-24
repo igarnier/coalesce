@@ -2007,6 +2007,37 @@ let test_one_session () =
 
 (* A visit's bounds (Visits): one more prompt, then given up; a question
    gets at most max_starts answer visits; given up, none. *)
+(* Which question a reply answers (ymjr1x7s): a permission is answered only
+   by a reply to its own question, the host's (marked); a reply to a
+   question its agent swapped in, or to one asked before, is not. The
+   server refuses the swap itself (test_server: the host's question); this
+   is the host's own rule, beside it. *)
+let test_permission_reply () =
+  let module S = Coalesce_agent.Sessions in
+  let n = ref 0 in
+  let logged ?(via_host = false) author kind body : Entry.logged =
+    incr n;
+    let at = Timestamp.of_string_exn "2026-11-24T10:00:00Z" in
+    let key = Result.get_ok (Entry.Key.of_string (Printf.sprintf "20261124T100000Z-%04d" !n)) in
+    { key; entry = Entry.stored ~via_host ~author ~at ~kind ~choices:[] ~resolves:false body }
+  in
+  let answers ~question log =
+    match S.reply_in log ~author:"ilias" ~closed:true with Some r -> S.answers ~question r | None -> false
+  in
+  let host_q = logged ~via_host:true bob Question "@ilias may bob run `make`?" in
+  let allow = logged ilias Message "Allow" in
+  Alcotest.(check bool) "its own question, answered" true (answers ~question:host_q.key [ host_q; allow ]);
+  (* A question swapped in after it: the answer is to that one. *)
+  let swapped = logged bob Question "@ilias may I?" in
+  Alcotest.(check bool) "the swapped question's answer" false (answers ~question:host_q.key [ host_q; swapped; allow ]);
+  (* An answer given before it (to another question), seen late. *)
+  let earlier = logged bob Question "@ilias colour?" in
+  Alcotest.(check bool) "an earlier answer" false (answers ~question:host_q.key [ earlier; allow; host_q ]);
+  (* The key, but not the host's (unmarked). *)
+  let unmarked = { host_q with entry = Entry.stored ~author:bob ~at:host_q.entry.at ~kind:Question ~choices:[] ~resolves:false "@ilias ?" } in
+  Alcotest.(check bool) "not marked" false (answers ~question:host_q.key [ unmarked; allow ]);
+  Alcotest.(check bool) "no question" false (answers ~question:host_q.key [ allow ])
+
 let test_visits () =
   let module V = Coalesce_agent.Visits in
   let task = Id.of_string_exn "abcd1234" in
@@ -2949,6 +2980,7 @@ let () =
           Alcotest.test_case "the table of notifications" `Quick test_dispatch;
           Alcotest.test_case "questions owed on others' tasks" `Quick test_answering;
           Alcotest.test_case "a visit's bounds" `Quick test_visits;
+          Alcotest.test_case "a permission's reply" `Quick test_permission_reply;
           Alcotest.test_case "one session per task" `Quick test_one_session;
           Alcotest.test_case "asked on another's task, a local host" `Quick test_host_answer_local;
           Alcotest.test_case "asked with others, a local host" `Quick test_host_answer_local_others;

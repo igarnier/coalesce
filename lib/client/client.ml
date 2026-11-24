@@ -271,7 +271,7 @@ let entries t p target = Result.map (List.map (fun (l : Entry.logged) -> l.entry
 
 let revision_of_json j = J.opt_field "revision" J.get_string j
 
-let post_with ?(headers = []) ?(choices = []) ?(resolve = false) t p target kind body =
+let post_with ?(headers = []) ?(choices = []) ?(resolve = false) t p target kind body decode =
   call t `POST ~headers
     ([ "projects"; p ] @ target_segments target @ [ "entries" ])
     ~body:
@@ -284,9 +284,18 @@ let post_with ?(headers = []) ?(choices = []) ?(resolve = false) t p target kind
                 (if choices = [] then None else "choices" @: list string choices);
                 (if resolve then "resolve" @: bool true else None);
               ]))
-    revision_of_json
+    decode
 
-let post ?choices ?resolve t p target kind body = post_with ?choices ?resolve t p target kind body
+let post ?choices ?resolve t p target kind body = post_with ?choices ?resolve t p target kind body revision_of_json
+
+(** A posted entry: its revision, and its key in its log. *)
+type posted = { revision : string option; entry : Entry.Key.t option }
+
+let posted_of_json j =
+  {
+    revision = revision_of_json j;
+    entry = J.opt_field "entry" (fun v -> J.of_result (Entry.Key.of_string (J.get_string v))) j;
+  }
 
 (** The agent host's own writes of entries (SPEC §5.1): a client of its
     own type, whose posts the server marks [via_host]. Its type keeps it
@@ -298,7 +307,7 @@ module As_host = struct
   let of_client client = { client }
 
   let post ?choices ?resolve h p target kind body =
-    post_with ~headers:[ ("x-coalesce-via", "host") ] ?choices ?resolve h.client p target kind body
+    post_with ~headers:[ ("x-coalesce-via", "host") ] ?choices ?resolve h.client p target kind body posted_of_json
 end
 
 let artifacts t p target =

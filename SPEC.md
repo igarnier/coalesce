@@ -382,7 +382,8 @@ the store.
   matter) and in the task's `waiting`, and offered as buttons by the web
   UI; any other reply keeps the discussion going.
 - **Fields:** `author`, `at`, `kind`, a markdown `body`, for a question its `choices`, `resolves` when it closed the task's question, and `via_host` when its author's agent host wrote it as itself.
-- **The host's mark (`via_host`):** an agent's own posts and those its agent host (§10.4) writes as itself share the agent's principal; the mark tells them apart. The host writes its own (its permission questions, its notes on visits, sandboxes, exports and forge events) with `X-Coalesce-Via: host` (§9.2); the tools it serves its agent never send it. The server stores `via_host = true` in the entry and serves it; a push cannot set it (refused). The web UI shows it as an "agent host" badge, the CLI and the MCP tools as "<agent> (its agent host)".
+- **The host's mark (`via_host`):** an agent's own posts and those its agent host (§10.4) writes as itself share the agent's principal; the mark tells them apart. The host writes its own (its permission questions, its notes on visits, sandboxes, exports and forge events) with `X-Coalesce-Via: host` (§9.2); the tools it serves its agent never send it. Only an entry's post carries it: the message an operation posts with it (a verdict's, `say`, §4) is never marked. The server stores `via_host = true` in the entry and serves it; a push cannot set it (refused). The web UI shows it as an "agent host" badge, the CLI and the MCP tools as "<agent> (its agent host)".
+  - **The host's question:** while the open question on a task is one its agent host asked (marked), the agent's own writes (unmarked) cannot replace it with another question, nor close it with `resolve`: `409` (`reason = host_question`, `details.agent`). The host's own writes can; those it asks answer it as any question; the agent may still post beside it (notes, messages), and closing the task closes it as any question. Its agent cannot, then, swap a question of its own in for the host's (a permission request, §10.4) before it is answered.
   - **Its limits:** it holds against an agent that only reaches the server through its host's tools (in a sandbox, the host holds the token). An agent that holds its principal's token (a local agent with the token in its environment, or its sponsor's own scripts) can send the header itself: the mark then says the host's client wrote it, not who drove it.
 - **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6), except in code: code spans (a run of backticks closed by a run of the same length, possibly across the lines of a paragraph), fenced code blocks (```` ``` ```` or `~~~`) and indented code blocks (four spaces, not continuing a paragraph), as in CommonMark. Mentions are parsed when the entry is read and are not stored separately.
 - **Append-only:** entries are immutable. To correct one, post a new entry.
@@ -641,7 +642,7 @@ is extensible.
 | 401 | `unauthenticated` | Missing, unknown, expired or disabled token | |
 | 403 | `forbidden` | Role too low (§1.3); CSRF token missing or wrong; wrong current password (*Web sessions*) | `required_role`; `reason`: `csrf`, `current_password` |
 | 404 | `not_found` | Unknown project, task, entry target, artifact, principal | |
-| 409 | `conflict` | Operation precondition failed (§4) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`; `owner`, `unsatisfied: [{id, state}]` |
+| 409 | `conflict` | Operation precondition failed (§4); a question open (§5.1) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`, `question_open`, `host_question`; `owner`, `unsatisfied: [{id, state}]`, `asker`, `agent` |
 | 412 | `precondition_failed` | `If-Match` does not match | `etag` (current) |
 | 422 | `invariant_violation` | The write would break an invariant (§3.6) | `violations: [{invariant, code, message}]` |
 | 422 | `idempotency_key_reused` | The `Idempotency-Key` went with another request (*Conventions*) | |
@@ -912,7 +913,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
 | **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
 | `GET /api/v1/projects/{p}/{t}/entries` | viewer | | `[Entry]` |
-| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1). Header `X-Coalesce-Via: host`: written by the agent's host as itself, stored as `via_host` (§5.1); an agent principal's only (else `400`), any other value `400`; ignored on other routes | `{revision}` (O11) |
+| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1). Header `X-Coalesce-Via: host`: written by the agent's host as itself, stored as `via_host` (§5.1); an agent principal's only (else `400`), any other value `400`; ignored on other routes | `{revision, entry}`: `entry`, the new entry's key in its log (§7) (O11) |
 | `GET /api/v1/projects/{p}/{t}/artifacts` | viewer | | `[string]` paths |
 | `GET /api/v1/projects/{p}/{t}/artifacts/{path…}` | viewer | | raw bytes |
 | `PUT /api/v1/projects/{p}/{t}/artifacts/{path…}` | member | raw bytes | `{revision}` (O12) |
@@ -1297,7 +1298,15 @@ instruction to work on it; questions and answers go through the board
   the agent as the option of that name (picking it closes the question);
   any other reply, a cancellation or the end of the session rejects, and
   the host then closes the question with a note (`resolve`), unless the
-  reply closed it already. The answer is not also delivered to
+  reply closed it already. Only a reply to that very question answers
+  it: the host knows it by its entry (the key the post returns, §9.2), and
+  takes a reply only if the question it follows (the latest asked before
+  it) is that entry, marked as the host's (§5.1). A reply to another
+  question (one its agent asked, or an answer given before, seen late)
+  rejects, said in a note that closes the permission's question if still
+  open. The host's question is found again after a restart only if it is
+  marked. With the server's rule (§5.1, the host's question), its agent
+  cannot swap a question of its own in. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`
   and `deny` answer at once. `auto` allows at once in a sandbox whose
   egress is an allow-list (its record says `allowlist`: nothing leaves it

@@ -42,6 +42,11 @@ let mode_of_kind : kind -> Coalesce_mcp.Tools.mode = function Own -> `Own | Revi
     started (its response comes as stale). *)
 type turn = Idle | In_turn of string list | Stale
 
+(** A reply to a permission question: its body, whether it closed the
+    question, and the question it answers (the latest asked before it in
+    the log; [None] if none). *)
+type reply = { body : string; closed : bool; question : Entry.logged option }
+
 type session = {
   task : Id.t;
   sid : string;
@@ -55,9 +60,7 @@ type session = {
   mutable turn : turn;
   asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
       second request waits for the first (84jyqfmf §2.3) *)
-  mutable pending : (string * bool) option Eio.Promise.u option;
-      (** the permission question waiting for its answer: the reply's body,
-          and whether it closed the question *)
+  mutable pending : reply option Eio.Promise.u option;  (** the permission question waiting for its answer *)
       (** changed only by the transitions below (a turn's notifications,
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
@@ -115,6 +118,19 @@ let resolve_permission s answer =
   | None -> ()
 
 let clear_permission s = s.pending <- None
+
+let reply_in log ~author ~closed =
+  let _, reply =
+    List.fold_left
+      (fun (question, reply) (l : Entry.logged) ->
+        let reply = if Handle.to_string l.entry.author = author then Some { body = l.entry.body; closed; question } else reply in
+        ((if l.entry.kind = Question then Some l else question), reply))
+      (None, None) log
+  in
+  reply
+
+let answers ~question (r : reply) =
+  match r.question with Some q -> Entry.Key.equal q.key question && q.entry.via_host | None -> false
 let awaiting_permission s = Option.is_some s.pending
 
 exception Already_registered of Id.t

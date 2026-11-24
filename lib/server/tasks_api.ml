@@ -37,12 +37,12 @@ let write_response t project store subject result =
              task = (if State.mem snap.state subject then Some (view snap subject) else None);
            })
 
-let revision_response t project result =
+let revision_response ?(extra = fun _ -> []) t project result =
   match result with
   | Error e -> error_response (store_error e)
   | Ok (pending, own) ->
       Publish.process t project (pending @ Option.to_list own);
-      json (J.obj J.[ "revision" @: (match own with Some (r : Store.revision) -> string r.commit | None -> `Null) ])
+      json (J.obj J.(("revision" @: (match own with Some (r : Store.revision) -> string r.commit | None -> `Null)) :: extra own))
 
 let if_match (req : request) =
   Option.map
@@ -218,7 +218,20 @@ let handle_log t (req : request) caller pid prefix tail =
         | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
         | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
       in
-      revision_response t p
+      (* The new entry's key in its log (SPEC §9.2): its file, among the
+         revision's paths. *)
+      let entry (own : Store.revision option) =
+        let dir = Layout.entries_dir target in
+        match own with
+        | Some r ->
+            List.find_map
+              (fun path -> if Filename.dirname path = dir then Entry.Key.of_filename (Filename.basename path) else None)
+              r.paths
+            |> Option.map (fun k -> J.("entry" @: string (Entry.Key.to_string k)))
+            |> Option.to_list
+        | None -> []
+      in
+      revision_response ~extra:entry t p
         (Store.post ~choices ~resolves ~via_host store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
   | `GET, [ "artifacts" ] ->
       let _, _, store = read () in

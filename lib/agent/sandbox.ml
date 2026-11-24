@@ -652,8 +652,8 @@ let set_field t (v : Task_view.t) value =
 
 let post_entry t target kind body =
   match t.poster with
-  | Some h -> C.As_host.post h t.config.project target kind body
-  | None -> C.post t.client t.config.project target kind body
+  | Some h -> Result.map ignore (C.As_host.post h t.config.project target kind body)
+  | None -> Result.map ignore (C.post t.client t.config.project target kind body)
 
 let note t task body =
   match post_entry t (Entry.Task task) Entry.Note body with
