@@ -276,6 +276,42 @@ let rejected store what ~expect result =
         ("push rejected" :: expect);
       Alcotest.(check (option string)) (what ^ ": branch unchanged") before (branch_head store)
 
+(* A question's identity (m734h6yy): the waiting names its entry; a task
+   file written before that (no waiting_entry) resolves to its question
+   when read; one naming another entry is refused. *)
+let test_waiting_entry () =
+  with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let target = Entry.Task (id "aaaaaaaa") in
+  let _ = ok (Store.post store ~actor:ilias ~now target Question "@bob which colour?") in
+  let _ = ok (Store.post store ~actor:ilias ~now:(Timestamp.of_string_exn "2026-11-11T12:00:01Z") target Note "Thinking.") in
+  let key_of kind = (List.find (fun (l : Entry.logged) -> l.entry.kind = kind) (Store.entries store target)).key in
+  let question = key_of Question and note = key_of Note in
+  let waiting_entry () = (Option.get (State.get (Store.snapshot store).state (id "aaaaaaaa")).waiting).entry in
+  Alcotest.(check string) "the waiting names its question" (Entry.Key.to_string question) (Entry.Key.to_string (waiting_entry ()));
+  let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
+  let file = Layout.task_file (id "aaaaaaaa") in
+  let printed = Task_file.print a in
+  let without_entry =
+    String.split_on_char '\n' printed |> List.filter (fun l -> not (String.starts_with ~prefix:"waiting_entry" l)) |> String.concat "\n"
+  in
+  Alcotest.(check bool) "printed with it" true (without_entry <> printed);
+  let repo = clone store in
+  (* A file written before waiting_entry: read with its question's. *)
+  let c = commit_on repo ~parent:(head store) [ (file, Some without_entry) ] in
+  (match push repo store c with Ok () -> () | Error e -> Alcotest.failf "an old file refused: %s" e);
+  let _ = Store.sync store in
+  Alcotest.(check string) "resolved to its question" (Entry.Key.to_string question) (Entry.Key.to_string (waiting_entry ()));
+  (* Naming an entry that is not its question: refused. *)
+  let naming_note =
+    String.concat "\n"
+      (List.map
+         (fun l -> if String.starts_with ~prefix:"waiting_entry" l then Printf.sprintf "waiting_entry = %S" (Entry.Key.to_string note) else l)
+         (String.split_on_char '\n' printed))
+  in
+  let c = commit_on repo ~parent:(head store) [ (file, Some naming_note) ] in
+  rejected store "a waiting naming a note" ~expect:[ "is no question of this task" ] (push repo store c)
+
 let test_push_hook () =
   with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
   let _ = create store "aaaaaaaa" "A" in
@@ -515,6 +551,7 @@ let () =
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
+          Alcotest.test_case "a question's identity" `Quick test_waiting_entry;
           Alcotest.test_case "leaving: the owner changed as by assign" `Quick test_leave_reassignment;
           Alcotest.test_case "one operation, one revision" `Quick test_one_revision;
           Alcotest.test_case "hook installation" `Quick test_hook_install;
