@@ -921,6 +921,28 @@ let test_random_ops () =
      cancelled task); make sure enough of them went through. *)
   if !total < 4000 then Alcotest.failf "too few accepted operations: %d" !total
 
+(* Untrusted text, made safe to show (n230e9a9): each class escaped,
+   ordinary text kept, invalid bytes shown. *)
+let test_shown () =
+  let module S = Shown in
+  let i s = S.to_string (S.inline s) and b s = S.to_string (S.block s) in
+  let check name expected got = Alcotest.(check string) name expected got in
+  check "plain, any script" "café 日本語 Ωμέγα" (i "café 日本語 Ωμέγα");
+  check "terminal escapes" "⟨U+001B⟩[2J⟨U+001B⟩]0;x⟨U+0007⟩" (i "\027[2J\027]0;x\007");
+  check "DEL and C1" "⟨U+007F⟩⟨U+009B⟩" (i "\127\194\155");
+  check "inline: newline and tab escaped" "a⟨U+000A⟩b⟨U+0009⟩c" (i "a\nb\tc");
+  check "block: newline and tab kept" "a\nb\tc" (b "a\nb\tc");
+  check "other line breaks" "⟨U+000D⟩⟨U+000B⟩⟨U+000C⟩⟨U+0085⟩⟨U+2028⟩⟨U+2029⟩" (b "\r\011\012\194\133\226\128\168\226\128\169");
+  check "bidi controls" "⟨U+202E⟩⟨U+2066⟩⟨U+200F⟩⟨U+061C⟩" (i "\226\128\174\226\129\166\226\128\143\216\156");
+  check "zero-width and joiners" "⟨U+200B⟩⟨U+200C⟩⟨U+200D⟩⟨U+2060⟩⟨U+FEFF⟩⟨U+00AD⟩" (i "\226\128\139\226\128\140\226\128\141\226\129\160\239\187\191\194\173");
+  check "variation selectors" "⟨U+FE0F⟩⟨U+E0100⟩" (i "\239\184\143\243\160\132\128");
+  check "tag characters" "⟨U+E0001⟩⟨U+E0041⟩⟨U+E007F⟩" (i "\243\160\128\129\243\160\129\129\243\160\129\191");
+  check "invalid bytes" "a⟨xFF⟩b⟨xC3⟩" (i "a\255b\195");
+  check "framed" "│ one\n│ --- forged\n│ " (S.to_string (S.framed "one\n--- forged\n"));
+  check "framed: no other break steps out" "│ a⟨U+2028⟩--- forged" (S.to_string (S.framed "a\226\128\168--- forged"));
+  Alcotest.(check bool) "escaped: tags" true (S.escaped (Uchar.of_int 0xE0041));
+  Alcotest.(check bool) "escaped: not a letter" false (S.escaped (Uchar.of_int 0x05D0))
+
 let () =
   Alcotest.run "coalesce.core"
     [
@@ -951,7 +973,8 @@ let () =
           Alcotest.test_case "internal transitions" `Quick test_events_internal;
           Alcotest.test_case "close and edit" `Quick test_events_close_edit;
           Alcotest.test_case "questions" `Quick test_questions;
-          Alcotest.test_case "mentions" `Quick test_mentions ] );
+          Alcotest.test_case "mentions" `Quick test_mentions;
+          Alcotest.test_case "untrusted text, shown" `Quick test_shown ] );
       ( "properties",
         [ Alcotest.test_case "cycle check = brute force" `Quick test_cycle_property;
           Alcotest.test_case "random operations" `Quick test_random_ops ] );

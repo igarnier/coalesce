@@ -159,9 +159,9 @@ let print_write c (r : Write_result.t) =
   if c.json then print_json (Write_result.to_json r)
   else
     match (r.revision, r.task) with
-    | None, Some v -> print_endline ("no change: " ^ Render.task_line v)
+    | None, Some v -> Render.out (Shown.( ^ ) (Shown.literal "no change: ") (Shown.( ^ ) (Render.task_line v) Render.nl))
     | None, None -> print_endline "no change"
-    | Some rev, Some v -> Printf.printf "%s %s\n" (String.sub rev 0 8) (Render.task_line v)
+    | Some rev, Some v -> Render.out (Shown.concat (Shown.literal " ") [ Shown.inline (String.sub rev 0 8); Shown.( ^ ) (Render.task_line v) Render.nl ])
     | Some rev, None -> Printf.printf "%s deleted\n" (String.sub rev 0 8)
 
 let print_revision c rev =

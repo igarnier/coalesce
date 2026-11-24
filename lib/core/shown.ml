@@ -1,0 +1,68 @@
+(* Untrusted text, made safe to show (n230e9a9). See shown.mli. *)
+
+type t = string
+
+(* Default_Ignorable_Code_Point (Unicode 15.1, DerivedCoreProperties). *)
+let default_ignorable =
+  [
+    (0x00AD, 0x00AD);
+    (0x034F, 0x034F);
+    (0x061C, 0x061C);
+    (0x115F, 0x1160);
+    (0x17B4, 0x17B5);
+    (0x180B, 0x180F);
+    (0x200B, 0x200F);
+    (0x202A, 0x202E);
+    (0x2060, 0x206F);
+    (0x3164, 0x3164);
+    (0xFE00, 0xFE0F);
+    (0xFEFF, 0xFEFF);
+    (0xFFA0, 0xFFA0);
+    (0xFFF0, 0xFFF8);
+    (0x1BCA0, 0x1BCA3);
+    (0x1D173, 0x1D17A);
+    (0xE0000, 0xE0FFF);
+  ]
+
+(* Line breaks other than newline, beyond the controls. *)
+let breaks = [ (0x2028, 0x2029) ]
+
+let in_ranges c = List.exists (fun (lo, hi) -> c >= lo && c <= hi)
+
+let escaped u =
+  let c = Uchar.to_int u in
+  c < 0x20 || c = 0x7F || (c >= 0x80 && c <= 0x9F) || in_ranges c default_ignorable || in_ranges c breaks
+
+let escape ~keep s =
+  let b = Buffer.create (String.length s) in
+  let rec go i =
+    if i < String.length s then begin
+      let d = String.get_utf_8_uchar s i in
+      let n = Uchar.utf_decode_length d in
+      if not (Uchar.utf_decode_is_valid d) then begin
+        Buffer.add_string b (Printf.sprintf "⟨x%02X⟩" (Char.code s.[i]));
+        go (i + 1)
+      end
+      else begin
+        let u = Uchar.utf_decode_uchar d in
+        let c = Uchar.to_int u in
+        if escaped u && not (keep c) then Buffer.add_string b (Printf.sprintf "⟨U+%04X⟩" c)
+        else Buffer.add_string b (String.sub s i n);
+        go (i + n)
+      end
+    end
+  in
+  go 0;
+  Buffer.contents b
+
+let inline s = escape ~keep:(fun _ -> false) s
+let block s = escape ~keep:(fun c -> c = 0x0A || c = 0x09) s
+
+let framed s =
+  String.split_on_char '\n' (block s) |> List.map (fun l -> "│ " ^ l) |> String.concat "\n"
+
+let literal s = s
+let ( ^ ) = Stdlib.( ^ )
+let concat = String.concat
+let empty = ""
+let to_string s = s

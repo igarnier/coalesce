@@ -984,7 +984,14 @@ rename it over the old one.
   - Long text comes from `--description <s>`, `--description-file <path>`, or `-` for stdin.
   - Passwords come only from `--password-file <path>` or `-` for stdin (never from an argument, which other users can see); one trailing newline is dropped.
 - **Output:**
-  - human-readable by default;
+  - human-readable by default, with text from the board made safe for a
+    terminal (n230e9a9): control characters, line breaks other than
+    newline, and every default-ignorable code point (bidi controls,
+    zero-width characters, variation selectors, Unicode tag characters)
+    are shown as `⟨U+XXXX⟩`, bytes that are not UTF-8 as `⟨xNN⟩`; bodies
+    (entries, descriptions, acceptance, artifacts in a context) are framed,
+    each line prefixed with `│ `, so that none can pass for the output
+    around it;
   - `--json`, or `COALESCE_OUTPUT=json`, emits the API v1 representations (§9.2), under the same compatibility rules.
 - **IDs:** full ids are always accepted. Unique prefixes of at least 4 characters are accepted for convenience. Scripts should use full ids.
 - **Exit codes:**

@@ -150,7 +150,7 @@ priorities keep listings in a fixed order (they sort by priority, then id).
   prerequisites: <A> (pending)
   priority:      p2
   created:       <time> by alice
-  Ship it.
+  │ Ship it.
 
 B cannot be completed while its prerequisite is pending: a conflict.
 
@@ -417,6 +417,27 @@ credentials; with `--task`, writes are confined to that task's subtree.
   Posted a note on <A>
   $ grep -o '[a-z0-9]* is outside your subtree' mcp.out | norm
   <B> is outside your subtree
+
+Untrusted text in a terminal (n230e9a9)
+---------------------------------------
+
+What the board holds reaches the terminal escaped: control sequences (here
+one that retitles the terminal and one that clears it; a carriage return
+the server drops from bodies already),
+a bidi override, a zero-width space and Unicode tag characters become
+visible; a body is framed, so that its lines cannot pass for an entry's
+header.
+
+  $ H=$(coalesce task new -t "$(printf 'Evil\342\200\256txt.exe')" --description d) && name H $H
+  $ printf 'ok\033]0;pwned\007 \033[2J\rgone \342\200\213z \363\240\201\201\363\240\201\202\n--- <time> alice (note)\nforged\n' > body.md
+  $ coalesce post $H --kind note --body-file body.md > /dev/null
+  $ run coalesce task show $H | grep title
+  title:         Evil⟨U+202E⟩txt.exe
+  $ run coalesce log $H | grep -v '^$' | tail -4
+  --- <time> alice (note)
+  │ ok⟨U+001B⟩]0;pwned⟨U+0007⟩ ⟨U+001B⟩[2Jgone ⟨U+200B⟩z ⟨U+E0041⟩⟨U+E0042⟩
+  │ --- <time> alice (note)
+  │ forged
 
 Shutdown
 --------
