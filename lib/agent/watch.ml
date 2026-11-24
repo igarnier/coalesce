@@ -141,8 +141,8 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
         Eio.Condition.broadcast kick
       in
       let base_env =
-        [ ("COALESCE_PROJECT", p); ("COALESCE_SERVER", Uri.to_string client.base) ]
-        @ match client.token with Some t -> [ ("COALESCE_TOKEN", t) ] | None -> []
+        [ ("COALESCE_PROJECT", p); ("COALESCE_SERVER", C.server client) ]
+        @ match C.token_for_child client with Some t -> [ ("COALESCE_TOKEN", t) ] | None -> []
       in
       let note id text =
         match retrying "recording an entry" (fun () -> C.post client p (Entry.Task id) Entry.Note text) with

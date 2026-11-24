@@ -358,7 +358,8 @@ let test_restart_catch_up () =
   with_server ~data (fun ~sw ~server ~token ~data:_ ->
       admin_token := Option.get token;
       let admin, bob_c = setup ~sw ~server ~token in
-      bob_token := Option.get bob_c.C.token;
+      ignore bob_c;
+      bob_token := snd (ok (C.create_token admin bob ~name:"restart" ()));
       a := create admin "A" ~owner:bob;
       ignore (create admin "B" ~deps:[ !a ]));
   (* While the server is down, bob completes A by pushing to the store. *)
@@ -1022,10 +1023,12 @@ let test_host_mark () =
       ignore (ok (C.post bob_c "demo" target Note "From bob."));
       (* Only an agent has a host. *)
       expect_api 400 (C.As_host.post (C.As_host.of_client admin) "demo" target Note "A human's host?");
+      (* A token of bob's own, for requests sent by hand. *)
+      let bob_tok = snd (ok (C.create_token admin bob ~name:"raw" ())) in
       let raw ?(meth = `POST) ?(headers = []) ?key path body =
         request ~sw ~meth
           ~headers:
-            ([ ("authorization", "Bearer " ^ Option.get bob_c.C.token); ("content-type", "application/json") ]
+            ([ ("authorization", "Bearer " ^ bob_tok); ("content-type", "application/json") ]
             @ headers
             @ match key with Some k -> [ ("idempotency-key", k) ] | None -> [])
           ~body (Printf.sprintf "%s/api/v1/projects/demo/%s" server path)
