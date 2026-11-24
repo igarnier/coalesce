@@ -448,6 +448,17 @@ has the title escaped.
   $ git --git-dir data/projects/demo/store.git log --format=%s | grep '^create: ' | grep Evil | sed 's/create: [a-z0-9]* /create: <H> /'
   create: <H> Evil⟨U+202E⟩txt.exe
 
+Errors too, on stderr: a command that fails on an argument that holds
+escapes says so without them (this one quoted already); and an
+artifact's name in `artifact ls` (here percent-encoded already).
+
+  $ run coalesce task show "$(printf 'zz\033[2J\342\200\256')"
+  coalesce: "zz\027[2J\226\128\174" is not a task id or a prefix of at least 4 characters
+  [2]
+  $ printf 'x' | coalesce artifact put $H "$(printf 'read\342\200\256me')" > /dev/null
+  $ run coalesce artifact ls $H
+  read%E2%80%AEme
+
 Shutdown
 --------
 

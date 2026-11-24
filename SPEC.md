@@ -994,7 +994,7 @@ rename it over the old one.
     around it; an artifact fetched to a terminal is escaped, to a pipe or a
     file written as it is;
   - `--json`, or `COALESCE_OUTPUT=json`, emits the API v1 representations (§9.2), under the same compatibility rules; the characters escaped above are written as `\u` escapes inside its strings (the same JSON value).
-  - The store's commit messages (read with `git log`) have titles and artifact paths escaped the same way.
+  - The store's commit messages (read with `git log`) have titles and artifact paths escaped the same way (from n230e9a9 on: earlier ones are as they were; history is not rewritten).
 - **IDs:** full ids are always accepted. Unique prefixes of at least 4 characters are accepted for convenience. Scripts should use full ids.
 - **Exit codes:**
 

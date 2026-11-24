@@ -8,6 +8,44 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
+(* ---------- The terminal (n230e9a9) ---------- *)
+
+(* What this program writes goes through Shown: [say] to stdout, [err] to
+   stderr, [raw_for_scripts] only for what a script reads as it is (a
+   token, a file to a pipe). The standard printers are shadowed below by
+   uncallable stubs, so that a print of a string from the board, or from
+   outside, does not compile. *)
+let say t = Stdlib.print_string (Shown.to_string t)
+let err t = Stdlib.prerr_string (Shown.to_string t)
+let raw_for_scripts s = Stdlib.print_string s
+let lit = Shown.literal
+let esc = Shown.inline
+let nl = lit "\n"
+let line parts = say (Shown.concat Shown.empty (parts @ [ nl ]))
+let eline parts = err (Shown.concat Shown.empty (parts @ [ nl ]))
+
+type use_say = Use_say_err_or_raw_for_scripts
+
+let print_string (_ : use_say) = ()
+let print_endline (_ : use_say) = ()
+let print_newline (_ : use_say) = ()
+let prerr_string (_ : use_say) = ()
+let prerr_endline (_ : use_say) = ()
+
+module Printf = struct
+  include Stdlib.Printf
+
+  let printf (_ : use_say) = ()
+  let eprintf (_ : use_say) = ()
+end
+
+module Format = struct
+  include Stdlib.Format
+
+  let printf (_ : use_say) = ()
+  let eprintf (_ : use_say) = ()
+end
+
 (* ---------- Errors and exit codes ---------- *)
 
 exception Exit_with of int
@@ -15,7 +53,7 @@ exception Exit_with of int
 let die code fmt =
   Printf.ksprintf
     (fun s ->
-      prerr_endline ("coalesce: " ^ s);
+      eline [ lit "coalesce: "; esc s ];
       raise (Exit_with code))
     fmt
 
@@ -49,7 +87,7 @@ let ok = function
   | Ok x -> x
   | Error e ->
       let summary = Format.asprintf "coalesce: %a" C.pp_error e in
-      prerr_endline summary;
+      eline [ esc summary ];
       (* Details already quoted in the summary line add nothing. *)
       let contains line =
         let line = String.trim line in
@@ -57,7 +95,7 @@ let ok = function
         let rec go i = i + n <= m && (String.sub summary i n = line || go (i + 1)) in
         go 0
       in
-      List.iter (fun l -> if not (contains l) then prerr_endline l) (error_details e);
+      List.iter (fun l -> if not (contains l) then eline [ esc l ]) (error_details e);
       raise (Exit_with (exit_code e))
 
 let run f =
@@ -65,10 +103,10 @@ let run f =
   | () -> 0
   | exception Exit_with n -> n
   | exception Failure m ->
-      prerr_endline ("coalesce: " ^ m);
+      eline [ lit "coalesce: "; esc m ];
       1
   | exception Sys_error m ->
-      prerr_endline ("coalesce: " ^ m);
+      eline [ lit "coalesce: "; esc m ];
       1
 
 (* ---------- Common options ---------- *)
@@ -104,13 +142,9 @@ let project c =
   | None -> usage "no project selected: use --project, COALESCE_PROJECT or `coalesce login --project`"
 
 (* Scripts pipe it to terminals too: escaped (Shown.json), the same JSON. *)
-let print_json j = print_endline (Shown.json (J.to_pretty_string j))
+let print_json j = line [ lit (Shown.json (J.to_pretty_string j)) ]
 
-(* A line of text that holds what came from the board or from outside
-   (names, URLs, titles, problems): through Shown, as Render does. *)
-let say parts = Render.out (Shown.concat Shown.empty (parts @ [ Shown.literal "\n" ]))
-let lit = Shown.literal
-let esc = Shown.inline
+
 
 let read_text = function
   | "-" -> In_channel.input_all stdin
@@ -167,13 +201,13 @@ let print_write c (r : Write_result.t) =
   else
     match (r.revision, r.task) with
     | None, Some v -> Render.out (Shown.( ^ ) (Shown.literal "no change: ") (Shown.( ^ ) (Render.task_line v) Render.nl))
-    | None, None -> print_endline "no change"
+    | None, None -> line [ lit "no change" ]
     | Some rev, Some v -> Render.out (Shown.concat (Shown.literal " ") [ Shown.inline (String.sub rev 0 8); Shown.( ^ ) (Render.task_line v) Render.nl ])
-    | Some rev, None -> Printf.printf "%s deleted\n" (String.sub rev 0 8)
+    | Some rev, None -> line [ lit (Printf.sprintf "%s deleted" (String.sub rev 0 8)) ]
 
 let print_revision c rev =
   if c.json then print_json (J.obj J.[ "revision" @: (match rev with Some r -> string r | None -> `Null) ])
-  else print_endline (match rev with Some r -> String.sub r 0 8 | None -> "no change")
+  else line [ lit (match rev with Some r -> String.sub r 0 8 | None -> "no change") ]
 
 (* A log target: a task, or the word "project" (never a valid id). *)
 let target_arg ?(pos = 0) () =
@@ -200,7 +234,7 @@ let login =
          let p = ok (C.whoami client) in
          Option.iter (fun pid -> ignore (ok (C.project client pid))) c.conf.project;
          Conf.save { server = Some server; token = Some token; project = c.conf.project };
-         Printf.printf "logged in to %s as %s; saved to %s\n" server (Handle.to_string p.handle) (Conf.path ()))
+         line [ lit "logged in to "; esc server; lit (" as " ^ Handle.to_string p.handle ^ "; saved to "); esc (Conf.path ()) ])
 
 let whoami =
   cmd "whoami" ~doc:"Show the authenticated principal."
@@ -210,7 +244,7 @@ let whoami =
          let p = ok (C.whoami client) in
          if c.json then print_json (Principal.to_json p)
          else
-           say
+           line
              [
                lit
                  (Printf.sprintf "%s (%s%s) " (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
@@ -234,7 +268,7 @@ let project_cmds =
                     J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json p.role ])
                   l)
            else
-             List.iter (fun (p : C.project_entry) -> say [ lit (Printf.sprintf "%-20s %-8s " p.id (Role.to_string p.role)); esc p.name ]) l)
+             List.iter (fun (p : C.project_entry) -> line [ lit (Printf.sprintf "%-20s %-8s " p.id (Role.to_string p.role)); esc p.name ]) l)
   in
   let create =
     cmd "create" ~doc:"Create a project (server admins)."
@@ -244,7 +278,7 @@ let project_cmds =
        run @@ fun () ->
        with_client c (fun client ->
            let p = ok (C.create_project client ~id:pid ~name) in
-           Printf.printf "created project %s\n" p.id)
+           line [ lit "created project "; esc p.id ])
   in
   let show =
     cmd "show" ~doc:"Show the current project."
@@ -257,7 +291,7 @@ let project_cmds =
            let p = ok (C.project ~warnings client (project c)) in
            if c.json then print_json (Project_info.to_json p)
            else begin
-             say
+             line
                [
                  lit (p.id ^ " (");
                  esc p.name;
@@ -265,20 +299,20 @@ let project_cmds =
                ];
              Option.iter
                (fun (r : Project_info.repository) ->
-                 say [ lit "repository: "; esc r.url; lit " ("; esc r.kind; lit "), branch "; esc r.branch ])
+                 line [ lit "repository: "; esc r.url; lit " ("; esc r.kind; lit "), branch "; esc r.branch ])
                p.repository;
              if p.reviewers <> [] then
-               Printf.printf "reviewers: %s\n" (String.concat ", " (List.map Handle.to_string p.reviewers));
+               line [ lit ("reviewers: " ^ String.concat ", " (List.map Handle.to_string p.reviewers)) ];
              if p.problems <> [] then begin
-               print_endline "The store is read-only until these problems are fixed:";
-               List.iter (fun s -> say [ lit "  "; esc s ]) p.problems
+               line [ lit "The store is read-only until these problems are fixed:" ];
+               List.iter (fun s -> line [ lit "  "; esc s ]) p.problems
              end;
              if warnings then
                match p.warnings with
-               | [] -> print_endline "no warnings"
+               | [] -> line [ lit "no warnings" ]
                | l ->
-                   print_endline "Warnings (allowed, worth a look):";
-                   List.iter (fun s -> say [ lit "  "; esc s ]) l
+                   line [ lit "Warnings (allowed, worth a look):" ];
+                   List.iter (fun s -> line [ lit "  "; esc s ]) l
            end)
   in
   let set =
@@ -326,9 +360,9 @@ let project_cmds =
                if c.json then print_json (Project_info.to_json p)
                else (
                  (match p.repository with
-                 | Some r -> say [ lit (p.id ^ ": repository "); esc r.url; lit ", branch "; esc r.branch ]
-                 | None -> Printf.printf "%s: no repository\n" p.id);
-                 Printf.printf "reviewers: %s\n"
+                 | Some r -> line [ lit (p.id ^ ": repository "); esc r.url; lit ", branch "; esc r.branch ]
+                 | None -> line [ esc p.id; lit ": no repository" ]);
+                 Printf.ksprintf (fun s -> line [ lit s ]) "reviewers: %s"
                    (match p.reviewers with [] -> "none" | l -> String.concat ", " (List.map Handle.to_string l))))
              !last)
   in
@@ -350,7 +384,7 @@ let member_cmds =
        with_client c (fun client ->
            let l = ok (C.members client (project c)) in
            if c.json then print_json (J.list Member.to_json l)
-           else List.iter (fun (m : Member.t) -> Printf.printf "%-20s %s\n" (Handle.to_string m.handle) (Role.to_string m.role)) l)
+           else List.iter (fun (m : Member.t) -> line [ lit (Printf.sprintf "%-20s %s" (Handle.to_string m.handle) (Role.to_string m.role)) ]) l)
   in
   let set =
     cmd "set" ~doc:"Add a member or change their role (project admins)."
@@ -393,7 +427,7 @@ let principal_cmds =
                    | Some x -> Printf.sprintf " [offline since %s]" (Timestamp.to_string x.last_seen)
                    | None -> ""
                  in
-                 say
+                 line
                    [
                      lit (Printf.sprintf "%-20s %-6s " (Handle.to_string p.handle) (Principal.kind_to_string p.kind));
                      esc p.display_name;
@@ -416,7 +450,7 @@ let principal_cmds =
            let p =
             ok (C.add_principal client ~handle:(parse_handle h) ~kind ?display_name:name ?sponsor:(Option.map parse_handle sponsor) ?profile ())
            in
-           Printf.printf "added %s\n" (Handle.to_string p.handle))
+           line [ lit ("added " ^ Handle.to_string p.handle) ])
   in
   let set =
     cmd "set"
@@ -449,7 +483,7 @@ let principal_cmds =
        with_client c (fun client ->
            let h = parse_handle h in
            let show (p : Principal.t) =
-             say
+             line
                [
                  lit (Handle.to_string p.handle ^ ": ");
                  (match p.profile with Some x -> Shown.( ^ ) (lit "profile ") (esc x) | None -> lit "no profile");
@@ -485,8 +519,8 @@ let principal_cmds =
              (fun d ->
                let p, l, unsponsored = ok (C.set_disabled ?reassign_to:(Option.map parse_handle reassign_to) client h d) in
                if not c.json then begin
-                 List.iter (fun l -> prerr_endline ("left: " ^ V1.Principal.describe_left l)) l;
-                 Option.iter prerr_endline (V1.Principal.describe_unsponsored unsponsored)
+                 List.iter (fun l -> eline [ lit "left: "; esc (V1.Principal.describe_left l) ]) l;
+                 Option.iter (fun m -> eline [ esc m ]) (V1.Principal.describe_unsponsored unsponsored)
                end;
                left := l;
                last := Some p)
@@ -510,7 +544,7 @@ let principal_cmds =
 
 let profile_cmds =
   let show_profile (p : Profile.t) =
-    let row k v = say [ lit (Printf.sprintf "%-14s" (k ^ ":")); esc v ] in
+    let row k v = line [ lit (Printf.sprintf "%-14s" (k ^ ":")); esc v ] in
     row "name" p.name;
     row "runtime" (Profile.runtime_to_string p.runtime);
     row "agent" p.agent;
@@ -531,7 +565,7 @@ let profile_cmds =
            else
              List.iter
                (fun (p : Profile.t) ->
-                 say
+                 line
                    [
                      esc (Printf.sprintf "%-20s %-8s %-8s permissions %s" p.name (Profile.runtime_to_string p.runtime) p.agent p.permissions);
                    ])
@@ -583,7 +617,7 @@ let token_cmds =
            else
              List.iter
                (fun (t : Token_info.t) ->
-                 say
+                 line
                    [
                      lit (Printf.sprintf "%s  %s  " t.id (Timestamp.to_string t.created_at));
                      esc t.name;
@@ -597,7 +631,7 @@ let token_cmds =
        run @@ fun () ->
        with_client c (fun client ->
            let tid, secret = ok (C.create_token client (who client h) ?name ()) in
-           if c.json then print_json (J.obj J.[ "id" @: string tid; "token" @: string secret ]) else print_endline secret)
+           if c.json then print_json (J.obj J.[ "id" @: string tid; "token" @: string secret ]) else raw_for_scripts (secret ^ "\n"))
   in
   let revoke =
     cmd "revoke" ~doc:"Revoke an API token."
@@ -672,7 +706,7 @@ let task_new =
          in
          let r = ok (C.create_task client p create) in
          if c.json then print_write c r
-         else match r.task with Some v -> print_endline (Id.to_string v.task.id) | None -> ())
+         else match r.task with Some v -> line [ lit (Id.to_string v.task.id) ] | None -> ())
 
 let task_show =
   cmd "show" ~doc:"Show a task."
@@ -755,7 +789,7 @@ let waiting =
                  | Some w -> (Handle.to_string w.by, Timestamp.to_string w.since, w.turn = Task.By)
                  | None -> ("?", "", false)
                in
-               say
+               line
                  [
                    lit
                      (Printf.sprintf "%s  %-12s question by %-10s %s%s  " (Id.to_string v.task.id) p by since
@@ -953,10 +987,13 @@ let artifact_cmds =
        with_client c (fun client ->
            let p = project c in
            let l = ok (C.artifacts client p (resolve_target client p t)) in
-           if c.json then print_json (J.list J.string l) else List.iter print_endline l)
+           if c.json then print_json (J.list J.string l) else List.iter (fun path -> line [ esc path ]) l)
   in
   let get =
-    cmd "get" ~doc:"Print an artifact (or save it with -o)."
+    cmd "get"
+      ~doc:
+        "Print an artifact (or save it with -o). To a terminal, control and invisible characters are shown as \
+         ⟨U+XXXX⟩; to a pipe or a file (-o), the file is written as it is."
     @@ let+ c = common and+ t = target_arg () and+ path = path_t
        and+ out = Arg.(value & opt (some string) None & info [ "o"; "output" ] ~docv:"FILE") in
        run @@ fun () ->
@@ -966,7 +1003,7 @@ let artifact_cmds =
            match out with
            | Some f -> Out_channel.with_open_bin f (fun oc -> Out_channel.output_string oc content)
            (* The file itself to a pipe or a file; to a terminal, escaped. *)
-           | None -> if Unix.isatty Unix.stdout then Render.out (Shown.block content) else print_string content)
+           | None -> if Unix.isatty Unix.stdout then say (Shown.block content) else raw_for_scripts content)
   in
   let put =
     cmd "put" ~doc:"Create or replace an artifact from FILE ($(b,-) or nothing: stdin)."
@@ -1010,7 +1047,7 @@ let inbox_cmds =
        let which = match (ids, all) with [], true -> `All | _ :: _, false -> `Ids ids | _ -> usage "give notification ids or --all" in
        with_client c (fun client ->
            let n = ok (C.ack client which) in
-           if c.json then print_json (J.obj J.[ "acked" @: int n ]) else Printf.printf "%d acknowledged\n" n)
+           if c.json then print_json (J.obj J.[ "acked" @: int n ]) else line [ lit (Printf.sprintf "%d acknowledged" n) ])
   in
   Cmd.group ~default:inbox_list (Cmd.info "inbox" ~doc:"List your notifications (and acknowledge them).") [ ack ]
 
@@ -1411,7 +1448,8 @@ let agent_cmds =
        Eio_main.run @@ fun env ->
        Eio.Switch.run @@ fun sw ->
        let clock = Eio.Stdenv.clock env in
-       let log m = prerr_endline ("coalesce: " ^ m) in
+       (* The host's log: it carries what agents and the board say. *)
+       let log m = eline [ lit "coalesce: "; Shown.block m ] in
        let config =
          {
            Coalesce_agent.Attach.base = Uri.of_string control;
@@ -1445,7 +1483,7 @@ let agent_cmds =
                `Stopped (A.prompt acp ~session prompt)
              with A.Rpc_error { message; _ } -> `Failed message
            in
-           print_newline ();
+           say nl;
            let status_code = function
              | `Assoc [ ("exitCode", `Int n) ] -> n
              | `Assoc [ ("signal", `Int n) ] -> 128 + n
@@ -1507,7 +1545,7 @@ let admin_cmds =
          password;
        let secret = Coalesce_server.Http_server.admin_init ~data ~handle ~display_name:name in
        Option.iter (Coalesce_server.Http_server.admin_set_password ~data ~handle) password;
-       print_endline secret
+       raw_for_scripts (secret ^ "\n")
   in
   let password =
     cmd "password"
@@ -1533,12 +1571,12 @@ let admin_cmds =
        (* The warnings too (W1–W4, without the registry: membership and known
           principals are the server's): said, not failing. *)
        List.iter
-         (fun w -> say [ lit "warning: "; esc (Format.asprintf "%a" Validate.pp_warning w) ])
+         (fun w -> line [ lit "warning: "; esc (Format.asprintf "%a" Validate.pp_warning w) ])
          (Validate.warnings snap.state);
        match Coalesce_store.Store.problems snap with
-       | [] -> print_endline "ok"
+       | [] -> line [ lit "ok" ]
        | ps ->
-           List.iter (fun p -> say [ esc p ]) ps;
+           List.iter (fun p -> line [ esc p ]) ps;
            raise (Exit_with 5)
   in
   let pre_receive =
@@ -1558,8 +1596,10 @@ let admin_cmds =
        match Coalesce_store.Store.check_push git ~branch updates with
        | [] -> ()
        | reasons ->
-           prerr_endline "coalesce: push rejected (SPEC §8.4):";
-           List.iter (fun r -> prerr_endline ("  " ^ r)) reasons;
+           (* To the terminal of whoever pushed: what the pushed files hold
+              (names, contents) escaped. *)
+           eline [ lit "coalesce: push rejected (SPEC §8.4):" ];
+           List.iter (fun r -> eline [ lit "  "; esc r ]) reasons;
            raise (Exit_with 5)
   in
   Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; password; validate; pre_receive ]
@@ -1672,7 +1712,7 @@ let operations =
            | Via other -> "via " ^ other
            | Withheld why -> "withheld: " ^ why
          in
-         Printf.printf "%s\t%s\n" name how)
+         line [ lit (name ^ "\t" ^ how) ])
        (Operations.to_list surface);
      0
 
@@ -1719,6 +1759,6 @@ let () =
   (match Operations.check surface with
   | [] -> ()
   | l ->
-      prerr_endline ("coalesce: inconsistent CLI surface: " ^ String.concat "; " l);
+      eline [ lit ("coalesce: inconsistent CLI surface: " ^ String.concat "; " l) ];
       exit 125);
   exit (Cmd.eval' ~argv:(hoist_common Sys.argv) main)
