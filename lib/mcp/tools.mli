@@ -33,10 +33,30 @@ type config = {
     verdict, or its reply). *)
 type mode = [ `Own | `Review | `Answer ]
 
+(** A tool as offered: made only by the wrapper, which applies the
+    session's limits, checks the tool's declared access before its body
+    runs (a write's targets in the session's scope; the project's root only
+    without a scope), and puts every error through Shown. So a tool added
+    later cannot skip any of them: a raw [Mcp.tool] cannot be offered. *)
+module Tool : sig
+  type t
+
+  val name : t -> string
+
+  (** What it was declared to do: read only; write targets checked against
+      the scope; or write outside the scope, for this reason (a verdict on
+      another's task, the project's own log). *)
+  val access : t -> [ `Read | `Writes | `Writes_outside of string ]
+end
+
+(** Which tools each mode offers: in a review or an answer session, the
+    reads, and only these writes. *)
+val visit_writes : mode -> string list
+
 (** Every operation of the API (Operations), each offered by tools,
     reached through another, or withheld with the reason: the toolset's
     surface, checked complete by {!Coalesce_api.Operations.check}. *)
-val surface : ?limits:Limits.t -> config -> Mcp.tool list Coalesce_api.Operations.offer Coalesce_api.Operations.t
+val surface : ?limits:Limits.t -> config -> Tool.t list Coalesce_api.Operations.offer Coalesce_api.Operations.t
 
 (** The server of these tools for one session, with its instructions (a
     task mentioned to a person is a link to its page; a decision that is

@@ -39,5 +39,5 @@ let () =
       Printf.printf "| `%s` | %s | %s | %s |\n" name (cell c)
         (cell (column w ~offered:(fun (o : Coalesce_web.Surface.offer) -> o.where)))
         (cell
-           (column m ~offered:(fun l -> String.concat ", " (List.map (fun (t : Coalesce_mcp.Mcp.tool) -> "`" ^ t.name ^ "`") l)))))
+           (column m ~offered:(fun l -> String.concat ", " (List.map (fun t -> "`" ^ Coalesce_mcp.Tools.Tool.name t ^ "`") l)))))
     web

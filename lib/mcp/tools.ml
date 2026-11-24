@@ -65,7 +65,22 @@ let strings args k =
 
 (* ---------- Tasks and the scope ---------- *)
 
-let resolve cfg s = api ("task " ^ s) (C.resolve cfg.client cfg.project s)
+(* A call's resolutions, kept for the call (its fiber): the wrapper
+   resolves a write's targets, and the body the same ids again, at no
+   second request. *)
+let resolutions : (string, Id.t) Hashtbl.t Eio.Fiber.key = Eio.Fiber.create_key ()
+
+let resolve cfg s =
+  let lookup () = api ("task " ^ s) (C.resolve cfg.client cfg.project s) in
+  match Eio.Fiber.get resolutions with
+  | None -> lookup ()
+  | Some h -> (
+      match Hashtbl.find_opt h s with
+      | Some id -> id
+      | None ->
+          let id = lookup () in
+          Hashtbl.replace h s id;
+          id)
 
 (** The task named by argument [k], or else the scope task. *)
 let task_arg cfg args k =
@@ -90,6 +105,25 @@ let writable cfg task =
   if not (in_scope cfg task) then
     refuse "%s is outside your subtree (%s): you may only change tasks there" (Id.to_string task)
       (match cfg.scope with Some r -> Id.to_string r | None -> "")
+
+(* ---------- Access: what a tool may change, declared ---------- *)
+
+(** What a write changes: a task, or the project's root (a task created
+    without a parent). *)
+type target = Task of Id.t | Project_root
+
+(** A tool's access, declared when it is made (the wrapper checks it, so
+    a tool cannot forget): it reads only; it writes these targets, each in
+    the session's scope (the project's root only without a scope); or it
+    writes outside the scope, for the reason given. *)
+type access = Read | Writes of (Yojson.Safe.t -> target list) | Writes_outside of string
+
+let check_target cfg = function
+  | Task t -> writable cfg t
+  | Project_root -> (
+      match cfg.scope with
+      | Some r -> refuse "a task at the project's root is outside your subtree (%s): give a parent in it" (Id.to_string r)
+      | None -> ())
 
 (* ---------- Rendering ---------- *)
 
@@ -209,64 +243,104 @@ let max_artifact = 1024 * 1024
     before the prefix too, only for sessions that still know them. *)
 let host_field k = Task.Host.is_key k || List.mem_assoc k Task.Host.legacy
 
-(** What a review session may use (SPEC §10.4, Reviews): read, say, and give
-    its verdict; nothing that changes the task it reviews. *)
-let review_tools = [ "context"; "list"; "get_artifact"; "list_artifacts"; "project_log"; "post"; "review" ]
-
-(** What an answer session may use (SPEC §10.4, Questions on others'
-    tasks): read and say; not even a verdict. *)
-let answer_tools = List.filter (fun n -> n <> "review") review_tools
+(* The writes a visit may make, besides every read: a review session (SPEC
+   §10.4, Reviews) says and gives its verdict, nothing that changes the
+   task it reviews; an answer session (Questions on others' tasks) says,
+   not even a verdict. *)
+let visit_writes = function `Own -> [] | `Review -> [ "post"; "review" ] | `Answer -> [ "post" ]
 
 (** Whose session the tools serve: its own task's, a review's, or an
     answer's on another's task. *)
 type mode = [ `Own | `Review | `Answer ]
 
-(* The tools that read only; every other one is a write (Limits). *)
-let reads = [ "context"; "get_artifact"; "list_artifacts"; "list"; "project_log" ]
-
 (* An artifact's content, as put_artifact reads it: what it is charged
    for too (one reading, so that the charge follows the argument). *)
 let artifact_content args = match args with `Assoc l -> (match List.assoc_opt "content" l with Some (`String s) -> Some s | _ -> None) | _ -> None
 
-(* What a call costs against the session's limits (hyvyfy85): a write,
-   a task created, the bytes of an artifact. *)
-let cost name args =
-  let writes = if List.mem name reads then 0 else 1 in
+(* What a call costs against the session's limits (hyvyfy85): a write
+   (any tool but a reader, by its declared access), a task created, the
+   bytes of an artifact. *)
+let cost name access args =
+  let writes = match access with Read -> 0 | Writes _ | Writes_outside _ -> 1 in
   let subtasks = if name = "create_subtask" || name = "create_task" then 1 else 0 in
   let bytes =
     if name = "put_artifact" then Option.fold ~none:0 ~some:String.length (artifact_content args) else 0
   in
   (writes, subtasks, bytes)
 
-let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
-  let tool name description ?required props call =
-    (* Past the session's limits, refused before anything is done. *)
-    let call args =
-      match limits with
-      | None -> call args
+(* A tool, made only by [wrap] (abstract): so every tool offered gets, by
+   construction, the session's limits, its declared access checked before
+   its body runs, and every error through Shown. A raw Mcp.tool cannot be
+   offered (w32dh5ga). *)
+module Tool : sig
+  type t
+
+  val wrap :
+    ?limits:Limits.t ->
+    config ->
+    string ->
+    string ->
+    ?required:string list ->
+    access:access ->
+    (string * Yojson.Safe.t) list ->
+    (Yojson.Safe.t -> Mcp.result) ->
+    t
+
+  val name : t -> string
+  val access : t -> [ `Read | `Writes | `Writes_outside of string ]
+  val to_mcp : t -> Mcp.tool
+end = struct
+  type t = { tool : Mcp.tool; access : access }
+
+  let wrap ?limits cfg name description ?required ~access props call =
+    let run args =
+      (* Past the session's limits, refused before anything is done. *)
+      (match limits with
+      | None -> ()
       | Some l -> (
-          let writes, subtasks, bytes = cost name args in
-          match Limits.charge l ~writes ~subtasks ~bytes with Ok () -> call args | Error m -> raise (Refused m))
+          let writes, subtasks, bytes = cost name access args in
+          match Limits.charge l ~writes ~subtasks ~bytes with Ok () -> () | Error m -> raise (Refused m)));
+      (* Its targets in the scope, before its body runs; each id resolved
+         once for the call. *)
+      Eio.Fiber.with_binding resolutions (Hashtbl.create 4) @@ fun () ->
+      (match access with Writes targets -> List.iter (check_target cfg) (targets args) | Read | Writes_outside _ -> ());
+      call args
     in
     {
-      Mcp.name;
-      description;
-      input_schema = schema ?required props;
-      (* Every error through Shown: a refusal (the program's words, which
-         may quote a server's, over lines), and any other exception, whose
-         message may echo the board (a handle, a path, a value). *)
-      call =
-        (fun args ->
-          match call args with
-          | r -> r
-          | exception Refused m -> Mcp.error (S.block m)
-          | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-          | exception e -> Mcp.error (S.( ^ ) (S.literal "internal error: ") (S.block (Printexc.to_string e))));
+      access;
+      tool =
+        {
+          Mcp.name;
+          description;
+          input_schema = schema ?required props;
+          (* Every error through Shown: a refusal (the program's words,
+             which may quote a server's, over lines), and any other
+             exception, whose message may echo the board (a handle, a path,
+             a value). *)
+          call =
+            (fun args ->
+              match run args with
+              | r -> r
+              | exception Refused m -> Mcp.error (S.block m)
+              | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+              | exception e -> Mcp.error (S.( ^ ) (S.literal "internal error: ") (S.block (Printexc.to_string e))));
+        };
     }
-  in
+
+  let name t = t.tool.name
+  let access t = match t.access with Read -> `Read | Writes _ -> `Writes | Writes_outside why -> `Writes_outside why
+  let to_mcp t = t.tool
+end
+
+(* A task argument as a target: given, or else the session's task. *)
+let target_arg cfg k args = [ Task (task_arg cfg args k) ]
+let target_req cfg k args = [ Task (resolve cfg (str args k)) ]
+
+let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
+  let tool name description ?required ~access props call = Tool.wrap ?limits cfg name description ?required ~access props call in
   let p = cfg.project in
   let context_tool =
-    tool "context"
+    tool "context" ~access:(Read)
       "Everything about a task: description, acceptance criteria, enclosing tasks, prerequisites, subtasks, the whole \
        log (including handoffs and answers) and the artifacts. Read it before working on a task."
       [ task_prop ]
@@ -275,7 +349,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         Mcp.ok (render_context cfg (api "context" (C.context ~inline:true cfg.client p t))))
   in
   let post_tool =
-    tool "post"
+    tool "post" ~access:(Writes (target_arg cfg "task"))
       "Append an entry to a task's log. note: progress and findings. decision: a choice that constrains later work, \
        with its reasons. message: something people should see now (it notifies them) but that needs no answer. \
        handoff: before stopping without finishing, a summary readable on its own (State, Next steps, Pitfalls). To \
@@ -288,7 +362,6 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         let kind =
           match str args "kind" with
           | "note" -> Entry.Note
@@ -301,7 +374,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         (ok_program "Posted a %s on %s." (Entry.kind_to_string kind) (id t)))
   in
   let ask_tool =
-    tool "ask"
+    tool "ask" ~access:(Writes (target_arg cfg "task"))
       "Ask a question that needs an answer before you can go on (information, a choice, a confirmation). It goes to \
        your sponsor, or to the people you mention. After asking, end your turn: you will be resumed with the answer. \
        Offer choices when the answer is one of a few options."
@@ -314,7 +387,6 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         let mentions = strings args "mention" in
         let body =
           match mentions with [] -> str args "body" | l -> String.concat " " (List.map (fun h -> "@" ^ h) l) ^ "\n\n" ^ str args "body"
@@ -334,7 +406,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
              (id t) on))
   in
   let resolve_tool =
-    tool "resolve"
+    tool "resolve" ~access:(Writes (target_arg cfg "task"))
       "Close the open question on a task, once you have what you need: replies otherwise keep it open (a reply may \
        be a question back to you; answer it with post, kind message). The question's asker, those it waits on, and \
        the task's owner can close it. Picking one of its choices closes it already."
@@ -342,12 +414,11 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       [ ("body", prop "Markdown: what was settled, in a sentence or two (posted as a decision)"); task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         ignore (api "resolve" (C.post ~resolve:true cfg.client p (Entry.Task t) Entry.Decision (str args "body")));
         (ok_program "Closed the question on %s." (id t)))
   in
   let create_subtask_tool =
-    tool "create_subtask"
+    tool "create_subtask" ~access:(Writes (target_arg cfg "parent"))
       "Create a task under one of yours (default: your task), owned by you. Use it to structure large work; order \
        subtasks with depends_on."
       ~required:[ "title"; "description" ]
@@ -360,7 +431,6 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       ]
       (fun args ->
         let parent = task_arg cfg args "parent" in
-        writable cfg parent;
         let depends_on = Id.Set.of_list (List.map (resolve cfg) (strings args "depends_on")) in
         let c =
           Op.create ~id:(Id.of_string_exn "00000000") ~title:(str args "title") ~description:(str args "description")
@@ -372,7 +442,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         | None -> Mcp.ok (S.literal "Created."))
   in
   let create_task_tool =
-    tool "create_task"
+    tool "create_task" ~access:(Writes (fun args -> match str_opt args "parent" with Some s -> [ Task (resolve cfg s) ] | None -> [ Project_root ]))
       "Create a task, owned by you: at the project's root (no parent), or under a task (parent). With a task of \
        your own (a session's), only in its subtree: use create_subtask there."
       ~required:[ "title"; "description" ]
@@ -385,11 +455,6 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       ]
       (fun args ->
         let parent = Option.map (resolve cfg) (str_opt args "parent") in
-        (match (parent, cfg.scope) with
-        | Some t, _ -> writable cfg t
-        | None, Some r ->
-            refuse "a task at the project's root is outside your subtree (%s): give a parent in it" (Id.to_string r)
-        | None, None -> ());
         let depends_on = Id.Set.of_list (List.map (resolve cfg) (strings args "depends_on")) in
         let c =
           Op.create ~id:(Id.of_string_exn "00000000") ~title:(str args "title") ~description:(str args "description")
@@ -408,7 +473,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         | None -> Mcp.ok (S.literal "Created."))
   in
   let claim_tool =
-    tool "claim"
+    tool "claim" ~access:(Writes (target_arg cfg "task"))
       "Take a task and start it (default: your task): it becomes yours and in progress. A task with subtasks has no \
        status of its own (it follows its subtasks): it becomes yours, and you claim its subtasks to start them. \
        Refused when someone else has it in progress. On your own task in review, it withdraws it from review (its \
@@ -416,7 +481,6 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       [ task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         let v = api "task" (C.task cfg.client p t) in
         if v.leaf && v.task.status = Task.In_review && Handle.equal v.task.owner (api "whoami" (C.whoami cfg.client)).handle then begin
           (* Withdrawn from review (O5): to change it, then submit again. *)
@@ -437,13 +501,12 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         end)
   in
   let complete_tool =
-    tool "complete"
+    tool "complete" ~access:(Writes (target_arg cfg "task"))
       "Mark a task of yours done (default: your task), once its acceptance criteria hold. A task with unfinished \
        prerequisites needs force and a reason."
       [ task_prop; ("force", prop ~kind:"boolean" "Complete despite unfinished prerequisites"); ("reason", prop "Why, when forcing") ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         let force = Option.value (bool_opt args "force") ~default:false in
         (match C.task cfg.client p t with
         | Ok v when v.task.status = Task.In_review && not (Task.approved v.task) ->
@@ -466,7 +529,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         | _ -> (ok_program "%s is done." (id t)))
   in
   let review_tool =
-    tool "review"
+    tool "review" ~access:(Writes_outside "a verdict on a task one reviews, anywhere in the project (the server checks that the caller is its reviewer)")
       "Give your verdict on a task you review, once its owner submitted it (in review): approve it, or request \
        changes saying what and why. Any task of the project you are a reviewer of, not only below yours."
       ~required:[ "task"; "verdict" ]
@@ -490,7 +553,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         (ok_program "%s %s." (link cfg t) (if approve then "is approved by you" else "goes back to its owner with your changes")))
   in
   let edit_tool =
-    tool "edit"
+    tool "edit" ~access:(Writes (target_arg cfg "task"))
       "Change fields of a task in your subtree (default: your task). Only the fields given change."
       [
         task_prop;
@@ -507,7 +570,6 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         let priority =
           Option.map
             (fun s -> match Task.priority_of_string s with Ok p -> p | Error e -> refuse "%s" e)
@@ -581,29 +643,27 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         (ok_program "Edited %s." (id t)))
   in
   let add_dependency_tool =
-    tool "add_dependency"
+    tool "add_dependency" ~access:(Writes (target_req cfg "dependent"))
       "Make a task in your subtree wait for another task (anywhere in the project) to be done."
       ~required:[ "dependent"; "prerequisite" ]
       [ ("dependent", prop "The task that waits (id or prefix)"); ("prerequisite", prop "The task to finish first (id or prefix)") ]
       (fun args ->
         let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
-        writable cfg dependent;
         ignore (api "add dependency" (C.dep_add cfg.client p ~dependent ~prereq));
         (ok_program "%s now waits for %s." (id dependent) (id prereq)))
   in
   let remove_dependency_tool =
-    tool "remove_dependency"
+    tool "remove_dependency" ~access:(Writes (target_req cfg "dependent"))
       "Stop a task in your subtree from waiting for another task: the reverse of add_dependency."
       ~required:[ "dependent"; "prerequisite" ]
       [ ("dependent", prop "The task that waits (id or prefix)"); ("prerequisite", prop "The task it waits for (id or prefix)") ]
       (fun args ->
         let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
-        writable cfg dependent;
         ignore (api "remove dependency" (C.dep_rm cfg.client p ~dependent ~prereq));
         (ok_program "%s no longer waits for %s." (id dependent) (id prereq)))
   in
   let put_artifact_tool =
-    tool "put_artifact"
+    tool "put_artifact" ~access:(Writes (target_arg cfg "task"))
       "Attach a text file to a task in your subtree (default: your task), or replace it: a report, a design note, a \
        diagram source. People see it on the task page. Code belongs in your git worktree instead."
       ~required:[ "path"; "content" ]
@@ -614,7 +674,6 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         let path = str args "path" and content = match artifact_content args with Some s -> s | None -> refuse "argument content is required" in
         if String.length content > max_artifact then refuse "content: at most %d bytes" max_artifact;
         ignore (api "put_artifact" (C.put_artifact cfg.client p (Entry.Task t) path content));
@@ -623,7 +682,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
              [ S.literal "Attached "; S.inline path; S.literal (Printf.sprintf " to %s (%d bytes)." (id t) (String.length content)) ]))
   in
   let get_artifact_tool =
-    tool "get_artifact"
+    tool "get_artifact" ~access:(Read)
       "Read a file attached to a task (default: your task), anywhere in the project. Invisible and control characters \
        (other than newlines and tabs) are shown as ⟨U+XXXX⟩: they are not in the stored file, which is unchanged."
       ~required:[ "path" ]
@@ -639,7 +698,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
             (S.concat S.empty [ S.inline (str args "path"); S.literal (Printf.sprintf " is a binary file (%d bytes): not shown" (String.length content)) ]))
   in
   let list_artifacts_tool =
-    tool "list_artifacts"
+    tool "list_artifacts" ~access:(Read)
       "List the files attached to a task (default: your task)."
       [ task_prop ]
       (fun args ->
@@ -649,7 +708,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         | l -> Mcp.ok (S.concat (S.literal "\n") (List.map S.inline l)))
   in
   let list_tool =
-    tool "list"
+    tool "list" ~access:(Read)
       "List tasks, sorted by priority: by default those below your task. One line each: id, status, title, owner."
       [
         ("under", prop "Only tasks below this one (id or prefix); default: your task, or the whole project");
@@ -661,56 +720,51 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
         Mcp.ok (match l with [] -> S.literal "No tasks." | l -> S.concat (S.literal "\n") (List.map (task_line cfg) l)))
   in
   let release_tool =
-    tool "release"
+    tool "release" ~access:(Writes (target_arg cfg "task"))
       "Give back a task you took and cannot finish (default: your task): it becomes todo again, for someone else. Post \
        a handoff first, saying what you found."
       [ task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         ignore (api "release" (C.release cfg.client p t));
         (ok_program "%s is given back (todo)." (link cfg t)))
   in
   let cancel_tool =
-    tool "cancel"
+    tool "cancel" ~access:(Writes (target_req cfg "task"))
       "Cancel a task below yours that turned out unnecessary (e.g. a subtask you created), with the reason. Not your \
        own task: release it, or complete it, instead."
       ~required:[ "task"; "reason" ]
       [ ("task", prop "The task to cancel (id or prefix)"); ("reason", prop "Why it is not needed") ]
       (fun args ->
         let t = resolve cfg (str args "task") in
-        writable cfg t;
         if Option.fold ~none:false ~some:(Id.equal t) cfg.scope then
           refuse "%s is your own task: release it, or complete it, instead" (id t);
         ignore (api "cancel" (C.cancel cfg.client p t ~reason:(str args "reason")));
         (ok_program "%s is cancelled." (link cfg t)))
   in
   let move_tool =
-    tool "move"
+    tool "move" ~access:(Writes (fun args -> target_req cfg "task" args @ target_req cfg "parent" args))
       "Move a task below yours, with its subtasks, under another task of your subtree."
       ~required:[ "task"; "parent" ]
       [ ("task", prop "The task to move (id or prefix)"); ("parent", prop "Its new parent (id or prefix)") ]
       (fun args ->
         let t = resolve cfg (str args "task") and parent = resolve cfg (str args "parent") in
-        writable cfg t;
-        writable cfg parent;
         if Option.fold ~none:false ~some:(Id.equal t) cfg.scope then refuse "%s is your own task: it stays where it is" (id t);
         ignore (api "move" (C.move cfg.client p t (Some parent)));
         (ok_program "%s is now under %s." (link cfg t) (link cfg parent)))
   in
   let remove_artifact_tool =
-    tool "remove_artifact"
+    tool "remove_artifact" ~access:(Writes (target_arg cfg "task"))
       "Remove a file attached to a task in your subtree (default: your task)."
       ~required:[ "path" ]
       [ ("path", prop "File name, as list_artifacts gives it"); task_prop ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        writable cfg t;
         ignore (api "remove_artifact" (C.remove_artifact cfg.client p (Entry.Task t) (str args "path")));
         Mcp.ok (S.concat S.empty [ S.literal "Removed "; S.inline (str args "path"); S.literal (Printf.sprintf " from %s." (id t)) ]))
   in
   let project_log_tool =
-    tool "project_log"
+    tool "project_log" ~access:(Read)
       "Read the project's own log (entries about the whole project, not one task): the latest first."
       [ ("limit", prop ~kind:"integer" "How many entries (default 20, at most 100)") ]
       (fun args ->
@@ -734,7 +788,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
                    l)))
   in
   let post_to_project_tool =
-    tool "post_to_project"
+    tool "post_to_project" ~access:(Writes_outside "the project's own log, for what concerns the whole project")
       "Append an entry to the project's own log, for what concerns the whole project rather than one task (e.g. \
        announcing an edit to a file others work on). note, decision or message (which notifies the project's members)."
       ~required:[ "kind"; "body" ]
@@ -807,12 +861,16 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
     presence_read = Withheld "the host's own business";
   }
 
-(** The tools, in the order of the operations; for a review session, only
-    {!review_tools}; for an answer session, only {!answer_tools}. *)
+(** The tools, in the order of the operations; for a review or an answer
+    session, the reads and that visit's writes only ({!visit_writes}). *)
 let tools ?(mode : mode = `Own) ?limits cfg =
-  List.filter
-    (fun (t : Mcp.tool) ->
-      match mode with `Own -> true | `Review -> List.mem t.name review_tools | `Answer -> List.mem t.name answer_tools)
+  List.filter_map
+    (fun (t : Tool.t) ->
+      let name = Tool.name t in
+      match mode with
+      | `Own -> Some (Tool.to_mcp t)
+      | (`Review | `Answer) as m ->
+          if Tool.access t = `Read || List.mem name (visit_writes m) then Some (Tool.to_mcp t) else None)
     (List.concat (Operations.offered (surface ?limits cfg)))
 
 (** What the client tells its model about these tools (MCP server

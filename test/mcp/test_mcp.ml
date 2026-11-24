@@ -159,6 +159,55 @@ let create c ?parent ?owner title =
 (* The tools added with the operation list (24k5vpe0): move, cancel,
    release, the rest of edit, remove_artifact, the project's log. And the
    surface: each Via names an offered operation, each Withheld a reason. *)
+(* The wrapper's guarantees, from the surface (w32dh5ga): every tool that
+   writes in the scope, given a task outside it, is refused before its
+   body runs, and changes nothing; a visit offers the reads and its own
+   writes only; a read is not charged as a write. *)
+let test_tool_access () =
+  with_server @@ fun ~admin ~bob:bob_c ->
+  let root = create admin "Build the shed" ~owner:bob in
+  let outside = create admin "Mow the lawn" ~owner:bob in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = ignore } in
+  let surface = List.concat (Operations.offered (Tools.surface cfg)) in
+  let writes = List.filter_map (fun t -> if Tools.Tool.access t = `Writes then Some (Tools.Tool.name t) else None) surface in
+  Alcotest.(check bool) "writes declared" true (List.length writes >= 15);
+  let server = Tools.server cfg in
+  let o = Id.to_string outside in
+  (* Every argument a target may come from, outside the scope; the others
+     filled as the tools require them. *)
+  let args =
+    Printf.sprintf
+      {|{"task":"%s","parent":"%s","dependent":"%s","prerequisite":"%s","kind":"note","body":"b","title":"t","description":"d","path":"x.md","content":"x","reason":"r"}|}
+      o o o o
+  in
+  let log () = List.length (ok (C.entries admin "demo" (Entry.Task outside))) and before = ok (C.task admin "demo" outside) in
+  let n = log () in
+  List.iter
+    (fun name ->
+      let tool = List.find (fun (t : Mcp.tool) -> t.name = name) (Mcp.tools server) in
+      let r = tool.call (Yojson.Safe.from_string args) in
+      if not (r.is_error && contains r.text "outside your subtree") then Alcotest.failf "%s: not refused (%s)" name r.text)
+    writes;
+  Alcotest.(check int) "nothing posted" n (log ());
+  Alcotest.(check bool) "nothing changed" true ((ok (C.task admin "demo" outside)).task = before.task);
+  (* A visit: the reads, and its own writes only. *)
+  List.iter
+    (fun mode ->
+      List.iter
+        (fun (t : Mcp.tool) ->
+          let access = Tools.Tool.access (List.find (fun x -> Tools.Tool.name x = t.name) surface) in
+          if not (access = `Read || List.mem t.name (Tools.visit_writes mode)) then Alcotest.failf "%s offered to a visit" t.name)
+        (Mcp.tools (Tools.server ~mode cfg)))
+    [ `Review; `Answer ];
+  (* A read is not charged as a write: with every write spent, reads still
+     answer. *)
+  let limits = Coalesce_mcp.Limits.create ~now:(fun () -> 0.) () in
+  let rec spend () = match Coalesce_mcp.Limits.charge limits ~writes:1 ~subtasks:0 ~bytes:0 with Ok () -> spend () | Error _ -> () in
+  spend ();
+  let limited = Tools.server ~limits cfg in
+  let read = (List.find (fun (t : Mcp.tool) -> t.name = "context") (Mcp.tools limited)).call (`Assoc []) in
+  Alcotest.(check bool) "a read, with no write left" false read.is_error
+
 let test_more_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Build the shed" ~owner:bob in
@@ -475,5 +524,6 @@ let () =
         [
           Alcotest.test_case "toolset and scope" `Quick test_tools;
           Alcotest.test_case "move, cancel, release, edit, artifacts, the project log" `Quick test_more_tools;
+          Alcotest.test_case "the wrapper: access, visits, reads" `Quick test_tool_access;
         ] );
     ]
