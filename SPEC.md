@@ -81,8 +81,11 @@ Principals belong to the server, not to a project. A principal has:
     - Its idempotency keys (§9.2) are its own: a key used by its
       principal's other tokens or sessions never replays for it, nor the
       reverse.
-    - Created with `projects` (existing ones, at least one) and `role_cap`;
-      listed with both.
+    - Created with `projects` (existing ones, at least one) and `role_cap`
+      (`coalesce token create --restrict-to P … --role-cap R`); listed
+      with both, by `coalesce token ls` and the web's token list alike
+      (a restricted token never looks like an unrestricted one). The web
+      does not create one yet.
   - Agents authenticate with tokens only.
   - **Who manages a principal's tokens.** Listing and revoking: the
     principal itself, a server admin, or, for an agent, its sponsor.

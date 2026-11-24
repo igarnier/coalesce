@@ -1410,7 +1410,16 @@ let test_principals () =
           json 201 p
     | Api.PUT, [ "projects"; "demo"; "members"; _ ], _ -> json 200 {|{"handle":"bot","role":"member"}|}
     | Api.GET, [ "principals"; _; "tokens" ], _ ->
-        json 200 ("[" ^ String.concat "," (List.map (fun id -> Printf.sprintf {|{"id":"%s","name":"","created_at":"2026-11-21T10:00:00Z"}|} id) !tokens) ^ "]")
+        (* t1 restricted (wq8n4gkc): its restriction is listed with it. *)
+        json 200
+          ("["
+          ^ String.concat ","
+              (List.map
+                 (fun id ->
+                   Printf.sprintf {|{"id":"%s","name":"","created_at":"2026-11-21T10:00:00Z"%s}|} id
+                     (if id = "t1" then {|,"projects":["demo"],"role_cap":"member"|} else ""))
+                 !tokens)
+          ^ "]")
     | Api.POST, [ "principals"; _; "tokens" ], _ ->
         tokens := !tokens @ [ "t1" ];
         json 201 {|{"id":"t1","token":"SECRET-1"}|}
@@ -1461,6 +1470,7 @@ let test_principals () =
   Alcotest.(check int) "shown once" 1 (count page "SECRET-1");
   Alcotest.(check int) "as a config" 1 (count page "class=\"config\">server = ");
   Alcotest.(check int) "listed by id" 1 (count page "<code>t1</code>");
+  Alcotest.(check int) "with its restriction" 1 (count page "restricted to projects demo, at most member");
   h.log <- [];
   msg (Principals.Copy cfg);
   Alcotest.check strings "copied" [ "copy " ^ cfg ] (log h);

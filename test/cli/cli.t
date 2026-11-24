@@ -399,6 +399,13 @@ A revoked token is rejected.
   coalesce: invalid or expired token
   [6]
 
+A restricted token (SPEC §1.2): listed with its restriction; it sees its
+project only.
+
+  $ coalesce token create --for bob --name scoped --restrict-to demo --role-cap viewer > scoped.token
+  $ coalesce token ls --for bob | grep -c 'restricted to projects demo, at most viewer'
+  1
+
 MCP
 ---
 

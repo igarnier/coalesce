@@ -384,7 +384,8 @@ let tokens_box m (p : V1.Principal.t) =
                      Dom.txt_span ~a:[ Dom.class_ "muted" ]
                        (" created " ^ Common.time tk.created_at
                        ^ (match tk.expires_at with Some e -> ", expires " ^ Common.time e | None -> "")
-                       ^ match tk.issued_by with Some h -> ", issued by " ^ Handle.to_string h | None -> ", issuer unknown");
+                       ^ (match tk.issued_by with Some h -> ", issued by " ^ Handle.to_string h | None -> ", issuer unknown")
+                       ^ match V1.Token_info.restriction tk with Some r -> ", " ^ r | None -> "");
                      Dom.text " ";
                      button ~cls:"link revoke" ~disabled:m.busy "Revoke" (Revoke (h, tk.id));
                    ])

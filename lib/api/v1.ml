@@ -899,6 +899,18 @@ module Token_info = struct
       projects = J.opt_field "projects" (J.get_list J.get_string) j;
       role_cap = J.opt_field "role_cap" Role.of_json j;
     }
+
+  (* Its restriction, said (wq8n4gkc): where tokens are listed (the CLI,
+     the web), so that a restricted and an unrestricted token never look
+     alike. [None]: unrestricted. *)
+  let restriction t =
+    match (t.projects, t.role_cap) with
+    | None, None -> None
+    | ps, cap ->
+        Some
+          ("restricted to "
+          ^ (match ps with Some l -> "projects " ^ String.concat ", " l | None -> "every project")
+          ^ match cap with Some r -> ", at most " ^ Role.to_string r | None -> "")
 end
 
 (* ---------- Context bundle (§5.3) ---------- *)

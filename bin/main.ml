@@ -635,15 +635,34 @@ let token_cmds =
                      esc t.name;
                      lit (match t.expires_at with Some e -> " (expires " ^ Timestamp.to_string e ^ ")" | None -> "");
                      lit (match t.issued_by with Some h -> ", issued by " ^ Handle.to_string h | None -> ", issuer unknown");
+                     (* Its restriction (wq8n4gkc): a restricted and an
+                        unrestricted token are never shown alike. *)
+                     esc (match Token_info.restriction t with Some r -> ", " ^ r | None -> "");
                    ])
                l)
   in
   let create =
     cmd "create" ~doc:"Create an API token; it is printed once."
-    @@ let+ c = common and+ h = for_ and+ name = Arg.(value & opt (some string) None & info [ "name" ] ~docv:"NAME") in
+    @@ let+ c = common
+       and+ h = for_
+       and+ name = Arg.(value & opt (some string) None & info [ "name" ] ~docv:"NAME")
+       and+ projects =
+         Arg.(
+           value & opt_all string []
+           & info [ "restrict-to" ] ~docv:"PROJECT"
+               ~doc:
+                 "Restrict the token to this project (repeatable): elsewhere it sees nothing, and at server level it \
+                  does only what an agent host needs (SPEC §1.2).")
+       and+ role_cap =
+         Arg.(
+           value
+           & opt (some (enum [ ("viewer", Role.Viewer); ("member", Role.Member); ("admin", Role.Admin) ])) None
+           & info [ "role-cap" ] ~docv:"ROLE" ~doc:"Its role in a project at most (a restricted token too).")
+       in
        run @@ fun () ->
        with_client c (fun client ->
-           let tid, secret = ok (C.create_token client (who client h) ?name ()) in
+           let projects = match projects with [] -> None | l -> Some l in
+           let tid, secret = ok (C.create_token client (who client h) ?name ?projects ?role_cap ()) in
            if c.json then print_json (J.obj J.[ "id" @: string tid; "token" @: string secret ]) else raw_for_scripts (secret ^ "\n"))
   in
   let revoke =
