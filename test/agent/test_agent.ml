@@ -2666,6 +2666,51 @@ let test_attach_close () =
   Alcotest.(check bool) "receive told" true (Eio.Time.with_timeout_exn clock 1. (fun () -> A.receive link) = None);
   match Eio.Promise.await relay with Ok () -> () | Error e -> raise e
 
+(* Back-pressure on the relay (hyvyfy85): an agent's messages queued for
+   the reader are bounded in bytes; past the bound the host reads, and so
+   acknowledges, nothing more until the reader takes one. *)
+let test_attach_back_pressure () =
+  let env = env () in
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let acks = ref 0 in
+  let relay_ws, set_relay_ws = Eio.Promise.create () in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let flow, _ = Eio.Net.accept ~sw socket in
+      let ws = Option.get (W.accept flow ~respond:(fun _ _ -> Ok ())) in
+      W.send_text ws {|{"hello":{"channel":"c1","lastHostSeq":0}}|};
+      Eio.Promise.resolve set_relay_ws ws;
+      (* A flood: ten messages of about 1000 bytes each. *)
+      let pad = String.make 950 'x' in
+      for seq = 1 to 10 do
+        W.send_text ws (Printf.sprintf {|{"seq":%d,"msg":{"jsonrpc":"2.0","method":"session/update","params":{"pad":"%s"}}}|} seq pad)
+      done;
+      let rec read () =
+        match W.receive ws with
+        | Ok (W.Text t) ->
+            (match Yojson.Safe.from_string t with `Assoc l when List.mem_assoc "ack" l -> incr acks | _ -> ());
+            read ()
+        | Ok _ -> read ()
+        | Error _ -> `Stop_daemon
+      in
+      read ());
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 1 } in
+  let link = match A.connect ~max_queued:3200 ~sw ~net ~clock config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  ignore (Eio.Promise.await relay_ws);
+  Eio.Time.sleep clock 0.5;
+  Alcotest.(check int) "three queued, then nothing read" 3 !acks;
+  ignore (A.receive link);
+  Eio.Time.sleep clock 0.3;
+  Alcotest.(check int) "one taken, one more read" 4 !acks;
+  for _ = 1 to 9 do ignore (Eio.Time.with_timeout_exn clock 2. (fun () -> A.receive link)) done;
+  Eio.Time.sleep clock 0.3;
+  Alcotest.(check int) "all read once taken" 10 !acks;
+  A.close link
+
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the
    relay's duplicate is not delivered twice, our unconfirmed frame is sent
@@ -3174,7 +3219,8 @@ let () =
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
-      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals ]);
+      ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

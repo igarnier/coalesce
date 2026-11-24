@@ -334,7 +334,8 @@ let start ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
        lock for the writes after it. *)
     Eio.Mutex.use_ro write_lock (fun () -> Eio.Flow.copy_string line to_child)
   in
-  let r = Eio.Buf_read.of_flow from_child ~max_size:(64 * 1024 * 1024) in
+  (* A line at most (hyvyfy85), as a message over the relay. *)
+  let r = Eio.Buf_read.of_flow from_child ~max_size:Websocket.default_max_message in
   let rec receive () =
     match Eio.Buf_read.line r with
     | exception End_of_file ->

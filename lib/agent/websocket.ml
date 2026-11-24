@@ -71,7 +71,11 @@ exception Closed
 
 (** A WebSocket over an upgraded connection: [reader] for what comes in,
     [write] for what goes out. *)
-let make ?(max_message = 64 * 1024 * 1024) role ~reader ~write =
+(* A message's size at most (hyvyfy85): the tools take an artifact of at
+   most 1 MiB; the agent's own messages are far smaller. *)
+let default_max_message = 16 * 1024 * 1024
+
+let make ?(max_message = default_max_message) role ~reader ~write =
   {
     role;
     write;
@@ -192,7 +196,7 @@ let connect ?max_message flow ~host ~resource ~headers =
       @ [ "\r\n" ])
   in
   Eio.Flow.copy_string request flow;
-  let r = Eio.Buf_read.of_flow flow ~max_size:(64 * 1024 * 1024) in
+  let r = Eio.Buf_read.of_flow flow ~max_size:default_max_message in
   let status_line = Eio.Buf_read.line r in
   let status =
     match String.split_on_char ' ' status_line with _ :: code :: _ -> int_of_string_opt code | _ -> None

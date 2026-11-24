@@ -1374,10 +1374,10 @@ instruction to work on it; questions and answers go through the board
 
   | Input | Where | Bound |
   |---|---|---|
-  | Permission requests in flight | host (ACP), per session | 4; past it, answered `cancelled` at once (not allowed) |
+  | Permission requests in flight | host (ACP), per session the agent names, and per connection | 4 a session, 32 a connection; past either, answered `cancelled` at once (not allowed) |
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once |
-  | Messages from the relay, queued | host | none yet |
-  | One message on the wire | host (WebSocket, ACP stdio) | 64 MiB |
+  | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) |
+  | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB |
   | `session/update` notifications | host | none yet (not requests: not counted above) |
   | The session's transcript, in memory | host | none yet (saved: its last 256 KiB) |
   | Review sessions started per round | host | none yet (answers: 3 per question) |

@@ -46,7 +46,10 @@ type t = {
   unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello confirms them. *)
   mutable channel : string option;
   mutable last_seq : int;  (** The highest seq received. *)
-  incoming : json option Eio.Stream.t;
+  incoming : (json option * int) Eio.Stream.t;  (** with each message's size, in bytes *)
+  mutable queued : int;  (** bytes of the messages in [incoming] *)
+  max_queued : int;
+  room : Eio.Condition.t;  (** [queued] went down *)
   ending : ending Eio.Promise.t * ending Eio.Promise.u;
 }
 
@@ -70,7 +73,7 @@ let channel t = t.channel
 let finish t e =
   if not (Eio.Promise.is_resolved (fst t.ending)) then (
     Eio.Promise.resolve (snd t.ending) e;
-    Eio.Stream.add t.incoming None;
+    Eio.Stream.add t.incoming (None, 0);
     Option.iter (fun ws -> Websocket.close ws) t.ws;
     t.ws <- None;
     (* The connection itself, at once: a peer that ignores the close frame
@@ -101,7 +104,24 @@ let send t (msg : json) =
 
 (** The next message from the agent; [None] once the channel has ended
     (see {!ending}). *)
-let receive t = Eio.Stream.take t.incoming
+let receive t =
+  let m, n = Eio.Stream.take t.incoming in
+  t.queued <- t.queued - n;
+  Eio.Condition.broadcast t.room;
+  m
+
+(* Bytes of the agent's messages held for the reader at most (hyvyfy85):
+   past it, the pump waits, reading nothing more from the relay, which
+   keeps what it has not had acknowledged. One message is always let in,
+   whatever its size. *)
+let default_max_queued = 64 * 1024 * 1024
+
+let enqueue t m n =
+  while t.queued > 0 && t.queued + n > t.max_queued do
+    Eio.Condition.await_no_mutex t.room
+  done;
+  t.queued <- t.queued + n;
+  Eio.Stream.add t.incoming (Some m, n)
 
 (* The hello: the relay has our frames up to [last_host]; send the rest
    again, in order, before anything new. *)
@@ -155,7 +175,10 @@ let pump ?(on_hello = ignore) t ws =
             | None, Some (`Int seq), _ ->
                 if seq > t.last_seq then (
                   t.last_seq <- seq;
-                  Option.iter (fun m -> Eio.Stream.add t.incoming (Some m)) (member "msg" frame);
+                  (* Acknowledged once queued: while the queue is full, the
+                     relay keeps it (no keep-alive to miss: the relay sends
+                     no pings). *)
+                  Option.iter (fun m -> enqueue t m (String.length text)) (member "msg" frame);
                   Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
                       write t (Yojson.Safe.to_string (`Assoc [ ("ack", `Int seq) ]))));
                 loop ()
@@ -256,7 +279,7 @@ let run t ~first =
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds. The connection is kept, and
     reopened, until the channel ends or [sw] does. *)
-let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ~sw ~net ~clock config =
+let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ?(max_queued = default_max_queued) ~sw ~net ~clock config =
   (* The scheme says how: http, or https (TLS, its certificate checked);
      nothing else, and never the token in clear for an https URL
      (84jyqfmf §6). *)
@@ -284,6 +307,9 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       channel = None;
       last_seq = 0;
       incoming = Eio.Stream.create max_int;
+      queued = 0;
+      max_queued;
+      room = Eio.Condition.create ();
       ending = Eio.Promise.create ();
     }
   and connect () =
