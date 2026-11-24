@@ -125,7 +125,7 @@ type t = {
       (** with sandboxes, after each turn: export and push the work of the
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
-  visits : Visits.t;  (** reviews and answers on others' tasks: their bounds (Visits) *)
+  visit_end : Visit_end.t;  (** reviews and answers on others' tasks: their ends and bounds (Visit_end) *)
   feedback : (Id.t, string) Hashtbl.t;
       (** review feedback for a task's session (SPEC §10.4, Pull requests),
           delivered as a prompt once the session is live *)
@@ -272,79 +272,6 @@ let after_turn t s what f =
   | Eio.Cancel.Cancelled _ as e -> raise e
   | e -> t.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string s.task) what (Printexc.to_string e))
 
-(* ---------- Visits: reviews and answers on others' tasks ---------- *)
-
-(* The host says a visit ended without what it owed: an answer turned back
-   to its asker by a message (one of those asked replying passes the turn:
-   the asker is told, and it no longer waits on this agent); a review, a
-   note. Whether the post succeeded: only then is it given up for good. *)
-let say_given_up ?(local = false) t (o : Visits.owed) =
-  let me = Handle.to_string t.me.handle in
-  (* Bounded by the host itself (Visits.max_said): said enough, it is
-     handled (logged), whatever the turn does after. *)
-  if not (Visits.may_say t.visits o) then begin
-    t.log (Printf.sprintf "%s: already said %d times, not again" (Id.to_string (Visits.task_of o)) Visits.max_said);
-    Visits.gave_up t.visits o;
-    true
-  end
-  else
-  let posted =
-    match o with
-    | Reply { task; asker; _ } ->
-        let why =
-          (* [local]: a host without sandboxes, which does not answer in
-             someone's checkout. *)
-          if local then "answers questions on others' tasks only in a sandbox, which this host does not run"
-          else "could not answer this question"
-        in
-        errors t "turn the question back"
-          (C.post t.client t.config.project (Entry.Task task) Message
-             (Printf.sprintf "(The agent host of %s, speaking for it.) %s %s: the question is back with you, @%s." me me why
-                (Handle.to_string asker)))
-    | Verdict { task; _ } ->
-        errors t "note"
-          (C.post t.client t.config.project (Entry.Task task) Note
-             (Printf.sprintf
-                "(The agent host of %s.) **No verdict** from %s this round: its review session ended without one. It is asked again next round."
-                me me))
-  in
-  match posted with
-  | Some _ ->
-      Visits.said t.visits o;
-      Visits.gave_up t.visits o;
-      t.log (Printf.sprintf "%s: the visit ended without what it owed, said" (Id.to_string (Visits.task_of o)));
-      true
-  | None -> false
-
-(* A visit's turn ended with [o] still owed: one more prompt, or the end
-   (said; if saying it failed, not given up: looked at again later).
-   [true] to end the session. *)
-let unfinished_visit t s (v : Task_view.t) (o : Visits.owed) =
-  match Visits.turn_ended t.visits o with
-  | `Again ->
-      enqueue s
-        {
-          text =
-            (match o with
-            | Verdict _ ->
-                "Your verdict on " ^ Id.to_string s.task
-                ^ " is still owed: give it with the review tool (approve, or request changes saying what and why), then end your turn."
-            | Reply _ ->
-                "The question on " ^ Id.to_string s.task
-                ^ " still waits on you: answer it with the post tool (a message on the task), then end your turn.");
-          acks = [];
-          close = false;
-        };
-      false
-  | `Give_up ->
-      (* A verdict given up: a question asked of it there has no review to
-         cover it any more: turned back too. *)
-      if say_given_up t o then (
-        match (o, Visits.reply_owed ~me:t.me.handle v) with
-        | Verdict _, Some r when not (Visits.given_up t.visits (Reply r)) -> ignore (say_given_up t (Reply r))
-        | _ -> ());
-      true
-
 let run_session t s =
   let rec loop () =
     let first = Eio.Stream.take s.queue in
@@ -415,7 +342,7 @@ let run_session t s =
           | Review | Answer -> (
               match (Visits.owed ~me:t.me.handle s.kind v, outcome) with
               | None, _ -> true
-              | Some o, `Ended -> unfinished_visit t s v o
+              | Some o, `Ended -> Visit_end.unfinished t.visit_end s v o
               (* Restarted by the follow loop: an answer's restarts are
                  capped (Visits.max_starts), a review's are not (hyvyfy85). *)
               | Some _, `Failed -> true
@@ -564,7 +491,7 @@ let start_review_session t task ~acks =
   match errors t "task" (C.task t.client t.config.project task) with
   | Some v
     when (not (Sessions.mem t.sessions task))
-         && match Visits.verdict_owed ~me:t.me.handle v with Some r -> Visits.may_start t.visits (Verdict r) | None -> false -> (
+         && match Visits.verdict_owed ~me:t.me.handle v with Some r -> Visit_end.may_start t.visit_end (Verdict r) | None -> false -> (
       match ((agents t).workdir task, (agents t).link_for task) with
       | Error e, _ ->
           t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
@@ -616,7 +543,7 @@ let question_entry t task ~asker ~since =
 (* A review of [v] can still run: owed and pushed, and not given up. *)
 let review_runs t v =
   Owed.reviews ~me:t.me.handle v
-  && match Visits.verdict_owed ~me:t.me.handle v with Some r -> not (Visits.given_up t.visits (Verdict r)) | None -> true
+  && match Visits.verdict_owed ~me:t.me.handle v with Some r -> not (Visit_end.given_up t.visit_end (Verdict r)) | None -> true
 
 let start_answer_session t task ~acks =
   match errors t "task" (C.task t.client t.config.project task) with
@@ -633,15 +560,15 @@ let start_answer_session t task ~acks =
              by its time, to the second; turning one back passes the turn):
              never ignored. *)
           if
-            Visits.given_up t.visits o
-            || (not (Visits.may_start t.visits o))
+            Visit_end.given_up t.visit_end o
+            || (not (Visit_end.may_start t.visit_end o))
             || (not (agents t).answers)
             || (match Visits.verdict_owed ~me:t.me.handle v with
-               | Some r -> Visits.given_up t.visits (Verdict r)
+               | Some r -> Visit_end.given_up t.visit_end (Verdict r)
                | None -> false)
           then begin
             (* Said, or held to be tried again. *)
-            if say_given_up ~local:(not (agents t).answers) t o then ack t acks else List.iter (hold t) acks
+            if Visit_end.say_given_up ~local:(not (agents t).answers) t.visit_end o then ack t acks else List.iter (hold t) acks
           end
           else
             match ((agents t).workdir task, (agents t).link_for task) with
@@ -656,7 +583,7 @@ let start_answer_session t task ~acks =
                 match open_and_register ~kind:Answer t link task ~cwd ~transcript:"" with
                 | None -> ack t acks
                 | Some s ->
-                    Visits.started t.visits o;
+                    Visit_end.started t.visit_end o;
                     let question =
                       match question_entry t task ~asker ~since with
                       | Some e -> e.body
@@ -1029,7 +956,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       poke = (fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
       stale_timeout;
       sessions;
-      visits = Visits.create ();
+      visit_end = Visit_end.create base;
       feedback = Hashtbl.create 4;
       fed = Hashtbl.create 4;
       delivery =
@@ -1182,7 +1109,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~code:(fun () -> !has_code ())
             ~ended:(fun v ->
-              let given_up kind = match Visits.owed ~me:me.handle kind v with Some o -> Visits.given_up t.visits o | None -> false in
+              let given_up kind = match Visits.owed ~me:me.handle kind v with Some o -> Visit_end.given_up t.visit_end o | None -> false in
               given_up Review || given_up Answer)
             ~wake ~sw ~clock ~client
             ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
