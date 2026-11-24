@@ -282,15 +282,29 @@ let after_turn t s what f =
    to its asker by a message (one of those asked replying passes the turn:
    the asker is told, and it no longer waits on this agent); a review, a
    note. Whether the post succeeded: only then is it given up for good. *)
-let say_given_up t (o : Visits.owed) =
+let say_given_up ?(local = false) t (o : Visits.owed) =
   let me = Handle.to_string t.me.handle in
+  (* Bounded by the host itself (Visits.max_said): said enough, it is
+     handled (logged), whatever the turn does after. *)
+  if not (Visits.may_say t.visits o) then begin
+    t.log (Printf.sprintf "%s: already said %d times, not again" (Id.to_string (Visits.task_of o)) Visits.max_said);
+    Visits.gave_up t.visits o;
+    true
+  end
+  else
   let posted =
     match o with
     | Reply { task; asker; _ } ->
+        let why =
+          (* [local]: a host without sandboxes, which does not answer in
+             someone's checkout. *)
+          if local then "answers questions on others' tasks only in a sandbox, which this host does not run"
+          else "could not answer this question"
+        in
         errors t "turn the question back"
           (C.post t.client t.config.project (Entry.Task task) Message
-             (Printf.sprintf "(The agent host of %s, speaking for it.) %s could not answer this question: it is back with you, @%s."
-                me me (Handle.to_string asker)))
+             (Printf.sprintf "(The agent host of %s, speaking for it.) %s %s: the question is back with you, @%s." me me why
+                (Handle.to_string asker)))
     | Verdict { task; _ } ->
         errors t "note"
           (C.post t.client t.config.project (Entry.Task task) Note
@@ -300,6 +314,7 @@ let say_given_up t (o : Visits.owed) =
   in
   match posted with
   | Some _ ->
+      Visits.said t.visits o;
       Visits.gave_up t.visits o;
       t.log (Printf.sprintf "%s: the visit ended without what it owed, said" (Id.to_string (Visits.task_of o)));
       true
@@ -710,23 +725,7 @@ let start_answer_session t task ~acks =
                | None -> false)
           then begin
             (* Said, or held to be tried again. *)
-            let said =
-              if (agents t).answers then say_given_up t o
-              else
-                match
-                  errors t "turn the question back"
-                    (C.post t.client t.config.project (Entry.Task task) Message
-                       (Printf.sprintf
-                          "(The agent host of %s, speaking for it.) %s answers questions on others' tasks only in a \
-                           sandbox, which this host does not run: the question is back with you, @%s."
-                          me me (Handle.to_string asker)))
-                with
-                | Some _ ->
-                    Visits.gave_up t.visits o;
-                    true
-                | None -> false
-            in
-            if said then ack t acks else List.iter (hold t) acks
+            if say_given_up ~local:(not (agents t).answers) t o then ack t acks else List.iter (hold t) acks
           end
           else
             match ((agents t).workdir task, (agents t).link_for task) with

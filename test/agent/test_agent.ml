@@ -1961,7 +1961,7 @@ let test_answering () =
   let round = (task admin pushed).task.round in
   ignore
     (ok (C.edit_task admin "demo" pushed { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int round) ] }));
-  let owed = Coalesce_agent.Sandbox.answering ~me:bob (views ()) in
+  let owed = Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~me:bob) ~me:bob (views ()) in
   Alcotest.(check (list string)) "owed: the other's task, and the one under a task never started"
     (List.sort compare [ Id.to_string theirs; Id.to_string under_idle; Id.to_string unpushed ])
     (List.sort compare (List.map Id.to_string owed));
@@ -1969,7 +1969,7 @@ let test_answering () =
   ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task theirs) Message "Never mind."));
   Alcotest.(check bool) "the pushed review covers its question" true (Id.Set.mem pushed (Id.Set.of_list (Coalesce_agent.Sandbox.reviewing ~me:bob (views ()))));
   Alcotest.(check (list string)) "closed, owed no more" (List.sort compare [ Id.to_string under_idle; Id.to_string unpushed ])
-    (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~me:bob (views ()))))
+    (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~me:bob) ~me:bob (views ()))))
 
 (* A visit's bounds (Visits): one more prompt, then given up; a question
    gets at most max_starts answer visits; given up, none. *)
@@ -1989,7 +1989,13 @@ let test_visits () =
   Alcotest.(check bool) "not given up until said" true (V.may_start t verdict && not (V.given_up t verdict));
   V.gave_up t verdict;
   Alcotest.(check bool) "given up: no visit" false (V.may_start t verdict);
-  Alcotest.(check bool) "next round: its own" true (V.may_start t (V.Verdict { task; round = 2 }))
+  Alcotest.(check bool) "next round: its own" true (V.may_start t (V.Verdict { task; round = 2 }));
+  (* What the host says about one thing owed: bounded by the host. *)
+  for _ = 1 to V.max_said do
+    Alcotest.(check bool) "may say" true (V.may_say t reply);
+    V.said t reply
+  done;
+  Alcotest.(check bool) "said enough" false (V.may_say t reply)
 
 (* A local host asked on a task not its own (7rda5b1p): it does not answer
    in someone's checkout; it turns the question back, by a message saying

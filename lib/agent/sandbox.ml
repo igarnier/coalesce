@@ -462,9 +462,9 @@ let unexported_under ~me (views : Task_view.t Id.Map.t) root =
     views
 
 (* The questions it owes on others' tasks (Owed.owes_answer). *)
-let answering ?review_runs ~me (views : Task_view.t Id.Map.t) =
+let answering ~review_runs ~me (views : Task_view.t Id.Map.t) =
   Id.Map.fold
-    (fun id v acc -> if Owed.owes_answer ?review_runs ~me (fun i -> Id.Map.find_opt i views) v then id :: acc else acc)
+    (fun id v acc -> if Owed.owes_answer ~review_runs ~me (fun i -> Id.Map.find_opt i views) v then id :: acc else acc)
     views []
 
 (** The open workstreams: each root with its members (the root first). *)
@@ -872,7 +872,11 @@ let pass ?(dry_run = false) t =
       let answer_recs = with_record is_answer and review_recs = with_record is_review in
       let none_of l id = not (List.exists (Id.equal id) l) in
       let reviews = List.filter (fun id -> live id && none_of answer_recs id) (reviewing ~me:t.me views) in
-      let answers = List.filter (fun id -> live id && none_of review_recs id) (answering ~me:t.me views) in
+      (* A review it does covers the question; one given up is [ended]
+         above, and its question turned back with no visit. *)
+      let answers =
+        List.filter (fun id -> live id && none_of review_recs id) (answering ~review_runs:(Owed.reviews ~me:t.me) ~me:t.me views)
+      in
       t.reviews <-
         Id.Set.of_list (reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
       t.answers <-

@@ -34,9 +34,15 @@ let max_starts = 3
    is not part of what it is). *)
 type key = K_verdict of Id.t * int | K_reply of Id.t * Timestamp.t
 
-type t = { turns : (key, int) Hashtbl.t; starts : (key, int) Hashtbl.t; given_up : (key, unit) Hashtbl.t }
+type t = {
+  turns : (key, int) Hashtbl.t;
+  starts : (key, int) Hashtbl.t;
+  given_up : (key, unit) Hashtbl.t;
+  said : (key, int) Hashtbl.t;
+}
 
-let create () = { turns = Hashtbl.create 4; starts = Hashtbl.create 4; given_up = Hashtbl.create 4 }
+let create () = { turns = Hashtbl.create 4; starts = Hashtbl.create 4; given_up = Hashtbl.create 4; said = Hashtbl.create 4 }
+let max_said = 3
 
 let key = function
   | Verdict { task; round } -> K_verdict (task, round)
@@ -59,3 +65,8 @@ let turn_ended t o =
   if n < max_turns then `Again else `Give_up
 
 let gave_up t o = Hashtbl.replace t.given_up (key o) ()
+let may_say t o = count t.said (key o) < max_said
+
+let said t o =
+  let k = key o in
+  Hashtbl.replace t.said k (count t.said k + 1)

@@ -30,8 +30,7 @@ let rec recorded_session ~me (lookup : lookup) id =
       if mine ~me v && open_ v && Task.String_map.mem Task.Host.acp_session v.task.fields then Some v
       else match v.task.parent with Some p -> recorded_session ~me lookup p | None -> None
 
-let owes_answer ?review_runs ~me lookup (v : Task_view.t) =
-  let review_runs = Option.value review_runs ~default:(reviews ~me) in
+let owes_answer ~review_runs ~me lookup (v : Task_view.t) =
   asked ~me v
   && (not (mine ~me v))
   (* A review it does covers the question (short overlap: before the

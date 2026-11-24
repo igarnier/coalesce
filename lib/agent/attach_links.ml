@@ -34,16 +34,15 @@ type ctx = {
   log : string -> unit;
 }
 
-(* What a sandbox is for: a workstream's own work, a review, an answer
-   (its labels say how it was created). A task has at most one of each
-   kind; one never stands in for another (Sandbox.pass). *)
-type purpose = Work | Review | Answer
-
-let purpose_of (r : Sandbox.record) = if Sandbox.is_review r then Review else if Sandbox.is_answer r then Answer else Work
+(* What a sandbox is for: sessions of one kind (Sessions.kind: its own
+   work, a review, an answer), as its labels say. A task has at most one
+   of each; one never stands in for another (Sandbox.pass). *)
+let purpose_of (r : Sandbox.record) : Sessions.kind =
+  if Sandbox.is_review r then Review else if Sandbox.is_answer r then Answer else Own
 
 type t = {
   ctx : ctx;
-  links : (Id.t, Sessions.link * purpose) Hashtbl.t;
+  links : (Id.t, Sessions.link * Sessions.kind) Hashtbl.t;
   attaching : (Id.t, unit) Hashtbl.t;
 }
 
@@ -58,22 +57,34 @@ let labels ctx task = sandbox_labels ~project:ctx.project ~me:ctx.me task
 
 let root_of ctx task = Sandbox.root_of ~me:ctx.me (ctx.views ()) task
 
-(* What the task's sandbox should be for now, if it should run: its
-   workstream's (running), or a visit (a review it does, SPEC §10.4,
-   Reviews; a question it owes, Questions on others' tasks). *)
-let wanted_purpose ctx task =
+(* What the task's sandbox is for: its own work (a task of its own, or one
+   it cannot see); for another's (a visit), what is owed there now (a
+   review it does, SPEC §10.4, Reviews; a question it owes, Questions on
+   others' tasks), or nothing. Not whether it should run. *)
+let purpose ctx task : Sessions.kind option =
   let vs = ctx.views () in
-  match List.assoc_opt task (Sandbox.workstreams ~me:ctx.me vs) with
-  | Some members ->
-      if Sandbox.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox.Running then Some Work else None
-  | None ->
+  match Id.Map.find_opt task vs with
+  | Some v when not (Handle.equal v.task.owner ctx.me) ->
       if List.exists (Id.equal task) (Sandbox.reviewing ~me:ctx.me vs) then Some Review
-      else if List.exists (Id.equal task) (Sandbox.answering ~me:ctx.me vs) then Some Answer
+      (* The reconciler's rule (a review it does covers the question). *)
+      else if List.exists (Id.equal task) (Sandbox.answering ~review_runs:(Owed.reviews ~me:ctx.me) ~me:ctx.me vs) then
+        Some Answer
       else None
+  | _ -> Some Own
 
-(* The task's sandbox for [purpose], once running: waits a while for the
-   reconciler to create it (a sandbox of another purpose for the task is
-   not it). *)
+(* Whether a sandbox for [purpose] should run now: a workstream's, as its
+   desired state says; a visit's, while owed (its purpose says so). *)
+let should_run ctx task (purpose : Sessions.kind) =
+  match purpose with
+  | Own -> (
+      match List.assoc_opt task (Sandbox.workstreams ~me:ctx.me (ctx.views ())) with
+      | Some members -> Sandbox.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox.Running
+      | None -> false)
+  | Review | Answer -> true
+
+(* The task's sandbox for [purpose], once running, if it should run: waits
+   a while for the reconciler to create it (a sandbox of another purpose
+   for the task is not it). *)
 let running ctx task purpose =
   let fits (r : Sandbox.record) = r.state = "running" && purpose_of r = purpose in
   let rec wait n =
@@ -86,7 +97,7 @@ let running ctx task purpose =
           Eio.Time.sleep ctx.clock 2.;
           wait (n - 1))
   in
-  wait 60
+  if should_run ctx task purpose then wait 60 else None
 
 (* The project's code (SPEC §10.4, Code) in a sandbox: the base branch, kept
    up to date; for a review, the reviewed branch, checked out to read. *)
@@ -132,7 +143,7 @@ let follow_main t =
 
 let attach t task =
   let ctx = t.ctx in
-  match Option.bind (wanted_purpose ctx task) (fun p -> Option.map (fun r -> (r, p)) (running ctx task p)) with
+  match Option.bind (purpose ctx task) (fun p -> Option.map (fun r -> (r, p)) (running ctx task p)) with
   | None -> None
   | Some (r, purpose) -> (
       let cfg = { Attach.base = Uri.of_string ctx.control.base; token = ctx.control.token; sandbox = r.id; epoch = ctx.epoch } in
@@ -203,10 +214,11 @@ let link_for t task =
   (* The task's sandbox (Sandbox.root_of: its workstream's, or a visit's
      own). *)
   let root = root_of t.ctx task in
-  (* A live link, if its sandbox is for what the task wants now (a review
-     does not run in an answer's sandbox, nor the reverse). *)
+  (* A live link, if its sandbox is for what the task's sandbox is for (a
+     review does not run in an answer's sandbox, nor the reverse); whether
+     it should run is not asked of a live one. *)
   match Hashtbl.find_opt t.links root with
-  | Some (l, purpose) when l.alive && wanted_purpose t.ctx root = Some purpose -> Some l
+  | Some (l, p) when l.alive && purpose t.ctx root = Some p -> Some l
   | _ ->
       if not (Hashtbl.mem t.attaching root) then begin
         Hashtbl.replace t.attaching root ();

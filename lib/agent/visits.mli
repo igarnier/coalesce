@@ -53,3 +53,11 @@ val turn_ended : t -> owed -> [ `Again | `Give_up ]
 val gave_up : t -> owed -> unit
 
 val given_up : t -> owed -> bool
+
+(** The posts the host makes about one thing owed (turning a question
+    back, a review's note): at most {!max_said}, whatever the server does
+    with the turn after them. *)
+val max_said : int
+
+val may_say : t -> owed -> bool
+val said : t -> owed -> unit

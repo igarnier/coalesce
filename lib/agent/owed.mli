@@ -28,6 +28,6 @@ val recorded_session : me:Handle.t -> lookup -> Id.t -> Task_view.t option
     {!reviews} (that review covers it; once its verdict is given, what is
     left is owed; a round never pushed gets no review, so the question is
     owed), and no recorded session of its own above it. *)
-val owes_answer : ?review_runs:(Task_view.t -> bool) -> me:Handle.t -> lookup -> Task_view.t -> bool
-(** [review_runs]: whether a review of it can still run (default
-    {!reviews}; the host also excludes a review it gave up). *)
+val owes_answer : review_runs:(Task_view.t -> bool) -> me:Handle.t -> lookup -> Task_view.t -> bool
+(** [review_runs]: whether a review of it can still run ({!reviews} for
+    the reconciler; the host also excludes a review it gave up). *)
