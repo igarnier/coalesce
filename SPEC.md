@@ -1703,6 +1703,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     speaking. A question gets at most three answer sessions; then it is
     turned back the same way. A message from one of those asked passes the
     turn back: the asker is told, and it no longer waits on the agent.
+  - **Its sandbox** (an answer sandbox), like a review's: key
+    `<project>/<task>/answer/<agent>`, label `coalesce.answer` = the task;
+    seeded with the task's branch (`coalesce/<task>`) if it was pushed,
+    else the base branch, checked out as `answer/<task>`; kept while the
+    question waits on the agent (or a turn runs there), then removed with
+    its volumes. A visit the host gave up (a review, an answer) has no
+    sandbox until something new is owed there.
   - **Without sandboxes**, the host does not answer in someone's
     checkout (its local agent has a shell there): notified, it turns the
     question back at once, by such a message.

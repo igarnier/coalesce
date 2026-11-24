@@ -84,14 +84,17 @@ let seed ctx ~root id =
         let* state = Sandbox.git_status ctx.control id in
         let upstream = Option.map (fun (g : Sandbox.git_state) -> g.upstream) state in
         let import ~branch ?start file = Sandbox.import ctx.control ~fs:ctx.fs id ~branch ?start file in
-        let review =
-          match Id.Map.find_opt root (ctx.views ()) with
-          | Some v -> not (Handle.equal v.task.owner ctx.me)
-          | None -> false
-        in
-        if review then
-          Code.seed_review c ~upstream ~import ~branch:("coalesce/" ^ Id.to_string root) ~start:("review/" ^ Id.to_string root)
-        else Code.seed c ~upstream ~start:("coalesce/" ^ Id.to_string root) ~import
+        let id = Id.to_string root and branch = "coalesce/" ^ Id.to_string root in
+        match Id.Map.find_opt root (ctx.views ()) with
+        (* A review: the reviewed branch, checked out to read. *)
+        | Some v when Owed.reviews ~me:ctx.me v -> Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
+        (* An answer on someone's task: its pushed branch if it has one,
+           else the base branch, checked out to read. *)
+        | Some v when not (Handle.equal v.task.owner ctx.me) -> (
+            match Code.seed_review c ~upstream ~import ~branch ~start:("answer/" ^ id) with
+            | Ok _ as r -> r
+            | Error _ -> Code.seed c ~upstream ~start:("answer/" ^ id) ~import)
+        | _ -> Code.seed c ~upstream ~start:branch ~import
       in
       match result with
       | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))

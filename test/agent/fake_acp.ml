@@ -313,6 +313,13 @@ let () =
             log "reviewing %s" id;
             tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String "approve"); ("body", `String "Looks right.") ])
           end
+          else if contains text "asked you a question" || contains text "still waits on you" then begin
+            (* An answer visit (7rda5b1p): it answers with a message, or,
+               with FAKE_ACP_MUTE, says nothing (to test the bound). *)
+            log "answering";
+            if Sys.getenv_opt "FAKE_ACP_MUTE" = None then
+              tool sid "post" (`Assoc [ ("kind", `String "message"); ("body", `String "Blue, as before.") ])
+          end
           else if contains text "Begin." then tool ~replay:true sid "ask" (`Assoc [ ("body", `String "Which colour?") ])
           else if contains text "Spoof" then begin
             (* A shell command titled like a coalesce tool: asked; then a

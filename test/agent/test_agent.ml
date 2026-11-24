@@ -2142,6 +2142,54 @@ let test_host_seed_first () =
   Alcotest.(check bool) "the code was in" true (Sys.file_exists (Filename.concat dir ".git"));
   Eio.Promise.resolve stopper ()
 
+(* An agent asked a question on someone's task, with sandboxes (7rda5b1p):
+   an answer sandbox (its own key and label), an answer session that
+   answers with a message, then the sandbox removed. [mute]: the agent says
+   nothing; prompted once more, then the host turns the question back. *)
+let test_host_answer ~mute () =
+  with_server @@ fun ~tmp ~admin ~bob:_ ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  let base, _, has = fake_host ~tmp () in
+  let agent_env = (if mute then [ ("FAKE_ACP_MUTE", "1") ] else []) @ base.env in
+  with_control ~agent:(base.argv, agent_env) @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop;
+  let a = create admin "Paint the shed" in
+  ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev which colour did you use last time?"));
+  let key = "demo/" ^ Id.to_string a ^ "/answer/rev" in
+  eventually "an answer sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
+  Alcotest.(check bool) "labelled an answer" true
+    (match List.assoc_opt key fake.sandboxes with
+    | Some (spec, _) -> (
+        match Yojson.Safe.Util.member "labels" spec with `Assoc l -> List.mem_assoc "coalesce.answer" l | _ -> false)
+    | None -> false);
+  eventually "the question put to the agent" (fun () -> has "answering");
+  Alcotest.(check bool) "the question itself, quoted" true (has "which colour did you use last time?");
+  let by_rev sub = List.exists (fun (e : Entry.t) -> Handle.equal e.author rev && e.kind = Message && contains e.body sub) (ok (C.entries admin "demo" (Entry.Task a))) in
+  if mute then begin
+    eventually "prompted once more" (fun () -> has "still waits on you");
+    eventually "turned back by the host" (fun () -> by_rev "(The agent host of rev, speaking for it.)")
+  end
+  else eventually "answered" (fun () -> by_rev "Blue, as before.");
+  Alcotest.(check bool) "no longer waiting on rev" true
+    (match (task admin a).task.waiting with Some w -> not (Handle.Set.mem rev (Task.waiting_for w)) | None -> true);
+  Alcotest.(check bool) "nothing recorded on ilias's task" true (not (Task.String_map.mem "host.acp.session" (task admin a).task.fields));
+  eventually "the answer sandbox removed" (fun () -> not (List.mem_assoc key fake.sandboxes));
+  Eio.Promise.resolve stopper ()
+
 (* One workstream's sandbox slow to start does not hold up the others
    (ygjg581g): the host attaches in the background, holding that
    workstream's notifications meanwhile, and goes on once it runs. *)
@@ -2742,6 +2790,8 @@ let () =
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
           Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);
           Alcotest.test_case "a review under a task of its own" `Quick (test_host_review ~under_own:true);
+          Alcotest.test_case "asked on another's task: answered" `Quick (test_host_answer ~mute:false);
+          Alcotest.test_case "asked on another's task: turned back" `Quick (test_host_answer ~mute:true);
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick (test_host_restart_in_permission ?own:None);

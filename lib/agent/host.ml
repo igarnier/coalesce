@@ -1236,6 +1236,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
               may_be_in_turn r)
             ~attached:(fun r -> on_root r (fun _ -> true))
             ~code:(fun () -> !has_code ())
+            ~ended:(fun v ->
+              let given_up kind = match Visits.owed ~me:me.handle kind v with Some o -> Visits.given_up t.visits o | None -> false in
+              given_up Review || given_up Answer)
             ~wake ~sw ~clock ~client
             ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
             ~control:sb.control spec;
@@ -1469,7 +1472,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                          predicate: not an open workstream's (handled above). *)
                       | Some id
                         when r.state = "running"
-                             && (not (Sandbox.is_review r))
+                             && (not (Sandbox.is_visit r))
                              && (not (List.exists (Id.equal id) open_roots))
                              && Sandbox.unexported_under ~me:me.handle vs id ->
                           let in_turn =
