@@ -24,9 +24,9 @@ type sandboxes = {
           repository (its URL), or why there is none *)
   spec : Sandbox.config;
   state_file : string;
-  follow : float;  (** seconds between looks at the project's base branch (a fetch) *)
       (** where the host keeps, per task, its agent's channel, session and
           prompt in flight, for its next run (a restart while a turn runs) *)
+  follow : float;  (** seconds between looks at the project's base branch (a fetch) *)
 }
 
 (* The state kept across runs (Host_state), its fields in scope here. *)
@@ -106,9 +106,9 @@ let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf 
 let ask_permission ?task t = Permissions.ask ?task t.asking
 let random_hex = Secret.hex
 
-(** Run until cancelled: wait for notifications (long-poll) and handle each
-    once; a notification stays in the inbox until the turn delivering it
-    ends. *)
+(** Another host took this principal's lease while ours had lapsed (SPEC
+    §9.2, Leases): this host stops; one host per principal runs, and the
+    caller should not restart this one while the other holds it. *)
 exception Lease_lost of string
 
 (** The host's local agent (no sandboxes: one agent for every session)
