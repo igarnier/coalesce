@@ -318,46 +318,46 @@ let update m = function
 (* ---------- View ---------- *)
 
 let button ?(cls = "") ?(disabled = false) label msg =
-  Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ cls; Vdom.disabled disabled; Vdom.onclick (fun _ -> msg) ] [ Vdom.text label ]
+  Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ cls; Dom.disabled disabled; Dom.onclick (fun _ -> msg) ] [ Dom.text label ]
 
 let input ~cls ~label ?(placeholder = "") value f =
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ "field" ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ "field" ]
     [
-      Vdom.txt_span label;
-      Vdom.input ~a:[ Vdom.class_ cls; Vdom.value value; Vdom.attr "placeholder" placeholder; Vdom.oninput (fun s -> Set (f, s)) ] [];
+      Dom.txt_span label;
+      Dom.input ~a:[ Dom.class_ cls; Dom.value value; Dom.attr "placeholder" placeholder; Dom.oninput (fun s -> Set (f, s)) ] [];
     ]
 
 let presence_of presence (p : V1.Principal.t) =
   match List.find_opt (fun (x : V1.Presence.t) -> Handle.equal x.handle p.handle) presence with
-  | Some x when x.online -> Vdom.txt_span ~a:[ Vdom.class_ "presence online" ] ("online: " ^ x.host)
-  | Some x -> Vdom.txt_span ~a:[ Vdom.class_ "presence offline" ] ("offline since " ^ Common.time x.last_seen)
-  | None -> Vdom.text ""
+  | Some x when x.online -> Dom.txt_span ~a:[ Dom.class_ "presence online" ] ("online: " ^ x.host)
+  | Some x -> Dom.txt_span ~a:[ Dom.class_ "presence offline" ] ("offline since " ^ Common.time x.last_seen)
+  | None -> Dom.text ""
 
 let secret_box m h secret =
   let cfg = config m secret in
-  Vdom.div
-    ~a:[ Vdom.class_ "secret" ]
+  Dom.div
+    ~a:[ Dom.class_ "secret" ]
     [
-      Vdom.elt "p"
+      Dom.elt "p"
         [
-          Vdom.elt "strong" [ Vdom.text ("A new token for " ^ Handle.to_string h ^ ".") ];
-          Vdom.text " It is shown once: copy it now. As a config file (point COALESCE_CONFIG at it, mode 600):";
+          Dom.elt "strong" [ Dom.text ("A new token for " ^ Handle.to_string h ^ ".") ];
+          Dom.text " It is shown once: copy it now. As a config file (point COALESCE_CONFIG at it, mode 600):";
         ];
-      Vdom.elt "label"
-        ~a:[ Vdom.class_ "field config-project" ]
+      Dom.elt "label"
+        ~a:[ Dom.class_ "field config-project" ]
         [
-          Vdom.txt_span "Its project";
-          Vdom.elt "select"
-            ~a:[ Vdom.class_ "config-project-select"; Vdom.onchange (fun v -> Set_config_project v) ]
-            (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (m.config_project = None) ] [ Vdom.text "(none: set it in the file)" ]
+          Dom.txt_span "Its project";
+          Dom.elt "select"
+            ~a:[ Dom.class_ "config-project-select"; Dom.onchange (fun v -> Set_config_project v) ]
+            (Dom.elt "option" ~a:[ Dom.value ""; Dom.bool_prop "selected" (m.config_project = None) ] [ Dom.text "(none: set it in the file)" ]
             :: List.map
-                 (fun p -> Vdom.elt "option" ~a:[ Vdom.value p; Vdom.bool_prop "selected" (m.config_project = Some p) ] [ Vdom.text p ])
+                 (fun p -> Dom.elt "option" ~a:[ Dom.value p; Dom.bool_prop "selected" (m.config_project = Some p) ] [ Dom.text p ])
                  (config_projects m h));
         ];
-      Vdom.elt "pre" ~a:[ Vdom.class_ "config" ] [ Vdom.text cfg ];
-      Vdom.div
-        ~a:[ Vdom.class_ "buttons" ]
+      Dom.elt "pre" ~a:[ Dom.class_ "config" ] [ Dom.text cfg ];
+      Dom.div
+        ~a:[ Dom.class_ "buttons" ]
         [
           button ~cls:"primary copy-config" "Copy the config" (Copy cfg);
           button ~cls:"copy-token" "Copy the token only" (Copy secret);
@@ -367,58 +367,58 @@ let secret_box m h secret =
 
 let tokens_box m (p : V1.Principal.t) =
   let h = p.handle in
-  Vdom.div
-    ~a:[ Vdom.class_ "tokens" ]
+  Dom.div
+    ~a:[ Dom.class_ "tokens" ]
     [
       (match m.tokens with
-      | None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
-      | Some [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "No token." ]
+      | None -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
+      | Some [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "No token." ]
       | Some l ->
-          Vdom.elt "ul"
+          Dom.elt "ul"
             (List.map
                (fun (tk : V1.Token_info.t) ->
-                 Vdom.elt "li" ~key:tk.id
+                 Dom.elt "li" ~key:tk.id
                    [
-                     Vdom.elt "code" [ Vdom.text tk.id ];
-                     Vdom.text (if tk.name = "" then "" else " " ^ tk.name);
-                     Vdom.txt_span ~a:[ Vdom.class_ "muted" ]
+                     Dom.elt "code" [ Dom.text tk.id ];
+                     Dom.text (if tk.name = "" then "" else " " ^ tk.name);
+                     Dom.txt_span ~a:[ Dom.class_ "muted" ]
                        (" created " ^ Common.time tk.created_at
                        ^ match tk.expires_at with Some e -> ", expires " ^ Common.time e | None -> "");
-                     Vdom.text " ";
+                     Dom.text " ";
                      button ~cls:"link revoke" ~disabled:m.busy "Revoke" (Revoke (h, tk.id));
                    ])
                l));
       (if can_create_tokens m p then
-         Vdom.div
-           ~a:[ Vdom.class_ "buttons" ]
+         Dom.div
+           ~a:[ Dom.class_ "buttons" ]
            [
              input ~cls:"token-name" ~label:"Name (optional)" ~placeholder:"laptop, sandbox host…" m.token_name Token_name;
              button ~cls:"primary create-token" ~disabled:m.busy "Create a token" (Create_token h);
            ]
-       else Vdom.text "");
+       else Dom.text "");
     ]
 
 (* A select of the profiles, [current] selected; "" is none. *)
 let profile_select ~cls m current msg =
-  Vdom.elt "select"
-    ~a:[ Vdom.class_ cls; Vdom.onchange msg; Vdom.disabled m.busy ]
-    (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (current = "") ] [ Vdom.text "(none: the host's flags)" ]
+  Dom.elt "select"
+    ~a:[ Dom.class_ cls; Dom.onchange msg; Dom.disabled m.busy ]
+    (Dom.elt "option" ~a:[ Dom.value ""; Dom.bool_prop "selected" (current = "") ] [ Dom.text "(none: the host's flags)" ]
     :: List.map
          (fun (x : V1.Profile.t) ->
-           Vdom.elt "option" ~a:[ Vdom.value x.name; Vdom.bool_prop "selected" (x.name = current) ] [ Vdom.text x.name ])
+           Dom.elt "option" ~a:[ Dom.value x.name; Dom.bool_prop "selected" (x.name = current) ] [ Dom.text x.name ])
          m.profiles)
 
 (* An agent's profile: shown, and changed by server admins or its sponsor. *)
 let profile_of m (p : V1.Principal.t) =
-  if p.kind <> V1.Principal.Agent then Vdom.text ""
+  if p.kind <> V1.Principal.Agent then Dom.text ""
   else
     let current = Option.value p.profile ~default:"" in
     let may = m.me.server_admin || match p.sponsor with Some s -> Handle.equal s m.me.handle | None -> false in
     if may then
-      Vdom.elt "label"
-        ~a:[ Vdom.class_ "profile-of" ]
-        [ Vdom.text " profile "; profile_select ~cls:"set-profile" m current (fun v -> Set_profile (p.handle, v)) ]
-    else Vdom.txt_span ~a:[ Vdom.class_ "muted profile-of" ] (" profile " ^ if current = "" then "none" else current)
+      Dom.elt "label"
+        ~a:[ Dom.class_ "profile-of" ]
+        [ Dom.text " profile "; profile_select ~cls:"set-profile" m current (fun v -> Set_profile (p.handle, v)) ]
+    else Dom.txt_span ~a:[ Dom.class_ "muted profile-of" ] (" profile " ^ if current = "" then "none" else current)
 
 (* The projects [p] is a member of, as a small table: one row per project
    (its name, linking to its settings; its role; Remove), editable in the
@@ -428,7 +428,7 @@ let projects_of m (p : V1.Principal.t) =
   let admin_of proj = m.me.server_admin || List.assoc_opt proj m.projects = Some V1.Role.Admin in
   let roles = [ "viewer"; "member"; "admin" ] in
   let role_options selected =
-    List.map (fun r -> Vdom.elt "option" ~a:[ Vdom.value r; Vdom.bool_prop "selected" (r = selected) ] [ Vdom.text r ]) roles
+    List.map (fun r -> Dom.elt "option" ~a:[ Dom.value r; Dom.bool_prop "selected" (r = selected) ] [ Dom.text r ]) roles
   in
   let theirs =
     List.filter_map
@@ -444,70 +444,70 @@ let projects_of m (p : V1.Principal.t) =
     | Some (_, role) -> ((match addable with (proj, _) :: _ -> proj | [] -> ""), role)
     | None -> ((match addable with (proj, _) :: _ -> proj | [] -> ""), "member")
   in
-  Vdom.div
-    ~a:[ Vdom.class_ "projects-of" ]
+  Dom.div
+    ~a:[ Dom.class_ "projects-of" ]
     [
       (match theirs with
-      | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "Member of no project." ]
+      | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "Member of no project." ]
       | l ->
-          Vdom.elt "table"
-            ~a:[ Vdom.class_ "memberships" ]
+          Dom.elt "table"
+            ~a:[ Dom.class_ "memberships" ]
             [
-              Vdom.elt "tbody"
+              Dom.elt "tbody"
                 (List.map
                    (fun (proj, role) ->
-                     Vdom.elt "tr" ~key:proj
-                       ~a:[ Vdom.class_ "membership"; Vdom.attr "data-project" proj ]
+                     Dom.elt "tr" ~key:proj
+                       ~a:[ Dom.class_ "membership"; Dom.attr "data-project" proj ]
                        [
-                         Vdom.elt "td" [ Common.link (Route.to_hash (Route.Settings proj)) [ Vdom.text proj ] ];
-                         Vdom.elt "td"
+                         Dom.elt "td" [ Common.link (Route.to_hash (Route.Settings proj)) [ Dom.text proj ] ];
+                         Dom.elt "td"
                            [
                              (if admin_of proj then
-                                Vdom.elt "select"
-                                  ~a:[ Vdom.class_ "membership-role"; Vdom.disabled m.busy; Vdom.onchange (fun v -> Set_membership (proj, p.handle, v)) ]
+                                Dom.elt "select"
+                                  ~a:[ Dom.class_ "membership-role"; Dom.disabled m.busy; Dom.onchange (fun v -> Set_membership (proj, p.handle, v)) ]
                                   (role_options role)
-                              else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] role);
+                              else Dom.txt_span ~a:[ Dom.class_ "muted" ] role);
                            ];
-                         Vdom.elt "td"
+                         Dom.elt "td"
                            [
                              (if admin_of proj then
-                                Vdom.elt "button"
-                                  ~a:[ Vdom.type_button; Vdom.class_ "link remove-membership"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Set_membership (proj, p.handle, "remove")) ]
-                                  [ Vdom.text "Remove" ]
-                              else Vdom.text "");
+                                Dom.elt "button"
+                                  ~a:[ Dom.type_button; Dom.class_ "link remove-membership"; Dom.disabled m.busy; Dom.onclick (fun _ -> Set_membership (proj, p.handle, "remove")) ]
+                                  [ Dom.text "Remove" ]
+                              else Dom.text "");
                            ];
                        ])
                    l);
             ]);
       (match addable with
-      | [] -> Vdom.text ""
+      | [] -> Dom.text ""
       | l ->
-          Vdom.elt "form"
-            ~a:[ Vdom.class_ "add-to-project"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some (Add_to (p.handle, add_proj, add_role)))) ]
+          Dom.elt "form"
+            ~a:[ Dom.class_ "add-to-project"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some (Add_to (p.handle, add_proj, add_role)))) ]
             [
-              Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "Add to ";
-              Vdom.elt "select"
-                ~a:[ Vdom.class_ "add-to-project-name"; Vdom.onchange (fun v -> Choose_add (p.handle, v, add_role)) ]
-                (List.map (fun (proj, _) -> Vdom.elt "option" ~a:[ Vdom.value proj; Vdom.bool_prop "selected" (proj = add_proj) ] [ Vdom.text proj ]) l);
-              Vdom.txt_span ~a:[ Vdom.class_ "muted" ] " as ";
-              Vdom.elt "select" ~a:[ Vdom.class_ "add-to-project-role"; Vdom.onchange (fun v -> Choose_add (p.handle, add_proj, v)) ] (role_options add_role);
-              Vdom.text " ";
-              Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.disabled m.busy ] [ Vdom.text "Add" ];
+              Dom.txt_span ~a:[ Dom.class_ "muted" ] "Add to ";
+              Dom.elt "select"
+                ~a:[ Dom.class_ "add-to-project-name"; Dom.onchange (fun v -> Choose_add (p.handle, v, add_role)) ]
+                (List.map (fun (proj, _) -> Dom.elt "option" ~a:[ Dom.value proj; Dom.bool_prop "selected" (proj = add_proj) ] [ Dom.text proj ]) l);
+              Dom.txt_span ~a:[ Dom.class_ "muted" ] " as ";
+              Dom.elt "select" ~a:[ Dom.class_ "add-to-project-role"; Dom.onchange (fun v -> Choose_add (p.handle, add_proj, v)) ] (role_options add_role);
+              Dom.text " ";
+              Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.disabled m.busy ] [ Dom.text "Add" ];
             ]);
     ]
 
 let row m ~presence (p : V1.Principal.t) =
   let shown = m.tokens_of = Some p.handle in
-  Vdom.elt "li" ~key:(Handle.to_string p.handle)
-    ~a:[ Vdom.class_ "principal"; Vdom.attr "data-handle" (Handle.to_string p.handle) ]
+  Dom.elt "li" ~key:(Handle.to_string p.handle)
+    ~a:[ Dom.class_ "principal"; Dom.attr "data-handle" (Handle.to_string p.handle) ]
     ([
-       Vdom.div
-         ~a:[ Vdom.class_ "principal-head" ]
+       Dom.div
+         ~a:[ Dom.class_ "principal-head" ]
          [
-           Vdom.elt "strong" [ Vdom.text (Handle.to_string p.handle) ];
-           Vdom.txt_span ~a:[ Vdom.class_ "kind" ] (" " ^ V1.Principal.kind_to_string p.kind);
-           (if p.display_name = "" then Vdom.text "" else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (" " ^ p.display_name));
-           (match p.sponsor with Some s -> Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (", sponsored by " ^ Handle.to_string s) | None -> Vdom.text "");
+           Dom.elt "strong" [ Dom.text (Handle.to_string p.handle) ];
+           Dom.txt_span ~a:[ Dom.class_ "kind" ] (" " ^ V1.Principal.kind_to_string p.kind);
+           (if p.display_name = "" then Dom.text "" else Dom.txt_span ~a:[ Dom.class_ "muted" ] (" " ^ p.display_name));
+           (match p.sponsor with Some s -> Dom.txt_span ~a:[ Dom.class_ "muted" ] (", sponsored by " ^ Handle.to_string s) | None -> Dom.text "");
            (* An enabled agent whose sponsor is disabled (or gone): nobody
               answers for it until a server admin gives it another. *)
            (let unsponsored =
@@ -520,37 +520,37 @@ let row m ~presence (p : V1.Principal.t) =
                   | Some sp -> sp.disabled
                   | None -> m.principals <> None)
             in
-            if unsponsored then Vdom.txt_span ~a:[ Vdom.class_ "badge warning" ] "no enabled sponsor" else Vdom.text "");
+            if unsponsored then Dom.txt_span ~a:[ Dom.class_ "badge warning" ] "no enabled sponsor" else Dom.text "");
            (match p.github with
-           | Some g -> Vdom.txt_span ~a:[ Vdom.class_ "muted github" ] (", GitHub " ^ g)
-           | None -> Vdom.text "");
-           (if p.server_admin then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "server admin" else Vdom.text "");
-           (if p.disabled then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "disabled" else Vdom.text "");
+           | Some g -> Dom.txt_span ~a:[ Dom.class_ "muted github" ] (", GitHub " ^ g)
+           | None -> Dom.text "");
+           (if p.server_admin then Dom.txt_span ~a:[ Dom.class_ "badge" ] "server admin" else Dom.text "");
+           (if p.disabled then Dom.txt_span ~a:[ Dom.class_ "badge" ] "disabled" else Dom.text "");
            profile_of m p;
-           Vdom.text " ";
+           Dom.text " ";
            presence_of presence p;
            (if can_manage_tokens m p then
               if shown then button ~cls:"link" "Hide tokens" Hide_tokens else button ~cls:"link show-tokens" "Tokens" (Show_tokens p.handle)
-            else Vdom.text "");
+            else Dom.text "");
            (if m.me.server_admin && not (Handle.equal p.handle m.me.handle) then
               if p.disabled then button ~cls:"link enable" ~disabled:m.busy "Enable" (Enable p.handle)
               else button ~cls:"link disable" ~disabled:m.busy "Disable…" (Ask_disable p.handle)
-            else Vdom.text "");
+            else Dom.text "");
          ];
        projects_of m p;
      ]
     @ (match m.disabling with
       | Some (h, k) when Handle.equal h p.handle ->
           [
-            Vdom.elt "form"
-              ~a:[ Vdom.class_ "disable-prompt"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Disable_confirm)) ]
+            Dom.elt "form"
+              ~a:[ Dom.class_ "disable-prompt"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Disable_confirm)) ]
               [
-                Vdom.txt_span
+                Dom.txt_span
                   "Disabled at once, its access stops; then it leaves every project: it stops watching and reviewing, \
                    its questions go back to their askers. Who takes its open tasks (a handle, optional: empty, they \
                    stay its own until assigned)?";
-                Vdom.input ~a:[ Vdom.class_ "reassign-to"; Vdom.value k; Vdom.oninput (fun s -> Disable_input s) ] [];
-                Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary danger"; Vdom.disabled m.busy ] [ Vdom.text "Disable" ];
+                Dom.input ~a:[ Dom.class_ "reassign-to"; Dom.value k; Dom.oninput (fun s -> Disable_input s) ] [];
+                Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary danger"; Dom.disabled m.busy ] [ Dom.text "Disable" ];
                 button "Back" Disable_cancel;
               ];
           ]
@@ -563,85 +563,85 @@ let add_form m =
   let humans =
     List.filter (fun (p : V1.Principal.t) -> p.kind = V1.Principal.Human) (Option.value m.principals ~default:[])
   in
-  Vdom.elt "form"
-    ~a:[ Vdom.class_ "edit add-principal"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Add)) ]
+  Dom.elt "form"
+    ~a:[ Dom.class_ "edit add-principal"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Add)) ]
     [
-      Vdom.div
-        ~a:[ Vdom.class_ "row-fields" ]
+      Dom.div
+        ~a:[ Dom.class_ "row-fields" ]
         [
           input ~cls:"edit-handle" ~label:"Handle" ~placeholder:"claude-sandbox" f.handle Handle;
-          Vdom.elt "label"
-            ~a:[ Vdom.class_ "field" ]
+          Dom.elt "label"
+            ~a:[ Dom.class_ "field" ]
             [
-              Vdom.txt_span "Kind";
-              Vdom.elt "select"
-                ~a:[ Vdom.class_ "edit-kind"; Vdom.onchange (fun s -> Set (Kind, s)) ]
+              Dom.txt_span "Kind";
+              Dom.elt "select"
+                ~a:[ Dom.class_ "edit-kind"; Dom.onchange (fun s -> Set (Kind, s)) ]
                 (List.map
-                   (fun (k, l) -> Vdom.elt "option" ~a:[ Vdom.value k; Vdom.bool_prop "selected" (V1.Principal.kind_to_string f.kind = k) ] [ Vdom.text l ])
+                   (fun (k, l) -> Dom.elt "option" ~a:[ Dom.value k; Dom.bool_prop "selected" (V1.Principal.kind_to_string f.kind = k) ] [ Dom.text l ])
                    [ ("agent", "agent"); ("human", "human") ]);
             ];
           input ~cls:"edit-display-name" ~label:"Display name (optional)" f.display_name Display_name;
           (if f.kind = V1.Principal.Agent then
-             Vdom.elt "label"
-               ~a:[ Vdom.class_ "field" ]
+             Dom.elt "label"
+               ~a:[ Dom.class_ "field" ]
                [
-                 Vdom.txt_span "Sponsor";
-                 Vdom.elt "select"
-                   ~a:[ Vdom.class_ "edit-sponsor"; Vdom.onchange (fun s -> Set (Sponsor, s)) ]
+                 Dom.txt_span "Sponsor";
+                 Dom.elt "select"
+                   ~a:[ Dom.class_ "edit-sponsor"; Dom.onchange (fun s -> Set (Sponsor, s)) ]
                    (List.map
                       (fun (p : V1.Principal.t) ->
                         let h = Handle.to_string p.handle in
-                        Vdom.elt "option" ~a:[ Vdom.value h; Vdom.bool_prop "selected" (h = f.sponsor) ] [ Vdom.text h ])
+                        Dom.elt "option" ~a:[ Dom.value h; Dom.bool_prop "selected" (h = f.sponsor) ] [ Dom.text h ])
                       humans);
                ]
-           else Vdom.text "");
+           else Dom.text "");
           (if f.kind = V1.Principal.Agent then
-             Vdom.elt "label"
-               ~a:[ Vdom.class_ "field" ]
-               [ Vdom.txt_span "Profile (how it runs)"; profile_select ~cls:"edit-profile" m f.profile (fun s -> Set (Profile, s)) ]
-           else Vdom.text "");
+             Dom.elt "label"
+               ~a:[ Dom.class_ "field" ]
+               [ Dom.txt_span "Profile (how it runs)"; profile_select ~cls:"edit-profile" m f.profile (fun s -> Set (Profile, s)) ]
+           else Dom.text "");
         ];
-      Vdom.div
-        ~a:[ Vdom.class_ "buttons" ]
-        [ Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Add" ] ];
+      Dom.div
+        ~a:[ Dom.class_ "buttons" ]
+        [ Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary"; Dom.disabled m.busy ] [ Dom.text "Add" ] ];
     ]
 
 (* After adding: the next steps of setting it up. *)
 let next_steps m h =
   let hs = Handle.to_string h in
-  Vdom.div
-    ~a:[ Vdom.class_ "next-steps" ]
+  Dom.div
+    ~a:[ Dom.class_ "next-steps" ]
     [
-      Vdom.elt "p" [ Vdom.text (hs ^ " is added. Next:") ];
-      Vdom.div
-        ~a:[ Vdom.class_ "buttons" ]
+      Dom.elt "p" [ Dom.text (hs ^ " is added. Next:") ];
+      Dom.div
+        ~a:[ Dom.class_ "buttons" ]
         [
           button ~cls:"primary create-first-token" ~disabled:m.busy "Create its token" (Create_token h);
-          Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "Add it to projects from their settings (Members).";
+          Dom.txt_span ~a:[ Dom.class_ "muted" ] "Add it to projects from their settings (Members).";
         ];
     ]
 
 let view ~presence m =
-  Vdom.div
-    ~a:[ Vdom.class_ "principals" ]
+  Dom.div
+    ~a:[ Dom.class_ "principals" ]
     [
-      Vdom.elt "h2"
+      Dom.elt "h2"
         [
-          Vdom.text "Principals";
-          (if m.me.server_admin && not m.adding then button ~cls:"open-add" "Add a principal" Open_add else Vdom.text "");
+          Dom.text "Principals";
+          (if m.me.server_admin && not m.adding then button ~cls:"open-add" "Add a principal" Open_add else Dom.text "");
         ];
-      (if m.adding then add_form m else Vdom.text "");
-      (match m.added with Some h when m.secret = None || Option.map fst m.secret <> Some h -> next_steps m h | _ -> Vdom.text "");
+      (if m.adding then add_form m else Dom.text "");
+      (match m.added with Some h when m.secret = None || Option.map fst m.secret <> Some h -> next_steps m h | _ -> Dom.text "");
       Common.error_line m.error;
       (match m.notice with
       | Some (n, lines) ->
-          Vdom.div ~a:[ Vdom.class_ "notice" ]
-            [ Vdom.elt "p" [ Vdom.text n ]; Vdom.elt "ul" (List.map (fun l -> Vdom.elt "li" [ Vdom.text l ]) lines) ]
-      | None -> Vdom.text "");
+          Dom.div ~a:[ Dom.class_ "notice" ]
+            [ Dom.elt "p" [ Dom.text n ]; Dom.elt "ul" (List.map (fun l -> Dom.elt "li" [ Dom.text l ]) lines) ]
+      | None -> Dom.text "");
       (match (m.principals, m.load_error) with
       | _, Some e -> Common.error_line (Some e)
-      | None, None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+      | None, None -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
       | Some l, None ->
           let l = List.sort (fun (a : V1.Principal.t) (b : V1.Principal.t) -> Handle.compare a.handle b.handle) l in
-          Vdom.elt "ul" ~a:[ Vdom.class_ "principal-list" ] (List.map (row m ~presence) l));
+          Dom.elt "ul" ~a:[ Dom.class_ "principal-list" ] (List.map (row m ~presence) l));
     ]

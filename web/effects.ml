@@ -3,7 +3,7 @@
 
 open Coalesce_api
 
-type 'msg Vdom.Cmd.t +=
+type 'msg Dom.Cmd.t +=
   | Save_token of string option
         (** Store the API token used by every request (None: forget it). Temporary,
             until the web login and session cookies exist (SPEC §1.2). *)

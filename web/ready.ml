@@ -27,20 +27,20 @@ let init ~project ~all tasks = set { project; all; tasks = []; rows = [] } tasks
 (* [on_row] maps the row messages (rows here have no toggle, so none
    arises in practice). *)
 let view ~scope ~on_row m =
-  Vdom.div
-    ~a:[ Vdom.class_ "ready" ]
+  Dom.div
+    ~a:[ Dom.class_ "ready" ]
     [
-      Vdom.elt "h2"
+      Dom.elt "h2"
         [
-          Vdom.text (if m.all then "Ready tasks" else "My ready tasks");
-          Vdom.elt "button"
-            ~a:[ Vdom.type_button; Vdom.class_ "scope"; Vdom.onclick (fun _ -> scope (not m.all)) ]
-            [ Vdom.text (if m.all then "Only mine" else "Everyone's") ];
+          Dom.text (if m.all then "Ready tasks" else "My ready tasks");
+          Dom.elt "button"
+            ~a:[ Dom.type_button; Dom.class_ "scope"; Dom.onclick (fun _ -> scope (not m.all)) ]
+            [ Dom.text (if m.all then "Only mine" else "Everyone's") ];
         ];
       (match m.rows with
-      | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "Nothing is ready." ]
+      | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "Nothing is ready." ]
       | rows ->
-          Vdom.map on_row
-            (Vdom.elt "ul" ~a:[ Vdom.class_ "rows" ]
-               (List.map (fun (r : Tree.row) -> Vdom.memo ~key:(Id.to_string r.view.task.id) Tree.row_view r) rows)));
+          Dom.map on_row
+            (Dom.elt "ul" ~a:[ Dom.class_ "rows" ]
+               (List.map (fun (r : Tree.row) -> Dom.memo ~key:(Id.to_string r.view.task.id) Tree.row_view r) rows)));
     ]

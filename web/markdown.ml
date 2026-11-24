@@ -17,11 +17,27 @@
 let safe_href u =
   String.starts_with ~prefix:"https://" u || String.starts_with ~prefix:"http://" u || String.starts_with ~prefix:"#/" u
 
+(* An external link whose text is not its own address shows where it goes
+   (n230e9a9): its host, after the text, so that "docs" cannot hide
+   evil.example. *)
+let host_of url =
+  let rest = match String.index_opt url ':' with Some i -> String.sub url (i + 3) (String.length url - i - 3) | None -> url in
+  let stop = List.fold_left (fun n c -> match String.index_opt rest c with Some i -> min n i | None -> n) (String.length rest) [ '/'; '?'; '#' ] in
+  String.sub rest 0 stop
+
+let where_to ~label url =
+  let bare u = List.fold_left (fun u p -> if String.starts_with ~prefix:p u then String.sub u (String.length p) (String.length u - String.length p) else u) u [ "https://"; "http://" ] in
+  if String.equal (String.trim label) url || String.equal (bare (String.trim label)) (bare url) then []
+  else [ Dom.txt_span ~a:[ Dom.class_ "link-host" ] (" (" ^ host_of url ^ ")") ]
+
 let external_link href children =
-  Vdom.elt "a" ~a:[ Vdom.attr "href" href; Vdom.attr "rel" "noopener noreferrer"; Vdom.attr "target" "_blank" ] children
+  Dom.elt "a" ~a:[ Dom.attr "href" href; Dom.attr "rel" "noopener noreferrer"; Dom.attr "target" "_blank" ] children
 
 (* Plain text with bare URLs as links, and [text] for the rest. *)
 let with_urls ~text s =
+  (* Each plain segment escaped (Dom.people), after parsing, whatever
+     [text] makes of it (it links task ids). *)
+  let text x = text (Dom.people x) in
   let n = String.length s in
   let find_url from =
     let rec go i =
@@ -48,7 +64,7 @@ let with_urls ~text s =
         done;
         let url = String.sub s i (!j - i) in
         let before = text (String.sub s from (i - from)) in
-        go (external_link url [ Vdom.text url ] :: List.rev_append before acc) !j
+        go (external_link url [ Dom.text url ] :: List.rev_append before acc) !j
   in
   if n = 0 then [] else go [] 0
 
@@ -134,7 +150,7 @@ let rec inline ~text s =
       | '`' -> (
           match find s (i + 1) "`" with
           | Some j when j > i + 1 ->
-              emit (Vdom.elt "code" [ Vdom.text (String.sub s (i + 1) (j - i - 1)) ]);
+              emit (Dom.elt "code" [ Dom.text (String.sub s (i + 1) (j - i - 1)) ]);
               go (j + 1)
           | _ ->
               Buffer.add_char buf '`';
@@ -142,7 +158,7 @@ let rec inline ~text s =
       | '*' when i + 1 < n && s.[i + 1] = '*' -> (
           match find s (i + 2) "**" with
           | Some j when j > i + 2 && not (is_space s.[i + 2]) ->
-              emit (Vdom.elt "strong" (inline_nodes ~text (String.sub s (i + 2) (j - i - 2))));
+              emit (Dom.elt "strong" (inline_nodes ~text (String.sub s (i + 2) (j - i - 2))));
               go (j + 2)
           | _ ->
               Buffer.add_string buf "**";
@@ -158,7 +174,7 @@ let rec inline ~text s =
                  && (not (is_space s.[j - 1]))
                  && (c = '*' || j + 1 >= n || not (match s.[j + 1] with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false))
             ->
-              emit (Vdom.elt "em" (inline_nodes ~text (String.sub s (i + 1) (j - i - 1))));
+              emit (Dom.elt "em" (inline_nodes ~text (String.sub s (i + 1) (j - i - 1))));
               go (j + 1)
           | _ ->
               Buffer.add_char buf c;
@@ -171,8 +187,8 @@ let rec inline ~text s =
                   let label = String.sub s (i + 1) (j - i - 1) and url = String.sub s (j + 2) (k - j - 2) in
                   if safe_href url && not (String.exists is_space url) then begin
                     emit
-                      (if String.starts_with ~prefix:"#" url then Vdom.elt "a" ~a:[ Vdom.attr "href" url ] [ Vdom.text label ]
-                       else external_link url [ Vdom.text label ]);
+                      (if String.starts_with ~prefix:"#" url then Dom.elt "a" ~a:[ Dom.attr "href" url ] [ Dom.text label ]
+                       else external_link url (Dom.text label :: where_to ~label url));
                     go (k + 1)
                   end
                   else begin
@@ -186,7 +202,7 @@ let rec inline ~text s =
               Buffer.add_char buf '[';
               go (i + 1))
       | '\n' ->
-          emit (Vdom.elt "br" []);
+          emit (Dom.elt "br" []);
           go (i + 1)
       | c ->
           Buffer.add_char buf c;
@@ -362,21 +378,21 @@ let render ~text s =
   let inl ls = inline ~text (String.concat "\n" ls) in
   List.map
     (function
-      | Para ls -> Vdom.elt "p" (inl ls)
-      | Heading (h, t) -> Vdom.elt (Printf.sprintf "h%d" (min 6 (h + 3))) ~a:[ Vdom.class_ "md-h" ] (inl [ t ])
-      | Code ls -> Vdom.elt "pre" [ Vdom.elt "code" [ Vdom.text (String.concat "\n" ls) ] ]
-      | Quote ls -> Vdom.elt "blockquote" (inl ls)
+      | Para ls -> Dom.elt "p" (inl ls)
+      | Heading (h, t) -> Dom.elt (Printf.sprintf "h%d" (min 6 (h + 3))) ~a:[ Dom.class_ "md-h" ] (inl [ t ])
+      | Code ls -> Dom.elt "pre" [ Dom.elt "code" [ Dom.text (String.concat "\n" ls) ] ]
+      | Quote ls -> Dom.elt "blockquote" (inl ls)
       | List (ordered, items) ->
-          Vdom.elt (if ordered then "ol" else "ul") (List.map (fun it -> Vdom.elt "li" (inl it)) items)
+          Dom.elt (if ordered then "ol" else "ul") (List.map (fun it -> Dom.elt "li" (inl it)) items)
       | Table (aligns, header, body) ->
           let cell tag align c =
-            let a = match align with `Left -> [ Vdom.style "text-align" "left" ] | `Center -> [ Vdom.style "text-align" "center" ] | `Right -> [ Vdom.style "text-align" "right" ] | `None -> [] in
-            Vdom.elt tag ~a (inl [ c ])
+            let a = match align with `Left -> [ Dom.style "text-align" "left" ] | `Center -> [ Dom.style "text-align" "center" ] | `Right -> [ Dom.style "text-align" "right" ] | `None -> [] in
+            Dom.elt tag ~a (inl [ c ])
           in
-          let row tag cs = Vdom.elt "tr" (List.map2 (cell tag) aligns cs) in
-          Vdom.div ~a:[ Vdom.class_ "md-table" ]
+          let row tag cs = Dom.elt "tr" (List.map2 (cell tag) aligns cs) in
+          Dom.div ~a:[ Dom.class_ "md-table" ]
             [
-              Vdom.elt "table"
-                [ Vdom.elt "thead" [ row "th" header ]; Vdom.elt "tbody" (List.map (row "td") body) ];
+              Dom.elt "table"
+                [ Dom.elt "thead" [ row "th" header ]; Dom.elt "tbody" (List.map (row "td") body) ];
             ])
     (blocks [] lines)

@@ -19,7 +19,7 @@ type example = {
   profile : string;
   token_id : string;  (** one of [agent]'s tokens *)
   notification : string;
-  file : Vdom.js_object;  (** a file picked for upload (a browser File) *)
+  file : Dom.js_object;  (** a file picked for upload (a browser File) *)
 }
 
 type offer = {

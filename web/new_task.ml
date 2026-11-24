@@ -103,12 +103,12 @@ let update m = function
 (* ---------- View ---------- *)
 
 let field ?(tag = "input") ~cls ~label ?(placeholder = "") value f =
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ "field" ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ "field" ]
     [
-      Vdom.txt_span label;
-      Vdom.elt tag
-        ~a:[ Vdom.class_ cls; Vdom.value value; Vdom.attr "placeholder" placeholder; Vdom.oninput (fun s -> Set (f, s)) ]
+      Dom.txt_span label;
+      Dom.elt tag
+        ~a:[ Dom.class_ cls; Dom.value value; Dom.attr "placeholder" placeholder; Dom.oninput (fun s -> Set (f, s)) ]
         [];
     ]
 
@@ -118,52 +118,52 @@ let view ~(me : Handle.t) m =
     | None -> ("New task", Route.Tree m.project)
     | Some p -> ("New subtask", Route.Task (m.project, p))
   in
-  Vdom.div
-    ~a:[ Vdom.class_ "new-task" ]
+  Dom.div
+    ~a:[ Dom.class_ "new-task" ]
     [
-      Vdom.elt "h2" [ Vdom.text heading ];
+      Dom.elt "h2" [ Dom.text heading ];
       (match m.parent with
-      | None -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text ("At the root of " ^ m.project ^ ".") ]
+      | None -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text ("At the root of " ^ m.project ^ ".") ]
       | Some p ->
-          Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
+          Dom.elt "p" ~a:[ Dom.class_ "muted" ]
             [
-              Vdom.text "Under ";
+              Dom.text "Under ";
               Common.link (Common.task_href m.project p)
-                [ Vdom.text (match m.parent_title with Some t -> t | None -> Id.to_string p) ];
-              Vdom.text ".";
+                [ Dom.text (match m.parent_title with Some t -> t | None -> Id.to_string p) ];
+              Dom.text ".";
             ]);
-      Vdom.elt "form"
-        ~a:[ Vdom.class_ "edit"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Submit)) ]
+      Dom.elt "form"
+        ~a:[ Dom.class_ "edit"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Submit)) ]
         [
           field ~cls:"edit-title" ~label:"Title" m.title Title;
           field ~tag:"textarea" ~cls:"edit-description" ~label:"Description (markdown)" m.description Description;
           field ~tag:"textarea" ~cls:"edit-acceptance" ~label:"Acceptance criteria (optional)" m.acceptance Acceptance;
-          Vdom.div
-            ~a:[ Vdom.class_ "row-fields" ]
+          Dom.div
+            ~a:[ Dom.class_ "row-fields" ]
             [
-              Vdom.elt "label"
-                ~a:[ Vdom.class_ "field" ]
+              Dom.elt "label"
+                ~a:[ Dom.class_ "field" ]
                 [
-                  Vdom.txt_span "Priority";
-                  Vdom.elt "select"
-                    ~a:[ Vdom.class_ "edit-priority"; Vdom.onchange (fun s -> Set (Priority, s)) ]
+                  Dom.txt_span "Priority";
+                  Dom.elt "select"
+                    ~a:[ Dom.class_ "edit-priority"; Dom.onchange (fun s -> Set (Priority, s)) ]
                     (List.map
                        (fun p ->
-                         Vdom.elt "option" ~a:[ Vdom.value p; Vdom.bool_prop "selected" (p = m.priority) ] [ Vdom.text p ])
+                         Dom.elt "option" ~a:[ Dom.value p; Dom.bool_prop "selected" (p = m.priority) ] [ Dom.text p ])
                        [ "p0"; "p1"; "p2"; "p3" ]);
                 ];
               (match m.candidates with
               | Some (_ :: _ as handles) ->
                   let me_s = Handle.to_string me in
                   let option value label =
-                    Vdom.elt "option" ~a:[ Vdom.value value; Vdom.bool_prop "selected" (value = m.owner) ] [ Vdom.text label ]
+                    Dom.elt "option" ~a:[ Dom.value value; Dom.bool_prop "selected" (value = m.owner) ] [ Dom.text label ]
                   in
-                  Vdom.elt "label"
-                    ~a:[ Vdom.class_ "field" ]
+                  Dom.elt "label"
+                    ~a:[ Dom.class_ "field" ]
                     [
-                      Vdom.txt_span "Owner";
-                      Vdom.elt "select"
-                        ~a:[ Vdom.class_ "edit-owner"; Vdom.onchange (fun s -> Set (Owner, s)) ]
+                      Dom.txt_span "Owner";
+                      Dom.elt "select"
+                        ~a:[ Dom.class_ "edit-owner"; Dom.onchange (fun s -> Set (Owner, s)) ]
                         (option "" (me_s ^ " (you)")
                         :: List.filter_map
                              (fun h ->
@@ -173,11 +173,11 @@ let view ~(me : Handle.t) m =
                     ]
               | _ -> field ~cls:"edit-owner" ~label:"Owner" ~placeholder:(Handle.to_string me) m.owner Owner);
             ];
-          Vdom.div
-            ~a:[ Vdom.class_ "buttons" ]
+          Dom.div
+            ~a:[ Dom.class_ "buttons" ]
             [
-              Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Create" ];
-              Common.link (Route.to_hash back) [ Vdom.text "Cancel" ];
+              Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary"; Dom.disabled m.busy ] [ Dom.text "Create" ];
+              Common.link (Route.to_hash back) [ Dom.text "Cancel" ];
             ];
         ];
       Common.error_line m.error;

@@ -19,7 +19,7 @@ let meth_to_string = function
 type body =
   | No_body
   | Json of J.t
-  | Blob of Vdom.js_object  (** raw bytes, e.g. a File picked by the user (artifact upload) *)
+  | Blob of Dom.js_object  (** raw bytes, e.g. a File picked by the user (artifact upload) *)
 
 type request = {
   meth : meth;
@@ -33,7 +33,7 @@ type request = {
 type response = { status : int; text : string }
 
 (** Perform [request], then send the message built from its response. *)
-type 'msg Vdom.Cmd.t += Http of request * (response -> 'msg)
+type 'msg Dom.Cmd.t += Http of request * (response -> 'msg)
 
 let request ?(query = []) ?(body = No_body) ?if_match meth path = { meth; path; query; body; if_match }
 let get ?query path = request ?query GET path
@@ -154,4 +154,4 @@ let put_artifact p id path file = request PUT (artifact_path p id path) ~body:(B
 (** Fetch [request] and hand the body to the user as a file named [filename]
     (artifacts need the credentials, so a plain link would not do). The
     message gets the response: its [text] is empty on success. *)
-type 'msg Vdom.Cmd.t += Download of request * string * (response -> 'msg)
+type 'msg Dom.Cmd.t += Download of request * string * (response -> 'msg)

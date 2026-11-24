@@ -63,27 +63,27 @@ let field (v : V1.Task_view.t) k = Task.String_map.find_opt k v.task.fields
 let presence_line (p : V1.Presence.t option) =
   match p with
   | Some p when p.online ->
-      Vdom.elt "span" ~a:[ Vdom.class_ "presence online" ]
-        [ Vdom.text (Printf.sprintf "online: %s, since %s" p.host (Common.time p.since)) ]
+      Dom.elt "span" ~a:[ Dom.class_ "presence online" ]
+        [ Dom.text (Printf.sprintf "online: %s, since %s" p.host (Common.time p.since)) ]
   | Some p ->
-      Vdom.elt "span" ~a:[ Vdom.class_ "presence offline" ]
-        [ Vdom.text (Printf.sprintf "offline since %s (last host: %s)" (Common.time p.last_seen) p.host) ]
-  | None -> Vdom.elt "span" ~a:[ Vdom.class_ "presence unknown" ] [ Vdom.text "no host since the server started" ]
+      Dom.elt "span" ~a:[ Dom.class_ "presence offline" ]
+        [ Dom.text (Printf.sprintf "offline since %s (last host: %s)" (Common.time p.last_seen) p.host) ]
+  | None -> Dom.elt "span" ~a:[ Dom.class_ "presence unknown" ] [ Dom.text "no host since the server started" ]
 
 let member project (v : V1.Task_view.t) =
   let t = v.task in
   let work =
     match field v Task.Host.export with
-    | Some "none" -> [ Vdom.txt_span ~a:[ Vdom.class_ "export" ] "nothing to push" ]
-    | Some "failed" -> [ Vdom.txt_span ~a:[ Vdom.class_ "export failed" ] "push failed" ]
-    | Some sha -> [ Vdom.txt_span ~a:[ Vdom.class_ "export" ] (Printf.sprintf "pushed coalesce/%s@%s" (Id.to_string t.id) sha) ]
+    | Some "none" -> [ Dom.txt_span ~a:[ Dom.class_ "export" ] "nothing to push" ]
+    | Some "failed" -> [ Dom.txt_span ~a:[ Dom.class_ "export failed" ] "push failed" ]
+    | Some sha -> [ Dom.txt_span ~a:[ Dom.class_ "export" ] (Printf.sprintf "pushed coalesce/%s@%s" (Id.to_string t.id) sha) ]
     | None -> []
   in
-  Vdom.elt "li" ~key:(Id.to_string t.id)
-    ~a:[ Vdom.class_ ("member " ^ Common.status_class v.effective_status) ]
+  Dom.elt "li" ~key:(Id.to_string t.id)
+    ~a:[ Dom.class_ ("member " ^ Common.status_class v.effective_status) ]
     ([
-       Common.link ~cls:"id" (Common.task_href project t.id) [ Vdom.text (Id.to_string t.id) ];
-       Common.link ~cls:"title" (Common.task_href project t.id) [ Vdom.text t.title ];
+       Common.link ~cls:"id" (Common.task_href project t.id) [ Dom.text (Id.to_string t.id) ];
+       Common.link ~cls:"title" (Common.task_href project t.id) [ Dom.line t.title ];
        Common.status_badge v.effective_status;
        Common.waiting_badge v;
      ]
@@ -91,40 +91,40 @@ let member project (v : V1.Task_view.t) =
 
 let workstream project (r, members) =
   match members with
-  | [] -> Vdom.text ""
+  | [] -> Dom.text ""
   | (root : V1.Task_view.t) :: _ ->
-      Vdom.elt "li" ~key:(project ^ "/" ^ Id.to_string r)
-        ~a:[ Vdom.class_ "workstream" ]
+      Dom.elt "li" ~key:(project ^ "/" ^ Id.to_string r)
+        ~a:[ Dom.class_ "workstream" ]
         [
-          Vdom.div ~a:[ Vdom.class_ "ws-head" ]
+          Dom.div ~a:[ Dom.class_ "ws-head" ]
             [
-              Vdom.txt_span ~a:[ Vdom.class_ "project" ] project;
-              Common.link ~cls:"title" (Common.task_href project r) [ Vdom.text root.task.title ];
+              Dom.txt_span ~a:[ Dom.class_ "project" ] project;
+              Common.link ~cls:"title" (Common.task_href project r) [ Dom.line root.task.title ];
               (match field root Task.Host.sandbox with
-              | Some s -> Vdom.txt_span ~a:[ Vdom.class_ ("sandbox sandbox-" ^ s) ] ("sandbox: " ^ s)
-              | None -> Vdom.text "");
+              | Some s -> Dom.txt_span ~a:[ Dom.class_ ("sandbox sandbox-" ^ s) ] ("sandbox: " ^ s)
+              | None -> Dom.text "");
             ];
-          Vdom.elt "ul" ~a:[ Vdom.class_ "members" ] (List.map (member project) members);
+          Dom.elt "ul" ~a:[ Dom.class_ "members" ] (List.map (member project) members);
         ]
 
 let agent_section t ~presence (p : V1.Principal.t) =
   let ws = List.concat_map (fun (project, views) -> List.map (fun w -> (project, w)) (workstreams p.handle views)) t.tasks in
-  Vdom.elt "section" ~key:(Handle.to_string p.handle)
-    ~a:[ Vdom.class_ "agent"; Vdom.attr "data-handle" (Handle.to_string p.handle) ]
+  Dom.elt "section" ~key:(Handle.to_string p.handle)
+    ~a:[ Dom.class_ "agent"; Dom.attr "data-handle" (Handle.to_string p.handle) ]
     [
-      Vdom.elt "h3"
+      Dom.elt "h3"
         [
-          Vdom.text (Handle.to_string p.handle);
-          (if p.display_name <> "" then Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (" " ^ p.display_name) else Vdom.text "");
-          Vdom.text " ";
+          Dom.text (Handle.to_string p.handle);
+          (if p.display_name <> "" then Dom.txt_span ~a:[ Dom.class_ "muted" ] (" " ^ p.display_name) else Dom.text "");
+          Dom.text " ";
           presence_line (List.find_opt (fun (x : V1.Presence.t) -> Handle.equal x.handle p.handle) presence);
         ];
       (match p.sponsor with
-      | Some s -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text ("Sponsored by " ^ Handle.to_string s) ]
-      | None -> Vdom.text "");
+      | Some s -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text ("Sponsored by " ^ Handle.to_string s) ]
+      | None -> Dom.text "");
       (match ws with
-      | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "No workstream." ]
-      | ws -> Vdom.elt "ul" ~a:[ Vdom.class_ "workstreams" ] (List.map (fun (project, w) -> workstream project w) ws));
+      | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "No workstream." ]
+      | ws -> Dom.elt "ul" ~a:[ Dom.class_ "workstreams" ] (List.map (fun (project, w) -> workstream project w) ws));
     ]
 
 (** Agents only; those [me] sponsors first, then by handle. *)
@@ -137,10 +137,10 @@ let view ~me ~presence t =
         match (mine a, mine b) with true, false -> -1 | false, true -> 1 | _ -> Handle.compare a.handle b.handle)
       agents
   in
-  Vdom.div
+  Dom.div
     [
-      Vdom.elt "h2" [ Vdom.text "Agents" ];
+      Dom.elt "h2" [ Dom.text "Agents" ];
       (match agents with
-      | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "No agent principal." ]
-      | l -> Vdom.div (List.map (agent_section t ~presence) l));
+      | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "No agent principal." ]
+      | l -> Dom.div (List.map (agent_section t ~presence) l));
     ]

@@ -100,24 +100,24 @@ let update m = function
 (* ---------- View ---------- *)
 
 let field ~cls ~label value f =
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ "field" ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ "field" ]
     [
-      Vdom.txt_span label;
-      Vdom.input
-        ~a:[ Vdom.class_ cls; Vdom.type_ "password"; Vdom.attr "autocomplete" "off"; Vdom.value value; Vdom.oninput (fun s -> Set (f, s)) ]
+      Dom.txt_span label;
+      Dom.input
+        ~a:[ Dom.class_ cls; Dom.type_ "password"; Dom.attr "autocomplete" "off"; Dom.value value; Dom.oninput (fun s -> Set (f, s)) ]
         [];
     ]
 
 let view m =
   let p = m.me in
-  Vdom.div
-    ~a:[ Vdom.class_ "me-page" ]
+  Dom.div
+    ~a:[ Dom.class_ "me-page" ]
     [
-      Vdom.elt "h2" [ Vdom.text (Handle.to_string p.handle) ];
-      Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
+      Dom.elt "h2" [ Dom.text (Handle.to_string p.handle) ];
+      Dom.elt "p" ~a:[ Dom.class_ "muted" ]
         [
-          Vdom.text
+          Dom.text
             (String.concat ""
                [
                  (if p.display_name = "" then "" else p.display_name ^ ", ");
@@ -129,46 +129,46 @@ let view m =
                  ".";
                ]);
         ];
-      Vdom.elt "h3" [ Vdom.text "GitHub" ];
-      Vdom.elt "form"
-        ~a:[ Vdom.class_ "edit github-form"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Save_github)) ]
+      Dom.elt "h3" [ Dom.text "GitHub" ];
+      Dom.elt "form"
+        ~a:[ Dom.class_ "edit github-form"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Save_github)) ]
         [
-          Vdom.elt "label"
-            ~a:[ Vdom.class_ "field" ]
+          Dom.elt "label"
+            ~a:[ Dom.class_ "field" ]
             [
-              Vdom.txt_span "Your GitHub login: your reviews on pull requests are known as yours, and reviews are asked of you there";
-              Vdom.input ~a:[ Vdom.class_ "github-login"; Vdom.value m.github; Vdom.oninput (fun s -> Set_github s) ] [];
+              Dom.txt_span "Your GitHub login: your reviews on pull requests are known as yours, and reviews are asked of you there";
+              Dom.input ~a:[ Dom.class_ "github-login"; Dom.value m.github; Dom.oninput (fun s -> Set_github s) ] [];
             ];
-          Vdom.div
-            ~a:[ Vdom.class_ "buttons" ]
-            ([ Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Save" ] ]
-            @ if m.github_saved then [ Vdom.txt_span ~a:[ Vdom.class_ "saved muted" ] "Saved." ] else []);
+          Dom.div
+            ~a:[ Dom.class_ "buttons" ]
+            ([ Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary"; Dom.disabled m.busy ] [ Dom.text "Save" ] ]
+            @ if m.github_saved then [ Dom.txt_span ~a:[ Dom.class_ "saved muted" ] "Saved." ] else []);
         ];
       (match p.kind with
-      | V1.Principal.Agent -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "Agents sign in with API tokens only." ]
+      | V1.Principal.Agent -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "Agents sign in with API tokens only." ]
       | V1.Principal.Human ->
-          Vdom.div
+          Dom.div
             [
-              Vdom.elt "h3" [ Vdom.text "Password" ];
-              Vdom.elt "form"
-                ~a:[ Vdom.class_ "edit password-form"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Submit)) ]
+              Dom.elt "h3" [ Dom.text "Password" ];
+              Dom.elt "form"
+                ~a:[ Dom.class_ "edit password-form"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Submit)) ]
                 [
                   (match m.via with
                   | Session -> field ~cls:"current-password" ~label:"Current password" m.current Current
                   | Token ->
-                      Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
-                        [ Vdom.text "Signed in with a token: no current password needed (to set a first one, or a forgotten one)." ]);
-                  Vdom.div
-                    ~a:[ Vdom.class_ "row-fields" ]
+                      Dom.elt "p" ~a:[ Dom.class_ "muted" ]
+                        [ Dom.text "Signed in with a token: no current password needed (to set a first one, or a forgotten one)." ]);
+                  Dom.div
+                    ~a:[ Dom.class_ "row-fields" ]
                     [
                       field ~cls:"new-password" ~label:"New password (8 characters or more)" m.password New;
                       field ~cls:"new-password-again" ~label:"Again" m.again Again;
                     ];
-                  Vdom.div
-                    ~a:[ Vdom.class_ "buttons" ]
-                    ([ Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Set the password" ] ]
+                  Dom.div
+                    ~a:[ Dom.class_ "buttons" ]
+                    ([ Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary"; Dom.disabled m.busy ] [ Dom.text "Set the password" ] ]
                     @
-                    if m.done_ then [ Vdom.txt_span ~a:[ Vdom.class_ "saved muted" ] "Password set. Your other sessions have ended." ]
+                    if m.done_ then [ Dom.txt_span ~a:[ Dom.class_ "saved muted" ] "Password set. Your other sessions have ended." ]
                     else []);
                 ];
               Common.error_line m.error;

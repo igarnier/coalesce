@@ -34,6 +34,15 @@ val json : string -> string
 (** A block of lines: as {!inline}, but newline and tab are kept. *)
 val block : string -> t
 
+(** A body shown to people in a page that isolates it (the web UI's
+    [dir="auto"] and [unicode-bidi: isolate]): as {!block}, but what is
+    ordinary in people's text is kept: the joiners U+200C and U+200D, the
+    bidi marks and controls (U+200E, 200F, 061C, 202A–202E, 2066–2069),
+    the zero-width space U+200B, the emoji presentation selectors U+FE0E
+    and FE0F. Tag characters, the other selectors and the rest are still
+    escaped. *)
+val for_people : string -> t
+
 (** A body framed for an agent: {!block}, each line prefixed with ["│ "],
     so that no line of it can pass for the text around it (a header, an
     instruction). *)

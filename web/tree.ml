@@ -5,7 +5,7 @@
    A task is shown if it matches the filters, or if one of its descendants
    does; ancestors shown only for context are dimmed. The rows are a flat
    list (indented by depth) computed in [update], and a row record is
-   reused when nothing in it changed, so that [Vdom.memo] skips its DOM.
+   reused when nothing in it changed, so that [Dom.memo] skips its DOM.
 
    Siblings follow the dependencies (a topological order): when a task in
    one sibling's subtree depends on a task in another's, the latter comes
@@ -256,71 +256,71 @@ let update m = function
 
 (* ---------- View ---------- *)
 
-(* One row. A top-level function, so that [Vdom.memo] can recognise it. *)
+(* One row. A top-level function, so that [Dom.memo] can recognise it. *)
 let row_view (r : row) =
   let v = r.view and t = r.view.task in
   let id = Id.to_string t.id in
   let href = Common.task_href r.project t.id in
-  Vdom.elt "li" ~key:id
+  Dom.elt "li" ~key:id
     ~a:
       [
-        Vdom.class_ ("row " ^ Common.status_class v.effective_status ^ if r.dim then " dim" else "");
-        Vdom.attr "data-id" id;
-        Vdom.style "padding-left" (Printf.sprintf "%.1fem" (0.4 +. (1.4 *. float_of_int r.depth)));
+        Dom.class_ ("row " ^ Common.status_class v.effective_status ^ if r.dim then " dim" else "");
+        Dom.attr "data-id" id;
+        Dom.style "padding-left" (Printf.sprintf "%.1fem" (0.4 +. (1.4 *. float_of_int r.depth)));
       ]
     [
       (match r.toggle with
-      | No_children -> Vdom.txt_span ~a:[ Vdom.class_ "toggle" ] ""
+      | No_children -> Dom.txt_span ~a:[ Dom.class_ "toggle" ] ""
       | Expanded | Collapsed ->
-          Vdom.elt "button"
+          Dom.elt "button"
             ~a:
               [
-                Vdom.class_ "toggle";
-                Vdom.type_button;
-                Vdom.attr "aria-expanded" (if r.toggle = Expanded then "true" else "false");
-                Vdom.onclick (fun _ -> Toggle t.id);
+                Dom.class_ "toggle";
+                Dom.type_button;
+                Dom.attr "aria-expanded" (if r.toggle = Expanded then "true" else "false");
+                Dom.onclick (fun _ -> Toggle t.id);
               ]
-            [ Vdom.text (if r.toggle = Expanded then "▾" else "▸") ]);
-      Common.link ~cls:"id" href [ Vdom.text id ];
-      Common.link ~cls:"title" href [ Vdom.text t.title ];
+            [ Dom.text (if r.toggle = Expanded then "▾" else "▸") ]);
+      Common.link ~cls:"id" href [ Dom.text id ];
+      Common.link ~cls:"title" href [ Dom.line t.title ];
       Common.labels t;
       Common.waiting_badge v;
-      Vdom.elt "span" ~a:[ Vdom.class_ "state" ]
+      Dom.elt "span" ~a:[ Dom.class_ "state" ]
         [ Common.status_badge v.effective_status; Common.readiness_badge v.readiness ];
-      Vdom.txt_span ~a:[ Vdom.class_ "priority" ] (Common.priority t);
+      Dom.txt_span ~a:[ Dom.class_ "priority" ] (Common.priority t);
       (if r.offline then
-         Vdom.txt_span
-           ~a:[ Vdom.class_ "owner offline"; Vdom.attr "title" "In progress by an agent whose host is not running" ]
+         Dom.txt_span
+           ~a:[ Dom.class_ "owner offline"; Dom.attr "title" "In progress by an agent whose host is not running" ]
            (Handle.to_string t.owner ^ " · offline")
-       else Vdom.txt_span ~a:[ Vdom.class_ "owner" ] (Handle.to_string t.owner));
+       else Dom.txt_span ~a:[ Dom.class_ "owner" ] (Handle.to_string t.owner));
     ]
 
 let select ~cls ~label value options f =
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ cls ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ cls ]
     [
-      Vdom.text label;
-      Vdom.elt "select"
-        ~a:[ Vdom.onchange f ]
+      Dom.text label;
+      Dom.elt "select"
+        ~a:[ Dom.onchange f ]
         (List.map
-           (fun (v, text) -> Vdom.elt "option" ~a:[ Vdom.value v; Vdom.bool_prop "selected" (v = value) ] [ Vdom.text text ])
+           (fun (v, text) -> Dom.elt "option" ~a:[ Dom.value v; Dom.bool_prop "selected" (v = value) ] [ Dom.text text ])
            options);
     ]
 
 let filters m =
   let f = m.filter in
   let any = ("", "any") in
-  Vdom.div
-    ~a:[ Vdom.class_ "filters" ]
+  Dom.div
+    ~a:[ Dom.class_ "filters" ]
     [
-      Vdom.input
+      Dom.input
         ~a:
           [
-            Vdom.class_ "filter-text";
-            Vdom.type_ "search";
-            Vdom.attr "placeholder" "Filter: title or id";
-            Vdom.value f.text;
-            Vdom.oninput (fun s -> Set_filter (Text, s));
+            Dom.class_ "filter-text";
+            Dom.type_ "search";
+            Dom.attr "placeholder" "Filter: title or id";
+            Dom.value f.text;
+            Dom.oninput (fun s -> Set_filter (Text, s));
           ]
         [];
       select ~cls:"filter-status" ~label:"Status " f.status
@@ -335,19 +335,19 @@ let filters m =
       select ~cls:"filter-label" ~label:"Label " f.label
         (any :: List.map (fun l -> (l, l)) m.labels)
         (fun s -> Set_filter (Label, s));
-      Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Clear_filters) ] [ Vdom.text "Reset" ];
-      Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Expand_all) ] [ Vdom.text "Expand all" ];
-      Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Collapse_all) ] [ Vdom.text "Collapse all" ];
+      Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Clear_filters) ] [ Dom.text "Reset" ];
+      Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Expand_all) ] [ Dom.text "Expand all" ];
+      Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Collapse_all) ] [ Dom.text "Collapse all" ];
     ]
 
 let summary m = Printf.sprintf "%d of %d tasks match" m.matching (List.length m.tasks)
 
 let view m =
-  Vdom.div
-    ~a:[ Vdom.class_ "tree" ]
+  Dom.div
+    ~a:[ Dom.class_ "tree" ]
     [
       filters m;
-      Vdom.elt "p" ~a:[ Vdom.class_ "summary" ] [ Vdom.text (summary m) ];
-      Vdom.elt "ul" ~a:[ Vdom.class_ "rows" ]
-        (List.map (fun (r : row) -> Vdom.memo ~key:(Id.to_string r.view.task.id) row_view r) m.rows);
+      Dom.elt "p" ~a:[ Dom.class_ "summary" ] [ Dom.text (summary m) ];
+      Dom.elt "ul" ~a:[ Dom.class_ "rows" ]
+        (List.map (fun (r : row) -> Dom.memo ~key:(Id.to_string r.view.task.id) row_view r) m.rows);
     ]

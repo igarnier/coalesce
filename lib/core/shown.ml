@@ -94,6 +94,19 @@ let json s =
   Buffer.contents b
 let block s = escape ~keep:(fun c -> c = 0x0A || c = 0x09) s
 
+(* What is ordinary in people's text, kept in a body shown to people (the
+   web UI, which isolates it): joiners (emoji sequences; Persian and Indic
+   scripts), bidi marks and controls (Arabic, Hebrew; isolated, they
+   cannot reach past the body), the zero-width space (word breaks in Thai,
+   Khmer), the emoji presentation selectors. *)
+let ordinary c =
+  c = 0x200B || c = 0x200C || c = 0x200D || c = 0x200E || c = 0x200F || c = 0x061C
+  || (c >= 0x202A && c <= 0x202E)
+  || (c >= 0x2066 && c <= 0x2069)
+  || c = 0xFE0E || c = 0xFE0F
+
+let for_people s = escape ~keep:(fun c -> c = 0x0A || c = 0x09 || ordinary c) s
+
 let framed s =
   String.split_on_char '\n' (block s) |> List.map (fun l -> "│ " ^ l) |> String.concat "\n"
 

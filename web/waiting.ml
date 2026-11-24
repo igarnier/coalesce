@@ -31,13 +31,13 @@ let row project (v : V1.Task_view.t) =
     | Some w -> (Handle.to_string w.by ^ (if w.turn = Task.By then " (replied)" else ""), Common.time w.since)
     | None -> ("", "")
   in
-  Vdom.elt "li" ~key:(project ^ "/" ^ Id.to_string t.id)
-    ~a:[ Vdom.class_ "row waiting-row"; Vdom.attr "data-id" (Id.to_string t.id) ]
+  Dom.elt "li" ~key:(project ^ "/" ^ Id.to_string t.id)
+    ~a:[ Dom.class_ "row waiting-row"; Dom.attr "data-id" (Id.to_string t.id) ]
     [
-      Common.link ~cls:"id" href [ Vdom.text (Id.to_string t.id) ];
-      Common.link ~cls:"title" href [ Vdom.text t.title ];
-      Vdom.txt_span ~a:[ Vdom.class_ "owner" ] by;
-      Vdom.txt_span ~a:[ Vdom.class_ "at" ] since;
+      Common.link ~cls:"id" href [ Dom.text (Id.to_string t.id) ];
+      Common.link ~cls:"title" href [ Dom.line t.title ];
+      Dom.txt_span ~a:[ Dom.class_ "owner" ] by;
+      Dom.txt_span ~a:[ Dom.class_ "at" ] since;
     ]
 
 (* Oldest question first: it has waited longest. *)
@@ -47,27 +47,27 @@ let since (v : V1.Task_view.t) = match v.task.waiting with Some w -> Timestamp.t
     display name), oldest question first in each. *)
 let view ?(name = fun p -> p) (w : t) =
   let groups = List.filter (fun (_, l) -> l <> []) w in
-  Vdom.div
+  Dom.div
     [
-      Vdom.elt "h2" [ Vdom.text "Waiting on you" ];
+      Dom.elt "h2" [ Dom.text "Waiting on you" ];
       (match groups with
-      | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "No question is waiting on you." ]
+      | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "No question is waiting on you." ]
       | groups ->
-          Vdom.div
-            (Vdom.elt "p" ~a:[ Vdom.class_ "summary" ]
-               [ Vdom.text "Questions asked on these tasks wait for your answer: reply with a message on the task." ]
+          Dom.div
+            (Dom.elt "p" ~a:[ Dom.class_ "summary" ]
+               [ Dom.text "Questions asked on these tasks wait for your answer: reply with a message on the task." ]
             :: List.map
                  (fun (p, l) ->
                    let l = List.sort (fun a b -> compare (since a) (since b)) l in
-                   Vdom.elt "section" ~key:p
-                     ~a:[ Vdom.class_ "waiting-project"; Vdom.attr "data-project" p ]
+                   Dom.elt "section" ~key:p
+                     ~a:[ Dom.class_ "waiting-project"; Dom.attr "data-project" p ]
                      [
-                       Vdom.elt "h3"
+                       Dom.elt "h3"
                          [
-                           Common.link (Route.to_hash (Route.Tree p)) [ Vdom.text (name p) ];
-                           Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (string_of_int (List.length l));
+                           Common.link (Route.to_hash (Route.Tree p)) [ Dom.text (name p) ];
+                           Dom.txt_span ~a:[ Dom.class_ "count waiting-count" ] (string_of_int (List.length l));
                          ];
-                       Vdom.elt "ul" ~a:[ Vdom.class_ "rows" ] (List.map (row p) l);
+                       Dom.elt "ul" ~a:[ Dom.class_ "rows" ] (List.map (row p) l);
                      ])
                  groups));
     ]

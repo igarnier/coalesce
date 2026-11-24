@@ -32,32 +32,32 @@ let request_ack ids =
 
 let item (n : V1.Notification.t) =
   let field k = List.assoc_opt k n.fields in
-  Vdom.elt "li" ~key:n.id
-    ~a:[ Vdom.class_ ("notification kind-" ^ n.kind); Vdom.attr "data-id" n.id ]
+  Dom.elt "li" ~key:n.id
+    ~a:[ Dom.class_ ("notification kind-" ^ n.kind); Dom.attr "data-id" n.id ]
     [
-      Vdom.txt_span ~a:[ Vdom.class_ "badge kind" ] (String.map (function '_' -> ' ' | c -> c) n.kind);
+      Dom.txt_span ~a:[ Dom.class_ "badge kind" ] (String.map (function '_' -> ' ' | c -> c) n.kind);
       (match Option.bind (field "task") (fun t -> Result.to_option (Coalesce_core.Id.of_string t)) with
-      | Some id -> Common.link ~cls:"message" (Common.task_href n.project id) [ Vdom.text n.message ]
-      | None -> Vdom.txt_span ~a:[ Vdom.class_ "message" ] n.message);
-      Vdom.txt_span ~a:[ Vdom.class_ "project" ] n.project;
-      Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time n.at);
-      Vdom.elt "button"
-        ~a:[ Vdom.type_button; Vdom.class_ "ack"; Vdom.attr "title" "Mark as read (removes it)"; Vdom.onclick (fun _ -> Ack [ n.id ]) ]
-        [ Vdom.text "Mark read" ];
+      | Some id -> Common.link ~cls:"message" (Common.task_href n.project id) [ Dom.text n.message ]
+      | None -> Dom.txt_span ~a:[ Dom.class_ "message" ] n.message);
+      Dom.txt_span ~a:[ Dom.class_ "project" ] n.project;
+      Dom.txt_span ~a:[ Dom.class_ "at" ] (Common.time n.at);
+      Dom.elt "button"
+        ~a:[ Dom.type_button; Dom.class_ "ack"; Dom.attr "title" "Mark as read (removes it)"; Dom.onclick (fun _ -> Ack [ n.id ]) ]
+        [ Dom.text "Mark read" ];
     ]
 
 let view ?error (l : V1.Notification.t list) =
-  Vdom.div
-    ~a:[ Vdom.class_ "inbox" ]
+  Dom.div
+    ~a:[ Dom.class_ "inbox" ]
     [
-      Vdom.elt "h2"
+      Dom.elt "h2"
         [
-          Vdom.text "Inbox";
-          (if l = [] then Vdom.text ""
-           else Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "ack-all"; Vdom.onclick (fun _ -> Ack_all) ] [ Vdom.text "Mark all read" ]);
+          Dom.text "Inbox";
+          (if l = [] then Dom.text ""
+           else Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ "ack-all"; Dom.onclick (fun _ -> Ack_all) ] [ Dom.text "Mark all read" ]);
         ];
       Common.error_line error;
       (match l with
-      | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "No unread notifications." ]
-      | l -> Vdom.elt "ul" ~a:[ Vdom.class_ "notifications" ] (List.rev_map (fun n -> Vdom.memo ~key:n.V1.Notification.id item n) l));
+      | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "No unread notifications." ]
+      | l -> Dom.elt "ul" ~a:[ Dom.class_ "notifications" ] (List.rev_map (fun n -> Dom.memo ~key:n.V1.Notification.id item n) l));
     ]

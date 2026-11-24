@@ -59,7 +59,7 @@ type t = {
       (** Every task of the project, fetched once, so that any id in text
           links, including those without a digit. *)
   rows : (refs * V1.Timeline.item) list;
-      (** The timeline as [Vdom.memo] arguments: physically unchanged while
+      (** The timeline as [Dom.memo] arguments: physically unchanged while
           neither the item nor the page's known ids change. *)
   offline : Handle.Set.t;  (** agents whose host is not running (presence) *)
   prereq_input : string;  (** the "add a prerequisite" field: an id or a prefix *)
@@ -109,7 +109,7 @@ type msg =
   | Posted of (unit, Api.error) result
   | Download of string
   | Downloaded of string * Api.response
-  | Upload of string * Vdom.js_object  (** file name, File *)
+  | Upload of string * Dom.js_object  (** file name, File *)
   | Uploaded of string * (unit, Api.error) result
 
 (** The agents now offline (presence). *)
@@ -148,7 +148,7 @@ let init ~project id =
 let refetch m = Api.Http (Api.context m.project m.id, fun r -> Loaded (Api.decode V1.Context.of_json r))
 
 (* Keep the items of the old list that did not change, physically, so that
-   [Vdom.memo] skips them. *)
+   [Dom.memo] skips them. *)
 let reuse ~equal old fresh =
   let rec go old fresh =
     match (old, fresh) with
@@ -677,59 +677,59 @@ let reasoned_label = function
 (* ---------- View ---------- *)
 
 let text_block refs cls s =
-  Vdom.elt "div"
-    ~a:[ Vdom.class_ ("text md " ^ cls) ]
+  Dom.elt "div"
+    ~a:[ Dom.class_ ("text md " ^ cls); Dom.attr "dir" "auto" ]
     (Markdown.render ~text:(Common.linkify ~known:refs.known refs.r_project) s)
 
 let task_line project (v : V1.Task_view.t) extra =
   let t = v.task in
-  Vdom.elt "li" ~key:(Id.to_string t.id)
-    ~a:[ Vdom.class_ ("task-line " ^ Common.status_class v.effective_status); Vdom.attr "data-id" (Id.to_string t.id) ]
+  Dom.elt "li" ~key:(Id.to_string t.id)
+    ~a:[ Dom.class_ ("task-line " ^ Common.status_class v.effective_status); Dom.attr "data-id" (Id.to_string t.id) ]
     (extra
     @ [
-        Common.link ~cls:"id" (Common.task_href project t.id) [ Vdom.text (Id.to_string t.id) ];
-        Common.link ~cls:"title" (Common.task_href project t.id) [ Vdom.text t.title ];
+        Common.link ~cls:"id" (Common.task_href project t.id) [ Dom.text (Id.to_string t.id) ];
+        Common.link ~cls:"title" (Common.task_href project t.id) [ Dom.line t.title ];
         Common.status_badge v.effective_status;
         Common.readiness_badge v.readiness;
-        Vdom.txt_span ~a:[ Vdom.class_ "owner" ] (Handle.to_string t.owner);
+        Dom.txt_span ~a:[ Dom.class_ "owner" ] (Handle.to_string t.owner);
       ])
 
 let task_list ?(empty = "None.") items =
   match items with
-  | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text empty ]
-  | items -> Vdom.elt "ul" ~a:[ Vdom.class_ "task-lines" ] items
+  | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text empty ]
+  | items -> Dom.elt "ul" ~a:[ Dom.class_ "task-lines" ] items
 
-let section title children = Vdom.elt "section" (Vdom.elt "h3" [ Vdom.text title ] :: children)
+let section title children = Dom.elt "section" (Dom.elt "h3" [ Dom.line title ] :: children)
 
 let timeline_item ((refs, item) : refs * V1.Timeline.item) =
   match item with
   | Entry e ->
       let kind = Entry.kind_to_string e.kind in
-      Vdom.elt "li"
-        ~a:[ Vdom.class_ ("entry kind-" ^ kind) ]
+      Dom.elt "li"
+        ~a:[ Dom.class_ ("entry kind-" ^ kind) ]
         [
-          Vdom.div
-            ~a:[ Vdom.class_ "entry-head" ]
+          Dom.div
+            ~a:[ Dom.class_ "entry-head" ]
             [
-              Vdom.txt_span ~a:[ Vdom.class_ "author" ] (Handle.to_string e.author);
-              Vdom.txt_span ~a:[ Vdom.class_ "badge kind" ] kind;
+              Dom.txt_span ~a:[ Dom.class_ "author" ] (Handle.to_string e.author);
+              Dom.txt_span ~a:[ Dom.class_ "badge kind" ] kind;
               (* Written by the author's agent host as itself (SPEC §5.1). *)
-              (if e.via_host then Vdom.txt_span ~a:[ Vdom.class_ "badge host"; Vdom.attr "title" "Written by its agent host, not by the agent" ] "agent host"
-               else Vdom.text "");
-              Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time e.at);
+              (if e.via_host then Dom.txt_span ~a:[ Dom.class_ "badge host"; Dom.attr "title" "Written by its agent host, not by the agent" ] "agent host"
+               else Dom.text "");
+              Dom.txt_span ~a:[ Dom.class_ "at" ] (Common.time e.at);
             ];
           text_block refs "body" e.body;
           (match e.choices with
-          | [] -> Vdom.text ""
-          | l -> Vdom.elt "p" ~a:[ Vdom.class_ "choices muted" ] [ Vdom.text ("Choices: " ^ String.concat " · " l) ]);
+          | [] -> Dom.text ""
+          | l -> Dom.elt "p" ~a:[ Dom.class_ "choices muted" ] [ Dom.text ("Choices: " ^ String.concat " · " l) ]);
         ]
   | Revision r ->
-      Vdom.elt "li"
-        ~a:[ Vdom.class_ "revision" ]
+      Dom.elt "li"
+        ~a:[ Dom.class_ "revision" ]
         [
-          Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time r.at);
-          Vdom.txt_span ~a:[ Vdom.class_ "author" ] r.actor;
-          Vdom.elt "span" ~a:[ Vdom.class_ "summary" ] (Common.linkify ~known:refs.known refs.r_project r.summary);
+          Dom.txt_span ~a:[ Dom.class_ "at" ] (Common.time r.at);
+          Dom.txt_span ~a:[ Dom.class_ "author" ] r.actor;
+          Dom.elt "span" ~a:[ Dom.class_ "summary" ] (Common.linkify ~known:refs.known refs.r_project r.summary);
         ]
 
 (* The open question (§5.1): who asked, whose turn it is, and its choices
@@ -747,7 +747,7 @@ let can_close ~me (c : V1.Context.t) =
 
 let answer_box ~me m (c : V1.Context.t) =
   match open_question c with
-  | None -> Vdom.text ""
+  | None -> Dom.text ""
   | Some w ->
       let names s = String.concat ", " (List.map Handle.to_string (Handle.Set.elements s)) in
       let turn = Task.waiting_for w in
@@ -759,39 +759,39 @@ let answer_box ~me m (c : V1.Context.t) =
         if Handle.Set.mem me w.on && w.choices <> [] then
           List.map
             (fun choice ->
-              Vdom.elt "button"
-                ~a:[ Vdom.type_button; Vdom.class_ "choice"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Answer choice) ]
-                [ Vdom.text choice ])
+              Dom.elt "button"
+                ~a:[ Dom.type_button; Dom.class_ "choice"; Dom.disabled m.busy; Dom.onclick (fun _ -> Answer choice) ]
+                [ Dom.text choice ])
             w.choices
         else []
       in
-      Vdom.div ~a:[ Vdom.class_ "answer" ] (Vdom.txt_span ~a:[ Vdom.class_ "muted" ] status :: buttons)
+      Dom.div ~a:[ Dom.class_ "answer" ] (Dom.txt_span ~a:[ Dom.class_ "muted" ] status :: buttons)
 
 let field_input ?(tag = "input") ~cls ~label value field =
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ ("field " ^ cls) ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ ("field " ^ cls) ]
     [
-      Vdom.txt_span label;
-      Vdom.elt tag ~a:[ Vdom.class_ cls; Vdom.value value; Vdom.oninput (fun s -> Set_form (field, s)) ] [];
+      Dom.txt_span label;
+      Dom.elt tag ~a:[ Dom.class_ cls; Dom.value value; Dom.oninput (fun s -> Set_form (field, s)) ] [];
     ]
 
 let edit_form m (f : form) =
-  Vdom.elt "form"
-    ~a:[ Vdom.class_ "edit"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Save)) ]
+  Dom.elt "form"
+    ~a:[ Dom.class_ "edit"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Save)) ]
     [
       field_input ~cls:"edit-title" ~label:"Title" f.title Title;
       field_input ~tag:"textarea" ~cls:"edit-description" ~label:"Description (markdown)" f.description Description;
-      Vdom.div
-        ~a:[ Vdom.class_ "row-fields" ]
+      Dom.div
+        ~a:[ Dom.class_ "row-fields" ]
         [
-          Vdom.elt "label"
-            ~a:[ Vdom.class_ "field" ]
+          Dom.elt "label"
+            ~a:[ Dom.class_ "field" ]
             [
-              Vdom.txt_span "Priority";
-              Vdom.elt "select"
-                ~a:[ Vdom.class_ "edit-priority"; Vdom.onchange (fun s -> Set_form (Priority, s)) ]
+              Dom.txt_span "Priority";
+              Dom.elt "select"
+                ~a:[ Dom.class_ "edit-priority"; Dom.onchange (fun s -> Set_form (Priority, s)) ]
                 (List.map
-                   (fun p -> Vdom.elt "option" ~a:[ Vdom.value p; Vdom.bool_prop "selected" (p = f.priority) ] [ Vdom.text p ])
+                   (fun p -> Dom.elt "option" ~a:[ Dom.value p; Dom.bool_prop "selected" (p = f.priority) ] [ Dom.text p ])
                    [ "p0"; "p1"; "p2"; "p3" ]);
             ];
           field_input ~cls:"edit-labels" ~label:"Labels" f.labels Labels;
@@ -804,18 +804,18 @@ let edit_form m (f : form) =
       field_input ~cls:"edit-watchers" ~label:"Watchers (handles)" f.watchers Watchers;
       field_input ~cls:"edit-reviewers" ~label:"Reviewers (handles; done once they all approve; project admins set them)"
         f.reviewers Reviewers;
-      Vdom.div
-        ~a:[ Vdom.class_ "buttons" ]
+      Dom.div
+        ~a:[ Dom.class_ "buttons" ]
         ([
-           Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary save"; Vdom.disabled m.busy ] [ Vdom.text "Save" ];
-           Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Edit_cancel) ] [ Vdom.text "Cancel" ];
+           Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary save"; Dom.disabled m.busy ] [ Dom.text "Save" ];
+           Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Edit_cancel) ] [ Dom.text "Cancel" ];
          ]
         @
         match m.form_conflicts with
         | [] -> []
         | l ->
             [
-              Vdom.txt_span ~a:[ Vdom.class_ "form-conflicts" ]
+              Dom.txt_span ~a:[ Dom.class_ "form-conflicts" ]
                 (Printf.sprintf "Changed meanwhile by someone else: %s. Saving replaces what they wrote." (String.concat ", " l));
             ]);
     ]
@@ -825,44 +825,44 @@ let rec actions_bar ~me m (v : V1.Task_view.t) =
     List.map
       (fun a ->
         let msg = match a with `Act x -> Act x | `Ask r -> Ask_reason r | `Assign -> Ask_assign in
-        Vdom.elt "button"
+        Dom.elt "button"
           ~a:
             [
-              Vdom.type_button;
-              Vdom.class_ "action";
-              Vdom.attr "title" (action_title a);
-              Vdom.disabled (m.busy || m.reason <> None || m.assign <> None);
-              Vdom.onclick (fun _ -> msg);
+              Dom.type_button;
+              Dom.class_ "action";
+              Dom.attr "title" (action_title a);
+              Dom.disabled (m.busy || m.reason <> None || m.assign <> None);
+              Dom.onclick (fun _ -> msg);
             ]
-          [ Vdom.text (action_label a) ])
+          [ Dom.text (action_label a) ])
       (actions ~me v)
     @
     (if m.form = None then
-       [ Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "action edit-button"; Vdom.onclick (fun _ -> Edit) ] [ Vdom.text "Edit" ] ]
+       [ Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ "action edit-button"; Dom.onclick (fun _ -> Edit) ] [ Dom.text "Edit" ] ]
      else [])
     @ (let watching = Handle.Set.mem me v.task.watchers in
        [
-         Vdom.elt "button"
+         Dom.elt "button"
            ~a:
              [
-               Vdom.type_button;
-               Vdom.class_ "action watch-button";
-               Vdom.attr "title" (if watching then "Stop being notified of its changes" else "Be notified of its changes");
-               Vdom.disabled m.busy;
-               Vdom.onclick (fun _ -> Set_watching (me, not watching));
+               Dom.type_button;
+               Dom.class_ "action watch-button";
+               Dom.attr "title" (if watching then "Stop being notified of its changes" else "Be notified of its changes");
+               Dom.disabled m.busy;
+               Dom.onclick (fun _ -> Set_watching (me, not watching));
              ]
-           [ Vdom.text (if watching then "Unwatch" else "Watch") ];
-         Vdom.elt "button"
-           ~a:[ Vdom.type_button; Vdom.class_ "action move-button"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Ask_move) ]
-           [ Vdom.text "Move…" ];
+           [ Dom.text (if watching then "Unwatch" else "Watch") ];
+         Dom.elt "button"
+           ~a:[ Dom.type_button; Dom.class_ "action move-button"; Dom.disabled m.busy; Dom.onclick (fun _ -> Ask_move) ]
+           [ Dom.text "Move…" ];
        ]
        (* O10: a leaf nothing depends on. *)
        @
        if v.leaf && v.dependents = [] then
          [
-           Vdom.elt "button"
-             ~a:[ Vdom.type_button; Vdom.class_ "action delete-button"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Ask_delete) ]
-             [ Vdom.text "Delete…" ];
+           Dom.elt "button"
+             ~a:[ Dom.type_button; Dom.class_ "action delete-button"; Dom.disabled m.busy; Dom.onclick (fun _ -> Ask_delete) ]
+             [ Dom.text "Delete…" ];
          ]
        else [])
     @
@@ -872,104 +872,104 @@ let rec actions_bar ~me m (v : V1.Task_view.t) =
       [
         Common.link ~cls:"button add-subtask"
           (Route.to_hash (Route.New_task (m.project, Some m.id)))
-          [ Vdom.text "Add subtask" ];
+          [ Dom.text "Add subtask" ];
       ]
   in
-  Vdom.div
-    ~a:[ Vdom.class_ "actions" ]
+  Dom.div
+    ~a:[ Dom.class_ "actions" ]
     (buttons
     @ (match m.reason with
     | None -> []
     | Some (r, s) ->
         [
-          Vdom.elt "form"
-            ~a:[ Vdom.class_ "reason"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Reason_confirm)) ]
+          Dom.elt "form"
+            ~a:[ Dom.class_ "reason"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Reason_confirm)) ]
             [
-              Vdom.input
+              Dom.input
                 ~a:
                   [
-                    Vdom.class_ "reason-input";
-                    Vdom.attr "placeholder" "Reason";
-                    Vdom.value s;
-                    Vdom.oninput (fun s -> Reason_input s);
-                    Vdom.autofocus;
+                    Dom.class_ "reason-input";
+                    Dom.attr "placeholder" "Reason";
+                    Dom.value s;
+                    Dom.oninput (fun s -> Reason_input s);
+                    Dom.autofocus;
                   ]
                 [];
-              Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text (reasoned_label r) ];
-              Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Reason_cancel) ] [ Vdom.text "Back" ];
+              Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary" ] [ Dom.text (reasoned_label r) ];
+              Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Reason_cancel) ] [ Dom.text "Back" ];
             ];
         ])
     @ (match m.move with
       | None -> []
       | Some s ->
           [
-            Vdom.elt "form"
-              ~a:[ Vdom.class_ "move"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Move_confirm)) ]
+            Dom.elt "form"
+              ~a:[ Dom.class_ "move"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Move_confirm)) ]
               [
-                Vdom.input
+                Dom.input
                   ~a:
                     [
-                      Vdom.class_ "move-input";
-                      Vdom.attr "placeholder" "New parent: its id or a prefix (empty: the root)";
-                      Vdom.value s;
-                      Vdom.oninput (fun s -> Move_input s);
-                      Vdom.autofocus;
+                      Dom.class_ "move-input";
+                      Dom.attr "placeholder" "New parent: its id or a prefix (empty: the root)";
+                      Dom.value s;
+                      Dom.oninput (fun s -> Move_input s);
+                      Dom.autofocus;
                     ]
                   [];
-                Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ]
-                  [ Vdom.text (if String.trim s = "" then "Move to the root" else "Move") ];
-                Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Move_cancel) ] [ Vdom.text "Back" ];
+                Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary" ]
+                  [ Dom.text (if String.trim s = "" then "Move to the root" else "Move") ];
+                Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Move_cancel) ] [ Dom.text "Back" ];
               ];
           ])
     @ (if m.confirm_delete then
          [
-           Vdom.div
-             ~a:[ Vdom.class_ "confirm-delete" ]
+           Dom.div
+             ~a:[ Dom.class_ "confirm-delete" ]
              [
-               Vdom.txt_span "Delete this task and its log for good? Cancelling keeps the history.";
-               Vdom.elt "button"
-                 ~a:[ Vdom.type_button; Vdom.class_ "primary danger"; Vdom.onclick (fun _ -> Delete_confirm) ]
-                 [ Vdom.text "Delete" ];
-               Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Delete_cancel) ] [ Vdom.text "Back" ];
+               Dom.txt_span "Delete this task and its log for good? Cancelling keeps the history.";
+               Dom.elt "button"
+                 ~a:[ Dom.type_button; Dom.class_ "primary danger"; Dom.onclick (fun _ -> Delete_confirm) ]
+                 [ Dom.text "Delete" ];
+               Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Delete_cancel) ] [ Dom.text "Back" ];
              ];
          ]
        else [])
     @ match m.assign with None -> [] | Some a -> [ assign_prompt v a ])
 
 and assign_prompt (v : V1.Task_view.t) a =
-  let back = Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Assign_cancel) ] [ Vdom.text "Back" ] in
+  let back = Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Assign_cancel) ] [ Dom.text "Back" ] in
   match a.candidates with
-  | None -> Vdom.div ~a:[ Vdom.class_ "assign" ] [ Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "Loading the members…"; back ]
-  | Some (Error e) -> Vdom.div ~a:[ Vdom.class_ "assign" ] [ Vdom.txt_span ~a:[ Vdom.class_ "error" ] e; back ]
+  | None -> Dom.div ~a:[ Dom.class_ "assign" ] [ Dom.txt_span ~a:[ Dom.class_ "muted" ] "Loading the members…"; back ]
+  | Some (Error e) -> Dom.div ~a:[ Dom.class_ "assign" ] [ Dom.txt_span ~a:[ Dom.class_ "error" ] e; back ]
   | Some (Ok []) ->
-      Vdom.div ~a:[ Vdom.class_ "assign" ]
-        [ Vdom.txt_span ~a:[ Vdom.class_ "muted" ] "No other member can own tasks in this project."; back ]
+      Dom.div ~a:[ Dom.class_ "assign" ]
+        [ Dom.txt_span ~a:[ Dom.class_ "muted" ] "No other member can own tasks in this project."; back ]
   | Some (Ok handles) ->
-      let option h = Vdom.elt "option" ~a:[ Vdom.value h; Vdom.bool_prop "selected" (h = a.pick) ] [ Vdom.text h ] in
-      Vdom.elt "form"
-        ~a:[ Vdom.class_ "assign"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Assign_confirm)) ]
+      let option h = Dom.elt "option" ~a:[ Dom.value h; Dom.bool_prop "selected" (h = a.pick) ] [ Dom.text h ] in
+      Dom.elt "form"
+        ~a:[ Dom.class_ "assign"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Assign_confirm)) ]
         ([
-           Vdom.elt "select"
-             ~a:[ Vdom.class_ "assign-owner"; Vdom.onchange (fun s -> Assign_pick s) ]
-             (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (a.pick = "") ] [ Vdom.text "New owner…" ]
+           Dom.elt "select"
+             ~a:[ Dom.class_ "assign-owner"; Dom.onchange (fun s -> Assign_pick s) ]
+             (Dom.elt "option" ~a:[ Dom.value ""; Dom.bool_prop "selected" (a.pick = "") ] [ Dom.text "New owner…" ]
              :: List.map (fun h -> option (Handle.to_string h)) handles);
-           Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text "Assign" ];
+           Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary" ] [ Dom.text "Assign" ];
            back;
          ]
         @
         if in_progress_leaf v then
           [
-            Vdom.txt_span ~a:[ Vdom.class_ "muted" ]
+            Dom.txt_span ~a:[ Dom.class_ "muted" ]
               (Handle.to_string v.task.owner ^ " has it in progress; they will be notified.");
           ]
         else [])
 
-let dl items = Vdom.elt "dl" (List.concat_map (fun (k, v) -> [ Vdom.elt "dt" [ Vdom.text k ]; Vdom.elt "dd" [ v ] ]) items)
+let dl items = Dom.elt "dl" (List.concat_map (fun (k, v) -> [ Dom.elt "dt" [ Dom.text k ]; Dom.elt "dd" [ v ] ]) items)
 
 let details ?(offline = Handle.Set.empty) project (v : V1.Task_view.t) =
   let t = v.task in
   let opt k f = function Some x -> [ (k, f x) ] | None -> [] in
-  let txt s = Vdom.text s in
+  let txt s = Dom.text s in
   dl
     (List.concat
        [
@@ -991,9 +991,9 @@ let details ?(offline = Handle.Set.empty) project (v : V1.Task_view.t) =
           else
             [
               ( "Forced over",
-                Vdom.elt "span"
+                Dom.elt "span"
                   (List.concat_map
-                     (fun i -> [ Vdom.text " "; Common.link ~cls:"id-ref" (Common.task_href project i) [ txt (Id.to_string i) ] ])
+                     (fun i -> [ Dom.text " "; Common.link ~cls:"id-ref" (Common.task_href project i) [ txt (Id.to_string i) ] ])
                      (Id.Set.elements t.forced_over)) );
             ]);
          (if Handle.Set.is_empty t.watchers then []
@@ -1003,62 +1003,63 @@ let details ?(offline = Handle.Set.empty) project (v : V1.Task_view.t) =
          | l ->
              [
                ( "Links",
-                 Vdom.elt "ul" ~a:[ Vdom.class_ "links" ]
+                 Dom.elt "ul" ~a:[ Dom.class_ "links" ]
                    (List.map
                       (fun (k : Task.link) ->
-                        Vdom.elt "li"
+                        Dom.elt "li"
                           [
-                            Vdom.text (Task.link_rel_to_string k.rel ^ ": ");
+                            Dom.text (Task.link_rel_to_string k.rel ^ ": ");
                             (if String.starts_with ~prefix:"http://" k.target || String.starts_with ~prefix:"https://" k.target
-                             then Vdom.elt "a" ~a:[ Vdom.attr "href" k.target; Vdom.attr "rel" "noopener noreferrer" ] [ txt k.target ]
+                             then Dom.elt "a" ~a:[ Dom.attr "href" k.target; Dom.attr "rel" "noopener noreferrer" ] [ Dom.line k.target ]
                              else
                                match Id.of_string k.target with
-                               | Ok i -> Common.link ~cls:"id-ref" (Common.task_href project i) [ txt k.target ]
-                               | Error _ -> txt k.target);
+                               | Ok i -> Common.link ~cls:"id-ref" (Common.task_href project i) [ Dom.line k.target ]
+                               | Error _ -> Dom.line k.target);
                           ])
                       l) );
              ]);
          (* Its fields; the agent host's (host.) last, read-only. *)
          List.map
-           (fun (k, x) -> (k, Vdom.elt "span" (Common.linkify project x)))
+           (* One-line values: escaped whole (Shown.inline), then linked. *)
+           (fun (k, x) -> (k, Dom.elt "span" (Common.linkify project (Coalesce_core.Shown.to_string (Coalesce_core.Shown.inline x)))))
            (Task.String_map.bindings (Task.Host.drop t.fields) @ Task.String_map.bindings (Task.Host.only t.fields));
        ])
 
 let view ~me m =
   match (m.ctx, m.load_error) with
   | None, Some e -> Common.error_line (Some e)
-  | None, None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+  | None, None -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
   | Some c, _ ->
       let v = c.task and t = c.task.task in
       let project = m.project in
       let direct = t.depends_on in
       let state_of id = Option.value (List.assoc_opt id v.prerequisites) ~default:"" in
       let refs = { r_project = project; known = known_ids m c } in
-      Vdom.div
-        ~a:[ Vdom.class_ "task-page" ]
+      Dom.div
+        ~a:[ Dom.class_ "task-page" ]
         [
-          Vdom.elt "nav"
-            ~a:[ Vdom.class_ "breadcrumb" ]
-            (Common.link (Route.to_hash (Route.Tree project)) [ Vdom.text "Tasks" ]
+          Dom.elt "nav"
+            ~a:[ Dom.class_ "breadcrumb" ]
+            (Common.link (Route.to_hash (Route.Tree project)) [ Dom.text "Tasks" ]
             :: List.concat_map
                  (fun (a : V1.Task_view.t) ->
-                   [ Vdom.text " › "; Common.link (Common.task_href project a.task.id) [ Vdom.text a.task.title ] ])
+                   [ Dom.text " › "; Common.link (Common.task_href project a.task.id) [ Dom.line a.task.title ] ])
                  c.ancestors);
-          Vdom.elt "h2"
-            ~a:[ Vdom.class_ (Common.status_class v.effective_status) ]
+          Dom.elt "h2"
+            ~a:[ Dom.class_ (Common.status_class v.effective_status) ]
             [
-              Vdom.txt_span ~a:[ Vdom.class_ "task-title" ] t.title;
-              Vdom.txt_span ~a:[ Vdom.class_ "id" ] (Id.to_string t.id);
+              Dom.line_span ~a:[ Dom.class_ "task-title" ] t.title;
+              Dom.txt_span ~a:[ Dom.class_ "id" ] (Id.to_string t.id);
               Common.status_badge v.effective_status;
               Common.readiness_badge v.readiness;
               Common.waiting_badge v;
             ];
           actions_bar ~me m v;
           Common.error_line m.error;
-          (match m.form with Some f -> edit_form m f | None -> Vdom.text "");
+          (match m.form with Some f -> edit_form m f | None -> Dom.text "");
           details ~offline:m.offline project v;
           section "Description" [ text_block refs "description" t.description ];
-          (match t.acceptance with Some a -> section "Acceptance" [ text_block refs "acceptance" a ] | None -> Vdom.text "");
+          (match t.acceptance with Some a -> section "Acceptance" [ text_block refs "acceptance" a ] | None -> Dom.text "");
           section "Prerequisites"
             [
               task_list
@@ -1066,80 +1067,80 @@ let view ~me m =
                    (fun (p : V1.Task_view.t) ->
                      let st = state_of p.task.id in
                      task_line project p
-                       ([ Vdom.txt_span ~a:[ Vdom.class_ ("badge prereq-" ^ st) ] st ]
+                       ([ Dom.txt_span ~a:[ Dom.class_ ("badge prereq-" ^ st) ] st ]
                        @
                        if Id.Set.mem p.task.id direct then
                          [
-                           Vdom.elt "button"
+                           Dom.elt "button"
                              ~a:
                                [
-                                 Vdom.type_button;
-                                 Vdom.class_ "link remove-prereq";
-                                 Vdom.attr "title" "This task no longer waits for it";
-                                 Vdom.disabled m.busy;
-                                 Vdom.onclick (fun _ -> Remove_prereq p.task.id);
+                                 Dom.type_button;
+                                 Dom.class_ "link remove-prereq";
+                                 Dom.attr "title" "This task no longer waits for it";
+                                 Dom.disabled m.busy;
+                                 Dom.onclick (fun _ -> Remove_prereq p.task.id);
                                ]
-                             [ Vdom.text "Remove" ];
+                             [ Dom.text "Remove" ];
                          ]
-                       else [ Vdom.txt_span ~a:[ Vdom.class_ "via"; Vdom.attr "title" "Inherited from an ancestor: remove it there" ] "inherited" ]))
+                       else [ Dom.txt_span ~a:[ Dom.class_ "via"; Dom.attr "title" "Inherited from an ancestor: remove it there" ] "inherited" ]))
                    c.prerequisites);
-              Vdom.elt "form"
-                ~a:[ Vdom.class_ "add-prereq"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Add_prereq)) ]
+              Dom.elt "form"
+                ~a:[ Dom.class_ "add-prereq"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Add_prereq)) ]
                 [
-                  Vdom.input
+                  Dom.input
                     ~a:
                       [
-                        Vdom.class_ "add-prereq-input";
-                        Vdom.attr "placeholder" "Wait for another task: its id or a prefix";
-                        Vdom.value m.prereq_input;
-                        Vdom.oninput (fun s -> Prereq_input s);
+                        Dom.class_ "add-prereq-input";
+                        Dom.attr "placeholder" "Wait for another task: its id or a prefix";
+                        Dom.value m.prereq_input;
+                        Dom.oninput (fun s -> Prereq_input s);
                       ]
                     [];
-                  Vdom.elt "button"
-                    ~a:[ Vdom.type_ "submit"; Vdom.disabled (m.busy || String.trim m.prereq_input = "") ]
-                    [ Vdom.text "Add" ];
+                  Dom.elt "button"
+                    ~a:[ Dom.type_ "submit"; Dom.disabled (m.busy || String.trim m.prereq_input = "") ]
+                    [ Dom.text "Add" ];
                 ];
             ];
           section "Dependents"
             [ task_list ~empty:"No task depends on this one." (List.map (fun d -> task_line project d []) c.dependents) ];
-          (if v.leaf then Vdom.text ""
+          (if v.leaf then Dom.text ""
            else section "Children" [ task_list (List.map (fun ch -> task_line project ch []) c.children) ]);
           section "Artifacts"
             [
               (match c.artifacts with
-              | [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "None." ]
+              | [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "None." ]
               | l ->
-                  Vdom.elt "ul" ~a:[ Vdom.class_ "artifacts" ]
+                  Dom.elt "ul" ~a:[ Dom.class_ "artifacts" ]
                     (List.map
                        (fun (path, _) ->
-                         Vdom.elt "li" ~key:path
+                         Dom.elt "li" ~key:path
                            [
-                             Vdom.elt "button"
-                               ~a:[ Vdom.type_button; Vdom.class_ "link download"; Vdom.onclick (fun _ -> Download path) ]
-                               [ Vdom.text path ];
-                             Vdom.text " ";
-                             Vdom.elt "button"
+                             Dom.elt "button"
+                               ~a:[ Dom.type_button; Dom.class_ "link download"; Dom.onclick (fun _ -> Download path) ]
+                               [ Dom.text path ];
+                             Dom.text " ";
+                             Dom.elt "button"
                                ~a:
                                  [
-                                   Vdom.type_button;
-                                   Vdom.class_ "link remove-artifact";
-                                   Vdom.disabled m.busy;
-                                   Vdom.onclick (fun _ -> Remove_artifact path);
+                                   Dom.type_button;
+                                   Dom.class_ "link remove-artifact";
+                                   Dom.disabled m.busy;
+                                   Dom.onclick (fun _ -> Remove_artifact path);
                                  ]
-                               [ Vdom.text "Remove" ];
+                               [ Dom.text "Remove" ];
                            ])
                        l));
-              Vdom.elt "label"
-                ~a:[ Vdom.class_ "upload" ]
+              Dom.elt "label"
+                ~a:[ Dom.class_ "upload" ]
                 [
-                  Vdom.text "Upload a file: ";
-                  Vdom.input
+                  Dom.text "Upload a file: ";
+                  Dom.input
                     ~a:
                       [
-                        Vdom.type_ "file";
-                        Vdom.class_ "upload-input";
-                        Vdom.on "change"
-                          Vdom.Decoder.(
+                        Dom.type_ "file";
+                        Dom.class_ "upload-input";
+                        Dom.on "change"
+                          Dom.Decoder.(
                             try_
                               (map2
                                  (fun name file -> Upload (name, file))
@@ -1147,48 +1148,48 @@ let view ~me m =
                       ]
                     [];
                 ];
-              (match m.upload with Some s -> Vdom.elt "p" ~a:[ Vdom.class_ "upload-status muted" ] [ Vdom.text s ] | None -> Vdom.text "");
+              (match m.upload with Some s -> Dom.elt "p" ~a:[ Dom.class_ "upload-status muted" ] [ Dom.text s ] | None -> Dom.text "");
             ];
           section "Timeline"
             [
-              Vdom.elt "ol" ~a:[ Vdom.class_ "timeline" ] (List.map (fun r -> Vdom.memo timeline_item r) m.rows);
+              Dom.elt "ol" ~a:[ Dom.class_ "timeline" ] (List.map (fun r -> Dom.memo timeline_item r) m.rows);
               answer_box ~me m c;
-              Vdom.elt "form"
-                ~a:[ Vdom.class_ "composer"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Post)) ]
+              Dom.elt "form"
+                ~a:[ Dom.class_ "composer"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Post)) ]
                 [
-                  Vdom.elt "textarea"
+                  Dom.elt "textarea"
                     ~a:
                       [
-                        Vdom.class_ "composer-body";
-                        Vdom.attr "rows" "4";
-                        Vdom.attr "placeholder" "Write a message (markdown; @handle mentions)";
-                        Vdom.value m.composer;
-                        Vdom.oninput (fun s -> Composer_input s);
+                        Dom.class_ "composer-body";
+                        Dom.attr "rows" "4";
+                        Dom.attr "placeholder" "Write a message (markdown; @handle mentions)";
+                        Dom.value m.composer;
+                        Dom.oninput (fun s -> Composer_input s);
                       ]
                     [];
-                  Vdom.div
-                    ~a:[ Vdom.class_ "buttons" ]
+                  Dom.div
+                    ~a:[ Dom.class_ "buttons" ]
                     [
-                      Vdom.elt "select"
-                        ~a:[ Vdom.class_ "composer-kind"; Vdom.onchange (fun s -> Composer_kind s) ]
+                      Dom.elt "select"
+                        ~a:[ Dom.class_ "composer-kind"; Dom.onchange (fun s -> Composer_kind s) ]
                         (List.map
-                           (fun k -> Vdom.elt "option" ~a:[ Vdom.value k; Vdom.bool_prop "selected" (k = m.composer_kind) ] [ Vdom.text k ])
+                           (fun k -> Dom.elt "option" ~a:[ Dom.value k; Dom.bool_prop "selected" (k = m.composer_kind) ] [ Dom.text k ])
                            [ "message"; "question"; "note"; "decision"; "handoff" ]);
-                      Vdom.elt "button"
-                        ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary post"; Vdom.disabled (m.busy || String.trim m.composer = "") ]
-                        [ Vdom.text "Post" ];
+                      Dom.elt "button"
+                        ~a:[ Dom.type_ "submit"; Dom.class_ "primary post"; Dom.disabled (m.busy || String.trim m.composer = "") ]
+                        [ Dom.text "Post" ];
                       (if can_close ~me c then
-                         Vdom.elt "button"
+                         Dom.elt "button"
                            ~a:
                              [
-                               Vdom.type_button;
-                               Vdom.class_ "post-close";
-                               Vdom.attr "title" "Post, and close the open question";
-                               Vdom.disabled (m.busy || String.trim m.composer = "");
-                               Vdom.onclick (fun _ -> Post_and_close);
+                               Dom.type_button;
+                               Dom.class_ "post-close";
+                               Dom.attr "title" "Post, and close the open question";
+                               Dom.disabled (m.busy || String.trim m.composer = "");
+                               Dom.onclick (fun _ -> Post_and_close);
                              ]
-                           [ Vdom.text "Post and close" ]
-                       else Vdom.text "");
+                           [ Dom.text "Post and close" ]
+                       else Dom.text "");
                     ];
                 ];
             ];

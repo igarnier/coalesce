@@ -108,44 +108,44 @@ let update m = function
 (* ---------- View ---------- *)
 
 let role_select ~cls ~selected ?(remove = false) msg =
-  Vdom.elt "select"
-    ~a:[ Vdom.class_ cls; Vdom.onchange msg ]
-    (List.map (fun r -> Vdom.elt "option" ~a:[ Vdom.value r; Vdom.bool_prop "selected" (r = selected) ] [ Vdom.text r ]) roles
-    @ if remove then [ Vdom.elt "option" ~a:[ Vdom.value "remove" ] [ Vdom.text "remove from the project" ] ] else [])
+  Dom.elt "select"
+    ~a:[ Dom.class_ cls; Dom.onchange msg ]
+    (List.map (fun r -> Dom.elt "option" ~a:[ Dom.value r; Dom.bool_prop "selected" (r = selected) ] [ Dom.text r ]) roles
+    @ if remove then [ Dom.elt "option" ~a:[ Dom.value "remove" ] [ Dom.text "remove from the project" ] ] else [])
 
 let view m =
-  Vdom.div
-    ~a:[ Vdom.class_ "members" ]
+  Dom.div
+    ~a:[ Dom.class_ "members" ]
     [
-      Vdom.elt "h3" [ Vdom.text "Members" ];
-      Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
-        [ Vdom.text "Viewers read everything; members work on tasks; admins also manage members and settings." ];
+      Dom.elt "h3" [ Dom.text "Members" ];
+      Dom.elt "p" ~a:[ Dom.class_ "muted" ]
+        [ Dom.text "Viewers read everything; members work on tasks; admins also manage members and settings." ];
       (match m.members with
-      | None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+      | None -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
       | Some l ->
-          Vdom.elt "table"
-            ~a:[ Vdom.class_ "member-list" ]
+          Dom.elt "table"
+            ~a:[ Dom.class_ "member-list" ]
             [
-              Vdom.elt "tbody"
+              Dom.elt "tbody"
                 (List.map
                    (fun (x : V1.Member.t) ->
                      let role = V1.Role.to_string x.role in
-                     Vdom.elt "tr" ~key:(Handle.to_string x.handle)
-                       ~a:[ Vdom.class_ "member-row"; Vdom.attr "data-handle" (Handle.to_string x.handle) ]
+                     Dom.elt "tr" ~key:(Handle.to_string x.handle)
+                       ~a:[ Dom.class_ "member-row"; Dom.attr "data-handle" (Handle.to_string x.handle) ]
                        [
-                         Vdom.elt "td" [ Vdom.elt "strong" [ Vdom.text (Handle.to_string x.handle) ] ];
-                         Vdom.elt "td"
+                         Dom.elt "td" [ Dom.elt "strong" [ Dom.text (Handle.to_string x.handle) ] ];
+                         Dom.elt "td"
                            [
                              (if m.admin then role_select ~cls:"member-role" ~selected:role (fun v -> Set_role (x.handle, v))
-                              else Vdom.txt_span ~a:[ Vdom.class_ "muted" ] role);
+                              else Dom.txt_span ~a:[ Dom.class_ "muted" ] role);
                            ];
-                         Vdom.elt "td"
+                         Dom.elt "td"
                            [
                              (if m.admin then
-                                Vdom.elt "button"
-                                  ~a:[ Vdom.type_button; Vdom.class_ "link remove-member"; Vdom.disabled m.busy; Vdom.onclick (fun _ -> Set_role (x.handle, "remove")) ]
-                                  [ Vdom.text "Remove" ]
-                              else Vdom.text "");
+                                Dom.elt "button"
+                                  ~a:[ Dom.type_button; Dom.class_ "link remove-member"; Dom.disabled m.busy; Dom.onclick (fun _ -> Set_role (x.handle, "remove")) ]
+                                  [ Dom.text "Remove" ]
+                              else Dom.text "");
                            ];
                        ])
                    (List.sort (fun (a : V1.Member.t) (b : V1.Member.t) -> Handle.compare a.handle b.handle) l));
@@ -155,44 +155,44 @@ let view m =
          let candidates =
            List.filter (fun (p : V1.Principal.t) -> (not p.disabled) && not (List.exists (Handle.equal p.handle) known)) m.principals
          in
-         Vdom.elt "form"
-           ~a:[ Vdom.class_ "edit add-member"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Add)) ]
+         Dom.elt "form"
+           ~a:[ Dom.class_ "edit add-member"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Add)) ]
            [
-             Vdom.div
-               ~a:[ Vdom.class_ "row-fields" ]
+             Dom.div
+               ~a:[ Dom.class_ "row-fields" ]
                [
-                 Vdom.elt "select"
-                   ~a:[ Vdom.class_ "add-member-handle"; Vdom.onchange (fun s -> Set_add_handle s) ]
-                   (Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" (m.add_handle = "") ] [ Vdom.text "Add a principal…" ]
+                 Dom.elt "select"
+                   ~a:[ Dom.class_ "add-member-handle"; Dom.onchange (fun s -> Set_add_handle s) ]
+                   (Dom.elt "option" ~a:[ Dom.value ""; Dom.bool_prop "selected" (m.add_handle = "") ] [ Dom.text "Add a principal…" ]
                    :: List.map
                         (fun (p : V1.Principal.t) ->
                           let h = Handle.to_string p.handle in
-                          Vdom.elt "option"
-                            ~a:[ Vdom.value h; Vdom.bool_prop "selected" (h = m.add_handle) ]
-                            [ Vdom.text (h ^ " (" ^ V1.Principal.kind_to_string p.kind ^ ")") ])
+                          Dom.elt "option"
+                            ~a:[ Dom.value h; Dom.bool_prop "selected" (h = m.add_handle) ]
+                            [ Dom.text (h ^ " (" ^ V1.Principal.kind_to_string p.kind ^ ")") ])
                         candidates);
                  role_select ~cls:"add-member-role" ~selected:m.add_role (fun s -> Set_add_role s);
-                 Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Add" ];
+                 Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary"; Dom.disabled m.busy ] [ Dom.text "Add" ];
                ];
            ]
-       else Vdom.text "");
+       else Dom.text "");
       (match m.leaving with
-      | None -> Vdom.text ""
+      | None -> Dom.text ""
       | Some (h, how, k) ->
-          Vdom.elt "form"
-            ~a:[ Vdom.class_ "leaving-prompt"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Leaving_confirm)) ]
+          Dom.elt "form"
+            ~a:[ Dom.class_ "leaving-prompt"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Leaving_confirm)) ]
             [
-              Vdom.txt_span
+              Dom.txt_span
                 (Printf.sprintf
                    "%s %s: they stop watching and reviewing its tasks, their questions go back to their askers. Who \
                     takes their open tasks (a member's handle; empty if they have none)?"
                    (Handle.to_string h)
                    (if how = "viewer" then "becomes a viewer" else "leaves the project"));
-              Vdom.input ~a:[ Vdom.class_ "reassign-to"; Vdom.value k; Vdom.oninput (fun s -> Leaving_input s) ] [];
-              Vdom.elt "button"
-                ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary danger"; Vdom.disabled m.busy ]
-                [ Vdom.text (if how = "viewer" then "Make a viewer" else "Remove") ];
-              Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.onclick (fun _ -> Leaving_cancel) ] [ Vdom.text "Back" ];
+              Dom.input ~a:[ Dom.class_ "reassign-to"; Dom.value k; Dom.oninput (fun s -> Leaving_input s) ] [];
+              Dom.elt "button"
+                ~a:[ Dom.type_ "submit"; Dom.class_ "primary danger"; Dom.disabled m.busy ]
+                [ Dom.text (if how = "viewer" then "Make a viewer" else "Remove") ];
+              Dom.elt "button" ~a:[ Dom.type_button; Dom.onclick (fun _ -> Leaving_cancel) ] [ Dom.text "Back" ];
             ]);
       Common.error_line m.error;
     ]

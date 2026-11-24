@@ -48,58 +48,58 @@ let update m = function
 
 let entry project (e : Entry.t) =
   let kind = Entry.kind_to_string e.kind in
-  Vdom.elt "li"
-    ~a:[ Vdom.class_ ("entry kind-" ^ kind) ]
+  Dom.elt "li"
+    ~a:[ Dom.class_ ("entry kind-" ^ kind) ]
     [
-      Vdom.div
-        ~a:[ Vdom.class_ "entry-head" ]
+      Dom.div
+        ~a:[ Dom.class_ "entry-head" ]
         [
-          Vdom.txt_span ~a:[ Vdom.class_ "author" ] (Handle.to_string e.author);
-          Vdom.txt_span ~a:[ Vdom.class_ "badge kind" ] kind;
+          Dom.txt_span ~a:[ Dom.class_ "author" ] (Handle.to_string e.author);
+          Dom.txt_span ~a:[ Dom.class_ "badge kind" ] kind;
           (* Written by the author's agent host as itself (SPEC §5.1). *)
-          (if e.via_host then Vdom.txt_span ~a:[ Vdom.class_ "badge host"; Vdom.attr "title" "Written by its agent host, not by the agent" ] "agent host"
-           else Vdom.text "");
-          Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time e.at);
+          (if e.via_host then Dom.txt_span ~a:[ Dom.class_ "badge host"; Dom.attr "title" "Written by its agent host, not by the agent" ] "agent host"
+           else Dom.text "");
+          Dom.txt_span ~a:[ Dom.class_ "at" ] (Common.time e.at);
         ];
-      Vdom.elt "div" ~a:[ Vdom.class_ "text md body" ] (Markdown.render ~text:(Common.linkify project) e.body);
+      Dom.elt "div" ~a:[ Dom.class_ "text md body"; Dom.attr "dir" "auto" ] (Markdown.render ~text:(Common.linkify project) e.body);
     ]
 
 let view m =
-  Vdom.div
-    ~a:[ Vdom.class_ "project-log" ]
+  Dom.div
+    ~a:[ Dom.class_ "project-log" ]
     [
-      Vdom.elt "h2" [ Vdom.text "Project log" ];
-      Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
-        [ Vdom.text "What concerns the whole project rather than one task: announcements, decisions, the agent hosts' reports." ];
+      Dom.elt "h2" [ Dom.text "Project log" ];
+      Dom.elt "p" ~a:[ Dom.class_ "muted" ]
+        [ Dom.text "What concerns the whole project rather than one task: announcements, decisions, the agent hosts' reports." ];
       Common.error_line m.error;
       (match m.entries with
-      | None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
-      | Some [] -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "Nothing yet." ]
+      | None -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
+      | Some [] -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "Nothing yet." ]
       (* Latest first. *)
-      | Some l -> Vdom.elt "ul" ~a:[ Vdom.class_ "timeline" ] (List.rev_map (entry m.project) l));
-      Vdom.elt "form"
-        ~a:[ Vdom.class_ "composer project-composer"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Post)) ]
+      | Some l -> Dom.elt "ul" ~a:[ Dom.class_ "timeline" ] (List.rev_map (entry m.project) l));
+      Dom.elt "form"
+        ~a:[ Dom.class_ "composer project-composer"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Post)) ]
         [
-          Vdom.elt "textarea"
+          Dom.elt "textarea"
             ~a:
               [
-                Vdom.class_ "composer-input";
-                Vdom.attr "placeholder" "Write to the whole project (markdown)";
-                Vdom.value m.composer;
-                Vdom.oninput (fun s -> Composer_input s);
+                Dom.class_ "composer-input";
+                Dom.attr "placeholder" "Write to the whole project (markdown)";
+                Dom.value m.composer;
+                Dom.oninput (fun s -> Composer_input s);
               ]
             [];
-          Vdom.div
-            ~a:[ Vdom.class_ "buttons" ]
+          Dom.div
+            ~a:[ Dom.class_ "buttons" ]
             [
-              Vdom.elt "select"
-                ~a:[ Vdom.class_ "composer-kind"; Vdom.onchange (fun s -> Composer_kind s) ]
+              Dom.elt "select"
+                ~a:[ Dom.class_ "composer-kind"; Dom.onchange (fun s -> Composer_kind s) ]
                 (List.map
-                   (fun k -> Vdom.elt "option" ~a:[ Vdom.value k; Vdom.bool_prop "selected" (k = m.kind) ] [ Vdom.text k ])
+                   (fun k -> Dom.elt "option" ~a:[ Dom.value k; Dom.bool_prop "selected" (k = m.kind) ] [ Dom.text k ])
                    [ "message"; "note"; "decision" ]);
-              Vdom.elt "button"
-                ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary post"; Vdom.disabled (m.busy || String.trim m.composer = "") ]
-                [ Vdom.text "Post" ];
+              Dom.elt "button"
+                ~a:[ Dom.type_ "submit"; Dom.class_ "primary post"; Dom.disabled (m.busy || String.trim m.composer = "") ]
+                [ Dom.text "Post" ];
             ];
         ];
     ]

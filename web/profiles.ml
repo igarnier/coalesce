@@ -189,24 +189,24 @@ let models_offered m agent =
 (* ---------- View ---------- *)
 
 let button ?(cls = "") ?(disabled = false) label msg =
-  Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ cls; Vdom.disabled disabled; Vdom.onclick (fun _ -> msg) ] [ Vdom.text label ]
+  Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ cls; Dom.disabled disabled; Dom.onclick (fun _ -> msg) ] [ Dom.text label ]
 
 let text_field ?(tag = "input") ~cls ~label ?(placeholder = "") value f =
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ "field" ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ "field" ]
     [
-      Vdom.txt_span label;
-      Vdom.elt tag ~a:[ Vdom.class_ cls; Vdom.value value; Vdom.attr "placeholder" placeholder; Vdom.oninput (fun s -> Set (f, s)) ] [];
+      Dom.txt_span label;
+      Dom.elt tag ~a:[ Dom.class_ cls; Dom.value value; Dom.attr "placeholder" placeholder; Dom.oninput (fun s -> Set (f, s)) ] [];
     ]
 
 let select_field ~cls ~label value options f =
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ "field" ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ "field" ]
     [
-      Vdom.txt_span label;
-      Vdom.elt "select"
-        ~a:[ Vdom.class_ cls; Vdom.onchange (fun s -> Set (f, s)) ]
-        (List.map (fun (v, l) -> Vdom.elt "option" ~a:[ Vdom.value v; Vdom.bool_prop "selected" (v = value) ] [ Vdom.text l ]) options);
+      Dom.txt_span label;
+      Dom.elt "select"
+        ~a:[ Dom.class_ cls; Dom.onchange (fun s -> Set (f, s)) ]
+        (List.map (fun (v, l) -> Dom.elt "option" ~a:[ Dom.value v; Dom.bool_prop "selected" (v = value) ] [ Dom.text l ]) options);
     ]
 
 (* A select of what the control planes offer; [none] (if given) is the
@@ -219,26 +219,26 @@ let offered_select ~cls ~label ?none ~current ~options f =
     @ options
     @ if current <> "" && not known then [ (current, current ^ " (not offered by any host now)") ] else []
   in
-  Vdom.elt "label"
-    ~a:[ Vdom.class_ "field" ]
+  Dom.elt "label"
+    ~a:[ Dom.class_ "field" ]
     [
-      Vdom.txt_span label;
-      Vdom.elt "select"
-        ~a:[ Vdom.class_ cls; Vdom.onchange (fun s -> Set (f, s)) ]
-        (List.map (fun (v, l) -> Vdom.elt "option" ~a:[ Vdom.value v; Vdom.bool_prop "selected" (v = current) ] [ Vdom.text l ]) opts);
+      Dom.txt_span label;
+      Dom.elt "select"
+        ~a:[ Dom.class_ cls; Dom.onchange (fun s -> Set (f, s)) ]
+        (List.map (fun (v, l) -> Dom.elt "option" ~a:[ Dom.value v; Dom.bool_prop "selected" (v = current) ] [ Dom.text l ]) opts);
     ]
 
 let form_view m =
   let f = m.form in
   let creating = m.editing = Some `New in
-  Vdom.elt "form"
-    ~a:[ Vdom.class_ "edit profile-form"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some Save)) ]
+  Dom.elt "form"
+    ~a:[ Dom.class_ "edit profile-form"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Save)) ]
     [
-      Vdom.div
-        ~a:[ Vdom.class_ "row-fields" ]
+      Dom.div
+        ~a:[ Dom.class_ "row-fields" ]
         [
           (if creating then text_field ~cls:"edit-name" ~label:"Name" ~placeholder:"coalesce-dev" f.name Name
-           else Vdom.elt "p" [ Vdom.elt "strong" [ Vdom.text f.name ] ]);
+           else Dom.elt "p" [ Dom.elt "strong" [ Dom.text f.name ] ]);
           select_field ~cls:"edit-runtime" ~label:"Runtime" f.runtime [ ("sandbox", "sandbox (abscind)"); ("local", "local process") ] Runtime;
           select_field ~cls:"edit-permissions" ~label:"Tool calls"
             f.permissions
@@ -254,10 +254,10 @@ let form_view m =
          text_field ~cls:"edit-command" ~label:"Command (ACP agent)" ~placeholder:"npx -y @agentclientprotocol/claude-agent-acp" f.command
            Command
        else
-         Vdom.div
+         Dom.div
            [
-             Vdom.div
-               ~a:[ Vdom.class_ "row-fields" ]
+             Dom.div
+               ~a:[ Dom.class_ "row-fields" ]
                [
                  (match agents_offered m with
                  | [] ->
@@ -285,84 +285,84 @@ let form_view m =
                ];
              text_field ~tag:"textarea" ~cls:"edit-egress" ~label:"Extra hosts its sandboxes may reach, one per line (host[:port] or *.domain[:port])"
                f.egress_allow Egress_allow;
-             Vdom.elt "label"
-               ~a:[ Vdom.class_ "checkbox" ]
+             Dom.elt "label"
+               ~a:[ Dom.class_ "checkbox" ]
                [
-                 Vdom.input
-                   ~a:[ Vdom.type_ "checkbox"; Vdom.class_ "edit-open-egress"; Vdom.bool_prop "checked" f.open_egress; Vdom.onchange_checked (fun b -> Set_open_egress b) ]
+                 Dom.input
+                   ~a:[ Dom.type_ "checkbox"; Dom.class_ "edit-open-egress"; Dom.bool_prop "checked" f.open_egress; Dom.onchange_checked (fun b -> Set_open_egress b) ]
                    [];
-                 Vdom.text " Accept sandboxes whose egress is not an allow-list (the model API reachable with any credential)";
+                 Dom.text " Accept sandboxes whose egress is not an allow-list (the model API reachable with any credential)";
                ];
            ]);
-      Vdom.elt "p" ~a:[ Vdom.class_ "muted" ]
+      Dom.elt "p" ~a:[ Dom.class_ "muted" ]
         [
-          Vdom.text
+          Dom.text
             "A host follows its agent's profile: a new tool-call policy applies at once; the sandbox settings apply to the \
              sandboxes created from then on (a running workstream keeps its sandbox's until it is recreated); another runtime \
              needs the host restarted.";
         ];
-      Vdom.div
-        ~a:[ Vdom.class_ "buttons" ]
+      Dom.div
+        ~a:[ Dom.class_ "buttons" ]
         [
-          Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled m.busy ] [ Vdom.text "Save" ];
+          Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary"; Dom.disabled m.busy ] [ Dom.text "Save" ];
           button ~cls:"link" "Cancel" Cancel;
         ];
     ]
 
 let row m (p : V1.Profile.t) =
   let users = List.filter (fun (x : V1.Principal.t) -> x.profile = Some p.name) m.principals in
-  Vdom.elt "li" ~key:p.name
-    ~a:[ Vdom.class_ "profile"; Vdom.attr "data-name" p.name ]
+  Dom.elt "li" ~key:p.name
+    ~a:[ Dom.class_ "profile"; Dom.attr "data-name" p.name ]
     [
-      Vdom.div
-        ~a:[ Vdom.class_ "profile-head" ]
+      Dom.div
+        ~a:[ Dom.class_ "profile-head" ]
         [
-          Vdom.elt "strong" [ Vdom.text p.name ];
-          Vdom.txt_span ~a:[ Vdom.class_ "muted" ]
+          Dom.elt "strong" [ Dom.line p.name ];
+          Dom.txt_span ~a:[ Dom.class_ "muted" ]
             (match p.runtime with
             | Sandbox -> Printf.sprintf " sandbox, %s, %s" p.agent (Option.value p.image ~default:"the control plane's image")
             | Local -> " local: " ^ Option.value p.command ~default:"");
-          Vdom.txt_span ~a:[ Vdom.class_ "badge" ] ("tool calls: " ^ p.permissions);
-          (match p.model with Some x -> Vdom.txt_span ~a:[ Vdom.class_ "badge model" ] ("model: " ^ x) | None -> Vdom.text "");
-          (if p.open_egress then Vdom.txt_span ~a:[ Vdom.class_ "badge" ] "open egress accepted" else Vdom.text "");
+          Dom.txt_span ~a:[ Dom.class_ "badge" ] ("tool calls: " ^ p.permissions);
+          (match p.model with Some x -> Dom.txt_span ~a:[ Dom.class_ "badge model" ] ("model: " ^ x) | None -> Dom.text "");
+          (if p.open_egress then Dom.txt_span ~a:[ Dom.class_ "badge" ] "open egress accepted" else Dom.text "");
           (if m.me.server_admin then
-             Vdom.elt "span"
+             Dom.elt "span"
                [
-                 Vdom.text " ";
+                 Dom.text " ";
                  button ~cls:"link edit-profile" ~disabled:m.busy "Edit" (Edit p.name);
                  button ~cls:"link delete-profile" ~disabled:(m.busy || users <> []) "Delete" (Delete p.name);
                ]
-           else Vdom.text "");
+           else Dom.text "");
         ];
       (match p.egress_allow with
-      | [] -> Vdom.text ""
-      | l -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text ("Also reaches: " ^ String.concat ", " l) ]);
-      Vdom.elt "p" ~a:[ Vdom.class_ "muted users" ]
+      | [] -> Dom.text ""
+      | l -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text ("Also reaches: " ^ String.concat ", " l) ]);
+      Dom.elt "p" ~a:[ Dom.class_ "muted users" ]
         [
-          Vdom.text
+          Dom.text
             (match users with
             | [] -> "No agent uses it."
             | l -> "Used by " ^ String.concat ", " (List.map (fun (x : V1.Principal.t) -> Handle.to_string x.handle) l) ^ ".");
         ];
-      (match m.editing with Some (`Edit n) when n = p.name -> form_view m | _ -> Vdom.text "");
+      (match m.editing with Some (`Edit n) when n = p.name -> form_view m | _ -> Dom.text "");
     ]
 
 let view m =
-  Vdom.div
-    ~a:[ Vdom.class_ "profiles" ]
+  Dom.div
+    ~a:[ Dom.class_ "profiles" ]
     [
-      Vdom.elt "h2"
+      Dom.elt "h2"
         [
-          Vdom.text "Profiles";
-          (if m.me.server_admin && m.editing = None then button ~cls:"new-profile" "New profile" New else Vdom.text "");
+          Dom.text "Profiles";
+          (if m.me.server_admin && m.editing = None then button ~cls:"new-profile" "New profile" New else Dom.text "");
         ];
-      Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "How agents run: each agent names a profile, which its host follows." ];
-      (if m.editing = Some `New then form_view m else Vdom.text "");
+      Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "How agents run: each agent names a profile, which its host follows." ];
+      (if m.editing = Some `New then form_view m else Dom.text "");
       Common.error_line m.error;
-      (match m.saved with Some s -> Vdom.elt "p" ~a:[ Vdom.class_ "saved muted" ] [ Vdom.text s ] | None -> Vdom.text "");
+      (match m.saved with Some s -> Dom.elt "p" ~a:[ Dom.class_ "saved muted" ] [ Dom.text s ] | None -> Dom.text "");
       (match (m.profiles, m.load_error) with
       | _, Some e -> Common.error_line (Some e)
-      | None, None -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
-      | Some [], None -> Vdom.elt "p" ~a:[ Vdom.class_ "muted" ] [ Vdom.text "No profile yet." ]
-      | Some l, None -> Vdom.elt "ul" ~a:[ Vdom.class_ "profile-list" ] (List.map (row m) l));
+      | None, None -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
+      | Some [], None -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "No profile yet." ]
+      | Some l, None -> Dom.elt "ul" ~a:[ Dom.class_ "profile-list" ] (List.map (row m) l));
     ]

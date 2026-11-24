@@ -106,6 +106,25 @@ let test_tree_offline () =
     (List.map (fun (r : Tree.row) -> Id.to_string r.view.task.id) (offline_rows t));
   Alcotest.(check int) "shown" 1 (count (Vdom.to_html (Tree.view t)) "agent-1 · offline")
 
+(* A title is a one-line value (n230e9a9): every invisible or control
+   character escaped, a bidi override included, wherever it is shown. And
+   no web module renders text but through Dom (which escapes). *)
+let test_untrusted_titles () =
+  let contains s sub = count s sub > 0 in
+  let views = Lazy.force sample in
+  let evil = "Evil\226\128\174txt.exe\243\160\129\129" in
+  let views = match views with (v : V1.Task_view.t) :: rest -> { v with task = { v.task with title = evil } } :: rest | [] -> [] in
+  let html = Vdom.to_html (Tree.view (Tree.init ~project:"demo" views)) in
+  Alcotest.(check bool) "escaped" true (contains html "Evil⟨U+202E⟩txt.exe⟨U+E0041⟩");
+  Alcotest.(check bool) "never raw" false (contains html "\226\128\174");
+  let sources = List.filter (fun f -> Filename.check_suffix f ".ml") (Array.to_list (Sys.readdir "../../web")) in
+  let raw =
+    List.filter
+      (fun f -> (not (List.mem f [ "dom.ml"; "main.ml"; "transport.ml" ])) && contains (In_channel.with_open_bin (Filename.concat "../../web" f) In_channel.input_all) "Vdom.")
+      sources
+  in
+  Alcotest.(check (list string)) "web modules render through Dom" [] raw
+
 let test_tree_filters () =
   let t = tree () in
   let f field v = Tree.update t (Tree.Set_filter (field, v)) in
@@ -1158,9 +1177,18 @@ let test_markdown () =
   check "code block" "<pre><code>let x = 1\n\n*not* markup</code></pre>" "```ocaml\nlet x = 1\n\n*not* markup\n```";
   check "heading and quote" {|<h4 class="md-h">State</h4><blockquote>quoted</blockquote>|} "# State\n> quoted";
   check "links"
-    {|<p><a href="https://x.org/a" rel="noopener noreferrer" target="_blank">site</a> and <a href="https://y.org/b" rel="noopener noreferrer" target="_blank">https://y.org/b</a>.</p>|}
+    {|<p><a href="https://x.org/a" rel="noopener noreferrer" target="_blank">site<span class="link-host"> (x.org)</span></a> and <a href="https://y.org/b" rel="noopener noreferrer" target="_blank">https://y.org/b</a>.</p>|}
     "[site](https://x.org/a) and https://y.org/b.";
   check "unsafe link stays text" "<p>[x](javascript:alert(1))</p>" "[x](javascript:alert(1))";
+  (* Untrusted text, shown to people (n230e9a9): escaped after parsing,
+     code included; what is ordinary in people's text kept. *)
+  check "a link that says one address and goes to another"
+    {|<p><a href="https://evil.example/x" rel="noopener noreferrer" target="_blank">https://good.example<span class="link-host"> (evil.example)</span></a></p>|}
+    "[https://good.example](https://evil.example/x)";
+  check "tag characters escaped" "<p>a⟨U+E0041⟩⟨U+E0042⟩b</p>" "a\243\160\129\129\243\160\129\130b";
+  check "in code too" "<p><code>x⟨U+E0041⟩</code></p><pre><code>⟨U+001B⟩[2J</code></pre>" "`x\243\160\129\129`\n\n```\n\027[2J\n```";
+  check "an emoji sequence and a bidi mark kept" "<p>👩\226\128\141💻 \226\128\143שלום</p>" "👩\226\128\141💻 \226\128\143שלום";
+  check "not assembled across markup" "<p><strong>\226\128\174x</strong></p>" "**\226\128\174x**";
   (* Unmatched delimiters, many of them: rendered in about linear time
      (each used to scan to the end of the text: s958jbcb). *)
   let long = String.concat "" (List.init 40_000 (fun _ -> "[*_`")) ^ "](x" in
@@ -1754,5 +1782,6 @@ let () =
           Alcotest.test_case "ready" `Quick test_ready;
           Alcotest.test_case "task ids link" `Quick test_linkify;
           Alcotest.test_case "markdown" `Quick test_markdown;
+          Alcotest.test_case "untrusted titles" `Quick test_untrusted_titles;
         ] );
     ]

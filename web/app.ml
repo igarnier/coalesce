@@ -156,7 +156,7 @@ let lift (m : model) slot f cmds =
       | _ -> invalid_arg "App.lift: unknown command")
     cmds
 
-let batch = function [] -> Vdom.Cmd.batch [] | [ c ] -> c | l -> Vdom.Cmd.batch l
+let batch = function [] -> Dom.Cmd.batch [] | [ c ] -> c | l -> Dom.Cmd.batch l
 
 (* ---------- Loading what the route needs ---------- *)
 
@@ -693,49 +693,49 @@ and update_list m = function
 (* Signed out: the login form, or, behind a link, pasting an API token. *)
 let login_screen ~handle ~password ~input ~use_token ~busy ~error =
   let field ?(type_ = "text") ~cls ~placeholder ~autocomplete value msg =
-    Vdom.input
+    Dom.input
       ~a:
         [
-          Vdom.class_ cls;
-          Vdom.type_ type_;
-          Vdom.attr "autocomplete" autocomplete;
-          Vdom.attr "placeholder" placeholder;
-          Vdom.value value;
-          Vdom.oninput msg;
+          Dom.class_ cls;
+          Dom.type_ type_;
+          Dom.attr "autocomplete" autocomplete;
+          Dom.attr "placeholder" placeholder;
+          Dom.value value;
+          Dom.oninput msg;
         ]
       []
   in
-  let submit msg = Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some msg)) in
-  Vdom.div
-    ~a:[ Vdom.class_ "token-screen" ]
-    ([ Vdom.elt "h1" [ Vdom.text "coalesce" ] ]
+  let submit msg = Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some msg)) in
+  Dom.div
+    ~a:[ Dom.class_ "token-screen" ]
+    ([ Dom.elt "h1" [ Dom.text "coalesce" ] ]
     @ (if use_token then
          [
-           Vdom.elt "p"
+           Dom.elt "p"
              [
-               Vdom.text
+               Dom.text
                  "Paste an API token (create one with `coalesce token create`). The browser keeps it in its local \
                   storage until you sign out.";
              ];
-           Vdom.elt "form" ~a:[ submit Token_submit ]
+           Dom.elt "form" ~a:[ submit Token_submit ]
              [
                field ~type_:"password" ~cls:"token-input" ~placeholder:"API token" ~autocomplete:"off" input (fun s -> Token_input s);
-               Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text "Sign in" ];
+               Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary" ] [ Dom.text "Sign in" ];
              ];
-           Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link use-password"; Vdom.onclick (fun _ -> Use_token false) ]
-             [ Vdom.text "Sign in with your password instead" ];
+           Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ "link use-password"; Dom.onclick (fun _ -> Use_token false) ]
+             [ Dom.text "Sign in with your password instead" ];
          ]
        else
          [
-           Vdom.elt "form" ~a:[ Vdom.class_ "login"; submit Login_submit ]
+           Dom.elt "form" ~a:[ Dom.class_ "login"; submit Login_submit ]
              [
                field ~cls:"login-handle" ~placeholder:"Handle" ~autocomplete:"username" handle (fun s -> Login_handle s);
                field ~type_:"password" ~cls:"login-password" ~placeholder:"Password" ~autocomplete:"current-password" password (fun s ->
                    Login_password s);
-               Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary"; Vdom.disabled busy ] [ Vdom.text "Sign in" ];
+               Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary"; Dom.disabled busy ] [ Dom.text "Sign in" ];
              ];
-           Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link use-token"; Vdom.onclick (fun _ -> Use_token true) ]
-             [ Vdom.text "Use an API token instead" ];
+           Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ "link use-token"; Dom.onclick (fun _ -> Use_token true) ]
+             [ Dom.text "Use an API token instead" ];
          ])
     @ [ Common.error_line error ])
 
@@ -743,88 +743,88 @@ let login_screen ~handle ~password ~input ~use_token ~busy ~error =
 (* Server admins: a form creating a project (POST /projects). *)
 let new_project_form m =
   let admin = match m.auth with Signed_in me -> me.server_admin | _ -> false in
-  if not admin then Vdom.text ""
+  if not admin then Dom.text ""
   else
     match m.new_project with
     | None ->
-        Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "new-project"; Vdom.onclick (fun _ -> New_project `Open) ] [ Vdom.text "New project" ]
+        Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ "new-project"; Dom.onclick (fun _ -> New_project `Open) ] [ Dom.text "New project" ]
     | Some (id, name, error) ->
-        Vdom.elt "form"
-          ~a:[ Vdom.class_ "edit new-project-form"; Vdom.on ~prevent_default:() "submit" (Vdom.Decoder.const (Some (New_project `Submit))) ]
+        Dom.elt "form"
+          ~a:[ Dom.class_ "edit new-project-form"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some (New_project `Submit))) ]
           [
-            Vdom.div
-              ~a:[ Vdom.class_ "row-fields" ]
+            Dom.div
+              ~a:[ Dom.class_ "row-fields" ]
               [
-                Vdom.elt "label" ~a:[ Vdom.class_ "field" ]
-                  [ Vdom.txt_span "Id (in URLs)"; Vdom.input ~a:[ Vdom.class_ "new-project-id"; Vdom.value id; Vdom.attr "placeholder" "shed"; Vdom.oninput (fun s -> New_project (`Id s)) ] [] ];
-                Vdom.elt "label" ~a:[ Vdom.class_ "field" ]
-                  [ Vdom.txt_span "Name"; Vdom.input ~a:[ Vdom.class_ "new-project-name"; Vdom.value name; Vdom.attr "placeholder" "The garden shed"; Vdom.oninput (fun s -> New_project (`Name s)) ] [] ];
+                Dom.elt "label" ~a:[ Dom.class_ "field" ]
+                  [ Dom.txt_span "Id (in URLs)"; Dom.input ~a:[ Dom.class_ "new-project-id"; Dom.value id; Dom.attr "placeholder" "shed"; Dom.oninput (fun s -> New_project (`Id s)) ] [] ];
+                Dom.elt "label" ~a:[ Dom.class_ "field" ]
+                  [ Dom.txt_span "Name"; Dom.input ~a:[ Dom.class_ "new-project-name"; Dom.value name; Dom.attr "placeholder" "The garden shed"; Dom.oninput (fun s -> New_project (`Name s)) ] [] ];
               ];
-            Vdom.div ~a:[ Vdom.class_ "buttons" ]
+            Dom.div ~a:[ Dom.class_ "buttons" ]
               [
-                Vdom.elt "button" ~a:[ Vdom.type_ "submit"; Vdom.class_ "primary" ] [ Vdom.text "Create" ];
-                Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link"; Vdom.onclick (fun _ -> New_project `Close) ] [ Vdom.text "Cancel" ];
+                Dom.elt "button" ~a:[ Dom.type_ "submit"; Dom.class_ "primary" ] [ Dom.text "Create" ];
+                Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ "link"; Dom.onclick (fun _ -> New_project `Close) ] [ Dom.text "Cancel" ];
               ];
             Common.error_line error;
           ]
 
 let project_list m =
   match m.projects with
-  | Loaded [] -> Vdom.div [ Vdom.elt "p" [ Vdom.text "You do not belong to any project yet." ]; new_project_form m ]
+  | Loaded [] -> Dom.div [ Dom.elt "p" [ Dom.text "You do not belong to any project yet." ]; new_project_form m ]
   | Failed e -> Common.error_line (Some e)
-  | Loading -> Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+  | Loading -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
   | Loaded ps ->
-      Vdom.div
+      Dom.div
         [
-          Vdom.elt "h2" [ Vdom.text "Projects"; Vdom.text " "; new_project_form m ];
-          Vdom.elt "ul" ~a:[ Vdom.class_ "project-list" ]
+          Dom.elt "h2" [ Dom.text "Projects"; Dom.text " "; new_project_form m ];
+          Dom.elt "ul" ~a:[ Dom.class_ "project-list" ]
             (List.map
                (fun (p : Api.project) ->
                  let waiting = match List.assoc_opt p.id m.waiting with Some l -> List.length l | None -> 0 in
-                 Vdom.elt "li" ~key:p.id
-                   ~a:[ Vdom.class_ "project-entry" ]
+                 Dom.elt "li" ~key:p.id
+                   ~a:[ Dom.class_ "project-entry" ]
                    [
-                     Common.link ~cls:"title" (Route.to_hash (Route.Tree p.id)) [ Vdom.text p.name ];
-                     Vdom.txt_span ~a:[ Vdom.class_ "muted" ] (" " ^ p.id ^ ", " ^ V1.Role.to_string p.role);
+                     Common.link ~cls:"title" (Route.to_hash (Route.Tree p.id)) [ Dom.line p.name ];
+                     Dom.txt_span ~a:[ Dom.class_ "muted" ] (" " ^ p.id ^ ", " ^ V1.Role.to_string p.role);
                      (match List.assoc_opt p.id m.open_counts with
-                     | Some n -> Vdom.txt_span ~a:[ Vdom.class_ "open-count" ] (Printf.sprintf " · %d open" n)
-                     | None -> Vdom.text "");
+                     | Some n -> Dom.txt_span ~a:[ Dom.class_ "open-count" ] (Printf.sprintf " · %d open" n)
+                     | None -> Dom.text "");
                      (if waiting > 0 then
-                        Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (Printf.sprintf "%d waiting on you" waiting)
-                      else Vdom.text "");
-                     Vdom.text " ";
-                     Common.link ~cls:"nav" (Route.to_hash (Route.Ready p.id)) [ Vdom.text "Ready" ];
-                     Vdom.text " ";
-                     Common.link ~cls:"nav" (Route.to_hash (Route.Settings p.id)) [ Vdom.text "Settings" ];
+                        Dom.txt_span ~a:[ Dom.class_ "count waiting-count" ] (Printf.sprintf "%d waiting on you" waiting)
+                      else Dom.text "");
+                     Dom.text " ";
+                     Common.link ~cls:"nav" (Route.to_hash (Route.Ready p.id)) [ Dom.text "Ready" ];
+                     Dom.text " ";
+                     Common.link ~cls:"nav" (Route.to_hash (Route.Settings p.id)) [ Dom.text "Settings" ];
                    ])
                ps);
         ]
 
 let nav_link ~current ?(extra = []) route label =
   let cls = if Route.equal current route then "nav current" else "nav" in
-  Common.link ~cls (Route.to_hash route) (Vdom.text label :: extra)
+  Common.link ~cls (Route.to_hash route) (Dom.text label :: extra)
 
 let live_indicator = function
-  | Connected -> Vdom.txt_span ~a:[ Vdom.class_ "live on"; Vdom.attr "title" "Live updates are on" ] "● live"
-  | Connecting -> Vdom.txt_span ~a:[ Vdom.class_ "live" ] "connecting…"
+  | Connected -> Dom.txt_span ~a:[ Dom.class_ "live on"; Dom.attr "title" "Live updates are on" ] "● live"
+  | Connecting -> Dom.txt_span ~a:[ Dom.class_ "live" ] "connecting…"
   | Waiting ms ->
-      Vdom.txt_span
-        ~a:[ Vdom.class_ "live"; Vdom.attr "title" "The live-updates stream is down" ]
+      Dom.txt_span
+        ~a:[ Dom.class_ "live"; Dom.attr "title" "The live-updates stream is down" ]
         (Printf.sprintf "offline, retrying in %d s" ((ms + 999) / 1000))
-  | Off -> Vdom.text ""
+  | Off -> Dom.text ""
 
 let header m (p : V1.Principal.t) =
   let project = match Route.project m.route with Some p -> Some p | None -> m.last_project in
   let unread = List.length m.inbox in
   let inbox_link =
     nav_link ~current:m.route
-      ~extra:(if unread = 0 then [] else [ Vdom.text " "; Vdom.txt_span ~a:[ Vdom.class_ "count" ] (string_of_int unread) ])
+      ~extra:(if unread = 0 then [] else [ Dom.text " "; Dom.txt_span ~a:[ Dom.class_ "count" ] (string_of_int unread) ])
       Route.Inbox "Inbox"
   in
   let waiting = Waiting.count m.waiting in
   let waiting_link =
     nav_link ~current:m.route
-      ~extra:(if waiting = 0 then [] else [ Vdom.text " "; Vdom.txt_span ~a:[ Vdom.class_ "count waiting-count" ] (string_of_int waiting) ])
+      ~extra:(if waiting = 0 then [] else [ Dom.text " "; Dom.txt_span ~a:[ Dom.class_ "count waiting-count" ] (string_of_int waiting) ])
       Route.Waiting "Waiting"
   in
   (* One entry for the Agents area, current on any of its tabs. *)
@@ -832,24 +832,24 @@ let header m (p : V1.Principal.t) =
     let current = match m.route with Route.Agents | Route.Profiles | Route.Principals -> Route.Agents | r -> r in
     nav_link ~current Route.Agents "Agents"
   in
-  Vdom.elt "header"
+  Dom.elt "header"
     [
-      Common.link ~cls:"brand" "#/" [ Vdom.text "coalesce" ];
+      Common.link ~cls:"brand" "#/" [ Dom.text "coalesce" ];
       (match m.projects with
       | Loaded ps ->
-          Vdom.elt "select"
-            ~a:[ Vdom.class_ "project"; Vdom.attr "aria-label" "Project"; Vdom.onchange (fun s -> Select_project s) ]
+          Dom.elt "select"
+            ~a:[ Dom.class_ "project"; Dom.attr "aria-label" "Project"; Dom.onchange (fun s -> Select_project s) ]
             ((match project with
              | Some id when List.exists (fun (q : Api.project) -> q.id = id) ps -> []
-             | _ -> [ Vdom.elt "option" ~a:[ Vdom.value ""; Vdom.bool_prop "selected" true ] [ Vdom.text "Project…" ] ])
+             | _ -> [ Dom.elt "option" ~a:[ Dom.value ""; Dom.bool_prop "selected" true ] [ Dom.text "Project…" ] ])
             @ List.map
                 (fun (q : Api.project) ->
-                  Vdom.elt "option"
-                    ~a:[ Vdom.value q.id; Vdom.bool_prop "selected" (Some q.id = project) ]
-                    [ Vdom.text q.name ])
+                  Dom.elt "option"
+                    ~a:[ Dom.value q.id; Dom.bool_prop "selected" (Some q.id = project) ]
+                    [ Dom.text q.name ])
                 ps)
-      | Loading | Failed _ -> Vdom.text "");
-      Vdom.elt "nav"
+      | Loading | Failed _ -> Dom.text "");
+      Dom.elt "nav"
         (match project with
         | Some proj ->
             [
@@ -863,45 +863,45 @@ let header m (p : V1.Principal.t) =
             ]
         | None -> [ waiting_link; inbox_link; agents_link ]);
       live_indicator m.live;
-      Vdom.elt "span" ~a:[ Vdom.class_ "me" ]
+      Dom.elt "span" ~a:[ Dom.class_ "me" ]
         [
-          Common.link ~cls:"nav" (Route.to_hash Route.Me) [ Vdom.text (Handle.to_string p.handle) ];
-          Vdom.elt "button" ~a:[ Vdom.type_button; Vdom.class_ "link"; Vdom.onclick (fun _ -> Sign_out) ] [ Vdom.text "Sign out" ];
+          Common.link ~cls:"nav" (Route.to_hash Route.Me) [ Dom.text (Handle.to_string p.handle) ];
+          Dom.elt "button" ~a:[ Dom.type_button; Dom.class_ "link"; Dom.onclick (fun _ -> Sign_out) ] [ Dom.text "Sign out" ];
         ];
     ]
 
-let loading = Vdom.elt "p" ~a:[ Vdom.class_ "loading" ] [ Vdom.text "Loading…" ]
+let loading = Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
 
 let page m =
   match m.route with
   | Route.Home -> project_list m
-  | Route.Me -> ( match m.me_page with Some mp -> Vdom.map (fun x -> Me_msg x) (Me.view mp) | None -> loading)
+  | Route.Me -> ( match m.me_page with Some mp -> Dom.map (fun x -> Me_msg x) (Me.view mp) | None -> loading)
   | Route.Tree p -> (
       match m.tree with
       | Loaded t when t.project = p ->
-          Vdom.div
+          Dom.div
             [
-              Vdom.elt "h2"
+              Dom.elt "h2"
                 [
-                  Vdom.text "Tasks";
-                  Vdom.elt "button"
-                    ~a:[ Vdom.type_button; Vdom.class_ "reload"; Vdom.onclick (fun _ -> Reload) ]
-                    [ Vdom.text "Reload" ];
-                  Common.link ~cls:"button new-task-link" (Route.to_hash (Route.New_task (p, None))) [ Vdom.text "New task" ];
+                  Dom.text "Tasks";
+                  Dom.elt "button"
+                    ~a:[ Dom.type_button; Dom.class_ "reload"; Dom.onclick (fun _ -> Reload) ]
+                    [ Dom.text "Reload" ];
+                  Common.link ~cls:"button new-task-link" (Route.to_hash (Route.New_task (p, None))) [ Dom.text "New task" ];
                 ];
-              Vdom.map (fun tm -> Tree_msg tm) (Tree.view t);
+              Dom.map (fun tm -> Tree_msg tm) (Tree.view t);
             ]
       | Failed e -> Common.error_line (Some e)
       | Loaded _ | Loading -> loading)
   | Route.Task (p, id) -> (
       match (m.task_page, m.auth) with
       | Some tp, Signed_in me when tp.project = p && Id.equal tp.id id ->
-          Vdom.map (fun x -> Task_msg x) (Task_page.view ~me:me.handle tp)
+          Dom.map (fun x -> Task_msg x) (Task_page.view ~me:me.handle tp)
       | _ -> loading)
   | Route.New_task (p, parent) -> (
       match (m.new_task, m.auth) with
       | Some nt, Signed_in me when nt.project = p && Option.equal Id.equal nt.parent parent ->
-          Vdom.map (fun x -> New_task_msg x) (New_task.view ~me:me.handle nt)
+          Dom.map (fun x -> New_task_msg x) (New_task.view ~me:me.handle nt)
       | _ -> loading)
   | Route.Ready p -> (
       match m.ready with
@@ -911,26 +911,26 @@ let page m =
       | Loaded _ | Loading -> loading)
   | Route.Principals -> (
       match m.principals with
-      | Some pp -> Vdom.div [ Common.agents_tabs Route.Principals; Vdom.map (fun x -> Principals_msg x) (Principals.view ~presence:m.presence pp) ]
+      | Some pp -> Dom.div [ Common.agents_tabs Route.Principals; Dom.map (fun x -> Principals_msg x) (Principals.view ~presence:m.presence pp) ]
       | None -> loading)
   | Route.Profiles -> (
       match m.profiles with
-      | Some pf -> Vdom.div [ Common.agents_tabs Route.Profiles; Vdom.map (fun x -> Profiles_msg x) (Profiles.view pf) ]
+      | Some pf -> Dom.div [ Common.agents_tabs Route.Profiles; Dom.map (fun x -> Profiles_msg x) (Profiles.view pf) ]
       | None -> loading)
   | Route.Project_log p -> (
       match m.project_log with
-      | Some l when l.project = p -> Vdom.map (fun x -> Project_log_msg x) (Project_log.view l)
+      | Some l when l.project = p -> Dom.map (fun x -> Project_log_msg x) (Project_log.view l)
       | _ -> loading)
   | Route.Settings p -> (
       match m.settings with
       | Some s when s.project = p ->
-          Vdom.div
+          Dom.div
             [
-              Vdom.map (fun x -> Settings_msg x) (Settings.view s);
-              (match m.members with Some mb when mb.project = p -> Vdom.map (fun x -> Members_msg x) (Members.view mb) | _ -> Vdom.text "");
+              Dom.map (fun x -> Settings_msg x) (Settings.view s);
+              (match m.members with Some mb when mb.project = p -> Dom.map (fun x -> Members_msg x) (Members.view mb) | _ -> Dom.text "");
             ]
       | _ -> loading)
-  | Route.Inbox -> Vdom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
+  | Route.Inbox -> Dom.map (fun x -> Inbox_msg x) (Inbox.view ?error:m.inbox_error m.inbox)
   | Route.Waiting ->
       let name p =
         match m.projects with
@@ -940,15 +940,15 @@ let page m =
       Waiting.view ~name m.waiting
   | Route.Agents -> (
       match m.auth with
-      | Signed_in me -> Vdom.div [ Common.agents_tabs Route.Agents; Agents.view ~me:me.handle ~presence:m.presence m.agents ]
+      | Signed_in me -> Dom.div [ Common.agents_tabs Route.Agents; Agents.view ~me:me.handle ~presence:m.presence m.agents ]
       | _ -> loading)
-  | Route.Unknown h -> Vdom.elt "p" [ Vdom.text ("Unknown page " ^ h ^ ". "); Common.link "#/" [ Vdom.text "Home" ] ]
+  | Route.Unknown h -> Dom.elt "p" [ Dom.text ("Unknown page " ^ h ^ ". "); Common.link "#/" [ Dom.text "Home" ] ]
 
 let view m =
   match m.auth with
   | No_token { handle; password; input; use_token; busy; error } ->
       login_screen ~handle ~password ~input ~use_token ~busy ~error
-  | Checking -> Vdom.div ~a:[ Vdom.class_ "app" ] [ loading ]
-  | Signed_in p -> Vdom.div ~a:[ Vdom.class_ "app" ] [ header m p; Vdom.elt "main" [ page m ] ]
+  | Checking -> Dom.div ~a:[ Dom.class_ "app" ] [ loading ]
+  | Signed_in p -> Dom.div ~a:[ Dom.class_ "app" ] [ header m p; Dom.elt "main" [ page m ] ]
 
-let app flags = Vdom.app ~init:(init flags) ~update ~view ()
+let app flags = Dom.app ~init:(init flags) ~update ~view ()
