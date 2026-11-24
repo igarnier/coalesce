@@ -5,28 +5,23 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
-type token = {
+type token = Registry_file.token = {
   id : string;
   principal : Handle.t;
-  hash : string;  (** BLAKE2b-256 of the token, hex *)
+  hash : string;
   name : string;
   created_at : Timestamp.t;
   expires_at : Timestamp.t option;
-  issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
-  projects : string list option;  (** restricted to these projects (wq8n4gkc); None: every one *)
-  role_cap : Role.t option;  (** its role in a project at most *)
+  issued_by : Handle.t option;
+  projects : string list option;
+  role_cap : Role.t option;
 }
 
-type project = {
-  id : string;
-  name : string;
-  branch : string;
-  members : Role.t Handle.Map.t;
-}
+type project = Registry_file.project = { id : string; name : string; branch : string; members : Role.t Handle.Map.t }
 
-(* A stored profile (csdm1w1t): one that passes the check, or one that
-   breaks a rule made since it was written, kept as it is, with why. *)
-type stored_profile = Valid of Profile.t | Invalid of { raw : J.t; name : string; why : string }
+type stored_profile = Registry_file.stored_profile =
+  | Valid of Profile.t
+  | Invalid of { raw : J.t; name : string; why : string }
 
 type t = {
   dd : Datadir.t;  (** where it is saved (not in the file) *)
@@ -46,101 +41,31 @@ let new_server_id () = Datadir.random_id 16
 let empty dd =
   { dd; server_id = new_server_id (); principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = []; profiles = [] }
 
-(* ---------- JSON ---------- *)
-
-let token_to_json (t : token) =
-  J.obj
-    J.
-      [
-        "id" @: string t.id;
-        "principal" @: handle t.principal;
-        "hash" @: string t.hash;
-        "name" @: string t.name;
-        "created_at" @: timestamp t.created_at;
-        opt "expires_at" timestamp t.expires_at;
-        opt "issued_by" handle t.issued_by;
-        opt "projects" (list string) t.projects;
-        opt "role_cap" Role.to_json t.role_cap;
-      ]
-
-let token_of_json j : token =
-  {
-    id = J.req "id" J.get_string j;
-    principal = J.req "principal" J.get_handle j;
-    hash = J.req "hash" J.get_string j;
-    name = J.default "name" J.get_string "" j;
-    created_at = J.req "created_at" J.get_timestamp j;
-    expires_at = J.opt_field "expires_at" J.get_timestamp j;
-    issued_by = J.opt_field "issued_by" J.get_handle j;
-    projects = J.opt_field "projects" (J.get_list J.get_string) j;
-    role_cap = J.opt_field "role_cap" Role.of_json j;
-  }
-
-let project_to_json (p : project) =
-  J.obj
-    J.
-      [
-        "id" @: string p.id;
-        "name" @: string p.name;
-        "branch" @: string p.branch;
-        "members"
-        @: list
-             (fun (handle, role) -> Member.to_json { handle; role })
-             (Handle.Map.bindings p.members);
-      ]
-
-let project_of_json j : project =
-  {
-    id = J.req "id" J.get_string j;
-    name = J.req "name" J.get_string j;
-    branch = J.default "branch" J.get_string "coalesce" j;
-    members =
-      J.list_field "members" Member.of_json j
-      |> List.fold_left (fun m (x : Member.t) -> Handle.Map.add x.handle x.role m) Handle.Map.empty;
-  }
-
 let profile_name = function Valid (p : Profile.t) -> p.name | Invalid { name; _ } -> name
 
-(* A stored profile as read: checked (Profile.of_json, through make), or
-   kept as it is with why, when it breaks a rule made since (csdm1w1t). *)
-let stored_of_json j =
-  match J.decode_json Profile.of_json j with
-  | Ok p -> Valid p
-  | Error why -> Invalid { raw = j; name = J.default "name" J.get_string "" j; why }
 
-let stored_to_json = function Valid p -> Profile.to_json p | Invalid { raw; _ } -> raw
-
+(* The file: its format is Registry_file's (p1b90ps1). *)
 let to_json (r : t) =
-  J.obj
-    J.
-      [
-        "version" @: int 1;
-        "server_id" @: string r.server_id;
-        "principals" @: list Principal.to_json (List.map snd (Handle.Map.bindings r.principals));
-        "tokens" @: list token_to_json r.tokens;
-        "passwords"
-        @: `Assoc (List.map (fun (h, p) -> (Handle.to_string h, string p)) (Handle.Map.bindings r.passwords));
-        "projects" @: list project_to_json r.projects;
-        "profiles" @: list stored_to_json r.profiles;
-      ]
+  Registry_file.to_json ~server_id:r.server_id
+    {
+      server_id = Some r.server_id;
+      principals = List.map snd (Handle.Map.bindings r.principals);
+      tokens = r.tokens;
+      passwords = Handle.Map.bindings r.passwords;
+      projects = r.projects;
+      profiles = r.profiles;
+    }
 
 let of_json dd j =
+  let c = Registry_file.of_json j in
   {
     dd;
-    server_id = (match J.opt_field "server_id" J.get_string j with Some id -> id | None -> new_server_id ());
-    principals =
-      J.list_field "principals" Principal.of_json j
-      |> List.fold_left (fun m (p : Principal.t) -> Handle.Map.add p.handle p m) Handle.Map.empty;
-    tokens = J.list_field "tokens" token_of_json j;
-    passwords =
-      (match J.member "passwords" j with
-      | None -> []
-      | Some v -> J.assoc "passwords" v)
-      |> List.fold_left
-           (fun m (k, v) -> Handle.Map.add (J.of_result (Handle.of_string k)) (J.in_field k J.get_string v) m)
-           Handle.Map.empty;
-    projects = J.list_field "projects" project_of_json j;
-    profiles = J.list_field "profiles" stored_of_json j;
+    server_id = (match c.server_id with Some id -> id | None -> new_server_id ());
+    principals = List.fold_left (fun m (p : Principal.t) -> Handle.Map.add p.handle p m) Handle.Map.empty c.principals;
+    tokens = c.tokens;
+    passwords = List.fold_left (fun m (h, p) -> Handle.Map.add h p m) Handle.Map.empty c.passwords;
+    projects = c.projects;
+    profiles = c.profiles;
   }
 
 let load dd =

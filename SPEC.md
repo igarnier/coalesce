@@ -1050,7 +1050,8 @@ rename it over the old one.
   projects/<id>/cursor      # last revision processed for events
 ```
 
-- `registry.json` is small and changes rarely. It is always rewritten whole, which makes every change to it atomic.
+- `registry.json` is small and changes rarely. It is always rewritten whole, which makes every change to it atomic: written to a temporary file in the same directory (mode 600), synced, then renamed over it.
+- **Its own format** (p1b90ps1): defined field by field by the server (`Registry_file`), not borrowed from the API's representations, so that a change to the API does not change the file. Its `version` is 1. The reader is strict, since a field lost quietly here (a token's restriction, a `disabled`) would be a security change: another `version` (a newer server's file) is refused; an unknown field, at any level, is refused rather than dropped at the next save; a field that is present must decode, `null` included (a token's `projects` or `role_cap` that does not is an error for the whole file, never "unrestricted"); `disabled` and `server_admin` are required booleans. The server does not start on a refused file, and says what and where. A stored profile that breaks a rule made since is kept as it is (§9.2, *Profiles*).
 - **Notification ids are deterministic:** `<commit>-<n>`, where `<n>` is the event's index within that commit. Processing a revision first adds its notifications to the inboxes, skipping ids already present, and only then advances `cursor`. After a crash between the two steps, reprocessing the revision creates no duplicates.
 - There is no index cache in v1. The index is rebuilt from the store at startup.
 - All access goes through one storage interface, so SQLite can replace these files if the volume of notifications ever requires it.

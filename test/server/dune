@@ -2,7 +2,7 @@
 
 (test
  (name test_server)
- (deps ../../SPEC.md)
+ (deps ../../SPEC.md registry_golden.json)
  (libraries
   coalesce.core
   coalesce.format

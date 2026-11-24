@@ -715,6 +715,57 @@ let test_profile_stored_invalid () =
       ignore (ok (C.put_profile admin (Result.get_ok (mk "new")))));
   Alcotest.(check bool) "saved back unchanged" true (contains ~sub:{|"image": "a b"|} (In_channel.with_open_bin file In_channel.input_all))
 
+(* registry.json's own format (p1b90ps1): a file with every field, read and
+   written back byte for byte (the encoder matched the old writer on a live
+   registry); its invalid profile kept as it was; and what the strict
+   reader refuses: a newer version, an unknown field, a restriction or a
+   disabled that does not decode (fail closed). *)
+let test_registry_file () =
+  let module F = Coalesce_server.Registry_file in
+  let golden = In_channel.with_open_bin "registry_golden.json" In_channel.input_all in
+  let j = Yojson.Safe.from_string golden in
+  let c = F.of_json j in
+  Alcotest.(check string) "byte for byte" golden (J.to_pretty_string (F.to_json ~server_id:(Option.get c.server_id) c) ^ "\n");
+  Alcotest.(check bool) "the invalid profile kept, with why" true
+    (List.exists (function F.Invalid { name = "old"; _ } -> true | _ -> false) c.profiles);
+  Alcotest.(check bool) "the restriction read" true
+    (List.exists (fun (t : F.token) -> t.projects = Some [ "demo" ] && t.role_cap = Some V1.Role.Member) c.tokens);
+  (* Each mutation of the golden file, refused. *)
+  let set_in path v j =
+    let rec go path j =
+      match (path, j) with
+      | [], _ -> v
+      | `K k :: rest, `Assoc l -> `Assoc (if List.mem_assoc k l then List.map (fun (k', x) -> if k' = k then (k', go rest x) else (k', x)) l else l @ [ (k, go rest `Null) ])
+      | `I i :: rest, `List l -> `List (List.mapi (fun n x -> if n = i then go rest x else x) l)
+      | _ -> j
+    in
+    go path j
+  in
+  let drop_in path k j =
+    let rec go path j =
+      match (path, j) with
+      | [], `Assoc l -> `Assoc (List.remove_assoc k l)
+      | `K k' :: rest, `Assoc l -> `Assoc (List.map (fun (a, x) -> if a = k' then (a, go rest x) else (a, x)) l)
+      | `I i :: rest, `List l -> `List (List.mapi (fun n x -> if n = i then go rest x else x) l)
+      | _ -> j
+    in
+    go path j
+  in
+  let refused what j' =
+    match F.of_json j' with _ -> Alcotest.failf "%s: read" what | exception J.Error _ -> ()
+  in
+  refused "a newer version" (set_in [ `K "version" ] (`Int 2) j);
+  refused "an unknown field at the top" (set_in [ `K "extra" ] (`Int 1) j);
+  refused "an unknown field in a principal" (set_in [ `K "principals"; `I 0; `K "nickname" ] (`String "x") j);
+  refused "an unknown field in a token" (set_in [ `K "tokens"; `I 1; `K "scope" ] (`String "x") j);
+  refused "a token's projects null" (set_in [ `K "tokens"; `I 1; `K "projects" ] `Null j);
+  refused "a token's projects not a list" (set_in [ `K "tokens"; `I 1; `K "projects" ] (`String "demo") j);
+  refused "a token's role_cap not a role" (set_in [ `K "tokens"; `I 1; `K "role_cap" ] (`String "boss") j);
+  refused "disabled not a boolean" (set_in [ `K "principals"; `I 1; `K "disabled" ] (`String "no") j);
+  refused "disabled null" (set_in [ `K "principals"; `I 1; `K "disabled" ] `Null j);
+  refused "disabled missing" (drop_in [ `K "principals"; `I 1 ] "disabled" j);
+  refused "an unknown field in a profile" (set_in [ `K "profiles"; `I 0; `K "colour" ] (`String "x") j)
+
 (* GitHub logins (5k2s6f31): set by oneself, an agent's sponsor or a server
    admin; GitHub's rule; one principal per login, case aside. *)
 let test_github_logins () =
@@ -1835,6 +1886,7 @@ let () =
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;
           Alcotest.test_case "profiles: checked, a stored invalid one" `Quick test_profile_stored_invalid;
+          Alcotest.test_case "registry.json: its own format, strict" `Quick test_registry_file;
           Alcotest.test_case "GitHub logins" `Quick test_github_logins;
           Alcotest.test_case "reviewers" `Quick test_reviewers;
           Alcotest.test_case "leaving a project" `Quick test_leaving;

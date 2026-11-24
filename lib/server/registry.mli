@@ -9,7 +9,9 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
-type token = {
+(** Its records, as [registry.json] holds them: the file's format is
+    {!Registry_file}'s. *)
+type token = Registry_file.token = {
   id : string;
   principal : Handle.t;
   hash : string;  (** BLAKE2b-256 of the token, hex *)
@@ -21,12 +23,14 @@ type token = {
   role_cap : Role.t option;  (** its role in a project at most *)
 }
 
-type project = { id : string; name : string; branch : string; members : Role.t Handle.Map.t }
+type project = Registry_file.project = { id : string; name : string; branch : string; members : Role.t Handle.Map.t }
 
 (** A stored profile (csdm1w1t): one that passes the check, or one that
     breaks a rule made since it was written, kept as it is (saved back
     unchanged), with why: listed, never handed to a host. *)
-type stored_profile = Valid of Profile.t | Invalid of { raw : Coalesce_api.J.t; name : string; why : string }
+type stored_profile = Registry_file.stored_profile =
+  | Valid of Profile.t
+  | Invalid of { raw : Coalesce_api.J.t; name : string; why : string }
 
 type t = private {
   dd : Datadir.t;  (** where it is saved (not in the file) *)

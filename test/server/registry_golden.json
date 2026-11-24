@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "server_id": "0123456789abcdef0123456789abcdef",
+  "principals": [
+    {
+      "handle": "ilias",
+      "kind": "human",
+      "display_name": "Ilias",
+      "disabled": false,
+      "server_admin": true,
+      "github": "ilias-gh"
+    },
+    {
+      "handle": "bot",
+      "kind": "agent",
+      "display_name": "A bot",
+      "sponsor": "ilias",
+      "disabled": true,
+      "server_admin": false,
+      "profile": "dev"
+    }
+  ],
+  "tokens": [
+    {
+      "id": "t1",
+      "principal": "ilias",
+      "hash": "aa",
+      "name": "cli",
+      "created_at": "2026-11-01T10:00:00Z"
+    },
+    {
+      "id": "t2",
+      "principal": "bot",
+      "hash": "bb",
+      "name": "scoped",
+      "created_at": "2026-11-02T10:00:00Z",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "issued_by": "ilias",
+      "projects": [ "demo" ],
+      "role_cap": "member"
+    }
+  ],
+  "passwords": { "ilias": "$argon2id$v=19$m=65536,t=2,p=1$c2FsdA$aGFzaA" },
+  "projects": [
+    {
+      "id": "demo",
+      "name": "Demo",
+      "branch": "coalesce",
+      "members": [
+        { "handle": "bot", "role": "member" },
+        { "handle": "ilias", "role": "admin" }
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "name": "dev",
+      "runtime": "sandbox",
+      "agent": "claude",
+      "image": "localhost/img:latest",
+      "permissions": "auto",
+      "egress_allow": [ "opam.ocaml.org" ],
+      "open_egress": false,
+      "model": "opus"
+    },
+    {
+      "name": "old",
+      "runtime": "sandbox",
+      "agent": "claude",
+      "image": "has a space",
+      "permissions": "ask",
+      "egress_allow": [],
+      "open_egress": false
+    }
+  ]
+}
