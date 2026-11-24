@@ -125,6 +125,33 @@ let test_untrusted_titles () =
   in
   Alcotest.(check (list string)) "web modules render through Dom" [] raw
 
+(* A task of thousands of entries (n230e9a9): its latest 300 at first,
+   with a button for the earlier ones; once shown, kept across a live
+   update. *)
+let test_long_timeline () =
+  let v = List.hd (Lazy.force sample) in
+  let entries n =
+    List.init n (fun k ->
+        V1.Timeline.Entry
+          (Entry.stored ~author:(Handle.of_string_exn "ilias") ~at:(Timestamp.of_string_exn "2026-11-24T10:00:00Z") ~kind:Message
+             ~choices:[] ~resolves:false (Printf.sprintf "Entry %d." k)))
+  in
+  let ctx n = { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; timeline = entries n; artifacts = [] } in
+  let html m = Vdom.to_html (Task_page.view ~me:(Handle.of_string_exn "ilias") m) in
+  let shown m = count (html m) {|class="entry kind-message"|} in
+  let m, _ = Task_page.init ~project:"demo" v.task.id in
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 1000))) in
+  Alcotest.(check int) "the latest 300" 300 (shown m);
+  Alcotest.(check bool) "the latest, not the first" true (count (html m) "Entry 999." = 1 && count (html m) "Entry 0." = 0);
+  Alcotest.(check bool) "a button for the rest" true (count (html m) "Show the 700 earlier" = 1);
+  let m, _ = Task_page.update m Task_page.Show_earlier in
+  Alcotest.(check int) "all, once asked" 1000 (shown m);
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 1001))) in
+  Alcotest.(check int) "kept across a live update" 1001 (shown m);
+  let m, _ = Task_page.init ~project:"demo" v.task.id in
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 20))) in
+  Alcotest.(check bool) "a short timeline: no button" true (shown m = 20 && count (html m) "earlier" = 0)
+
 let test_tree_filters () =
   let t = tree () in
   let f field v = Tree.update t (Tree.Set_filter (field, v)) in
@@ -1789,5 +1816,6 @@ let () =
           Alcotest.test_case "task ids link" `Quick test_linkify;
           Alcotest.test_case "markdown" `Quick test_markdown;
           Alcotest.test_case "untrusted titles" `Quick test_untrusted_titles;
+          Alcotest.test_case "a long timeline" `Quick test_long_timeline;
         ] );
     ]

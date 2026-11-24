@@ -1059,7 +1059,8 @@ browser. The page uses API v1 from the same origin.
 - Task page:
   - editing of fields;
   - prerequisites, dependents and children;
-  - timeline with a message composer;
+  - timeline with a message composer: its latest 300 items at first, with
+    a button that shows the earlier ones (kept while the page is open);
   - browsing and uploading artifacts.
 - Ready view and inbox.
 - Live updates over SSE.
@@ -1440,6 +1441,7 @@ instruction to work on it; questions and answers go through the board
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
   | A request's body | server, before anything is parsed | 16 MiB (an artifact of 10 MiB, sent as raw bytes, with margin): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Http_server.max_body` |
   | A lease's holder and host (kept in memory, shown with presence) | server | 256 bytes each | |
+  | A task's entries (their number) | board | none: the web shows the latest 300 (§10.2); the agents' context bundle and paging in the API: j8kjmqq1 | `Task_page.shown_at_first` |
   | Watchers; mentions in a body | board | the project's members: a mention of anyone else notifies no one, and each member is notified once per entry |  |
 
 #### Sandboxes

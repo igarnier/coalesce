@@ -62,6 +62,10 @@ type t = {
       (** The timeline as [Dom.memo] arguments: physically unchanged while
           neither the item nor the page's known ids change. *)
   offline : Handle.Set.t;  (** agents whose host is not running (presence) *)
+  show_all : bool;
+      (** the whole timeline shown, not only its latest [shown_at_first]
+          items (n230e9a9: a task of thousands of entries); kept across
+          live updates *)
   prereq_input : string;  (** the "add a prerequisite" field: an id or a prefix *)
   move : string option;  (** the move prompt, when open: the new parent (an id or a prefix; empty: the root) *)
   confirm_delete : bool;  (** the delete confirmation, when open *)
@@ -107,6 +111,7 @@ type msg =
   | Answer of string  (** post this choice as the answer to the open question *)
   | Post_and_close  (** post the composer's text, closing the open question *)
   | Posted of (unit, Api.error) result
+  | Show_earlier  (** the whole timeline, not only its latest items *)
   | Download of string
   | Downloaded of string * Api.response
   | Upload of string * Dom.js_object  (** file name, File *)
@@ -134,6 +139,7 @@ let init ~project id =
       upload = None;
       rows = [];
       offline = Handle.Set.empty;
+      show_all = false;
       project_ids = Id.Set.empty;
       prereq_input = "";
       move = None;
@@ -559,6 +565,7 @@ let update m = function
         ( "remove the prerequisite",
           Api.request Api.DELETE [ "projects"; m.project; "tasks"; Id.to_string m.id; "deps"; Id.to_string p ] )
   | Composer_input s -> ({ m with composer = s }, [])
+  | Show_earlier -> ({ m with show_all = true }, [])
   | Composer_kind k -> ({ m with composer_kind = k }, [])
   | Post ->
       if String.trim m.composer = "" then (m, [])
@@ -700,6 +707,9 @@ let task_list ?(empty = "None.") items =
   | items -> Dom.elt "ul" ~a:[ Dom.class_ "task-lines" ] items
 
 let section title children = Dom.elt "section" (Dom.elt "h3" [ Dom.line title ] :: children)
+
+(* The timeline's items shown at first: the latest; the rest on demand. *)
+let shown_at_first = 300
 
 let timeline_item ((refs, item) : refs * V1.Timeline.item) =
   match item with
@@ -1152,7 +1162,20 @@ let view ~me m =
             ];
           section "Timeline"
             [
-              Dom.elt "ol" ~a:[ Dom.class_ "timeline" ] (List.map (fun r -> Dom.memo timeline_item r) m.rows);
+              (* Its latest items at first (n230e9a9), the earlier ones on
+                 demand. *)
+              (let n = List.length m.rows in
+               let hidden = if m.show_all then 0 else max 0 (n - shown_at_first) in
+               let rows = List.filteri (fun i _ -> i >= hidden) m.rows in
+               Dom.div
+                 [
+                   (if hidden = 0 then Dom.text ""
+                    else
+                      Dom.elt "button"
+                        ~a:[ Dom.class_ "show-earlier"; Dom.attr "type" "button"; Dom.onclick (fun _ -> Show_earlier) ]
+                        [ Dom.text (Printf.sprintf "Show the %d earlier" hidden) ]);
+                   Dom.elt "ol" ~a:[ Dom.class_ "timeline" ] (List.map (fun r -> Dom.memo timeline_item r) rows);
+                 ]);
               answer_box ~me m c;
               Dom.elt "form"
                 ~a:[ Dom.class_ "composer"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Post)) ]
