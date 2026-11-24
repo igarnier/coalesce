@@ -90,8 +90,8 @@ let label_review = "coalesce.review"
 (** A sandbox where its principal reviews someone's task. *)
 let is_review (r : record) = List.mem_assoc label_review r.labels
 
-(** The tasks [me] owes a verdict on (SPEC §3.2): in review, [me] one of
-    their reviewers (not their owner), with no verdict this round. *)
+(** The reviews [me] does now ({!Owed.reviews}): a verdict owed this round
+    on a leaf whose round's work is pushed. *)
 let reviewing ~me (views : Task_view.t Id.Map.t) =
   Id.Map.fold (fun id v acc -> if Owed.reviews ~me v then id :: acc else acc) views []
 

@@ -493,7 +493,7 @@ let open_session ~kind t link task ~cwd =
       t.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
       (* Recorded on its own tasks only: a visit's task is someone
          else's. *)
-      if kind = Own then
+      if match kind with Own -> true | Review | Answer -> false then
         ignore
           (errors t "record the session"
              (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ (Task.Host.acp_session, sid) ] }));
@@ -698,9 +698,6 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           | None -> ack t acks);
           Some s)
 
-(* The task, among [task] and its ancestors, whose session (recorded in
-   acp.session) should handle what happens to [task]: owned by the host's
-   principal and not closed. *)
 (* A task through the client, for the pure rules (Owed). *)
 let lookup t id = errors t "task" (C.task t.client t.config.project id)
 
