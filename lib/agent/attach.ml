@@ -20,7 +20,7 @@ type ending =
   | Lost of string  (** Refused or unreachable: why. *)
 
 type config = {
-  base : Uri.t;  (** The control plane, http only. *)
+  base : Uri.t;  (** The control plane: http or https (see attach.mli). *)
   token : string;
   sandbox : string;  (** Its id or key. *)
   epoch : int;  (** Higher than any earlier host's for this sandbox. *)
