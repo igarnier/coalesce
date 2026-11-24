@@ -123,12 +123,7 @@ type t = {
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
   visit_end : Visit_end.t;  (** reviews and answers on others' tasks: their ends and bounds (Visit_end) *)
-  feedback : (Id.t, string) Hashtbl.t;
-      (** review feedback for a task's session (SPEC §10.4, Pull requests),
-          delivered as a prompt once the session is live *)
-  fed : (Id.t, unit) Hashtbl.t;  (** tasks whose feedback this run delivered *)
-  pending_resume : (Id.t, Task_view.t) Hashtbl.t;
-      (** sessions of an earlier run waiting for their agent (sandbox) *)
+  feedback : Feedback.t;  (** feedback and resumes waiting for a task's session (Feedback) *)
   delivery : Delivery.t;  (** what is being delivered, held, retried (Delivery) *)
   policy : policy ref;  (** the permission policy now: the configuration's, then the profile's *)
   asking : Permissions.t;  (** the permission requests (Permissions), over the policy now *)
@@ -180,12 +175,10 @@ let git t args = t.git args
 let give_feedback t (v : Task_view.t) text =
   let id = v.task.id in
   match Sessions.find t.sessions id with
-  | Some s when s.link.alive ->
-      Hashtbl.replace t.fed id ();
-      Runner.enqueue s { text; acks = []; close = false }
+  | Some s when s.link.alive -> Runner.enqueue s { text; acks = []; close = false }
   | _ ->
-      Hashtbl.replace t.feedback id (match Hashtbl.find_opt t.feedback id with Some earlier -> earlier ^ "\n\n" ^ text | None -> text);
-      Hashtbl.replace t.pending_resume id v;
+      Feedback.add t.feedback id text;
+      Feedback.want_resume t.feedback v;
       t.poke ();
       Runner.wake_retry t.runner
 
@@ -364,10 +357,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
   let task = v.task.id in
   (* Review feedback waiting for this session (its sandbox was suspended):
      the prompt, told as it is. *)
-  let feedback = if prompt = None && (agents t).link_for task <> None then Hashtbl.find_opt t.feedback task else None in
-  if feedback <> None then (
-    Hashtbl.remove t.feedback task;
-    Hashtbl.replace t.fed task ());
+  let feedback = if prompt = None && (agents t).link_for task <> None then Feedback.take t.feedback task else None in
   let prompt = match feedback with Some _ -> feedback | None -> prompt in
   let previous = Task.String_map.find_opt Task.Host.acp_session v.task.fields in
   match ((agents t).workdir task, (agents t).link_for task) with
@@ -380,7 +370,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
          in the inbox for a later look. *)
       t.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
       List.iter (fun id -> Runner.hold t.runner id) acks;
-      if prompt = None && acks = [] then Hashtbl.replace t.pending_resume task v;
+      if prompt = None && acks = [] then Feedback.want_resume t.feedback v;
       None
   | Ok cwd, Some link -> (
       let transcript sid =
@@ -690,7 +680,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* The sandbox reconciler's wake-up (read only with sandboxes). *)
   let wake = Eio.Stream.create 1 in
-  let feedback = Hashtbl.create 4 and fed = Hashtbl.create 4 in
+  let feedback = Feedback.create () in
   let model = ref config.model in
   let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
   let delivery =
@@ -711,14 +701,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         agents = (fun () -> (Eio.Promise.await stack).agents);
         model = (fun () -> !model);
         poke;
-        take_feedback =
-          (fun task ->
-            match Hashtbl.find_opt feedback task with
-            | Some text ->
-                Hashtbl.remove feedback task;
-                Hashtbl.replace fed task ();
-                Some text
-            | None -> None);
+        take_feedback = Feedback.take feedback;
       }
   in
   let t =
@@ -734,9 +717,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       sessions;
       visit_end;
       feedback;
-      fed;
       delivery;
-      pending_resume = Hashtbl.create 4;
       policy;
       asking =
         { client; project = config.project; me; clock = clock_r; sessions; state; policy = (fun () -> !policy); log };
@@ -1016,7 +997,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             (try follow_reviews () with Eio.Io _ as e -> log ("reviews: " ^ Printexc.to_string e));
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
-            Hashtbl.iter (fun id _ -> ignore ((agents t).link_for id)) (Hashtbl.copy t.feedback);
+            List.iter (fun id -> ignore ((agents t).link_for id)) (Feedback.waiting t.feedback);
             (* Work left unpushed (a submitted round, a done task not
                exported) in a workstream whose sandbox runs and where no
                turn runs: pushed now, level-triggered (84jyqfmf). *)
@@ -1208,8 +1189,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         (* Every 15 seconds, or as soon as an agent becomes reachable. *)
         Delivery.await_retry t.delivery ~clock ~every:15.;
         (* Sessions of an earlier run whose agent was not reachable yet. *)
-        let pending = Hashtbl.fold (fun task v acc -> (task, v) :: acc) t.pending_resume [] in
-        Hashtbl.reset t.pending_resume;
+        let pending = Feedback.take_resumes t.feedback in
         List.iter
           (fun (task, v) -> if not (Sessions.mem t.sessions task) then ignore (resume_session t v ~prompt:None ~acks:[]))
           pending;

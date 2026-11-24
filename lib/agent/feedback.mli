@@ -1,0 +1,28 @@
+(** What waits for a task's session (SPEC §10.4): feedback for its agent
+    (review feedback, a failed push, a merge conflict, a moved head), and
+    the sessions of an earlier run waiting for their agent to be
+    reachable. Kept here, read and taken through these functions only. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type t
+
+val create : unit -> t
+
+(** Feedback for the task's agent, added to what already waits. *)
+val add : t -> Id.t -> string -> unit
+
+(** What waits for the task's session, taken (given to it). *)
+val take : t -> Id.t -> string option
+
+(** The tasks with feedback waiting. *)
+val waiting : t -> Id.t list
+
+(** The task's session (of an earlier run, or one feedback waits for) to
+    be resumed once its agent is reachable. *)
+val want_resume : t -> Task_view.t -> unit
+
+(** Those, taken. *)
+val take_resumes : t -> (Id.t * Task_view.t) list
