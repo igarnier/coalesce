@@ -1123,6 +1123,22 @@ let test_sandboxes () =
   pass ();
   Alcotest.(check int) "a refused host expiring: nothing said" 0 (List.length (entries_with admin a ~sub:"cleared** (`egress-refused"));
   Alcotest.(check (option string)) "none left" None (problems_field ());
+  (* An agent trying many hosts (hyvyfy85): the field holds what fits in a
+     value (4 KiB), the blocking problem first; nothing said twice. *)
+  let flood = List.init 100 (fun i -> (Printf.sprintf "egress-refused:host-%03d.%s.example:443" i (String.make 40 'x'), "egress-refused")) in
+  set_problems (flood @ [ ("proxy-down", "proxy-down") ]);
+  pass ();
+  let notes () = List.length (entries_with admin a ~sub:"egress-refused:host-") in
+  let first = notes () in
+  pass ();
+  pass ();
+  let f = Option.value (problems_field ()) ~default:"" in
+  Alcotest.(check bool) "the field fits" true (String.length f <= Coalesce_core.Sizes.max_field_value);
+  Alcotest.(check bool) "the blocking one tracked" true (contains f "proxy-down");
+  Alcotest.(check bool) "some, not all" true (first > 0 && first < 100);
+  Alcotest.(check int) "nothing said twice" first (notes ());
+  set_problems [];
+  pass ();
   (* It exits: recreated, and said so on the task. *)
   fake.sandboxes <-
     List.map

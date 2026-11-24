@@ -939,6 +939,8 @@ let test_sizes () =
   check "over before, unchanged: other edits taken" [] (Sizes.task_changes ~before:(Some old) { old with title = "new" });
   check "over before, changed: refused" [ "labels: more than 32" ]
     (Sizes.task_changes ~before:(Some old) { old with labels = Task.String_set.of_list (many 41) });
+  check "a long close reason" [ "the reason: longer than 64 KiB" ]
+    (Sizes.task_changes ~before:None { (mk "a") with close_reason = Some (String.make (64 * 1024 + 1) 'x') });
   Alcotest.(check bool) "an artifact of 10 MiB" true (Sizes.artifact (String.make (10 * 1024 * 1024) 'x') = Ok ());
   Alcotest.(check bool) "one byte more" true (Result.is_error (Sizes.artifact (String.make (10 * 1024 * 1024 + 1) 'x')));
   Alcotest.(check bool) "an entry over 64 KiB" true

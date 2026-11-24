@@ -335,6 +335,8 @@ let test_leases () =
       Alcotest.(check bool) "says which host" true (has "laptop (pid 1)")
   | _ -> Alcotest.fail "a second holder was not refused");
   expect_api 403 (C.lease admin bob ~holder:"h3" ~host:"x" ~ttl:60);
+  (* Kept in memory and shown with presence: bounded (hyvyfy85). *)
+  expect_api 400 (C.lease bob_c bob ~holder:"h1" ~host:(String.make 257 'x') ~ttl:60);
   let online h = List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle h && p.online) (ok (C.presence admin)) in
   Alcotest.(check bool) "online" true (online bob);
   ok (C.release_lease bob_c bob ~holder:"h1");
@@ -1053,6 +1055,22 @@ let test_host_question () =
   ignore (ok (C.post bob_c "demo" target Question "@ilias which shade?"));
   Alcotest.(check bool) "its own, replaced" true (waiting_entry () <> None)
 
+(* A request's body at most (hyvyfy85): 16 MiB, enforced while reading;
+   past it, 413 (and the connection answered, not dropped). *)
+let test_request_body () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  let a = create admin "Big" in
+  let put n =
+    request ~sw ~meth:`PUT
+      ~headers:[ ("authorization", "Bearer " ^ Option.get token); ("content-type", "application/octet-stream") ]
+      ~body:(String.make n 'x')
+      (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/artifacts/big" server (Id.to_string a))
+  in
+  status_is "past 16 MiB" 413 (put ((16 * 1024 * 1024) + 1));
+  status_is "an artifact past 10 MiB: refused by its own limit" 400 (put ((10 * 1024 * 1024) + 1));
+  status_is "10 MiB" 200 (put (10 * 1024 * 1024))
+
 (* Idempotency keys (§9.2): a write repeated with its key acts once and
    gets the first response; the same key with another request is refused;
    keys are per principal. *)
@@ -1425,6 +1443,7 @@ let () =
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
           Alcotest.test_case "the host's mark" `Quick test_host_mark;
           Alcotest.test_case "the host's question" `Quick test_host_question;
+          Alcotest.test_case "a request's body" `Quick test_request_body;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;

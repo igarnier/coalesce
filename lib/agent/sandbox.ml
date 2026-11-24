@@ -690,8 +690,26 @@ let report_problems t (v : Task_view.t) (r : record) =
     | Some s -> List.filter (( <> ) "") (String.split_on_char ' ' s)
     | None -> []
   in
-  let current = List.map (fun p -> p.pkey) r.problems in
-  let appeared = List.filter (fun p -> not (List.mem p.pkey reported)) r.problems in
+  (* Those tracked: as many as their keys fit in a field's value (a task
+     field holds at most 4 KiB, hyvyfy85), the blocking ones first. The
+     keys can name hosts the agent tried: a flood of them is neither said
+     nor recorded beyond that, so nothing is said twice. *)
+  let tracked =
+    let blocking_first = List.stable_sort (fun a b -> compare (not (List.mem a.pkind blocking)) (not (List.mem b.pkind blocking))) r.problems in
+    let rec fit used = function
+      | p :: rest when used + String.length p.pkey + 1 <= Sizes.max_field_value -> p :: fit (used + String.length p.pkey + 1) rest
+      | _ -> []
+    in
+    let chosen = fit 0 blocking_first in
+    (* In the control plane's order. *)
+    List.filter (fun p -> List.memq p chosen) r.problems
+  in
+  if List.length tracked < List.length r.problems then
+    t.log
+      (Printf.sprintf "%s: %d sandbox problems not tracked (the field is full)" (Id.to_string v.task.id)
+         (List.length r.problems - List.length tracked));
+  let current = List.map (fun p -> p.pkey) tracked in
+  let appeared = List.filter (fun p -> not (List.mem p.pkey reported)) tracked in
   let gone = List.filter (fun k -> not (List.mem k current)) reported in
   List.iter
     (fun p ->

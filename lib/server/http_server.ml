@@ -5,7 +5,10 @@ open Coalesce_store
 open Coalesce_api
 
 let log fmt = Printf.ksprintf (fun s -> prerr_endline ("coalesce: " ^ s)) fmt
-let max_body = 64 * 1024 * 1024
+(* A request's body at most (hyvyfy85): an artifact (10 MiB, sent as raw
+   bytes) with margin; everything else is far smaller. Enforced while
+   reading, before anything is parsed; past it, 413. *)
+let max_body = 16 * 1024 * 1024
 
 let to_request (req : Http.Request.t) body : Api_http.request =
   let uri = Uri.of_string (Http.Request.resource req) in
@@ -22,10 +25,13 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
   let headers = Http.Request.headers req in
   let body =
     if Http.Header.mem headers "content-length" || Http.Header.mem headers "transfer-encoding" then
-      Eio.Buf_read.(parse_exn take_all) body ~max_size:max_body
-    else ""
+      match Eio.Buf_read.(parse_exn take_all) body ~max_size:max_body with
+      | b -> Ok b
+      | exception Eio.Buf_read.Buffer_limit_exceeded -> Error ()
+      (* How parse_exn reports it. *)
+      | exception Failure m when String.starts_with ~prefix:"Buffer size limit exceeded" m -> Error ()
+    else Ok ""
   in
-  let req = to_request req body in
   let respond (r : Api_http.response) =
     (* No content sniffing, on every answer (the static ones set it too). *)
     let headers =
@@ -35,6 +41,16 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
     Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list headers)
       ~status:(Http.Status.of_int r.status) ~body:r.body ()
   in
+  match body with
+  | Error () ->
+      respond
+        {
+          status = 413;
+          headers = [ ("content-type", "application/json") ];
+          body = Printf.sprintf {|{"error":"payload_too_large","message":"the request's body is larger than %d MiB"}|} (max_body / (1024 * 1024));
+        }
+  | Ok body ->
+  let req = to_request req body in
   (* GET /api/v1/events streams server-sent events (Live_endpoint). *)
   match Live_endpoint.handle ~clock ?keepalive ~on_close:(Eio.Switch.on_release conn_sw) app req with
   | Some (`Stream (headers, body)) ->

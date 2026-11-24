@@ -667,18 +667,15 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
         match Op.apply ctx snap.state op with
         | Error e -> Error (Op_error e)
         | Ok (_, change) when Op.is_noop change -> Ok None
+        | Ok (state, change) -> (
         (* What changes must fit (hyvyfy85): checked against what was. *)
-        | Ok (state, change)
-          when List.exists
-                 (fun id -> Sizes.task_changes ~before:(State.find snap.state id) (State.get state id) <> [])
-                 (Id.Set.elements change.upserted) ->
-            Error
-              (Bad_request
-                 (String.concat "; "
-                    (List.concat_map
-                       (fun id -> Sizes.task_changes ~before:(State.find snap.state id) (State.get state id))
-                       (Id.Set.elements change.upserted))))
-        | Ok (state, change) ->
+        match
+          List.concat_map
+            (fun id -> Sizes.task_changes ~before:(State.find snap.state id) (State.get state id))
+            (Id.Set.elements change.upserted)
+        with
+        | _ :: _ as too_large -> Error (Bad_request (String.concat "; " too_large))
+        | [] ->
             let writes =
               List.map
                 (fun id -> (Layout.task_file id, Some (Task_file.print (State.get state id))))
@@ -720,7 +717,7 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
                  ( writes @ deletes,
                    state,
                    said,
-                   message ~summary ?body:(op_body op) ~op:(Op.name op) ~actor:ctx.actor () )))
+                   message ~summary ?body:(op_body op) ~op:(Op.name op) ~actor:ctx.actor () ))))
   in
   write t ~actor:ctx.actor ~prepare
 

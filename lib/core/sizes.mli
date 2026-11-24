@@ -3,7 +3,7 @@
     Checked against what changes, so that what the store already holds
     still loads, and still takes edits elsewhere. *)
 
-val max_body : int  (** an entry's body, a description, acceptance criteria: 64 KiB *)
+val max_body : int  (** an entry's body, a description, acceptance criteria, a close reason: 64 KiB *)
 val max_artifact : int  (** an artifact: 10 MiB *)
 val max_labels : int  (** 32 *)
 val max_label : int  (** bytes: 64 *)

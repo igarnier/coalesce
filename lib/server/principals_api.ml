@@ -27,6 +27,9 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
               J.default "force" J.get_bool false j,
               J.opt_field "offers" Offers.of_json j ))
       in
+      (* Kept in memory and shown with presence (hyvyfy85). *)
+      if String.length holder > 256 || String.length host > 256 then
+        fail (Api_error.bad_request "holder and host: at most 256 bytes each");
       if req.meth = `DELETE then begin
         Lease.release t.leases h ~holder ~stamp:(Store.now ());
         ok_empty ()
