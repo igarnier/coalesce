@@ -875,6 +875,9 @@ let test_restricted_routes () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, _ = setup ~sw ~server ~token in
   let a = create admin "Paint the shed" in
+  ignore (ok (C.create_project admin ~id:"other" ~name:"Other"));
+  ignore (ok (C.set_member admin "other" bob V1.Role.Member));
+  let other_id = Id.to_string (create_in admin "other" "Mow the lawn" ~owner:bob) in
   let _, tok = ok (C.create_token admin bob ~name:"demo only" ~projects:[ "demo" ] ()) in
   let r = client ~sw ~server tok in
   let spec = In_channel.with_open_bin "../../SPEC.md" In_channel.input_all in
@@ -927,7 +930,16 @@ let test_restricted_routes () =
         let status, body = ok (C.For_tests.json_body r m segs "{}") in
         let refused = status = 403 && contains ~sub:"restricted_token" body in
         if allowed meth segs && refused then Alcotest.failf "%s %s: refused, but an agent host needs it" meth path
-        else if (not (allowed meth segs)) && not refused then Alcotest.failf "%s %s: %d, not refused" meth path status))
+        else if (not (allowed meth segs)) && not refused then Alcotest.failf "%s %s: %d, not refused" meth path status;
+        (* A project route, on a project outside the token's (bob is a
+           member there): absent, whatever the route. A branch that forgot
+           project_for would answer otherwise. *)
+        match segs with
+        | "projects" :: "demo" :: rest ->
+            let rest = List.map (fun s -> if s = id then other_id else s) rest in
+            let status, body = ok (C.For_tests.json_body r m ("projects" :: "other" :: rest) "{}") in
+            if status <> 404 then Alcotest.failf "%s %s on another project: %d %s" meth path status body
+        | _ -> ()))
     routes
 
 let test_malformed_bodies () =
