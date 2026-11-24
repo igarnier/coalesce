@@ -10,6 +10,11 @@ let log fmt = Printf.ksprintf (fun s -> prerr_endline ("coalesce: " ^ s)) fmt
    reading, before anything is parsed; past it, 413. *)
 let max_body = 16 * 1024 * 1024
 
+(* Raised after a response that must be the connection's last (a body
+   left unread on the socket would be read as the next request): it ends
+   the connection, closing the socket. *)
+exception Close_connection
+
 let to_request (req : Http.Request.t) body : Api_http.request =
   let uri = Uri.of_string (Http.Request.resource req) in
   let path = String.split_on_char '/' (Uri.path uri) |> List.filter (( <> ) "") in
@@ -23,14 +28,20 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
      connection to close. Browsers send a DELETE without a body that way,
      which used to hang (removing a member from the web UI). *)
   let headers = Http.Request.headers req in
+  let declared = Option.bind (Http.Header.get headers "content-length") Int64.of_string_opt in
   let body =
-    if Http.Header.mem headers "content-length" || Http.Header.mem headers "transfer-encoding" then
-      match Eio.Buf_read.(parse_exn take_all) body ~max_size:max_body with
-      | b -> Ok b
-      | exception Eio.Buf_read.Buffer_limit_exceeded -> Error ()
-      (* How parse_exn reports it. *)
-      | exception Failure m when String.starts_with ~prefix:"Buffer size limit exceeded" m -> Error ()
-    else Ok ""
+    match declared with
+    (* Declared too large: refused before reading any of it. *)
+    | Some n when Int64.compare n (Int64.of_int max_body) > 0 -> Error ()
+    | _ when Http.Header.mem headers "content-length" || Http.Header.mem headers "transfer-encoding" -> (
+        match Eio.Buf_read.(parse_exn take_all) body ~max_size:max_body with
+        | b -> Ok b
+        | exception Eio.Buf_read.Buffer_limit_exceeded -> Error ()
+        (* How parse_exn reports it: Eio's wording, which the server test
+           of a request past the limit (test_request_body) guards. *)
+        | exception Failure m when String.starts_with ~prefix:"Buffer size limit exceeded" m -> Error ()
+        )
+    | _ -> Ok ""
   in
   let respond (r : Api_http.response) =
     (* No content sniffing, on every answer (the static ones set it too). *)
@@ -43,12 +54,20 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
   in
   match body with
   | Error () ->
-      respond
-        {
-          status = 413;
-          headers = [ ("content-type", "application/json") ];
-          body = Printf.sprintf {|{"error":"payload_too_large","message":"the request's body is larger than %d MiB"}|} (max_body / (1024 * 1024));
-        }
+      (* The rest of the body may still be on the socket: this answer is
+         the connection's last, and the connection is closed. *)
+      let answer =
+        respond
+          {
+            status = 413;
+            headers = [ ("content-type", "application/json"); ("connection", "close") ];
+            body = Printf.sprintf {|{"error":"payload_too_large","message":"the request's body is larger than %d MiB"}|} (max_body / (1024 * 1024));
+          }
+      in
+      (* Written, then the connection ended. *)
+      fun conn ->
+        answer conn;
+        raise Close_connection
   | Ok body ->
   let req = to_request req body in
   (* GET /api/v1/events streams server-sent events (Live_endpoint). *)
@@ -95,7 +114,9 @@ let serve ?keepalive env ~sw app socket =
       in
       loop ());
   let server = Cohttp_eio.Server.make ~callback:(callback ~clock ?keepalive app) () in
-  Cohttp_eio.Server.run socket server ~on_error:(fun e -> log "connection error: %s" (Printexc.to_string e))
+  Cohttp_eio.Server.run socket server ~on_error:(function
+    | Close_connection -> ()
+    | e -> log "connection error: %s" (Printexc.to_string e))
 
 let listen env ~sw ~host ~port =
   let ip =

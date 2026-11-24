@@ -1422,7 +1422,7 @@ instruction to work on it; questions and answers go through the board
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name's length, and their count: none yet (ydc9why4) | |
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
-  | A request's body | server, before anything is parsed | 16 MiB, enforced while reading (an artifact of 10 MiB, sent as raw bytes, with margin); past it, 413 | `Http_server.max_body` |
+  | A request's body | server, before anything is parsed | 16 MiB (an artifact of 10 MiB, sent as raw bytes, with margin): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Http_server.max_body` |
   | A lease's holder and host (kept in memory, shown with presence) | server | 256 bytes each | |
   | Watchers; mentions in a body | board | the project's members: a mention of anyone else notifies no one, and each member is notified once per entry |  |
 

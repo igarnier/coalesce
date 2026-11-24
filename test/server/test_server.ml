@@ -1067,7 +1067,53 @@ let test_request_body () =
       ~body:(String.make n 'x')
       (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/artifacts/big" server (Id.to_string a))
   in
-  status_is "past 16 MiB" 413 (put ((16 * 1024 * 1024) + 1));
+  (* Declared past the limit, refused before reading: a client still
+     sending its body may see the connection reset rather than read the
+     413 (the raw checks below read it). *)
+  (match put ((16 * 1024 * 1024) + 1) with
+  | (413, _, _) -> ()
+  | exception Eio.Io (Eio.Net.E (Connection_reset _), _) -> ()
+  | (s, _, _) -> Alcotest.failf "past 16 MiB: %d" s);
+  (* On the wire: after a 413 the connection is closed, so that what is
+     left of the body is never read as a next request (here, a request
+     smuggled behind it gets no answer). Declared too large, refused before
+     reading; chunked, past the limit while reading. *)
+  let port = int_of_string (List.nth (String.split_on_char ':' server) 2) in
+  let raw head body =
+    Eio.Switch.run @@ fun sw ->
+    let net = Eio.Stdenv.net (env ()) in
+    let flow = Eio.Net.connect ~sw net (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+    let path = Printf.sprintf "/api/v1/projects/demo/tasks/%s/artifacts/big" (Id.to_string a) in
+    let smuggled = "GET /api/v1/whoami HTTP/1.1\r\nhost: x\r\nauthorization: Bearer " ^ Option.get token ^ "\r\n\r\n" in
+    (try
+       Eio.Flow.copy_string
+         (Printf.sprintf "PUT %s HTTP/1.1\r\nhost: x\r\nauthorization: Bearer %s\r\n%s\r\n%s%s" path (Option.get token) head body smuggled)
+         flow
+     with _ -> ());
+    let buf = Buffer.create 1024 in
+    let chunk = Cstruct.create 4096 in
+    let rec read () =
+      match Eio.Flow.single_read flow chunk with
+      | n -> Buffer.add_string buf (Cstruct.to_string ~len:n chunk); read ()
+      | exception (End_of_file | Eio.Io _) -> ()
+    in
+    (match Eio.Time.with_timeout (Eio.Stdenv.clock (env ())) 10. (fun () -> Ok (read ())) with Ok () -> () | Error `Timeout -> Alcotest.fail "the connection was kept open");
+    Buffer.contents buf
+  in
+  let responses s =
+    let rec count i n = match String.index_from_opt s i 'H' with
+      | Some j when j + 8 <= String.length s && String.sub s j 8 = "HTTP/1.1" -> count (j + 8) (n + 1)
+      | Some j -> count (j + 1) n
+      | None -> n in
+    count 0 0
+  in
+  let declared = raw (Printf.sprintf "content-length: %d\r\n" ((16 * 1024 * 1024) + 1)) "xxxx" in
+  Alcotest.(check bool) "declared: 413" true (contains declared "HTTP/1.1 413");
+  Alcotest.(check int) "declared: one answer, then closed" 1 (responses declared);
+  let big = String.make (17 * 1024 * 1024) 'x' in
+  let chunked = raw "transfer-encoding: chunked\r\n" (Printf.sprintf "%x\r\n%s\r\n0\r\n\r\n" (String.length big) big) in
+  Alcotest.(check bool) "chunked: 413" true (contains chunked "HTTP/1.1 413");
+  Alcotest.(check int) "chunked: one answer, then closed" 1 (responses chunked);
   status_is "an artifact past 10 MiB: refused by its own limit" 400 (put ((10 * 1024 * 1024) + 1));
   status_is "10 MiB" 200 (put (10 * 1024 * 1024))
 
