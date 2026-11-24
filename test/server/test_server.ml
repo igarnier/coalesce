@@ -1216,6 +1216,9 @@ let test_sponsor_tokens () =
   ignore (ok (C.whoami erin_c));
   (* An agent: its own tokens, not another agent's. *)
   ignore (ok (C.tokens dave_c dave));
+  let d2, d2_secret = ok (C.create_token admin dave ~name:"d2" ()) in
+  ok (C.revoke_token dave_c dave d2);
+  expect_api 401 (C.whoami (client ~sw ~server d2_secret));
   expect_api 403 (C.tokens dave_c erin);
   expect_api 403 (C.revoke_token dave_c erin (List.hd (ids erin)));
   (* A former sponsor: no longer. *)
