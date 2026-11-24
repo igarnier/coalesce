@@ -14,6 +14,7 @@ let policy_of_string = function "ask" -> `Ask | "allow" -> `Allow | "deny" -> `D
 
 type t = {
   client : C.t;
+  poster : C.As_host.t;  (** the host's own entry writes, marked as its (SPEC §5.1) *)
   project : string;
   me : Principal.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
@@ -167,7 +168,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
               | None -> reject ())
           | None ->
           Host_state.set t.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with permission = Some p.request_id }));
-          match if already_open then Ok () else Result.map ignore (C.post ~choices t.client t.project (Entry.Task s.task) Question body) with
+          match if already_open then Ok () else Result.map ignore (C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body) with
           | Error e ->
               Sessions.clear_permission s;
               t.log (Format.asprintf "permission question: %a" C.pp_error e);
@@ -189,7 +190,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
                       (* Any other reply rejects, and the host, which asked,
                          closes the question (§5.1), unless the reply did. *)
                       (match
-                         C.post ~resolve:(not closed) t.client t.project (Entry.Task s.task) Note
+                         C.As_host.post ~resolve:(not closed) t.poster t.project (Entry.Task s.task) Note
                            "Permission rejected: the reply was not one of the choices."
                        with
                       | Ok _ -> ()

@@ -344,6 +344,10 @@ let test_push_hook () =
   let bad_entry = Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md" in
   let c = commit_on repo ~parent:base [ (bad_entry, Some "not an entry\n") ] in
   rejected store "malformed entry" ~expect:[ "entries" ] (push repo store c);
+  (* The host's mark is the server's to set (SPEC §5.1): not by a push. *)
+  let marked = Entry.stored ~via_host:true ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false "Says the host." in
+  let c = commit_on repo ~parent:base [ (Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print marked)) ] in
+  rejected store "an entry marked via_host" ~expect:[ "via_host is set by the server only" ] (push repo store c);
   (* A dependency cycle: A depends on B, which depends on A. *)
   let cyclic = { a with depends_on = Id.Set.singleton (id "bbbbbbbb") } in
   let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print cyclic)) ] in

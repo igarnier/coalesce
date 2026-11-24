@@ -7,7 +7,13 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-type t = { client : C.t; project : string; me : Handle.t; log : string -> unit }
+type t = {
+  client : C.t;
+  poster : C.As_host.t;  (** the host's own entry writes, marked as its (SPEC §5.1) *)
+  project : string;
+  me : Handle.t;
+  log : string -> unit;
+}
 
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
 

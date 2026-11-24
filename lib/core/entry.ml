@@ -26,6 +26,10 @@ type t = {
   body : string;
   choices : string list;  (** a question's suggested answers (SPEC §5.1); [] otherwise *)
   resolves : bool;  (** closes the task's open question (SPEC §5.1) *)
+  via_host : bool;
+      (** written by the agent host as itself (its own client), not by its
+          agent through the tools it serves (SPEC §5.1): set only by the
+          server, from the host's marked write *)
 }
 
 let max_choices = 10
@@ -107,16 +111,19 @@ let line_mentions l acc =
   in
   scan 0 acc
 
-let make ~author ~at ~kind ?(choices = []) ?(resolves = false) body =
+let make ~author ~at ~kind ?(choices = []) ?(resolves = false) ?(via_host = false) body =
   let body = Text.normalize_body body in
   if body = "" then Error "empty entry"
   else if not (Text.is_valid_utf8 body && List.for_all Text.is_valid_utf8 choices) then Error "the entry is not valid UTF-8"
   else
     match check_choices kind choices with
     | Error e -> Error e
-    | Ok () -> Ok { author; at; kind; body; choices; resolves }
+    | Ok () -> Ok { author; at; kind; body; choices; resolves; via_host }
 
-let stored ~author ~at ~kind ~choices ~resolves body = { author; at; kind; body = Text.normalize_body body; choices; resolves }
+let stored ?(via_host = false) ~author ~at ~kind ~choices ~resolves body =
+  { author; at; kind; body = Text.normalize_body body; choices; resolves; via_host }
+
+let author_shown e = Handle.to_string e.author ^ if e.via_host then " (its agent host)" else ""
 
 (** Handles mentioned as [@handle] in a markdown body, outside code: code
     spans (backtick runs), fenced code blocks (``` or ~~~) and indented

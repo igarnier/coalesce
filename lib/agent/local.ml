@@ -10,6 +10,7 @@ module C = Coalesce_client.Client
 
 type ctx = {
   client : C.t;
+  poster : C.As_host.t;  (** the host's own entry writes, marked as its (SPEC §5.1) *)
   project : string;
   me : Handle.t;
   repo : string option;  (** the code repository, if any *)
@@ -70,7 +71,7 @@ let integrate ctx (s : Sessions.session) (v : Task_view.t) =
       | Ok (_, 0) ->
           ignore
             (errors ctx "note"
-               (C.post ctx.client p (Entry.Task s.task) Note
+               (C.As_host.post ctx.poster p (Entry.Task s.task) Note
                   (Printf.sprintf "No changes to the code repository: branch %s has nothing to merge." (branch s.task))))
       | Ok (sha, n) ->
           let link = { Task.rel = Task.Commit; target = branch s.task ^ "@" ^ sha } in
@@ -78,7 +79,7 @@ let integrate ctx (s : Sessions.session) (v : Task_view.t) =
           ignore (errors ctx "link the work" (C.edit_task ctx.client p s.task { Op.empty_patch with links = Some (links @ [ link ]) }));
           ignore
             (errors ctx "note"
-               (C.post ctx.client p (Entry.Task s.task) Note
+               (C.As_host.post ctx.poster p (Entry.Task s.task) Note
                   (Printf.sprintf
                      "The work is on branch %s (%d commit%s, head %s), in the worktree %s. To review and merge, in %s:\n\n    git log -p HEAD..%s\n    git merge %s"
                      (branch s.task) n (if n = 1 then "" else "s") sha dir repo (branch s.task) (branch s.task)))))

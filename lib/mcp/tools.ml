@@ -125,7 +125,7 @@ let render_context cfg (c : Context.t) =
     List.iter
       (function
         | Timeline.Entry (e : Entry.t) ->
-            pf "\n--- %s %s (%s)\n%s\n" (Timestamp.to_string e.at) (Handle.to_string e.author) (Entry.kind_to_string e.kind) e.body;
+            pf "\n--- %s %s (%s)\n%s\n" (Timestamp.to_string e.at) (Entry.author_shown e) (Entry.kind_to_string e.kind) e.body;
             if e.choices <> [] then pf "Choices: %s\n" (String.concat " | " e.choices)
         | Timeline.Revision r -> pf "\n--- %s %s: %s\n" (Timestamp.to_string r.at) r.actor r.summary)
       c.timeline
@@ -646,7 +646,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
               String.concat "\n\n"
                 (List.map
                    (fun (e : Entry.t) ->
-                     Printf.sprintf "--- %s %s (%s)\n%s" (Timestamp.to_string e.at) (Handle.to_string e.author)
+                     Printf.sprintf "--- %s %s (%s)\n%s" (Timestamp.to_string e.at) (Entry.author_shown e)
                        (Entry.kind_to_string e.kind) e.body)
                    l)))
   in

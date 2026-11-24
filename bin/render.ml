@@ -77,7 +77,7 @@ let show (v : Task_view.t) =
   Option.iter (fun a -> print_endline "\nAcceptance criteria:\n"; print_endline a) t.acceptance
 
 let entry (e : Entry.t) =
-  Printf.printf "--- %s %s (%s)\n%s\n\n" (Timestamp.to_string e.at) (Handle.to_string e.author)
+  Printf.printf "--- %s %s (%s)\n%s\n\n" (Timestamp.to_string e.at) (Entry.author_shown e)
     (Entry.kind_to_string e.kind) e.body
 
 let timeline_item = function

@@ -381,7 +381,9 @@ the store.
   them). They are stored in the entry (`choices = [...]` in its front
   matter) and in the task's `waiting`, and offered as buttons by the web
   UI; any other reply keeps the discussion going.
-- **Fields:** `author`, `at`, `kind`, a markdown `body`, for a question its `choices`, and `resolves` when it closed the task's question.
+- **Fields:** `author`, `at`, `kind`, a markdown `body`, for a question its `choices`, `resolves` when it closed the task's question, and `via_host` when its author's agent host wrote it as itself.
+- **The host's mark (`via_host`):** an agent's own posts and those its agent host (§10.4) writes as itself share the agent's principal; the mark tells them apart. The host writes its own (its permission questions, its notes on visits, sandboxes, exports and forge events) with `X-Coalesce-Via: host` (§9.2); the tools it serves its agent never send it. The server stores `via_host = true` in the entry and serves it; a push cannot set it (refused). The web UI shows it as an "agent host" badge, the CLI and the MCP tools as "<agent> (its agent host)".
+  - **Its limits:** it holds against an agent that only reaches the server through its host's tools (in a sandbox, the host holds the token). An agent that holds its principal's token (a local agent with the token in its environment, or its sponsor's own scripts) can send the header itself: the mark then says the host's client wrote it, not who drove it.
 - **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6), except in code: code spans (a run of backticks closed by a run of the same length, possibly across the lines of a paragraph), fenced code blocks (```` ``` ```` or `~~~`) and indented code blocks (four spaces, not continuing a paragraph), as in CommonMark. Mentions are parsed when the entry is read and are not stored separately.
 - **Append-only:** entries are immutable. To correct one, post a new entry.
 - **Order:** entries are ordered by `at`, then by filename. Discussion is one linear stream per task and one for the project. There are no replies or threads in v1.
@@ -615,7 +617,7 @@ validated like any other write. This is the only way to un-cancel a task.
 - **Idempotency:** a write under `/api/v1/projects/{p}/` (`POST`, `PUT`,
   `PATCH`, `DELETE`) may carry `Idempotency-Key: <key>` (1 to 255 visible
   ASCII characters; otherwise `400`).
-  - A repeat of the same request (method, path and body) with the same key
+  - A repeat of the same request (method, path, body and `X-Coalesce-Via`) with the same key
     by the same principal on the same project does not act again: it gets
     the first response, with the header `Idempotent-Replayed: true`.
   - A repeat that arrives while the first attempt is still running waits
@@ -670,7 +672,7 @@ is extensible.
 ```
 `links[].rel` and `prerequisites[].state` are extensible.
 
-**Entry**: `{"key", "author", "at", "kind", "body"}`. `key` is its key in its log (§7). `kind` is extensible.
+**Entry**: `{"key", "author", "at", "kind", "body"}`, with `choices`, `resolves` and `via_host` (§5.1) when set. `key` is its key in its log (§7). `kind` is extensible.
 
 **Timeline item**: either `{"type": "entry", "entry": Entry}` or
 `{"type": "revision", "revision", "at", "actor", "op", "summary"}`, in
@@ -910,7 +912,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
 | **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
 | `GET /api/v1/projects/{p}/{t}/entries` | viewer | | `[Entry]` |
-| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1) | `{revision}` (O11) |
+| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1). Header `X-Coalesce-Via: host`: written by the agent's host as itself, stored as `via_host` (§5.1); an agent principal's only (else `400`), any other value `400`; ignored on other routes | `{revision}` (O11) |
 | `GET /api/v1/projects/{p}/{t}/artifacts` | viewer | | `[string]` paths |
 | `GET /api/v1/projects/{p}/{t}/artifacts/{path…}` | viewer | | raw bytes |
 | `PUT /api/v1/projects/{p}/{t}/artifacts/{path…}` | member | raw bytes | `{revision}` (O12) |

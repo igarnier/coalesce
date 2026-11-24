@@ -15,6 +15,7 @@ val policy_of_string : string -> policy
 
 type t = {
   client : C.t;
+  poster : C.As_host.t;  (** the host's own entry writes, marked as its (SPEC §5.1) *)
   project : string;
   me : Principal.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;

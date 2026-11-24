@@ -612,6 +612,9 @@ let spec config ~me task : Yojson.Safe.t =
 type t = {
   mutable config : config;
   client : C.t;
+  poster : C.As_host.t option;
+      (** its notes, marked as the host's (SPEC §5.1) when run by an agent
+          principal (only an agent has a host) *)
   control : control;
   me : Handle.t;
   busy : Id.t -> bool;  (** a session in a turn: not suspended meanwhile *)
@@ -647,13 +650,18 @@ let set_field t (v : Task_view.t) value =
     | Ok _ -> ()
     | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e)
 
+let post_entry t target kind body =
+  match t.poster with
+  | Some h -> C.As_host.post h t.config.project target kind body
+  | None -> C.post t.client t.config.project target kind body
+
 let note t task body =
-  match C.post t.client t.config.project (Entry.Task task) Entry.Note body with
+  match post_entry t (Entry.Task task) Entry.Note body with
   | Ok _ -> ()
   | Error e -> t.log (Format.asprintf "%a: note: %a" Id.pp task C.pp_error e)
 
 let post t target kind body =
-  match C.post t.client t.config.project target kind body with
+  match post_entry t target kind body with
   | Ok _ -> ()
   | Error e -> t.log (Format.asprintf "post: %a" C.pp_error e)
 
@@ -954,10 +962,12 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?wake ?current ~sw ~clock ~client ~control config =
   let me =
     match C.whoami client with
-    | Ok p -> p.Principal.handle
+    | Ok p -> p
     | Error e -> failwith (Format.asprintf "whoami: %a" C.pp_error e)
   in
-  let t = { config; client; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; log } in
+  let poster = if me.Principal.kind = Principal.Agent then Some (C.As_host.of_client client) else None in
+  let me = me.handle in
+  let t = { config; client; poster; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

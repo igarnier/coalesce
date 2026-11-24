@@ -964,6 +964,58 @@ let new_task_body = {|{"title": "From the browser", "description": "Made with a 
 
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
+(* The host's mark (SPEC §5.1, ymjr1x7s): an agent's write with
+   X-Coalesce-Via: host is marked via_host, stored with the entry (kept
+   across a restart); only an agent's; an idempotent replay keeps it, and
+   the same key without the mark is another request; on routes other than
+   an entry's post the header changes nothing. *)
+let test_host_mark () =
+  let base = Filename.temp_dir "coalesce-mark" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  let admin_token = ref "" and a = ref (Id.of_string_exn "00000000") in
+  with_server ~data (fun ~sw ~server ~token ~data:_ ->
+      admin_token := Option.get token;
+      let admin, bob_c = setup ~sw ~server ~token in
+      a := create admin "A" ~owner:bob;
+      let target = Entry.Task !a in
+      let host = C.As_host.of_client bob_c in
+      ignore (ok (C.As_host.post host "demo" target Note "From bob's host."));
+      ignore (ok (C.post bob_c "demo" target Note "From bob."));
+      (* Only an agent has a host. *)
+      expect_api 400 (C.As_host.post (C.As_host.of_client admin) "demo" target Note "A human's host?");
+      let raw ?(meth = `POST) ?(headers = []) ?key path body =
+        request ~sw ~meth
+          ~headers:
+            ([ ("authorization", "Bearer " ^ Option.get bob_c.C.token); ("content-type", "application/json") ]
+            @ headers
+            @ match key with Some k -> [ ("idempotency-key", k) ] | None -> [])
+          ~body (Printf.sprintf "%s/api/v1/projects/demo/%s" server path)
+      in
+      let entries_path = Printf.sprintf "tasks/%s/entries" (Id.to_string !a) in
+      status_is "an unknown mark" 400 (raw ~headers:[ ("x-coalesce-via", "agent") ] entries_path {|{"kind":"note","body":"?"}|});
+      (* Idempotent: the replay keeps the mark; without it, another request. *)
+      let via = [ ("x-coalesce-via", "host") ] in
+      status_is "marked, keyed" 200 (raw ~headers:via ~key:"m-1" entries_path {|{"kind":"note","body":"Once, marked."}|});
+      let (_, replayed, _) as again = raw ~headers:via ~key:"m-1" entries_path {|{"kind":"note","body":"Once, marked."}|} in
+      status_is "replayed" 200 again;
+      Alcotest.(check (option string)) "a replay" (Some "true") (replayed "idempotent-replayed");
+      status_is "the same key, unmarked" 422 (raw ~key:"m-1" entries_path {|{"kind":"note","body":"Once, marked."}|});
+      (* Elsewhere the header changes nothing. *)
+      status_is "a task edit with the header" 200
+        (raw ~meth:`PATCH ~headers:via (Printf.sprintf "tasks/%s" (Id.to_string !a)) {|{"title":"A, renamed"}|}));
+  with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
+      let admin = client ~sw ~server !admin_token in
+      let marks =
+        List.map (fun (e : Entry.t) -> (e.body, e.via_host)) (ok (C.entries admin "demo" (Entry.Task !a)))
+      in
+      Alcotest.(check (list (pair string bool)))
+        "marked as written, after a restart"
+        [ ("From bob's host.", true); ("From bob.", false); ("Once, marked.", true) ]
+        marks;
+      Alcotest.(check string) "shown" "bob (its agent host)"
+        (Entry.author_shown (List.hd (ok (C.entries admin "demo" (Entry.Task !a))))))
+
 (* Idempotency keys (§9.2): a write repeated with its key acts once and
    gets the first response; the same key with another request is refused;
    keys are per principal. *)
@@ -1334,6 +1386,7 @@ let () =
           Alcotest.test_case "project repository" `Quick test_repository;
           Alcotest.test_case "leases and presence" `Quick test_leases;
           Alcotest.test_case "restart catch-up" `Quick test_restart_catch_up;
+          Alcotest.test_case "the host's mark" `Quick test_host_mark;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;

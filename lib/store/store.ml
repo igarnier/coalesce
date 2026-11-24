@@ -40,6 +40,14 @@ let rechecked snap = { snap with problems = check_problems snap.parse_errors sna
    asker; or, in a file written before waitings named their entry, the
    question by its asker at its time (the latest such). None: the store is
    inconsistent, said as a problem (not invented). *)
+(* A new entry's key in [target]'s log at [snap] (Entry.Key.fresh: after
+   the same second's), and its file's path. *)
+let fresh_key git rs (snap : snapshot) target (entry : Entry.t) =
+  let dir = Layout.entries_dir target in
+  let existing = List.filter_map (fun (e : Git.entry) -> Entry.Key.of_filename (Filename.basename e.path)) (Git.ls_tree ~dir git snap.commit) in
+  let key = Entry.Key.fresh ~existing ~at:entry.at rs in
+  (key, dir ^ "/" ^ Entry.Key.filename key)
+
 let resolve_waiting git commit id ~by ~since given =
   let dir = Layout.entries_dir (Entry.Task id) in
   (* The question asked at [since] (the key holds the entry's time): read
@@ -244,6 +252,9 @@ let check_push git ~branch updates =
               match Entry_file.parse content with
               | Ok e when not (Text.is_valid_utf8 e.Entry.body && List.for_all Text.is_valid_utf8 e.choices) ->
                   Some (path, "not valid UTF-8")
+              (* The host's mark is the server's to set, from the host's own
+                 write (SPEC §5.1): never by a push. *)
+              | Ok e when e.Entry.via_host -> Some (path, "via_host is set by the server only: a push cannot set it")
               (* The file's name is the entry's key in its log: named after
                  its time (log order and identity rest on it). *)
               | Ok e
@@ -634,10 +645,7 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
               match said_entry with
               | Some (Ok entry) when State.mem state subject ->
                   let target = Entry.Task subject in
-                  let dir = Layout.entries_dir target in
-                  let existing = List.filter_map (fun (e : Git.entry) -> Entry.Key.of_filename (Filename.basename e.path)) (Git.ls_tree ~dir t.git snap.commit) in
-                  let key = Entry.Key.fresh ~existing ~at:entry.at t.rs in
-                  let path = dir ^ "/" ^ Entry.Key.filename key in
+                  let key, path = fresh_key t.git t.rs snap target entry in
                   let task = State.get state subject in
                   let closed = Eff.is_terminal (State.eff state subject) in
                   let state, writes =
@@ -668,21 +676,18 @@ let target_exists snap = function
 let target_name = function Entry.Project -> "project" | Entry.Task id -> Id.to_string id
 
 (** Append an entry to a task's or the project's log (SPEC §5.1). *)
-let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
+let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now target kind body =
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
     else
       (* Checked by Entry.make: normalized, non-empty, valid UTF-8 (served
          inside the task's timeline: 84jyqfmf §3.2), choices well-formed. *)
-      match Entry.make ~author:actor ~at:now ~kind ~choices ~resolves body with
+      match Entry.make ~author:actor ~at:now ~kind ~choices ~resolves ~via_host body with
       | Error e -> Error (Bad_request e)
       | Ok entry ->
       (* Its file, and so its key in the log, chosen first: a question it
          opens is known by it. *)
-      let dir = Layout.entries_dir target in
-      let existing = List.filter_map (fun (e : Git.entry) -> Entry.Key.of_filename (Filename.basename e.path)) (Git.ls_tree ~dir t.git snap.commit) in
-      let key = Entry.Key.fresh ~existing ~at:entry.at t.rs in
-      let path = dir ^ "/" ^ Entry.Key.filename key in
+      let key, path = fresh_key t.git t.rs snap target entry in
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =
@@ -761,9 +766,7 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
                       Entry.stored ~author:ctx.actor ~at:ctx.now ~kind:Entry.Note ~choices:[] ~resolves:false
                         (Printf.sprintf "**%s left the project** (or may no longer work on it): %s." hs (String.concat "; " said))
                     in
-                    let dir = Layout.entries_dir target in
-                    let existing = List.filter_map (fun (e : Git.entry) -> Entry.Key.of_filename (Filename.basename e.path)) (Git.ls_tree ~dir t.git snap.commit) in
-                    ((dir ^ "/" ^ Entry.Key.filename (Entry.Key.fresh ~existing ~at:entry.at t.rs), Some (Entry_file.print entry)), { target; entry }))
+                    ((snd (fresh_key t.git t.rs snap target entry), Some (Entry_file.print entry)), { target; entry }))
                   changed
               in
               let writes = List.map (fun ((x : Task.t), _) -> (Layout.task_file x.id, Some (Task_file.print x))) changed in

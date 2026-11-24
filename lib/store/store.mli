@@ -135,6 +135,7 @@ val apply :
 val post :
   ?choices:string list ->
   ?resolves:bool ->
+  ?via_host:bool ->
   t ->
   actor:Handle.t ->
   now:Timestamp.t ->

@@ -10,6 +10,7 @@ let print (e : Entry.t) =
   str b "kind" (Entry.kind_to_string e.kind);
   str_list b "choices" e.choices;
   if e.resolves then raw b "resolves" "true";
+  if e.via_host then raw b "via_host" "true";
   Front_matter.join ~toml:(contents b) ~body:e.body
 
 let parse src =
@@ -23,12 +24,13 @@ let parse src =
         let at = req t "at" timestamp in
         let kind = req t "kind" (fun k v -> check k (Entry.kind_of_string (string_value k v))) in
         let choices = list t "choices" string_value in
-        let resolves =
+        let flag key =
           Option.value ~default:false
-            (opt t "resolves" (fun k -> function Otoml.TomlBoolean b -> b | _ -> Toml_in.fail "%s: expected a boolean" k))
+            (opt t key (fun k -> function Otoml.TomlBoolean b -> b | _ -> Toml_in.fail "%s: expected a boolean" k))
         in
+        let resolves = flag "resolves" and via_host = flag "via_host" in
         finish t;
-        Entry.stored ~author ~at ~kind ~choices ~resolves body
+        Entry.stored ~via_host ~author ~at ~kind ~choices ~resolves body
       with
       | e -> Ok e
       | exception Toml_in.Error e -> Error e)

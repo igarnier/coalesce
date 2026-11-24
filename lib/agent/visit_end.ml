@@ -44,19 +44,18 @@ let say_given_up ?(local = false) t (o : Visits.owed) =
              the question waiting on them (a message from one asked would
              pass the turn back to the asker, taking it from them). *)
           Host_ctx.errors t.base "note"
-            (C.post t.base.client t.base.project (Entry.Task task) Note
-               (Printf.sprintf "(The agent host of %s.) %s %s; the question stays with the others it was asked of." me me why))
+            (C.As_host.post t.base.poster t.base.project (Entry.Task task) Note
+               (Printf.sprintf "%s %s; the question stays with the others it was asked of." me why))
         else
           Host_ctx.errors t.base "turn the question back"
-            (C.post t.base.client t.base.project (Entry.Task task) Message
-               (Printf.sprintf "(The agent host of %s, speaking for it.) %s %s: the question is back with you, @%s." me me why
+            (C.As_host.post t.base.poster t.base.project (Entry.Task task) Message
+               (Printf.sprintf "%s %s: the question is back with you, @%s." me why
                   (Handle.to_string asker)))
     | Verdict { task; _ } ->
         Host_ctx.errors t.base "note"
-          (C.post t.base.client t.base.project (Entry.Task task) Note
+          (C.As_host.post t.base.poster t.base.project (Entry.Task task) Note
              (Printf.sprintf
-                "(The agent host of %s.) **No verdict** from %s this round: its review session ended without one. It is asked again next round."
-                me me))
+                "**No verdict** from %s this round: its review session ended without one. It is asked again next round." me))
   in
   match posted with
   | Some _ ->

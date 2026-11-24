@@ -29,10 +29,19 @@ let idempotent t (req : request) caller pid f =
   | (`POST | `PUT | `PATCH | `DELETE), Some key -> (
       if not (Idempotency.valid key) then
         fail (Api_error.bad_request ~field:"Idempotency-Key" "Idempotency-Key: 1 to 255 visible ASCII characters");
+      (* The request: its method, path, body, and whether its agent host
+         wrote it as itself (X-Coalesce-Via, SPEC §5.1): the same key with
+         and without the mark is another request. *)
       let fingerprint =
         Digest.to_hex
           (Digest.string
-             (String.concat "\000" [ Http.Method.to_string req.meth; String.concat "/" req.path; req.body ]))
+             (String.concat "\000"
+                [
+                  Http.Method.to_string req.meth;
+                  String.concat "/" req.path;
+                  req.body;
+                  Option.value ~default:"" (req.header "x-coalesce-via");
+                ]))
       in
       match
         Idempotency.run t.idempotency

@@ -16,18 +16,33 @@ type t = private {
   body : string;  (** normalized with {!Text.normalize_body} *)
   choices : string list;  (** a question's suggested answers (SPEC §5.1); [] otherwise *)
   resolves : bool;  (** closes the task's open question (SPEC §5.1) *)
+  via_host : bool;
+      (** written by the agent host as itself (its own client), not by its
+          agent through the tools it serves (SPEC §5.1): set only by the
+          server, from the host's marked write *)
 }
 
 (** A new entry: its body normalized ({!Text.normalize_body}), non-empty,
     valid UTF-8, its choices too and well-formed ({!check_choices}): the
     one way the server and its tools build one (84jyqfmf §3.2). *)
 val make :
-  author:Handle.t -> at:Timestamp.t -> kind:kind -> ?choices:string list -> ?resolves:bool -> string -> (t, string) result
+  author:Handle.t ->
+  at:Timestamp.t ->
+  kind:kind ->
+  ?choices:string list ->
+  ?resolves:bool ->
+  ?via_host:bool ->
+  string ->
+  (t, string) result
 
 (** An entry as stored or served, read back as written (its body
     normalized): for the decoders of the store's files and of the API. *)
 val stored :
-  author:Handle.t -> at:Timestamp.t -> kind:kind -> choices:string list -> resolves:bool -> string -> t
+  ?via_host:bool -> author:Handle.t -> at:Timestamp.t -> kind:kind -> choices:string list -> resolves:bool -> string -> t
+
+(** Its author as shown: "<handle> (its agent host)" for an entry its
+    agent host wrote as itself ({!via_host}), the handle otherwise. *)
+val author_shown : t -> string
 
 val max_choices : int
 

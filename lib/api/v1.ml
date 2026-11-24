@@ -285,6 +285,7 @@ module Entry_json = struct
           "body" @: string e.body;
           (if e.choices = [] then None else "choices" @: list string e.choices);
           (if e.resolves then "resolves" @: bool true else None);
+          (if e.via_host then "via_host" @: bool true else None);
         ]
 
   (* An entry with its key in its log (what the API returns): "key" beside
@@ -293,7 +294,9 @@ module Entry_json = struct
     match to_json l.entry with `Assoc fields -> `Assoc (("key", `String (Entry.Key.to_string l.key)) :: fields) | j -> j
 
   let of_json j : Entry.t =
-    Entry.stored ~author:(J.req "author" J.get_handle j) ~at:(J.req "at" J.get_timestamp j)
+    Entry.stored
+      ~via_host:(Option.value ~default:false (J.opt_field "via_host" J.get_bool j))
+      ~author:(J.req "author" J.get_handle j) ~at:(J.req "at" J.get_timestamp j)
       ~kind:(J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j)
       ~choices:(J.list_field "choices" J.get_string j)
       ~resolves:(Option.value ~default:false (J.opt_field "resolves" J.get_bool j))

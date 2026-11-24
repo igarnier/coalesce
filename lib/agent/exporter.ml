@@ -59,7 +59,7 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
   | None -> ()
   | Some make -> (
       let id = Id.to_string v.task.id in
-      let note body = ignore (errors ctx "note" (C.post ctx.ws.client ctx.ws.project (Entry.Task v.task.id) Note body)) in
+      let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
       let set_pr (ch : F.change) =
         if Task.String_map.find_opt Task.Host.pr v.task.fields <> Some ch.url then
           ignore
@@ -128,7 +128,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let id = Id.to_string v.task.id in
   let ref_ = "coalesce/" ^ id in
   let mark value = ignore (errors ctx "export field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export, value) ] })) in
-  let note body = ignore (errors ctx "note" (C.post ctx.ws.client ctx.ws.project (Entry.Task v.task.id) Note body)) in
+  let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
   Fun.protect ~finally @@ fun () ->

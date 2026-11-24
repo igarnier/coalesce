@@ -10,6 +10,7 @@ module C = Coalesce_client.Client
 
 type t = {
   client : C.t;
+  poster : C.As_host.t;  (** the host's own entry writes, marked as its (SPEC §5.1) *)
   project : string;
   me : Handle.t;
   forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;

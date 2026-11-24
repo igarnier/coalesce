@@ -7,7 +7,13 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-type t = { client : C.t; project : string; me : Handle.t; log : string -> unit }
+type t = {
+  client : C.t;
+  poster : C.As_host.t;  (** the host's own entry writes, marked as its (SPEC §5.1) *)
+  project : string;
+  me : Handle.t;
+  log : string -> unit;
+}
 
 (** A client call's result; its error logged as [what], then [None]. *)
 val errors : t -> string -> ('a, C.error) result -> 'a option

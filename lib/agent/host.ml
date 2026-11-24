@@ -200,7 +200,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   (* The stack is built after the host (its callbacks reach it): the
      verdict hook reads it then. *)
   let stack, set_stack = Eio.Promise.create () in
-  let base : Host_ctx.t = { client; project = config.project; me = me.handle; log } in
+  (* The host's own entry writes: marked as its (SPEC §5.1); the tools it
+     serves its agent use the plain client. *)
+  let poster = C.As_host.of_client client in
+  let base : Host_ctx.t = { client; poster; project = config.project; me = me.handle; log } in
   let opening =
     Session_open.create
       {
@@ -264,7 +267,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       delivery;
       policy;
       asking =
-        { client; project = config.project; me; clock = clock_r; sessions; state; policy = (fun () -> !policy); log };
+        { client; poster; project = config.project; me; clock = clock_r; sessions; state; policy = (fun () -> !policy); log };
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       model;
       opening;
@@ -356,7 +359,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       {
         agents =
           Local.agents
-            { client; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log }
+            { client; poster; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log }
             ~protocol:(Host_text.protocol ~sandboxes:false ~project:config.project ~me)
             link;
         following = None;
@@ -466,6 +469,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       let ws : Workstream.t =
         {
           client;
+          poster;
           project = config.project;
           me = me.handle;
           forge = sb.forge;
@@ -699,7 +703,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                           | Some r when s.link.alive && Id.equal r s.task ->
                               ignore
                                 (errors t "note"
-                                   (C.post client config.project (Entry.Task r) Note
+                                   (C.As_host.post poster config.project (Entry.Task r) Note
                                       (Printf.sprintf
                                          "The profile **%s** changed its sandbox settings (image, agent or egress). This \
                                           workstream's sandbox keeps the old ones until it is recreated (when it is \

@@ -1582,7 +1582,8 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
   let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
   eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
   let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
-  let by_rev sub = List.exists (fun (e : Entry.t) -> Handle.equal e.author rev && contains e.body sub) (entries ()) in
+  (* Written by rev's host as itself: marked (SPEC §5.1). *)
+  let by_rev_host sub = List.exists (fun (e : Entry.t) -> Handle.equal e.author rev && e.via_host && contains e.body sub) (entries ()) in
   let waits_on_rev () = match (task admin a).task.waiting with Some w -> Handle.Set.mem rev (Task.waiting_for w) | None -> false in
   if no_verdict then begin
     (* [no_verdict]: the review ends twice without one, while a question
@@ -1590,10 +1591,10 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
        which no review covers any more, turned back with it. *)
     eventually "the review asked" (fun () -> has "no verdict");
     ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev did you look at the colour?"));
-    eventually "given up, said" (fun () -> by_rev "**No verdict**");
-    eventually "the question turned back" (fun () -> by_rev "(The agent host of rev, speaking for it.)" && not (waits_on_rev ()));
+    eventually "given up, said" (fun () -> by_rev_host "**No verdict**");
+    eventually "the question turned back" (fun () -> by_rev_host "the question is back with you" && not (waits_on_rev ()));
     (* Asked again after: turned back at once, no visit. *)
-    let turned () = List.length (List.filter (fun (e : Entry.t) -> Handle.equal e.author rev && contains e.body "speaking for it") (entries ())) in
+    let turned () = List.length (List.filter (fun (e : Entry.t) -> Handle.equal e.author rev && e.via_host && contains e.body "the question is back with you") (entries ())) in
     let before = turned () in
     ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev and the door?"));
     eventually "asked again: turned back" (fun () -> turned () > before && not (waits_on_rev ()));
@@ -2043,7 +2044,7 @@ let test_host_answer_local () =
   ignore (ok (C.post admin "demo" (Entry.Task a) Question "@bob which colour did you use last time?"));
   eventually "turned back" (fun () ->
       List.exists
-        (fun (e : Entry.t) -> Handle.equal e.author bob && e.kind = Message && contains e.body "(The agent host of bob, speaking for it.)")
+        (fun (e : Entry.t) -> Handle.equal e.author bob && e.kind = Message && e.via_host && contains e.body "the question is back with you")
         (ok (C.entries admin "demo" (Entry.Task a))));
   Alcotest.(check bool) "no longer waiting on bob" true
     (match (task admin a).task.waiting with Some w -> not (Handle.Set.mem bob (Task.waiting_for w)) | None -> true);
@@ -2065,7 +2066,7 @@ let test_host_answer_local_others () =
   ignore (ok (C.post admin "demo" (Entry.Task a) Question "@bob @carol which colour did you use last time?"));
   let by_bob kind = List.filter (fun (e : Entry.t) -> Handle.equal e.author bob && e.kind = kind) (ok (C.entries admin "demo" (Entry.Task a))) in
   eventually "a note from bob's host" (fun () ->
-      List.exists (fun (e : Entry.t) -> contains e.body "(The agent host of bob.)" && contains e.body "stays with the others") (by_bob Note));
+      List.exists (fun (e : Entry.t) -> e.via_host && contains e.body "stays with the others") (by_bob Note));
   let waiting_on h = match (task admin a).task.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false in
   Alcotest.(check bool) "still waiting on carol" true (waiting_on carol);
   Alcotest.(check int) "no message from bob (the turn not taken)" 0 (List.length (by_bob Message));
@@ -2142,6 +2143,7 @@ let test_exporter () =
   let ws : Coalesce_agent.Workstream.t =
     {
       client = bob_c;
+      poster = C.As_host.of_client bob_c;
       project = "demo";
       me = bob;
       forge = None;
@@ -2271,12 +2273,18 @@ let test_host_answer ~mute () =
     | None -> false);
   eventually "the question put to the agent" (fun () -> has "answering");
   Alcotest.(check bool) "the question itself, quoted" true (has "which colour did you use last time?");
-  let by_rev sub = List.exists (fun (e : Entry.t) -> Handle.equal e.author rev && e.kind = Message && contains e.body sub) (ok (C.entries admin "demo" (Entry.Task a))) in
+  (* [host]: written by rev's host as itself, marked (SPEC §5.1); else by
+     the agent, through the tools, unmarked. *)
+  let by_rev ?(host = false) sub =
+    List.exists
+      (fun (e : Entry.t) -> Handle.equal e.author rev && e.kind = Message && e.via_host = host && contains e.body sub)
+      (ok (C.entries admin "demo" (Entry.Task a)))
+  in
   if mute then begin
     eventually "prompted once more" (fun () -> has "still waits on you");
-    eventually "turned back by the host" (fun () -> by_rev "(The agent host of rev, speaking for it.)")
+    eventually "turned back by the host" (fun () -> by_rev ~host:true "the question is back with you")
   end
-  else eventually "answered" (fun () -> by_rev "Blue, as before.");
+  else eventually "answered, by the agent (unmarked)" (fun () -> by_rev "Blue, as before.");
   Alcotest.(check bool) "no longer waiting on rev" true
     (match (task admin a).task.waiting with Some w -> not (Handle.Set.mem rev (Task.waiting_for w)) | None -> true);
   Alcotest.(check bool) "nothing recorded on ilias's task" true (not (Task.String_map.mem "host.acp.session" (task admin a).task.fields));

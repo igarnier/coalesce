@@ -72,7 +72,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   let module F = Coalesce_forge.Forge in
   let id = v.task.id and ids = Id.to_string v.task.id in
   let field k = Task.String_map.find_opt k v.task.fields in
-  let note body = ignore (errors ctx "note" (C.post ctx.client ctx.project (Entry.Task id) Note body)) in
+  let note body = ignore (errors ctx "note" (C.As_host.post ctx.poster ctx.project (Entry.Task id) Note body)) in
   let mark value =
     ignore
       (errors ctx "pr_outcome field"
@@ -165,7 +165,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
         ignore (errors ctx "give back" (C.release ctx.client ctx.project id));
         ignore
           (errors ctx "ask"
-             (C.post ctx.client ctx.project (Entry.Task id) Question
+             (C.As_host.post ctx.poster ctx.project (Entry.Task id) Question
                 (Printf.sprintf
                    "**Pull request closed without merging:** %s. The task is back to todo. What now: drop the task \
                     (cancel it), redo it differently (say how), or reopen the pull request?"
@@ -209,7 +209,7 @@ let follow_reviews t =
                         (fun e ->
                           ignore
                             (errors ctx "mirror review"
-                               (C.post ctx.client ctx.project (Entry.Task id) Note
+                               (C.As_host.post ctx.poster ctx.project (Entry.Task id) Note
                                   (render e ^ "\n\n" ^ mirrored (Coalesce_forge.Forge.event_id e)))))
                         fresh;
                       let todo = List.filter actionable fresh in

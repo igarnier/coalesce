@@ -208,7 +208,18 @@ let handle_log t (req : request) caller pid prefix tail =
               J.list_field "choices" J.get_string j,
               Option.value ~default:false (J.opt_field "resolve" J.get_bool j) ))
       in
-      revision_response t p (Store.post ~choices ~resolves store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
+      (* Written by the agent host as itself (SPEC §5.1, §9.2): its own
+         client's writes carry X-Coalesce-Via: host; only an agent has a
+         host. *)
+      let via_host =
+        match req.header "x-coalesce-via" with
+        | None -> false
+        | Some "host" when caller.kind = Principal.Agent -> true
+        | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
+        | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
+      in
+      revision_response t p
+        (Store.post ~choices ~resolves ~via_host store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
   | `GET, [ "artifacts" ] ->
       let _, _, store = read () in
       json (J.list J.string (Store.artifacts store (log_target store pid prefix)))

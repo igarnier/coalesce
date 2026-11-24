@@ -8,6 +8,7 @@ module C = Coalesce_client.Client
 
 type ctx = {
   client : C.t;
+  poster : C.As_host.t;  (** the host's own entry writes, marked as its (SPEC §5.1) *)
   project : string;
   me : Handle.t;
   repo : string option;  (** the code repository, if any *)

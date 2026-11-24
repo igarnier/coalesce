@@ -56,6 +56,9 @@ let entry project (e : Entry.t) =
         [
           Vdom.txt_span ~a:[ Vdom.class_ "author" ] (Handle.to_string e.author);
           Vdom.txt_span ~a:[ Vdom.class_ "badge kind" ] kind;
+          (* Written by the author's agent host as itself (SPEC §5.1). *)
+          (if e.via_host then Vdom.txt_span ~a:[ Vdom.class_ "badge host"; Vdom.attr "title" "Written by its agent host, not by the agent" ] "agent host"
+           else Vdom.text "");
           Vdom.txt_span ~a:[ Vdom.class_ "at" ] (Common.time e.at);
         ];
       Vdom.elt "div" ~a:[ Vdom.class_ "text md body" ] (Markdown.render ~text:(Common.linkify project) e.body);

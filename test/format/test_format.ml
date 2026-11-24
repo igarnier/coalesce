@@ -198,6 +198,9 @@ let test_entry () =
   (match Entry_file.parse (Entry_file.print (Entry.stored ~author:e.author ~at:e.at ~kind:e.kind ~choices:e.choices ~resolves:true e.body)) with
   | Ok e' -> Alcotest.(check bool) "resolves round trip" true e'.resolves
   | Error err -> Alcotest.fail err);
+  (match Entry_file.parse (Entry_file.print (Entry.stored ~via_host:true ~author:e.author ~at:e.at ~kind:e.kind ~choices:[] ~resolves:false e.body)) with
+  | Ok e' -> Alcotest.(check bool) "via_host round trip" true e'.via_host
+  | Error err -> Alcotest.fail err);
   let q = Entry.stored ~author:e.author ~at:e.at ~kind:Question ~choices:[ "Allow"; "Deny \"for now\"" ] ~resolves:false e.body in
   (match Entry_file.parse (Entry_file.print q) with
   | Ok q' -> Alcotest.(check (list string)) "choices round trip" q.choices q'.choices
