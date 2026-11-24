@@ -58,6 +58,8 @@ Principals belong to the server, not to a project. A principal has:
     Creating: a server admin, an agent's sponsor, or a human for itself;
     never an agent for itself, server admin or not. An agent's tokens are
     thus always issued by a person, and revoking them cuts the agent off.
+    No API makes a principal a server admin: the only one is the human
+    that `admin init` creates.
 - **TLS:** multi-user deployments are expected to run behind TLS. The server terminates TLS itself or sits behind a reverse proxy.
 - **Bootstrap:** `coalesce admin init` creates the first server-admin principal and prints a token. With `--password-file`, it also sets that principal's password.
 

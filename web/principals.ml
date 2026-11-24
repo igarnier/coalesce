@@ -365,7 +365,8 @@ let secret_box m h secret =
         ];
     ]
 
-let tokens_box m h =
+let tokens_box m (p : V1.Principal.t) =
+  let h = p.handle in
   Vdom.div
     ~a:[ Vdom.class_ "tokens" ]
     [
@@ -387,11 +388,7 @@ let tokens_box m h =
                      button ~cls:"link revoke" ~disabled:m.busy "Revoke" (Revoke (h, tk.id));
                    ])
                l));
-      (if
-         match Option.bind m.principals (List.find_opt (fun (p : V1.Principal.t) -> Handle.equal p.handle h)) with
-         | Some p -> can_create_tokens m p
-         | None -> false
-       then
+      (if can_create_tokens m p then
          Vdom.div
            ~a:[ Vdom.class_ "buttons" ]
            [
@@ -559,7 +556,7 @@ let row m ~presence (p : V1.Principal.t) =
           ]
       | _ -> [])
     @ (match m.secret with Some (h, s) when Handle.equal h p.handle -> [ secret_box m h s ] | _ -> [])
-    @ if shown then [ tokens_box m p.handle ] else [])
+    @ if shown then [ tokens_box m p ] else [])
 
 let add_form m =
   let f = m.form in
