@@ -319,7 +319,8 @@ let () =
             in
             let id = String.sub text i 8 in
             let fails = Option.value ~default:0 (Option.bind (Sys.getenv_opt "FAKE_ACP_FAIL_REVIEWS") int_of_string_opt) in
-            if !failed_reviews < fails then begin
+            if Sys.getenv_opt "FAKE_ACP_NO_VERDICT" <> None then log "no verdict"
+            else if !failed_reviews < fails then begin
               incr failed_reviews;
               log "review prompt failed";
               failing := true

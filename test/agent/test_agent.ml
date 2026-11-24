@@ -1527,7 +1527,7 @@ let test_host_merging () =
    task (its branch checked out), a review session, gives its verdict with
    the review tool; its approval completes the task, and the review sandbox
    goes, volumes too. *)
-let test_host_review ?(under_own = false) ?(failing = 0) () =
+let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
   let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
@@ -1561,7 +1561,11 @@ let test_host_review ?(under_own = false) ?(failing = 0) () =
   let base, _, has = fake_host ~tmp () in
   (* [failing]: the first review prompts fail (an error answered): not the
      agent's doing, not counted; the review is done all the same. *)
-  let agent_env = (if failing > 0 then [ ("FAKE_ACP_FAIL_REVIEWS", string_of_int failing) ] else []) @ base.env in
+  let agent_env =
+    (if failing > 0 then [ ("FAKE_ACP_FAIL_REVIEWS", string_of_int failing) ] else [])
+    @ (if no_verdict then [ ("FAKE_ACP_NO_VERDICT", "1") ] else [])
+    @ base.env
+  in
   with_control ~agent:(base.argv, agent_env) ~workspaces @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
   let server, _ = !last_server in
@@ -1577,6 +1581,26 @@ let test_host_review ?(under_own = false) ?(failing = 0) () =
   run_host ~sw ~client:rev_c config stop;
   let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
   eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
+  let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
+  let by_rev sub = List.exists (fun (e : Entry.t) -> Handle.equal e.author rev && contains e.body sub) (entries ()) in
+  let waits_on_rev () = match (task admin a).task.waiting with Some w -> Handle.Set.mem rev (Task.waiting_for w) | None -> false in
+  if no_verdict then begin
+    (* [no_verdict]: the review ends twice without one, while a question
+       to rev waits there: the review is given up, said, and the question,
+       which no review covers any more, turned back with it. *)
+    eventually "the review asked" (fun () -> has "no verdict");
+    ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev did you look at the colour?"));
+    eventually "given up, said" (fun () -> by_rev "**No verdict**");
+    eventually "the question turned back" (fun () -> by_rev "(The agent host of rev, speaking for it.)" && not (waits_on_rev ()));
+    (* Asked again after: turned back at once, no visit. *)
+    let turned () = List.length (List.filter (fun (e : Entry.t) -> Handle.equal e.author rev && contains e.body "speaking for it") (entries ())) in
+    let before = turned () in
+    ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev and the door?"));
+    eventually "asked again: turned back" (fun () -> turned () > before && not (waits_on_rev ()));
+    Alcotest.(check bool) "no answer sandbox for it" false (List.mem ("PUT demo/" ^ Id.to_string a ^ "/answer/rev") fake.calls);
+    Eio.Promise.resolve stopper ()
+  end
+  else begin
   eventually "reviewed" (fun () -> has ("reviewing " ^ Id.to_string a));
   Alcotest.(check bool) "in its review sandbox" true
     (List.mem ("ATTACH abscind-" ^ String.map (function '/' -> '-' | c -> c) key) fake.calls);
@@ -1593,6 +1617,7 @@ let test_host_review ?(under_own = false) ?(failing = 0) () =
   let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
   eventually "the review sandbox gone, volumes too" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
   Eio.Promise.resolve stopper ()
+  end
 
 let host_code ~forge ?(reviewers = true) () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -2797,6 +2822,7 @@ let () =
           Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);
           Alcotest.test_case "a review under a task of its own" `Quick (test_host_review ~under_own:true);
           Alcotest.test_case "a review whose prompts fail" `Quick (test_host_review ~failing:2);
+          Alcotest.test_case "a review given up, a question there" `Quick (test_host_review ~no_verdict:true);
           Alcotest.test_case "asked on another's task: answered" `Quick (test_host_answer ~mute:false);
           Alcotest.test_case "asked on another's task: turned back" `Quick (test_host_answer ~mute:true);
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;

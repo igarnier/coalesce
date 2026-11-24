@@ -462,8 +462,10 @@ let unexported_under ~me (views : Task_view.t Id.Map.t) root =
     views
 
 (* The questions it owes on others' tasks (Owed.owes_answer). *)
-let answering ~me (views : Task_view.t Id.Map.t) =
-  Id.Map.fold (fun id v acc -> if Owed.owes_answer ~me (fun i -> Id.Map.find_opt i views) v then id :: acc else acc) views []
+let answering ?review_runs ~me (views : Task_view.t Id.Map.t) =
+  Id.Map.fold
+    (fun id v acc -> if Owed.owes_answer ?review_runs ~me (fun i -> Id.Map.find_opt i views) v then id :: acc else acc)
+    views []
 
 (** The open workstreams: each root with its members (the root first). *)
 let workstreams ~me (views : Task_view.t Id.Map.t) =

@@ -308,7 +308,7 @@ let say_given_up t (o : Visits.owed) =
 (* A visit's turn ended with [o] still owed: one more prompt, or the end
    (said; if saying it failed, not given up: looked at again later).
    [true] to end the session. *)
-let unfinished_visit t s (o : Visits.owed) =
+let unfinished_visit t s (v : Task_view.t) (o : Visits.owed) =
   match Visits.turn_ended t.visits o with
   | `Again ->
       enqueue s
@@ -326,7 +326,12 @@ let unfinished_visit t s (o : Visits.owed) =
         };
       false
   | `Give_up ->
-      ignore (say_given_up t o);
+      (* A verdict given up: a question asked of it there has no review to
+         cover it any more: turned back too. *)
+      if say_given_up t o then (
+        match (o, Visits.reply_owed ~me:t.me.handle v) with
+        | Verdict _, Some r when not (Visits.given_up t.visits (Reply r)) -> ignore (say_given_up t (Reply r))
+        | _ -> ());
       true
 
 let run_session t s =
@@ -399,7 +404,7 @@ let run_session t s =
           | Review | Answer -> (
               match (Visits.owed ~me:t.me.handle s.kind v, outcome) with
               | None, _ -> true
-              | Some o, `Ended -> unfinished_visit t s o
+              | Some o, `Ended -> unfinished_visit t s v o
               | Some _, `Failed -> true
               | Some _, `Gone -> false))
     in
@@ -665,7 +670,8 @@ let start_review_session t task ~acks =
 let question_entry t task ~asker ~since =
   match errors t "entries" (C.entries t.client t.config.project (Entry.Task task)) with
   | Some l ->
-      List.find_opt (fun (e : Entry.t) -> e.kind = Question && Handle.equal e.author asker && Timestamp.equal e.at since) l
+      (* The latest such: two asked in the same second, the newer. *)
+      List.find_opt (fun (e : Entry.t) -> e.kind = Question && Handle.equal e.author asker && Timestamp.equal e.at since) (List.rev l)
   | None -> None
 
 (** An answer session (SPEC §10.4, Questions on others' tasks): [task] is
@@ -674,19 +680,34 @@ let question_entry t task ~asker ~since =
     visit in the task's own sandbox: read and post only, ended once the
     question no longer waits on it, or by the bounds (Visits). Without
     sandboxes, the question is turned back to its asker. *)
+(* A review of [v] can still run: owed and pushed, and not given up. *)
+let review_runs t v =
+  Owed.reviews ~me:t.me.handle v
+  && match Visits.verdict_owed ~me:t.me.handle v with Some r -> not (Visits.given_up t.visits (Verdict r)) | None -> true
+
 let start_answer_session t task ~acks =
   match errors t "task" (C.task t.client t.config.project task) with
-  | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~me:t.me.handle (lookup t) v -> (
+  | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.me.handle (lookup t) v -> (
       match Visits.reply_owed ~me:t.me.handle v with
       | None -> ack t acks
       | Some ({ since; asker; _ } as r) ->
           let o = Visits.Reply r in
           let id = Id.to_string task and me = Handle.to_string t.me.handle in
-          if Visits.given_up t.visits o then ack t acks
-          else if not (Visits.may_start t.visits o) || not (agents t).answers then begin
-            (* Visited enough, or no sandbox here (a local agent has a
-               shell in someone's checkout): turned back. Said, or held to
-               be tried again. *)
+          (* Turned back, no visit: visited enough; no sandbox here; its
+             verdict given up (a review owed, none to run this round); or
+             this reply given up yet still waiting on it, which can only be
+             a newer question asked in the same second (a question is known
+             by its time, to the second; turning one back passes the turn):
+             never ignored. *)
+          if
+            Visits.given_up t.visits o
+            || (not (Visits.may_start t.visits o))
+            || (not (agents t).answers)
+            || (match Visits.verdict_owed ~me:t.me.handle v with
+               | Some r -> Visits.given_up t.visits (Verdict r)
+               | None -> false)
+          then begin
+            (* Said, or held to be tried again. *)
             let said =
               if (agents t).answers then say_given_up t o
               else
@@ -876,7 +897,8 @@ let rec session_for t task =
 
 (* Whether this principal owes an answer on [task] (Owed.owes_answer, the
    reconciler's rule too). *)
-let owes_answer t task = match lookup t task with Some v -> Owed.owes_answer ~me:t.me.handle (lookup t) v | None -> false
+let owes_answer t task =
+  match lookup t task with Some v -> Owed.owes_answer ~review_runs:(review_runs t) ~me:t.me.handle (lookup t) v | None -> false
 
 let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
 
@@ -1502,9 +1524,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                question that outlived a review, which nothing notifies. (A
                local host has no such loop: it turns a question back when
                notified, the one way a question reaches it.) *)
+            (* It looks for the link itself, only when a visit is needed (a
+               question it turns back needs none). *)
             List.iter
-              (fun id -> if (not (Sessions.mem t.sessions id)) && (agents t).link_for id <> None then start_answer_session t id ~acks:[])
-              (Sandbox.answering ~me:me.handle (views ()));
+              (fun id -> if not (Sessions.mem t.sessions id) then start_answer_session t id ~acks:[])
+              (Sandbox.answering ~review_runs:(review_runs t) ~me:me.handle (views ()));
             loop ()
           in
           forever log "the follow loop" loop);
