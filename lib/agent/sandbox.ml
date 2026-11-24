@@ -495,6 +495,11 @@ let execute t views = function
    in use, never of a task this pass acts on or with a session, never a
    cancelled workstream's (its unpushed work is only there). *)
 let hold = 600.
+
+type collecting = (string * reason, float) Hashtbl.t
+
+let new_collecting () : collecting = Hashtbl.create 8
+let collecting = new_collecting
 let max_destroyed = 3
 
 (* An export's head (40 or 12+ hex digits), not "none" or "failed". *)
@@ -773,7 +778,8 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?(collect = `Off) ?(collect_hold = hold) ?(collecting = Hashtbl.create 8) ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+  let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
     | Ok p -> p

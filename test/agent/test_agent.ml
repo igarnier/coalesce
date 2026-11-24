@@ -1138,7 +1138,7 @@ let test_collect () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
-  let lines = ref [] and collecting = Hashtbl.create 8 in
+  let lines = ref [] and collecting = S.collecting () in
   let pass ?(collect = `On) () =
     S.run ~collect ~collect_hold:0.4 ~collecting ~log:(fun l -> lines := l :: !lines) ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config
   in
@@ -1194,7 +1194,7 @@ let test_collect_bounds () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
-  let collecting = Hashtbl.create 8 in
+  let collecting = S.collecting () in
   let pass () = S.run ~collect:`On ~collect_hold:0.4 ~collecting ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let ts = List.init 4 (fun i -> create admin ~owner:bob (Printf.sprintf "t%d" i)) in
   pass ();
