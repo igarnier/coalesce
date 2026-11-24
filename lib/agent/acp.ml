@@ -141,8 +141,13 @@ let handle_update t params =
 
 (* Permission requests one session may have waiting at once (hyvyfy85):
    the host asks them one at a time anyway (Sessions.permission_lock); past
-   this, refused as not allowed. *)
+   this, refused as not allowed. The session is the one the agent names: a
+   request naming one the host does not know may wait a while for it (a
+   replay before its session is registered again, Permissions.ask), so
+   naming a new session each time would escape the per-session count; the
+   connection's whole count is bounded too. *)
 let max_permissions_in_flight = 4
+let max_permissions_per_connection = 32
 
 let handle_permission t id params =
   let session = str (member "sessionId" params) in
@@ -226,7 +231,8 @@ let dispatch t ~sw (j : json) =
           let params = Option.value (member "params" j) ~default:`Null in
           let session = str (member "sessionId" params) in
           let n = Option.value ~default:0 (Hashtbl.find_opt t.permissions_in_flight session) in
-          if n >= max_permissions_in_flight then begin
+          let all = Hashtbl.fold (fun _ k acc -> acc + k) t.permissions_in_flight 0 in
+          if n >= max_permissions_in_flight || all >= max_permissions_per_connection then begin
             (* Too many at once from one session (hyvyfy85): not allowed,
                answered at once as a rejection is (cancelled). *)
             t.log (Printf.sprintf "session %s: too many permission requests in flight: refused" session);

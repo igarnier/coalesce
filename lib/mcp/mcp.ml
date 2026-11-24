@@ -32,6 +32,9 @@ type t = {
   in_flight : int ref;
 }
 
+(* A server holds its count of calls in flight ([max_in_flight]): it is
+   stateful, so one per session whose calls are counted apart (the host
+   makes one per session); never shared between them. *)
 let make ?instructions ?max_in_flight ~name ~version tools =
   { name; version; instructions; tools; max_in_flight; in_flight = ref 0 }
 

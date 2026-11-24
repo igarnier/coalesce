@@ -2910,8 +2910,9 @@ let test_in_flight () =
   Eio.Switch.run @@ fun sw ->
   let to_agent = Eio.Stream.create max_int and from_agent = Eio.Stream.create max_int in
   let gate, open_gate = Eio.Promise.create () in
+  let gate_ref = ref gate in
   let on_permission ~session:_ _ =
-    Eio.Promise.await gate;
+    Eio.Promise.await !gate_ref;
     Some "allow"
   in
   let _acp =
@@ -2967,6 +2968,15 @@ let test_in_flight () =
   List.iter (fun i -> Alcotest.(check string) (Printf.sprintf "request %d answered" i) "selected" (outcome (answer i))) [ 1; 2; 3; 4; 6 ];
   ask 7 "s1";
   Alcotest.(check string) "room again" "selected" (outcome (answer 7));
+  (* A new session named each time: the connection's whole count bounds
+     them (32). *)
+  let gate2, open_gate2 = Eio.Promise.create () in
+  gate_ref := gate2;
+  List.iter (fun i -> ask (100 + i) (Printf.sprintf "made-up-%d" i)) (List.init 32 Fun.id);
+  ask 200 "made-up-new";
+  Alcotest.(check string) "past the connection's bound, at once" "cancelled" (outcome (answer 200));
+  Eio.Promise.resolve open_gate2 ();
+  List.iter (fun i -> ignore (answer (100 + i))) (List.init 32 Fun.id);
   (* A tools' server's calls in flight. *)
   let gate, open_gate = Eio.Promise.create () in
   let slow =
