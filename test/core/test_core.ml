@@ -2,6 +2,10 @@ open Coalesce_core
 
 (* ---------- Helpers ---------- *)
 
+(* An entry key for tests: [n]'s suffix in a fixed second. *)
+let test_key n =
+  Result.get_ok (Entry.Key.of_string (Printf.sprintf "20261111T120000Z-000%d" n))
+
 let h = Handle.of_string_exn
 let ilias = h "ilias"
 let bob = h "bob"
@@ -395,7 +399,7 @@ let test_leave () =
   (* A question waiting only on the leaver: back to its asker. *)
   let st = build [ create "q" ] in
   let q = State.get st (id "q") in
-  let st = State.add st { q with waiting = Some { Task.on = Handle.Set.singleton bob; by = ilias; since = now; turn = Task.On; choices = [] } } in
+  let st = State.add st { q with waiting = Some { Task.on = Handle.Set.singleton bob; by = ilias; since = now; entry = test_key 0; turn = Task.On; choices = [] } } in
   match leave st bob with
   | Ok (st', _) ->
       Alcotest.(check bool) "its asker's turn" true
@@ -525,7 +529,7 @@ let test_validate_review () =
   let t = mk "a" in
   let codes' t = List.map Validate.code (fst (Validate.check (State.of_tasks [ t ]))) in
   Alcotest.(check (list string)) "close_reason in progress" [ "malformed" ] (codes' { t with close_reason = Some "why" });
-  let w on = Some { Task.on = Handle.Set.of_list on; by = ilias; since = now; turn = Task.On; choices = [] } in
+  let w on = Some { Task.on = Handle.Set.of_list on; by = ilias; since = now; entry = test_key 0; turn = Task.On; choices = [] } in
   Alcotest.(check (list string)) "waiting on no one" [ "malformed" ] (codes' { t with waiting = w [] });
   Alcotest.(check (list string)) "waiting on its asker" [ "malformed" ] (codes' { t with waiting = w [ ilias ] });
   Alcotest.(check (list string)) "waiting on bob" [] (codes' { t with waiting = w [ bob ] });
@@ -676,18 +680,25 @@ let test_questions () =
     | Error (`Question_open h) -> "open by " ^ Handle.to_string h
   in
   let answerers h = Handle.Set.of_list (Option.to_list (sponsor h)) in
-  let ask ?author body = Question.waiting_after ~answerers task (entry ?author Question body) in
+  let ask ?author body = Question.waiting_after ~answerers ~key:(test_key 1) task (entry ?author Question body) in
   let check what expected r = Alcotest.(check string) what expected (show r) in
   check "mentioned" "agent-1 asked bob; turn bob" (ask "@bob which DB?");
   check "agent: its sponsor" "agent-1 asked ilias; turn ilias" (ask "Which DB?");
   check "human: the owner" "bob asked agent-1; turn agent-1" (ask ~author:bob "Status?");
   check "nobody to ask" "error: a question needs someone to answer it: mention them (@handle)"
-    (Question.waiting_after ~answerers:(fun _ -> Handle.Set.empty) task (entry Question "Hm?"));
+    (Question.waiting_after ~answerers:(fun _ -> Handle.Set.empty) ~key:(test_key 1) task (entry Question "Hm?"));
   (* A discussion: replies pass the turn; it stays open. *)
   let asked =
-    { task with waiting = Some { on = Handle.Set.singleton ilias; by = agent; since = now; turn = On; choices = [ "Postgres"; "SQLite" ] } }
+    { task with waiting = Some { on = Handle.Set.singleton ilias; by = agent; since = now; entry = test_key 0; turn = On; choices = [ "Postgres"; "SQLite" ] } }
   in
-  let after ?(t = asked) ?author ?resolves kind body = Question.waiting_after ~answerers t (entry ?author ?resolves kind body) in
+  let after ?(t = asked) ?author ?resolves kind body = Question.waiting_after ~answerers ~key:(test_key 1) t (entry ?author ?resolves kind body) in
+  (* The question it is on: kept through replies, the new one's when the
+     asker asks again (m734h6yy). *)
+  let entry_of r = match r with Ok (Some (w : Task.waiting)) -> Some (Entry.Key.to_string w.entry) | _ -> None in
+  Alcotest.(check (option string)) "a reply keeps its question" (Some (Entry.Key.to_string (test_key 0)))
+    (entry_of (after ~author:ilias Message "Which is lighter?"));
+  Alcotest.(check (option string)) "replaced: the new question" (Some (Entry.Key.to_string (test_key 1)))
+    (entry_of (after Question "@bob then?"));
   check "a reply: the asker's turn" "agent-1 asked ilias; turn agent-1" (after ~author:ilias Message "Which is lighter?");
   check "a follow-up question: the same" "agent-1 asked ilias; turn agent-1" (after ~author:ilias Question "Why ask?");
   let replied = { asked with waiting = Option.map (fun w -> { w with Task.turn = Task.By }) asked.waiting } in
@@ -707,7 +718,7 @@ let test_questions () =
   check "nothing to close" "error: there is no open question to close" (after ~t:task ~resolves:true Note "x");
   (* A closed task's question is no longer open. *)
   check "closed task" "bob asked agent-1; turn agent-1"
-    (Question.waiting_after ~answerers ~closed:true asked (entry ~author:bob Question "Why?"));
+    (Question.waiting_after ~answerers ~key:(test_key 1) ~closed:true asked (entry ~author:bob Question "Why?"));
   (* The asker hears when the turn comes back (replied: still open), and
      when someone else closes it (closed, with the choice picked); not of
      its own moves. *)

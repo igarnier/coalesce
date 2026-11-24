@@ -11,7 +11,7 @@ open V1
 type verdict = { task : Id.t; round : int }
 type reply = {
   task : Id.t;
-  since : Timestamp.t;
+  question : Entry.Key.t;  (** the question's entry in the task's log: its identity *)
   asker : Handle.t;
   others_asked : bool;  (** others are asked too: the question is not only this principal's to answer *)
 }
@@ -24,7 +24,7 @@ let reply_owed ~me (v : Task_view.t) : reply option =
   match v.task.waiting with
   | Some w when Owed.asked ~me v ->
       let others_asked = Handle.Set.exists (fun h -> not (Handle.equal h me)) (Task.waiting_for w) in
-      Some { task = v.task.id; since = w.since; asker = w.by; others_asked }
+      Some { task = v.task.id; question = w.entry; asker = w.by; others_asked }
   | _ -> None
 
 let owed ~me (kind : Sessions.kind) v =
@@ -37,9 +37,9 @@ let task_of = function Verdict { task; _ } -> task | Reply { task; _ } -> task
 let max_turns = 2
 let max_starts = 3
 
-(* What is owed, as a key: a question by its task and [since] (its asker
+(* What is owed, as a key: a question by its task and its entry (its asker
    is not part of what it is). *)
-type key = K_verdict of Id.t * int | K_reply of Id.t * Timestamp.t
+type key = K_verdict of Id.t * int | K_reply of Id.t * Entry.Key.t
 
 type t = {
   turns : (key, int) Hashtbl.t;
@@ -53,7 +53,7 @@ let max_said = 3
 
 let key = function
   | Verdict { task; round } -> K_verdict (task, round)
-  | Reply { task; since; _ } -> K_reply (task, since)
+  | Reply { task; question; _ } -> K_reply (task, question)
 
 let count tbl k = Option.value (Hashtbl.find_opt tbl k) ~default:0
 let given_up t o = Hashtbl.mem t.given_up (key o)

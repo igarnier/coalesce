@@ -2009,14 +2009,14 @@ let test_one_session () =
 let test_visits () =
   let module V = Coalesce_agent.Visits in
   let task = Id.of_string_exn "abcd1234" in
-  let since = Timestamp.of_string_exn "2026-11-24T10:00:00Z" in
-  let reply = V.Reply { task; since; asker = ilias; others_asked = false } and verdict = V.Verdict { task; round = 1 } in
+  let key s = Result.get_ok (Entry.Key.of_string s) in
+  let reply = V.Reply { task; question = key "20261124T100000Z-0000"; asker = ilias; others_asked = false } and verdict = V.Verdict { task; round = 1 } in
   let t = V.create () in
   Alcotest.(check bool) "may start" true (V.may_start t reply);
   for _ = 1 to V.max_starts do V.started t reply done;
   Alcotest.(check bool) "visited enough" false (V.may_start t reply);
   Alcotest.(check bool) "another question: its own count" true
-    (V.may_start t (V.Reply { task; since = Timestamp.of_string_exn "2026-11-24T11:00:00Z"; asker = ilias; others_asked = false }));
+    (V.may_start t (V.Reply { task; question = key "20261124T100000Z-0001"; asker = ilias; others_asked = false }));
   Alcotest.(check bool) "first turn unfinished: again" true (V.turn_ended t verdict = `Again);
   Alcotest.(check bool) "second: give up" true (V.turn_ended t verdict = `Give_up);
   Alcotest.(check bool) "not given up until said" true (V.may_start t verdict && not (V.given_up t verdict));

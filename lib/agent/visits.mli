@@ -10,11 +10,11 @@ open Coalesce_api
 open V1
 
 (** What a visit owes: this round's verdict; or a reply to this question
-    (by its [since]), asked by [asker]. *)
+    (known by its entry in the task's log), asked by [asker]. *)
 type verdict = { task : Id.t; round : int }
 type reply = {
   task : Id.t;
-  since : Timestamp.t;
+  question : Entry.Key.t;  (** the question's entry in the task's log: its identity *)
   asker : Handle.t;
   others_asked : bool;  (** others are asked too: the question is not only this principal's to answer *)
 }

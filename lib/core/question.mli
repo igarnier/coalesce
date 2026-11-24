@@ -27,9 +27,14 @@ val choice : Task.waiting -> string -> string option
         turn to the asker, or closes it if it is one of the choices;
       - a [message] by the asker passes the turn back to them;
       - a [question] by anyone else is refused: one question at a time;
-      - anything else leaves it as it is. *)
+      - anything else leaves it as it is.
+
+    [key]: [e]'s key in the task's log, which a question it opens (or
+    replaces) is known by ({!Task.waiting.entry}); replies keep the
+    question's. *)
 val waiting_after :
   answerers:(Handle.t -> Handle.Set.t) ->
+  key:Entry.Key.t ->
   ?closed:bool ->
   Task.t ->
   Entry.t ->

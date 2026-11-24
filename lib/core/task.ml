@@ -69,7 +69,14 @@ type turn = On | By
 (** An open question on the task (SPEC §5.1), the start of a discussion:
     [by] asked it at [since], of [on], offering [choices]. Replies pass the
     [turn] between [on] and [by] until the question is closed. *)
-type waiting = { on : Handle.Set.t; by : Handle.t; since : Timestamp.t; turn : turn; choices : string list }
+type waiting = {
+  on : Handle.Set.t;
+  by : Handle.t;
+  since : Timestamp.t;
+  entry : Entry.Key.t;  (** the question's entry in the task's log (its identity) *)
+  turn : turn;
+  choices : string list;
+}
 
 (** The principals whose turn it is. *)
 let waiting_for w = match w.turn with On -> w.on | By -> Handle.Set.singleton w.by
@@ -201,8 +208,8 @@ let equal_waiting a b =
   match (a, b) with
   | None, None -> true
   | Some a, Some b ->
-      Handle.Set.equal a.on b.on && Handle.equal a.by b.by && Timestamp.equal a.since b.since && a.turn = b.turn
-      && a.choices = b.choices
+      Handle.Set.equal a.on b.on && Handle.equal a.by b.by && Timestamp.equal a.since b.since
+      && Entry.Key.equal a.entry b.entry && a.turn = b.turn && a.choices = b.choices
   | _ -> false
 
 let equal (a : t) (b : t) =

@@ -40,7 +40,14 @@ val turn_of_string : string -> (turn, string) result
 (** An open question on the task (SPEC §5.1), the start of a discussion:
     [by] asked it at [since], of [on], offering [choices]. Replies pass the
     [turn] between [on] and [by] until the question is closed. *)
-type waiting = { on : Handle.Set.t; by : Handle.t; since : Timestamp.t; turn : turn; choices : string list }
+type waiting = {
+  on : Handle.Set.t;
+  by : Handle.t;
+  since : Timestamp.t;
+  entry : Entry.Key.t;  (** the question's entry in the task's log (its identity) *)
+  turn : turn;
+  choices : string list;
+}
 
 (** The principals whose turn it is. *)
 val waiting_for : waiting -> Handle.Set.t

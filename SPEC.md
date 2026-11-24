@@ -158,7 +158,7 @@ Principals belong to the server, not to a project. A principal has:
 | `reviewers` | set of principal handles | no | project admins | Who must approve the task's work before it is done (*Review*, §3.2). A new task takes its parent's reviewers as they are when it is created, or, at the top level, the project's `reviewers` setting (§10.4), unless a project admin gives others; only project admins change them, never through the owner alone. So splitting a task does not escape its review. A move under another task adds to the open leaves moved the reviewers of their new ancestors that they lack (adding needs no admin). W4 says when an open leaf still lacks an ancestor's (an admin's choice, or reviewers added to a parent later); the warnings are shown by `project show --warnings`, `admin validate` and the settings page. |
 | `verdicts` | list of `{reviewer, approve: bool, at}` | no | server (via O13) | The reviewers' verdicts in the current round, one per reviewer at most. Stored as `[[verdicts]]` tables. |
 | `round` | natural number | no | server (via O7) | How many times the task was submitted for review. Absent: 0. |
-| `waiting` | `{on: set of handles (non-empty), by: handle, since: timestamp, turn: on\|by, choices: list of strings}` | no | server (via entries) | The open question on the task (§5.1): asked by `by` at `since`, of `on`, offering `choices`; `turn` says whether it waits on `on` (`on`) or on its asker (`by`, after a reply). Stored as `waiting_on`, `waiting_by`, `waiting_since`, `waiting_turn` (absent: `on`), `waiting_choices`. The JSON adds `waiting_for`, the principals whose turn it is. Information only: it does not affect readiness. |
+| `waiting` | `{on: set of handles (non-empty), by: handle, since: timestamp, entry: entry key, turn: on\|by, choices: list of strings}` | no | server (via entries) | The open question on the task (§5.1): asked by `by` at `since`, in its entry `entry` (its key in the task's log, §7: the question's identity), of `on`, offering `choices`; `turn` says whether it waits on `on` (`on`) or on its asker (`by`, after a reply). Stored as `waiting_on`, `waiting_by`, `waiting_since`, `waiting_entry`, `waiting_turn` (absent: `on`), `waiting_choices`. A task file written before `waiting_entry` existed has none: the store finds the question (by `by`, at `since`) when it reads the file; a `waiting_entry` that names no question of the task by `by`, or none found, is a problem of the store. The JSON adds `waiting_for`, the principals whose turn it is. Information only: it does not affect readiness. |
 
 Timestamps are UTC, RFC 3339.
 
@@ -480,6 +480,7 @@ The principal who caused an event doesn't receive it, except for `task_ready`.
   propose its work (§10.4, not yet).
 - Task directories are grouped by the first two characters of the id. This keeps any one directory to a few thousand entries.
 - `<ts>` is a compact UTC timestamp (`20261111T153700Z`). `<rand>` is 4 base32 characters, random but greater than the suffix of any entry already posted in the same second. Sorting filenames lexicographically therefore gives posting order.
+- An entry's file name without `.md` is its **key** (`<ts>-<rand>`): its identity in its log, unique within that log (a task's, or the project's), not across the project. `<ts>` is the entry's `at` (a push adding an entry named for another time is refused); an entry file is never renamed, modified or deleted (append-only).
 - **Only the child or dependent side stores an edge** (`parent`, `depends_on`). Creating a subtask or a dependent therefore never modifies another task's file, which keeps merge conflicts local. Reverse indexes are built in memory.
 - **Derived state is never stored.**
 
@@ -669,7 +670,7 @@ is extensible.
 ```
 `links[].rel` and `prerequisites[].state` are extensible.
 
-**Entry**: `{"author", "at", "kind", "body"}`. `kind` is extensible.
+**Entry**: `{"key", "author", "at", "kind", "body"}`. `key` is its key in its log (§7). `kind` is extensible.
 
 **Timeline item**: either `{"type": "entry", "entry": Entry}` or
 `{"type": "revision", "revision", "at", "actor", "op", "summary"}`, in

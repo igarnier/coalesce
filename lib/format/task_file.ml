@@ -34,6 +34,7 @@ let print (t : Task.t) =
       str_list b "waiting_on" (List.map Handle.to_string (Handle.Set.elements w.on));
       str b "waiting_by" (Handle.to_string w.by);
       raw b "waiting_since" (Timestamp.to_string w.since);
+      str b "waiting_entry" (Entry.Key.to_string w.entry);
       if w.turn <> Task.On then str b "waiting_turn" (Task.turn_to_string w.turn);
       str_list b "waiting_choices" w.choices)
     t.waiting;
@@ -56,7 +57,7 @@ let print (t : Task.t) =
   end;
   Front_matter.join ~toml:(contents b) ~body:t.description
 
-let decode ~id toml body : Task.t =
+let decode ~resolve_waiting ~id toml body : Task.t =
   let open Toml_in in
   let t = table "task" (parse toml) in
   let enum k of_string = req t k (fun k v -> check k (of_string (string_value k v))) in
@@ -97,7 +98,9 @@ let decode ~id toml body : Task.t =
         let turn =
           Option.value ~default:Task.On (opt t "waiting_turn" (fun k v -> check k (Task.turn_of_string (string_value k v))))
         in
-        Some { Task.on = Handle.Set.of_list on; by; since; turn; choices = list t "waiting_choices" string_value }
+        let given = opt t "waiting_entry" (fun k v -> check k (Entry.Key.of_string (string_value k v))) in
+        let entry = match resolve_waiting ~by ~since given with Ok k -> k | Error e -> fail "waiting_entry: %s" e in
+        Some { Task.on = Handle.Set.of_list on; by; since; entry; turn; choices = list t "waiting_choices" string_value }
     | _ -> fail "waiting_on (non-empty), waiting_by and waiting_since must be given together"
   in
   let links =
@@ -134,8 +137,11 @@ let decode ~id toml body : Task.t =
     ?parent ~depends_on ~status ~priority ~labels ?due ~links ?acceptance ~watchers ~fields
     ?closed ?close_reason ?cancelled_via ~forced_over ?waiting ~reviewers ~verdicts ~round ()
 
-let parse ~id src =
+(* By default a waiting must name its question's entry. *)
+let named ~by:_ ~since:_ = function Some k -> Ok k | None -> Error "missing (the question's entry)"
+
+let parse ?(resolve_waiting = named) ~id src =
   match Front_matter.split src with
   | Error e -> Error e
   | Ok (toml, body) -> (
-      match decode ~id toml body with t -> Ok t | exception Toml_in.Error e -> Error e)
+      match decode ~resolve_waiting ~id toml body with t -> Ok t | exception Toml_in.Error e -> Error e)

@@ -27,10 +27,10 @@ let addressees ~answerers (t : Task.t) (e : Entry.t) =
     else if Handle.equal t.owner e.author then Handle.Set.empty
     else Handle.Set.singleton t.owner
 
-let ask ~answerers t (e : Entry.t) =
+let ask ~answerers ~key t (e : Entry.t) =
   let on = addressees ~answerers t e in
   if Handle.Set.is_empty on then Error (`Bad "a question needs someone to answer it: mention them (@handle)")
-  else Ok (Some { Task.on; by = e.author; since = e.at; turn = On; choices = e.choices })
+  else Ok (Some { Task.on; by = e.author; since = e.at; entry = key; turn = On; choices = e.choices })
 
 (** The task's [waiting] state after [e] is posted on it ([closed]: the task
     is done or cancelled, which closes its question).
@@ -46,13 +46,13 @@ let ask ~answerers t (e : Entry.t) =
       - a [message] by the asker passes the turn back to them;
       - a [question] by anyone else is refused: one question at a time;
       - anything else leaves it as it is. *)
-let waiting_after ~answerers ?(closed = false) (t : Task.t) (e : Entry.t) :
+let waiting_after ~answerers ~key ?(closed = false) (t : Task.t) (e : Entry.t) :
     (Task.waiting option, [ `Bad of string | `Question_open of Handle.t ]) result =
   let current = if closed then None else t.waiting in
   match current with
   | None ->
       if e.resolves then Error (`Bad "there is no open question to close")
-      else if e.kind = Entry.Question then ask ~answerers t e
+      else if e.kind = Entry.Question then ask ~answerers ~key t e
       else (* A closed task's stale question stays as it was. *)
         Ok t.waiting
   | Some w ->
@@ -62,7 +62,7 @@ let waiting_after ~answerers ?(closed = false) (t : Task.t) (e : Entry.t) :
         else Error (`Bad "only the asker, those it waits on, or the task's owner can close its question")
       else (
         match e.kind with
-        | Entry.Question when asker -> ask ~answerers t e
+        | Entry.Question when asker -> ask ~answerers ~key t e
         | (Entry.Message | Entry.Question) when asked ->
             if e.kind = Entry.Message && is_choice w e.body then Ok None else Ok (Some { w with turn = By })
         | Entry.Message when asker -> Ok (Some { w with turn = On })

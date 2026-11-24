@@ -165,6 +165,7 @@ let random_task rs =
              Task.on = Handle.Set.of_list (pick rs handles :: set (fun () -> pick rs handles));
              by = pick rs handles;
              since = pick rs stamps;
+             entry = Result.get_ok (Entry.Key.of_string (Printf.sprintf "20261111T120000Z-%04d" (Random.State.int rs 10000)));
              turn = pick rs [| Task.On; Task.By |];
              choices = set (fun () -> pick rs [| "Yes"; "No"; "Later, maybe" |]) |> List.sort_uniq compare;
            }))

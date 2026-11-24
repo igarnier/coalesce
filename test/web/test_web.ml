@@ -833,6 +833,7 @@ let test_answer_box () =
                     ("on", `List [ `String "ilias" ]);
                     ("by", `String "agent-1");
                     ("since", `String "2026-11-11T10:00:00Z");
+                    ("entry", `String "20261111T100000Z-0000");
                     ("turn", `String "on");
                     ("choices", `List [ `String "Allow once"; `String "Reject" ]);
                   ] );
@@ -892,6 +893,7 @@ let test_post_and_close () =
                     ("on", `List [ `String "agent-1" ]);
                     ("by", `String "ilias");
                     ("since", `String "2026-11-11T10:00:00Z");
+                    ("entry", `String "20261111T100000Z-0000");
                     ("turn", `String "by");
                   ] );
             ])
@@ -990,7 +992,7 @@ let test_waiting () =
   let waiting_task =
     match sample_obj "aaaa0001" with
     | `Assoc l ->
-        `Assoc (l @ [ ("waiting", `Assoc [ ("on", `List [ `String "ilias" ]); ("by", `String "agent-1"); ("since", `String "2026-11-17T21:00:00Z") ]) ])
+        `Assoc (l @ [ ("waiting", `Assoc [ ("on", `List [ `String "ilias" ]); ("by", `String "agent-1"); ("since", `String "2026-11-17T21:00:00Z"); ("entry", `String "20261117T210000Z-0000") ]) ])
     | j -> j
   in
   waiting_json := Yojson.Safe.to_string (`List [ waiting_task ]);

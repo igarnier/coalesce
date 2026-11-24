@@ -121,13 +121,10 @@ let start_review_session t task ~acks =
                 }))
   | _ -> Runner.ack t.runner acks
 
-(* The question itself: the entry that asked it (its author and time are
-   the waiting's [by] and [since]). *)
-let question_entry t task ~asker ~since =
-  match Host_ctx.errors t.base "entries" (C.entries t.base.client t.base.project (Entry.Task task)) with
-  | Some l ->
-      (* The latest such: two asked in the same second, the newer. *)
-      List.find_opt (fun (e : Entry.t) -> e.kind = Question && Handle.equal e.author asker && Timestamp.equal e.at since) (List.rev l)
+(* The question itself: the entry the waiting names. *)
+let question_entry t task key =
+  match Host_ctx.errors t.base "entries" (C.log t.base.client t.base.project (Entry.Task task)) with
+  | Some l -> Option.map (fun (l : Entry.logged) -> l.entry) (List.find_opt (fun (l : Entry.logged) -> Entry.Key.equal l.key key) l)
   | None -> None
 
 (** An answer session (SPEC §10.4, Questions on others' tasks): [task] is
@@ -146,21 +143,15 @@ let start_answer_session t task ~acks =
   | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.base.me ((Host_ctx.task t.base)) v -> (
       match Visits.reply_owed ~me:t.base.me v with
       | None -> Runner.ack t.runner acks
-      | Some ({ since; asker; _ } as r) ->
+      | Some ({ question; asker; _ } as r) ->
           let o = Visits.Reply r in
           let id = Id.to_string task and me = Handle.to_string t.base.me in
-          (* Others asked too, and already said that this agent cannot
-             answer (a note, the question left with them): nothing more. *)
-          if r.others_asked && Visit_end.given_up t.visit_end o then Runner.ack t.runner acks
+          (* This very question already given up (said): nothing more. *)
+          if Visit_end.given_up t.visit_end o then Runner.ack t.runner acks
           (* Turned back, no visit: visited enough; no sandbox here; its
-             verdict given up (a review owed, none to run this round); or
-             this reply given up yet still waiting on it, which (the agent
-             alone asked) can only be a newer question asked in the same
-             second (a question is known by its time, to the second;
-             turning one back passes the turn): never ignored. *)
+             verdict given up (a review owed, none to run this round). *)
           else if
-            Visit_end.given_up t.visit_end o
-            || (not (Visit_end.may_start t.visit_end o))
+            (not (Visit_end.may_start t.visit_end o))
             || (not (t.agents ()).answers)
             || (match Visits.verdict_owed ~me:t.base.me v with
                | Some r -> Visit_end.given_up t.visit_end (Verdict r)
@@ -184,7 +175,7 @@ let start_answer_session t task ~acks =
                 | Some s ->
                     Visit_end.started t.visit_end o;
                     let question =
-                      match question_entry t task ~asker ~since with
+                      match question_entry t task question with
                       | Some e -> e.body
                       | None -> "(not found: read the task's log for the question asked of you)"
                     in

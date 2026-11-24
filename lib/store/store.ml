@@ -35,8 +35,35 @@ let check_problems parse_errors state =
 
 let rechecked snap = { snap with problems = check_problems snap.parse_errors snap.state }
 
-let parse_task path id content =
-  match Task_file.parse ~id content with
+(* The question a task's waiting is on, in its log at [commit]: the one
+   its file names ([given]), which must be a question of that task by its
+   asker; or, in a file written before waitings named their entry, the
+   question by its asker at its time (the latest such). None: the store is
+   inconsistent, said as a problem (not invented). *)
+let resolve_waiting git commit id ~by ~since given =
+  let dir = Layout.entries_dir (Entry.Task id) in
+  let names = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir git commit) in
+  let question_by_asker key =
+    List.mem (Entry.Key.filename key) names
+    &&
+    match Git.show git commit (dir ^ "/" ^ Entry.Key.filename key) with
+    | Some content -> (
+        match Entry_file.parse content with
+        | Ok e -> e.kind = Entry.Question && Handle.equal e.author by
+        | Error _ -> false)
+    | None -> false
+  in
+  match given with
+  | Some key ->
+      if question_by_asker key then Ok key else Error (Entry.Key.to_string key ^ " is no question of this task by its asker")
+  | None -> (
+      let at_since = List.filter_map (fun n -> match Entry.Key.of_filename n with Some k when Entry.Key.at_matches k since -> Some k | _ -> None) names in
+      match List.find_opt question_by_asker (List.rev (List.sort Entry.Key.compare at_since)) with
+      | Some key -> Ok key
+      | None -> Error "no question of this task by its asker at that time")
+
+let parse_task git commit path id content =
+  match Task_file.parse ~resolve_waiting:(resolve_waiting git commit id) ~id content with
   | Ok t -> Ok t
   | Error e -> Error (path, e)
 
@@ -62,7 +89,7 @@ let load_snapshot git commit =
           | Error msg -> errors := (e.path, msg) :: !errors)
       | `Task id -> (
           etags := Id.Map.add id e.oid !etags;
-          match parse_task e.path id content with
+          match parse_task git commit e.path id content with
           | Ok t -> tasks := t :: !tasks
           | Error err -> errors := err :: !errors))
     wanted contents;
@@ -110,7 +137,7 @@ let advance git snap commit =
             ({ snap with state = State.remove snap.state id; etags = Id.Map.remove id snap.etags }, added)
         | Task_file id, _ -> (
             let etags = Id.Map.add id d.new_oid snap.etags in
-            match parse_task d.path id (Hashtbl.find contents d.new_oid) with
+            match parse_task git commit d.path id (Hashtbl.find contents d.new_oid) with
             | Ok t -> ({ snap with state = State.add snap.state t; etags }, added)
             | Error err ->
                 ( {
@@ -606,11 +633,13 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
                   let target = Entry.Task subject in
                   let dir = Layout.entries_dir target in
                   let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
-                  let path = dir ^ "/" ^ Entry_file.filename ~existing entry t.rs in
+                  let name = Entry_file.filename ~existing entry t.rs in
+                  let path = dir ^ "/" ^ name in
+                  let key = Option.get (Entry.Key.of_filename name) in
                   let task = State.get state subject in
                   let closed = Eff.is_terminal (State.eff state subject) in
                   let state, writes =
-                    match Question.waiting_after ~answerers:(answerers_of t) ~closed task entry with
+                    match Question.waiting_after ~answerers:(answerers_of t) ~key ~closed task entry with
                     | Ok w when not (Task.equal_waiting w task.waiting) ->
                         let task = { task with waiting = w } in
                         ( State.add state task,
@@ -646,6 +675,13 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
       match Entry.make ~author:actor ~at:now ~kind ~choices ~resolves body with
       | Error e -> Error (Bad_request e)
       | Ok entry ->
+      (* Its file, and so its key in the log, chosen first: a question it
+         opens is known by it. *)
+      let dir = Layout.entries_dir target in
+      let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
+      let name = Entry_file.filename ~existing entry t.rs in
+      let path = dir ^ "/" ^ name in
+      let key = Option.get (Entry.Key.of_filename name) in
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =
@@ -656,7 +692,7 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
         | Entry.Task id -> (
             let task = State.get snap.state id in
             let closed = Eff.is_terminal (State.eff snap.state id) in
-            match Question.waiting_after ~answerers:(answerers_of t) ~closed task entry with
+            match Question.waiting_after ~answerers:(answerers_of t) ~key ~closed task entry with
             | Error (`Bad e) -> Error (Bad_request e)
             | Error (`Question_open by) -> Error (Question_open by)
             (* A question waits only on principals who can answer it:
@@ -673,11 +709,6 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
       match task_change with
       | Error e -> Error e
       | Ok task_change ->
-          let dir = Layout.entries_dir target in
-          let existing =
-            List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit)
-          in
-          let path = dir ^ "/" ^ Entry_file.filename ~existing entry t.rs in
           let summary = Printf.sprintf "post: %s %s" (target_name target) (Entry.kind_to_string kind) in
           let changes, state =
             match task_change with
