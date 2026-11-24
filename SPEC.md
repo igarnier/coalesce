@@ -1072,10 +1072,11 @@ browser. The page uses API v1 from the same origin.
     the rest escaped. Bodies get `dir="auto"`, and user text is isolated
     (`unicode-bidi: isolate`), so that a bidi control cannot reach past
     it; long words wrap;
-  - one-line values (titles, labels, fields, link targets): every such
-    character escaped, bidi controls and joiners included;
-  - an external link whose text is not its own address shows its host
-    after the text; links (in bodies, a task's links, its fields) go only
+  - one-line values (titles, labels, fields, link targets, a link's text):
+    every such character escaped, bidi controls and joiners included;
+  - an external link whose text is not its own address shows, after the
+    text and isolated from it (left to right), the host the browser
+    connects to (without userinfo or port); links (in bodies, a task's links, its fields) go only
     to http(s) and the page's own routes; an input's value is left as it
     is, so that editing gives back what was there.
 

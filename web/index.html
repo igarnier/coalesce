@@ -91,7 +91,7 @@
   /* Text from the board (n230e9a9): isolated, so that a bidi control in it
      cannot reach past it; long words wrap. */
   .text, .title, .task-title, .author, .label, .md p, .md li, .md pre, .md code, .links li { unicode-bidi: isolate; overflow-wrap: anywhere; }
-  .link-host { color: var(--muted); font-size: .9em; }
+  .link-host { color: var(--muted); font-size: .9em; unicode-bidi: isolate; }
   .text.md { white-space: normal; }
   .md > :first-child { margin-top: 0; }
   .md > :last-child { margin-bottom: 0; }

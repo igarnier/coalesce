@@ -20,15 +20,21 @@ let safe_href u =
 (* An external link whose text is not its own address shows where it goes
    (n230e9a9): its host, after the text, so that "docs" cannot hide
    evil.example. *)
+(* The host the browser connects to: the authority without its userinfo
+   (everything up to its last '@') and its port. *)
 let host_of url =
   let rest = match String.index_opt url ':' with Some i -> String.sub url (i + 3) (String.length url - i - 3) | None -> url in
   let stop = List.fold_left (fun n c -> match String.index_opt rest c with Some i -> min n i | None -> n) (String.length rest) [ '/'; '?'; '#' ] in
-  String.sub rest 0 stop
+  let authority = String.sub rest 0 stop in
+  let host = match String.rindex_opt authority '@' with Some i -> String.sub authority (i + 1) (String.length authority - i - 1) | None -> authority in
+  match String.rindex_opt host ':' with Some i when not (String.contains host ']') || i > String.rindex host ']' -> String.sub host 0 i | _ -> host
 
 let where_to ~label url =
   let bare u = List.fold_left (fun u p -> if String.starts_with ~prefix:p u then String.sub u (String.length p) (String.length u - String.length p) else u) u [ "https://"; "http://" ] in
   if String.equal (String.trim label) url || String.equal (bare (String.trim label)) (bare url) then []
-  else [ Dom.txt_span ~a:[ Dom.class_ "link-host" ] (" (" ^ host_of url ^ ")") ]
+  (* In an element of its own, isolated and left to right, so that nothing
+     before it (a label's text) reorders it. *)
+  else [ Dom.elt "bdi" ~a:[ Dom.class_ "link-host"; Dom.attr "dir" "ltr" ] [ Dom.line (" (" ^ host_of url ^ ")") ] ]
 
 let external_link href children =
   Dom.elt "a" ~a:[ Dom.attr "href" href; Dom.attr "rel" "noopener noreferrer"; Dom.attr "target" "_blank" ] children
@@ -187,8 +193,10 @@ let rec inline ~text s =
                   let label = String.sub s (i + 1) (j - i - 1) and url = String.sub s (j + 2) (k - j - 2) in
                   if safe_href url && not (String.exists is_space url) then begin
                     emit
-                      (if String.starts_with ~prefix:"#" url then Dom.elt "a" ~a:[ Dom.attr "href" url ] [ Dom.text label ]
-                       else external_link url (Dom.text label :: where_to ~label url));
+                      (* A link's label is a one-line value (no override in it
+                         reaches what follows). *)
+                      (if String.starts_with ~prefix:"#" url then Dom.elt "a" ~a:[ Dom.attr "href" url ] [ Dom.line label ]
+                       else external_link url (Dom.line label :: where_to ~label url));
                     go (k + 1)
                   end
                   else begin

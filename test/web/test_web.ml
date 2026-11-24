@@ -1177,14 +1177,20 @@ let test_markdown () =
   check "code block" "<pre><code>let x = 1\n\n*not* markup</code></pre>" "```ocaml\nlet x = 1\n\n*not* markup\n```";
   check "heading and quote" {|<h4 class="md-h">State</h4><blockquote>quoted</blockquote>|} "# State\n> quoted";
   check "links"
-    {|<p><a href="https://x.org/a" rel="noopener noreferrer" target="_blank">site<span class="link-host"> (x.org)</span></a> and <a href="https://y.org/b" rel="noopener noreferrer" target="_blank">https://y.org/b</a>.</p>|}
+    {|<p><a href="https://x.org/a" rel="noopener noreferrer" target="_blank">site<bdi class="link-host" dir="ltr"> (x.org)</bdi></a> and <a href="https://y.org/b" rel="noopener noreferrer" target="_blank">https://y.org/b</a>.</p>|}
     "[site](https://x.org/a) and https://y.org/b.";
   check "unsafe link stays text" "<p>[x](javascript:alert(1))</p>" "[x](javascript:alert(1))";
   (* Untrusted text, shown to people (n230e9a9): escaped after parsing,
      code included; what is ordinary in people's text kept. *)
   check "a link that says one address and goes to another"
-    {|<p><a href="https://evil.example/x" rel="noopener noreferrer" target="_blank">https://good.example<span class="link-host"> (evil.example)</span></a></p>|}
+    {|<p><a href="https://evil.example/x" rel="noopener noreferrer" target="_blank">https://good.example<bdi class="link-host" dir="ltr"> (evil.example)</bdi></a></p>|}
     "[https://good.example](https://evil.example/x)";
+  check "the host connected to: no userinfo, no port"
+    {|<p><a href="https://good.example@evil.example:8443/x" rel="noopener noreferrer" target="_blank">docs<bdi class="link-host" dir="ltr"> (evil.example)</bdi></a></p>|}
+    "[docs](https://good.example@evil.example:8443/x)";
+  check "an override in a label: escaped, the host apart"
+    {|<p><a href="https://evil.example/x" rel="noopener noreferrer" target="_blank">⟨U+202E⟩docs<bdi class="link-host" dir="ltr"> (evil.example)</bdi></a></p>|}
+    "[\226\128\174docs](https://evil.example/x)";
   check "tag characters escaped" "<p>a⟨U+E0041⟩⟨U+E0042⟩b</p>" "a\243\160\129\129\243\160\129\130b";
   check "in code too" "<p><code>x⟨U+E0041⟩</code></p><pre><code>⟨U+001B⟩[2J</code></pre>" "`x\243\160\129\129`\n\n```\n\027[2J\n```";
   check "an emoji sequence and a bidi mark kept" "<p>👩\226\128\141💻 \226\128\143שלום</p>" "👩\226\128\141💻 \226\128\143שלום";
