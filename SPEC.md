@@ -1400,8 +1400,11 @@ instruction to work on it; questions and answers go through the board
     (ymjr1x7s, above). That protects the person answering from being shown
     one thing and granting another; it does nothing about an agent that
     never asks.
-  - **Undoing planted settings:** only a reset, which deletes the
-    sandbox's volumes (xjqryv5a).
+  - **Undoing planted settings:** only deleting the sandbox's volumes.
+    Coalesce has no command for it yet (xjqryv5a): by hand, on the control
+    plane, `DELETE /v1/sandboxes/<id>` without `keepVolume` (it removes
+    the volumes kept earlier too), while no session runs there; the next
+    sandbox for the task starts from scratch.
 - **Restarts:** sessions outlive the host through the task's
   `host.acp.session` field. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task
