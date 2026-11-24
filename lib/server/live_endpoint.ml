@@ -68,8 +68,8 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
   let cursor = ref (Live_hub.cursor hub) in
   let hello =
     Live.Hello
-      (List.map
-         (fun pid -> { Live.project = pid; revision = (Store.snapshot (Hashtbl.find app.stores pid)).commit })
+      (List.filter_map
+         (fun pid -> Option.map (fun s -> { Live.project = pid; revision = (Store.snapshot s).commit }) (Stores.find app.stores pid))
          projects)
   in
   let unread =

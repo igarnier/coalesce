@@ -116,12 +116,12 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
                          the others': it is reported as skipped. *)
                       (* Its open tasks, read first: skipped, they stay its own
                          too, and are reported. *)
-                      let owned = try Option.fold ~none:[] ~some:(fun s -> open_owned s p.handle) (Hashtbl.find_opt t.stores pr.id) with
+                      let owned = try Option.fold ~none:[] ~some:(fun s -> open_owned s p.handle) (Stores.find t.stores pr.id) with
                         | Eio.Cancel.Cancelled _ as e -> raise e
                         | _ -> [] in
                       let kept, skipped =
                         try
-                          let store = Hashtbl.find t.stores pr.id in
+                          let store = match Stores.find t.stores pr.id with Some s -> s | None -> failwith ("no store for " ^ pr.id) in
                           leaving t caller pr store ?reassign_to ~keep_tasks:(reassign_to = None) p.handle;
                           ((if reassign_to = None then owned else []), None)
                         with

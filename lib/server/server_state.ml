@@ -17,7 +17,7 @@ type t = {
   sessions : Sessions.t;  (** web sessions (§1.2) *)
   login_limiter : Sessions.Limiter.t;
   secure_cookies : bool;  (** always mark the session cookie [Secure] *)
-  stores : (string, Store.t) Hashtbl.t;
+  stores : Stores.t;  (** the projects' open stores *)
   init_store : principals:Store.principals -> git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t;
   open_store : principals:Store.principals -> git_dir:string -> branch:string -> Store.t;
   timeout : float -> (unit -> unit) -> unit;
@@ -36,7 +36,7 @@ let create ?session_ttl ?(secure_cookies = false) ~dd ~registry ~init_store ~ope
       sessions = Sessions.load ?ttl:session_ttl dd;
       login_limiter = Sessions.Limiter.v ();
       secure_cookies;
-      stores = Hashtbl.create 8;
+      stores = Stores.create ();
       init_store;
       open_store;
       timeout;

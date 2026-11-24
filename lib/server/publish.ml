@@ -13,7 +13,7 @@ open Server_state
 (* Retire the task_ready notifications that the current state of the
    project contradicts (§6.3), from its members' inboxes. *)
 let retire_stale t (project : Registry.project) =
-  match Hashtbl.find_opt t.stores project.id with
+  match Stores.find t.stores project.id with
   | None -> ()
   | Some store ->
       let st = (Store.snapshot store).state in
@@ -55,7 +55,7 @@ let process t (project : Registry.project) (revs : Store.revision list) =
     made while the server was down. *)
 let catch_up t (project : Registry.project) =
   let store = t.open_store ~principals:(Registry.store_principals t.registry project.id) ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
-  Hashtbl.replace t.stores project.id store;
+  Stores.add t.stores project.id store;
   let head = (Store.snapshot store).commit in
   match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
   | Some c when String.trim c <> head -> process t project (Store.events_since store ~from:(String.trim c))
@@ -63,7 +63,7 @@ let catch_up t (project : Registry.project) =
   | None -> Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (head ^ "\n")
 
 let sync_project t (project : Registry.project) =
-  match Hashtbl.find_opt t.stores project.id with
+  match Stores.find t.stores project.id with
   | Some store -> process t project (Store.sync store)
   | None -> ()
 

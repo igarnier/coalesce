@@ -84,7 +84,9 @@ let project_for t (caller : Principal.t) pid ~required =
       | None -> fail (Api_error.not_found ("no such project " ^ pid))
       | Some role when not (Role.at_least role ~required) -> fail (Api_error.forbidden (Role.to_string required))
       | Some role ->
-          let store = Hashtbl.find t.stores pid in
+          let store =
+            match Stores.find t.stores pid with Some s -> s | None -> fail (Api_error.not_found ("no such project " ^ pid))
+          in
           (* Reads and writes see pushed commits (§9.2). *)
           Publish.process t p (Store.sync store);
           (p, role, store))

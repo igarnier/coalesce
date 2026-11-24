@@ -168,7 +168,7 @@ let handle_collection t (req : request) (caller : Principal.t) =
         t.init_store ~principals:(Registry.store_principals t.registry pid) ~git_dir:(Datadir.store_dir t.dd pid)
           { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
       in
-      Hashtbl.replace t.stores pid store;
+      Stores.add t.stores pid store;
       or_fail (Registry.create_project t.registry project);
       Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
