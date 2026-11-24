@@ -31,7 +31,7 @@ val create : ctx -> t
 (** Feedback for the task's agent (review feedback, a failed push, a
     merge conflict, a moved head): to its live session at once; otherwise
     kept until its session is resumed, which is asked for. *)
-val give_feedback : t -> Task_view.t -> string -> unit
+val give_feedback : t -> Task_view.t -> Coalesce_core.Shown.t -> unit
 
 (** A session on its own task: claimed if still todo, then prompted with
     the protocol; [acks] delivered by that first turn. *)
@@ -49,7 +49,7 @@ val start_answer_session : t -> Id.t -> acks:string list -> unit
 (** Its session of an earlier run, resumed (or loaded, or a new one primed
     to read the log), [prompt] delivered first with [acks]; [None] if it
     could not be now (held, or wanted again later). *)
-val resume_session : t -> Task_view.t -> prompt:string option -> acks:string list -> Sessions.session option
+val resume_session : t -> Task_view.t -> prompt:Coalesce_core.Shown.t option -> acks:string list -> Sessions.session option
 
 (** The session stopped, told why. *)
 val stop_session : t -> Sessions.session -> reason:string -> acks:string list -> unit

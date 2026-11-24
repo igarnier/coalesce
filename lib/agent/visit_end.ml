@@ -72,7 +72,8 @@ let unfinished t (v : Task_view.t) (o : Visits.owed) =
   match Visits.turn_ended t.visits o with
   | `Again ->
       `Prompt
-        (match o with
+        (Shown.literal
+        @@ match o with
         | Verdict _ ->
             "Your verdict on " ^ Id.to_string v.task.id
             ^ " is still owed: give it with the review tool (approve, or request changes saying what and why), then end your turn."

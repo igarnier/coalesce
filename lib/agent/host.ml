@@ -534,7 +534,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 Runner.end_stale t.runner root;
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
                 (* Wake its sessions, which then end. *)
-                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue s { text = ""; acks = []; close = false }));
+                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue s { text = Shown.empty; acks = []; close = false }));
             on_attached = (fun () -> Runner.wake_retry t.runner);
             log;
           }

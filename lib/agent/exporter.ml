@@ -48,8 +48,9 @@ let set_review ctx (v : Task_view.t) value =
     if unpushed then begin
       ignore (errors ctx "withdraw from review" (C.start ctx.ws.client ctx.ws.project v.task.id));
       ctx.ws.feedback v
-        "Your submission for review could not be pushed: see the latest note on your task. Fix it (commit, \
-         never rewrite what was submitted), then call complete again."
+        (Shown.literal
+           "Your submission for review could not be pushed: see the latest note on your task. Fix it (commit, \
+            never rewrite what was submitted), then call complete again.")
     end
   end
 

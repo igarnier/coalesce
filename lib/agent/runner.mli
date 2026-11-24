@@ -41,7 +41,7 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle: built after the host, read when needed) *)
   model : unit -> string option;  (** the profile's model now *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
-  take_feedback : Id.t -> string option;  (** feedback waiting for a task's session, taken (marked delivered) *)
+  take_feedback : Id.t -> Coalesce_core.Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
 }
 
 type t

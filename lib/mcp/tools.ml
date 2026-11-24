@@ -24,6 +24,21 @@ type config = {
 
 exception Refused of string
 
+(* What reaches the agent goes through Shown (n230e9a9): its results take
+   a Shown.t, so that no text from the board reaches it raw. *)
+module S = Shown
+
+module Mcp = struct
+  include Mcp
+
+  let ok (t : S.t) = ok (S.to_string t)
+  let error (t : S.t) = error (S.to_string t)
+end
+
+(* A result of the program's own words around ids, links, handles and
+   numbers only (never a title, a body or a path from the board). *)
+let ok_program fmt = Printf.ksprintf (fun s -> Mcp.ok (S.literal s)) fmt
+
 let refuse fmt = Printf.ksprintf (fun s -> raise (Refused s)) fmt
 let api what = function Ok x -> x | Error e -> refuse "%s: %s" what (Format.asprintf "%a" C.pp_error e)
 
@@ -85,61 +100,83 @@ let id = Id.to_string
 let link cfg t = Printf.sprintf "[%s](%s)" (id t) (C.task_url cfg.client cfg.project t)
 
 let task_line cfg (v : Task_view.t) =
-  Printf.sprintf "- %s [%s%s] %s (owner %s)" (link cfg v.task.id) (Eff.to_string v.effective_status)
-    (match v.readiness with Some r when r <> "ready" -> ", " ^ r | _ -> "")
-    v.task.title (Handle.to_string v.task.owner)
+  S.concat S.empty
+    [
+      S.literal
+        (Printf.sprintf "- %s [%s" (link cfg v.task.id) (Eff.to_string v.effective_status));
+      (match v.readiness with Some r when r <> "ready" -> S.( ^ ) (S.literal ", ") (S.inline r) | _ -> S.empty);
+      S.literal "] ";
+      S.inline v.task.title;
+      S.literal (Printf.sprintf " (owner %s)" (Handle.to_string v.task.owner));
+    ]
 
-(** The context bundle (SPEC §5.3) as markdown. *)
+(** The context bundle (SPEC §5.3) as markdown, for the agent: titles and
+    one-line values escaped, bodies framed (Shown), so that no text of the
+    board passes for the bundle's own (an entry's header, the host's mark). *)
 let render_context cfg (c : Context.t) =
   let task_line = task_line cfg in
-  let b = Buffer.create 4096 in
-  let pf fmt = Printf.bprintf b fmt in
+  let parts = ref [] in
+  let add t = parts := t :: !parts in
+  let l = S.literal and i = S.inline in
   let t = c.task.task in
-  pf "# %s (%s)\n\n" t.title (link cfg t.id);
-  pf "- Status: %s%s\n- Owner: %s\n- Priority: %s\n" (Eff.to_string c.task.effective_status)
-    (match c.task.readiness with Some r -> " (" ^ r ^ ")" | None -> "")
-    (Handle.to_string t.owner) (Task.priority_to_string t.priority);
+  add (l "# "); add (i t.title); add (l (Printf.sprintf " (%s)\n\n" (link cfg t.id)));
+  add (l (Printf.sprintf "- Status: %s" (Eff.to_string c.task.effective_status)));
+  (match c.task.readiness with Some r -> add (l " ("); add (i r); add (l ")") | None -> ());
+  add (l (Printf.sprintf "\n- Owner: %s\n- Priority: %s\n" (Handle.to_string t.owner) (Task.priority_to_string t.priority)));
   Option.iter
     (fun (w : Task.waiting) ->
-      pf "- Open question by %s, asked of %s; waiting on: %s\n" (Handle.to_string w.by)
-        (String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on)))
-        (String.concat ", " (List.map Handle.to_string (Handle.Set.elements (Task.waiting_for w)))))
+      add
+        (l
+           (Printf.sprintf "- Open question by %s, asked of %s; waiting on: %s\n" (Handle.to_string w.by)
+              (String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on)))
+              (String.concat ", " (List.map Handle.to_string (Handle.Set.elements (Task.waiting_for w)))))))
     t.waiting;
-  pf "\n%s\n" t.description;
-  Option.iter (pf "\n## Acceptance criteria\n\n%s\n") t.acceptance;
+  add (l "\n"); add (S.framed t.description); add (l "\n");
+  Option.iter (fun a -> add (l "\n## Acceptance criteria\n\n"); add (S.framed a); add (l "\n")) t.acceptance;
   if c.ancestors <> [] then begin
-    pf "\n## Enclosing tasks, from the root\n";
-    List.iter (fun (v : Task_view.t) -> pf "\n### %s (%s)\n\n%s\n" v.task.title (id v.task.id) v.task.description) c.ancestors
+    add (l "\n## Enclosing tasks, from the root\n");
+    List.iter
+      (fun (v : Task_view.t) ->
+        add (l "\n### "); add (i v.task.title); add (l (Printf.sprintf " (%s)\n\n" (id v.task.id)));
+        add (S.framed v.task.description); add (l "\n"))
+      c.ancestors
   end;
-  let section title l =
-    if l <> [] then begin
-      pf "\n## %s\n\n" title;
-      List.iter (fun v -> pf "%s\n" (task_line v)) l
+  let section title ls =
+    if ls <> [] then begin
+      add (l (Printf.sprintf "\n## %s\n\n" title));
+      List.iter (fun v -> add (task_line v); add (l "\n")) ls
     end
   in
   section "Prerequisites" c.prerequisites;
   section "Dependents" c.dependents;
   section "Subtasks" c.children;
   if c.timeline <> [] then begin
-    pf "\n## Log\n";
+    add (l "\n## Log\n");
     List.iter
       (function
         | Timeline.Entry (e : Entry.t) ->
-            pf "\n--- %s %s (%s)\n%s\n" (Timestamp.to_string e.at) (Entry.author_shown e) (Entry.kind_to_string e.kind) e.body;
-            if e.choices <> [] then pf "Choices: %s\n" (String.concat " | " e.choices)
-        | Timeline.Revision r -> pf "\n--- %s %s: %s\n" (Timestamp.to_string r.at) r.actor r.summary)
+            add
+              (l
+                 (Printf.sprintf "\n--- %s %s (%s)\n" (Timestamp.to_string e.at) (Entry.author_shown e)
+                    (Entry.kind_to_string e.kind)));
+            add (S.framed e.body); add (l "\n");
+            if e.choices <> [] then begin
+              add (l "Choices: "); add (S.concat (l " | ") (List.map i e.choices)); add (l "\n")
+            end
+        | Timeline.Revision r ->
+            add (l (Printf.sprintf "\n--- %s " (Timestamp.to_string r.at))); add (i r.actor); add (l ": "); add (i r.summary); add (l "\n"))
       c.timeline
   end;
   if c.artifacts <> [] then begin
-    pf "\n## Artifacts\n";
+    add (l "\n## Artifacts\n");
     List.iter
       (fun (path, content) ->
         match content with
-        | None -> pf "\n- %s\n" path
-        | Some s -> pf "\n### %s\n\n```\n%s\n```\n" path (Text.normalize_body s))
+        | None -> add (l "\n- "); add (i path); add (l "\n")
+        | Some s -> add (l "\n### "); add (i path); add (l "\n\n"); add (S.framed (Text.normalize_body s)); add (l "\n"))
       c.artifacts
   end;
-  Buffer.contents b
+  S.concat S.empty (List.rev !parts)
 
 (* ---------- Schemas ---------- *)
 
@@ -190,7 +227,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
       Mcp.name;
       description;
       input_schema = schema ?required props;
-      call = (fun args -> match call args with r -> r | exception Refused m -> Mcp.error m);
+      call = (fun args -> match call args with r -> r | exception Refused m -> Mcp.error (S.inline m));
     }
   in
   let p = cfg.project in
@@ -227,7 +264,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
           | k -> refuse "kind %s: expected note, decision, message or handoff (use ask for questions)" k
         in
         ignore (api "post" (C.post cfg.client p (Entry.Task t) kind (str args "body")));
-        Mcp.ok (Printf.sprintf "Posted a %s on %s." (Entry.kind_to_string kind) (id t)))
+        (ok_program "Posted a %s on %s." (Entry.kind_to_string kind) (id t)))
   in
   let ask_tool =
     tool "ask"
@@ -256,8 +293,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
           | Some w -> String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on))
           | None -> "?"
         in
-        Mcp.ok
-          (Printf.sprintf
+        (ok_program
              "Asked on %s; it waits on %s. End your turn now: you will be resumed with each reply (\"replied\": still \
               open, nothing decided yet) and when it is closed (\"closed\": decided). Once you have what you need \
               from replies, close the question with resolve."
@@ -274,7 +310,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let t = task_arg cfg args "task" in
         writable cfg t;
         ignore (api "resolve" (C.post ~resolve:true cfg.client p (Entry.Task t) Entry.Decision (str args "body")));
-        Mcp.ok (Printf.sprintf "Closed the question on %s." (id t)))
+        (ok_program "Closed the question on %s." (id t)))
   in
   let create_subtask_tool =
     tool "create_subtask"
@@ -297,8 +333,9 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
             ~parent ~depends_on ?acceptance:(str_opt args "acceptance") ()
         in
         match (api "create" (C.create_task cfg.client p c)).task with
-        | Some v -> Mcp.ok (Printf.sprintf "Created %s under %s: %s" (link cfg v.task.id) (id parent) v.task.title)
-        | None -> Mcp.ok "Created.")
+        | Some v ->
+            Mcp.ok (S.concat S.empty [ S.literal (Printf.sprintf "Created %s under %s: " (link cfg v.task.id) (id parent)); S.inline v.task.title ])
+        | None -> Mcp.ok (S.literal "Created."))
   in
   let create_task_tool =
     tool "create_task"
@@ -327,10 +364,14 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         match (api "create" (C.create_task cfg.client p c)).task with
         | Some v ->
             Mcp.ok
-              (Printf.sprintf "Created %s %s: %s" (link cfg v.task.id)
-                 (match parent with Some t -> "under " ^ id t | None -> "at the project's root")
-                 v.task.title)
-        | None -> Mcp.ok "Created.")
+              (S.concat S.empty
+                 [
+                   S.literal
+                     (Printf.sprintf "Created %s %s: " (link cfg v.task.id)
+                        (match parent with Some t -> "under " ^ id t | None -> "at the project's root"));
+                   S.inline v.task.title;
+                 ])
+        | None -> Mcp.ok (S.literal "Created."))
   in
   let claim_tool =
     tool "claim"
@@ -346,19 +387,17 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         if v.leaf && v.task.status = Task.In_review && Handle.equal v.task.owner (api "whoami" (C.whoami cfg.client)).handle then begin
           (* Withdrawn from review (O5): to change it, then submit again. *)
           ignore (api "withdraw" (C.start cfg.client p t));
-          Mcp.ok
-            (Printf.sprintf "%s is withdrawn from review, in progress again: change it, then call complete to submit it again."
+          (ok_program "%s is withdrawn from review, in progress again: change it, then call complete to submit it again."
                (link cfg t))
         end
         else if v.leaf then begin
           ignore (api "claim" (C.claim cfg.client p t ~steal:false));
-          Mcp.ok (Printf.sprintf "%s is yours, in progress." (link cfg t))
+          (ok_program "%s is yours, in progress." (link cfg t))
         end
         else begin
           (* Only leaves start (SPEC O5b): a parent is taken (O6). *)
           ignore (api "take" (C.assign cfg.client p t ~steal:false ()));
-          Mcp.ok
-            (Printf.sprintf
+          (ok_program
                "%s is yours. It has subtasks, so its status follows theirs: claim a subtask to start working on it."
                (link cfg t))
         end)
@@ -384,14 +423,13 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         (* With reviewers, completing submits it (SPEC §3.2). *)
         match r.task with
         | Some v when v.task.status = Task.In_review ->
-            Mcp.ok
-              (Printf.sprintf
+            (ok_program
                  "%s is submitted for review (%s): it is done once they all approve. Your work is pushed (with a pull \
                   request, where the project has one) once this turn ends. The task stays yours meanwhile; requests \
                   for changes come back to you as prompts: commit your fixes, then call complete again."
                  (link cfg t)
                  (String.concat ", " (List.map Handle.to_string (Handle.Set.elements v.task.reviewers))))
-        | _ -> Mcp.ok (Printf.sprintf "%s is done." (id t)))
+        | _ -> (ok_program "%s is done." (id t)))
   in
   let review_tool =
     tool "review"
@@ -415,8 +453,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         in
         ignore (api "review" (C.review cfg.client p t ~approve ?body:(str_opt args "body") ()));
         cfg.on_event (Reviewed { task = t; approve; body = Option.value (str_opt args "body") ~default:"" });
-        Mcp.ok
-          (Printf.sprintf "%s %s." (link cfg t) (if approve then "is approved by you" else "goes back to its owner with your changes")))
+        (ok_program "%s %s." (link cfg t) (if approve then "is approved by you" else "goes back to its owner with your changes")))
   in
   let edit_tool =
     tool "edit"
@@ -507,7 +544,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
           }
         in
         ignore (api "edit" (C.edit_task cfg.client p t patch));
-        Mcp.ok (Printf.sprintf "Edited %s." (id t)))
+        (ok_program "Edited %s." (id t)))
   in
   let add_dependency_tool =
     tool "add_dependency"
@@ -518,7 +555,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
         writable cfg dependent;
         ignore (api "add dependency" (C.dep_add cfg.client p ~dependent ~prereq));
-        Mcp.ok (Printf.sprintf "%s now waits for %s." (id dependent) (id prereq)))
+        (ok_program "%s now waits for %s." (id dependent) (id prereq)))
   in
   let remove_dependency_tool =
     tool "remove_dependency"
@@ -529,7 +566,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let dependent = resolve cfg (str args "dependent") and prereq = resolve cfg (str args "prerequisite") in
         writable cfg dependent;
         ignore (api "remove dependency" (C.dep_rm cfg.client p ~dependent ~prereq));
-        Mcp.ok (Printf.sprintf "%s no longer waits for %s." (id dependent) (id prereq)))
+        (ok_program "%s no longer waits for %s." (id dependent) (id prereq)))
   in
   let put_artifact_tool =
     tool "put_artifact"
@@ -547,7 +584,9 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let path = str args "path" and content = match member "content" args with Some (`String s) -> s | _ -> refuse "argument content is required" in
         if String.length content > max_artifact then refuse "content: at most %d bytes" max_artifact;
         ignore (api "put_artifact" (C.put_artifact cfg.client p (Entry.Task t) path content));
-        Mcp.ok (Printf.sprintf "Attached %s to %s (%d bytes)." path (id t) (String.length content)))
+        Mcp.ok
+          (S.concat S.empty
+             [ S.literal "Attached "; S.inline path; S.literal (Printf.sprintf " to %s (%d bytes)." (id t) (String.length content)) ]))
   in
   let get_artifact_tool =
     tool "get_artifact"
@@ -557,8 +596,12 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
       (fun args ->
         let t = task_arg cfg args "task" in
         let content = api "get_artifact" (C.artifact cfg.client p (Entry.Task t) (str args "path")) in
-        if String.is_valid_utf_8 content then Mcp.ok content
-        else Mcp.error (Printf.sprintf "%s is a binary file (%d bytes): not shown" (str args "path") (String.length content)))
+        (* The file alone: escaped (no frame, nothing around it to forge),
+           so that it can be used as it is. *)
+        if String.is_valid_utf_8 content then Mcp.ok (S.block content)
+        else
+          Mcp.error
+            (S.concat S.empty [ S.inline (str args "path"); S.literal (Printf.sprintf " is a binary file (%d bytes): not shown" (String.length content)) ]))
   in
   let list_artifacts_tool =
     tool "list_artifacts"
@@ -567,8 +610,8 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
       (fun args ->
         let t = task_arg cfg args "task" in
         match api "list_artifacts" (C.artifacts cfg.client p (Entry.Task t)) with
-        | [] -> Mcp.ok (Printf.sprintf "No files attached to %s." (id t))
-        | l -> Mcp.ok (String.concat "\n" l))
+        | [] -> (ok_program "No files attached to %s." (id t))
+        | l -> Mcp.ok (S.concat (S.literal "\n") (List.map S.inline l)))
   in
   let list_tool =
     tool "list"
@@ -580,7 +623,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
       (fun args ->
         let under = match str_opt args "under" with Some s -> Some (resolve cfg s) | None -> cfg.scope in
         let l = api "list" (C.tasks cfg.client p { C.no_filter with under; status = str_opt args "status" }) in
-        Mcp.ok (match l with [] -> "No tasks." | l -> String.concat "\n" (List.map (task_line cfg) l)))
+        Mcp.ok (match l with [] -> S.literal "No tasks." | l -> S.concat (S.literal "\n") (List.map (task_line cfg) l)))
   in
   let release_tool =
     tool "release"
@@ -591,7 +634,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let t = task_arg cfg args "task" in
         writable cfg t;
         ignore (api "release" (C.release cfg.client p t));
-        Mcp.ok (Printf.sprintf "%s is given back (todo)." (link cfg t)))
+        (ok_program "%s is given back (todo)." (link cfg t)))
   in
   let cancel_tool =
     tool "cancel"
@@ -605,7 +648,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         if Option.fold ~none:false ~some:(Id.equal t) cfg.scope then
           refuse "%s is your own task: release it, or complete it, instead" (id t);
         ignore (api "cancel" (C.cancel cfg.client p t ~reason:(str args "reason")));
-        Mcp.ok (Printf.sprintf "%s is cancelled." (link cfg t)))
+        (ok_program "%s is cancelled." (link cfg t)))
   in
   let move_tool =
     tool "move"
@@ -618,7 +661,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         writable cfg parent;
         if Option.fold ~none:false ~some:(Id.equal t) cfg.scope then refuse "%s is your own task: it stays where it is" (id t);
         ignore (api "move" (C.move cfg.client p t (Some parent)));
-        Mcp.ok (Printf.sprintf "%s is now under %s." (link cfg t) (link cfg parent)))
+        (ok_program "%s is now under %s." (link cfg t) (link cfg parent)))
   in
   let remove_artifact_tool =
     tool "remove_artifact"
@@ -629,7 +672,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let t = task_arg cfg args "task" in
         writable cfg t;
         ignore (api "remove_artifact" (C.remove_artifact cfg.client p (Entry.Task t) (str args "path")));
-        Mcp.ok (Printf.sprintf "Removed %s from %s." (str args "path") (id t)))
+        Mcp.ok (S.concat S.empty [ S.literal "Removed "; S.inline (str args "path"); S.literal (Printf.sprintf " from %s." (id t)) ]))
   in
   let project_log_tool =
     tool "project_log"
@@ -641,13 +684,18 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
         let l = List.filteri (fun i _ -> i < limit) (List.rev l) in
         Mcp.ok
           (match l with
-          | [] -> "The project's log is empty."
+          | [] -> S.literal "The project's log is empty."
           | l ->
-              String.concat "\n\n"
+              S.concat (S.literal "\n\n")
                 (List.map
                    (fun (e : Entry.t) ->
-                     Printf.sprintf "--- %s %s (%s)\n%s" (Timestamp.to_string e.at) (Entry.author_shown e)
-                       (Entry.kind_to_string e.kind) e.body)
+                     S.concat S.empty
+                       [
+                         S.literal
+                           (Printf.sprintf "--- %s %s (%s)\n" (Timestamp.to_string e.at) (Entry.author_shown e)
+                              (Entry.kind_to_string e.kind));
+                         S.framed e.body;
+                       ])
                    l)))
   in
   let post_to_project_tool =
@@ -665,7 +713,7 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
           | k -> refuse "kind: %s is not note, decision or message" k
         in
         ignore (api "post" (C.post cfg.client p Entry.Project kind (str args "body")));
-        Mcp.ok "Posted on the project's log.")
+        Mcp.ok (S.literal "Posted on the project's log."))
   in
   let human why = Operations.Withheld ("a human operation: " ^ why) in
   let one t = Operations.Offered [ t ] in

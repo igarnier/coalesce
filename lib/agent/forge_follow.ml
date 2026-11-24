@@ -121,11 +121,15 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   | F.Open when approved && Exporter.submitted v -> ()
   | F.Open when approved && not reviewed_head ->
       back_to_agent ("moved-" ^ string_of_int v.task.round)
-        (Printf.sprintf
-           "Your pull request %s was approved, but its branch's head is not the work that was pushed for review \
-            (something was pushed to it since). Check what is on your branch, commit what should be there, then \
-            call complete to submit it again."
-           ch.url)
+        (Shown.concat Shown.empty
+           [
+             Shown.literal "Your pull request ";
+             Shown.inline ch.url;
+             Shown.literal
+               " was approved, but its branch's head is not the work that was pushed for review (something was \
+                pushed to it since). Check what is on your branch, commit what should be there, then call complete \
+                to submit it again.";
+           ])
         "its branch's head is not the work that was pushed for review"
   | F.Open when approved -> (
       let title = Printf.sprintf "%s (%s)" v.task.title ids in
@@ -140,12 +144,19 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
             mark ("conflict-" ^ string_of_int v.task.round);
             note (Printf.sprintf "**Cannot merge** %s: %s. Back to its agent." ch.url why);
             ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
+            (* The forge's words (its reason) are outside text: framed. *)
             ctx.feedback v
-              (Printf.sprintf
-                 "Your pull request %s was approved but cannot be merged (%s). Merge the base branch into yours \
-                  (git merge upstream/%s: new commits, never a rewrite), resolve any conflicts, commit, then \
-                  call complete: a new round of review."
-                 ch.url why ch.base)
+              (Shown.concat Shown.empty
+                 [
+                   Shown.literal "Your pull request ";
+                   Shown.inline ch.url;
+                   Shown.literal " was approved but cannot be merged. Merge the base branch into yours (git merge upstream/";
+                   Shown.inline ch.base;
+                   Shown.literal
+                     ": new commits, never a rewrite), resolve any conflicts, commit, then call complete: a new round \
+                      of review. The forge said:\n\n";
+                   Shown.framed why;
+                 ])
           end
       | Error e -> ctx.log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
   | F.Merged when approved -> finish "by hand, on GitHub"
@@ -217,12 +228,19 @@ let follow_reviews t =
                         (* Back to its agent: withdrawn from review. *)
                         if v.task.status = Task.In_review then
                           ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
+                        (* Written outside coalesce altogether (the least
+                           trusted text there is): each comment framed. *)
                         let text =
-                          Printf.sprintf
-                            "Feedback on your pull request %s:\n\n%s\n\nAddress it: commit your fixes on your branch, then \
-                             call complete to push them to the pull request (ask, if something is unclear)."
-                            (Option.value (field Task.Host.pr) ~default:"")
-                            (String.concat "\n\n" (List.map render todo))
+                          Shown.concat Shown.empty
+                            [
+                              Shown.literal "Feedback on your pull request ";
+                              Shown.inline (Option.value (field Task.Host.pr) ~default:"");
+                              Shown.literal ":\n\n";
+                              Shown.concat (Shown.literal "\n\n") (List.map (fun e -> Shown.framed (render e)) todo);
+                              Shown.literal
+                                "\n\nAddress it: commit your fixes on your branch, then call complete to push them to \
+                                 the pull request (ask, if something is unclear).";
+                            ]
                         in
                         ctx.log (Printf.sprintf "%s: review feedback (%d)" (Id.to_string id) (List.length todo));
                         ctx.feedback v text)))

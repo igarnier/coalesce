@@ -22,7 +22,7 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle: built after the host, read when needed) *)
   model : unit -> string option;  (** the profile's model now *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
-  take_feedback : Id.t -> string option;  (** feedback waiting for a task's session, taken (marked delivered) *)
+  take_feedback : Id.t -> Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
 }
 
 type t = {
@@ -178,7 +178,7 @@ let run_session t s =
       t.ctx.base.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
     end
     else
-    let text = String.concat "\n\n---\n\n" (List.map (fun i -> i.text) items) in
+    let text = Shown.to_string (Shown.concat (Shown.literal "\n\n---\n\n") (List.map (fun i -> i.text) items)) in
     let acks = List.concat_map (fun i -> i.acks) items in
     Sessions.Transcript.add s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
     (* While a turn runs, its sandbox is not suspended (the agent may be

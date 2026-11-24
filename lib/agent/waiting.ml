@@ -7,12 +7,13 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
-type t = { waiting : (Id.t, string) Hashtbl.t; pending : (Id.t, Task_view.t) Hashtbl.t }
+type t = { waiting : (Id.t, Shown.t) Hashtbl.t; pending : (Id.t, Task_view.t) Hashtbl.t }
 
 let create () = { waiting = Hashtbl.create 4; pending = Hashtbl.create 4 }
 
 let add t task text =
-  Hashtbl.replace t.waiting task (match Hashtbl.find_opt t.waiting task with Some earlier -> earlier ^ "\n\n" ^ text | None -> text)
+  Hashtbl.replace t.waiting task
+    (match Hashtbl.find_opt t.waiting task with Some earlier -> Shown.concat (Shown.literal "\n\n") [ earlier; text ] | None -> text)
 
 let take t task =
   let text = Hashtbl.find_opt t.waiting task in

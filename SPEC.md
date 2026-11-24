@@ -1374,6 +1374,26 @@ instruction to work on it; questions and answers go through the board
     stops.
   - SIGINT and SIGTERM stop the host cleanly, releasing its lease.
 - **Not yet:** scoped tokens.
+- **Text to the agent** (n230e9a9): whatever comes from the board, or from
+  outside coalesce, reaches an agent through `Shown` (as the CLI's output,
+  §10.1): one-line values escaped, bodies framed (each line prefixed with
+  `│ `, so that no line of one passes for the host's own words, an entry's
+  header or the host's mark). The paths, and how each is shown:
+  - the tools' results (§10.5): the context and the project log (titles
+    escaped, bodies framed), lists (titles escaped), an artifact fetched
+    alone (escaped, not framed: nothing around it to forge), the names of
+    artifacts and tasks echoed back (escaped), errors (escaped);
+  - a notification as a prompt: its message escaped, the entry it is about
+    quoted framed;
+  - a session's first prompt and a resumed one: the task's title escaped;
+  - an answer visit: the question quoted framed;
+  - a session stopped: the reason escaped;
+  - feedback from the forge (written outside coalesce altogether): the
+    pull request's URL and base escaped, each review and comment framed,
+    the forge's reason for a refused merge framed;
+  - the host's own texts (the protocol, with the project's id and
+    principals' handles, which are validated; the review prompt; the
+    prompts that end a visit; a failed push): its own words.
 - **Bounds** (hyvyfy85): what one agent can grow, in the host and on the
   board, and its bound. An agent that reaches the server only through its
   host's tools (in a sandbox) meets all of them; one holding its

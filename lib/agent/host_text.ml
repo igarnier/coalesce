@@ -20,18 +20,26 @@ let protocol ~sandboxes ~project ~(me : Principal.t) task =
     body
     [ ("TASK", Id.to_string task); ("PROJECT", project); ("ME", Handle.to_string me.handle); ("SPONSOR", sponsor) ]
 
+(* A notification as a prompt: its message (which names titles) escaped,
+   the entry it is about quoted framed (Shown), so that nothing in it
+   passes for the host's own words. *)
 let describe ~latest_entry (n : Notification.t) =
   let field k = List.assoc_opt k n.fields in
   let quote =
     match (n.kind, field "task", field "author") with
     | ("message_posted" | "mentioned" | "replied" | "closed" | "asked"), Some task, Some author -> (
         match Option.bind (Result.to_option (Id.of_string task)) (fun task -> latest_entry task author) with
-        | Some (e : Entry.t) -> Printf.sprintf "\n\n%s wrote (%s):\n\n%s" (Entry.author_shown e) (Entry.kind_to_string e.kind) e.body
-        | None -> "")
-    | "task_edited", Some task, _ -> Printf.sprintf "\n\nRe-read it with the context tool (task %s)." task
-    | _ -> ""
+        | Some (e : Entry.t) ->
+            Shown.concat Shown.empty
+              [
+                Shown.literal (Printf.sprintf "\n\n%s wrote (%s):\n\n" (Entry.author_shown e) (Entry.kind_to_string e.kind));
+                Shown.framed e.body;
+              ]
+        | None -> Shown.empty)
+    | "task_edited", Some task, _ -> Shown.concat Shown.empty [ Shown.literal "\n\nRe-read it with the context tool (task "; Shown.inline task; Shown.literal ")." ]
+    | _ -> Shown.empty
   in
-  Printf.sprintf "[coalesce] %s%s" n.message quote
+  Shown.concat Shown.empty [ Shown.literal "[coalesce] "; Shown.inline n.message; quote ]
 
 (** Choice labels for permission options (SPEC §5.1 limits): the option's
     name on one line, cut to fit (at a UTF-8 character boundary, with "…"),

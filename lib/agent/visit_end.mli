@@ -32,4 +32,4 @@ val say_given_up : ?local:bool -> t -> Visits.owed -> bool
     Runner puts anything on a session's queue), or the visit given up and
     said, a question waiting there turned back with a verdict ([`End]:
     the session ends). *)
-val unfinished : t -> Task_view.t -> Visits.owed -> [ `Prompt of string | `End ]
+val unfinished : t -> Task_view.t -> Visits.owed -> [ `Prompt of Coalesce_core.Shown.t | `End ]

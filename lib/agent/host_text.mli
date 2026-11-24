@@ -14,7 +14,7 @@ val protocol : sandboxes:bool -> project:string -> me:Principal.t -> Id.t -> str
 (** A notification as a prompt: its message, with the entry it is about
     quoted ([latest_entry task author], the latest by that author), or a
     hint to re-read an edited task. *)
-val describe : latest_entry:(Id.t -> string -> Entry.t option) -> Notification.t -> string
+val describe : latest_entry:(Id.t -> string -> Entry.t option) -> Notification.t -> Shown.t
 
 (** Choice labels for permission options (SPEC §5.1 limits): the option's
     name on one line, cut to fit (at a UTF-8 character boundary, with "…"),

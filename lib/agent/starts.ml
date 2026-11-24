@@ -68,7 +68,14 @@ let start_session t task ~acks =
             | Some s ->
                 Runner.enqueue s
                   {
-                    text = (t.agents ()).protocol task ^ Printf.sprintf "\n\nYour task: %s (%s). Begin." v.task.title (Id.to_string task);
+                    text =
+                      Shown.concat Shown.empty
+                        [
+                          Shown.literal ((t.agents ()).protocol task);
+                          Shown.literal "\n\nYour task: ";
+                          Shown.inline v.task.title;
+                          Shown.literal (Printf.sprintf " (%s). Begin." (Id.to_string task));
+                        ];
                     acks;
                     close = false;
                   }))
@@ -113,6 +120,8 @@ let start_review_session t task ~acks =
               Runner.enqueue s
                 {
                   text =
+                    Shown.literal @@
+
                     Printf.sprintf
                       "You are %s, a reviewer working through coalesce (a task tracker shared with humans and other \
                        agents). Task %s, owned by %s, was submitted for review (round %d), and you are one of \
@@ -184,15 +193,17 @@ let start_answer_session t task ~acks =
                 | None -> Runner.ack t.runner acks
                 | Some s ->
                     Visit_end.started t.visit_end o;
+                    (* The question, framed (Shown): data, escaped, its lines marked. *)
                     let question =
                       match question_entry t task question with
-                      | Some e -> e.body
-                      | None -> "(not found: read the task's log for the question asked of you)"
+                      | Some e -> Shown.framed e.body
+                      | None -> Shown.literal "(not found: read the task's log for the question asked of you)"
                     in
                     Runner.enqueue s
                       {
                         text =
-                          Printf.sprintf
+                          Shown.( ^ )
+                          (Shown.literal @@ Printf.sprintf
                             "You are %s, an agent working through coalesce (a task tracker shared with humans and \
                              other agents). On task %s, owned by %s, %s asked you a question (below). The task \
                              is not yours: you can read it (the context tool, its artifacts, the project log) and its \
@@ -201,9 +212,9 @@ let start_answer_session t task ~acks =
                              on it. Answer with the post tool, a message on task %s; if the question offers choices \
                              and one fits, answer with that choice exactly. If you cannot answer, say so and who \
                              could. Then end your turn.\n\n\
-                             The question:\n\n%s"
-                            me id (Handle.to_string v.task.owner) (Handle.to_string asker) cwd id
-                            (Host_text.code_block question);
+                             The question:\n\n"
+                            me id (Handle.to_string v.task.owner) (Handle.to_string asker) cwd id)
+                          question;
                         acks;
                         close = false;
                       }))
@@ -298,12 +309,18 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       | Some s ->
           let restart =
             if fresh then
-              (t.agents ()).protocol task
-              ^ Printf.sprintf
-                  "\n\nYour task: %s (%s). You are taking over from an earlier session that was lost: read the task's \
-                   log, especially the latest handoff, then continue."
-                  v.task.title (Id.to_string task)
-            else "[coalesce] The agent host restarted; this session was reattached."
+              Shown.concat Shown.empty
+                [
+                  Shown.literal ((t.agents ()).protocol task);
+                  Shown.literal "\n\nYour task: ";
+                  Shown.inline v.task.title;
+                  Shown.literal
+                    (Printf.sprintf
+                       " (%s). You are taking over from an earlier session that was lost: read the task's log, \
+                        especially the latest handoff, then continue."
+                       (Id.to_string task));
+                ]
+            else Shown.literal "[coalesce] The agent host restarted; this session was reattached."
           in
           (* Its own question still waiting on someone else: the reply will
              resume it. *)
@@ -314,10 +331,11 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           let in_turn = (not fresh) && Runner.stale_turn t.runner task <> None in
           (match prompt with
           | Some p when feedback <> None && not fresh -> Runner.enqueue s { text = p; acks; close = false }
-          | Some p -> Runner.enqueue s { text = restart ^ "\n\n" ^ p; acks; close = false }
+          | Some p -> Runner.enqueue s { text = Shown.concat (Shown.literal "\n\n") [ restart; p ]; acks; close = false }
           | None when in_turn -> Runner.ack t.runner acks
           | None when fresh || not waiting ->
-              Runner.enqueue s { text = restart ^ (if fresh then "" else " Continue where you left off."); acks; close = false }
+              Runner.enqueue s
+                { text = Shown.( ^ ) restart (Shown.literal (if fresh then "" else " Continue where you left off.")); acks; close = false }
           | None -> Runner.ack t.runner acks);
           Some s)
 
@@ -330,8 +348,12 @@ let stop_session t s ~reason ~acks =
   Runner.enqueue s
     {
       text =
-        Printf.sprintf "[coalesce] %s. Stop working on it: post a short handoff on %s, then end your turn." reason
-          (Id.to_string s.task);
+        Shown.concat Shown.empty
+          [
+            Shown.literal "[coalesce] ";
+            Shown.inline reason;
+            Shown.literal (Printf.sprintf ". Stop working on it: post a short handoff on %s, then end your turn." (Id.to_string s.task));
+          ];
       acks;
       close = true;
     }

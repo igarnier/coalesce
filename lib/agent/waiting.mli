@@ -12,10 +12,10 @@ type t
 val create : unit -> t
 
 (** Feedback for the task's agent, added to what already waits. *)
-val add : t -> Id.t -> string -> unit
+val add : t -> Id.t -> Shown.t -> unit
 
 (** What waits for the task's session, taken (given to it). *)
-val take : t -> Id.t -> string option
+val take : t -> Id.t -> Shown.t option
 
 (** The tasks with feedback waiting. *)
 val waiting : t -> Id.t list

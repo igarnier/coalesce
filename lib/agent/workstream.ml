@@ -16,7 +16,7 @@ type t = {
   forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   views : unit -> Task_view.t Id.Map.t;
-  feedback : Task_view.t -> string -> unit;  (** for the task's agent, which is resumed with it *)
+  feedback : Task_view.t -> Coalesce_core.Shown.t -> unit;  (** for the task's agent, which is resumed with it *)
   log : string -> unit;
 }
 

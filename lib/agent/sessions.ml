@@ -4,7 +4,7 @@
 
 open Coalesce_core
 
-type item = { text : string; acks : string list; close : bool }
+type item = { text : Shown.t; acks : string list; close : bool }
 
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
