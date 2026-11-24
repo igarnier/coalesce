@@ -344,6 +344,9 @@ module Context : sig
     timeline_earlier : string option;
         (** when items come before those given: the cursor to ask for the
             page before them ([before]) *)
+    timeline_pinned : Timeline.item list;
+        (** with [pinned]: the latest handoff, the latest decision and the
+            open question's entry, when older than the page *)
     artifacts : (string * string option) list;  (** path, inlined content *)
   }
 

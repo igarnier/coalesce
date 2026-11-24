@@ -962,6 +962,9 @@ module Context = struct
     timeline_earlier : string option;
         (** when items come before those given: the cursor to ask for the
             page before them ([before]) *)
+    timeline_pinned : Timeline.item list;
+        (** with [pinned]: the latest handoff, the latest decision and the
+            open question's entry, when older than the page *)
     artifacts : (string * string option) list;  (** path, inlined content *)
   }
 
@@ -978,6 +981,7 @@ module Context = struct
           "timeline" @: list Timeline.to_json c.timeline;
           "timeline_total" @: int c.timeline_total;
           opt "timeline_earlier" string c.timeline_earlier;
+          nonempty "timeline_pinned" Timeline.to_json c.timeline_pinned;
           "artifacts"
           @: list (fun (path, content) -> obj [ "path" @: string path; opt "content" string content ]) c.artifacts;
         ]
@@ -996,6 +1000,7 @@ module Context = struct
           (match J.member "timeline" j with Some (`List l) -> List.length l | _ -> 0)
           j;
       timeline_earlier = J.opt_field "timeline_earlier" J.get_string j;
+      timeline_pinned = (match J.member "timeline_pinned" j with Some t -> Timeline.list_of_json t | None -> []);
       artifacts =
         J.list_field "artifacts"
           (fun a -> (J.req "path" J.get_string a, J.opt_field "content" J.get_string a))

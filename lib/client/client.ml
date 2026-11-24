@@ -263,12 +263,17 @@ let dep_add t p ~dependent ~prereq =
 let dep_rm t p ~dependent ~prereq =
   call t `DELETE [ "projects"; p; "tasks"; id_s dependent; "deps"; id_s prereq ] Write_result.of_json
 
-let page_query ?limit ?before () =
-  Option.to_list (Option.map (fun n -> ("limit", string_of_int n)) limit) @ Option.to_list (Option.map (fun c -> ("before", c)) before)
+let page_query ?limit ?max_bytes ?before () =
+  Option.to_list (Option.map (fun n -> ("limit", string_of_int n)) limit)
+  @ Option.to_list (Option.map (fun n -> ("max_bytes", string_of_int n)) max_bytes)
+  @ Option.to_list (Option.map (fun c -> ("before", c)) before)
 
-let context ?(inline = false) ?limit ?before t p id =
+let context ?(inline = false) ?limit ?max_bytes ?before ?(pinned = false) t p id =
   call t `GET [ "projects"; p; "tasks"; id_s id; "context" ]
-    ~query:((if inline then [ ("inline", "true") ] else []) @ page_query ?limit ?before ())
+    ~query:
+      ((if inline then [ ("inline", "true") ] else [])
+      @ (if pinned then [ ("pinned", "true") ] else [])
+      @ page_query ?limit ?max_bytes ?before ())
     Context.of_json
 
 let timeline ?limit ?before t p id =

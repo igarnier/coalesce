@@ -147,6 +147,17 @@ let task_line cfg (v : Task_view.t) =
 (** The context bundle (SPEC §5.3) as markdown, for the agent: titles and
     one-line values escaped, bodies framed (Shown), so that no text of the
     board passes for the bundle's own (an entry's header, the host's mark). *)
+(* The agents' bundle, bounded (j8kjmqq1, SPEC §5.3): an agent's context
+   window is not to be filled by what another agent (or itself) wrote.
+   Each section has its rule, and says what it leaves out. *)
+let bundle_log_items = 100
+let bundle_log_bytes = 192 * 1024
+let bundle_ancestor_bytes = 64 * 1024
+let bundle_ancestor_titles = 20
+let bundle_list_lines = 50
+let bundle_artifact_bytes = 64 * 1024
+let bundle_artifact_names = 100
+
 let render_context cfg (c : Context.t) =
   let task_line = task_line cfg in
   let parts = ref [] in
@@ -169,46 +180,87 @@ let render_context cfg (c : Context.t) =
   Option.iter (fun a -> add (l "\n## Acceptance criteria\n\n"); add (S.framed a); add (l "\n")) t.acceptance;
   if c.ancestors <> [] then begin
     add (l "\n## Enclosing tasks, from the root\n");
+    (* The nearest ones count: titles of at most the nearest 20, and their
+       descriptions, nearest first, within 64 KiB. *)
+    let nearest_first = List.rev c.ancestors in
+    let shown = List.filteri (fun k _ -> k < bundle_ancestor_titles) nearest_first in
+    let hidden = List.length nearest_first - List.length shown in
+    if hidden > 0 then
+      add (l (Printf.sprintf "\n(%d more enclosing tasks, up to the root, not shown.)\n" hidden));
+    let budget = ref bundle_ancestor_bytes in
+    let with_desc =
+      List.map
+        (fun (v : Task_view.t) ->
+          let n = String.length v.task.description in
+          if n <= !budget then (budget := !budget - n; (v, true)) else (v, false))
+        shown
+    in
     List.iter
-      (fun (v : Task_view.t) ->
+      (fun ((v : Task_view.t), desc) ->
         add (l "\n### "); add (i v.task.title); add (l (Printf.sprintf " (%s)\n\n" (id v.task.id)));
-        add (S.framed v.task.description); add (l "\n"))
-      c.ancestors
+        if desc then (add (S.framed v.task.description); add (l "\n"))
+        else add (l "(Description not shown: read it with context on this task.)\n"))
+      (List.rev with_desc)
   end;
-  let section title ls =
+  (* The first 50 lines of each list, and how many more. *)
+  let section title ?(more = "") ls =
     if ls <> [] then begin
       add (l (Printf.sprintf "\n## %s\n\n" title));
-      List.iter (fun v -> add (task_line v); add (l "\n")) ls
+      List.iteri (fun k v -> if k < bundle_list_lines then (add (task_line v); add (l "\n"))) ls;
+      let n = List.length ls - bundle_list_lines in
+      if n > 0 then add (l (Printf.sprintf "(%d more not shown%s.)\n" n more))
     end
   in
   section "Prerequisites" c.prerequisites;
   section "Dependents" c.dependents;
-  section "Subtasks" c.children;
-  if c.timeline <> [] then begin
+  section "Subtasks" ~more:(Printf.sprintf ": list them with list, under=%s" (id t.id)) c.children;
+  let item = function
+    | Timeline.Entry (e : Entry.t) ->
+        add
+          (l
+             (Printf.sprintf "\n--- %s %s (%s)\n" (Timestamp.to_string e.at) (Entry.author_shown e)
+                (Entry.kind_to_string e.kind)));
+        add (S.framed e.body); add (l "\n");
+        if e.choices <> [] then begin
+          add (l "Choices: "); add (S.concat (l " | ") (List.map i e.choices)); add (l "\n")
+        end
+    | Timeline.Revision r ->
+        add (l (Printf.sprintf "\n--- %s " (Timestamp.to_string r.at))); add (i r.actor); add (l ": "); add (i r.summary); add (l "\n")
+  in
+  if c.timeline <> [] || c.timeline_pinned <> [] then begin
     add (l "\n## Log\n");
-    List.iter
-      (function
-        | Timeline.Entry (e : Entry.t) ->
-            add
-              (l
-                 (Printf.sprintf "\n--- %s %s (%s)\n" (Timestamp.to_string e.at) (Entry.author_shown e)
-                    (Entry.kind_to_string e.kind)));
-            add (S.framed e.body); add (l "\n");
-            if e.choices <> [] then begin
-              add (l "Choices: "); add (S.concat (l " | ") (List.map i e.choices)); add (l "\n")
-            end
-        | Timeline.Revision r ->
-            add (l (Printf.sprintf "\n--- %s " (Timestamp.to_string r.at))); add (i r.actor); add (l ": "); add (i r.summary); add (l "\n"))
-      c.timeline
+    (* Older than the page, kept whatever their age: the latest handoff, the
+       latest decision, the open question. *)
+    if c.timeline_pinned <> [] then begin
+      add (l "\n(Older entries kept for their weight: the latest handoff, the latest decision, the open question.)\n");
+      List.iter item c.timeline_pinned
+    end;
+    (match c.timeline_earlier with
+    | Some cursor ->
+        let shown = List.length c.timeline in
+        add
+          (l
+             (Printf.sprintf "\n(%d earlier items not shown, of %d: call context with before=%s to read the page before.)\n"
+                (c.timeline_total - shown) c.timeline_total cursor))
+    | None -> ());
+    List.iter item c.timeline
   end;
   if c.artifacts <> [] then begin
     add (l "\n## Artifacts\n");
-    List.iter
-      (fun (path, content) ->
-        match content with
-        | None -> add (l "\n- "); add (i path); add (l "\n")
-        | Some s -> add (l "\n### "); add (i path); add (l "\n\n"); add (S.framed (Text.normalize_body s)); add (l "\n"))
-      c.artifacts
+    (* Text ones inlined within 64 KiB, in order; the others, and past 100,
+       by name or counted. *)
+    let budget = ref bundle_artifact_bytes in
+    List.iteri
+      (fun k (path, content) ->
+        if k < bundle_artifact_names then
+          match content with
+          | Some s when String.length s <= !budget ->
+              budget := !budget - String.length s;
+              add (l "\n### "); add (i path); add (l "\n\n"); add (S.framed (Text.normalize_body s)); add (l "\n")
+          | _ -> add (l "\n- "); add (i path); add (l "\n"))
+      c.artifacts;
+    let n = List.length c.artifacts - bundle_artifact_names in
+    if n > 0 then add (l (Printf.sprintf "\n(%d more files not shown: list them with list_artifacts.)\n" n))
   end;
   S.concat S.empty (List.rev !parts)
 
@@ -349,12 +401,18 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
   let p = cfg.project in
   let context_tool =
     tool "context" ~access:(Read)
-      "Everything about a task: description, acceptance criteria, enclosing tasks, prerequisites, subtasks, the whole \
-       log (including handoffs and answers) and the artifacts. Read it before working on a task."
-      [ task_prop ]
+      "Everything about a task: description, acceptance criteria, enclosing tasks, prerequisites, subtasks, its log \
+       (the latest entries, and the latest handoff, decision and open question whatever their age) and the artifacts. \
+       Read it before working on a task. What it leaves out it says, with how to read it: before pages back through \
+       the log."
+      [ task_prop; ("before", prop "A cursor the log gave (\"earlier items not shown\"): the page before it") ]
       (fun args ->
         let t = task_arg cfg args "task" in
-        Mcp.ok (render_context cfg (api "context" (C.context ~inline:true cfg.client p t))))
+        Mcp.ok
+          (render_context cfg
+             (api "context"
+                (C.context ~inline:true ~limit:bundle_log_items ~max_bytes:bundle_log_bytes ~pinned:true
+                   ?before:(str_opt args "before") cfg.client p t))))
   in
   let post_tool =
     tool "post" ~access:(Writes (target_arg cfg "task"))

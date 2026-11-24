@@ -159,6 +159,49 @@ let create c ?parent ?owner title =
 (* The tools added with the operation list (24k5vpe0): move, cancel,
    release, the rest of edit, remove_artifact, the project's log. And the
    surface: each Via names an offered operation, each Withheld a reason. *)
+(* The agents' bundle bounded (j8kjmqq1): the log's latest 100 items, the
+   latest handoff, decision and open question kept whatever their age, an
+   omission line with the cursor to page back; a byte cap; a list cut at
+   50 with its count. *)
+let test_bundle_bounds () =
+  with_server @@ fun ~admin ~bob:bob_c ->
+  let a = create admin "Long work" ~owner:bob in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some a; on_event = ignore } in
+  let server = Tools.server cfg in
+  let context args =
+    let r = (List.find (fun (t : Mcp.tool) -> t.name = "context") (Mcp.tools server)).call (Yojson.Safe.from_string args) in
+    if r.is_error then Alcotest.failf "context: %s" r.text;
+    r.text
+  in
+  let post kind body = ignore (ok (C.post admin "demo" (Entry.Task a) kind body)) in
+  post Handoff "the old handoff";
+  post Decision "the old decision";
+  ignore (ok (C.post admin "demo" (Entry.Task a) Question "@bob the old question?"));
+  for k = 1 to 150 do post Note (Printf.sprintf "note-%03d" k) done;
+  let t = context "{}" in
+  Alcotest.(check bool) "the latest note" true (contains t "note-150");
+  Alcotest.(check bool) "the 100th from the end" true (contains t "note-051");
+  Alcotest.(check bool) "older: left out" false (contains t "note-050");
+  List.iter (fun s -> Alcotest.(check bool) ("kept: " ^ s) true (contains t s)) [ "the old handoff"; "the old decision"; "the old question?" ];
+  Alcotest.(check bool) "the omission said" true (contains t "earlier items not shown");
+  (* Paging back with the cursor it gave. *)
+  let cursor =
+    let marker = "before=" in
+    let i = Option.get (let rec find i = if i + 7 > String.length t then None else if String.sub t i 7 = marker then Some i else find (i + 1) in find 0) in
+    let j = String.index_from t (i + 7) ' ' in
+    String.sub t (i + 7) (j - i - 7)
+  in
+  let back = context (Printf.sprintf {|{"before":%S}|} cursor) in
+  Alcotest.(check bool) "the page before" true (contains back "note-050" && contains back "note-001" && not (contains back "note-051"));
+  (* The byte cap: four entries of 60 KiB, at most 192 KiB of the log. *)
+  let b = create admin "Big entries" ~owner:bob in
+  for k = 1 to 4 do ignore (ok (C.post admin "demo" (Entry.Task b) Note (Printf.sprintf "big-%d %s" k (String.make (60 * 1024) 'x')))) done;
+  let tb = context (Printf.sprintf {|{"task":"%s"}|} (Id.to_string b)) in
+  Alcotest.(check bool) "the latest three, not the first" true (contains tb "big-4" && contains tb "big-2" && not (contains tb "big-1 "));
+  (* A list cut at 50, with its count. *)
+  for k = 1 to 55 do ignore (create admin (Printf.sprintf "sub %d" k) ~parent:b) done;
+  Alcotest.(check bool) "five more, said" true (contains (context (Printf.sprintf {|{"task":"%s"}|} (Id.to_string b))) "(5 more not shown")
+
 (* The wrapper's guarantees, from the surface (w32dh5ga): every tool that
    writes in the scope, given a task outside it, is refused before its
    body runs, and changes nothing; a visit offers the reads and its own
@@ -528,5 +571,6 @@ let () =
           Alcotest.test_case "toolset and scope" `Quick test_tools;
           Alcotest.test_case "move, cancel, release, edit, artifacts, the project log" `Quick test_more_tools;
           Alcotest.test_case "the wrapper: access, visits, reads" `Quick test_tool_access;
+          Alcotest.test_case "the bundle bounded" `Quick test_bundle_bounds;
         ] );
     ]

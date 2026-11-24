@@ -450,6 +450,26 @@ principal up to speed on a task. It contains:
 5. The full timeline (§5.1).
 6. The list of artifacts. Text artifacts under a size threshold are inlined, if requested.
 
+**The agents' bundle is bounded** (j8kjmqq1): what the `context` tool gives
+an agent session, its own, a review's or an answer's alike, so that what
+one agent writes cannot fill another's context window (or its own, after a
+resume). Each section has its rule, and says what it leaves out, with how
+to read it (the program's own words, with numbers and a cursor):
+- the task's own description and acceptance, in full (64 KiB each at most);
+- the enclosing tasks: the nearest 20 by title, the rest counted; their
+  descriptions, nearest first, within 64 KiB, the others "not shown";
+- prerequisites, dependents and subtasks: the first 50 of each, the rest
+  counted (subtasks: list them with `list`);
+- the log: its latest 100 items within 192 KiB of text (one item always),
+  and, kept whatever their age when older, the latest handoff, the latest
+  decision and the open question's entry; then "N earlier items not shown,
+  of M: call context with before=<cursor>". The tool's `before` pages back
+  (a read, for every kind of session);
+- the artifacts: text ones inlined within 64 KiB in all, the others by
+  name, at most 100 named, the rest counted.
+The whole stays near half a megabyte at most. The CLI's `task context`
+keeps the whole log (it is for a person, through `Shown`).
+
 ---
 
 ## 6. Events and notifications
@@ -1571,7 +1591,8 @@ instruction to work on it; questions and answers go through the board
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
   | A request's body | server, before anything is parsed | 16 MiB (an artifact of 10 MiB, sent as raw bytes, with margin): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Http_server.max_body` |
   | A lease's holder and host (kept in memory, shown with presence) | server | 256 bytes each | |
-  | A task's entries (their number) | board | none: the web shows the latest 300 (§10.2); the agents' context bundle and paging in the API: j8kjmqq1 | `Task_page.shown_at_first` |
+  | A task's entries (their number) | board | none; the API pages them (`limit`, `before`, §9.2); the web shows the latest 300 (§10.2) | `Task_page.shown_at_first` |
+  | The agents' context bundle | host (the tools) | its sections bounded (§5.3): the log's latest 100 items within 192 KiB, kept handoff, decision and question; 20 enclosing titles, their descriptions within 64 KiB; 50 lines a list; inlined artifacts within 64 KiB, 100 named | `Tools.bundle_*` |
   | Watchers; mentions in a body | board | the project's members: a mention of anyone else notifies no one, and each member is notified once per entry |  |
 
 #### Sandboxes
