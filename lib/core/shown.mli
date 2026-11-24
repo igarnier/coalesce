@@ -8,7 +8,12 @@
     - control characters: C0 (in {!block}, newline and tab kept), DEL, C1;
     - line breaks other than newline: carriage return, vertical tab, form
       feed, U+0085, U+2028, U+2029;
-    - every Default_Ignorable_Code_Point (Unicode's property): bidi
+    - the invisible format characters that are not default-ignorable: the
+      interlinear annotation controls U+FFF9–FFFB (made to carry text not
+      shown inline) and the Egyptian hieroglyph format controls
+      U+13430–1343F; the visible format characters (the Arabic number
+      signs) stay;
+    - every Default_Ignorable_Code_Point (Unicode 15.1's property): bidi
       controls, zero-width characters and joiners, variation selectors,
       Unicode tag characters (U+E0000–E007F, invisible to a person and read
       by a model), and the rest. None is kept: each can hide text from a
@@ -39,5 +44,9 @@ val empty : t
 
 (** Whether a character (a code point) is one {!inline} escapes. *)
 val escaped : Uchar.t -> bool
+
+(** The ranges escaped beyond the controls (Unicode 15.1), for a test to
+    pin: an update of the table is a deliberate edit. *)
+val escaped_ranges : (int * int) list
 
 val to_string : t -> string

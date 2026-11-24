@@ -941,7 +941,13 @@ let test_shown () =
   check "framed" "│ one\n│ --- forged\n│ " (S.to_string (S.framed "one\n--- forged\n"));
   check "framed: no other break steps out" "│ a⟨U+2028⟩--- forged" (S.to_string (S.framed "a\226\128\168--- forged"));
   Alcotest.(check bool) "escaped: tags" true (S.escaped (Uchar.of_int 0xE0041));
-  Alcotest.(check bool) "escaped: not a letter" false (S.escaped (Uchar.of_int 0x05D0))
+  Alcotest.(check bool) "escaped: not a letter" false (S.escaped (Uchar.of_int 0x05D0));
+  check "annotation and hieroglyph format controls" "⟨U+FFF9⟩⟨U+13430⟩" (i "\239\191\185\240\147\144\176");
+  check "a visible format character stays" "\216\128" (i "\216\128");
+  (* The table, pinned (Unicode 15.1): changing it is deliberate. *)
+  Alcotest.(check int) "ranges" 20 (List.length S.escaped_ranges);
+  Alcotest.(check (pair int int)) "the first" (0x00AD, 0x00AD) (List.hd S.escaped_ranges);
+  Alcotest.(check (pair int int)) "the last" (0x13430, 0x1343F) (List.nth S.escaped_ranges 19)
 
 let () =
   Alcotest.run "coalesce.core"

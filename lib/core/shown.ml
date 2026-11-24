@@ -24,14 +24,21 @@ let default_ignorable =
     (0xE0000, 0xE0FFF);
   ]
 
-(* Line breaks other than newline, beyond the controls. *)
+(* Line breaks other than newline, beyond the controls; and the format
+   characters (Cf) that are not default-ignorable yet draw nothing: the
+   interlinear annotation controls (made to carry text not shown inline)
+   and the Egyptian hieroglyph format controls. The visible Cf characters
+   (the Arabic number signs, U+0600–0605, 06DD, 070F, 08E2, 110BD, 110CD)
+   stay. *)
 let breaks = [ (0x2028, 0x2029) ]
+let invisible_format = [ (0xFFF9, 0xFFFB); (0x13430, 0x1343F) ]
+let escaped_ranges = default_ignorable @ breaks @ invisible_format
 
 let in_ranges c = List.exists (fun (lo, hi) -> c >= lo && c <= hi)
 
 let escaped u =
   let c = Uchar.to_int u in
-  c < 0x20 || c = 0x7F || (c >= 0x80 && c <= 0x9F) || in_ranges c default_ignorable || in_ranges c breaks
+  c < 0x20 || c = 0x7F || (c >= 0x80 && c <= 0x9F) || in_ranges c escaped_ranges
 
 let escape ~keep s =
   let b = Buffer.create (String.length s) in
