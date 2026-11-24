@@ -69,7 +69,7 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
   let hello =
     Live.Hello
       (List.filter_map
-         (fun pid -> Option.map (fun s -> { Live.project = pid; revision = (Store.snapshot s).commit }) (Stores.find app.stores pid))
+         (fun pid -> Option.map (fun s -> { Live.project = pid; revision = ((Store.snapshot s).commit :> string) }) (Stores.find app.stores pid))
          projects)
   in
   let unread =

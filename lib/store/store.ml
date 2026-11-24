@@ -105,7 +105,7 @@ let load_snapshot git commit =
           | Error err -> errors := err :: !errors))
     wanted contents;
   match !project with
-  | None -> Error (Printf.sprintf "%s: missing or invalid %s" commit Layout.project_file)
+  | None -> Error (Printf.sprintf "%s: missing or invalid %s" (commit :> string) Layout.project_file)
   | Some project ->
       let state = State.of_tasks !tasks and parse_errors = List.rev !errors in
       Ok
@@ -207,7 +207,7 @@ let install_hook (git : Git.t) ~exe ~branch =
   end;
   if Git.get_config git "core.hooksPath" <> Some "hooks" then Git.set_config git "core.hooksPath" "hooks"
 
-let is_zero_oid s = s <> "" && String.for_all (( = ) '0') s
+let is_zero_oid (s : Git.oid) = String.for_all (( = ) '0') (s :> string)
 
 (** Ref updates [(old, new, ref)] read from a pre-receive hook's input. *)
 let parse_push_input s =
@@ -225,14 +225,17 @@ let parse_push_input s =
 let check_push git ~branch updates =
   let branch_ref = Git.branch_ref branch in
   List.concat_map
-    (fun (old_, new_, ref_name) ->
-      (* git writes these: an oid that is not one never reaches a command. *)
-      if not (Git.is_oid old_ && Git.is_oid new_) then [ Printf.sprintf "%s: not an object id (%S, %S)" ref_name old_ new_ ]
-      else if ref_name <> branch_ref then
+    (fun (old_s, new_s, ref_name) ->
+      (* git writes these: an oid that is not one never reaches a command
+         (the type: only Git.oid makes one, checked). *)
+      match (Git.oid old_s, Git.oid new_s) with
+      | None, _ | _, None -> [ Printf.sprintf "%s: not an object id (%S, %S)" ref_name old_s new_s ]
+      | Some old_, Some new_ ->
+      if ref_name <> branch_ref then
         [ Printf.sprintf "%s: only %s can be pushed to this repository" ref_name branch_ref ]
       else if is_zero_oid new_ then [ Printf.sprintf "%s: the store branch cannot be deleted" ref_name ]
       else if (not (is_zero_oid old_)) && not (Git.is_ancestor git ~ancestor:old_ new_) then
-        [ Printf.sprintf "%s: not a fast-forward of %s; merge or rebase, then push again" ref_name old_ ]
+        [ Printf.sprintf "%s: not a fast-forward of %s; merge or rebase, then push again" ref_name (old_ :> string) ]
       else
         (* The state before the push, loaded once for every rule below
            (None: a first push, or a state that does not load: a push is
@@ -745,7 +748,8 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
   let said_entry = Option.map (Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message) say in
   let prepare (snap : snapshot) =
     let subject = Op.subject op in
-    let etag = Id.Map.find_opt subject snap.etags in
+    (* A request's If-Match is any string: compared, never used as an oid. *)
+    let etag = Option.map (fun (o : Git.oid) -> (o :> string)) (Id.Map.find_opt subject snap.etags) in
     match if_match with
     | Some expected when Some expected <> etag ->
         Error (Precondition_failed { task = subject; expected; actual = etag })

@@ -47,7 +47,9 @@ val parse_push_input : string -> (string * string * string) list
     or done, the host's fields, a subtask under a task with reviewers).
     Within a pre-receive hook, [git] must be created with
     [~quarantine:true] to see the pushed objects. *)
-val check_push : Git.t -> branch:string -> (Git.oid * Git.oid * string) list -> string list
+(** [updates]: git's input to the hook, as given (old, new, ref): each id
+    checked as one before any use. *)
+val check_push : Git.t -> branch:string -> (string * string * string) list -> string list
 
 (** {1 Stores} *)
 
@@ -130,7 +132,7 @@ val retries : unit -> int
     revision, 84jyqfmf §3.3), with the effect a message has on the task's
     open question; checked as a posted entry is. *)
 val apply :
-  t -> ctx:Op.ctx -> ?if_match:Git.oid -> ?say:string -> Op.t -> (revision list * revision option, error) result
+  t -> ctx:Op.ctx -> ?if_match:string -> ?say:string -> Op.t -> (revision list * revision option, error) result
 
 (** Append an entry to a task's or the project's log (SPEC §5.1), checked
     ({!Entry.make}); a question or an answer changes the task's [waiting]

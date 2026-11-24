@@ -9,12 +9,17 @@
     quarantine's, for a pre-receive hook), and in the C locale. A failed
     command raises {!Error}. *)
 
-type oid = string
+(** An object id as git writes one: 40 or 64 lowercase hex digits
+    (rgt4g15b). Private: read as a string freely ([(o :> string)]); made
+    only by {!oid}, which checks it, or by git's own output. So what comes
+    from outside (a push's input, a request) is checked before it reaches
+    a command line, after [--end-of-options] (git 2.30 or later). *)
+type oid = private string
 
-(** An object id as git writes one: 40 or 64 lowercase hex digits. What
-    comes from outside (a push's input) is checked with it before it
-    reaches a command line, after [--end-of-options] (git 2.30 or later). *)
 val is_oid : string -> bool
+
+(** [s] as an oid, if it is one. *)
+val oid : string -> oid option
 
 (** A git command failed: its arguments, exit status and stderr. *)
 exception Error of { args : string list; status : int; stderr : string }

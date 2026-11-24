@@ -38,7 +38,7 @@ let process t (project : Registry.project) (revs : Store.revision list) =
         List.concat
           (List.mapi
              (fun index (e : Event.t) ->
-               let n = Notification.of_event ~project:project.id ~revision:r.commit ~at ~index e in
+               let n = Notification.of_event ~project:project.id ~revision:(r.commit :> string) ~at ~index e in
                Handle.Set.elements e.recipients
                |> List.filter (Registry.is_member t.registry project)
                |> List.map (fun h -> (h, n)))
@@ -47,7 +47,7 @@ let process t (project : Registry.project) (revs : Store.revision list) =
       Notifier.deliver t.notifier pairs;
       Live_hub.publish t.live (Live_hub.revision_event ~project:project.id r);
       List.iter (fun (h, n) -> Live_hub.publish t.live (Live_hub.Notification (h, n))) pairs;
-      Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (r.commit ^ "\n"))
+      Datadir.atomic_write (Datadir.cursor_file t.dd project.id) ((r.commit :> string) ^ "\n"))
     revs;
   if revs <> [] then retire_stale t project
 
@@ -57,10 +57,23 @@ let catch_up t (project : Registry.project) =
   let store = t.open_store ~principals:(Registry.store_principals t.registry project.id) ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
   Stores.add t.stores project.id store;
   let head = (Store.snapshot store).commit in
-  match Datadir.read_file (Datadir.cursor_file t.dd project.id) with
-  | Some c when String.trim c <> head -> process t project (Store.events_since store ~from:(String.trim c))
-  | Some _ -> retire_stale t project
-  | None -> Datadir.atomic_write (Datadir.cursor_file t.dd project.id) (head ^ "\n")
+  let reset () = Datadir.atomic_write (Datadir.cursor_file t.dd project.id) ((head :> string) ^ "\n") in
+  match Option.map String.trim (Datadir.read_file (Datadir.cursor_file t.dd project.id)) with
+  | Some c when c = (head :> string) -> retire_stale t project
+  | Some c -> (
+      (* The file's content checked as an oid before git sees it
+         (rgt4g15b): one that is not is a damaged cursor, said, and
+         started again from the head. *)
+      match Coalesce_store.Git.oid c with
+      | Some from -> process t project (Store.events_since store ~from)
+      | None ->
+          prerr_endline
+            (Printf.sprintf
+               "coalesce: %s: the publication cursor is not an object id: restarted from the head; notifications for \
+                revisions since the last published one may have been skipped"
+               project.id);
+          reset ())
+  | None -> reset ()
 
 let sync_project t (project : Registry.project) =
   match Stores.find t.stores project.id with

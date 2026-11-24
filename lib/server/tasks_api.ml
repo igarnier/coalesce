@@ -15,7 +15,7 @@ open Auth
 (* ---------- Views ---------- *)
 
 let view (snap : Store.snapshot) id =
-  Task_view.of_state snap.state ~etag:(Option.value (Id.Map.find_opt id snap.etags) ~default:"") id
+  Task_view.of_state snap.state ~etag:(match Id.Map.find_opt id snap.etags with Some o -> (o :> string) | None -> "") id
 
 let task_or_404 (snap : Store.snapshot) id =
   if State.mem snap.state id then id else fail (Api_error.not_found ~what:Task ("no such task " ^ Id.to_string id))
@@ -33,7 +33,7 @@ let write_response t project store subject result =
       json
         (Write_result.to_json
            {
-             revision = Option.map (fun (r : Store.revision) -> r.commit) own;
+             revision = Option.map (fun (r : Store.revision) -> (r.commit :> string)) own;
              task = (if State.mem snap.state subject then Some (view snap subject) else None);
            })
 
@@ -42,7 +42,7 @@ let revision_response ?(extra = fun _ -> []) t project result =
   | Error e -> error_response (store_error e)
   | Ok (pending, own) ->
       Publish.process t project (pending @ Option.to_list own);
-      json (J.obj J.(("revision" @: (match own with Some (r : Store.revision) -> string r.commit | None -> `Null)) :: extra own))
+      json (J.obj J.(("revision" @: (match own with Some (r : Store.revision) -> string (r.commit :> string) | None -> `Null)) :: extra own))
 
 let if_match (req : request) =
   Option.map
@@ -96,7 +96,7 @@ let timeline_items store id =
       (fun (l : Git.log_entry) ->
         match Timestamp.of_string l.date with
         | Ok at ->
-            Some ("r:" ^ l.commit, Timeline.Revision { revision = l.commit; at; actor = l.author; op = l.op; summary = l.subject })
+            Some ("r:" ^ (l.commit :> string), Timeline.Revision { revision = (l.commit :> string); at; actor = l.author; op = l.op; summary = l.subject })
         | Error _ -> None)
       (List.rev (Store.task_history store id))
   in

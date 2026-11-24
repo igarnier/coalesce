@@ -36,7 +36,7 @@ let project_info ?(warnings = false) t (p : Registry.project) role store : Proje
     id = p.id;
     name = p.name;
     role;
-    revision = Some snap.commit;
+    revision = Some (snap.commit :> string);
     problems = Store.problems snap;
     warnings;
     repository =
@@ -182,6 +182,6 @@ let handle_collection t (req : request) (caller : Caller.t) =
       in
       Stores.add t.stores pid store;
       or_fail (Registry.create_project t.registry project);
-      Datadir.atomic_write (Datadir.cursor_file t.dd pid) ((Store.snapshot store).commit ^ "\n");
+      Datadir.atomic_write (Datadir.cursor_file t.dd pid) (((Store.snapshot store).commit :> string) ^ "\n");
       json ~status:201 (J.obj J.[ "id" @: string pid; "name" @: string pname; "role" @: Role.to_json Role.Admin ])
   | _ -> error_response (Api_error.not_found "no such endpoint")

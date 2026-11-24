@@ -83,7 +83,7 @@ let test_init () =
   Alcotest.(check string) "project" "demo" snap.project.id;
   Alcotest.(check int) "empty" 0 (State.size snap.state);
   Alcotest.(check (list string)) "no problems" [] (Store.problems snap);
-  Alcotest.(check string) "message" "init: demo" (git_out store [ "log"; "-1"; "--format=%s"; head store ])
+  Alcotest.(check string) "message" "init: demo" (git_out store [ "log"; "-1"; "--format=%s"; (head store :> string) ])
 
 let test_ops_and_reload () =
   with_store @@ fun store ->
@@ -96,17 +96,17 @@ let test_ops_and_reload () =
   let _, r = apply store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
   Alcotest.(check (list string)) "complete events" [ "prereq_done"; "task_ready" ] (names r);
   (* One commit per operation. *)
-  Alcotest.(check string) "commit count" "6" (git_out store [ "rev-list"; "--count"; head store ]);
-  Alcotest.(check string) "author" "ilias" (git_out store [ "log"; "-1"; "--format=%an"; head store ]);
+  Alcotest.(check string) "commit count" "6" (git_out store [ "rev-list"; "--count"; (head store :> string) ]);
+  Alcotest.(check string) "author" "ilias" (git_out store [ "log"; "-1"; "--format=%an"; (head store :> string) ]);
   Alcotest.(check string) "trailer" "complete"
-    (git_out store [ "log"; "-1"; "--format=%(trailers:key=Coalesce-Op,valueonly)"; head store ]);
+    (git_out store [ "log"; "-1"; "--format=%(trailers:key=Coalesce-Op,valueonly)"; (head store :> string) ]);
   (* Files on disk are the canonical printing; etags are their blobs. *)
   let snap = Store.snapshot store in
   let a = State.get snap.state (id "aaaaaaaa") in
   Alcotest.(check (option string)) "file content" (Some (Task_file.print a))
     (Git.show (store_git store) (head store) (Layout.task_file a.id));
-  Alcotest.(check string) "etag" (git_out store [ "rev-parse"; head store ^ ":" ^ Layout.task_file a.id ])
-    (Id.Map.find a.id snap.etags);
+  Alcotest.(check string) "etag" (git_out store [ "rev-parse"; (head store :> string) ^ ":" ^ Layout.task_file a.id ])
+    ((Id.Map.find a.id snap.etags) :> string);
   (* A fresh load from git gives the same state. *)
   let reloaded = reopen store in
   let s1 = (Store.snapshot store).state and s2 = (Store.snapshot reloaded).state in
@@ -114,7 +114,7 @@ let test_ops_and_reload () =
   Id.Map.iter
     (fun i t -> Alcotest.(check bool) ("same " ^ Id.to_string i) true (Task.equal t (State.get s2 i)))
     (State.tasks s1);
-  Alcotest.(check bool) "same etags" true (Id.Map.equal String.equal snap.etags (Store.snapshot reloaded).etags);
+  Alcotest.(check bool) "same etags" true (Id.Map.equal (fun (a : Git.oid) b -> a = b) snap.etags (Store.snapshot reloaded).etags);
   (* Events recomputed from git after a "restart" match. *)
   let revs = Store.events_since reloaded ~from:c0 in
   Alcotest.(check int) "revisions since init" 5 (List.length revs);
@@ -127,16 +127,16 @@ let test_noop_and_errors () =
   let c = head store in
   let _, r = apply store (Op.Assign { task = id "aaaaaaaa"; owner = ilias; steal = false }) in
   Alcotest.(check bool) "noop: no revision" true (r = None);
-  Alcotest.(check string) "noop: no commit" c (head store);
+  Alcotest.(check string) "noop: no commit" (c :> string) ((head store) :> string);
   (match Store.apply store ~ctx:(ctx ()) (Op.Start (id "zzzzzzzz")) with
   | Error (Op_error (Op.Not_found _)) -> ()
   | _ -> Alcotest.fail "expected Not_found");
   (match Store.apply store ~ctx:(ctx ()) ~if_match:"deadbeef" (Op.Start (id "aaaaaaaa")) with
   | Error (Precondition_failed _) -> ()
   | _ -> Alcotest.fail "expected Precondition_failed");
-  Alcotest.(check string) "errors: no commit" c (head store);
+  Alcotest.(check string) "errors: no commit" (c :> string) ((head store) :> string);
   let etag = Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags in
-  let _ = apply ~if_match:etag store (Op.Start (id "aaaaaaaa")) in
+  let _ = apply ~if_match:(etag :> string) store (Op.Start (id "aaaaaaaa")) in
   Alcotest.(check bool) "etag changed" true (etag <> Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags)
 
 let test_entries_and_artifacts () =
@@ -220,7 +220,7 @@ let test_external_changes () =
   let revs = Store.sync store in
   Alcotest.(check int) "one revision" 1 (List.length revs);
   let r = List.hd revs in
-  Alcotest.(check string) "commit" c r.commit;
+  Alcotest.(check string) "commit" (c :> string) (r.commit :> string);
   Alcotest.(check (option string)) "actor" (Some "bob") (Option.map Handle.to_string r.actor);
   (* ilias owns B: notified, since bob made the change. *)
   Alcotest.(check (list string)) "events" [ "prereq_done"; "task_done"; "task_ready" ] (names (Some r));
@@ -283,7 +283,7 @@ let contains ~sub s =
   let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
   go 0
 
-let branch_head store = Git.rev_parse (store_git store) "refs/heads/coalesce"
+let branch_head store = Option.map (fun (o : Git.oid) -> (o :> string)) (Git.rev_parse (store_git store) "refs/heads/coalesce")
 
 (* [result] is a rejected push whose output mentions each of [expect]. *)
 let rejected store what ~expect result =
@@ -319,7 +319,7 @@ let test_waiting_entry () =
   let repo = clone store in
   (* A file written before waiting_entry: read with its question's. *)
   let c = commit_on repo ~parent:(head store) [ (file, Some without_entry) ] in
-  (match push repo store c with Ok () -> () | Error e -> Alcotest.failf "an old file refused: %s" e);
+  (match push repo store (c :> string) with Ok () -> () | Error e -> Alcotest.failf "an old file refused: %s" e);
   let _ = Store.sync store in
   Alcotest.(check string) "resolved to its question" (Entry.Key.to_string question) (Entry.Key.to_string (waiting_entry ()));
   (* Naming an entry that is not its question: refused. *)
@@ -330,7 +330,7 @@ let test_waiting_entry () =
          (String.split_on_char '\n' printed))
   in
   let c = commit_on repo ~parent:(head store) [ (file, Some naming_note) ] in
-  rejected store "a waiting naming a note" ~expect:[ "is no question of this task" ] (push repo store c);
+  rejected store "a waiting naming a note" ~expect:[ "is no question of this task" ] (push repo store (c :> string));
   (* Naming an older question of the same asker, with the current since:
      refused (the key holds its own time). *)
   let _ = ok (Store.post store ~actor:ilias ~now:(Timestamp.of_string_exn "2026-11-11T12:00:05Z") target Question "@bob and the door?") in
@@ -346,7 +346,7 @@ let test_waiting_entry () =
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let c = commit_on repo ~parent:(head store) [ (file, Some naming_old) ] in
-  rejected store "a waiting naming an older question" ~expect:[ "at its time" ] (push repo store c)
+  rejected store "a waiting naming an older question" ~expect:[ "at its time" ] (push repo store (c :> string))
 
 (* How much one write may hold (hyvyfy85), by the API and by a push. *)
 let test_sizes () =
@@ -372,12 +372,12 @@ let test_sizes () =
   let file = Layout.task_file (id "aaaaaaaa") in
   let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
   let c = commit_on repo ~parent:(head store) [ (file, Some (Task_file.print { a with labels = Task.String_set.of_list (List.init 33 (Printf.sprintf "l%d")) })) ] in
-  rejected store "33 labels, pushed" ~expect:[ "labels: more than 32" ] (push repo store c);
+  rejected store "33 labels, pushed" ~expect:[ "labels: more than 32" ] (push repo store (c :> string));
   let long = Entry.stored ~author:ilias ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false (String.make (64 * 1024 + 1) 'x') in
   let c = commit_on repo ~parent:(head store) [ (Layout.entries_dir target ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print long)) ] in
-  rejected store "a long entry, pushed" ~expect:[ "the entry: longer than 64 KiB" ] (push repo store c);
+  rejected store "a long entry, pushed" ~expect:[ "the entry: longer than 64 KiB" ] (push repo store (c :> string));
   let c = commit_on repo ~parent:(head store) [ (Layout.artifacts_dir target ^ "/big", Some (String.make (10 * 1024 * 1024 + 1) 'x')) ] in
-  rejected store "a large artifact, pushed" ~expect:[ "the artifact: longer than 10 MiB" ] (push repo store c)
+  rejected store "a large artifact, pushed" ~expect:[ "the artifact: longer than 10 MiB" ] (push repo store (c :> string))
 
 (* The index (ydc9why4): entries NUL-terminated, so an odd name is one
    entry, exactly; a path with a NUL or a newline never becomes one. *)
@@ -402,70 +402,70 @@ let test_push_hook () =
   let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
   (* A malformed task file. *)
   let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some "+++\ntitle = \"broken\"\n+++\n") ] in
-  rejected store "malformed" ~expect:[ file "aaaaaaaa" ] (push repo store c);
+  rejected store "malformed" ~expect:[ file "aaaaaaaa" ] (push repo store (c :> string));
   (* A malformed entry: the server parses added entries too, so the hook
      does (84jyqfmf §1.8); else the project would go read-only. *)
   let bad_entry = Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md" in
   let c = commit_on repo ~parent:base [ (bad_entry, Some "not an entry\n") ] in
-  rejected store "malformed entry" ~expect:[ "entries" ] (push repo store c);
+  rejected store "malformed entry" ~expect:[ "entries" ] (push repo store (c :> string));
   (* Artifacts as the API takes them (ydc9why4): a name the rule refuses, a
      .gitmodules, a symlink. *)
   let art name = Layout.artifacts_dir (Entry.Task (id "aaaaaaaa")) ^ "/" ^ name in
   let c = commit_on repo ~parent:base [ (art "x\226\128\174.md", Some "x") ] in
-  rejected store "an artifact named with a bidi override" ~expect:[ "a control or invisible character" ] (push repo store c);
+  rejected store "an artifact named with a bidi override" ~expect:[ "a control or invisible character" ] (push repo store (c :> string));
   let c = commit_on repo ~parent:base [ (art ".gitmodules", Some "x") ] in
-  rejected store "an artifact named .gitmodules" ~expect:[ "beginning with .git" ] (push repo store c);
+  rejected store "an artifact named .gitmodules" ~expect:[ "beginning with .git" ] (push repo store (c :> string));
   let symlink =
     let run args = match Git.For_tests.run repo ([ "--git-dir=" ^ (Git.git_dir repo) ] @ args) with 0, out, _ -> String.trim out | _, _, e -> Alcotest.failf "git: %s" e in
     let idx = Filename.temp_file "idx" "" in
     Unix.putenv "GIT_INDEX_FILE" idx;
     Fun.protect ~finally:(fun () -> Unix.putenv "GIT_INDEX_FILE" ""; Sys.remove idx) @@ fun () ->
-    ignore (run [ "read-tree"; base ]);
+    ignore (run [ "read-tree"; (base :> string) ]);
     let blob = Git.hash_object repo "/etc/passwd" in
-    ignore (run [ "update-index"; "--add"; "--cacheinfo"; "120000," ^ blob ^ "," ^ art "link" ]);
-    let tree = run [ "write-tree" ] in
+    ignore (run [ "update-index"; "--add"; "--cacheinfo"; "120000," ^ (blob :> string) ^ "," ^ art "link" ]);
+    let tree = Option.get (Git.oid (run [ "write-tree" ])) in
     let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
     Git.commit_tree repo ~tree ~parent:(Some base) ~author:who ~committer:who ~message:"link\n"
   in
-  rejected store "a symlink" ~expect:[ "the store holds plain files only" ] (push repo store symlink);
+  rejected store "a symlink" ~expect:[ "the store holds plain files only" ] (push repo store (symlink :> string));
   (* A delta (ydc9why4): a symlink already there does not block a later
      push that leaves it alone; one the push brings does. *)
   let after = commit_on repo ~parent:symlink [ (art "plain.md", Some "x") ] in
   Alcotest.(check (list string)) "an entry already there: not refused" []
-    (List.filter (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (symlink, after, "refs/heads/coalesce") ]));
+    (List.filter (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ ((symlink :> string), (after :> string), "refs/heads/coalesce") ]));
   Alcotest.(check bool) "brought by the push: refused" true
-    (List.exists (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (base, after, "refs/heads/coalesce") ]));
+    (List.exists (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ ((base :> string), (after :> string), "refs/heads/coalesce") ]));
   (* The artifact limit (ydc9why4): a push may not change it, and is
      judged by the one before it. *)
   let limited = Project_file.print { (Result.get_ok (Project_file.parse (Option.get (Git.show (store_git store) base Layout.project_file)))) with max_artifacts = Some 1 } in
   let c = commit_on repo ~parent:base [ (Layout.project_file, Some limited) ] in
-  rejected store "the limit changed by a push" ~expect:[ "max_artifacts changes through the API only" ] (push repo store c);
+  rejected store "the limit changed by a push" ~expect:[ "max_artifacts changes through the API only" ] (push repo store (c :> string));
   let c = commit_on repo ~parent:base [ (art "one.md", Some "1"); (art "two.md", Some "2") ] in
   Alcotest.(check bool) "under the default: accepted" true
-    (not (List.exists (fun e -> contains ~sub:"max_artifacts" e) (Store.check_push repo ~branch:"coalesce" [ (base, c, "refs/heads/coalesce") ])));
+    (not (List.exists (fun e -> contains ~sub:"max_artifacts" e) (Store.check_push repo ~branch:"coalesce" [ ((base :> string), (c :> string), "refs/heads/coalesce") ])));
   (* A hook's input whose oids are not oids (git never writes one): refused
      before any command (30d3a4d's review). *)
   Alcotest.(check bool) "an option for an oid: refused" true
     (List.exists (fun e -> contains ~sub:"not an object id" e)
-       (Store.check_push repo ~branch:"coalesce" [ ("--output=/tmp/x", base, "refs/heads/coalesce") ]));
+       (Store.check_push repo ~branch:"coalesce" [ ("--output=/tmp/x", (base :> string), "refs/heads/coalesce") ]));
   (* The host's mark is the server's to set (SPEC §5.1): not by a push. *)
   let marked = Entry.stored ~via_host:true ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false "Says the host." in
   let c = commit_on repo ~parent:base [ (Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print marked)) ] in
-  rejected store "an entry marked via_host" ~expect:[ "via_host is set by the server only" ] (push repo store c);
+  rejected store "an entry marked via_host" ~expect:[ "via_host is set by the server only" ] (push repo store (c :> string));
   (* A dependency cycle: A depends on B, which depends on A. *)
   let cyclic = { a with depends_on = Id.Set.singleton (id "bbbbbbbb") } in
   let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print cyclic)) ] in
-  rejected store "cycle" ~expect:[ "I4 dep_cycle"; "dependency cycle" ] (push repo store c);
+  rejected store "cycle" ~expect:[ "I4 dep_cycle"; "dependency cycle" ] (push repo store (c :> string));
   (* Only the store branch can be pushed. *)
   let done_a = { a with status = Done; closed = Some { at = now; by = bob } } in
   let valid = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print done_a)) ] in
-  rejected store "other branch" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/heads/wip" valid);
-  rejected store "tag" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/tags/v1" valid);
-  Alcotest.(check (option string)) "no tag" None (Git.rev_parse (store_git store) "refs/tags/v1");
+  rejected store "other branch" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/heads/wip" (valid :> string));
+  rejected store "tag" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/tags/v1" (valid :> string));
+  Alcotest.(check (option string)) "no tag" None (Option.map (fun (o : Git.oid) -> (o :> string)) (Git.rev_parse (store_git store) "refs/tags/v1"));
   (* A valid push is accepted: the hook saw the quarantined objects. Its
      events come out of the next sync, as for any external change. *)
-  (match push repo store valid with Ok () -> () | Error e -> Alcotest.failf "valid push rejected:\n%s" e);
-  Alcotest.(check (option string)) "branch moved" (Some valid) (branch_head store);
+  (match push repo store (valid :> string) with Ok () -> () | Error e -> Alcotest.failf "valid push rejected:\n%s" e);
+  Alcotest.(check (option string)) "branch moved" (Some (valid :> string)) (branch_head store);
   (* A write that fails pulls the push first: its revision is carried to
      the next sync, events and all (84jyqfmf §3.4). *)
   (match Store.apply store ~ctx:(ctx ()) (Op.Start (id "zzzzzzzz")) with
@@ -477,7 +477,7 @@ let test_push_hook () =
   (* Pushes must fast-forward, and the branch cannot be deleted. *)
   let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with title = "B'" })) ] in
-  rejected store "forced" ~expect:[ "not a fast-forward" ] (push repo store ~force:true c);
+  rejected store "forced" ~expect:[ "not a fast-forward" ] (push repo store ~force:true (c :> string));
   rejected store "delete" ~expect:[ "cannot be deleted" ] (push repo store "");
   (* The server's own writes do not go through the hook. *)
   let _ = apply store (Op.Start (id "bbbbbbbb")) in
@@ -495,33 +495,33 @@ let test_push_hook () =
     |> Option.get
   in
   let c = commit_on repo ~parent:base [ (entry, Some "+++\nauthor = \"bob\"\n+++\nSaid otherwise.\n") ] in
-  rejected store "entry modified" ~expect:[ "append-only" ] (push repo store c);
+  rejected store "entry modified" ~expect:[ "append-only" ] (push repo store (c :> string));
   let c = commit_on repo ~parent:base [ (entry, None) ] in
-  rejected store "entry deleted" ~expect:[ "append-only" ] (push repo store c);
+  rejected store "entry deleted" ~expect:[ "append-only" ] (push repo store (c :> string));
   (* Its name is its key (m734h6yy): not renamed, and named after its time. *)
   let content = Option.get (Git.show (store_git store) base entry) in
   let renamed = Filename.concat (Filename.dirname entry) "20261112T110000Z-zzzz.md" in
   let c = commit_on repo ~parent:base [ (entry, None); (renamed, Some content) ] in
-  rejected store "entry renamed" ~expect:[ "append-only" ] (push repo store c);
+  rejected store "entry renamed" ~expect:[ "append-only" ] (push repo store (c :> string));
   let misnamed = Layout.entries_dir (Entry.Task (id "bbbbbbbb")) ^ "/20261112T110000Z-c3d5.md" in
   let c =
     commit_on repo ~parent:base [ (misnamed, Some "+++\nauthor = \"bob\"\nat = 2026-11-12T11:00:01Z\nkind = \"note\"\n+++\nLate.\n") ]
   in
-  rejected store "entry named for another time" ~expect:[ "named after the entry's time" ] (push repo store c);
+  rejected store "entry named for another time" ~expect:[ "named after the entry's time" ] (push repo store (c :> string));
   (* I9: in review without reviewers. *)
   let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with status = In_review; round = 1 })) ] in
-  rejected store "in review without reviewers" ~expect:[ "I9 review_state" ] (push repo store c);
+  rejected store "in review without reviewers" ~expect:[ "I9 review_state" ] (push repo store (c :> string));
   (* Reviewers have an operation of their own (admins): not by a push. *)
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with reviewers = Handle.Set.singleton ilias })) ] in
-  rejected store "reviewers by a push" ~expect:[ "through the API only" ] (push repo store c);
+  rejected store "reviewers by a push" ~expect:[ "through the API only" ] (push repo store (c :> string));
   (* An entry that is not valid UTF-8. *)
   let bad = Layout.entries_dir (Entry.Task (id "bbbbbbbb")) ^ "/20261112T110000Z-c3d4.md" in
   let c = commit_on repo ~parent:base [ (bad, Some "+++\nauthor = \"bob\"\nat = 2026-11-12T11:00:00Z\nkind = \"note\"\n+++\nbad \xff byte\n") ] in
-  rejected store "invalid UTF-8 entry" ~expect:[ "not valid UTF-8" ] (push repo store c);
+  rejected store "invalid UTF-8 entry" ~expect:[ "not valid UTF-8" ] (push repo store (c :> string));
   (* A task deleted by a push goes with its entries. *)
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", None); (entry, None) ] in
-  (match push repo store c with Ok () -> () | Error e -> Alcotest.failf "deleting a task with its entries:\n%s" e);
+  (match push repo store (c :> string) with Ok () -> () | Error e -> Alcotest.failf "deleting a task with its entries:\n%s" e);
   (* A task with reviewers is not completed by a push: the review would be
      bypassed. *)
   let _ = create store "cccccccc" "C" ~owner:bob in
@@ -532,21 +532,21 @@ let test_push_hook () =
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let cc = State.get (Store.snapshot store).state (id "cccccccc") in
   let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with status = Done; closed = Some { at = now; by = bob } })) ] in
-  rejected store "done by a push, past its reviewers" ~expect:[ "through the API only" ] (push repo store c);
+  rejected store "done by a push, past its reviewers" ~expect:[ "through the API only" ] (push repo store (c :> string));
   (* Nor by making its reviewer its owner in the same push. *)
   let c =
     commit_on repo ~parent:base
       [ (file "cccccccc", Some (Task_file.print { cc with owner = ilias; status = Done; closed = Some { at = now; by = bob } })) ]
   in
-  rejected store "done, its reviewer made owner" ~expect:[ "through the API only" ] (push repo store c);
+  rejected store "done, its reviewer made owner" ~expect:[ "through the API only" ] (push repo store (c :> string));
   (* The host's fields: not by a push (84jyqfmf §3.1). *)
   let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with fields = Task.String_map.singleton Task.Host.pr "x" })) ] in
-  rejected store "host fields by a push" ~expect:[ "host.* fields" ] (push repo store c);
+  rejected store "host fields by a push" ~expect:[ "host.* fields" ] (push repo store (c :> string));
   (* A subtask of a task with reviewers, created by a push (without them):
      its review would be escaped (a7fbb3f9). *)
   let sub = Task.make ~id:(id "dddddddd") ~title:"Half" ~description:"d" ~owner:bob ~created_at:now ~created_by:bob ~parent:(id "cccccccc") () in
   let c = commit_on repo ~parent:base [ (file "dddddddd", Some (Task_file.print sub)); (file "cccccccc", Some (Task_file.print { cc with status = Open })) ] in
-  rejected store "a subtask by a push" ~expect:[ "a subtask of a task with reviewers" ] (push repo store c);
+  rejected store "a subtask by a push" ~expect:[ "a subtask of a task with reviewers" ] (push repo store (c :> string));
   (* Past the limit before the push (lowered through the store, as the API
      does): two artifacts added to a task allowed one, refused. *)
   let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with max_artifacts = Some 1 })) in
@@ -554,7 +554,7 @@ let test_push_hook () =
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let c = commit_on repo ~parent:(head store) [ (art "one.md", Some "1"); (art "two.md", Some "2") ] in
-  rejected store "past the limit" ~expect:[ "past the project's limit of 1" ] (push repo store c);
+  rejected store "past the limit" ~expect:[ "past the project's limit of 1" ] (push repo store (c :> string));
   let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with max_artifacts = None })) in
   (* Through the API too, an entry must be valid UTF-8. *)
   match Store.post store ~actor:bob ~now (Entry.Task (id "aaaaaaaa")) Note "bad \xff byte" with
@@ -615,7 +615,7 @@ let test_hook_install () =
   Alcotest.(check (option string)) "hooks path" (Some "hooks") (Git.get_config git "core.hooksPath");
   let repo = clone store in
   let c = commit_on repo ~parent:(head store) [ (Layout.project_file, None) ] in
-  rejected store "no project file" ~expect:[ "missing or invalid coalesce.toml" ] (push repo store c)
+  rejected store "no project file" ~expect:[ "missing or invalid coalesce.toml" ] (push repo store (c :> string))
 
 (* Two stores on the same repository writing concurrently: one loses the
    compare-and-swap on the branch and must re-apply its operation (§8.2). *)

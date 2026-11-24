@@ -11,6 +11,15 @@ let is_oid s =
   (String.length s = 40 || String.length s = 64)
   && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
 
+let oid s = if is_oid s then Some s else None
+
+(* An oid from git's own output, checked all the same (coalesce-65): git
+   prints none that is not, but our parsing of its output could go wrong;
+   an oid is hex of 40 or 64 without exception, which is what lets every
+   command line trust one. *)
+let of_git ~cmd s =
+  if is_oid s then s else invalid_arg (Printf.sprintf "git %s: %S is not an object id (its output misread)" cmd s)
+
 exception Error of { args : string list; status : int; stderr : string }
 
 let () =
@@ -89,7 +98,7 @@ let init_bare mgr ~git_dir ~branch =
 
 let rev_parse t rev =
   match call ~ok:[ 0; 1; 128 ] t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; rev ^ "^{commit}" ] with
-  | 0, out -> Some (trim_nl out)
+  | 0, out -> Some (of_git ~cmd:"rev-parse" (trim_nl out))
   | _ -> None
 
 let branch_ref branch = "refs/heads/" ^ branch
@@ -105,7 +114,7 @@ let parse_ls_tree out =
          | Some i -> (
              let path = String.sub rec_ (i + 1) (String.length rec_ - i - 1) in
              match String.split_on_char ' ' (String.sub rec_ 0 i) with
-             | [ mode; "blob"; oid ] -> Some { mode; oid; path }
+             | [ mode; "blob"; oid ] -> Some { mode; oid = of_git ~cmd:"ls-tree" oid; path }
              | _ -> None))
 
 (** Every entry of a commit's tree, whatever its type (blob, commit: a
@@ -139,7 +148,7 @@ let ls_tree_sized ?dir t commit =
              (* "<mode> blob <oid> <size, padded>" *)
              match List.filter (( <> ) "") (String.split_on_char ' ' (String.sub rec_ 0 i)) with
              | [ mode; "blob"; oid; size ] -> (
-                 match int_of_string_opt size with Some n -> Some ({ mode; oid; path }, n) | None -> None)
+                 match int_of_string_opt size with Some n -> Some ({ mode; oid = of_git ~cmd:"ls-tree" oid; path }, n) | None -> None)
              | _ -> None))
 
 (** Contents of many blobs, in one [cat-file --batch] process. *)
@@ -171,7 +180,7 @@ let show t commit path =
   | _ -> None
 
 let hash_object t content =
-  trim_nl (output ~stdin:content t [ "hash-object"; "-w"; "--stdin" ])
+  of_git ~cmd:"hash-object" (trim_nl (output ~stdin:content t [ "hash-object"; "-w"; "--stdin" ]))
 
 (** A tree equal to [base]'s tree with [changes] applied: [Some content]
     writes a file, [None] removes it. Uses a temporary index file. *)
@@ -201,7 +210,7 @@ let write_tree t ~base changes =
           changes
       in
       ignore (output ~env ~stdin:(String.concat "" info) t [ "update-index"; "-z"; "--add"; "--remove"; "--index-info" ]);
-      trim_nl (output ~env t [ "write-tree" ]))
+      of_git ~cmd:"write-tree" (trim_nl (output ~env t [ "write-tree" ])))
 
 type person = { name : string; email : string; date : string }
 
@@ -214,7 +223,7 @@ let commit_tree t ~tree ~parent ~author ~committer ~message =
       ("GIT_COMMITTER_EMAIL", committer.email); ("GIT_COMMITTER_DATE", committer.date);
     ]
   in
-  trim_nl (output ~env ~stdin:message t (([ "commit-tree"; "--no-gpg-sign" ] @ parents) @ [ "--end-of-options"; tree ]))
+  of_git ~cmd:"commit-tree" (trim_nl (output ~env ~stdin:message t (([ "commit-tree"; "--no-gpg-sign" ] @ parents) @ [ "--end-of-options"; tree ])))
 
 (** Move [ref_] from [old] (None: must not exist) to [new_]. *)
 let update_ref t ~ref_ ~old ~new_ =
@@ -241,7 +250,7 @@ let diff_tree t old new_ =
             let change =
               match status.[0] with 'A' -> Added | 'D' -> Deleted | _ -> Modified
             in
-            go ({ change; path; new_oid } :: acc) rest
+            go ({ change; path; new_oid = of_git ~cmd:"diff-tree" new_oid } :: acc) rest
         | _ -> go acc rest)
     | _ :: rest -> go acc rest
     | [] -> List.rev acc
@@ -252,7 +261,7 @@ let diff_tree t old new_ =
 let rev_list t ~from ~to_ =
   let range = match from with None -> [ to_ ] | Some f -> [ f ^ ".." ^ to_ ] in
   output t ([ "rev-list"; "--reverse"; "--first-parent"; "--end-of-options" ] @ range)
-  |> String.split_on_char '\n' |> List.filter (( <> ) "")
+  |> String.split_on_char '\n' |> List.filter (( <> ) "") |> List.map (of_git ~cmd:"rev-list")
 
 let first_parent t commit = rev_parse t (commit ^ "^1")
 
@@ -277,7 +286,7 @@ let log_path t commit path =
          match String.split_on_char '\x1f' (String.trim record) with
          | [ commit; author; date; subject; op ] ->
              let op = String.trim op in
-             Some { commit; author; date; subject; op = (if op = "" then None else Some op) }
+             Some { commit = of_git ~cmd:"log" commit; author; date; subject; op = (if op = "" then None else Some op) }
          | _ -> None)
 
 (** Whether [ancestor] is an ancestor of (or equal to) [commit]. *)

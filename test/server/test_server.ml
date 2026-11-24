@@ -552,7 +552,7 @@ let push_as_bob ~data changes =
   let tree = Git.write_tree repo ~base:(Some parent) changes in
   let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
   let c = Git.commit_tree repo ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"hand edit\n" in
-  match Git.For_tests.run repo [ "--git-dir=" ^ clone; "push"; "--quiet"; store_dir data; c ^ ":refs/heads/coalesce" ] with
+  match Git.For_tests.run repo [ "--git-dir=" ^ clone; "push"; "--quiet"; store_dir data; (c :> string) ^ ":refs/heads/coalesce" ] with
   | 0, _, _ -> Ok c
   | _, _, err -> Error err
 
@@ -582,7 +582,7 @@ let test_push () =
   let notes = ok (C.inbox ~wait:10 admin) in
   Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_done"; "task_ready" ]
     (List.sort compare (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) notes));
-  List.iter (fun (n : V1.Notification.t) -> Alcotest.(check string) "revision" c n.revision) notes;
+  List.iter (fun (n : V1.Notification.t) -> Alcotest.(check string) "revision" (c :> string) n.revision) notes;
   ignore (ok (C.start admin "demo" b))
 
 (* Notification kinds as a type (rgt4g15b): every known kind round-trips
@@ -691,6 +691,21 @@ let test_hook_upgrade () =
       match push_as_bob ~data [ (Layout.project_file, None) ] with
       | Ok _ -> Alcotest.fail "push removing coalesce.toml accepted"
       | Error err -> Alcotest.(check bool) ("rejected: " ^ err) true (contains ~sub:"push rejected" err))
+
+(* A damaged publication cursor (rgt4g15b, oids): its content is checked
+   as an object id before git sees it; one that is not is restarted from
+   the head, and the server starts. *)
+let test_damaged_cursor () =
+  let base = Filename.temp_dir "coalesce-cursor" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  with_server ~data (fun ~sw ~server ~token ~data:_ -> ignore (setup ~sw ~server ~token));
+  let cursor = Filename.concat data "projects/demo/cursor" in
+  Out_channel.with_open_bin cursor (fun oc -> output_string oc "--output=/tmp/x\n");
+  with_server ~data (fun ~sw:_ ~server:_ ~token:_ ~data:_ ->
+      let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(store_dir data) in
+      let head = Option.get (Git.rev_parse git "refs/heads/coalesce") in
+      Alcotest.(check string) "restarted from the head" ((head :> string) ^ "\n") (In_channel.with_open_bin cursor In_channel.input_all))
 
 (* Agent profiles (§9.2, Profiles): created, replaced and deleted by server
    admins, read by anyone; checked; named by agent principals, at creation
@@ -1987,6 +2002,7 @@ let () =
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
           Alcotest.test_case "notification kinds" `Quick test_notification_kinds;
+          Alcotest.test_case "a damaged publication cursor" `Quick test_damaged_cursor;
           Alcotest.test_case "the bundle bounded at the source" `Quick test_bounded_context;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
           Alcotest.test_case "web UI" `Quick test_web_ui;
