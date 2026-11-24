@@ -137,7 +137,7 @@ let rec forever log what f =
 let handle_guarded t (n : Notification.t) =
   Notify.guarded t.notify ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) n
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale_timeout = 1800.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
      taken before anything else, renewed every third of its lifetime, and
@@ -207,6 +207,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   (* Whose rounds a host will push (e576j2md): one, shared by the
      reconciler (which refreshes it each pass) and the sessions. *)
   let push = Push_expected.create client ~project:config.project in
+  let push_waits = Push_wait.create ~delay:push_wait in
   let opening =
     Session_open.create
       {
@@ -626,6 +627,20 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                  up starts no attach. *)
               (fun id -> if not (Sessions.mem t.sessions id) then Starts.start_review_session t.starts id ~acks:[])
               (Sandbox_rules.reviewing ~expects_push:(Push_expected.expects push) ~me:me.handle (views ()));
+            (* Reviews waiting for their round's push (e576j2md): said
+               once a round, after [push_wait], to the owner's sponsor. *)
+            let now = Eio.Time.now clock in
+            Id.Map.iter
+              (fun id (v : Task_view.t) ->
+                if
+                  v.leaf
+                  && Owed.awaiting_verdict ~me:me.handle v
+                  && (not (Owed.pushed v))
+                  && Push_expected.expects push v
+                  && Push_wait.due push_waits ~now id ~round:v.task.round
+                  && Visit_end.say_push_awaited t.visit_end v
+                then Push_wait.told push_waits id ~round:v.task.round)
+              (views ());
             (* Answers it owes without a session yet: the same, and also a
                question that outlived a review, which nothing notifies. (A
                local host has no such loop: it turns a question back when

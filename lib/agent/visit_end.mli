@@ -28,6 +28,13 @@ val given_up : t -> Visits.owed -> bool
     enough), and then given up; [false] if the post failed. *)
 val say_given_up : ?local:bool -> t -> Visits.owed -> bool
 
+(** A review waiting for its round's push (e576j2md): said on the task,
+    to the owner's sponsor (or the owner, without one), in a message marked
+    as this host's and naming the round; [true] once said, now or before
+    (found in the task's log: a restart does not say it again); [false] if
+    the post failed. *)
+val say_push_awaited : t -> Task_view.t -> bool
+
 (** A visit's turn ended, the agent's, with [owed] still owed on [v]: one
     more prompt to give it ([`Prompt], which the turn loop queues: only
     Runner puts anything on a session's queue), or the visit given up and

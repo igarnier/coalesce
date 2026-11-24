@@ -1874,6 +1874,15 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     it never approves code it could not read (if the task is about code
     and neither a branch nor a link gives it, it requests changes saying
     where the code should be).
+  - **A push expected and not made** (an agent's round, in a project with
+    a repository; Ilias on e576j2md: tell and wait): no review starts. Once
+    30 minutes have passed since the reviewer's host first saw the verdict
+    owed (a host started later waits its own 30 minutes), the host says so
+    on the task, once a round: a message marked as its host's, beginning
+    `**Waiting for the push** (round N)`, to the owner's sponsor (who can
+    restart the owner's host, or withdraw and resubmit), or to the owner
+    without one. Found in the task's log, it is not said again, after a
+    restart either. The review starts when the push arrives, however late.
   - Its **review session** (on `review_requested`, or as soon as the
     sandbox runs) is told what to review and how (the task's acceptance
     criteria, the diff against the base branch; not to change the code),

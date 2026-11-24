@@ -91,3 +91,40 @@ let unfinished t (v : Task_view.t) (o : Visits.owed) =
         | Verdict _, Some r when not (Visits.given_up t.visits (Reply r)) -> ignore (say_given_up t (Reply r))
         | _ -> ());
       `End
+
+(* A review waiting for its round's push (e576j2md): said once a round,
+   found said in the task's log (a message marked as this host's, naming
+   the round), so a restart does not say it again. To the owner's
+   sponsor: the owner is an agent whose host should push; if that host is
+   down, or pushes nothing, its sponsor is who can act. *)
+let push_awaited_marker round = Printf.sprintf "**Waiting for the push** (round %d)" round
+
+let say_push_awaited t (v : Task_view.t) =
+  let task = v.task.id and round = v.task.round in
+  let marker = push_awaited_marker round in
+  match Host_ctx.errors t.base "log" (C.entries t.base.client t.base.project (Entry.Task task)) with
+  | None -> false
+  | Some entries ->
+      if
+        List.exists
+          (fun (e : Entry.t) -> Handle.equal e.author t.base.me && e.via_host && String.starts_with ~prefix:marker e.body)
+          entries
+      then true
+      else
+        let owner = v.task.owner in
+        let sponsor =
+          match Host_ctx.errors t.base "principals" (C.principals t.base.client) with
+          | Some ps -> Option.bind (List.find_opt (fun (p : Principal.t) -> Handle.equal p.handle owner) ps) (fun p -> p.sponsor)
+          | None -> None
+        in
+        let who = Handle.to_string (Option.value sponsor ~default:owner) in
+        let id = Id.to_string task in
+        Option.is_some
+          (Host_ctx.errors t.base "note"
+             (C.As_host.post t.base.poster t.base.project (Entry.Task task) Message
+                (Printf.sprintf
+                   "%s: %s reviews this task once this round's work is pushed (branch coalesce/%s), and it \
+                    has not been. The push is %s's agent host's to make. If that host is down, or runs no \
+                    sandboxes, nothing will push it: restart the host, or withdraw the task and submit it \
+                    again. @%s: the review starts as soon as the push arrives."
+                   marker (Handle.to_string t.base.me) id (Handle.to_string owner) who)))

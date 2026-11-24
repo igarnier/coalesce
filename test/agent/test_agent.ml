@@ -304,7 +304,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?profile_interval ?stale_timeout ~sw ~client config stop =
+let run_host ?profile_interval ?stale_timeout ?push_wait ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -312,7 +312,7 @@ let run_host ?profile_interval ?stale_timeout ~sw ~client config stop =
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () -> Eio.Promise.await stop))
 
@@ -2769,6 +2769,64 @@ let test_host_review_unpushed () =
   Alcotest.(check bool) "and never to approve code unread" true (has "Never approve code you could not read");
   Eio.Promise.resolve stopper ()
 
+(* Push_wait (e576j2md): due once its delay has passed since first seen,
+   until told; a new round counts afresh. *)
+let test_push_wait () =
+  let module P = Coalesce_agent.Push_wait in
+  let w = P.create ~delay:10. and a = Id.of_string_exn "aaaaaaaa" in
+  Alcotest.(check bool) "first seen: not due" false (P.due w ~now:100. a ~round:1);
+  Alcotest.(check bool) "before the delay" false (P.due w ~now:105. a ~round:1);
+  Alcotest.(check bool) "after it" true (P.due w ~now:110. a ~round:1);
+  P.told w a ~round:1;
+  Alcotest.(check bool) "told: not again" false (P.due w ~now:200. a ~round:1);
+  Alcotest.(check bool) "a new round: counted afresh" false (P.due w ~now:200. a ~round:2);
+  Alcotest.(check bool) "and due after its delay" true (P.due w ~now:210. a ~round:2)
+
+(* Tell and wait (e576j2md): an agent's round expected to be pushed and
+   not: once the delay has passed, the reviewer's host says so once, to
+   the owner's sponsor; the review starts when the push arrives; nothing
+   is said twice. *)
+let test_host_push_awaited () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = Filename.concat tmp "none.git"; branch = "main" })));
+  let a = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 0.5 };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~push_wait:1. ~sw ~client:rev_c config stop;
+  let said () =
+    List.filter
+      (fun (e : Entry.t) -> Handle.equal e.author rev && e.via_host && contains e.body "**Waiting for the push** (round 1)")
+      (ok (C.entries admin "demo" (Entry.Task a)))
+  in
+  eventually "said, once the delay passed" (fun () -> List.length (said ()) = 1);
+  let e = List.hd (said ()) in
+  Alcotest.(check bool) "to the owner's sponsor" true (contains e.body "@ilias");
+  Alcotest.(check bool) "a message (it notifies)" true (e.kind = Message);
+  Alcotest.(check bool) "no review sandbox while it waits" false (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev") fake.calls);
+  (* The push arrives: the review starts, with nothing said again. *)
+  ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  eventually "reviewed once pushed" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
+  Alcotest.(check int) "said once" 1 (List.length (said ()));
+  Eio.Promise.resolve stopper ()
+
 (* A person's task (e576j2md), its branch pushed by hand, no host's
    export_round: reviewed at once, with that branch checked out. *)
 let test_host_review_hand_pushed () =
@@ -3656,6 +3714,8 @@ let () =
           Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
           Alcotest.test_case "a round no host pushes: reviewed from the task" `Quick test_host_review_unpushed;
           Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
+          Alcotest.test_case "push_wait" `Quick test_push_wait;
+          Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;
           Alcotest.test_case "an answer across a restart" `Quick test_host_answer_restart;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;

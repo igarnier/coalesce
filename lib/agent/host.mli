@@ -64,12 +64,15 @@ exception Agent_exited of string
     exiting): its lease taken and renewed, its sandboxes reconciled (with
     sandboxes), its notifications handled (long-polled, held ones retried),
     its profile followed. [stale_timeout]: how long a turn an earlier run
-    left running is awaited (default 30 minutes). *)
+    left running is awaited (default 30 minutes). [push_wait]: how long a
+    review waits for its round's push before the host says so (default 30
+    minutes, e576j2md). *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
   ?profile_interval:float ->
   ?stale_timeout:float ->
+  ?push_wait:float ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->
