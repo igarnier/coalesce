@@ -1469,6 +1469,32 @@ nothing drives their agents. `--relay` creates them in relay mode. The
 agent host with `--sandboxes` runs the same reconciler itself (*Sessions
 in sandboxes*), and then this command is not needed.
 
+- **Kept volumes** (xjqryv5a): a workstream's sandbox is deleted with its
+  volumes kept, so that its work survives until pushed. The agent host
+  (only it: the standalone `coalesce agent sandboxes` does not look at
+  volumes) collects them after each pass's plan is carried out, on a
+  fresh listing:
+  - only this server's (its label), not in use, and of no task the pass
+    acted on or with a session or a turn;
+  - when its workstream is done and all its work exported (`host.export`
+    a pushed head, nothing under it unexported): what collection costs is
+    what the volume held beside the pushed head, the files the agent never
+    committed and its own session (the conversation `host.acp.session`
+    names); a task reopened later starts in a fresh sandbox from its
+    branch, with a new session reading the log;
+  - when its task no longer exists: the server answers 404 "no such task"
+    for it, asked for itself in a pass that has just read the project's
+    tasks (a project the principal cannot read answers "no such project");
+  - when it is a visit's (a review's or an answer's) and nothing is owed
+    there any more;
+  - never a cancelled workstream's, nor one whose export failed or has
+    not happened: its unpushed work is only there.
+  Slowly: its reason must have held 10 minutes, over two passes at least,
+  the time starting again if the reason changes (a head that moves) or
+  fails once; a pass with a failed read changes nothing; at most 3 a pass.
+  In memory: a restart of the host starts the time again. Each is logged
+  with its key and reason before it acts. Without `--collect-volumes` the
+  host only reports what it would collect, and why.
 - **Level-triggered:** a pass reads the board (the project's tasks) and the
   control plane (the sandboxes labelled `coalesce.project` = the project and
   `coalesce.principal` = the caller), and acts on the difference.
@@ -1481,7 +1507,11 @@ in sandboxes*), and then this command is not needed.
   removed. An adoptable one is used (attached to, seeded, exported from,
   resumed when wanted) and never stopped or removed; another server's is not
   seen at all. A host whose server gives no identity (an older server)
-  owns nothing, and stops or removes nothing. Keys stay
+  owns nothing, and stops or removes nothing. A sandbox's volumes carry
+  the labels of the sandbox that first made them, for good (abscind labels
+  a volume when it creates it, and reuses it as it is): those made before
+  the label stay unlabelled even once their sandbox is recreated, and are
+  never collected automatically. Keys stay
   `<project>/<task>`: two independent servers do not share task ids, but a
   copy of a data directory does (§9.2). A pass
   runs at startup, after every revision of the project, after every event

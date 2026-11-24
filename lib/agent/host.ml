@@ -405,7 +405,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
           let on_root r f = Sessions.exists sessions (fun s -> s.link.root = Some r && f s) in
           (* It keeps itself going (each pass guarded); called once, as
              it forks its event streams. *)
-          Sandbox.run ~log:(fun m -> log ("sandboxes: " ^ m))
+          Sandbox.run ~collect:(if sb.spec.collect_volumes then `On else `Report) ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
               may_be_in_turn r)
             ~attached:(fun r -> on_root r (fun _ -> true))

@@ -1246,6 +1246,14 @@ let sandbox_options =
     Arg.(
       value & flag
       & info [ "allow-open-egress" ] ~doc:"Accept sandboxes whose network egress is open (not limited to an allow-list).")
+  and+ collect_volumes =
+    Arg.(
+      value & flag
+      & info [ "collect-volumes" ]
+          ~doc:
+            "With $(b,--sandboxes): destroy the kept volumes of this server's finished workstreams (done, all their \
+             work exported), of tasks deleted, and of visits over, after the reason has held ten minutes. Without \
+             it, they are only reported in the log (what would be destroyed, and why).")
   and+ interval =
     Arg.(
       value & opt float 300.
@@ -1260,7 +1268,7 @@ let sandbox_options =
     fun ~project ~relay ->
       let agent = Option.value agent ~default:"claude" in
       let credentials = match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l in
-      { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; egress_allow = []; model = None; interval; relay } )
+      { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; egress_allow = []; model = None; interval; relay; collect_volumes } )
 
 let agent_cmds =
   let host =

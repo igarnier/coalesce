@@ -691,9 +691,11 @@ type fake = {
   mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
   mutable starting : string list;  (** keys whose sandbox stays "creating" *)
   mutable kept : (string * Yojson.Safe.t) list;
-      (** volumes kept by a deletion with keepVolume: key -> the labels of
-          its sandbox; dropped by a deletion without it, even when the
-          sandbox is gone (abscind's) *)
+      (** the volumes, by key, with their labels: as abscind, labelled when
+          first made for that key (podman volume create) and never again (a
+          sandbox recreated on them reuses them as they are); kept by a
+          deletion with keepVolume, removed by one without, the sandbox gone
+          or not *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -906,9 +908,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           in
           let matching labels = List.for_all (fun (k, v) -> (match labels with `Assoc l -> List.assoc_opt k l | _ -> None) = Some (`String v)) filters in
           let one k labels in_use = `Assoc [ ("id", `String (id_of k)); ("key", `String k); ("labels", labels); ("volumes", `List []); ("inUse", `Bool in_use) ] in
-          let live = List.filter_map (fun (k, (spec, _)) -> let l = Yojson.Safe.Util.member "labels" spec in if matching l then Some (one k l true) else None) fake.sandboxes in
-          let kept = List.filter_map (fun (k, l) -> if matching l && not (List.mem_assoc k fake.sandboxes) then Some (one k l false) else None) fake.kept in
-          respond 200 (Some (`Assoc [ ("volumes", `List (live @ kept)) ]))
+          let vols = List.filter_map (fun (k, l) -> if matching l then Some (one k l (List.mem_assoc k fake.sandboxes)) else None) fake.kept in
+          respond 200 (Some (`Assoc [ ("volumes", `List vols) ]))
       | `GET, [ "v1"; "sandboxes" ] ->
           let filters =
             List.concat_map
@@ -965,6 +966,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                 [ ("id", `String (id_of key)); ("state", `String "running"); ("detail", `String "Up"); ("exitStatus", `Null); ("egress", `String egress) ]
               in
               fake.sandboxes <- (key, (spec, fields)) :: fake.sandboxes;
+              (* Its volumes: made now, with these labels, unless kept ones
+                 of this key are there (reused as they are). *)
+              if not (List.mem_assoc key fake.kept) then fake.kept <- (key, Yojson.Safe.Util.member "labels" spec) :: fake.kept;
               respond 201 (Some (record fields)))
       | `GET, [ "v1"; "sandboxes"; id; "git" ] when workspaces <> None -> respond 200 (Some (git_status id))
       | `PUT, [ "v1"; "sandboxes"; id; "import" ] when workspaces <> None ->
@@ -1050,9 +1054,6 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
             (Hashtbl.find_opt agents id);
           let keep = Uri.get_query_param uri "keepVolume" = Some "1" in
           fake.calls <- Printf.sprintf "DELETE %s%s" id (if keep then " keep" else "") :: fake.calls;
-          (match List.find_opt (fun (k, _) -> id_of k = id) fake.sandboxes with
-          | Some (k, (spec, _)) when keep -> fake.kept <- (k, Yojson.Safe.Util.member "labels" spec) :: List.remove_assoc k fake.kept
-          | _ -> ());
           if not keep then fake.kept <- List.filter (fun (k, _) -> id_of k <> id) fake.kept;
           fake.sandboxes <- List.filter (fun (k, _) -> id_of k <> id) fake.sandboxes;
           respond 204 None
@@ -1087,7 +1088,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   f fake control
 
 let sandbox_config =
-  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; model = None; interval = 30.; relay = false }
+  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; model = None; interval = 30.; relay = false; collect_volumes = false }
 
 let field c id = Task.String_map.find_opt S.field (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
@@ -1129,6 +1130,96 @@ let test_volumes () =
   Alcotest.(check bool) "removed, the sandbox gone" true (S.destroy control ~log:ignore (S.Reset_by bob) ours = Ok ());
   Alcotest.(check (list (pair string bool))) "none left" [] (vols mine);
   ignore fake
+
+(* Kept volumes collected (xjqryv5a): only this server's, not in use, once
+   their reason has held [hold] over two passes, at most three a pass;
+   reported only without --collect-volumes. *)
+let test_collect () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let lines = ref [] and collecting = Hashtbl.create 8 in
+  let pass ?(collect = `On) () =
+    S.run ~collect ~collect_hold:0.4 ~collecting ~log:(fun l -> lines := l :: !lines) ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config
+  in
+  let destroyed key = List.mem ("DELETE abscind-" ^ String.map (function '/' -> '-' | c -> c) key) fake.calls in
+  let kept key = List.mem_assoc key fake.kept in
+  let a = create admin ~owner:bob "exported" and b = create admin ~owner:bob "not exported" in
+  let c = create admin ~owner:bob "cancelled" and d = create admin ~owner:bob "deleted" in
+  let key x = "demo/" ^ Id.to_string x in
+  pass ();
+  Alcotest.(check int) "four sandboxes" 4 (List.length fake.sandboxes);
+  (* a done, its work exported (a head); b done, its export failed; c
+     cancelled; d deleted. Their sandboxes go, their volumes kept. *)
+  let set x f v = ignore (ok (C.edit_task bob_c "demo" x { Op.empty_patch with set_fields = [ (f, v) ] })) in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  set a Task.Host.export "0123456789abcdef0123";
+  ignore (ok (C.claim bob_c "demo" b ~steal:false));
+  ignore (ok (C.complete bob_c "demo" b ~force:false ()));
+  set b Task.Host.export "failed";
+  ignore (ok (C.cancel bob_c "demo" c ~reason:"no longer"));
+  ignore (ok (C.delete_task admin "demo" d));
+  pass ();
+  Alcotest.(check bool) "sandboxes gone, volumes kept" true (List.for_all kept [ key a; key b; key c; key d ] && fake.sandboxes = []);
+  (* That pass acted on their tasks (their sandboxes removed): their
+     volumes are not looked at then; the next pass starts their time. *)
+  pass ();
+  Alcotest.(check bool) "nothing destroyed before the time has passed" false (destroyed (key a) || destroyed (key d));
+  Eio.Time.sleep (clock ()) 0.5;
+  (* Reported only, without the option. *)
+  pass ~collect:`Report ();
+  Alcotest.(check bool) "reported, not destroyed" true
+    (List.exists (fun l -> contains l "would destroy") !lines && not (destroyed (key a)));
+  pass ();
+  Alcotest.(check bool) "exported: destroyed" true (destroyed (key a) && not (kept (key a)));
+  Alcotest.(check bool) "deleted task: destroyed" true (destroyed (key d) && not (kept (key d)));
+  Alcotest.(check bool) "export failed: kept" true (kept (key b) && not (destroyed (key b)));
+  Alcotest.(check bool) "cancelled: kept" true (kept (key c) && not (destroyed (key c)));
+  Alcotest.(check bool) "each with its reason" true
+    (List.exists (fun l -> contains l "destroyed with its volumes: its workstream") !lines
+    && List.exists (fun l -> contains l "no longer exists (the server: 404 no such task") !lines);
+  (* Not ours (another server's label): never, however long. *)
+  fake.kept <- ("demo/zzzzzzz7", `Assoc [ ("coalesce.project", `String "demo"); ("coalesce.principal", `String "bob"); ("coalesce.task", `String "zzzzzzz7"); ("coalesce.server", `String "another") ]) :: fake.kept;
+  pass ();
+  Eio.Time.sleep (clock ()) 0.5;
+  pass ();
+  Alcotest.(check bool) "another server's: kept" true (kept "demo/zzzzzzz7")
+
+(* At most three a pass, and a reason that changes starts its time again. *)
+let test_collect_bounds () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let collecting = Hashtbl.create 8 in
+  let pass () = S.run ~collect:`On ~collect_hold:0.4 ~collecting ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let ts = List.init 4 (fun i -> create admin ~owner:bob (Printf.sprintf "t%d" i)) in
+  pass ();
+  List.iter (fun x -> ignore (ok (C.delete_task admin "demo" x))) ts;
+  pass ();
+  pass ();
+  Eio.Time.sleep (clock ()) 0.5;
+  pass ();
+  let destroyed () = List.length (List.filter (fun c -> String.starts_with ~prefix:"DELETE" c && not (String.ends_with ~suffix:" keep" c)) fake.calls) in
+  Alcotest.(check int) "three a pass" 3 (destroyed ());
+  pass ();
+  Alcotest.(check int) "the fourth on the next" 4 (destroyed ());
+  (* A head that moves: its reason changed, its time starts again. *)
+  let e = create admin ~owner:bob "e" in
+  pass ();
+  ignore (ok (C.claim bob_c "demo" e ~steal:false));
+  ignore (ok (C.complete bob_c "demo" e ~force:false ()));
+  let set v = ignore (ok (C.edit_task bob_c "demo" e { Op.empty_patch with set_fields = [ (Task.Host.export, v) ] })) in
+  set "aaaaaaaaaaaa1111";
+  pass ();
+  pass ();
+  Eio.Time.sleep (clock ()) 0.5;
+  set "bbbbbbbbbbbb2222";
+  pass ();
+  Alcotest.(check int) "moved: not yet" 4 (destroyed ());
+  Eio.Time.sleep (clock ()) 0.5;
+  pass ();
+  Alcotest.(check int) "then, once it held" 5 (destroyed ())
 
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
@@ -3391,6 +3482,8 @@ let () =
           Alcotest.test_case "plan" `Quick test_plan;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "volumes, listed" `Quick test_volumes;
+          Alcotest.test_case "volumes, collected" `Quick test_collect;
+          Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
           (* abscind's host-name proxy (A4 stage a): open, for us. *)

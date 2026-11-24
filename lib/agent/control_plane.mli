@@ -115,6 +115,10 @@ type volume = { vid : string; vkey : string; vlabels : (string * string) list; i
 
 val volumes : control -> labels:(string * string) list -> (volume list, string) result
 
+(** A kept volume as the record of its sandbox (id, key, labels), to be
+    classified ({!Owned.classify}) like one. *)
+val record_of_volume : volume -> record
+
 (** The control plane's egress policy (GET /v1/info); [None] if it does
     not say. *)
 val egress : control -> (string option, string) result

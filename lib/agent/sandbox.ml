@@ -193,6 +193,9 @@ type config = {
       (** keep sandboxes whose egress is not limited to an allow-list *)
   interval : float;  (** seconds between passes without events *)
   relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)
+  collect_volumes : bool;
+      (** the agent host destroys the kept volumes it finds collectable;
+          without it, it only reports them (xjqryv5a) *)
 }
 
 (** The spec sent for [task]'s sandbox. It is the same on every pass (the
@@ -225,6 +228,9 @@ let spec ?server config ~me task : Yojson.Safe.t =
     let require = if config.allow_open_egress then [] else [ ("require", s "allowlist") ] in
     if allow @ require = [] then [] else [ ("egress", `Assoc (allow @ require)) ])
 
+(* What the reconciler does with kept volumes (xjqryv5a). *)
+type collect_mode = [ `Off | `Report | `On ]
+
 type t = {
   mutable config : config;
   server : string option;
@@ -251,6 +257,14 @@ type t = {
       (** a visit on that task given up by the host (Visits): no sandbox for
           it until something new is owed there. Asked only of tasks in
           [reviewing] or [answering]. *)
+  collect_mode : collect_mode;
+  collect_hold : float;  (** how long a reason must hold before it acts ([hold]) *)
+      (** kept volumes: not looked at, reported (what would be destroyed,
+          and why: the default in the host), or collected *)
+  collecting : (string, string * float) Hashtbl.t;
+      (** kept volumes found collectable: their reason, and since when it
+          has held (a volume is destroyed only once it held [hold] seconds,
+          over two passes at least); in memory *)
   log : string -> unit;
 }
 
@@ -470,6 +484,105 @@ let execute t views = function
       remove t o;
       Option.iter (fun task -> Option.iter (fun v -> set_field t v None) (Id.Map.find_opt task views)) (task_of (Owned.record o))
 
+(* ---------- Kept volumes (xjqryv5a) ---------- *)
+
+(* A kept volume is destroyed when its reason has held [hold] seconds
+   (over two passes at least: a task just done whose export still runs, a
+   read briefly wrong), at most [max_destroyed] a pass, after the pass's
+   plan is carried out, on a fresh listing. Only this server's (its label,
+   set when the volume was first made: abscind never relabels one), never
+   in use, never of a task this pass acts on or with a session, never a
+   cancelled workstream's (its unpushed work is only there). *)
+let hold = 600.
+let max_destroyed = 3
+
+(* An export's head (40 or 12+ hex digits), not "none" or "failed". *)
+let is_head s = String.length s >= 12 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
+
+(* Why [r]'s volumes may go, if they may; [Error ()] when a read failed
+   (the pass then changes nothing). *)
+let collectable t (views : Task_view.t Id.Map.t) ~acted (r : record) : (reason option, unit) result =
+  match task_of r with
+  | None -> Ok None
+  | Some task when Id.Set.mem task acted || t.attached task || t.busy task -> Ok None
+  | Some task when is_visit r ->
+      (* A visit's, left behind (the host stopped before removing it): over
+         when nothing is owed there any more. *)
+      Ok (if Id.Set.mem task t.reviews || Id.Set.mem task t.answers then None else Some Visit_over)
+  | Some task -> (
+      match Id.Map.find_opt task views with
+      | Some v ->
+          Ok
+            (match Task.String_map.find_opt Task.Host.export v.task.fields with
+            | Some head
+              when v.effective_status = Eff.Done && is_head head && not (unexported_under ~me:t.me views task) ->
+                Some (Exported { task; head })
+            | _ -> None)
+      | None -> (
+          (* Not in the list read this pass: asked for itself. Only "no such
+             task" says it is gone (the project's tasks were just read, so
+             it is not one we cannot see: those answer "no such project"). *)
+          match C.task t.client t.config.project task with
+          | Error (C.Api { status = 404; message; _ }) when String.starts_with ~prefix:"no such task" message ->
+              Ok (Some (Task_gone { task; answer = "404 " ^ message }))
+          | Ok _ -> Ok None
+          | Error _ -> Error ()))
+
+let collect ~mode t views ~acted =
+  if mode = `Off then ()
+  else
+    match volumes t.control ~labels:(labels ~project:t.config.project ~me:t.me ()) with
+    | Error e -> t.log ("volumes: " ^ e)
+    | Ok vs -> (
+        let candidates =
+          List.fold_left
+            (fun acc (v : volume) ->
+              match acc with
+              | Error () -> acc
+              | Ok l -> (
+                  if v.in_use then acc
+                  else
+                    match Owned.classify ~server:t.server ~own_key:(fun _ -> false) (record_of_volume v) with
+                    | `Ours o -> (
+                        match collectable t views ~acted (Owned.record o) with
+                        | Error () -> Error ()
+                        | Ok None -> acc
+                        | Ok (Some reason) -> Ok ((v.vid, o, reason) :: l))
+                    | `Adoptable _ | `Not_ours _ -> acc))
+            (Ok []) vs
+        in
+        match candidates with
+        | Error () -> t.log "volumes: a read failed: nothing collected this pass"
+        | Ok found ->
+            let found = List.rev found in
+            let now = Unix.gettimeofday () in
+            (* Keyed by the volume and its reason: a reason that changes (gone,
+               then exported; a head that moves) starts again; one that no
+               longer holds is forgotten. *)
+            let key (id, _, reason) = id ^ "\000" ^ reason_to_string reason in
+            let keys = List.map key found in
+            Hashtbl.filter_map_inplace (fun k since -> if List.mem k keys then Some since else None) t.collecting;
+            let ripe =
+              List.filter
+                (fun c ->
+                  match Hashtbl.find_opt t.collecting (key c) with
+                  | Some (_, since) -> now -. since >= t.collect_hold
+                  | None ->
+                      Hashtbl.replace t.collecting (key c) ("", now);
+                      false)
+                found
+            in
+            List.iteri
+              (fun i ((id, o, reason) as c) ->
+                if i >= max_destroyed then ()
+                else if mode = `Report then
+                  t.log (Printf.sprintf "would destroy %s's volumes (collection reports only): %s" id (reason_to_string reason))
+                else
+                  match destroy t.control ~log:t.log reason o with
+                  | Ok () -> Hashtbl.remove t.collecting (key c)
+                  | Error e -> t.log (Printf.sprintf "%s: %s" id e))
+              ripe)
+
 (** One pass: read both states, compare, act. With [dry_run], only says
     what it would do. *)
 let pass ?(dry_run = false) t =
@@ -600,9 +713,19 @@ let pass ?(dry_run = false) t =
             records
       in
       let actions = plan ~can_create:(refused = None) ~tasks classified in
+      (* The tasks this pass acts on: no volume of theirs is collected now. *)
+      let acted =
+        Id.Set.of_list
+          (List.filter_map
+             (function
+               | Create t | Recreate (t, _) | Suspend (t, _) | Resume (t, _) -> Some t
+               | Remove o -> task_of (Owned.record o))
+             actions)
+      in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
-        List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions
+        List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions;
+        collect ~mode:(if t.collect_mode = `Off then `Off else `Report) t views ~acted
       end
       else begin
         List.iter (execute t views) actions;
@@ -633,7 +756,9 @@ let pass ?(dry_run = false) t =
               && Handle.equal v.task.owner t.me
               && not (List.exists (fun r -> task_of r = Some id) records)
             then set_field t v None)
-          views
+          views;
+        (* Kept volumes, after the plan, on a fresh listing. *)
+        collect ~mode:t.collect_mode t views ~acted
       end
 
 let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
@@ -641,7 +766,10 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (** Reconcile until killed (or once, with [once]). [wake] (capacity 1)
     lets the caller ask for a pass; [busy] and [attached] say which tasks
     have a session in a turn, or open (see {!desired}). *)
-let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?wake ?current ~sw ~clock ~client ~control config =
+(* [collecting]: the memory of collectable volumes, for a caller that runs
+   single passes ([once]) and wants it kept across them (tests); a run
+   otherwise keeps its own. *)
+let run ?(collect = `Off) ?(collect_hold = hold) ?(collecting = Hashtbl.create 8) ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?wake ?current ~sw ~clock ~client ~control config =
   let me =
     match C.whoami client with
     | Ok p -> p
@@ -657,7 +785,7 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -
         None
     | Error e -> failwith (Format.asprintf "the server's identity: %a" C.pp_error e)
   in
-  let t = { config; server; client; poster; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; log } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

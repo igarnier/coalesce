@@ -230,6 +230,10 @@ let enc = Uri.pct_encode ~component:`Authority
     kept by a deletion with keepVolume, or in use by its sandbox. *)
 type volume = { vid : string; vkey : string; vlabels : (string * string) list; in_use : bool }
 
+(* A kept volume as the record of its (gone) sandbox, to classify it. *)
+let record_of_volume (v : volume) =
+  { id = v.vid; key = Some v.vkey; state = "gone"; detail = ""; exit_status = None; egress = ""; labels = v.vlabels; problems = []; suspended = None }
+
 (** The volumes carrying all of [labels] (abscind's GET /v1/volumes, for
     garbage collection). Read only. *)
 let volumes c ~labels =
@@ -425,7 +429,11 @@ type reason =
 let reason_to_string = function
   | Visit_over -> "a visit's sandbox, its visit over"
   | Task_gone { task; answer } -> Printf.sprintf "its task %s no longer exists (the server: %s)" (Id.to_string task) answer
-  | Exported { task; head } -> Printf.sprintf "its workstream %s done, its work exported (%s)" (Id.to_string task) head
+  | Exported { task; head } ->
+      Printf.sprintf
+        "its workstream %s done, its work exported (%s: its tracked changes committed into it; files never committed, \
+         and the agent's session, not kept)"
+        (Id.to_string task) head
   | Reset_by h -> "reset by " ^ Handle.to_string h
 
 let destroy c ~log reason (o : Owned.t) =
