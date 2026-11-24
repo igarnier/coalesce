@@ -894,6 +894,42 @@ let test_web_ui () =
   Alcotest.(check (option string)) "an attachment" (Some "attachment") (ah "content-disposition");
   Alcotest.(check (option string)) "nosniff" (Some "nosniff") (ah "x-content-type-options");
   Alcotest.(check bool) "sandboxed" true (match ah "content-security-policy" with Some c -> contains c "sandbox" | None -> false);
+  Alcotest.(check (option string)) "never a type a browser renders" (Some "application/octet-stream") (ah "content-type");
+  ignore (ok (C.put_artifact admin "demo" (Entry.Task a.task.id) "x.svg" "<svg onload=\"alert(1)\"/>"));
+  let _, sh, _ =
+    http ~sw ~headers:[ ("authorization", "Bearer " ^ Option.get token) ]
+      (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/artifacts/x.svg" server (Id.to_string a.task.id))
+  in
+  Alcotest.(check (list (option string))) "an .svg too: an attachment, octet-stream, nosniff"
+    [ Some "attachment"; Some "application/octet-stream"; Some "nosniff" ]
+    [ sh "content-disposition"; sh "content-type"; sh "x-content-type-options" ];
+  (* Its path (ydc9why4): decoded once ("my file.md", not "my%20file.md");
+     an encoded '/', '..', a bidi override refused; a file and a directory
+     of one name, 409. *)
+  let target = Entry.Task a.task.id in
+  ignore (ok (C.put_artifact admin "demo" target "my file.md" "x"));
+  Alcotest.(check bool) "decoded" true (List.mem "my file.md" (ok (C.artifacts admin "demo" target)));
+  Alcotest.(check (option string)) "read back" (Some "x") (Result.to_option (C.artifact admin "demo" target "my file.md"));
+  let status_is what expected (status, _, body) = Alcotest.(check int) (what ^ ": " ^ String.trim body) expected status in
+  (* The path as sent, escapes and all (Uri.of_string keeps them). *)
+  let raw_put path =
+    let http = Cohttp_eio.Client.make ~https:None (Eio.Stdenv.net (env ())) in
+    let resp, body =
+      Cohttp_eio.Client.call http ~sw
+        ~headers:(Http.Header.of_list [ ("authorization", "Bearer " ^ Option.get token); ("content-type", "application/octet-stream") ])
+        ~body:(Cohttp_eio.Body.of_string "x") `PUT
+        (Uri.of_string (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/artifacts/%s" server (Id.to_string a.task.id) path))
+    in
+    let b = Eio.Buf_read.(parse_exn take_all) body ~max_size:max_int in
+    (Http.Status.to_int (Http.Response.status resp), (fun _ -> None), b)
+  in
+  status_is "an encoded slash" 400 (raw_put "a%2Fb");
+  status_is "dot dot, encoded" 400 (raw_put "%2e%2e/x");
+  status_is "a NUL" 400 (raw_put "a%00b");
+  status_is "a bidi override" 400 (raw_put "x%E2%80%AE.md");
+  (* A malformed escape (%zz) cannot be sent through Uri (it re-encodes it,
+     %25zz): decode_segment's unit test covers it. *)
+  status_is "under a file" 409 (raw_put "my%20file.md/more");
   (* Its Content-Security-Policy: scripts from the server only (s958jbcb). *)
   Alcotest.(check bool) "a CSP" true
     (match header "content-security-policy" with Some c -> contains c "script-src 'self'" && contains c "frame-ancestors 'none'" | None -> false);

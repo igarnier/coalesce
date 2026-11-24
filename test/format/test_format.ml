@@ -276,9 +276,34 @@ let test_layout () =
       ("tasks/k3/k3m9x2qa/other.md", "unknown");
       ("README.md", "unknown");
     ];
+  (* An artifact's path (ydc9why4): the strict rule for what is written,
+     the lenient one for what is stored. *)
+  let fresh p = Result.is_ok (Artifact_path.Fresh.of_string p) and stored p = Result.is_ok (Artifact_path.stored p) in
   List.iter
-    (fun (p, ok) -> Alcotest.(check bool) p ok (Layout.valid_artifact_path p))
-    [ ("a/b.md", true); ("../x", false); ("/etc/passwd", false); ("a//b", false); ("a/./b", false); ("", false) ]
+    (fun (p, f, s) ->
+      Alcotest.(check bool) ("fresh " ^ String.escaped p) f (fresh p);
+      Alcotest.(check bool) ("stored " ^ String.escaped p) s (stored p))
+    [
+      ("a/b.md", true, true); ("my file.md", true, true); ("Ωμέγα/日本.md", true, true);
+      ("../x", false, false); ("/etc/passwd", false, false); ("a//b", false, false); ("a/./b", false, false); ("", false, false);
+      ("a\nb", false, false); ("a\000b", false, false);
+      ("a\tb", false, true); ("x\226\128\174.md", false, true); ("x\243\160\129\129", false, true); ("a\\b", false, true);
+      (".git/config", false, true); (".gitmodules", false, true); ("d/.GitAttributes", false, true); ("x.gitignore", true, true);
+      ("ends.", false, true); ("ends ", false, true); (" lead", false, true);
+      (String.make 256 'a', false, true); (String.concat "/" (List.init 205 (fun _ -> "abcd")), true, true); (String.concat "/" (List.init 206 (fun _ -> "abcd")), false, true);
+      ("\255\254", false, true);
+    ];
+  (* A URL segment, decoded exactly. *)
+  let dec s = Artifact_path.decode_segment s in
+  Alcotest.(check (result string string)) "%20" (Ok "my file.md") (dec "my%20file.md");
+  Alcotest.(check bool) "%zz" true (Result.is_error (dec "a%zz"));
+  Alcotest.(check bool) "trailing %" true (Result.is_error (dec "a%"));
+  Alcotest.(check bool) "one digit" true (Result.is_error (dec "a%2"));
+  Alcotest.(check bool) "%2F" true (Result.is_error (dec "a%2Fb"));
+  Alcotest.(check (result string string)) "%2e%2e: '..', then refused by the rule" (Ok "..") (dec "%2e%2e");
+  Alcotest.(check bool) "%00: refused by the rule" false (stored (Result.get_ok (dec "a%00")));
+  Alcotest.(check bool) "an overlong '/': not UTF-8, refused" false (fresh (Result.get_ok (dec "a%C0%AFb")));
+  Alcotest.(check (result string string)) "to empty" (Ok "") (dec "")
 
 let () =
   Alcotest.run "coalesce.format"

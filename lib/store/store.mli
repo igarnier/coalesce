@@ -113,6 +113,7 @@ type error =
   | Precondition_failed of { task : Id.t; expected : string; actual : string option }  (** if-match (§8.3) *)
   | Bad_request of string
   | Question_open of Handle.t  (** asked by *)
+  | Path_conflict of string  (** an artifact where a directory of its name is, or the reverse (409) *)
   | Host_question of Handle.t  (** its agent host's question (§5.1), which the agent's own write would replace or close *)
   | Holds_tasks of Handle.t * Id.t list  (** leaving with open tasks and no one to take them *)
   | Busy  (** lost too many races in a row *)
@@ -161,8 +162,14 @@ val leave :
   t -> ctx:Op.ctx -> ?reassign_to:Handle.t -> ?keep_tasks:bool -> Handle.t -> (revision list * revision option, error) result
 
 (** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
+(** Create or replace an artifact: its path Fresh (the strict rule); a
+    file and a directory of one name cannot both be (409). *)
 val put_artifact :
-  t -> actor:Handle.t -> Entry.target -> string -> string option -> (revision list * revision option, error) result
+  t -> actor:Handle.t -> Entry.target -> Artifact_path.Fresh.t -> string -> (revision list * revision option, error) result
+
+(** Remove an artifact, whatever its stored path. *)
+val remove_artifact :
+  t -> actor:Handle.t -> Entry.target -> Artifact_path.t -> (revision list * revision option, error) result
 
 (** Edit the project's own settings (coalesce.toml: its name, its
     repository, its reviewers). [f] gets the current ones; returning them
@@ -173,8 +180,8 @@ val set_project :
 (** {1 Reads} *)
 
 val entries : t -> Entry.target -> Entry.logged list
-val artifacts : t -> Entry.target -> string list
-val artifact : t -> Entry.target -> string -> string option
+val artifacts : t -> Entry.target -> Artifact_path.t list
+val artifact : t -> Entry.target -> Artifact_path.t -> string option
 
 (** Commits that touched a task's file, newest first (SPEC §5.1 timeline). *)
 val task_history : t -> Id.t -> Git.log_entry list

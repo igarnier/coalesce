@@ -450,14 +450,14 @@ has the title escaped.
 
 Errors too, on stderr: a command that fails on an argument that holds
 escapes says so without them (this one quoted already); and an
-artifact's name in `artifact ls` (here percent-encoded already).
+artifact's name holding a bidi override is refused (ydc9why4).
 
   $ run coalesce task show "$(printf 'zz\033[2J\342\200\256')"
   coalesce: "zz\027[2J\226\128\174" is not a task id or a prefix of at least 4 characters
   [2]
-  $ printf 'x' | coalesce artifact put $H "$(printf 'read\342\200\256me')" > /dev/null
-  $ run coalesce artifact ls $H
-  read%E2%80%AEme
+  $ printf 'x' | run coalesce artifact put $H "$(printf 'read\342\200\256me')"
+  coalesce: artifact path: a control or invisible character
+  [2]
 
 Shutdown
 --------

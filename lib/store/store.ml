@@ -371,12 +371,53 @@ let check_push git ~branch updates =
           in
           tasks @ artifacts
         in
+        (* Artifacts as the API takes them (ydc9why4): a path the push adds
+           or changes follows the strict rule, beside no file or directory
+           of its name; and nothing in the tree but plain files (no
+           symlink, no gitlink). What was there before still loads. *)
+        let artifact_errors () =
+          let modes =
+            List.filter_map
+              (fun (mode, kind, path) ->
+                if kind = "blob" && (mode = "100644" || mode = "100755") then None
+                else Some (Printf.sprintf "%s: a %s (mode %s): the store holds plain files only" path kind mode))
+              (Git.entries_all git new_)
+          in
+          let changed =
+            if is_zero_oid old_ then
+              List.filter_map (fun (e : Git.entry) -> match Layout.classify e.path with Artifact (t, p) -> Some (t, p, e.path) | _ -> None) (Git.ls_tree git new_)
+            else
+              List.filter_map
+                (fun (d : Git.diff_entry) ->
+                  match (Layout.classify d.path, d.change) with Artifact (t, p), (Added | Modified) -> Some (t, p, d.path) | _ -> None)
+                (Git.diff_tree git old_ new_)
+          in
+          let paths =
+            List.filter_map
+              (fun (_, p, full) -> match Artifact_path.Fresh.of_string p with Ok _ -> None | Error e -> Some (Printf.sprintf "%s: %s" full e))
+              changed
+          in
+          let clashes =
+            List.filter_map
+              (fun (target, p, full) ->
+                let dir = Layout.artifacts_dir target in
+                let others =
+                  List.map (fun (e : Git.entry) -> String.sub e.path (String.length dir + 1) (String.length e.path - String.length dir - 1)) (Git.ls_tree ~dir git new_)
+                in
+                if List.exists (fun q -> String.starts_with ~prefix:(q ^ "/") p || String.starts_with ~prefix:(p ^ "/") q) others then
+                  Some (full ^ ": a file and a directory of one name cannot both be")
+                else None)
+              changed
+          in
+          modes @ paths @ clashes
+        in
         match load_snapshot git new_ with
         | Error e -> [ e ]
         | Ok snap ->
             rewritten snap
             @ review_changes snap
             @ size_changes snap
+            @ artifact_errors ()
             @ List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) (snap.parse_errors @ entry_errors ())
             @ List.map
                 (fun v ->
@@ -533,6 +574,7 @@ type error =
       (** etag mismatch (§8.3) *)
   | Bad_request of string
   | Question_open of Handle.t  (** a question by this principal is open on the task (§5.1) *)
+  | Path_conflict of string  (** an artifact where a directory of its name is, or the reverse *)
   | Host_question of Handle.t
       (** its agent host's open question, which this agent's own write
           would replace or close (§5.1) *)
@@ -550,6 +592,7 @@ let pp_error ppf = function
         (String.concat ", " (List.map Id.to_string ids))
   | Question_open by ->
       Format.fprintf ppf "a question by %a is open on this task: reply in it, or wait until it is closed" Handle.pp by
+  | Path_conflict m -> Format.pp_print_string ppf m
   | Host_question h ->
       Format.fprintf ppf
         "the open question on this task is %a's agent host's: only the host replaces or closes it, or those it asks answer it"
@@ -856,24 +899,36 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
   in
   write t ~actor:ctx.actor ~prepare
 
-(** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
-let put_artifact t ~actor target path content =
+(* An artifact written or (with [None]) removed (SPEC §5.2): a written one's
+   path is Fresh (the strict rule), a removed one's what is stored. *)
+let write_artifact t ~actor target path content =
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
-    else if not (Layout.valid_artifact_path path) then Error (Bad_request ("invalid artifact path " ^ path))
     else
-      let full = Layout.artifacts_dir target ^ "/" ^ path in
-      let exists = Git.show t.git snap.commit full <> None in
-      match content with
-      | None when not exists -> Error (Bad_request ("no such artifact " ^ path))
+      let dir = Layout.artifacts_dir target in
+      let full = dir ^ "/" ^ path in
+      let existing =
+        List.map (fun (e : Git.entry) -> String.sub e.path (String.length dir + 1) (String.length e.path - String.length dir - 1)) (Git.ls_tree ~dir t.git snap.commit)
+      in
+      let exists = List.mem path existing in
+      (* A file and a directory of one name cannot both be (ydc9why4). *)
+      let clash =
+        List.find_opt (fun q -> String.starts_with ~prefix:(q ^ "/") path || String.starts_with ~prefix:(path ^ "/") q) existing
+      in
+      match (content, clash) with
+      | None, _ when not exists -> Error (Bad_request ("no such artifact " ^ path))
+      | Some _, Some q -> Error (Path_conflict (Printf.sprintf "%s: %s is there already, a file and a directory of one name cannot both be" path q))
       (* At most 10 MiB (hyvyfy85). *)
-      | Some c when Result.is_error (Sizes.artifact c) -> Error (Bad_request (Result.get_error (Sizes.artifact c)))
+      | Some c, _ when Result.is_error (Sizes.artifact c) -> Error (Bad_request (Result.get_error (Sizes.artifact c)))
       | _ ->
           let op = if content = None then "artifact_rm" else "artifact_put" in
           let summary = Printf.sprintf "%s: %s %s" op (target_name target) (Shown.to_string (Shown.inline path)) in
           Ok (Some ([ (full, content) ], snap.state, [], message ~summary ~op ~actor ()))
   in
   write t ~actor ~prepare
+
+let put_artifact t ~actor target (p : Artifact_path.Fresh.t) content = write_artifact t ~actor target (Artifact_path.Fresh.to_string p) (Some content)
+let remove_artifact t ~actor target (p : Artifact_path.t) = write_artifact t ~actor target (Artifact_path.to_string p) None
 
 (** Edit the project's own settings (coalesce.toml: its name, its
     repository). [f] gets the current ones; returning them unchanged is a
@@ -910,11 +965,10 @@ let entries t target =
 let artifacts t target =
   let dir = Layout.artifacts_dir target in
   Git.ls_tree ~dir t.git t.snap.commit
-  |> List.map (fun (e : Git.entry) -> String.sub e.path (String.length dir + 1) (String.length e.path - String.length dir - 1))
+  |> List.filter_map (fun (e : Git.entry) ->
+         Result.to_option (Artifact_path.stored (String.sub e.path (String.length dir + 1) (String.length e.path - String.length dir - 1))))
 
-let artifact t target path =
-  if not (Layout.valid_artifact_path path) then None
-  else Git.show t.git t.snap.commit (Layout.artifacts_dir target ^ "/" ^ path)
+let artifact t target (p : Artifact_path.t) = Git.show t.git t.snap.commit (Layout.artifacts_dir target ^ "/" ^ Artifact_path.to_string p)
 
 (** Commits that touched a task's file, newest first (SPEC §5.1 timeline). *)
 let task_history t id = Git.log_path t.git t.snap.commit (Layout.task_file id)

@@ -159,19 +159,27 @@ let test_entries_and_artifacts () =
   (match Store.post store ~actor:ilias ~now (Entry.Task (id "zzzzzzzz")) Note "x" with
   | Error (Bad_request _) -> ()
   | _ -> Alcotest.fail "expected Bad_request");
-  let _ = ok (Store.put_artifact store ~actor:ilias target "design/notes.md" (Some "# Notes\n")) in
-  let _ = ok (Store.put_artifact store ~actor:ilias Entry.Project "memory.md" (Some "remember")) in
-  Alcotest.(check (list string)) "artifacts" [ "design/notes.md" ] (Store.artifacts store target);
-  Alcotest.(check (option string)) "artifact" (Some "# Notes\n") (Store.artifact store target "design/notes.md");
-  (match Store.put_artifact store ~actor:ilias target "../escape" (Some "x") with
-  | Error (Bad_request _) -> ()
-  | _ -> Alcotest.fail "expected Bad_request for path");
+  let fresh s = Result.get_ok (Artifact_path.Fresh.of_string s) and stored s = Result.get_ok (Artifact_path.stored s) in
+  let names l = List.map Artifact_path.to_string l in
+  let _ = ok (Store.put_artifact store ~actor:ilias target (fresh "design/notes.md") "# Notes\n") in
+  let _ = ok (Store.put_artifact store ~actor:ilias Entry.Project (fresh "memory.md") "remember") in
+  Alcotest.(check (list string)) "artifacts" [ "design/notes.md" ] (names (Store.artifacts store target));
+  Alcotest.(check (option string)) "artifact" (Some "# Notes\n") (Store.artifact store target (stored "design/notes.md"));
+  Alcotest.(check bool) "../escape: not even a path" true (Result.is_error (Artifact_path.stored "../escape"));
+  (* A file and a directory of one name (ydc9why4): refused, both orders. *)
+  (match Store.put_artifact store ~actor:ilias target (fresh "design/notes.md/more") "x" with
+  | Error (Path_conflict _) -> ()
+  | _ -> Alcotest.fail "a file under a file accepted");
+  (match Store.put_artifact store ~actor:ilias target (fresh "design") "x" with
+  | Error (Path_conflict _) -> ()
+  | _ -> Alcotest.fail "a file over a directory accepted");
+  Alcotest.(check (list string)) "unchanged" [ "design/notes.md" ] (names (Store.artifacts store target));
   (* Deleting a task removes its whole directory. *)
   let _ = apply store (Op.Delete (id "aaaaaaaa")) in
   Alcotest.(check (list string)) "dir gone" []
     (List.map (fun (e : Git.entry) -> e.path)
        (Git.ls_tree ~dir:(Layout.task_dir (id "aaaaaaaa")) (store_git store) (head store)));
-  Alcotest.(check (list string)) "project artifact kept" [ "memory.md" ] (Store.artifacts store Entry.Project)
+  Alcotest.(check (list string)) "project artifact kept" [ "memory.md" ] (names (Store.artifacts store Entry.Project))
 
 (* Commit directly to the branch, as a push would. *)
 let external_commit store ~author changes =
@@ -346,7 +354,7 @@ let test_sizes () =
        (Op.Edit
           { task = id "aaaaaaaa"; patch = { Op.empty_patch with labels = Some (Task.String_set.of_list (List.init 33 (Printf.sprintf "l%d"))) } }));
   bad "a long entry" (Store.post store ~actor:ilias ~now target Note (String.make (64 * 1024 + 1) 'x'));
-  bad "a large artifact" (Store.put_artifact store ~actor:ilias target "big" (Some (String.make (10 * 1024 * 1024 + 1) 'x')));
+  bad "a large artifact" (Store.put_artifact store ~actor:ilias target (Result.get_ok (Artifact_path.Fresh.of_string "big")) (String.make (10 * 1024 * 1024 + 1) 'x'));
   (* By a push: the same limits. *)
   let repo = clone store in
   let file = Layout.task_file (id "aaaaaaaa") in
@@ -375,6 +383,26 @@ let test_push_hook () =
   let bad_entry = Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md" in
   let c = commit_on repo ~parent:base [ (bad_entry, Some "not an entry\n") ] in
   rejected store "malformed entry" ~expect:[ "entries" ] (push repo store c);
+  (* Artifacts as the API takes them (ydc9why4): a name the rule refuses, a
+     .gitmodules, a symlink. *)
+  let art name = Layout.artifacts_dir (Entry.Task (id "aaaaaaaa")) ^ "/" ^ name in
+  let c = commit_on repo ~parent:base [ (art "x\226\128\174.md", Some "x") ] in
+  rejected store "an artifact named with a bidi override" ~expect:[ "a control or invisible character" ] (push repo store c);
+  let c = commit_on repo ~parent:base [ (art ".gitmodules", Some "x") ] in
+  rejected store "an artifact named .gitmodules" ~expect:[ "beginning with .git" ] (push repo store c);
+  let symlink =
+    let run args = match repo.Git.run ([ "--git-dir=" ^ repo.git_dir ] @ args) with 0, out, _ -> String.trim out | _, _, e -> Alcotest.failf "git: %s" e in
+    let idx = Filename.temp_file "idx" "" in
+    Unix.putenv "GIT_INDEX_FILE" idx;
+    Fun.protect ~finally:(fun () -> Unix.putenv "GIT_INDEX_FILE" ""; Sys.remove idx) @@ fun () ->
+    ignore (run [ "read-tree"; base ]);
+    let blob = Git.hash_object repo "/etc/passwd" in
+    ignore (run [ "update-index"; "--add"; "--cacheinfo"; "120000," ^ blob ^ "," ^ art "link" ]);
+    let tree = run [ "write-tree" ] in
+    let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
+    Git.commit_tree repo ~tree ~parent:(Some base) ~author:who ~committer:who ~message:"link\n"
+  in
+  rejected store "a symlink" ~expect:[ "the store holds plain files only" ] (push repo store symlink);
   (* The host's mark is the server's to set (SPEC §5.1): not by a push. *)
   let marked = Entry.stored ~via_host:true ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false "Says the host." in
   let c = commit_on repo ~parent:base [ (Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print marked)) ] in

@@ -124,7 +124,7 @@ let context (req : request) store id =
               | Some c when String.length c <= max_inline && Text.is_valid_utf8 c -> Some c
               | _ -> None
           in
-          (path, content))
+          (Artifact_path.to_string path, content))
         (Store.artifacts store target);
   }
 
@@ -185,6 +185,25 @@ let log_target store pid seg =
       Entry.Task id
   | _ -> fail (Api_error.not_found ("no such endpoint in project " ^ pid))
 
+(* An artifact's path from the route's raw segments (ydc9why4): each
+   percent-decoded once, exactly (a malformed escape, or one decoding to
+   '/', refused), joined with '/', then checked: the strict rule for a
+   write ([fresh]), what is stored for a read or a removal. *)
+let decoded_path segs =
+  List.fold_right
+    (fun seg acc ->
+      match (Artifact_path.decode_segment seg, acc) with
+      | Ok s, Ok l -> Ok (s :: l)
+      | Error e, _ | _, Error e -> Error e)
+    segs (Ok [])
+  |> function
+  | Ok l -> String.concat "/" l
+  | Error e -> fail (Api_error.bad_request ("artifact path: " ^ e))
+
+let checked = function Ok p -> p | Error e -> fail (Api_error.bad_request ("artifact path: " ^ e))
+let fresh_path segs = checked (Artifact_path.Fresh.of_string (decoded_path segs))
+let stored_path segs = checked (Artifact_path.stored (decoded_path segs))
+
 (* Routes under .../project/... and .../tasks/{id}/{entries,artifacts}/... *)
 let split_log_route = function
   | "project" :: tail -> Some ([ "project" ], tail)
@@ -232,10 +251,10 @@ let handle_log t (req : request) caller pid prefix tail =
             t p (Ok r))
   | `GET, [ "artifacts" ] ->
       let _, _, store = read () in
-      json (J.list J.string (Store.artifacts store (log_target store pid prefix)))
+      json (J.list (fun p -> J.string (Artifact_path.to_string p)) (Store.artifacts store (log_target store pid prefix)))
   | `GET, "artifacts" :: (_ :: _ as path) -> (
       let _, _, store = read () in
-      match Store.artifact store (log_target store pid prefix) (String.concat "/" path) with
+      match Store.artifact store (log_target store pid prefix) (stored_path path) with
       | Some content ->
           (* Bytes anyone with post rights chose (an agent included), from
              the page's own origin: downloaded, never rendered here. *)
@@ -253,8 +272,9 @@ let handle_log t (req : request) caller pid prefix tail =
   | (`PUT | `DELETE), "artifacts" :: (_ :: _ as path) ->
       let p, _, store = write () in
       let target = log_target store pid prefix in
-      let content = if req.meth = `PUT then Some req.body else None in
-      revision_response t p (Store.put_artifact store ~actor:caller.handle target (String.concat "/" path) content)
+      revision_response t p
+        (if req.meth = `PUT then Store.put_artifact store ~actor:caller.handle target (fresh_path path) req.body
+         else Store.remove_artifact store ~actor:caller.handle target (stored_path path))
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
 (* Writes with an Idempotency-Key header (§9.2): a repeat of the same

@@ -24,6 +24,4 @@ type kind =
 
 val classify : string -> kind
 
-(** An artifact path given by a user must stay inside the artifacts
-    directory. *)
-val valid_artifact_path : string -> bool
+

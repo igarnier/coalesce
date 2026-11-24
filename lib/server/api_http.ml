@@ -85,6 +85,7 @@ let store_error (e : Store.error) =
         ~details:(match actual with Some a -> [ ("etag", J.string a) ] | None -> [])
   | Bad_request m -> Api_error.bad_request m
   | Question_open by -> conflict "question_open" ~details:[ ("asker", J.handle by) ] msg
+  | Path_conflict _ -> conflict "path_conflict" msg
   | Host_question h -> conflict "host_question" ~details:[ ("agent", J.handle h) ] msg
   | Holds_tasks (h, ids) ->
       conflict "holds_tasks" ~details:[ ("principal", J.handle h); ("tasks", J.list J.id ids) ] msg

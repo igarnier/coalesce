@@ -40,9 +40,4 @@ let classify path =
       | _ -> Unknown)
   | _ -> Unknown
 
-(** An artifact path given by a user must stay inside the artifacts
-    directory. *)
-let valid_artifact_path p =
-  p <> ""
-  && (not (String.starts_with ~prefix:"/" p))
-  && List.for_all (fun seg -> seg <> "" && seg <> "." && seg <> "..") (String.split_on_char '/' p)
+

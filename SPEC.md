@@ -401,6 +401,8 @@ the store.
 
 ### 5.2 Artifacts
 - An artifact is any file under a task's or the project's `artifacts/` directory. Nested paths are allowed. Typical uses: memory files, design documents, diagrams, transcripts.
+- **Its path** (ydc9why4), when written (the API, or a push adding or changing it): segments separated by `/`, each non-empty, not `.` or `..`, at most 255 bytes, at most 1024 in all; valid UTF-8 with no control or invisible character (those `Shown` escapes, §10.1), newline and tab included, and no backslash; and a legal entry of a git tree people clone: no segment `.git` or beginning with `.git` in any letter case, none ending in a dot or a space, none with leading or trailing blanks. A file and a directory of one name cannot both be (`409 path_conflict`). Only plain files (no symlink, no gitlink). Names already stored that break the rule are still listed, read and removed. Names that differ only in letter case or in Unicode normalisation are distinct in the store and may collide in a checkout on some file systems: a known limit.
+- In the API, each segment of `…/artifacts/<path>` is percent-decoded exactly once (a malformed escape, or one decoding to `/`, is refused): `my file.md` is stored as `my file.md`. Clients encode each segment.
 - Artifacts are mutable. Their history is the git history.
 - Binary files are allowed, within the size limit. LFS is out of scope for v1.
 

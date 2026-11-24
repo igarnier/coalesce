@@ -104,6 +104,19 @@ let parse_ls_tree out =
              | [ mode; "blob"; oid ] -> Some { mode; oid; path }
              | _ -> None))
 
+(** Every entry of a commit's tree, whatever its type (blob, commit: a
+    gitlink, ...), with its mode: what a push may not bring (ydc9why4). *)
+let entries_all t commit =
+  split_z (output t [ "ls-tree"; "-r"; "-z"; "--full-tree"; commit ])
+  |> List.filter_map (fun rec_ ->
+         match String.index_opt rec_ '\t' with
+         | None -> None
+         | Some i -> (
+             let path = String.sub rec_ (i + 1) (String.length rec_ - i - 1) in
+             match String.split_on_char ' ' (String.sub rec_ 0 i) with
+             | [ mode; kind; _ ] -> Some (mode, kind, path)
+             | _ -> None))
+
 (** All blobs of a commit's tree, optionally restricted to a directory. *)
 let ls_tree ?dir t commit =
   let paths = match dir with None -> [] | Some d -> [ "--"; d ] in
