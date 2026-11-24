@@ -7,11 +7,7 @@
 
    The agent is one local process for every session, or (with sandboxes)
    one per task, each in its relay-mode sandbox, reached over the attach
-   transport; the host then also keeps the sandboxes (Sandbox.run).
-
-   Minimal version (task pyqk31sy): no session/load after a restart (a new
-   session is started, primed by the task's log), and permission requests
-   are answered by a fixed policy, not routed through the board. *)
+   transport; the host then also keeps the sandboxes (Sandbox.run). *)
 
 open Coalesce_core
 open Coalesce_api
@@ -34,20 +30,6 @@ type sandboxes = {
 }
 
 (* The state kept across runs (Host_state), its fields in scope here. *)
-type agent_state = Host_state.agent_state = {
-  channel : string;
-  session : string;
-  prompt : string option;
-  acks : string list;  (** the notifications the prompt in flight delivers *)
-  permission : string option;
-      (** the request id of the permission question last asked: a request
-          with this id is the same one, sent again *)
-  tools_name : string option;
-      (** the name the session knows the coalesce tools' server by
-          (the session's [tools]): a session still live in its agent after a
-          restart of the host keeps it *)
-}
-
 type config = {
   project : string;
   argv : string list;  (** the ACP agent command (without [sandboxes]) *)
@@ -72,37 +54,6 @@ let policy_of_string = Permissions.policy_of_string
 (* A queued prompt, and the notifications it delivers (acknowledged once
    the turn that delivered them ends). *)
 (* The sessions' types (Sessions), in scope here. *)
-type item = Sessions.item = { text : string; acks : string list; close : bool }
-
-type link = Sessions.link = private {
-  conn : string;
-  acp : Acp.t;
-  load_session : bool;
-  resume_session : bool;
-  mcp_mode : [ `Acp | `Http of string | `None ];
-  mutable alive : bool;
-  root : Id.t option;
-  confined : bool;
-}
-
-
-type turn = Sessions.turn = Idle | In_turn of string list | Stale
-
-type kind = Sessions.kind = Own | Review | Answer
-
-type session = Sessions.session = private {
-  task : Id.t;
-  sid : string;
-  link : link;
-  kind : kind;
-  tools : (string * Coalesce_mcp.Mcp.t) option;
-  queue : item Eio.Stream.t;
-  transcript : Buffer.t;
-  mutable turn : turn;
-  asking : Eio.Mutex.t;
-  mutable pending : (string * bool) option Eio.Promise.u option;
-}
-
 (* Where its agents live, and the forge following of its pull requests
    (sandboxes only): built once the host exists, since their callbacks
    reach it. *)

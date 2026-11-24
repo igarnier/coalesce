@@ -1,0 +1,81 @@
+(** The agent host (SPEC §10.4), behind [coalesce agent host]: one ACP agent
+   process working for one agent principal, driven by that principal's
+   notifications. Assigning a ready task to the principal starts a session
+   for it (claimed, in its own git worktree); what happens on the board then
+   reaches the session as prompts: messages, answers, edits, prerequisites;
+   cancelling or reassigning the task ends the session.
+
+   The agent is one local process for every session, or (with sandboxes)
+   one per task, each in its relay-mode sandbox, reached over the attach
+   transport; the host then also keeps the sandboxes (Sandbox.run). *)
+
+open Coalesce_core
+module C = Coalesce_client.Client
+
+(** Sessions in sandboxes (SPEC §10.4, Sandboxes): each task's agent runs
+    in its own relay-mode sandbox on [control], reached over the attach
+    transport; the host keeps the sandboxes too ([spec]). *)
+type sandboxes = {
+  control : Sandbox.control;
+  forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;
+      (** pull requests (SPEC §10.4): the forge client for the project's
+          repository (its URL), or why there is none *)
+  spec : Sandbox.config;
+  state_file : string;
+  follow : float;  (** seconds between looks at the project's base branch (a fetch) *)
+      (** where the host keeps, per task, its agent's channel, session and
+          prompt in flight, for its next run (a restart while a turn runs) *)
+}
+
+type config = {
+  project : string;
+  argv : string list;  (** the ACP agent command (without [sandboxes]) *)
+  sandboxes : sandboxes option;
+  repo : string option;  (** the code repository: a git worktree per task *)
+  worktrees : string;  (** where worktrees go *)
+  permissions : [ `Auto | `Ask | `Allow | `Deny ];
+      (** how permission requests are answered: by asking the sponsor on the
+          board, or always allowed, or always rejected; [`Auto]: allowed in
+          a sandbox whose egress is an allow-list, asked otherwise *)
+  env : (string * string) list;  (** added to the agent's environment *)
+  profile : string option;
+      (** the principal's profile this configuration comes from (§9.2,
+          Profiles): followed while the host runs *)
+  model : string option;  (** the model sessions run on (the profile's); none: the agent's own *)
+}
+
+(** The tool-call policy (SPEC §10.4): the configuration's, then the
+    profile's. *)
+type policy = Permissions.policy
+
+val policy_of_string : string -> policy
+
+(** Run until cancelled: wait for notifications (long-poll) and handle each
+    once; a notification stays in the inbox until the turn delivering it
+    ends. *)
+exception Lease_lost of string
+
+(** The host's local agent (no sandboxes: one agent for every session)
+    exited: the host stops, for its supervisor to start it again, rather
+    than run on with nothing behind it (84jyqfmf §2.7). *)
+exception Agent_exited of string
+
+(** Run the agent host until cancelled (or a lost lease, or its local agent
+    exiting): its lease taken and renewed, its sandboxes reconciled (with
+    sandboxes), its notifications handled (long-polled, held ones retried),
+    its profile followed. [stale_timeout]: how long a turn an earlier run
+    left running is awaited (default 30 minutes). *)
+val run :
+  ?log:(string -> unit) ->
+  ?lease_ttl:int ->
+  ?profile_interval:float ->
+  ?stale_timeout:float ->
+  sw:Eio.Switch.t ->
+  net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
+  fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->
+  process_mgr:[> [> `Generic ] Eio.Process.mgr_ty ] Eio.Process.mgr ->
+  clock:float Eio.Time.clock_ty Eio.Time.clock ->
+  client:C.t ->
+  server:string ->
+  config ->
+  'a
