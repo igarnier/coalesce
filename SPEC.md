@@ -1443,6 +1443,16 @@ instruction to work on it; questions and answers go through the board
   - **`allow`** gives up the courtesy; **`auto`** allows in an allow-list
     sandbox because there the questions would protect nothing the sandbox
     does not.
+  - **What `auto` trusts:** the record's `egress`, the control plane's own
+    statement, settled when the sandbox is created and kept until it is
+    recreated. Since abscind a2144b0, `allowlist` means the sandbox holds
+    no real model credential besides the one control keeps, and reaches no
+    model host but through the proxy on 443. Before that commit, a record
+    could say `allowlist` wrongly: a mock agent given a credential, claude
+    given another credential variable, or an `egress.allow` reaching a
+    model host on another port. Such sandboxes keep their label until
+    recreated. coalesce's own specs give the claude agent only
+    `CLAUDE_CODE_OAUTH_TOKEN` by default, and its profiles no credentials.
   - **The host checks that an answer is to the question it asked**
     (ymjr1x7s, above). That protects the person answering from being shown
     one thing and granting another; it does nothing about an agent that

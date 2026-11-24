@@ -964,6 +964,26 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           fake.calls <- ("PUT " ^ key) :: fake.calls;
           let record fields = fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields) in
           let required = Yojson.Safe.Util.(member "egress" spec |> function `Assoc _ as e -> member "require" e | _ -> `Null) in
+          (* abscind's rule since a2144b0 (S3, S7): allowlist only when the
+             sandbox holds no real model credential besides the one control
+             keeps, and reaches no model host but on 443; else hosts. *)
+          let reasons =
+            let open Yojson.Safe.Util in
+            let secrets = match member "secrets" spec with `Assoc l -> List.map fst l | _ -> [] in
+            let agent = match member "agent" spec with `String a -> a | _ -> "" in
+            let allow = match member "egress" spec with `Assoc _ as e -> (match member "allow" e with `List l -> filter_string l | _ -> []) | _ -> [] in
+            (if agent = "mock" && secrets <> [] then [ "the mock agent is given a credential from control" ] else [])
+            @ (if agent = "claude" then
+                 List.filter_map (fun v -> if v = "CLAUDE_CODE_OAUTH_TOKEN" then None else Some ("it gives " ^ v)) secrets
+               else [])
+            @ List.filter_map
+                (fun h ->
+                  match String.split_on_char ':' h with
+                  | [ "api.anthropic.com"; port ] when port <> "443" -> Some ("a model host on port " ^ port ^ " is a plain tunnel")
+                  | _ -> None)
+                allow
+          in
+          let egress = if egress = "allowlist" && reasons <> [] then "hosts" else egress in
           match List.assoc_opt key fake.sandboxes with
           | _ when Yojson.Safe.Util.member "agent" spec = `String "nonsense" ->
               respond 400 (Some (`Assoc [ ("error", `String "agent must be one of: mock") ]))
@@ -975,7 +995,11 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                      [
                        ("error", `String "egress.require: not allowlist");
                        ("reason", `String "egress_not_allowlist");
-                       ("why", `String "the spec gives no credential control can keep out of the sandbox");
+                       ( "why",
+                         `String
+                           (match reasons with
+                           | [] -> "the spec gives no credential control can keep out of the sandbox"
+                           | l -> String.concat "; " l) );
                      ]))
           | Some (s, fields) when Yojson.Safe.equal s spec -> respond 200 (Some (record fields))
           | Some _ -> respond 409 (Some (`Assoc [ ("error", `String "another spec") ]))
@@ -1516,6 +1540,23 @@ let test_sandboxes_require () =
   let spec = fst (List.assoc ("demo/" ^ Id.to_string a) fake.sandboxes) in
   Alcotest.(check bool) "no require" true (Yojson.Safe.Util.member "egress" spec = `Null)
 
+
+(* abscind's rule (a2144b0): an allow-list control, but a spec handing the
+     agent a credential and reaching a model host off 443: refused, every
+     reason on the task. *)
+let test_sandboxes_egress_reasons () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control ~egress:"allowlist" @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let b = create admin ~owner:bob "b" in
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control
+    { sandbox_config with credentials = [ "SOME_KEY" ]; egress_allow = [ "api.anthropic.com:8443" ] };
+  Alcotest.(check (list string)) "refused: none made" [] (keys fake);
+  Alcotest.(check int) "both reasons, on the task" 1
+    (List.length
+       (List.filter
+          (fun (e : Entry.t) -> contains e.body "given a credential from control" && contains e.body "port 8443")
+          (ok (C.entries admin "demo" (Entry.Task b)))))
 
 (* The default permission policy, auto (s35kds6k): in a sandbox whose
    egress is an allow-list, the agent's tool calls are allowed without a
@@ -3817,6 +3858,7 @@ let () =
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
           (* abscind's host-name proxy (A4 stage a): open, for us. *)
           Alcotest.test_case "egress required per sandbox" `Quick test_sandboxes_require;
+          Alcotest.test_case "egress: every reason of a refusal" `Quick test_sandboxes_egress_reasons;
           Alcotest.test_case "a failed creation said on the task" `Quick test_sandbox_failure_said;
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
