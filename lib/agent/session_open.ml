@@ -15,9 +15,21 @@ type ctx = {
   verdict_given : Id.t -> approve:bool -> string -> unit;  (** an agent's verdict, said on the pull request too *)
 }
 
-type t = { ctx : ctx; servers : Host_tools.t }
+(* [limits]: what each task's sessions may write through the tools
+   (hyvyfy85), one per task, kept across the toolsets built for it (an
+   attach, a resume, a reopen): a channel dropped and back does not
+   refill it. In memory: a restart of the host does. *)
+type t = { ctx : ctx; servers : Host_tools.t; limits : (Id.t, Coalesce_mcp.Limits.t) Hashtbl.t }
 
-let create ctx = { ctx; servers = Host_tools.create () }
+let create ctx = { ctx; servers = Host_tools.create (); limits = Hashtbl.create 8 }
+
+let limits t task =
+  match Hashtbl.find_opt t.limits task with
+  | Some l -> l
+  | None ->
+      let l = Coalesce_mcp.Limits.create ~now:Unix.gettimeofday () in
+      Hashtbl.replace t.limits task l;
+      l
 let errors t what r = Host_ctx.errors t.ctx.base what r
 
 let failed t task what = function
@@ -55,7 +67,7 @@ let toolset ~kind t task =
         t.ctx.verdict_given task ~approve body
   in
   Tools.server ~mode:(Sessions.mode_of_kind kind) ~max_in_flight:max_tool_calls
-    ~limits:(Coalesce_mcp.Limits.create ~now:Unix.gettimeofday ())
+    ~limits:(limits t task)
     { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; on_event }
 
 (* Over ACP, under the fixed serverId coalesce:<task>, registered before

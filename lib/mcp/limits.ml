@@ -44,6 +44,9 @@ let charge t ~writes ~subtasks ~bytes =
   in
   List.iter (fun (b, _, _, _, _) -> refill b now) asks;
   match List.find_opt (fun (b, n, _, _, _) -> b.level < n) asks with
+  (* More than the bucket ever holds: no wait would do. *)
+  | Some (b, n, what, per, max) when n > b.capacity ->
+      Error (Printf.sprintf "more than the limit in one write: at most %d %s %s through these tools" max what per)
   | Some (b, n, what, per, max) ->
       Error (Printf.sprintf "rate limited: at most %d %s %s through these tools; retry in %.0f s" max what per (Float.ceil (wait b n)))
   | None ->

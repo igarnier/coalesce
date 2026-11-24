@@ -224,14 +224,17 @@ type mode = [ `Own | `Review | `Answer ]
 (* The tools that read only; every other one is a write (Limits). *)
 let reads = [ "context"; "get_artifact"; "list_artifacts"; "list"; "project_log" ]
 
+(* An artifact's content, as put_artifact reads it: what it is charged
+   for too (one reading, so that the charge follows the argument). *)
+let artifact_content args = match args with `Assoc l -> (match List.assoc_opt "content" l with Some (`String s) -> Some s | _ -> None) | _ -> None
+
 (* What a call costs against the session's limits (hyvyfy85): a write,
    a task created, the bytes of an artifact. *)
 let cost name args =
   let writes = if List.mem name reads then 0 else 1 in
   let subtasks = if name = "create_subtask" || name = "create_task" then 1 else 0 in
   let bytes =
-    if name = "put_artifact" then match args with `Assoc l -> (match List.assoc_opt "content" l with Some (`String s) -> String.length s | _ -> 0) | _ -> 0
-    else 0
+    if name = "put_artifact" then Option.fold ~none:0 ~some:String.length (artifact_content args) else 0
   in
   (writes, subtasks, bytes)
 
@@ -612,7 +615,7 @@ let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
       (fun args ->
         let t = task_arg cfg args "task" in
         writable cfg t;
-        let path = str args "path" and content = match member "content" args with Some (`String s) -> s | _ -> refuse "argument content is required" in
+        let path = str args "path" and content = match artifact_content args with Some s -> s | None -> refuse "argument content is required" in
         if String.length content > max_artifact then refuse "content: at most %d bytes" max_artifact;
         ignore (api "put_artifact" (C.put_artifact cfg.client p (Entry.Task t) path content));
         Mcp.ok

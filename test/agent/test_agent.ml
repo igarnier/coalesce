@@ -2057,6 +2057,32 @@ let test_one_session () =
 
 (* A visit's bounds (Visits): one more prompt, then given up; a question
    gets at most max_starts answer visits; given up, none. *)
+(* A task's limits outlive its toolsets (hyvyfy85): built again at each
+   attach, resume or reopen, the tools of one task share one budget, so a
+   channel dropped and back refills nothing. *)
+let test_limits_per_task () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let module SO = Coalesce_agent.Session_open in
+  let a = create admin "Paint the shed" ~owner:bob in
+  let base : Coalesce_agent.Host_ctx.t =
+    { client = bob_c; poster = C.As_host.of_client bob_c; project = "demo"; me = bob; log = ignore }
+  in
+  let so = SO.create { base; session_kind = (fun _ -> Some Coalesce_agent.Sessions.Own); verdict_given = (fun _ ~approve:_ _ -> ()) } in
+  let post () =
+    let server = Option.get (SO.registered so a) in
+    let tool = List.find (fun (t : Coalesce_mcp.Mcp.tool) -> t.name = "post") server.tools in
+    tool.call (Yojson.Safe.from_string {|{"kind":"note","body":"n"}|})
+  in
+  SO.register ~kind:Own so a;
+  for k = 1 to 30 do
+    let r = post () in
+    if r.is_error then Alcotest.failf "post %d: %s" k r.text
+  done;
+  (* Registered again, as at a reattach: the same budget, spent. *)
+  SO.register ~kind:Own so a;
+  let r = post () in
+  Alcotest.(check bool) ("none left: " ^ r.text) true (r.is_error && contains r.text "at most 30 writes a minute")
+
 (* Which question a reply answers (ymjr1x7s): a permission is answered only
    by a reply to its own question, the host's (marked); a reply to a
    question its agent swapped in, or to one asked before, is not. The
@@ -3238,6 +3264,7 @@ let () =
           Alcotest.test_case "questions owed on others' tasks" `Quick test_answering;
           Alcotest.test_case "a visit's bounds" `Quick test_visits;
           Alcotest.test_case "a permission's reply" `Quick test_permission_reply;
+          Alcotest.test_case "limits per task" `Quick test_limits_per_task;
           Alcotest.test_case "one session per task" `Quick test_one_session;
           Alcotest.test_case "asked on another's task, a local host" `Quick test_host_answer_local;
           Alcotest.test_case "asked with others, a local host" `Quick test_host_answer_local_others;

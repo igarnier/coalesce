@@ -449,7 +449,11 @@ let test_tools () =
   done;
   clock := !clock +. 2.;
   let r = put 9 in
-  Alcotest.(check bool) ("the 9th MiB refused: " ^ r.text) true (r.is_error && contains r.text "bytes of artifacts an hour")
+  Alcotest.(check bool) ("the 9th MiB refused: " ^ r.text) true (r.is_error && contains r.text "bytes of artifacts an hour");
+  (* More than a bucket ever holds: refused as such, never "retry". *)
+  (match Coalesce_mcp.Limits.charge (Coalesce_mcp.Limits.create ~now:(fun () -> 0.) ()) ~writes:1 ~subtasks:0 ~bytes:(9 * 1024 * 1024) with
+  | Error m -> Alcotest.(check bool) ("in one write: " ^ m) true (contains m "more than the limit in one write" && not (contains m "retry"))
+  | Ok () -> Alcotest.fail "9 MiB in one write accepted")
 
 let () =
   Eio_main.run @@ fun env ->
