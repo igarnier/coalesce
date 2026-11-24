@@ -1117,11 +1117,16 @@ let test_volumes () =
   let mine = [ (S.label_project, "demo"); (S.label_principal, "bob") ] in
   let vols labels = match S.volumes control ~labels with Ok l -> List.map (fun (v : S.volume) -> (v.vkey, v.in_use)) l | Error e -> Alcotest.fail e in
   Alcotest.(check (list (pair string bool))) "in use" [ (ka, true) ] (vols mine);
-  let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) ka in
-  Alcotest.(check bool) "deleted, kept" true (S.delete control ~keep_volume:true id = Ok ());
+  (* Deleted as this server's (Owned): the record, classified. *)
+  let ours =
+    match S.list control ~labels:mine with
+    | Ok [ r ] -> ( match S.Owned.classify ~server:(ok (C.server_id bob_c)) ~own_key:(fun _ -> false) r with `Ours o -> o | _ -> Alcotest.fail "not ours")
+    | _ -> Alcotest.fail "one sandbox"
+  in
+  Alcotest.(check bool) "deleted, kept" true (S.delete control ~keep_volume:true ours = Ok ());
   Alcotest.(check (list (pair string bool))) "kept, not in use" [ (ka, false) ] (vols mine);
   Alcotest.(check (list (pair string bool))) "another principal's: none" [] (vols [ (S.label_principal, "carol") ]);
-  Alcotest.(check bool) "removed, the sandbox gone" true (S.delete control ~keep_volume:false id = Ok ());
+  Alcotest.(check bool) "removed, the sandbox gone" true (S.delete control ~keep_volume:false ours = Ok ());
   Alcotest.(check (list (pair string bool))) "none left" [] (vols mine);
   ignore fake
 

@@ -71,6 +71,12 @@ coalesce password set --password-file -       # type it, then Ctrl-D
 Behind a TLS-terminating proxy, have it send `X-Forwarded-Proto: https` or
 run `coalesce serve --secure-cookies`, so the session cookie is `Secure`.
 
+A copy of a data directory (a backup restored elsewhere, a test copy) has
+the same server identity as the original, so to a sandbox control plane it
+is the same server: don't run agent hosts against both. Give the copy its
+own identity first, with the server stopped:
+`coalesce admin new-identity --data DIR`.
+
 Agents get their own principal and token:
 
 ```sh

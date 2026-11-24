@@ -17,491 +17,12 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-(* ---------- Records ---------- *)
-
-(** What went wrong for a sandbox (abscind's [problems]): [key] is its
-    kind and subject, stable while it lasts; [message] is for a person.
-    [kind] is an open set: "egress-refused", "egress-refused-more",
-    "proxy-down", "model-credential-rejected", "model-quota", … *)
-type problem = { pkey : string; pkind : string; message : string }
-
-(** A sandbox as the control plane reports it. [state] is an open set:
-    "creating", "running", "paused", "exited", "deleting", … *)
-type record = {
-  id : string;
-  key : string option;
-  state : string;
-  detail : string;
-  exit_status : int option;
-  egress : string;  (** "open" or "allowlist" *)
-  labels : (string * string) list;
-  problems : problem list;
-  suspended : string option;
-      (** "stop" or "pause": set aside on purpose (abscind's suspend), not
-          crashed; [None] otherwise *)
-}
-
-let record_of_json (j : Yojson.Safe.t) =
-  let open Yojson.Safe.Util in
-  try
-    Ok
-      {
-        id = j |> member "id" |> to_string;
-        key = j |> member "key" |> to_string_option;
-        state = j |> member "state" |> to_string;
-        detail = (match j |> member "detail" with `String s -> s | _ -> "");
-        exit_status = j |> member "exitStatus" |> to_int_option;
-        egress = (match j |> member "egress" with `String s -> s | _ -> "open");
-        labels =
-          (match j |> member "labels" with
-          | `Assoc l -> List.filter_map (function k, `String v -> Some (k, v) | _ -> None) l
-          | _ -> []);
-        suspended = (match j |> member "suspended" with `String s -> Some s | _ -> None);
-        problems =
-          (match j |> member "problems" with
-          | `List l ->
-              List.filter_map
-                (fun p ->
-                  match (member "key" p, member "kind" p, member "message" p) with
-                  | `String k, `String kind, m ->
-                      Some { pkey = k; pkind = kind; message = (match m with `String s -> s | _ -> "") }
-                  | _ -> None)
-                l
-          | _ -> []);
-      }
-  with Type_error (m, _) -> Error ("invalid sandbox record: " ^ m)
-
-let label_server = "coalesce.server"
-let label_project = "coalesce.project"
-let label_task = "coalesce.task"
-let label_principal = "coalesce.principal"
-
-(** The task a record is the sandbox of, from its label. *)
-let task_of (r : record) =
-  Option.bind (List.assoc_opt label_task r.labels) (fun s -> Result.to_option (Id.of_string s))
-
-(** The control plane's key for [task]'s sandbox. *)
-let key ~project task = project ^ "/" ^ Id.to_string task
-
-(** A review sandbox's (SPEC §10.4, Reviews): one per task and reviewer. *)
-let review_key ~project ~me task = key ~project task ^ "/review/" ^ Handle.to_string me
-
-let label_review = "coalesce.review"
-
-(** An answer's sandbox (SPEC §10.4, Questions on others' tasks): its key
-    and label, beside a review's. *)
-let answer_key ~project ~me task = key ~project task ^ "/answer/" ^ Handle.to_string me
-
-let label_answer = "coalesce.answer"
-
-(** A sandbox where its principal reviews someone's task. *)
-let is_review (r : record) = List.mem_assoc label_review r.labels
-
-(** A sandbox where its principal answers a question on someone's task. *)
-let is_answer (r : record) = List.mem_assoc label_answer r.labels
-
-(** A visit's sandbox (a review's or an answer's): someone else's task,
-    removed with its volumes once done, never a workstream's. *)
-let is_visit r = is_review r || is_answer r
-
-(* ---------- Whose sandboxes (bcne8w4x) ---------- *)
-
-(* A sandbox (or its volumes) is this server's when it carries its id
-   (label coalesce.server); unlabelled under the key of one of our own
-   tasks, adoptable (made before the label: used, seeded, attached to,
-   never destroyed); otherwise not ours, and left alone. Only [classify]
-   makes an [Owned.t]: what destroys or stops a sandbox takes one. A host
-   whose server has no id (an older one) owns nothing. *)
-module Owned : sig
-  type t
-
-  val record : t -> record
-  val classify : server:string option -> own_key:(string -> bool) -> record -> [ `Ours of t | `Adoptable of record | `Not_ours of record ]
-end = struct
-  type t = record
-
-  let record r = r
-
-  let classify ~server ~own_key (r : record) =
-    match (List.assoc_opt label_server r.labels, server) with
-    | Some s, Some me when String.equal s me -> `Ours r
-    | Some _, _ -> `Not_ours r
-    | None, _ when Option.fold ~none:false ~some:own_key r.key -> `Adoptable r
-    | None, _ -> `Not_ours r
-end
+include Control_plane
 
 (** The reviews [me] does now ({!Owed.reviews}): a verdict owed this round
     on a leaf whose round's work is pushed. *)
 let reviewing ~me (views : Task_view.t Id.Map.t) =
   Id.Map.fold (fun id v acc -> if Owed.reviews ~me v then id :: acc else acc) views []
-
-(* ---------- Control plane client ---------- *)
-
-type control = { http : Cohttp_eio.Client.t; sw : Eio.Switch.t; base : string; token : string }
-
-let control ~sw ~net ~base ~token =
-  let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
-  (* https as the forge does it (the system's CA certificates, read at the
-     first https connection only). *)
-  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token }
-
-(* [path] is already encoded. *)
-let request c meth ?body path =
-  let uri = Uri.of_string (c.base ^ path) in
-  let headers =
-    Http.Header.of_list
-      (("authorization", "Bearer " ^ c.token)
-      :: (match body with Some _ -> [ ("content-type", "application/json") ] | None -> []))
-  in
-  match
-    (* A switch per request, which closes its connection (one on [c.sw]
-       would stay open as long as the host: see Client.raw). *)
-    Eio.Switch.run @@ fun sw ->
-    let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
-    let resp, rbody = Cohttp_eio.Client.call c.http ~sw ~headers ?body meth uri in
-    let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
-    (Http.Status.to_int (Http.Response.status resp), text)
-  with
-  | r -> Ok r
-  | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
-  | exception (Unix.Unix_error _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
-  | exception Failure m -> Error ("control plane: " ^ m)
-
-(* A request whose body is the file [upload] (a git bundle), or whose
-   successful answer goes to the file [download]: bundles can be large. *)
-let request_file c meth ?upload ?download path =
-  let uri = Uri.of_string (c.base ^ path) in
-  match
-    Eio.Switch.run @@ fun sw ->
-    let headers, body =
-      match upload with
-      | None -> ([], None)
-      | Some (fs, file) ->
-          let size = (Unix.stat file).Unix.st_size in
-          let src = Eio.Path.open_in ~sw Eio.Path.(fs / file) in
-          ( [ ("content-type", "application/x-git-bundle"); ("content-length", string_of_int size) ],
-            Some (src :> Eio.Flow.source_ty Eio.Resource.t) )
-    in
-    let headers = Http.Header.of_list (("authorization", "Bearer " ^ c.token) :: headers) in
-    let resp, rbody = Cohttp_eio.Client.call c.http ~sw ~headers ?body meth uri in
-    let status = Http.Status.to_int (Http.Response.status resp) in
-    match download with
-    | Some (fs, file) when status = 200 ->
-        Eio.Path.with_open_out ~create:(`Or_truncate 0o600) Eio.Path.(fs / file) (fun out -> Eio.Flow.copy rbody out);
-        (status, "")
-    | _ -> (status, Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024))
-  with
-  | r -> Ok r
-  | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
-  | exception (Unix.Unix_error _ as e) -> Error ("control plane: " ^ Printexc.to_string e)
-  | exception Failure m -> Error ("control plane: " ^ m)
-
-let json text = try Ok (Yojson.Safe.from_string text) with Yojson.Json_error m -> Error ("invalid JSON: " ^ m)
-let ( let* ) = Result.bind
-
-let error_of status text =
-  let m =
-    match json text with
-    | Ok (`Assoc l) -> ( match List.assoc_opt "error" l with Some (`String s) -> s | _ -> text)
-    | _ -> text
-  in
-  Printf.sprintf "control plane: %d %s" status m
-
-let enc = Uri.pct_encode ~component:`Authority
-
-(** A sandbox's volumes as the control plane keeps them (GET /v1/volumes):
-    kept by a deletion with keepVolume, or in use by its sandbox. *)
-type volume = { vid : string; vkey : string; vlabels : (string * string) list; in_use : bool }
-
-(** The volumes carrying all of [labels] (abscind's GET /v1/volumes, for
-    garbage collection). Read only. *)
-let volumes c ~labels =
-  let query = String.concat "&" (List.map (fun (k, v) -> "label=" ^ enc (k ^ "=" ^ v)) labels) in
-  let* status, text = request c `GET ("/v1/volumes?" ^ query) in
-  if status <> 200 then Error (error_of status text)
-  else
-    let* j = json text in
-    let member k = function `Assoc l -> List.assoc_opt k l | _ -> None in
-    let str k j = match member k j with Some (`String s) -> Some s | _ -> None in
-    match member "volumes" j with
-    | Some (`List vs) ->
-        List.fold_right
-          (fun v acc ->
-            let* acc = acc in
-            match (str "id" v, str "key" v) with
-            | Some vid, Some vkey ->
-                let vlabels =
-                  match member "labels" v with
-                  | Some (`Assoc l) -> List.filter_map (function k, `String s -> Some (k, s) | _ -> None) l
-                  | _ -> []
-                in
-                let in_use = match member "inUse" v with Some (`Bool b) -> b | _ -> true in
-                Ok ({ vid; vkey; vlabels; in_use } :: acc)
-            | _ -> Error "control plane: a volume without id or key")
-          vs (Ok [])
-    | _ -> Error "control plane: no volumes in the answer"
-
-(** The sandboxes carrying all of [labels]. *)
-let list c ~labels =
-  let query = String.concat "&" (List.map (fun (k, v) -> "label=" ^ enc (k ^ "=" ^ v)) labels) in
-  let* status, text = request c `GET ("/v1/sandboxes?" ^ query) in
-  if status <> 200 then Error (error_of status text)
-  else
-    let* j = json text in
-    match j with
-    | `Assoc l -> (
-        match List.assoc_opt "sandboxes" l with
-        | Some (`List rs) ->
-            List.fold_right
-              (fun r acc ->
-                let* acc = acc in
-                let* r = record_of_json r in
-                Ok (r :: acc))
-              rs (Ok [])
-        | _ -> Error "control plane: no sandboxes in the answer")
-    | _ -> Error "control plane: unexpected answer"
-
-(** The labels of a sandbox of this principal's in the project (and for
-    [task]): what it is created with ([server], this server's id, when
-    known) and listed by. Listed without the server's label, so that one
-    made before it is found and classified ({!Owned}). *)
-let labels ?server ~project ~me ?task () =
-  [ (label_project, project); (label_principal, Handle.to_string me) ]
-  @ (match task with Some t -> [ (label_task, Id.to_string t) ] | None -> [])
-  @ match server with Some id -> [ (label_server, id) ] | None -> []
-
-(** A task's own keys: its workstream's, and this principal's visits'. *)
-let task_keys ~project ~me task = [ key ~project task; review_key ~project ~me task; answer_key ~project ~me task ]
-
-(** Of [records], those this server may use: its own, and those made
-    before the label under one of its tasks' keys ([own_key]). *)
-let usable ~server ~own_key records =
-  List.filter_map
-    (fun r -> match Owned.classify ~server ~own_key r with `Ours o -> Some (Owned.record o) | `Adoptable r -> Some r | `Not_ours _ -> None)
-    records
-
-(** A task's sandboxes that this server may use (attach, seed, export). *)
-let of_task c ~server ~project ~me task =
-  Result.map (usable ~server ~own_key:(fun k -> List.mem k (task_keys ~project ~me task))) (list c ~labels:(labels ~project ~me ~task ()))
-
-(** The control plane's egress policy (GET /v1/info): an open set, where
-    only "allowlist" limits egress. [None] if the control plane does not
-    say (older versions): then it is learnt from the first record. *)
-let egress c =
-  let* status, text = request c `GET "/v1/info" in
-  if status <> 200 then Error (error_of status text)
-  else
-    let* j = json text in
-    match j with
-    | `Assoc l -> Ok (match List.assoc_opt "egress" l with Some (`String e) -> Some e | _ -> None)
-    | _ -> Error "control plane: unexpected answer"
-
-(** What the control plane offers (GET /v1/info's [image] and [agents],
-    GET /v1/images), for the host to report with its lease (§9.2). Missing
-    parts are empty: an older control plane lists no agents. *)
-let offers c : (Coalesce_api.V1.Offers.t, string) result =
-  let open Coalesce_api.V1.Offers in
-  let* status, text = request c `GET "/v1/info" in
-  if status <> 200 then Error (error_of status text)
-  else
-    let* info = json text in
-    let member k = function `Assoc l -> List.assoc_opt k l | _ -> None in
-    let str k j = match member k j with Some (`String s) -> Some s | _ -> None in
-    let strings k j = match member k j with Some (`List l) -> List.filter_map (function `String s -> Some s | _ -> None) l | _ -> [] in
-    let agents =
-      match member "agents" info with
-      | Some (`List l) ->
-          List.filter_map
-            (fun a ->
-              match str "name" a with
-              | None -> None
-              | Some name ->
-                  let models =
-                    match member "models" a with
-                    | Some (`List ms) ->
-                        Some
-                          (List.filter_map
-                             (fun m -> match str "id" m with Some id -> Some { id; name = Option.value (str "name" m) ~default:id } | None -> None)
-                             ms)
-                    | _ -> None
-                  in
-                  Some
-                    { name; models; default_model = str "defaultModel" a; models_source = str "modelsSource" a; injectable = strings "injectable" a })
-            l
-      | _ -> []
-    in
-    let images =
-      match request c `GET "/v1/images" with
-      | Ok (200, text) -> (
-          match json text with
-          | Ok j -> (
-              match member "images" j with
-              | Some (`List l) -> List.sort_uniq compare (List.concat_map (strings "names") l)
-              | _ -> [])
-          | Error _ -> [])
-      | _ -> []
-    in
-    Ok { image = str "image" info; images; agents }
-
-type put_result =
-  | Created of record
-  | Existing of record
-  | Conflict of string
-  | Egress_refused of string
-      (** the spec required "allowlist" egress, which this sandbox would not
-          get: why, for a person (what to change) *)
-
-(** Create the sandbox of [key] unless it exists (idempotent). *)
-let put c ~key spec =
-  let* status, text = request c `PUT ("/v1/sandboxes/" ^ enc key) ~body:spec in
-  match status with
-  | 200 | 201 ->
-      let* j = json text in
-      let* r = record_of_json j in
-      Ok (if status = 201 then Created r else Existing r)
-  | 409 -> Ok (Conflict (error_of status text))
-  | 400 -> (
-      match json text with
-      | Ok (`Assoc l) when List.assoc_opt "reason" l = Some (`String "egress_not_allowlist") ->
-          Ok (Egress_refused (match List.assoc_opt "why" l with Some (`String w) -> w | _ -> error_of status text))
-      | _ -> Error (error_of status text))
-  | _ -> Error (error_of status text)
-
-(** Delete a sandbox (idempotent), keeping its volumes if [keep_volume]: a
-    sandbox recreated for the same key reuses them. *)
-(** Set a sandbox aside (abscind's suspend, mode stop: its container
-    stopped, volumes kept, surviving restarts), or bring it back.
-    [Error `Unsupported] from a control plane without these endpoints. *)
-let suspend c id =
-  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/suspend?mode=stop") ~body:(`Assoc []) with
-  | Error e -> Error (`Failed e)
-  | Ok ((200 | 204), _) -> Ok ()
-  | Ok ((404 | 405), text)
-    when let sub = "no sandbox" in
-         let n = String.length sub in
-         not (let rec at i = i + n <= String.length text && (String.sub text i n = sub || at (i + 1)) in at 0) ->
-      (* Not "no such sandbox": no such endpoint. *)
-      Error `Unsupported
-  | Ok (status, text) -> Error (`Failed (error_of status text))
-
-let resume c id =
-  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/resume") ~body:(`Assoc []) with
-  | Error e -> Error e
-  | Ok ((200 | 204), _) -> Ok ()
-  | Ok (status, text) -> Error (error_of status text)
-
-let delete c ~keep_volume id =
-  let* status, text = request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") in
-  if status = 204 || status = 200 || status = 404 then Ok () else Error (error_of status text)
-
-(** Follow the control plane's event stream (GET /v1/events) for the
-    sandboxes carrying [labels], calling [f] with each event's kind
-    ("snapshot", "synced", "start", "died", "remove", "update", …) until the
-    stream ends. Events carry the current record, but the reconciler only
-    uses them as wake-ups: it lists again. *)
-let events c ~labels f =
-  let query = String.concat "&" (List.map (fun (k, v) -> "label=" ^ enc (k ^ "=" ^ v)) labels) in
-  let uri = Uri.of_string (c.base ^ "/v1/events?" ^ query) in
-  let headers = Http.Header.of_list [ ("authorization", "Bearer " ^ c.token); ("accept", "text/event-stream") ] in
-  match
-    Eio.Switch.run @@ fun sw ->
-    let resp, body = Cohttp_eio.Client.call c.http ~sw ~headers `GET uri in
-    let status = Http.Status.to_int (Http.Response.status resp) in
-    if status <> 200 then Error (error_of status (Eio.Buf_read.(parse_exn take_all) body ~max_size:(1024 * 1024)))
-    else
-      let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
-      let rec loop () =
-        match Eio.Flow.single_read body buf with
-        | n ->
-            List.iter
-              (fun (e : Sse.event) ->
-                let kind =
-                  match json e.data with
-                  | Ok (`Assoc l) -> ( match List.assoc_opt "event" l with Some (`String k) -> k | _ -> "update")
-                  | _ -> "update"
-                in
-                f kind)
-              (Sse.feed decoder (Cstruct.to_string ~len:n buf));
-            loop ()
-        | exception End_of_file -> Ok ()
-      in
-      loop ()
-  with
-  | r -> r
-  | exception (Eio.Io _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
-  | exception (Unix.Unix_error _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
-
-(* ---------- Desired state ---------- *)
-
-type desired = Running | Suspended | Absent
-
-(* ---------- Code (abscind A3) ---------- *)
-
-(* An error's machine-readable reason, if any. *)
-let reason_of text =
-  match json text with
-  | Ok (`Assoc l) -> ( match List.assoc_opt "reason" l with Some (`String r) -> Some r | _ -> None)
-  | _ -> None
-
-type git_state = {
-  upstream : (string * string) list;  (** the upstream refs: (branch, sha) *)
-  untracked : string list;
-      (** files neither tracked nor ignored, which an export with
-          [`Tracked] leaves out (at most abscind's cap) *)
-  untracked_truncated : bool;  (** more than [untracked] lists *)
-}
-
-(** The sandbox's repository: [None] before any import. *)
-let git_status c id =
-  let* status, text = request c `GET ("/v1/sandboxes/" ^ enc id ^ "/git") in
-  if status <> 200 then Error (error_of status text)
-  else
-    let* j = json text in
-    let member k = Yojson.Safe.Util.member k j in
-    match member "repository" with
-    | `Bool false -> Ok None
-    | _ ->
-        let pairs = function `Assoc l -> List.filter_map (fun (k, v) -> match v with `String s -> Some (k, s) | _ -> None) l | _ -> [] in
-        let untracked = match member "untracked" with `List l -> List.filter_map (function `String s -> Some s | _ -> None) l | _ -> [] in
-        Ok
-          (Some
-             {
-               upstream = pairs (member "upstream");
-               untracked;
-               untracked_truncated = member "untrackedTruncated" = `Bool true;
-             })
-
-(** Load a git bundle into the sandbox: only its upstream refs change; the
-    first import creates the repository, on branch [start]. *)
-let import c ~fs id ~branch ?start bundle =
-  let query =
-    "branch=" ^ Uri.pct_encode ~component:`Query_value branch
-    ^ match start with Some s -> "&start=" ^ Uri.pct_encode ~component:`Query_value s | None -> ""
-  in
-  let* status, text = request_file c `PUT ~upload:(fs, bundle) ("/v1/sandboxes/" ^ enc id ^ "/import?" ^ query) in
-  if status = 200 then Ok () else Error (error_of status text)
-
-(** The work on [ref_] since [base], as a bundle written to [file];
-    [commit_dirty] commits what is not yet (with [message]) when HEAD is on
-    [ref_]: [`Tracked] the tracked files' changes only, [`All] untracked
-    files too. [Error (reason, message)]: reason "turn_in_progress",
-    "not_on_ref", "nothing_to_export", "not_running", … *)
-let export c ~fs id ~ref_ ?base ?(commit_dirty = `No) ?(message = "") file =
-  let q k v = k ^ "=" ^ Uri.pct_encode ~component:`Query_value v in
-  let query =
-    String.concat "&"
-      ([ q "ref" ref_ ]
-      @ (match base with Some b -> [ q "base" b ] | None -> [])
-      @
-      match commit_dirty with
-      | `No -> []
-      | `Tracked -> [ "commitDirty=tracked"; q "message" message ]
-      | `All -> [ "commitDirty=all"; q "message" message ])
-  in
-  match request_file c `GET ~download:(fs, file) ("/v1/sandboxes/" ^ enc id ^ "/export?" ^ query) with
-  | Error e -> Error ("unreachable", e)
-  | Ok (200, _) -> Ok ()
-  | Ok (status, text) -> Error (Option.value (reason_of text) ~default:(string_of_int status), error_of status text)
 
 (* ---------- Workstreams ---------- *)
 
@@ -890,21 +411,35 @@ let create t (v : Task_view.t) =
       t.log (Format.asprintf "%a: no allow-list for its sandbox: %s" Id.pp v.task.id why);
       refuse t v ("the control plane would not limit this sandbox's egress to an allow-list: " ^ why
         ^ " (or run the host with --allow-open-egress to accept it)")
-  | Ok (Created r | Existing r) when not (egress_ok t r.egress) ->
-      (* The control plane did not say beforehand (GET /v1/info). *)
+  | Ok ((Created _ | Existing _) as made) when not (egress_ok t (match made with Created o -> (Owned.record o).egress | Existing r -> r.egress | _ -> "")) ->
+      (* The control plane did not say beforehand (GET /v1/info). Deleted
+         (volumes kept) only if ours: what this call created, or an existing
+         one carrying this server's identity; otherwise left, and said. *)
+      let r = match made with Created o -> Owned.record o | Existing r -> r | _ -> assert false in
       let why = refusal r.egress in
-      ignore (delete t.control ~keep_volume:true r.id);
+      let owned =
+        match made with
+        | Created o -> Some o
+        | _ -> ( match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None)
+      in
+      (match owned with
+      | Some o -> ignore (delete t.control ~keep_volume:true o)
+      | None -> t.log (Printf.sprintf "%s: refused for its egress, and not ours by its label: left as it is" r.id));
       t.refused <- Some why;
       t.log why;
       refuse t v why
-  | Ok (Created r | Existing r) ->
+  | Ok (Created o) ->
+      let r = Owned.record o in
+      t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id r.state);
+      set_field t v (Some "running")
+  | Ok (Existing r) ->
       t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id r.state);
       set_field t v (Some "running")
 
 let remove t ?(why = "removed") (o : Owned.t) =
   let r = Owned.record o in
   (* A review's volumes are of no use once its verdict is given. *)
-  match delete t.control ~keep_volume:(not (is_visit r)) r.id with
+  match delete t.control ~keep_volume:(not (is_visit r)) o with
   | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
   | Error e -> t.log (Printf.sprintf "%s: %s" r.id e)
 
@@ -920,7 +455,7 @@ let execute t views = function
       let r = Owned.record o in
       (* Stopped, volumes kept (abscind's suspend); deleted with its
          volumes kept by a control plane without it. *)
-      (match suspend t.control r.id with
+      (match suspend t.control (Suspendable.of_owned o) with
       | Ok () -> t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id)
       | Error `Unsupported -> remove t ~why:"suspended (volumes kept)" o
       | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e));
@@ -953,20 +488,26 @@ let pass ?(dry_run = false) t =
           (Format.asprintf "cut off from project %s (%a): suspending its %d sandbox(es)" t.config.project C.pp_error e
              (List.length running));
         (* Ours suspended (or removed, volumes kept, by a control plane
-           without suspend); unlabelled under this project's keys (no task
-           to check them against: the board refuses us) suspended only,
-           which keeps everything; another server's left alone. *)
-        let own_key k = String.starts_with ~prefix:(t.config.project ^ "/") k in
+           without suspend). Unlabelled ones under this project's keys are
+           suspended too, without being checkable against tasks (the board
+           refuses us): this can suspend another server's sandbox made
+           before the label, of a project with the same id. Deliberately:
+           a principal cut off must have its agents stopped, a suspension
+           keeps everything, and it lasts only while unlabelled sandboxes
+           of the project remain. Never deleted for that
+           (Suspendable.cut_off; SPEC §10.4). Another server's (its
+           label) left alone. *)
         if not dry_run then
           List.iter
             (fun r ->
-              match Owned.classify ~server:t.server ~own_key r with
-              | `Not_ours _ -> ()
-              | (`Ours _ | `Adoptable _) as c -> (
-                  match (suspend t.control r.id, c) with
+              match Suspendable.cut_off ~server:t.server ~project:t.config.project r with
+              | None -> ()
+              | Some s -> (
+                  let ours = match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None in
+                  match (suspend t.control s, ours) with
                   | Ok (), _ -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
-                  | Error `Unsupported, `Ours o -> remove t ~why:"cut off (volumes kept)" o
-                  | Error `Unsupported, _ -> t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id)
+                  | Error `Unsupported, Some o -> remove t ~why:"cut off (volumes kept)" o
+                  | Error `Unsupported, None -> t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id)
                   | Error (`Failed e), _ -> t.log (Printf.sprintf "%s: suspend: %s" r.id e)))
             running
       end

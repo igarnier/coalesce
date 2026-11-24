@@ -658,7 +658,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       in
       log
         (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
-           (Handle.to_string me.handle) sb.control.base epoch);
+           (Handle.to_string me.handle) (Sandbox.base sb.control) epoch);
       { agents; following = Some following }
   in
   Eio.Promise.resolve set_stack built;

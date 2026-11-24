@@ -1,0 +1,178 @@
+(** A sandbox control plane's API v1 (abscind's), as the agent host uses
+    it (SPEC §10.4, Sandboxes): its records, the labels and keys coalesce
+    gives them, and its calls.
+
+    Which server a sandbox is decides what may be done to it (bcne8w4x):
+    {!Owned.classify} is the only way to an {!Owned.t} (and {!put}'s
+    [Created], what that call just made); {!delete} takes one, and
+    {!suspend} a {!Suspendable.t}. Nothing that takes a bare id stops or
+    destroys a sandbox. *)
+
+open Coalesce_core
+
+(** What went wrong for a sandbox (abscind's [problems]): [pkey] is its
+    kind and subject, stable while it lasts; [message] is for a person. *)
+type problem = { pkey : string; pkind : string; message : string }
+
+type record = {
+  id : string;
+  key : string option;
+  state : string;
+  detail : string;
+  exit_status : int option;
+  egress : string;  (** "open" or "allowlist" *)
+  labels : (string * string) list;
+  problems : problem list;
+  suspended : string option;
+      (** "stop" or "pause": set aside on purpose (abscind's suspend), not
+          crashed; [None] otherwise *)
+}
+
+(** {1 Labels and keys} *)
+
+val label_server : string
+val label_project : string
+val label_task : string
+val label_principal : string
+val label_review : string
+val label_answer : string
+
+(** The labels of a sandbox of [me]'s in [project] (and for [task]): what
+    it is created with ([server], this server's identity, when known) and
+    listed by. Listed without the server's label, so that one made before
+    it is found and classified. *)
+val labels : ?server:string -> project:string -> me:Handle.t -> ?task:Id.t -> unit -> (string * string) list
+
+val key : project:string -> Id.t -> string
+val review_key : project:string -> me:Handle.t -> Id.t -> string
+val answer_key : project:string -> me:Handle.t -> Id.t -> string
+
+(** A task's own keys: its workstream's, and [me]'s visits'. *)
+val task_keys : project:string -> me:Handle.t -> Id.t -> string list
+
+val task_of : record -> Id.t option
+val is_review : record -> bool
+val is_answer : record -> bool
+
+(** A visit's sandbox (a review's or an answer's): someone else's task. *)
+val is_visit : record -> bool
+
+(** {1 Whose sandboxes} *)
+
+(** This server's: it carries its identity (label coalesce.server). *)
+module Owned : sig
+  type t
+
+  val record : t -> record
+
+  (** Ours (this server's identity), adoptable (unlabelled: made before the
+      label, under one of our own tasks' keys, [own_key]: used, never
+      stopped or destroyed), or not ours (another identity, or unlabelled
+      under a key not ours: left alone). With [server] [None] (an older
+      server) nothing is ours. *)
+  val classify :
+    server:string option -> own_key:(string -> bool) -> record -> [ `Ours of t | `Adoptable of record | `Not_ours of record ]
+end
+
+(** What may be suspended: ours; or, cut off from the board (no task to
+    check a key against), an unlabelled sandbox under the project's keys.
+    That second case can suspend another server's sandbox made before the
+    label, of a project with the same id: deliberately (a principal cut off
+    must have its agents stopped, a suspension keeps everything), and only
+    while unlabelled sandboxes of the project remain. Never deleted for
+    it: {!delete} takes an {!Owned.t}. *)
+module Suspendable : sig
+  type t
+
+  val of_owned : Owned.t -> t
+  val cut_off : server:string option -> project:string -> record -> t option
+  val record : t -> record
+end
+
+(** Of [records], those this server may use: its own, and the adoptable. *)
+val usable : server:string option -> own_key:(string -> bool) -> record list -> record list
+
+(** {1 Calls} *)
+
+type control
+
+val control : sw:Eio.Switch.t -> net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t -> base:string -> token:string -> control
+
+(** Its URL and token (for an attach to a sandbox's relay). *)
+val base : control -> string
+
+val token : control -> string
+
+(** The sandboxes carrying all of [labels]. *)
+val list : control -> labels:(string * string) list -> (record list, string) result
+
+(** A task's sandboxes this server may use (attach, seed, export). *)
+val of_task : control -> server:string option -> project:string -> me:Handle.t -> Id.t -> (record list, string) result
+
+(** A sandbox's volumes as the control plane keeps them (GET /v1/volumes):
+    kept by a deletion with keepVolume, or in use by its sandbox. *)
+type volume = { vid : string; vkey : string; vlabels : (string * string) list; in_use : bool }
+
+val volumes : control -> labels:(string * string) list -> (volume list, string) result
+
+(** The control plane's egress policy (GET /v1/info); [None] if it does
+    not say. *)
+val egress : control -> (string option, string) result
+
+(** What it offers (GET /v1/info, GET /v1/images), for the host's lease. *)
+val offers : control -> (Coalesce_api.V1.Offers.t, string) result
+
+type put_result =
+  | Created of Owned.t  (** made by this call, with our labels: ours *)
+  | Existing of record  (** already there under that key: classify it *)
+  | Conflict of string
+  | Egress_refused of string
+      (** the spec required "allowlist" egress, which this sandbox would not
+          get: why, for a person *)
+
+(** Create the sandbox of [key] unless it exists (idempotent). *)
+val put : control -> key:string -> Yojson.Safe.t -> (put_result, string) result
+
+(** Set it aside (abscind's suspend, mode stop: volumes kept, surviving
+    restarts). [`Unsupported] from a control plane without it. *)
+val suspend : control -> Suspendable.t -> (unit, [ `Failed of string | `Unsupported ]) result
+
+(** Bring a suspended sandbox back (ours or adoptable). *)
+val resume : control -> string -> (unit, string) result
+
+(** Delete it (idempotent): its volumes kept with [keep_volume] (a sandbox
+    recreated for the same key reuses them), else removed with it. *)
+val delete : control -> keep_volume:bool -> Owned.t -> (unit, string) result
+
+(** Follow the event stream (GET /v1/events) for [labels], calling [f] with
+    each event's kind, until it ends: used as wake-ups only. *)
+val events : control -> labels:(string * string) list -> (string -> unit) -> (unit, string) result
+
+(** The desired state of a sandbox (the reconciler's). *)
+type desired = Running | Suspended | Absent
+
+(** {1 Its workspace's git} *)
+
+type git_state = {
+  upstream : (string * string) list;  (** the remote-tracking refs and their heads *)
+  untracked : string list;
+  untracked_truncated : bool;
+}
+
+val git_status : control -> string -> (git_state option, string) result
+
+(** Import a bundle into the sandbox's workspace, on [branch]. *)
+val import : control -> fs:[> Eio.Fs.dir_ty ] Eio.Path.t -> string -> branch:string -> ?start:string -> string -> (unit, string) result
+
+(** Export [ref_] (over [base]) as a bundle into [file]; [Error (reason,
+    message)]. *)
+val export :
+  control ->
+  fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->
+  string ->
+  ref_:string ->
+  ?base:string ->
+  ?commit_dirty:[< `All | `No | `Tracked > `No ] ->
+  ?message:string ->
+  string ->
+  (unit, string * string) result

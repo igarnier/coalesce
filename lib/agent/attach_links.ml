@@ -144,7 +144,7 @@ let attach t task =
   match Option.bind (purpose ctx task) (fun p -> Option.map (fun r -> (r, p)) (running ctx task p)) with
   | None -> None
   | Some (r, purpose) -> (
-      let cfg = { Attach.base = Uri.of_string ctx.control.base; token = ctx.control.token; sandbox = r.id; epoch = ctx.epoch } in
+      let cfg = { Attach.base = Uri.of_string (Sandbox.base ctx.control); token = Sandbox.token ctx.control; sandbox = r.id; epoch = ctx.epoch } in
       match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) cfg with
       | Error (Attach.Lost why) ->
           ctx.log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);

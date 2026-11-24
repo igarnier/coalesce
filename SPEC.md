@@ -111,7 +111,13 @@ Principals belong to the server, not to a project. A principal has:
   `{"sponsor": handle}`, `coalesce principal set H --sponsor K`). Enabling
   restores access, not memberships' side effects.
 - **An agent host cut off** from its project (401, 403 or 404) suspends
-  every sandbox it runs there, a turn in progress included. With its token
+  every sandbox it runs there, a turn in progress included: its own (its
+  server's label), and also those under the project's keys that carry no
+  server label, which it cannot check against tasks (the board refuses it).
+  This can suspend another server's sandbox made before the label, of a
+  project with the same id: deliberately (a principal cut off must have
+  its agents stopped, and a suspension keeps everything); it lasts only
+  while such unlabelled sandboxes remain, and it never removes one. With its token
   revoked or its principal disabled (401 on its inbox), it then stops.
 
 ---
