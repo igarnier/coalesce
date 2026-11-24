@@ -52,10 +52,13 @@ let say_given_up ?(local = false) t (o : Visits.owed) =
                (Printf.sprintf "%s %s: the question is back with you, @%s." me why
                   (Handle.to_string asker)))
     | Verdict { task; _ } ->
+        let why =
+          if local then "it reviews only in a sandbox, which its host does not run"
+          else "its review session ended without one"
+        in
         Host_ctx.errors t.base "note"
           (C.As_host.post t.base.poster t.base.project (Entry.Task task) Note
-             (Printf.sprintf
-                "**No verdict** from %s this round: its review session ended without one. It is asked again next round." me))
+             (Printf.sprintf "**No verdict** from %s this round: %s. It is asked again next round." me why))
   in
   match posted with
   | Some _ ->

@@ -1845,8 +1845,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     sandbox runs) is told what to review and how (the task's acceptance
     criteria, the diff against the base branch; not to change the code),
     with only the read tools, `post` and `review` (nothing that changes
-    the task). Reviews need sandboxes: a host without them only logs that
-    one was asked. Its session is not recorded
+    the task). Reviews need sandboxes: a host without them says so on the
+    task, in a note marked as its host's, once a round (the visits'
+    give-up and its bound), and is asked again the next round. Its session is not recorded
     on the task, which is someone else's, nor is the sandbox's state. It
     closes once the verdict is given. If a turn ends without it, the
     session is prompted once more; if the next turn ends without it too,

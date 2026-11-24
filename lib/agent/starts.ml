@@ -108,9 +108,17 @@ let where_the_work ~cwd ~id (v : Task_view.t) =
 let start_review_session t task ~acks =
   if not (t.agents ()).reviews then begin
     (* Reviews need a sandbox holding the reviewed branch: not the
-       reviewer's own worktree. *)
+       reviewer's own worktree. Said on the task, once a round (as a
+       visit's give-up, within its bound), not only logged (e576j2md). *)
     t.base.log (Printf.sprintf "%s: a review is asked of this agent, which reviews only in sandboxes" (Id.to_string task));
-    Runner.ack t.runner acks
+    match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
+    | Some v -> (
+        match Visits.verdict_owed ~me:t.base.me v with
+        | Some r when not (Visit_end.given_up t.visit_end (Verdict r)) ->
+            if Visit_end.say_given_up ~local:true t.visit_end (Verdict r) then Runner.ack t.runner acks
+            else List.iter (Runner.hold t.runner) acks
+        | _ -> Runner.ack t.runner acks)
+    | None -> Runner.ack t.runner acks
   end
   else
   let view = Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) in

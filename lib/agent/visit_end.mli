@@ -23,7 +23,8 @@ val given_up : t -> Visits.owed -> bool
 
 (** Says that a visit ended without what it owed: an answer turned back to
     its asker by a message ([local]: the host runs no sandboxes, so it
-    does not answer at all), a review's note. [true] once said (or said
+    does not answer at all), a review's note ([local]: no review either,
+    asked again next round). [true] once said (or said
     enough), and then given up; [false] if the post failed. *)
 val say_given_up : ?local:bool -> t -> Visits.owed -> bool
 

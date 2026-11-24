@@ -2812,6 +2812,39 @@ let test_host_review_hand_pushed () =
   Alcotest.(check bool) "told it may be a branch pushed by hand" true (has "pushed by hand");
   Eio.Promise.resolve stopper ()
 
+(* A reviewer whose host runs no sandboxes (e576j2md): says so on the
+   task, once a round, as its host; asked again the next round. *)
+let test_local_review_note () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let base, _, _ = fake_host ~tmp () in
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c base stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  let notes () =
+    List.length
+      (List.filter
+         (fun (e : Entry.t) -> Handle.equal e.author rev && e.kind = Note && e.via_host && contains e.body "reviews only in a sandbox")
+         (ok (C.entries admin "demo" (Entry.Task a))))
+  in
+  eventually "said on the task" (fun () -> notes () = 1);
+  (* The next round: said again, once. *)
+  ignore (ok (C.start bob_c "demo" a));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  eventually "said again, the next round" (fun () -> notes () = 2);
+  Eio.Time.sleep (Eio.Stdenv.clock (env ())) 1.;
+  Alcotest.(check int) "once a round" 2 (notes ());
+  Eio.Promise.resolve stopper ()
+
 (* One workstream's sandbox slow to start does not hold up the others
    (ygjg581g): the host attaches in the background, holding that
    workstream's notifications meanwhile, and goes on once it runs. *)
@@ -3621,6 +3654,7 @@ let () =
           Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
           Alcotest.test_case "a round no host pushes: reviewed from the task" `Quick test_host_review_unpushed;
           Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
+          Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;
           Alcotest.test_case "an answer across a restart" `Quick test_host_answer_restart;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
