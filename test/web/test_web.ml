@@ -1596,8 +1596,16 @@ let test_profiles_tab () =
   Alcotest.(check int) "the agent's models" 1 (count page ">Claude Sonnet 5.5</option>");
   (* Where a policy is chosen, what it is worth (dcx2smsd). *)
   Alcotest.(check int) "permissions: a courtesy, said" 1 (count page "Permission questions are a courtesy, not a boundary");
-  msg (Profiles.Set (Model, "opus"));
+  (* Refused in the form, by the same check (csdm1w1t): nothing sent. *)
   msg (Profiles.Set (Name, "strict"));
+  msg (Profiles.Set (Image, "has a space"));
+  h.log <- [];
+  msg Profiles.Save;
+  Alcotest.(check bool) "an image with a space: refused, said" true
+    (match (pf ()).error with Some e -> count e "image" > 0 | None -> false);
+  Alcotest.check strings "nothing sent" [] (log h);
+  msg (Profiles.Set (Image, ""));
+  msg (Profiles.Set (Model, "opus"));
   msg (Profiles.Set (Permissions, "ask"));
   msg (Profiles.Set (Egress_allow, "opam.ocaml.org\n\n*.github.com"));
   h.log <- [];

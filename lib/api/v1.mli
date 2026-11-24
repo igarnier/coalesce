@@ -182,13 +182,19 @@ end
 module Profile : sig
   type runtime = Sandbox | Local
 
-  type t = {
+  (** The tool-call policy (§10.4): one type for profiles, the host's
+      configuration and its answers. *)
+  type policy = [ `Auto | `Ask | `Allow | `Deny ]
+
+  (** A profile, checked: made by {!make} (and {!of_json}, through it)
+      only, so one a host acts on has passed the check (csdm1w1t). *)
+  type t = private {
     name : string;
     runtime : runtime;  (** in a sandbox of a control plane, or a local process *)
     agent : string;  (** the agent kind in a sandbox (abscind's spec [agent]) *)
     image : string option;  (** the sandbox image; default: the control plane's *)
-    command : string option;  (** a local agent's ACP command (runtime [Local]) *)
-    permissions : string;  (** auto, ask, allow or deny (§10.4) *)
+    command : string option;  (** a local agent's ACP command (runtime [Local]), run with /bin/sh -c *)
+    permissions : policy;
     egress_allow : string list;  (** hosts its sandboxes may reach besides the model API ([host[:port]], [*.domain[:port]]) *)
     open_egress : bool;
         (** accept sandboxes whose egress is not an allow-list (the model API
@@ -196,15 +202,46 @@ module Profile : sig
     model : string option;  (** the model its sessions run on; none (or "default"): the agent's own *)
   }
 
+  (** A profile, if it passes the check: its name (1 to 40 lowercase
+      letters, digits and dashes); a local runtime's command (one line);
+      the agent, image and model (identifier-like: no blank or control
+      character, not starting with [-], at most 200 bytes); egress
+      patterns. *)
+  val make :
+    name:string ->
+    runtime:runtime ->
+    agent:string ->
+    ?image:string ->
+    ?command:string ->
+    permissions:policy ->
+    ?egress_allow:string list ->
+    ?open_egress:bool ->
+    ?model:string ->
+    unit ->
+    (t, string) result
+
   val runtime_to_string : runtime -> string
   val runtime_of_string : string -> (runtime, string) result
-  val permission_policies : string list
+
+  (** The policies, by name. *)
+  val policies : (string * policy) list
+
+  val policy_to_string : policy -> string
+  val policy_of_string : string -> (policy, string) result
   val permissions_courtesy : string
   val to_json : t -> J.t
+
+  (** Through {!make}: a profile that fails the check is a decoding error. *)
   val of_json : J.t -> t
+
   val is_name : string -> bool
-  val is_pattern : string -> bool
-  val check : t -> (unit, string) result
+
+  (** A listing's entry: a profile, or one stored that breaks a rule now,
+      with why (never handed to a host). *)
+  type entry = { entry_name : string; profile : (t, string) result }
+
+  val entry_to_json : entry -> J.t
+  val entry_of_json : J.t -> entry
 end
 
 module Offers : sig

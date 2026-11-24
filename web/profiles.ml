@@ -25,7 +25,7 @@ type field = Name | Runtime | Agent | Image | Command | Permissions | Egress_all
 
 type t = {
   me : V1.Principal.t;
-  profiles : V1.Profile.t list option;
+  profiles : V1.Profile.entry list option;  (** invalid ones (a rule made since) with why *)
   principals : V1.Principal.t list;  (** who names which *)
   offers : V1.Offers.t list;  (** what the online hosts' control planes offer (presence) *)
   load_error : string option;
@@ -37,7 +37,7 @@ type t = {
 }
 
 type msg =
-  | Got_profiles of (V1.Profile.t list, Api.error) result
+  | Got_profiles of (V1.Profile.entry list, Api.error) result
   | Got_principals of (V1.Principal.t list, Api.error) result
   | Set_offers of V1.Offers.t list
   | Refresh
@@ -71,7 +71,7 @@ let form_of (p : V1.Profile.t) =
     agent = p.agent;
     image = Option.value p.image ~default:"";
     command = Option.value p.command ~default:"";
-    permissions = p.permissions;
+    permissions = V1.Profile.policy_to_string p.permissions;
     egress_allow = String.concat "\n" p.egress_allow;
     open_egress = p.open_egress;
     model = Option.value p.model ~default:"";
@@ -79,7 +79,7 @@ let form_of (p : V1.Profile.t) =
 
 let fetch =
   [
-    Api.Http (Api.get [ "profiles" ], fun r -> Got_profiles (Api.decode (J.get_list V1.Profile.of_json) r));
+    Api.Http (Api.get [ "profiles" ], fun r -> Got_profiles (Api.decode (J.get_list V1.Profile.entry_of_json) r));
     Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r));
   ]
 
@@ -91,23 +91,15 @@ let opt s = match String.trim s with "" -> None | s -> Some s
 (** The profile the form describes, or why it cannot be one (the server
     checks it too). *)
 let profile_of_form f : (V1.Profile.t, string) result =
-  match V1.Profile.runtime_of_string f.runtime with
-  | Error e -> Error e
-  | Ok runtime ->
-      let p =
-        {
-          V1.Profile.name = String.trim f.name;
-          runtime;
-          agent = String.trim f.agent;
-          image = opt f.image;
-          command = opt f.command;
-          permissions = f.permissions;
-          egress_allow = List.filter (( <> ) "") (List.map String.trim (String.split_on_char '\n' f.egress_allow));
-          open_egress = f.open_egress;
-          model = (match opt f.model with Some "default" | None -> None | Some m -> Some m);
-        }
-      in
-      Result.map (fun () -> p) (V1.Profile.check p)
+  match (V1.Profile.runtime_of_string f.runtime, V1.Profile.policy_of_string f.permissions) with
+  | Error e, _ | _, Error e -> Error e
+  | Ok runtime, Ok permissions ->
+      V1.Profile.make ~name:(String.trim f.name) ~runtime ~agent:(String.trim f.agent) ?image:(opt f.image)
+        ?command:(opt f.command) ~permissions
+        ~egress_allow:(List.filter (( <> ) "") (List.map String.trim (String.split_on_char '\n' f.egress_allow)))
+        ~open_egress:f.open_egress
+        ?model:(match opt f.model with Some "default" | None -> None | Some m -> Some m)
+        ()
 
 let update m = function
   | Got_profiles (Ok l) -> ({ m with profiles = Some l; load_error = None }, [])
@@ -118,7 +110,9 @@ let update m = function
   | Refresh -> (m, fetch)
   | New -> ({ m with editing = Some `New; form = blank; error = None; saved = None }, [])
   | Edit name -> (
-      match Option.bind m.profiles (List.find_opt (fun (p : V1.Profile.t) -> p.name = name)) with
+      match
+        Option.bind m.profiles (List.find_map (fun (e : V1.Profile.entry) -> match e.profile with Ok p when p.name = name -> Some p | _ -> None))
+      with
       | Some p -> ({ m with editing = Some (`Edit name); form = form_of p; error = None; saved = None }, [])
       | None -> (m, []))
   | Cancel -> ({ m with editing = None; error = None }, [])
@@ -323,7 +317,7 @@ let row m (p : V1.Profile.t) =
             (match p.runtime with
             | Sandbox -> Printf.sprintf " sandbox, %s, %s" p.agent (Option.value p.image ~default:"the control plane's image")
             | Local -> " local: " ^ Option.value p.command ~default:"");
-          Dom.txt_span ~a:[ Dom.class_ "badge" ] ("tool calls: " ^ p.permissions);
+          Dom.txt_span ~a:[ Dom.class_ "badge" ] ("tool calls: " ^ V1.Profile.policy_to_string p.permissions);
           (match p.model with Some x -> Dom.txt_span ~a:[ Dom.class_ "badge model" ] ("model: " ^ x) | None -> Dom.text "");
           (if p.open_egress then Dom.txt_span ~a:[ Dom.class_ "badge" ] "open egress accepted" else Dom.text "");
           (if m.me.server_admin then
@@ -365,5 +359,23 @@ let view m =
       | _, Some e -> Common.error_line (Some e)
       | None, None -> Dom.elt "p" ~a:[ Dom.class_ "loading" ] [ Dom.text "Loading…" ]
       | Some [], None -> Dom.elt "p" ~a:[ Dom.class_ "muted" ] [ Dom.text "No profile yet." ]
-      | Some l, None -> Dom.elt "ul" ~a:[ Dom.class_ "profile-list" ] (List.map (row m) l));
+      | Some l, None ->
+          Dom.elt "ul" ~a:[ Dom.class_ "profile-list" ]
+            (List.map
+               (fun (e : V1.Profile.entry) ->
+                 match e.profile with
+                 | Ok p -> row m p
+                 | Error why ->
+                     (* Stored before a rule it breaks (csdm1w1t): shown with
+                        why; no host runs it until a server admin fixes it. *)
+                     Dom.elt "li" ~key:e.entry_name
+                       ~a:[ Dom.class_ "profile invalid"; Dom.attr "data-name" e.entry_name ]
+                       [
+                         Dom.elt "strong" [ Dom.line e.entry_name ];
+                         Dom.txt_span ~a:[ Dom.class_ "error" ] (" invalid: " ^ why ^ " (no host runs it until it is fixed)");
+                         (if m.me.server_admin then
+                            Dom.elt "span" [ Dom.text " "; button ~cls:"link delete-profile" ~disabled:m.busy "Delete" (Delete e.entry_name) ]
+                          else Dom.text "");
+                       ])
+               l));
     ]

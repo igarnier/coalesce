@@ -78,7 +78,16 @@ type msg =
 let empty_form (me : V1.Principal.t) =
   { handle = ""; kind = V1.Principal.Agent; display_name = ""; sponsor = Handle.to_string me.handle; profile = "" }
 
-let fetch_profiles = Api.Http (Api.get [ "profiles" ], fun r -> Got_profiles (Api.decode (J.get_list V1.Profile.of_json) r))
+(* The profiles to choose from: the valid ones (an invalid one, stored
+   before a rule it breaks, is not offered). *)
+let fetch_profiles =
+  Api.Http
+    ( Api.get [ "profiles" ],
+      fun r ->
+        Got_profiles
+          (Result.map
+             (List.filter_map (fun (e : V1.Profile.entry) -> Result.to_option e.profile))
+             (Api.decode (J.get_list V1.Profile.entry_of_json) r)) )
 
 let fetch = Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r))
 

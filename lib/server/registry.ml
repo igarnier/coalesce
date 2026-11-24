@@ -24,6 +24,10 @@ type project = {
   members : Role.t Handle.Map.t;
 }
 
+(* A stored profile (csdm1w1t): one that passes the check, or one that
+   breaks a rule made since it was written, kept as it is, with why. *)
+type stored_profile = Valid of Profile.t | Invalid of { raw : J.t; name : string; why : string }
+
 type t = {
   dd : Datadir.t;  (** where it is saved (not in the file) *)
   mutable server_id : string;
@@ -34,7 +38,7 @@ type t = {
   mutable tokens : token list;
   mutable passwords : string Handle.Map.t;  (** argon2id PHC strings (Password) *)
   mutable projects : project list;
-  mutable profiles : Profile.t list;  (** agent profiles (§9.2), by name *)
+  mutable profiles : stored_profile list;  (** agent profiles (§9.2), by name *)
 }
 
 let new_server_id () = Datadir.random_id 16
@@ -95,6 +99,17 @@ let project_of_json j : project =
       |> List.fold_left (fun m (x : Member.t) -> Handle.Map.add x.handle x.role m) Handle.Map.empty;
   }
 
+let profile_name = function Valid (p : Profile.t) -> p.name | Invalid { name; _ } -> name
+
+(* A stored profile as read: checked (Profile.of_json, through make), or
+   kept as it is with why, when it breaks a rule made since (csdm1w1t). *)
+let stored_of_json j =
+  match J.decode_json Profile.of_json j with
+  | Ok p -> Valid p
+  | Error why -> Invalid { raw = j; name = J.default "name" J.get_string "" j; why }
+
+let stored_to_json = function Valid p -> Profile.to_json p | Invalid { raw; _ } -> raw
+
 let to_json (r : t) =
   J.obj
     J.
@@ -106,7 +121,7 @@ let to_json (r : t) =
         "passwords"
         @: `Assoc (List.map (fun (h, p) -> (Handle.to_string h, string p)) (Handle.Map.bindings r.passwords));
         "projects" @: list project_to_json r.projects;
-        "profiles" @: list Profile.to_json r.profiles;
+        "profiles" @: list stored_to_json r.profiles;
       ]
 
 let of_json dd j =
@@ -125,7 +140,7 @@ let of_json dd j =
            (fun m (k, v) -> Handle.Map.add (J.of_result (Handle.of_string k)) (J.in_field k J.get_string v) m)
            Handle.Map.empty;
     projects = J.list_field "projects" project_of_json j;
-    profiles = J.list_field "profiles" Profile.of_json j;
+    profiles = J.list_field "profiles" stored_of_json j;
   }
 
 let load dd =
@@ -154,14 +169,23 @@ let set_password r h encoded =
 
 let set_profile r (x : Profile.t) =
   r.profiles <-
-    (if List.exists (fun (y : Profile.t) -> y.name = x.name) r.profiles then
-       List.map (fun (y : Profile.t) -> if y.name = x.name then x else y) r.profiles
-     else r.profiles @ [ x ]);
+    (if List.exists (fun y -> profile_name y = x.name) r.profiles then
+       List.map (fun y -> if profile_name y = x.name then Valid x else y) r.profiles
+     else r.profiles @ [ Valid x ]);
   save r
 
 let remove_profile r name =
-  r.profiles <- List.filter (fun (y : Profile.t) -> y.name <> name) r.profiles;
+  r.profiles <- List.filter (fun y -> profile_name y <> name) r.profiles;
   save r
+
+let find_profile r name = List.find_opt (fun y -> profile_name y = name) r.profiles
+
+let profile_entries r =
+  List.map
+    (function
+      | Valid p -> { Profile.entry_name = p.name; profile = Ok p }
+      | Invalid { name; why; _ } -> { Profile.entry_name = name; profile = Error why })
+    r.profiles
 
 (* ---------- Tokens ---------- *)
 
@@ -300,7 +324,6 @@ type error =
   | Github_taken of { login : string; by : Handle.t }
   | Last_admin
   | Project_exists of string
-  | Invalid_profile of string
   | No_sponsor
   | Sponsor_for_non_agent
   | Sponsor_unknown of Handle.t
@@ -321,7 +344,7 @@ let check b e = if b then Ok () else Error e
 let check_profile r (p : Principal.t) =
   match p.profile with
   | Some _ when p.kind <> Agent -> Error Profile_for_non_agent
-  | Some name when not (List.exists (fun (x : Profile.t) -> x.name = name) r.profiles) -> Error (No_such_profile name)
+  | Some name when not (List.exists (fun y -> profile_name y = name) r.profiles) -> Error (No_such_profile name)
   | _ -> Ok ()
 
 (* One principal per GitHub login (reviews map back to it), whatever its
@@ -380,7 +403,7 @@ let update_principal r (p : Principal.t) =
       Ok ()
 
 let delete_profile r name =
-  if not (List.exists (fun (y : Profile.t) -> y.name = name) r.profiles) then Error Profile_not_found
+  if not (List.exists (fun y -> profile_name y = name) r.profiles) then Error Profile_not_found
   else
     let users = Handle.Map.fold (fun h (p : Principal.t) acc -> if p.profile = Some name then h :: acc else acc) r.principals [] in
     if users <> [] then Error (Profile_in_use (List.rev users))
@@ -417,15 +440,12 @@ let disable r h =
       set_principal r { p with disabled = true };
       Ok ()
 
-(* A profile created or replaced whole: valid (Profile.check). Whether it
-   existed. *)
+(* A profile created or replaced whole: checked already (a Profile.t is
+   made only by Profile.make). Whether it existed. *)
 let put_profile r (x : Profile.t) =
-  match Profile.check x with
-  | Error e -> Error (Invalid_profile e)
-  | Ok () ->
-      let existed = List.exists (fun (y : Profile.t) -> y.name = x.name) r.profiles in
-      set_profile r x;
-      Ok existed
+  let existed = List.exists (fun y -> profile_name y = x.name) r.profiles in
+  set_profile r x;
+  Ok existed
 
 let unsponsored r h =
   Handle.Map.fold

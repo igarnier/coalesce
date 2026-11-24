@@ -477,7 +477,7 @@ let set_github t h login =
     Principal.of_json
 
 (** Agent profiles (§9.2). *)
-let profiles t = call t `GET [ "profiles" ] (J.get_list Profile.of_json)
+let profiles t = call t `GET [ "profiles" ] (J.get_list Profile.entry_of_json)
 
 let profile t name = call t `GET [ "profiles"; name ] Profile.of_json
 

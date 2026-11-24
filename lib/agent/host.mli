@@ -48,8 +48,6 @@ type config = {
     profile's. *)
 type policy = Permissions.policy
 
-val policy_of_string : string -> policy
-
 (** Another host took this principal's lease while ours had lapsed (SPEC
     §9.2, Leases): this host stops; one host per principal runs, and the
     caller should not restart this one while the other holds it. *)

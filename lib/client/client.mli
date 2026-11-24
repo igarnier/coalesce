@@ -252,7 +252,9 @@ val set_sponsor : t -> Handle.t -> Handle.t option -> (Principal.t, error) resul
 val set_github : t -> Handle.t -> string option -> (Principal.t, error) result
 
 (** Agent profiles (§9.2). *)
-val profiles : t -> (Profile.t list, error) result
+(** Agent profiles: an invalid one (stored before a rule it breaks) with
+    why. *)
+val profiles : t -> (Profile.entry list, error) result
 
 val profile : t -> string -> (Profile.t, error) result
 

@@ -616,13 +616,17 @@ end
 module Profile = struct
   type runtime = Sandbox | Local
 
+  (** The tool-call policy (§10.4): one type for profiles, the host's
+      configuration and its answers. *)
+  type policy = [ `Auto | `Ask | `Allow | `Deny ]
+
   type t = {
     name : string;
     runtime : runtime;  (** in a sandbox of a control plane, or a local process *)
     agent : string;  (** the agent kind in a sandbox (abscind's spec [agent]) *)
     image : string option;  (** the sandbox image; default: the control plane's *)
-    command : string option;  (** a local agent's ACP command (runtime [Local]) *)
-    permissions : string;  (** auto, ask, allow or deny (§10.4) *)
+    command : string option;  (** a local agent's ACP command (runtime [Local]), run with /bin/sh -c *)
+    permissions : policy;
     egress_allow : string list;  (** hosts its sandboxes may reach besides the model API ([host[:port]], [*.domain[:port]]) *)
     open_egress : bool;
         (** accept sandboxes whose egress is not an allow-list (the model API
@@ -637,7 +641,13 @@ module Profile = struct
     | "local" -> Ok Local
     | s -> Error (Printf.sprintf "invalid runtime %S (sandbox or local)" s)
 
-  let permission_policies = [ "auto"; "ask"; "allow"; "deny" ]
+  let policies : (string * policy) list = [ ("auto", `Auto); ("ask", `Ask); ("allow", `Allow); ("deny", `Deny) ]
+  let policy_to_string (p : policy) = fst (List.find (fun (_, q) -> q = p) policies)
+
+  let policy_of_string s =
+    match List.assoc_opt s policies with
+    | Some p -> Ok p
+    | None -> Error ("permissions: one of " ^ String.concat ", " (List.map fst policies))
 
   (* What a permission policy is (dcx2smsd, SPEC §10.4): said where one
      is chosen (the CLI's two --permissions, the profile editor), one
@@ -646,34 +656,6 @@ module Profile = struct
     "Permission questions are a courtesy, not a boundary: the agent's own software asks them, and an agent steered \
      into it can stop asking. What holds is the sandbox (its egress, its volumes); a local agent runs as the \
      host's user, with nothing but these questions in its way."
-
-  let to_json p =
-    J.obj
-      J.
-        [
-          "name" @: string p.name;
-          "runtime" @: string (runtime_to_string p.runtime);
-          "agent" @: string p.agent;
-          opt "image" string p.image;
-          opt "command" string p.command;
-          "permissions" @: string p.permissions;
-          "egress_allow" @: list string p.egress_allow;
-          "open_egress" @: bool p.open_egress;
-          opt "model" string p.model;
-        ]
-
-  let of_json j =
-    {
-      name = J.req "name" J.get_string j;
-      runtime = J.default "runtime" (fun v -> J.of_result (runtime_of_string (J.get_string v))) Sandbox j;
-      agent = J.default "agent" J.get_string "claude" j;
-      image = J.opt_field "image" J.get_string j;
-      command = J.opt_field "command" J.get_string j;
-      permissions = J.default "permissions" J.get_string "auto" j;
-      egress_allow = J.list_field "egress_allow" J.get_string j;
-      open_egress = J.default "open_egress" J.get_bool false j;
-      model = J.opt_field "model" J.get_string j;
-    }
 
   let is_name s =
     String.length s >= 1 && String.length s <= 40
@@ -686,22 +668,75 @@ module Profile = struct
     s <> "" && String.length s <= 260
     && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '*' | ':' -> true | _ -> false) s
 
-  (** Why [p] is not a valid profile, if it is not. *)
+  (* A one-line identifier-like value (csdm1w1t): the model, the image, the
+     agent kind, which go into a JSON spec: no blank or control character,
+     not starting with '-', at most 200 bytes. *)
+  let is_identifier s = s <> "" && s.[0] <> '-' && String.length s <= 200 && String.for_all (fun c -> c > ' ' && c <> '\127') s
+
   let check p =
     if not (is_name p.name) then Error "name: 1 to 40 lowercase letters, digits and dashes"
-    else if not (List.mem p.permissions permission_policies) then
-      Error ("permissions: one of " ^ String.concat ", " permission_policies)
     else if p.runtime = Local && Option.value p.command ~default:"" = "" then Error "a local runtime needs a command"
-    else if p.agent = "" then Error "agent: required"
     else if
-      match p.model with
-      | Some m -> m = "" || m.[0] = '-' || String.length m > 200 || not (String.for_all (fun c -> c > ' ' && c <> '\127') m)
-      | None -> false
-    then Error "model: a model name (no spaces, not starting with -, at most 200 characters)"
+      match p.command with Some c -> String.contains c '\000' || String.contains c '\n' || String.contains c '\r' | None -> false
+    then Error "command: one line (no NUL, no line break)"
+    else if not (is_identifier p.agent) then Error "agent: an agent kind (no spaces, not starting with -, at most 200 characters)"
+    else if match p.image with Some i -> not (is_identifier i) | None -> false then
+      Error "image: an image name (no spaces, not starting with -, at most 200 characters)"
+    else if match p.model with Some m -> not (is_identifier m) | None -> false then
+      Error "model: a model name (no spaces, not starting with -, at most 200 characters)"
     else
       match List.find_opt (fun x -> not (is_pattern x)) p.egress_allow with
       | Some x -> Error ("egress_allow: not a host pattern: " ^ x)
-      | None -> Ok ()
+      | None -> Ok p
+
+  let make ~name ~runtime ~agent ?image ?command ~permissions ?(egress_allow = []) ?(open_egress = false) ?model () =
+    check { name; runtime; agent; image; command; permissions; egress_allow; open_egress; model }
+
+  let to_json p =
+    J.obj
+      J.
+        [
+          "name" @: string p.name;
+          "runtime" @: string (runtime_to_string p.runtime);
+          "agent" @: string p.agent;
+          opt "image" string p.image;
+          opt "command" string p.command;
+          "permissions" @: string (policy_to_string p.permissions);
+          "egress_allow" @: list string p.egress_allow;
+          "open_egress" @: bool p.open_egress;
+          opt "model" string p.model;
+        ]
+
+  (* Decoded through make: a profile that fails the check is an error. *)
+  let of_json j =
+    J.of_result
+      (make ~name:(J.req "name" J.get_string j)
+         ~runtime:(J.default "runtime" (fun v -> J.of_result (runtime_of_string (J.get_string v))) Sandbox j)
+         ~agent:(J.default "agent" J.get_string "claude" j)
+         ?image:(J.opt_field "image" J.get_string j)
+         ?command:(J.opt_field "command" J.get_string j)
+         ~permissions:(J.default "permissions" (fun v -> J.of_result (policy_of_string (J.get_string v))) `Auto j)
+         ~egress_allow:(J.list_field "egress_allow" J.get_string j)
+         ~open_egress:(J.default "open_egress" J.get_bool false j)
+         ?model:(J.opt_field "model" J.get_string j)
+         ())
+
+  (* A listing's entry (csdm1w1t): a profile, or one stored before a rule
+     it now breaks, with why: never handed to a host. *)
+  type entry = { entry_name : string; profile : (t, string) result }
+
+  let entry_to_json e =
+    match e.profile with
+    | Ok p -> to_json p
+    | Error why -> J.obj J.[ "name" @: string e.entry_name; "invalid" @: string why ]
+
+  let entry_of_json j =
+    match J.member "invalid" j with
+    | Some (`String why) -> { entry_name = J.req "name" J.get_string j; profile = Error why }
+    | _ -> (
+        match J.decode_json of_json j with
+        | Ok p -> { entry_name = p.name; profile = Ok p }
+        | Error why -> { entry_name = J.default "name" J.get_string "" j; profile = Error why })
 end
 
 (** A principal's presence (§9.2, "Leases and presence"): whether an agent

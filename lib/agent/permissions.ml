@@ -8,9 +8,7 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-type policy = [ `Auto | `Ask | `Allow | `Deny ]
-
-let policy_of_string = function "ask" -> `Ask | "allow" -> `Allow | "deny" -> `Deny | _ -> `Auto
+type policy = Coalesce_api.V1.Profile.policy
 
 type t = {
   client : C.t;

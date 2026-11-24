@@ -8,10 +8,9 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-type policy = [ `Auto | `Ask | `Allow | `Deny ]
-
-(** "ask", "allow", "deny"; anything else is [`Auto]. *)
-val policy_of_string : string -> policy
+(** The tool-call policy: the profiles' own type (one type for profiles,
+    the host's configuration and its answers, csdm1w1t). *)
+type policy = Coalesce_api.V1.Profile.policy
 
 type t = {
   client : C.t;

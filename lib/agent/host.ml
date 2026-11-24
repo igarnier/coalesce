@@ -49,7 +49,6 @@ type config = {
 
 type policy = Permissions.policy
 
-let policy_of_string = Permissions.policy_of_string
 
 (* A queued prompt, and the notifications it delivers (acknowledged once
    the turn that delivered them ends). *)
@@ -689,6 +688,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   Option.iter
     (fun name ->
       let current = ref (match C.profile client name with Ok p -> Some p | Error _ -> None) in
+      (* Why the profile cannot be followed now (invalid, csdm1w1t): said
+         once for each reason, the host keeping what it has. *)
+      let said = ref None in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           let rec watch () =
             Eio.Time.sleep clock profile_interval;
@@ -703,8 +705,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 | Ok n, Some o when n <> o ->
                     current := Some n;
                     if n.permissions <> o.permissions then begin
-                      t.policy := policy_of_string n.permissions;
-                      log (Printf.sprintf "profile %s: permissions %s, from now on" name n.permissions)
+                      t.policy := n.permissions;
+                      log (Printf.sprintf "profile %s: permissions %s, from now on" name (Profile.policy_to_string n.permissions))
                     end;
                     if n.model <> o.model then begin
                       model := n.model;
@@ -740,7 +742,13 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                       t.poke ()
                     end
                 | Ok n, None -> current := Some n
-                | _ -> ()));
+                | Error e, _ ->
+                    let why = Format.asprintf "%a" C.pp_error e in
+                    if !said <> Some why then begin
+                      said := Some why;
+                      log (Printf.sprintf "profile %s: %s; the host keeps its settings meanwhile" name why)
+                    end
+                | Ok _, _ -> ()));
             watch ()
           in
           forever log "watching the profile" watch))

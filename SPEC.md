@@ -849,6 +849,25 @@ like principals, and stored in the registry (§9.3).
   (`200`) a profile whole, and `DELETE` removes one, both for server admins
   only; a profile a principal names cannot be deleted (`409`, reason
   `in_use`). An invalid profile is a `400`.
+- **Checked by type** (csdm1w1t): a profile is made only through its check,
+  on the server, by the CLI, by the web's form, and when a client or a
+  host decodes one, so a host never acts on a profile that has not passed
+  it. The check: the name (1 to 40 lowercase letters, digits and dashes);
+  the agent, image and model, one-line identifier-like values (no blank or
+  control character, not starting with `-`, at most 200 bytes: they go
+  into a sandbox's JSON spec); a local runtime's command, required and on
+  one line (it runs as `/bin/sh -c` on the host's machine, so no form
+  check says more of it); the egress patterns; `permissions`, one of
+  `auto`, `ask`, `allow`, `deny` (one type with the host's own policy: an
+  unknown value is no longer taken as `auto`, it makes the profile
+  invalid).
+- **A stored profile that breaks a rule made since** is kept as it is and
+  saved back unchanged. `GET /api/v1/profiles` lists it as `{name,
+  invalid: why}`, and `GET /api/v1/profiles/{name}` answers `409`, reason
+  `invalid_profile` (with `why`), so no host is handed it. A host whose
+  principal's profile is invalid refuses to start, saying why; one already
+  running keeps its settings and says why once. A server admin fixes it
+  (`PUT`) or deletes it.
 - **On principals:** `POST /api/v1/principals` takes an optional
   `profile` (agents only; it must exist). `PATCH /api/v1/principals/{h}`
   with `{"profile": name | null}` changes it: server admins, or the agent's

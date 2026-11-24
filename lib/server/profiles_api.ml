@@ -9,13 +9,20 @@ open Auth
 
 let handle t (req : request) (caller : Caller.t) rest =
   match (req.meth, rest) with
-  | `GET, [ "profiles" ] -> json (J.list Profile.to_json t.registry.profiles)
+  (* An invalid one (a rule made since it was stored) listed with why, and
+     never handed out as a profile: a host following it learns why. *)
+  | `GET, [ "profiles" ] -> json (J.list Profile.entry_to_json (Registry.profile_entries t.registry))
   | `GET, [ "profiles"; name ] -> (
-      match List.find_opt (fun (x : Profile.t) -> x.name = name) t.registry.profiles with
-      | Some x -> json (Profile.to_json x)
+      match Registry.find_profile t.registry name with
+      | Some (Valid x) -> json (Profile.to_json x)
+      | Some (Invalid { why; _ }) ->
+          error_response
+            (conflict ~reason:"invalid_profile" ~details:[ ("why", J.string why) ]
+               ("profile " ^ name ^ " no longer passes the check: " ^ why ^ "; a server admin must fix it"))
       | None -> fail (Api_error.not_found "no such profile"))
   | `PUT, [ "profiles"; name ] ->
-      (* Created or replaced whole, by server admins (§9.2, Profiles). *)
+      (* Created or replaced whole, by server admins (§9.2, Profiles):
+         checked while decoded (Profile.of_json, through make: 400). *)
       require_server_admin caller;
       let x = decode_body req (fun j -> Profile.of_json (match j with `Assoc l -> `Assoc (("name", `String name) :: List.remove_assoc "name" l) | j -> j)) in
       let existed = or_fail (Registry.put_profile t.registry x) in

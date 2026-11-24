@@ -23,6 +23,11 @@ type token = {
 
 type project = { id : string; name : string; branch : string; members : Role.t Handle.Map.t }
 
+(** A stored profile (csdm1w1t): one that passes the check, or one that
+    breaks a rule made since it was written, kept as it is (saved back
+    unchanged), with why: listed, never handed to a host. *)
+type stored_profile = Valid of Profile.t | Invalid of { raw : Coalesce_api.J.t; name : string; why : string }
+
 type t = private {
   dd : Datadir.t;  (** where it is saved (not in the file) *)
   mutable server_id : string;
@@ -33,7 +38,7 @@ type t = private {
   mutable tokens : token list;
   mutable passwords : string Handle.Map.t;  (** argon2id PHC strings (Password) *)
   mutable projects : project list;
-  mutable profiles : Profile.t list;  (** agent profiles (§9.2), by name *)
+  mutable profiles : stored_profile list;  (** agent profiles (§9.2), by name *)
 }
 
 (** For [admin init] only: an empty registry of that data directory, not
@@ -117,7 +122,6 @@ type error =
   | Github_taken of { login : string; by : Handle.t }  (** one principal per login, whatever its case *)
   | Last_admin  (** a project keeps an enabled admin *)
   | Project_exists of string
-  | Invalid_profile of string  (** why ([Profile.check]) *)
   | No_sponsor  (** an agent without one *)
   | Sponsor_for_non_agent  (** only agents have a sponsor *)
   | Sponsor_unknown of Handle.t
@@ -152,7 +156,13 @@ val member_change : t -> project -> Handle.t -> Role.t option -> (unit -> unit, 
     (it is also what is done about a leaked token). *)
 val disable : t -> Handle.t -> (unit, error) result
 
-(** A profile created or replaced whole, if valid ([Profile.check]):
+(** The stored profile of that name. *)
+val find_profile : t -> string -> stored_profile option
+
+(** Every stored profile, for a listing: invalid ones with why. *)
+val profile_entries : t -> Profile.entry list
+
+(** A profile created or replaced whole (checked: a [Profile.t]):
     whether it existed. *)
 val put_profile : t -> Profile.t -> (bool, error) result
 

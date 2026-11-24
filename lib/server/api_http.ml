@@ -105,7 +105,6 @@ let registry_error : Registry.error -> Api_error.t = function
       conflict ~reason:"github_taken" (Printf.sprintf "GitHub login %s is already %s's" login (Handle.to_string by))
   | Last_admin -> conflict ~reason:"last_admin" "the project's last admin"
   | Project_exists pid -> conflict ~reason:"already_exists" ("project exists: " ^ pid)
-  | Invalid_profile e -> Api_error.bad_request e
   | Sponsor_for_non_agent -> Api_error.bad_request ~field:"sponsor" "only agents have a sponsor"
   | No_sponsor -> Api_error.bad_request ~field:"sponsor" "an agent needs a sponsor (the human accountable for it)"
   | Sponsor_unknown s -> Api_error.bad_request ~field:"sponsor" ("no such principal " ^ Handle.to_string s)

@@ -611,20 +611,31 @@ let test_hook_upgrade () =
 let test_profiles () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
-  let prof ?(runtime = V1.Profile.Sandbox) ?command ?(permissions = "auto") ?(egress_allow = []) name =
-    { V1.Profile.name; runtime; agent = "claude"; image = Some "localhost/abscind-coalesce-dev:latest"; command; permissions; egress_allow; open_egress = false; model = None }
+  let prof ?(permissions = `Auto) ?(egress_allow = []) name =
+    Result.get_ok
+      (V1.Profile.make ~name ~runtime:Sandbox ~agent:"claude" ~image:"localhost/abscind-coalesce-dev:latest" ~permissions ~egress_allow ())
   in
   Alcotest.(check int) "none" 0 (List.length (ok (C.profiles admin)));
   ignore (ok (C.put_profile admin (prof ~egress_allow:[ "opam.ocaml.org" ] "dev")));
   expect_api 403 (C.put_profile bob_c (prof "mine"));
-  expect_api 400 (C.put_profile admin (prof "Bad Name"));
-  expect_api 400 (C.put_profile admin (prof ~permissions:"sometimes" "x"));
-  expect_api 400 (C.put_profile admin (prof ~runtime:V1.Profile.Local "local-without-command"));
-  expect_api 400 (C.put_profile admin (prof ~egress_allow:[ "a b" ] "x"));
+  (* Checked by the server too, whatever a client sends (csdm1w1t: a
+     client cannot build one, so sent as raw JSON). *)
+  let raw name fields =
+    match C.For_tests.json_body admin `PUT [ "profiles"; name ] ("{" ^ fields ^ "}") with
+    | Ok (status, _) -> status
+    | Error e -> Alcotest.failf "raw put: %a" C.pp_error e
+  in
+  Alcotest.(check int) "a bad name" 400 (raw "Bad%20Name" {|"agent":"claude"|});
+  Alcotest.(check int) "a policy that is none" 400 (raw "x" {|"permissions":"sometimes"|});
+  Alcotest.(check int) "local without a command" 400 (raw "x" {|"runtime":"local"|});
+  Alcotest.(check int) "not an egress pattern" 400 (raw "x" {|"egress_allow":["a b"]|});
+  Alcotest.(check int) "an image with a space" 400 (raw "x" {|"image":"a b"|});
+  Alcotest.(check int) "an agent starting with -" 400 (raw "x" {|"agent":"-x"|});
+  Alcotest.(check int) "a command on two lines" 400 (raw "x" {|"runtime":"local","command":"a\nb"|});
   (* Replaced whole. *)
-  ignore (ok (C.put_profile admin (prof ~permissions:"ask" "dev")));
+  ignore (ok (C.put_profile admin (prof ~permissions:`Ask "dev")));
   let p = ok (C.profile bob_c "dev") in
-  Alcotest.(check string) "replaced, read by anyone" "ask" p.permissions;
+  Alcotest.(check string) "replaced, read by anyone" "ask" (V1.Profile.policy_to_string p.permissions);
   Alcotest.(check (list string)) "whole" [] p.egress_allow;
   expect_api 404 (C.profile admin "nope");
   (* Named by agents. *)
@@ -647,7 +658,62 @@ let test_profiles () =
   expect_api ~reason:"in_use" 409 (C.delete_profile admin "strict");
   ignore (ok (C.set_profile admin dave None));
   ignore (ok (C.delete_profile admin "strict"));
-  Alcotest.(check (list string)) "deleted" [ "dev" ] (List.map (fun (x : V1.Profile.t) -> x.name) (ok (C.profiles admin)))
+  Alcotest.(check (list string)) "deleted" [ "dev" ] (List.map (fun (x : V1.Profile.entry) -> x.entry_name) (ok (C.profiles admin)))
+
+(* A stored profile that breaks a rule made since (csdm1w1t): the server
+   starts, lists it with why, answers 409 for it (so no host is handed it),
+   and saves it back unchanged. And Profile.make refuses each rule. *)
+let test_profile_stored_invalid () =
+  let check_refused what r = Alcotest.(check bool) what true (Result.is_error r) in
+  let mk ?(runtime = V1.Profile.Sandbox) ?(agent = "claude") ?image ?command ?model ?(egress_allow = []) name =
+    V1.Profile.make ~name ~runtime ~agent ?image ?command ~permissions:`Auto ~egress_allow ?model ()
+  in
+  check_refused "a bad name" (mk "Bad Name");
+  check_refused "local, no command" (mk ~runtime:Local "x");
+  check_refused "a command on two lines" (mk ~runtime:Local ~command:"a\nb" "x");
+  check_refused "an agent with a space" (mk ~agent:"a b" "x");
+  check_refused "an image starting with -" (mk ~image:"-x" "x");
+  check_refused "a model too long" (mk ~model:(String.make 201 'm') "x");
+  check_refused "not a pattern" (mk ~egress_allow:[ "a b" ] "x");
+  Alcotest.(check bool) "a local one, with a shell command" true (Result.is_ok (mk ~runtime:Local ~command:"npx -y agent | tee log" "x"));
+  let base = Filename.temp_dir "coalesce-profile" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  let admin_token = ref "" in
+  with_server ~data (fun ~sw ~server ~token ~data:_ ->
+      admin_token := Option.get token;
+      let admin = client ~sw ~server !admin_token in
+      ignore (ok (C.put_profile admin (Result.get_ok (mk ~image:"img" "old")))));
+  (* Between the runs: its image as a rule made since refuses it. *)
+  let file = Filename.concat data "registry.json" in
+  let j = Yojson.Safe.from_file file in
+  let edit = function
+    | `Assoc l ->
+        `Assoc
+          (List.map
+             (function
+               | "profiles", `List ps ->
+                   ( "profiles",
+                     `List
+                       (List.map
+                          (function
+                            | `Assoc f -> `Assoc (List.map (function "image", _ -> ("image", `String "a b") | kv -> kv) f)
+                            | p -> p)
+                          ps) )
+               | kv -> kv)
+             l)
+    | j -> j
+  in
+  Yojson.Safe.to_file file (edit j);
+  with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
+      let admin = client ~sw ~server !admin_token in
+      (match ok (C.profiles admin) with
+      | [ { V1.Profile.entry_name = "old"; profile = Error why } ] -> Alcotest.(check bool) ("listed with why: " ^ why) true (contains ~sub:"image" why)
+      | _ -> Alcotest.fail "not listed as invalid");
+      expect_api ~reason:"invalid_profile" 409 (C.profile admin "old");
+      (* Another write saves the registry: the invalid one stays as it was. *)
+      ignore (ok (C.put_profile admin (Result.get_ok (mk "new")))));
+  Alcotest.(check bool) "saved back unchanged" true (contains ~sub:{|"image": "a b"|} (In_channel.with_open_bin file In_channel.input_all))
 
 (* GitHub logins (5k2s6f31): set by oneself, an agent's sponsor or a server
    admin; GitHub's rule; one principal per login, case aside. *)
@@ -1680,10 +1746,7 @@ let test_registry_rules () =
   let principal ?(kind = V1.Principal.Human) ?sponsor ?profile ?github handle =
     { V1.Principal.handle = h handle; kind; display_name = handle; sponsor; disabled = false; server_admin = false; profile; github }
   in
-  let profile name =
-    { V1.Profile.name; runtime = Sandbox; agent = "claude"; image = None; command = None; permissions = "auto";
-      egress_allow = []; open_egress = false; model = None }
-  in
+  let profile name = Result.get_ok (V1.Profile.make ~name ~runtime:Sandbox ~agent:"claude" ~permissions:`Auto ()) in
   let refused what expected result =
     match result with
     | Ok _ -> Alcotest.failf "%s: accepted" what
@@ -1695,8 +1758,6 @@ let test_registry_rules () =
   refused "a human with a profile" R.Profile_for_non_agent (R.add_principal r (principal ~profile:"p" "bob"));
   refused "an agent with no such profile" (R.No_such_profile "p")
     (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
-  Alcotest.(check bool) "an invalid profile" true
-    (match R.put_profile r { (profile "p") with permissions = "sometimes" } with Error (R.Invalid_profile _) -> true | _ -> false);
   Alcotest.(check bool) "a new profile" false (ok "a profile" (R.put_profile r (profile "p")));
   ok "an agent with its profile" (R.add_principal r (principal ~kind:Agent ~sponsor:ilias ~profile:"p" "claude"));
   (* An agent's sponsor: one, existing, human, enabled. *)
@@ -1773,6 +1834,7 @@ let () =
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;
+          Alcotest.test_case "profiles: checked, a stored invalid one" `Quick test_profile_stored_invalid;
           Alcotest.test_case "GitHub logins" `Quick test_github_logins;
           Alcotest.test_case "reviewers" `Quick test_reviewers;
           Alcotest.test_case "leaving a project" `Quick test_leaving;

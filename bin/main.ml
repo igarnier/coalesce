@@ -562,7 +562,7 @@ let profile_cmds =
     row "agent" p.agent;
     row "image" (Option.value p.image ~default:"(the control plane's)");
     row "command" (Option.value p.command ~default:"-");
-    row "permissions" p.permissions;
+    row "permissions" (Profile.policy_to_string p.permissions);
     row "egress allow" (match p.egress_allow with [] -> "-" | l -> String.concat " " l);
     row "open egress" (if p.open_egress then "accepted" else "refused");
     row "model" (Option.value p.model ~default:"(the agent's default)")
@@ -573,14 +573,19 @@ let profile_cmds =
        run @@ fun () ->
        with_client c (fun client ->
            let l = ok (C.profiles client) in
-           if c.json then print_json (J.list Profile.to_json l)
+           if c.json then print_json (J.list Profile.entry_to_json l)
            else
              List.iter
-               (fun (p : Profile.t) ->
-                 line
-                   [
-                     esc (Printf.sprintf "%-20s %-8s %-8s permissions %s" p.name (Profile.runtime_to_string p.runtime) p.agent p.permissions);
-                   ])
+               (fun (e : Profile.entry) ->
+                 match e.profile with
+                 | Ok p ->
+                     line
+                       [
+                         esc
+                           (Printf.sprintf "%-20s %-8s %-8s permissions %s" p.name (Profile.runtime_to_string p.runtime) p.agent
+                              (Profile.policy_to_string p.permissions));
+                       ]
+                 | Error why -> line [ esc (Printf.sprintf "%-20s invalid: %s" e.entry_name why) ])
                l)
   in
   let show =
@@ -600,13 +605,17 @@ let profile_cmds =
        and+ image = Arg.(value & opt (some string) None & info [ "image" ] ~docv:"IMAGE" ~doc:"The sandbox image (default: the control plane's).")
        and+ command = Arg.(value & opt (some string) None & info [ "command" ] ~docv:"COMMAND" ~doc:"A local agent's ACP command (runtime local).")
        and+ permissions =
-         Arg.(value & opt (enum (List.map (fun p -> (p, p)) Profile.permission_policies)) "auto" & info [ "permissions" ] ~docv:"POLICY" ~doc:("auto (the default), ask, allow or deny (SPEC §10.4). " ^ Profile.permissions_courtesy))
+         Arg.(value & opt (enum Profile.policies) `Auto & info [ "permissions" ] ~docv:"POLICY" ~doc:("auto (the default), ask, allow or deny (SPEC §10.4). " ^ Profile.permissions_courtesy))
        and+ egress_allow = Arg.(value & opt_all string [] & info [ "egress-allow" ] ~docv:"PATTERN" ~doc:"A host its sandboxes may reach besides the model API (repeatable): host[:port] or *.domain[:port].")
        and+ open_egress = Arg.(value & flag & info [ "open-egress" ] ~doc:"Accept sandboxes whose egress is not an allow-list (the model API reachable with any credential).")
        and+ model = Arg.(value & opt (some string) None & info [ "model" ] ~docv:"MODEL" ~doc:"The model its sessions run on (as its agent names them: see the control plane's offers); default: the agent's own.") in
        run @@ fun () ->
        with_client c (fun client ->
-           let p = ok (C.put_profile client { Profile.name; runtime; agent; image; command; permissions; egress_allow; open_egress; model }) in
+           let p =
+             match Profile.make ~name ~runtime ~agent ?image ?command ~permissions ~egress_allow ~open_egress ?model () with
+             | Ok p -> ok (C.put_profile client p)
+             | Error e -> usage "%s" e
+           in
            if c.json then print_json (Profile.to_json p) else show_profile p)
   in
   let rm =
@@ -1396,7 +1405,7 @@ let agent_cmds =
              in
              ( prof.runtime = Profile.Sandbox,
                (if prof.runtime = Profile.Local then prof.command else None),
-               Coalesce_agent.Host.policy_of_string prof.permissions,
+               prof.permissions,
                spec )
          | None ->
              if (not sandboxes) && exec = None then usage "give the agent with --exec, or run sessions in --sandboxes";
