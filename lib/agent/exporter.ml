@@ -93,7 +93,7 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
               | Ok () -> if logins <> [] then ctx.ws.log (Printf.sprintf "%s: review asked of %s on GitHub" id (String.concat ", " logins))
               | Error e -> ctx.ws.log (Printf.sprintf "%s: asking for reviews: %s" id (F.error_to_string e))
       in
-      match make ~url:c.url with
+      match make ~url:(Code.url c) with
       | Error why ->
           ctx.ws.log (Printf.sprintf "%s: no pull request: %s" id why);
           if submitted v then (
@@ -112,7 +112,7 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
                 Printf.sprintf "%s\n\n---\nCoalesce task [%s](%s), by %s." v.task.description id page
                   (Handle.to_string ctx.ws.me)
               in
-              match retrying 2 (fun () -> f.open_change ~branch ~base:c.branch ~title:v.task.title ~body) with
+              match retrying 2 (fun () -> f.open_change ~branch ~base:(Code.branch c) ~title:v.task.title ~body) with
               | Ok ch ->
                   set_pr ch;
                   set_review ctx v "open";
@@ -135,7 +135,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let finally () = try Sys.remove file with Sys_error _ -> () in
   Fun.protect ~finally @@ fun () ->
   let state = match Sandbox.git_status ctx.control sandbox with Ok (Some g) -> Some g | _ -> None in
-  let base = Option.bind state (fun (g : Sandbox.git_state) -> List.assoc_opt c.branch g.upstream) in
+  let base = Option.bind state (fun (g : Sandbox.git_state) -> List.assoc_opt (Code.branch c) g.upstream) in
   let message = Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title id in
   let export commit_dirty = Sandbox.export ctx.control ~fs:ctx.fs sandbox ~ref_ ?base ~commit_dirty ~message file in
   (* Only the tracked files' changes are committed for the agent: its
@@ -167,7 +167,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   | Error ("nothing_to_export", _) ->
       mark "none";
       set_review ctx v "failed";
-      note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ c.branch left_out)
+      note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ (Code.branch c) left_out)
   | Error (("not_running" | "unreachable"), e) -> ctx.ws.log (Printf.sprintf "%s: export: %s" id e)
   | Error (_, e) ->
       mark "failed";
@@ -203,7 +203,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
           note
             (Printf.sprintf
                "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
-               ref_ n (if n = 1 then "" else "s") c.branch short c.url c.url ref_ c.branch left_out);
+               ref_ n (if n = 1 then "" else "s") (Code.branch c) short (Code.url c) (Code.url c) ref_ (Code.branch c) left_out);
           ctx.ws.log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
           pull_request ctx c v ~branch:ref_)
 

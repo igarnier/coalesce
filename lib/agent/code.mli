@@ -1,0 +1,66 @@
+(** The project's code on the agent host's side (SPEC §10.4, Code): a
+    mirror of the project's repository ([repository] in coalesce.toml),
+    fetched with this machine's git environment (its ssh agent, its
+    credential helper); bundles made from it to seed and update workstream
+    sandboxes; and the bundles a sandbox exports, checked, then fetched and
+    pushed. Neither the sandbox nor the control plane ever holds a forge
+    credential.
+
+    A mirror is abstract (w32dh5ga): one operation on it at a time (a
+    pruning fetch must not run between a receive's fetch and its push,
+    84jyqfmf §6). *)
+
+type t
+
+(** The mirror in [dir], created if needed, its remote set to [url];
+    [git] runs git and gives its output. Bundles are written beside
+    [dir]. *)
+val mirror :
+  git:(string list -> (string, string) result) -> dir:string -> url:string -> branch:string -> (t, string) result
+
+(** The repository's URL. *)
+val url : t -> string
+
+(** The project's base branch. *)
+val branch : t -> string
+
+(** Fetch every branch of the repository into the mirror (same names). *)
+val fetch : t -> (unit, string) result
+
+(** The tip of [branch] (default: the base branch) in the mirror; [Error]
+    when it has no such branch. *)
+val tip : ?branch:string -> t -> (string, string) result
+
+(** A new file name where a bundle may be written (the caller removes it). *)
+val temp : t -> string
+
+(** Bring a sandbox's copy of the base branch up to date, given its
+    upstream refs ([None]: no repository yet, which the first import creates
+    on branch [start]); [import] sends a bundle to the sandbox. *)
+val seed :
+  t ->
+  import:(branch:string -> ?start:string -> string -> (unit, string) result) ->
+  upstream:(string * string) list option ->
+  start:string ->
+  ([ `Created | `Up_to_date | `Updated ], string) result
+
+(** A review sandbox's code (SPEC §10.4, Reviews): the reviewed branch
+    (e.g. coalesce/<task>), checked out as [start], and the base branch
+    beside it, to compare. Once, when the sandbox is new ([upstream] is
+    [None]); then nothing. *)
+val seed_review :
+  t ->
+  import:(branch:string -> ?start:string -> string -> (unit, string) result) ->
+  upstream:(string * string) list option ->
+  branch:string ->
+  start:string ->
+  ([ `Created | `Up_to_date | `Updated ], string) result
+
+(** Take a bundle a sandbox exported for branch [ref_] (e.g.
+    coalesce/<task>), and push it: [git bundle verify] in the mirror (its
+    prerequisites, commits the host gave, must be there), its only head must
+    be refs/heads/[ref_], then a fetch into the mirror (not forced: the
+    agent never rewrites what it exported) and a push to the repository
+    (not forced either). The branch's new tip, and how many commits it has
+    over the base branch. *)
+val receive : t -> ref_:string -> string -> (string * int, string) result

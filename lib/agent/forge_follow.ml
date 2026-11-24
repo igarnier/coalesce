@@ -189,7 +189,7 @@ let follow_reviews t =
   let ctx = t.ctx in
   match (ctx.forge, ctx.code ()) with
   | Some make, Some c -> (
-      match make ~url:c.url with
+      match make ~url:(Code.url c) with
       | Error _ -> ()
       | Ok f ->
           Id.Map.iter
@@ -265,7 +265,7 @@ let verdict t task ~approve body =
                   | Some i -> int_of_string_opt (String.sub u (i + 1) (String.length u - i - 1))
                   | None -> None)
             in
-            match (n, make ~url:c.url) with
+            match (n, make ~url:(Code.url c)) with
             | Some n, Ok f -> (
                 let text =
                   Printf.sprintf "**%s** by %s (coalesce review, round %d)%s"

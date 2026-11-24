@@ -20,6 +20,8 @@ type t = {
    ([tip], [bundle], [git]) does not take it again. *)
 let locked t f = Eio.Mutex.use_ro t.lock f
 
+let url t = t.url
+let branch t = t.branch
 let ( let* ) = Result.bind
 let git t args = t.git ("-C" :: t.dir :: args)
 
