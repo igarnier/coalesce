@@ -61,23 +61,17 @@ let say_given_up ?(local = false) t (o : Visits.owed) =
 (* A visit's turn ended with [o] still owed: one more prompt, or the end
    (said; if saying it failed, not given up: looked at again later).
    [true] to end the session. *)
-let unfinished t (s : Sessions.session) (v : Task_view.t) (o : Visits.owed) =
+let unfinished t (v : Task_view.t) (o : Visits.owed) =
   match Visits.turn_ended t.visits o with
   | `Again ->
-      Eio.Stream.add s.queue
-        {
-          Sessions.text =
-            (match o with
-            | Verdict _ ->
-                "Your verdict on " ^ Id.to_string s.task
-                ^ " is still owed: give it with the review tool (approve, or request changes saying what and why), then end your turn."
-            | Reply _ ->
-                "The question on " ^ Id.to_string s.task
-                ^ " still waits on you: answer it with the post tool (a message on the task), then end your turn.");
-          acks = [];
-          close = false;
-        };
-      false
+      `Prompt
+        (match o with
+        | Verdict _ ->
+            "Your verdict on " ^ Id.to_string v.task.id
+            ^ " is still owed: give it with the review tool (approve, or request changes saying what and why), then end your turn."
+        | Reply _ ->
+            "The question on " ^ Id.to_string v.task.id
+            ^ " still waits on you: answer it with the post tool (a message on the task), then end your turn.")
   | `Give_up ->
       (* A verdict given up: a question asked of it there has no review to
          cover it any more: turned back too. *)
@@ -85,5 +79,4 @@ let unfinished t (s : Sessions.session) (v : Task_view.t) (o : Visits.owed) =
         match (o, Visits.reply_owed ~me:t.base.me v) with
         | Verdict _, Some r when not (Visits.given_up t.visits (Reply r)) -> ignore (say_given_up t (Reply r))
         | _ -> ());
-      true
-
+      `End

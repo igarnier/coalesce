@@ -116,10 +116,7 @@ type t = {
       (** where its agents live (Local, or the sandboxes' links): resolved
           once, in run, right after the host is built *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
-  state : Host_state.t;  (** with sandboxes: see {!sandboxes} *)
-  stale : (string, Id.t * unit Eio.Promise.t * unit Eio.Promise.u) Hashtbl.t;
-      (** turns an earlier run of the host started and did not see end, by
-          prompt id: resolved when their response comes (as stale) *)
+  runner : Runner.t;  (** sessions at work, the saved state, an earlier run's turns (Runner) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   stale_timeout : float;  (** how long an earlier run's turn is awaited at most *)
       (** with sandboxes, after each turn: export and push the work of the
@@ -136,7 +133,7 @@ type t = {
   policy : policy ref;  (** the permission policy now: the configuration's, then the profile's *)
   asking : Permissions.t;  (** the permission requests (Permissions), over the policy now *)
   mutable sandbox_spec : Sandbox.config option;  (** the sandboxes' settings now, likewise *)
-  mutable model : string option;  (** the model sessions should run on now, likewise *)
+  model : string option ref;  (** the model sessions should run on now, likewise *)
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
   opening : Session_open.t;  (** opening sessions: the tools' servers (Session_open) *)
@@ -144,7 +141,7 @@ type t = {
 }
 
 
-let hold t id = Delivery.hold t.delivery id
+
 
 (* The stack, once built (at once, after the host: anything asking
    meanwhile waits). The rule that keeps this from waiting for ever:
@@ -157,29 +154,6 @@ let agents t = (Eio.Promise.await t.stack).agents
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
-let ack t ids = Delivery.ack t.delivery ids
-
-(* The notifications the turn an earlier run left running on [task]
-   delivered: acknowledged once it ends ([~ended:true]), or handled again
-   when it was lost. *)
-let settle_delivered t task ~ended = Delivery.settle_delivered t.delivery task ~ended
-
-(* The turn an earlier run left running on [task], if any: done once its
-   stale response comes, or the agent goes. *)
-let stale_turn t task =
-  Hashtbl.fold (fun _ (task', p, _) acc -> if Id.equal task task' then Some p else acc) t.stale None
-
-let end_stale t task =
-  settle_delivered t task ~ended:false;
-  Hashtbl.filter_map_inplace
-    (fun _ ((task', p, u) as e) ->
-      if Id.equal task task' then (
-        if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u ();
-        None)
-      else Some e)
-    t.stale
-
-
 (* ---------- Prompts (Host_text) ---------- *)
 
 let protocol t task = (agents t).protocol task
@@ -198,35 +172,6 @@ let lookup t id = errors t "task" (C.task t.client t.config.project id)
 (* ---------- Sessions ---------- *)
 
 let git t args = t.git args
-let max_transcript = 256 * 1024
-
-let save_transcript t s =
-  let content = Buffer.contents s.transcript in
-  let content =
-    if String.length content <= max_transcript then content
-    else "…\n" ^ String.sub content (String.length content - max_transcript) max_transcript
-  in
-  ignore
-    (errors t "transcript"
-       (C.put_artifact t.client t.config.project (Entry.Task s.task) ("transcripts/" ^ s.sid ^ ".md") content))
-
-(* One fiber per session: one turn at a time; what arrived meanwhile is
-   delivered together as the next prompt. *)
-let forget_session t s =
-  (* What is kept by task (its tools, its saved state) is that session's
-     only if it was the one registered. *)
-  if Sessions.remove t.sessions s then begin
-    Host_state.set t.state s.task (fun _ -> None)
-  end;
-  (* Its sandbox may go now. *)
-  t.poke ()
-
-
-(* The retry loop, now (or as soon as it is done with its current round). *)
-let wake_retry t = Delivery.wake_retry t.delivery
-
-let enqueue s item = Eio.Stream.add s.queue item
-
 (* Feedback for a task's agent (review feedback, a failed push, a merge
    conflict, a moved head): to its live session at once; otherwise kept
    (added to what waits) until its session is resumed for it, which is
@@ -237,240 +182,40 @@ let give_feedback t (v : Task_view.t) text =
   match Sessions.find t.sessions id with
   | Some s when s.link.alive ->
       Hashtbl.replace t.fed id ();
-      enqueue s { text; acks = []; close = false }
+      Runner.enqueue s { text; acks = []; close = false }
   | _ ->
       Hashtbl.replace t.feedback id (match Hashtbl.find_opt t.feedback id with Some earlier -> earlier ^ "\n\n" ^ text | None -> text);
       Hashtbl.replace t.pending_resume id v;
       t.poke ();
-      wake_retry t
-
-(* A session given up (its agent gone, or its fiber failed): what it held
-   (the turn in progress, [queued], whatever else is queued) is held, to be
-   handled again; the session is forgotten; the retry loop resumes the
-   task with a new one. *)
-let abandon t s ~queued =
-  (* The end of a session rejects its permission request (SPEC §10.4). *)
-  Sessions.resolve_permission s None;
-  List.iter (fun i -> List.iter (hold t) i.acks) queued;
-  List.iter (hold t) (Sessions.end_turn s);
-  let rec drain () =
-    match Eio.Stream.take_nonblocking s.queue with
-    | Some i ->
-        List.iter (hold t) i.acks;
-        drain ()
-    | None -> ()
-  in
-  drain ();
-  forget_session t s;
-  wake_retry t
-
-(* A step after a turn (saving its transcript, exporting, integrating):
-   its failure is logged, and the session goes on (the export is retried by
-   the host's loop). *)
-let after_turn t s what f =
-  try f () with
-  | Eio.Cancel.Cancelled _ as e -> raise e
-  | e -> t.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string s.task) what (Printexc.to_string e))
-
-let run_session t s =
-  let rec loop () =
-    let first = Eio.Stream.take s.queue in
-    let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
-    let items = drain [ first ] in
-    if not s.link.alive then begin
-      (* The agent is gone (its sandbox stopped or was suspended): what was
-         queued is not delivered: held, it is handled again later, which
-         resumes the task with a new agent. *)
-      abandon t s ~queued:items;
-      t.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
-    end
-    else
-    let text = String.concat "\n\n---\n\n" (List.map (fun i -> i.text) items) in
-    let acks = List.concat_map (fun i -> i.acks) items in
-    Buffer.add_string s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
-    (* While a turn runs, its sandbox is not suspended (the agent may be
-       waiting for a permission). *)
-    Sessions.begin_turn t.sessions s acks;
-    let on_id id = Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
-    (* The agent gone (not an error it answered): what this turn was to
-       deliver is held, not acknowledged, and handled again later. *)
-    (* How the turn went: the agent ended it (its stop reason), the prompt
-       failed (an error it answered), or the agent went. *)
-    let outcome =
-      match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
-      | stop ->
-          t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop);
-          `Ended
-      | exception (Acp.Rpc_error { message; _ } as e) ->
-          t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message);
-          if Acp.is_gone e then `Gone else `Failed
-      | exception (Eio.Cancel.Cancelled _ as e) ->
-          ignore (Sessions.end_turn s);
-          raise e
-      | exception e ->
-          t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e));
-          `Failed
-    in
-    (* The turn over: what it delivered is acknowledged at once (held if
-       the agent went), before the steps after it, whose failure must not
-       deliver it again. *)
-    (match outcome with `Gone -> List.iter (hold t) acks | `Ended | `Failed -> ack t acks);
-    (* Out of its turn only once that is recorded: an exception before
-       (the acknowledgement itself) finds them in the turn, held. *)
-    ignore (Sessions.end_turn s);
-    Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
-    after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-    after_turn t s "exporting" (fun () -> (agents t).after_turn s);
-    (* The agent completing its task notifies nobody it would hear from:
-       look after each turn. *)
-    let finished =
-      match errors t "task" (C.task t.client t.config.project s.task) with
-      | None -> false
-      | Some v -> (
-          match s.kind with
-          | Own ->
-              if v.effective_status = Eff.Done then begin
-                after_turn t s "integrating" (fun () -> (agents t).finished s v);
-                true
-              end
-              else false
-          (* A visit: done once what it owes is given (or no longer asked);
-             else, after a turn the agent ended, one more prompt, then ended
-             (the bound). A turn that failed, or whose agent went, is not
-             the agent's: nothing is counted. Failed, the visit ends, and
-             the follow loop starts it again; gone, it ends with its link. *)
-          | Review | Answer -> (
-              match (Visits.owed ~me:t.me.handle s.kind v, outcome) with
-              | None, _ -> true
-              | Some o, `Ended -> Visit_end.unfinished t.visit_end s v o
-              (* Restarted by the follow loop: an answer's restarts are
-                 capped (Visits.max_starts), a review's are not (hyvyfy85). *)
-              | Some _, `Failed -> true
-              | Some _, `Gone -> false))
-    in
-    if finished || List.exists (fun i -> i.close) items then begin
-      forget_session t s;
-      (* What was still queued will not be delivered: acknowledge it. *)
-      let rest = drain [] in
-      let acks = List.concat_map (fun i -> i.acks) rest in
-      ack t acks;
-      t.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
-    end
-    else loop ()
-  in
-  (* A turn an earlier run of the host started and did not see end: the
-     agent is still in it. Nothing is prompted until it ends (its response
-     comes, as stale) or the agent goes, or its owner (started with the
-     host) gives up on it. *)
-  match stale_turn t s.task with
-  | None -> loop ()
-  | Some ended ->
-      t.log (Printf.sprintf "%s: waiting for the turn an earlier run started" (Id.to_string s.task));
-      Sessions.begin_stale t.sessions s;
-      Eio.Promise.await ended;
-      end_stale t s.task;
-      ignore (Sessions.end_turn s);
-      Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = None; acks = [] }));
-      after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-      after_turn t s "exporting" (fun () -> (agents t).after_turn s);
-      let finished =
-        match errors t "task" (C.task t.client t.config.project s.task) with
-        | Some v when v.effective_status = Eff.Done ->
-            after_turn t s "integrating" (fun () -> (agents t).finished s v);
-            true
-        | _ -> false
-      in
-      if finished then begin
-        forget_session t s;
-        t.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
-      end
-      else loop ()
-
-
-
-(** Start a session for [task]: claim it if it is still todo, then prompt
-    with the protocol. [acks] are delivered by that first turn. *)
-(* Register a session and start its fiber; [transcript] continues an
-   earlier one. *)
-(* [s]'s model as it should be (the profile's; none: the agent's default),
-   if the agent offers a model option (ACP Session Config Options) and it
-   differs: set from its next turn. *)
-let apply_model t s =
-  let want = Option.value t.model ~default:"default" in
-  match Acp.model s.link.acp ~session:s.sid with
-  | Some (_, current) when current <> want -> (
-      match Acp.set_model s.link.acp ~session:s.sid want with
-      | () -> t.log (Printf.sprintf "%s: model %s (was %s), from its next turn" (Id.to_string s.task) want current)
-      | exception Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: choosing model %s: %s" (Id.to_string s.task) want message))
-  | _ -> ()
-
-let register ~kind ?tools t link task sid ~transcript =
-  let s = Sessions.make_session ~task ~sid ~link ~kind ~tools ~transcript in
-  Sessions.add t.sessions s;
-  (* Recorded for a later run; a prompt in flight on this same session and
-     channel stays recorded. *)
-  let tools_name = Option.map fst tools in
-  Host_state.set t.state task (function
-    | Some a when a.channel = link.conn && a.session = sid -> Some { a with tools_name }
-    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name });
-  (* The profile's model, if this session is on another. *)
-  apply_model t s;
-  (* Review feedback waiting for it (its sandbox was suspended). *)
-  (match Hashtbl.find_opt t.feedback task with
-  | Some text ->
-      Hashtbl.remove t.feedback task;
-      Hashtbl.replace t.fed task ();
-      enqueue s { text; acks = []; close = false }
-  | None -> ());
-  (* A daemon: it waits for prompts forever, and must not keep the host's
-     switch from finishing. *)
-  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
-      (* A session's failure ends that session, not the host (84jyqfmf §2.7). *)
-      (try run_session t s with
-      | Eio.Cancel.Cancelled _ as e -> raise e
-      | e ->
-          (* As when its agent goes: what was being delivered to it
-             (queued, or in the turn that failed) is held, the session
-             forgotten; the retry loop resumes the task with a new one. *)
-          t.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e));
-          abandon t s ~queued:[]);
-      `Stop_daemon);
-  s
-
-(* A new session of [kind], with that kind's tools, registered: one step,
-   so that kind and tools cannot disagree. *)
-let open_and_register ~kind t link task ~cwd ~transcript =
-  Option.map
-    (fun (sid, tools) -> register ~kind ?tools t link task sid ~transcript)
-    (Session_open.open_session ~kind t.opening link task ~cwd)
+      Runner.wake_retry t.runner
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. *)
 let start_session t task ~acks =
   let p = t.config.project in
   match errors t "task" (C.task t.client p task) with
-  | None -> ack t acks
-  | Some v when not (Handle.equal v.task.owner t.me.handle) -> ack t acks
+  | None -> Runner.ack t.runner acks
+  | Some v when not (Handle.equal v.task.owner t.me.handle) -> Runner.ack t.runner acks
   | Some v -> (
       let claimed =
         match v.task.status with
         | Task.Todo when v.leaf -> Option.is_some (errors t "claim" (C.claim t.client p task ~steal:false))
         | _ -> true
       in
-      if not claimed then ack t acks
+      if not claimed then Runner.ack t.runner acks
       else
         match ((agents t).workdir task, (agents t).link_for task) with
         | Error e, _ ->
             t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
-            ack t acks
+            Runner.ack t.runner acks
         | _, None ->
             t.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
-            List.iter (fun id -> hold t id) acks
+            List.iter (fun id -> Runner.hold t.runner id) acks
         | Ok cwd, Some link -> (
-            match open_and_register ~kind:Own t link task ~cwd ~transcript:"" with
-            | None -> ack t acks
+            match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" with
+            | None -> Runner.ack t.runner acks
             | Some s ->
-                enqueue s
+                Runner.enqueue s
                   {
                     text = protocol t task ^ Printf.sprintf "\n\nYour task: %s (%s). Begin." v.task.title (Id.to_string task);
                     acks;
@@ -485,7 +230,7 @@ let start_review_session t task ~acks =
     (* Reviews need a sandbox holding the reviewed branch: not the
        reviewer's own worktree. *)
     t.log (Printf.sprintf "%s: a review is asked of this agent, which reviews only in sandboxes" (Id.to_string task));
-    ack t acks
+    Runner.ack t.runner acks
   end
   else
   match errors t "task" (C.task t.client t.config.project task) with
@@ -495,16 +240,16 @@ let start_review_session t task ~acks =
       match ((agents t).workdir task, (agents t).link_for task) with
       | Error e, _ ->
           t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
-          ack t acks
+          Runner.ack t.runner acks
       | _, None ->
           (* Its sandbox is not running yet: asked again on the next look. *)
-          ack t acks
+          Runner.ack t.runner acks
       | Ok cwd, Some link -> (
-          match open_and_register ~kind:Review t link task ~cwd ~transcript:"" with
-          | None -> ack t acks
+          match Runner.open_and_register ~kind:Review t.runner link task ~cwd ~transcript:"" with
+          | None -> Runner.ack t.runner acks
           | Some s ->
               let id = Id.to_string task in
-              enqueue s
+              Runner.enqueue s
                 {
                   text =
                     Printf.sprintf
@@ -523,7 +268,7 @@ let start_review_session t task ~acks =
                   acks;
                   close = false;
                 }))
-  | _ -> ack t acks
+  | _ -> Runner.ack t.runner acks
 
 (* The question itself: the entry that asked it (its author and time are
    the waiting's [by] and [since]). *)
@@ -549,7 +294,7 @@ let start_answer_session t task ~acks =
   match errors t "task" (C.task t.client t.config.project task) with
   | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.me.handle (lookup t) v -> (
       match Visits.reply_owed ~me:t.me.handle v with
-      | None -> ack t acks
+      | None -> Runner.ack t.runner acks
       | Some ({ since; asker; _ } as r) ->
           let o = Visits.Reply r in
           let id = Id.to_string task and me = Handle.to_string t.me.handle in
@@ -568,20 +313,20 @@ let start_answer_session t task ~acks =
                | None -> false)
           then begin
             (* Said, or held to be tried again. *)
-            if Visit_end.say_given_up ~local:(not (agents t).answers) t.visit_end o then ack t acks else List.iter (hold t) acks
+            if Visit_end.say_given_up ~local:(not (agents t).answers) t.visit_end o then Runner.ack t.runner acks else List.iter (Runner.hold t.runner) acks
           end
           else
             match ((agents t).workdir task, (agents t).link_for task) with
             | Error e, _ ->
                 t.log (Printf.sprintf "%s: no working directory: %s" id e);
-                ack t acks
+                Runner.ack t.runner acks
             | _, None ->
                 (* Its sandbox is not running yet: started from the follow
                    loop once it is. *)
-                ack t acks
+                Runner.ack t.runner acks
             | Ok cwd, Some link -> (
-                match open_and_register ~kind:Answer t link task ~cwd ~transcript:"" with
-                | None -> ack t acks
+                match Runner.open_and_register ~kind:Answer t.runner link task ~cwd ~transcript:"" with
+                | None -> Runner.ack t.runner acks
                 | Some s ->
                     Visit_end.started t.visit_end o;
                     let question =
@@ -589,7 +334,7 @@ let start_answer_session t task ~acks =
                       | Some e -> e.body
                       | None -> "(not found: read the task's log for the question asked of you)"
                     in
-                    enqueue s
+                    Runner.enqueue s
                       {
                         text =
                           Printf.sprintf
@@ -607,7 +352,7 @@ let start_answer_session t task ~acks =
                         acks;
                         close = false;
                       }))
-  | _ -> ack t acks
+  | _ -> Runner.ack t.runner acks
 
 (** Resume the session of [v] (SPEC §10.4), after a restart of the host:
     reattach to it with session/resume (no replay) or else session/load
@@ -628,13 +373,13 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
   match ((agents t).workdir task, (agents t).link_for task) with
   | Error e, _ ->
       t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
-      ack t acks;
+      Runner.ack t.runner acks;
       None
   | _, None ->
       (* No agent now (its sandbox is not running): the notifications stay
          in the inbox for a later look. *)
       t.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
-      List.iter (fun id -> hold t id) acks;
+      List.iter (fun id -> Runner.hold t.runner id) acks;
       if prompt = None && acks = [] then Hashtbl.replace t.pending_resume task v;
       None
   | Ok cwd, Some link -> (
@@ -646,7 +391,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       (* The same agent, still holding the session (a restart of the host,
          not of its sandbox): nothing to load. *)
       let live =
-        match (previous, Host_state.find t.state task) with
+        match (previous, Runner.saved t.runner task) with
         | Some sid, Some a when a.channel = link.conn && a.session = sid -> Some sid
         | _ -> None
       in
@@ -662,9 +407,9 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
                leaves those sessions open to a server named coalesce from
                the agent's own configuration, as they were; to drop once
                no such session remains. *)
-            let name = Option.value (Option.bind (Host_state.find t.state task) (fun a -> a.tools_name)) ~default:"coalesce" in
+            let name = Option.value (Option.bind (Runner.saved t.runner task) (fun a -> a.tools_name)) ~default:"coalesce" in
             let tools = Option.map (fun m -> (name, m)) (Session_open.registered t.opening task) in
-            Some (register ~kind:Own ?tools t link task sid ~transcript:(transcript sid))
+            Some (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
                the conversation (the transcript artifact). *)
@@ -672,7 +417,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
             match Acp.resume_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
-                Some (register ~kind:Own ?tools t link task sid ~transcript:(transcript sid))
+                Some (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
             | exception e ->
                 Session_open.failed t.opening task "session/resume" e;
                 None)
@@ -683,7 +428,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
             match Acp.load_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
-                Some (register ~kind:Own ?tools t link task sid ~transcript:(transcript sid))
+                Some (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
             | exception e ->
                 Session_open.failed t.opening task "session/load" e;
                 None)
@@ -692,11 +437,11 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       let session, fresh =
         match loaded with
         | Some s -> (Some s, false)
-        | None -> (open_and_register ~kind:Own t link task ~cwd ~transcript:"", true)
+        | None -> (Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"", true)
       in
       match session with
       | None ->
-          ack t acks;
+          Runner.ack t.runner acks;
           None
       | Some s ->
           let restart =
@@ -714,14 +459,14 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
             match v.task.waiting with Some w -> Handle.equal w.by t.me.handle && w.turn = Task.On | None -> false
           in
           (* In a turn an earlier run started: it carries on by itself. *)
-          let in_turn = (not fresh) && stale_turn t task <> None in
+          let in_turn = (not fresh) && Runner.stale_turn t.runner task <> None in
           (match prompt with
-          | Some p when feedback <> None && not fresh -> enqueue s { text = p; acks; close = false }
-          | Some p -> enqueue s { text = restart ^ "\n\n" ^ p; acks; close = false }
-          | None when in_turn -> ack t acks
+          | Some p when feedback <> None && not fresh -> Runner.enqueue s { text = p; acks; close = false }
+          | Some p -> Runner.enqueue s { text = restart ^ "\n\n" ^ p; acks; close = false }
+          | None when in_turn -> Runner.ack t.runner acks
           | None when fresh || not waiting ->
-              enqueue s { text = restart ^ (if fresh then "" else " Continue where you left off."); acks; close = false }
-          | None -> ack t acks);
+              Runner.enqueue s { text = restart ^ (if fresh then "" else " Continue where you left off."); acks; close = false }
+          | None -> Runner.ack t.runner acks);
           Some s)
 
 
@@ -749,7 +494,7 @@ let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permi
 let stop_session t s ~reason ~acks =
   Sessions.resolve_permission s None;
   if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
-  enqueue s
+  Runner.enqueue s
     {
       text =
         Printf.sprintf "[coalesce] %s. Stop working on it: post a short handoff on %s, then end your turn." reason
@@ -768,7 +513,7 @@ let handle t (n : Notification.t) =
   | ("replied" | "closed"), Some id -> Delivery.note_answer t.delivery n id
   | _ -> ());
   match task with
-  | None -> ack t acks
+  | None -> Runner.ack t.runner acks
   | Some id -> (
       let own = Sessions.find t.sessions id in
       let above = lazy (session_for t id) in
@@ -791,37 +536,37 @@ let handle t (n : Notification.t) =
         }
       in
       match Dispatch.decide facts with
-      | Ack -> ack t acks
+      | Ack -> Runner.ack t.runner acks
       | Answer_permission ->
           (* The answer to a permission question: back to the agent, not
              as a prompt. *)
           let body = Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body) in
           Option.iter (Delivery.note_answered t.delivery id) author;
           resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
-          ack t acks
+          Runner.ack t.runner acks
       | Ack_answered ->
           Option.iter (fun a -> ignore (Delivery.take_answered t.delivery id a)) author;
-          ack t acks
+          Runner.ack t.runner acks
       | Start_review -> start_review_session t id ~acks
       | Start_if_ready -> (
           match errors t "task" (C.task t.client t.config.project id) with
           | Some v when v.readiness = Some "ready" || v.task.status = Task.In_progress -> start_session t id ~acks
           | _ ->
               (* Blocked (or not a leaf): task_ready will start it. *)
-              ack t acks)
+              Runner.ack t.runner acks)
       | Start -> start_session t id ~acks
       | Stop reason -> (
-          match own with Some s -> stop_session t s ~reason ~acks | None -> ack t acks)
+          match own with Some s -> stop_session t s ~reason ~acks | None -> Runner.ack t.runner acks)
       | Tell -> (
           match Lazy.force above with
-          | Some s -> enqueue s { text = describe t n; acks; close = false }
-          | None -> ack t acks)
+          | Some s -> Runner.enqueue s { text = describe t n; acks; close = false }
+          | None -> Runner.ack t.runner acks)
       | Resume -> (
           (* No live session (the host restarted): resume the one that owns
              this task, and deliver it there. *)
           match Lazy.force resumed with
           | Some v -> ignore (resume_session t v ~prompt:(Some (describe t n)) ~acks)
-          | None -> ack t acks)
+          | None -> Runner.ack t.runner acks)
       | Start_answer -> start_answer_session t id ~acks)
 
 let ask_permission ?task t = Permissions.ask ?task t.asking
@@ -939,11 +684,43 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             Option.iter (fun f -> Forge_follow.verdict f task ~approve body) (Eio.Promise.await stack).following);
       }
   in
+  let visit_end = Visit_end.create base in
   let state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log in
   let policy = ref config.permissions in
   let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* The sandbox reconciler's wake-up (read only with sandboxes). *)
   let wake = Eio.Stream.create 1 in
+  let feedback = Hashtbl.create 4 and fed = Hashtbl.create 4 in
+  let model = ref config.model in
+  let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
+  let delivery =
+    Delivery.create ~log
+      ~ack:(fun ids -> match C.ack client (`Ids ids) with Ok _ -> () | Error e -> log (Format.asprintf "ack: %a" C.pp_error e))
+  in
+  let runner =
+    Runner.create
+      {
+        base;
+        sw;
+        clock = clock_r;
+        sessions;
+        state;
+        delivery;
+        opening;
+        visit_end;
+        agents = (fun () -> (Eio.Promise.await stack).agents);
+        model = (fun () -> !model);
+        poke;
+        take_feedback =
+          (fun task ->
+            match Hashtbl.find_opt feedback task with
+            | Some text ->
+                Hashtbl.remove feedback task;
+                Hashtbl.replace fed task ();
+                Some text
+            | None -> None);
+      }
+  in
   let t =
     {
       config;
@@ -951,23 +728,20 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       me;
       stack;
       clock = clock_r;
-      state;
-      stale = Hashtbl.create 4;
-      poke = (fun () -> if Eio.Stream.length wake = 0 then Eio.Stream.add wake ());
+      runner;
+      poke;
       stale_timeout;
       sessions;
-      visit_end = Visit_end.create base;
-      feedback = Hashtbl.create 4;
-      fed = Hashtbl.create 4;
-      delivery =
-        Delivery.create ~log
-          ~ack:(fun ids -> match C.ack client (`Ids ids) with Ok _ -> () | Error e -> log (Format.asprintf "ack: %a" C.pp_error e));
+      visit_end;
+      feedback;
+      fed;
+      delivery;
       pending_resume = Hashtbl.create 4;
       policy;
       asking =
         { client; project = config.project; me; clock = clock_r; sessions; state; policy = (fun () -> !policy); log };
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
-      model = config.model;
+      model;
       opening;
       sw;
       git =
@@ -1079,7 +853,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
          sandbox, and attaching goes ahead (the relay then sends the
          permission request again). *)
       let stale_turn_in r =
-        Hashtbl.fold (fun _ (task, p, _) acc -> acc || ((not (Eio.Promise.is_resolved p)) && Id.equal (root_of task) r)) t.stale false
+        Runner.stale_turn_in t.runner ~root_of r
       in
       (* Two questions, on purpose (coalesce-a2's review of 9668aed):
 
@@ -1117,59 +891,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
           `Stop_daemon);
       (* Higher than any earlier host's: milliseconds. *)
       let epoch = int_of_float (Unix.gettimeofday () *. 1000.) in
-      (* The turns an earlier run left running: their responses will come
-         to us, as stale ones (perhaps as soon as we attach). *)
-      Host_state.iter t.state (fun task (a : agent_state) ->
-          Option.iter
-            (fun prompt ->
-              let p, u = Eio.Promise.create () in
-              Hashtbl.replace t.stale prompt (task, p, u);
-              List.iter (fun id -> Delivery.note_delivered t.delivery id task) a.acks;
-              (* Its owner, whether or not a session ever takes it: the
-                 turn ends by exactly one of its response (on_stale), its
-                 agent's channel ending (end_stale), or this timer,
-                 whichever comes first. *)
-              Eio.Fiber.fork_daemon ~sw (fun () ->
-                  (* Guarded: whatever it raises ends this fiber, logged,
-                     never the host. *)
-                  (try
-                  (* Its workstream's link asked for, so that the relay can
-                     deliver the response: through link_for, the same
-                     running test as any attach (no sandbox that should
-                     stay suspended is attached). *)
-                  ignore ((agents t).link_for task);
-                  (match Eio.Time.with_timeout clock stale_timeout (fun () -> Ok (Eio.Promise.await p)) with
-                  | Ok () -> ()
-                  | Error `Timeout ->
-                      log (Printf.sprintf "%s: the turn an earlier run started did not end; given up" (Id.to_string task));
-                      end_stale t task);
-                  (* Its saved prompt cleared, unless a session took the
-                     turn over (it clears it itself): a later run must not
-                     await it again. *)
-                  if not (Sessions.mem t.sessions task) then
-                    Host_state.set t.state task (Option.map (fun (a : agent_state) -> { a with prompt = None; acks = [] }))
-                  with
-                  | Eio.Cancel.Cancelled _ as e -> raise e
-                  | e -> log (Printf.sprintf "%s: the earlier run's turn: %s" (Id.to_string task) (Printexc.to_string e)));
-                  `Stop_daemon))
-            a.prompt);
-      let on_stale ~task id (msg : Yojson.Safe.t) =
-        match Hashtbl.find_opt t.stale (Yojson.Safe.to_string id) with
-        | Some (_, p, u) ->
-            let stop =
-              match msg with
-              | `Assoc l -> (
-                  match List.assoc_opt "result" l with
-                  | Some (`Assoc r) -> ( match List.assoc_opt "stopReason" r with Some (`String s) -> s | _ -> "?")
-                  | _ -> "failed")
-              | _ -> "?"
-            in
-            log (Printf.sprintf "%s: the turn an earlier run started ended (%s)" (Id.to_string task) stop);
-            settle_delivered t task ~ended:true;
-            if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u ();
-            Hashtbl.remove t.stale (Yojson.Safe.to_string id)
-        | None -> log (Printf.sprintf "%s: response to unknown request %s" (Id.to_string task) (Yojson.Safe.to_string id))
-      in
+      (* The turns an earlier run left running, each with its owner. *)
+      Runner.await_earlier_turns t.runner ~timeout:stale_timeout;
+      let on_stale ~task id msg = Runner.on_stale t.runner ~task id msg in
       let labels = Attach_links.sandbox_labels ~project:config.project ~me:me.handle in
       (* The project's code (SPEC §10.4, Code): a mirror of its repository,
          and the sandboxes' copies of the base branch kept up to date. *)
@@ -1264,11 +988,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
               (fun ~root ~conn ->
                 let vs = views () in
                 let members =
-                  root :: List.filter (fun st -> Id.equal (Sandbox.root_of ~me:me.handle vs st) root) (Host_state.tasks t.state)
+                  root :: List.filter (fun st -> Id.equal (Sandbox.root_of ~me:me.handle vs st) root) (Runner.saved_tasks t.runner)
                 in
                 List.iter
                   (fun st ->
-                    (match Host_state.find t.state st with Some a when a.channel <> conn -> end_stale t st | _ -> ());
+                    (match Runner.saved t.runner st with Some a when a.channel <> conn -> Runner.end_stale t.runner st | _ -> ());
                     Session_open.register ~kind:(Session_open.kind_of t.opening st) t.opening st)
                   (List.sort_uniq Id.compare members));
             on_link_end =
@@ -1277,12 +1001,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                    it: released (the relay resends them to the next
                    attach). *)
                 Sessions.iter sessions (fun s -> if s.link == link then Sessions.resolve_permission s None);
-                Sessions.iter sessions (fun s -> if s.link == link then end_stale t s.task);
-                end_stale t root;
+                Sessions.iter sessions (fun s -> if s.link == link then Runner.end_stale t.runner s.task);
+                Runner.end_stale t.runner root;
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
                 (* Wake its sessions, which then end. *)
-                Sessions.iter sessions (fun s -> if s.link == link then enqueue s { text = ""; acks = []; close = false }));
-            on_attached = (fun () -> wake_retry t);
+                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue s { text = ""; acks = []; close = false }));
+            on_attached = (fun () -> Runner.wake_retry t.runner);
             log;
           }
       in
@@ -1427,11 +1151,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                       log (Printf.sprintf "profile %s: permissions %s, from now on" name n.permissions)
                     end;
                     if n.model <> o.model then begin
-                      t.model <- n.model;
+                      model := n.model;
                       t.sandbox_spec <- Option.map (fun (sp : Sandbox.config) -> { sp with model = n.model }) t.sandbox_spec;
                       log (Printf.sprintf "profile %s: model %s, for running sessions from their next turn" name
                              (Option.value n.model ~default:"(the agent's default)"));
-                      Sessions.iter t.sessions (fun s -> if s.link.alive then apply_model t s)
+                      Sessions.iter t.sessions (fun s -> if s.link.alive then Runner.apply_model t.runner s)
                     end;
                     if n.runtime <> o.runtime || n.command <> o.command then
                       log (Printf.sprintf "profile %s: its runtime changed: restart the host to apply it" name);

@@ -28,7 +28,8 @@ val given_up : t -> Visits.owed -> bool
 val say_given_up : ?local:bool -> t -> Visits.owed -> bool
 
 (** A visit's turn ended, the agent's, with [owed] still owed on [v]: one
-    more prompt queued on the session ([false]: it goes on), or the visit
-    given up and said, a question waiting there turned back with a
-    verdict ([true]: end the session). *)
-val unfinished : t -> Sessions.session -> Task_view.t -> Visits.owed -> bool
+    more prompt to give it ([`Prompt], which the turn loop queues: only
+    Runner puts anything on a session's queue), or the visit given up and
+    said, a question waiting there turned back with a verdict ([`End]:
+    the session ends). *)
+val unfinished : t -> Task_view.t -> Visits.owed -> [ `Prompt of string | `End ]

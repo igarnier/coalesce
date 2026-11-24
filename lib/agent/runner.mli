@@ -1,0 +1,100 @@
+(** The agent host's sessions at work (SPEC §10.4): registered, each run
+    by its own fiber one turn at a time, ended or abandoned; the
+    notifications each turn delivers acknowledged or held; the transcript
+    kept; and the turns an earlier run left running, awaited by an owner of
+    their own.
+
+    Invariants:
+    - a task has at most one registered session (Sessions.add logs a
+      second; only Runner adds and removes);
+    - a registered session has exactly one fiber running its turns (forked
+      by {!register}, nowhere else);
+    - every notification handed to a session is acknowledged or held once:
+      a turn the agent ended or that failed acknowledges what it delivered,
+      one whose agent went holds it; an abandoned session holds what it
+      held; a closed one acknowledges what was still queued;
+    - a session's saved state exists while it is registered, and is gone
+      once it is forgotten;
+    - only a turn the agent ended counts against a visit (Visit_end);
+    - an earlier run's turn ends by exactly one of its response
+      ({!on_stale}), its channel ending ({!end_stale}), or its owner's
+      timer, and its saved prompt is then cleared unless a session took it
+      over.
+    These hold by the code's structure; none is checked at run time beyond
+    Sessions.add's log of a second session. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type ctx = {
+  base : Host_ctx.t;
+  sw : Eio.Switch.t;
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  sessions : Sessions.t;  (** the registry: only Runner adds and removes *)
+  state : Host_state.t;  (** the saved state: Runner writes it (and Permissions, a request's id) *)
+  delivery : Delivery.t;
+  opening : Session_open.t;
+  visit_end : Visit_end.t;
+  agents : unit -> Agents.t;  (** the stack (the one cycle: built after the host, read when needed) *)
+  model : unit -> string option;  (** the profile's model now *)
+  poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
+  take_feedback : Id.t -> string option;  (** feedback waiting for a task's session, taken (marked delivered) *)
+}
+
+type t
+
+val create : ctx -> t
+
+(** {1 Notifications} *)
+
+val ack : t -> string list -> unit
+
+(** Held, to be handled again later (the retry loop). *)
+val hold : t -> string -> unit
+
+(** The retry loop, now (or as soon as it is done with its round). *)
+val wake_retry : t -> unit
+
+(** {1 Sessions} *)
+
+(** A prompt queued for the session's next turn. *)
+val enqueue : Sessions.session -> Sessions.item -> unit
+
+(** A session registered and its fiber started (one turn at a time); its
+    saved state recorded; the profile's model applied; feedback waiting
+    for its task queued. [transcript] continues an earlier one. *)
+val register :
+  kind:Sessions.kind -> ?tools:Sessions.tools -> t -> Sessions.link -> Id.t -> string -> transcript:string -> Sessions.session
+
+(** A new session of [kind] opened (Session_open, with that kind's tools)
+    and registered, in one step; [None] if session/new failed. *)
+val open_and_register :
+  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> transcript:string -> Sessions.session option
+
+(** The profile's model on the session, if the agent offers the choice and
+    it differs (from its next turn). *)
+val apply_model : t -> Sessions.session -> unit
+
+(** {1 The saved state (read)} *)
+
+val saved : t -> Id.t -> Host_state.agent_state option
+val saved_tasks : t -> Id.t list
+
+(** {1 The turns an earlier run left running} *)
+
+(** At start: each turn the saved state has in flight, awaited by an owner
+    of its own that asks for its link and gives it up after [timeout]. *)
+val await_earlier_turns : t -> timeout:float -> unit
+
+(** The response to such a turn, come as a stale one. *)
+val on_stale : t -> task:Id.t -> Yojson.Safe.t -> Yojson.Safe.t -> unit
+
+(** Such a turn of [task]: ended (its channel gone, another agent there). *)
+val end_stale : t -> Id.t -> unit
+
+(** Such a turn of [task], if any, until it ends. *)
+val stale_turn : t -> Id.t -> unit Eio.Promise.t option
+
+(** Such a turn in the workstream of [root], still awaited. *)
+val stale_turn_in : t -> root_of:(Id.t -> Id.t) -> Id.t -> bool
