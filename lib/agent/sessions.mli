@@ -26,9 +26,14 @@ type link = private {
           calls need no approval under [`Auto] *)
 }
 
-(** A session on one of its own tasks, or reviewing someone else's (SPEC
-    §10.4, Reviews: the review tools only). *)
+(** A session on one of its own tasks; reviewing someone else's (SPEC
+    §10.4, Reviews: the review tools); or answering a question asked of it
+    on someone else's (Questions on others' tasks: read and post only). *)
 type kind = Own | Review | Answer
+
+(** Its toolset ({!Coalesce_mcp.Tools.mode}): one per kind, so that a
+    session of a kind has that kind's tools. *)
+val mode_of_kind : kind -> Coalesce_mcp.Tools.mode
 
 (** Where a session's agent is: between turns; in a turn this host started,
     delivering those notifications; in a turn an earlier run of the host
