@@ -693,9 +693,12 @@ let replaces_host_question t (snap : snapshot) id ~author (before : Task.waiting
       | None -> false)
   | _ -> false
 
+type posted = { key : Entry.Key.t; asks : Handle.Set.t option }
+
 let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now target kind body =
-  (* The key chosen by the attempt that commits (each attempt chooses). *)
-  let chosen = ref None in
+  (* The key chosen by the attempt that commits (each attempt chooses), and
+     whom the question it opens asks. *)
+  let chosen = ref None and asks = ref None in
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
     else
@@ -708,6 +711,7 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
          opens is known by it. *)
       let key, path = fresh_key t.git t.rs snap target entry in
       chosen := Some key;
+      asks := None;
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =
@@ -735,7 +739,9 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
                for those it asks; the host's own writes are marked. *)
             | Ok waiting when (not via_host) && replaces_host_question t snap id ~author:actor task.waiting waiting ->
                 Error (Host_question actor)
-            | Ok waiting -> Ok (Some { task with waiting }))
+            | Ok waiting ->
+                (match waiting with Some w when Entry.Key.equal w.entry key -> asks := Some w.on | _ -> ());
+                Ok (Some { task with waiting }))
       in
       match task_change with
       | Error e -> Error e
@@ -754,7 +760,7 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
                  message ~summary ~op:"post" ~actor () ))
   in
   (* A post always adds its entry (never a no-op), so a key was chosen. *)
-  Result.map (fun r -> (r, Option.get !chosen)) (write t ~actor ~prepare)
+  Result.map (fun r -> (r, { key = Option.get !chosen; asks = !asks })) (write t ~actor ~prepare)
 
 (** [h] leaves the project, or may no longer work on it (SPEC §1.3: removed,
     made a viewer, disabled), in one commit by [ctx.actor]:

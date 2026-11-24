@@ -1031,6 +1031,10 @@ let test_host_question () =
   Alcotest.(check bool) "asked" true (asked <> None);
   (* The post returns the new entry's key: the question's. *)
   Alcotest.(check bool) "its key returned" true (Option.equal Entry.Key.equal (Some posted.entry) asked);
+  Alcotest.(check (option (list string))) "whom it asks, returned" (Some [ "ilias" ])
+    (Option.map (fun s -> List.map Handle.to_string (Handle.Set.elements s)) posted.asks);
+  Alcotest.(check bool) "a note asks no one" true
+    ((ok (C.As_host.post host "demo" target Note "Asking ilias.")).asks = None);
   expect_api 409 ~reason:"host_question" (C.post bob_c ~choices:[ "Allow"; "Deny" ] "demo" target Question "@ilias may bob run `rm`?");
   expect_api 409 ~reason:"host_question" (C.post bob_c ~resolve:true "demo" target Note "Never mind.");
   Alcotest.(check bool) "still the host's question" true (waiting_entry () = asked);

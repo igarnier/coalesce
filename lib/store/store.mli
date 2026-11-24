@@ -133,6 +133,10 @@ val apply :
 (** Append an entry to a task's or the project's log (SPEC §5.1), checked
     ({!Entry.make}); a question or an answer changes the task's [waiting]
     state in the same commit. *)
+(** A posted entry: its key in its log; for a question it opens (the
+    task's waiting now names it), whom that question asks ([on]). *)
+type posted = { key : Entry.Key.t; asks : Handle.Set.t option }
+
 (* [via_host]: only the entries route passes it, from the host's header
    (SPEC §5.1); unmarked otherwise. [apply]'s [say] entries are never
    marked. *)
@@ -146,8 +150,9 @@ val post :
   Entry.target ->
   Entry.kind ->
   string ->
-  ((revision list * revision option) * Entry.Key.t, error) result
-(** ... and the new entry's key in its log. *)
+  ((revision list * revision option) * posted, error) result
+(** ... and the new entry's key in its log, and, for a question it opens,
+    whom it asks. *)
 
 (** [h] leaves the project, or may no longer work on it (SPEC §1.3), in one
     commit by [ctx.actor]: {!Op.leave}, a note on each task changed, and

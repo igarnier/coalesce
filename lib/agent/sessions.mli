@@ -49,6 +49,11 @@ type turn = Idle | In_turn of string list | Stale
     the log; [None] if none). *)
 type reply = { author : Handle.t; body : string; closed : bool; question : Entry.logged option }
 
+(** A permission question's answer, awaited: the resolver, and whom the
+    question was put to, once posted (the promise is made before, so that
+    no early answer is missed). *)
+type pending = { answer : reply option Eio.Promise.u; mutable asked : Handle.Set.t option }
+
 type session = private {
   task : Id.t;
   sid : string;
@@ -62,10 +67,7 @@ type session = private {
   mutable turn : turn;
   asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
       second request waits for the first (84jyqfmf §2.3) *)
-  mutable pending : reply option Eio.Promise.u option;  (** the permission question waiting for its answer *)
-  mutable asked : Handle.Set.t option;
-      (** whom that question was put to, once known: only their replies
-          reach it *)
+  mutable pending : pending option;  (** the permission question waiting for its answer *)
       (** changed only by the transitions below (a turn's notifications,
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }

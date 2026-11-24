@@ -221,7 +221,15 @@ let handle_log t (req : request) caller pid prefix tail =
       (* With the new entry's key in its log (SPEC §9.2). *)
       (match Store.post ~choices ~resolves ~via_host store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body with
       | Error e -> revision_response t p (Error e)
-      | Ok (r, key) -> revision_response ~extra:(fun _ -> J.[ "entry" @: string (Entry.Key.to_string key) ]) t p (Ok r))
+      | Ok (r, posted) ->
+          revision_response
+            ~extra:(fun _ ->
+              J.
+                [
+                  "entry" @: string (Entry.Key.to_string posted.key);
+                  (match posted.asks with Some on -> "asks" @: list handle (Handle.Set.elements on) | None -> None);
+                ])
+            t p (Ok r))
   | `GET, [ "artifacts" ] ->
       let _, _, store = read () in
       json (J.list J.string (Store.artifacts store (log_target store pid prefix)))

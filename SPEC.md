@@ -913,7 +913,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | | `[Timeline item]` |
 | **Log** (`{t}` is `tasks/{id}` or `project`) | | | |
 | `GET /api/v1/projects/{p}/{t}/entries` | viewer | | `[Entry]` |
-| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1). Header `X-Coalesce-Via: host`: written by the agent's host as itself, stored as `via_host` (§5.1); an agent principal's only (else `400`), any other value `400`; ignored on other routes | `{revision, entry}`: `entry`, the new entry's key in its log (§7) (O11) |
+| `POST /api/v1/projects/{p}/{t}/entries` | member | `{kind, body, choices?, resolve?}` (`choices`: questions only; `resolve`: closes the task's open question; §5.1). Header `X-Coalesce-Via: host`: written by the agent's host as itself, stored as `via_host` (§5.1); an agent principal's only (else `400`), any other value `400`; ignored on other routes | `{revision, entry, asks?}`: `entry`, the new entry's key in its log (§7); `asks`, for a question it opens, whom it waits on (§5.1) (O11) |
 | `GET /api/v1/projects/{p}/{t}/artifacts` | viewer | | `[string]` paths |
 | `GET /api/v1/projects/{p}/{t}/artifacts/{path…}` | viewer | | raw bytes |
 | `PUT /api/v1/projects/{p}/{t}/artifacts/{path…}` | member | raw bytes | `{revision}` (O12) |
@@ -1302,9 +1302,8 @@ instruction to work on it; questions and answers go through the board
   it: the host knows it by its entry (the key the post returns, §9.2), and
   takes a reply only if the question it follows (the latest asked before
   it) is that entry, marked as the host's (§5.1), and its author is one of
-  those the question was put to (the waiting's `on`, read once after the
-  post and only if it names that entry; otherwise the request is
-  rejected). A reply to another
+  those the question was put to (the waiting's `on`, which the post
+  returns with the entry's key, §9.2). A reply to another
   question (one its agent asked, or an answer given before, seen late)
   rejects, said in a note that closes the permission's question if still
   open. A request sent again after a restart (the relay resends it) finds
@@ -1312,7 +1311,9 @@ instruction to work on it; questions and answers go through the board
   posted, with whom it was put to (its state file): still open, it is
   awaited; answered, the first reply after it by one of those (before any
   other question) is taken, by the same rule. A request saved without
-  them, or another, is asked anew: never
+  them (the host stopped between its post and saving its state, a window
+  the host cannot close), or another, is asked anew, its new question
+  replacing its own old one: never
   matched to a question that only looks like it. With the server's rule (§5.1, the host's question), its agent
   cannot swap a question of its own in. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`

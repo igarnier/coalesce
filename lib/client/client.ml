@@ -289,12 +289,17 @@ let post_with ?(headers = []) ?(choices = []) ?(resolve = false) t p target kind
 let post ?choices ?resolve t p target kind body = post_with ?choices ?resolve t p target kind body revision_of_json
 
 (** A posted entry: its revision, and its key in its log. *)
-type posted = { revision : string option; entry : Entry.Key.t }
+type posted = {
+  revision : string option;
+  entry : Entry.Key.t;
+  asks : Handle.Set.t option;  (** for a question it opens: whom it asks *)
+}
 
 let posted_of_json j =
   {
     revision = revision_of_json j;
     entry = J.req "entry" (fun v -> J.of_result (Entry.Key.of_string (J.get_string v))) j;
+    asks = Option.map Handle.Set.of_list (J.opt_field "asks" (J.get_list J.get_handle) j);
   }
 
 (** The agent host's own writes of entries (SPEC §5.1): a client of its

@@ -197,18 +197,16 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
             | `Ask -> (
                 match C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body with
                 | Error e -> Error (Format.asprintf "%a" C.pp_error e)
-                | Ok (r : C.posted) -> (
-                    (* Whom it was put to: the waiting, read once, if it
-                       names that very entry (its agent cannot have
-                       replaced it: the server's rule, SPEC §5.1). *)
-                    match C.task t.client t.project s.task with
-                    | Ok { task = { waiting = Some w; _ }; _ } when Entry.Key.equal w.entry r.entry ->
-                        (* Saved only now: its id, its question, whom it asks. *)
-                        Host_state.set t.state s.task
-                          (Option.map (fun (a : Host_state.agent_state) ->
-                               { a with permission = Some { request = p.request_id; question = r.entry; asked = w.on } }));
-                        Ok (r.entry, w.on)
-                    | _ -> Error "posted, but the task's question is not it any more (answered or replaced at once)"))
+                | Ok { entry; asks = Some asked; _ } ->
+                    (* Its entry and whom it asks, as the post returns them
+                       (the waiting it opened, in the same commit): known
+                       now, before anything else. *)
+                    Sessions.permission_asked s asked;
+                    Host_state.set t.state s.task
+                      (Option.map (fun (a : Host_state.agent_state) ->
+                           { a with permission = Some { request = p.request_id; question = entry; asked } }));
+                    Ok (entry, asked)
+                | Ok { asks = None; _ } -> Error "posted, but it opened no question")
           in
           match asked with
           | Error e ->
@@ -217,6 +215,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
               reject ()
           | Ok (question, asked) -> (
               Sessions.permission_asked s asked;
+              (* (Again for a question still open from an earlier run.) *)
               t.log
                 (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
                    (match st with `Open _ -> "still asked" | `Ask -> "asked") p.title);
