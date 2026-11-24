@@ -72,7 +72,7 @@ let names (r : Store.revision option) =
   | Some r -> List.sort compare (List.map (fun (e : Event.t) -> Event.kind_name e.kind) r.events)
 
 let git_out store args =
-  let code, out = Git.call (store_git store) ~ok:[ 0; 1; 128 ] args in
+  let code, out = Git.For_tests.call (store_git store) ~ok:[ 0; 1; 128 ] args in
   if code <> 0 then "" else String.trim out
 
 (* ---------- Tests ---------- *)
@@ -247,8 +247,8 @@ let test_invalid_push () =
    real [git push], which runs the store's pre-receive hook. *)
 let clone store =
   let git = store_git store in
-  let dir = Filename.concat (Filename.dirname git.git_dir) "clone.git" in
-  (match git.run [ "clone"; "--bare"; "--quiet"; git.git_dir; dir ] with
+  let dir = Filename.concat (Filename.dirname (Git.git_dir git)) "clone.git" in
+  (match Git.For_tests.run git [ "clone"; "--bare"; "--quiet"; (Git.git_dir git); dir ] with
   | 0, _, _ -> ()
   | _, _, err -> Alcotest.failf "clone: %s" err);
   Git.v (get_mgr ()) ~git_dir:dir
@@ -262,7 +262,7 @@ let commit_on repo ~parent changes =
 (* Push [src] (a commit, or "" to delete) to [ref_] of the store. *)
 let push repo store ?(ref_ = "refs/heads/coalesce") ?(force = false) src =
   let spec = (if force then "+" else "") ^ src ^ ":" ^ ref_ in
-  match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "push"; "--quiet"; (store_git store).git_dir; spec ] with
+  match Git.For_tests.run repo [ "--git-dir=" ^ (Git.git_dir repo); "push"; "--quiet"; (Git.git_dir (store_git store)); spec ] with
   | 0, _, _ -> Ok ()
   | _, _, err -> Error err
 
@@ -330,7 +330,7 @@ let test_waiting_entry () =
          (fun l -> if String.starts_with ~prefix:"waiting_entry" l then Printf.sprintf "waiting_entry = %S" (Entry.Key.to_string question) else l)
          (String.split_on_char '\n' printed))
   in
-  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (store_git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  (match Git.For_tests.run repo [ "--git-dir=" ^ (Git.git_dir repo); "fetch"; "--quiet"; (Git.git_dir (store_git store)); "+refs/heads/coalesce:refs/heads/coalesce" ] with
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let c = commit_on repo ~parent:(head store) [ (file, Some naming_old) ] in
@@ -404,7 +404,7 @@ let test_push_hook () =
   let c = commit_on repo ~parent:base [ (art ".gitmodules", Some "x") ] in
   rejected store "an artifact named .gitmodules" ~expect:[ "beginning with .git" ] (push repo store c);
   let symlink =
-    let run args = match repo.Git.run ([ "--git-dir=" ^ repo.git_dir ] @ args) with 0, out, _ -> String.trim out | _, _, e -> Alcotest.failf "git: %s" e in
+    let run args = match Git.For_tests.run repo ([ "--git-dir=" ^ (Git.git_dir repo) ] @ args) with 0, out, _ -> String.trim out | _, _, e -> Alcotest.failf "git: %s" e in
     let idx = Filename.temp_file "idx" "" in
     Unix.putenv "GIT_INDEX_FILE" idx;
     Fun.protect ~finally:(fun () -> Unix.putenv "GIT_INDEX_FILE" ""; Sys.remove idx) @@ fun () ->
@@ -423,6 +423,11 @@ let test_push_hook () =
     (List.filter (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (symlink, after, "refs/heads/coalesce") ]));
   Alcotest.(check bool) "brought by the push: refused" true
     (List.exists (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (base, after, "refs/heads/coalesce") ]));
+  (* A hook's input whose oids are not oids (git never writes one): refused
+     before any command (30d3a4d's review). *)
+  Alcotest.(check bool) "an option for an oid: refused" true
+    (List.exists (fun e -> contains ~sub:"not an object id" e)
+       (Store.check_push repo ~branch:"coalesce" [ ("--output=/tmp/x", base, "refs/heads/coalesce") ]));
   (* The host's mark is the server's to set (SPEC §5.1): not by a push. *)
   let marked = Entry.stored ~via_host:true ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false "Says the host." in
   let c = commit_on repo ~parent:base [ (Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print marked)) ] in
@@ -460,7 +465,7 @@ let test_push_hook () =
      delete one. *)
   let _ = ok (Store.post store ~actor:bob ~now (Entry.Task (id "bbbbbbbb")) Note "Said once.") in
   let base = head store in
-  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (store_git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  (match Git.For_tests.run repo [ "--git-dir=" ^ (Git.git_dir repo); "fetch"; "--quiet"; (Git.git_dir (store_git store)); "+refs/heads/coalesce:refs/heads/coalesce" ] with
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let entry =
@@ -502,7 +507,7 @@ let test_push_hook () =
   let _ = create store "cccccccc" "C" ~owner:bob in
   let _ = apply store (Op.Edit { task = id "cccccccc"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
   let base = head store in
-  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (store_git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  (match Git.For_tests.run repo [ "--git-dir=" ^ (Git.git_dir repo); "fetch"; "--quiet"; (Git.git_dir (store_git store)); "+refs/heads/coalesce:refs/heads/coalesce" ] with
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let cc = State.get (Store.snapshot store).state (id "cccccccc") in
@@ -552,7 +557,7 @@ let test_one_revision () =
   let _ = apply store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
   let _ = apply ~actor:bob store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
   let git = store_git store in
-  let count () = int_of_string (String.trim (snd (match git.run [ "--git-dir=" ^ git.git_dir; "rev-list"; "--count"; "HEAD" ] with _, o, _ -> ((), o)))) in
+  let count () = int_of_string (String.trim (snd (match Git.For_tests.run git [ "--git-dir=" ^ (Git.git_dir git); "rev-list"; "--count"; "HEAD" ] with _, o, _ -> ((), o)))) in
   let before = count () in
   (match Store.apply store ~ctx:(ctx ()) ~say:"bad \xff" (Op.Review { task = id "aaaaaaaa"; approve = true }) with
   | Error (Store.Bad_request _) -> ()
@@ -571,7 +576,7 @@ let test_one_revision () =
 let test_hook_install () =
   with_store @@ fun store ->
   let git = store_git store in
-  let hook = Filename.concat git.git_dir "hooks/pre-receive" in
+  let hook = Filename.concat (Git.git_dir git) "hooks/pre-receive" in
   Alcotest.(check bool) "no hook yet" false (Sys.file_exists hook);
   let exe = coalesce_exe () in
   Store.install_hook git ~exe ~branch:"coalesce";

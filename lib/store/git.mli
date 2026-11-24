@@ -11,17 +11,24 @@
 
 type oid = string
 
+(** An object id as git writes one: 40 or 64 lowercase hex digits. What
+    comes from outside (a push's input) is checked with it before it
+    reaches a command line, after [--end-of-options] (git 2.30 or later). *)
+val is_oid : string -> bool
+
 (** A git command failed: its arguments, exit status and stderr. *)
 exception Error of { args : string list; status : int; stderr : string }
 
-(** A repository handle: its git directory, and how it runs git. Built by
-    {!v} or {!init_bare} only, so that every command gets the environment
-    above; [run] is there for tests that drive git directly. *)
-type t = private {
-  git_dir : string;
-  run : ?stdin:string -> ?env:(string * string) list -> string list -> int * string * string;
-      (** git with these arguments (no [--git-dir] added): exit code, stdout, stderr *)
-}
+(** A repository handle, built by {!v} or {!init_bare} only, so that every
+    command gets the environment above. Abstract (w32dh5ga): nothing
+    outside this module builds a command line; every argument that comes
+    from a request or a push reaches git through a function below that puts
+    it somewhere safe (standard input, the environment, the second half of
+    [<commit>:<path>], or an oid checked as hex). *)
+type t
+
+(** Its git directory. *)
+val git_dir : t -> string
 
 (** A handle on [git_dir]. With [~quarantine:true], commands see the
     objects of a push under validation: a pre-receive hook (SPEC §8.4) must
@@ -32,12 +39,21 @@ val v : ?quarantine:bool -> [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Resource.t
 (** Create a bare repository at [git_dir], its first branch [branch]. *)
 val init_bare : [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Resource.t -> git_dir:string -> branch:string -> t
 
-(** Run a command in the repository: its exit code and stdout; {!Error}
-    unless the code is in [ok] (default [[0]]). *)
-val call : ?stdin:string -> ?env:(string * string) list -> ?ok:int list -> t -> string list -> int * string
+(** For tests only: any git command, for clones, pushes and fetches the
+    store itself never makes. *)
+module For_tests : sig
+  (** git with these arguments (no [--git-dir] added), in the handle's
+      environment: exit code, stdout, stderr. *)
+  val run : t -> ?stdin:string -> ?env:(string * string) list -> string list -> int * string * string
 
-(** Run a command; its stdout; {!Error} unless it exits with 0. *)
-val output : ?stdin:string -> ?env:(string * string) list -> t -> string list -> string
+  (** A command in the repository: its exit code and stdout; {!Error}
+      unless the code is in [ok] (default [[0]]). *)
+  val call : ?stdin:string -> ?env:(string * string) list -> ?ok:int list -> t -> string list -> int * string
+
+  (** A command in the repository; its stdout; {!Error} unless it exits
+      with 0. *)
+  val output : ?stdin:string -> ?env:(string * string) list -> t -> string list -> string
+end
 
 (** {1 Objects and refs} *)
 

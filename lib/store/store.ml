@@ -192,7 +192,7 @@ let hook_script ~exe ~branch =
     configuration of the user running git cannot disable the hook. *)
 let install_hook (git : Git.t) ~exe ~branch =
   let exe = if Filename.is_relative exe then Filename.concat (Sys.getcwd ()) exe else exe in
-  let hooks = Filename.concat git.git_dir "hooks" in
+  let hooks = Filename.concat (Git.git_dir git) "hooks" in
   (try Unix.mkdir hooks 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
   let path = Filename.concat hooks "pre-receive" in
   let content = hook_script ~exe ~branch in
@@ -226,7 +226,9 @@ let check_push git ~branch updates =
   let branch_ref = Git.branch_ref branch in
   List.concat_map
     (fun (old_, new_, ref_name) ->
-      if ref_name <> branch_ref then
+      (* git writes these: an oid that is not one never reaches a command. *)
+      if not (Git.is_oid old_ && Git.is_oid new_) then [ Printf.sprintf "%s: not an object id (%S, %S)" ref_name old_ new_ ]
+      else if ref_name <> branch_ref then
         [ Printf.sprintf "%s: only %s can be pushed to this repository" ref_name branch_ref ]
       else if is_zero_oid new_ then [ Printf.sprintf "%s: the store branch cannot be deleted" ref_name ]
       else if (not (is_zero_oid old_)) && not (Git.is_ancestor git ~ancestor:old_ new_) then

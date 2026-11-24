@@ -7,6 +7,10 @@
 
 type oid = string
 
+let is_oid s =
+  (String.length s = 40 || String.length s = 64)
+  && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
+
 exception Error of { args : string list; status : int; stderr : string }
 
 let () =
@@ -84,7 +88,7 @@ let init_bare mgr ~git_dir ~branch =
   | status, _, stderr -> raise (Error { args = [ "init"; git_dir ]; status; stderr })
 
 let rev_parse t rev =
-  match call ~ok:[ 0; 1; 128 ] t [ "rev-parse"; "--verify"; "--quiet"; rev ^ "^{commit}" ] with
+  match call ~ok:[ 0; 1; 128 ] t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; rev ^ "^{commit}" ] with
   | 0, out -> Some (trim_nl out)
   | _ -> None
 
@@ -107,7 +111,7 @@ let parse_ls_tree out =
 (** Every entry of a commit's tree, whatever its type (blob, commit: a
     gitlink, ...), with its mode: what a push may not bring (ydc9why4). *)
 let entries_all t commit =
-  split_z (output t [ "ls-tree"; "-r"; "-z"; "--full-tree"; commit ])
+  split_z (output t [ "ls-tree"; "-r"; "-z"; "--full-tree"; "--end-of-options"; commit ])
   |> List.filter_map (fun rec_ ->
          match String.index_opt rec_ '\t' with
          | None -> None
@@ -120,7 +124,7 @@ let entries_all t commit =
 (** All blobs of a commit's tree, optionally restricted to a directory. *)
 let ls_tree ?dir t commit =
   let paths = match dir with None -> [] | Some d -> [ "--"; d ] in
-  parse_ls_tree (output t ([ "ls-tree"; "-r"; "-z"; "--full-tree"; commit ] @ paths))
+  parse_ls_tree (output t ([ "ls-tree"; "-r"; "-z"; "--full-tree"; "--end-of-options"; commit ] @ paths))
 
 (** Contents of many blobs, in one [cat-file --batch] process. *)
 let cat_blobs t oids =
@@ -146,7 +150,7 @@ let cat_blobs t oids =
 
 (** Contents of [path] at [commit], if it exists. *)
 let show t commit path =
-  match call ~ok:[ 0; 128 ] t [ "cat-file"; "blob"; commit ^ ":" ^ path ] with
+  match call ~ok:[ 0; 128 ] t [ "cat-file"; "blob"; "--end-of-options"; commit ^ ":" ^ path ] with
   | 0, out -> Some out
   | _ -> None
 
@@ -164,7 +168,7 @@ let write_tree t ~base changes =
     ~finally:(fun () -> try Sys.remove index with Sys_error _ -> ())
     (fun () ->
       (match base with
-      | Some commit -> ignore (output ~env t [ "read-tree"; commit ])
+      | Some commit -> ignore (output ~env t [ "read-tree"; "--end-of-options"; commit ])
       | None -> ignore (output ~env t [ "read-tree"; "--empty" ]));
       (* NUL-terminated entries (-z): no path can end one and start
          another. And the last line before git: a path with a NUL or a
@@ -194,11 +198,11 @@ let commit_tree t ~tree ~parent ~author ~committer ~message =
       ("GIT_COMMITTER_EMAIL", committer.email); ("GIT_COMMITTER_DATE", committer.date);
     ]
   in
-  trim_nl (output ~env ~stdin:message t ([ "commit-tree"; "--no-gpg-sign"; tree ] @ parents))
+  trim_nl (output ~env ~stdin:message t (([ "commit-tree"; "--no-gpg-sign" ] @ parents) @ [ "--end-of-options"; tree ]))
 
 (** Move [ref_] from [old] (None: must not exist) to [new_]. *)
 let update_ref t ~ref_ ~old ~new_ =
-  match call ~ok:[ 0; 1; 128 ] t [ "update-ref"; ref_; new_; Option.value old ~default:"" ] with
+  match call ~ok:[ 0; 1; 128 ] t [ "update-ref"; "--end-of-options"; ref_; new_; Option.value old ~default:"" ] with
   | 0, _ -> Ok ()
   | _ ->
       let current = rev_parse t ref_ in
@@ -212,7 +216,7 @@ type diff_entry = { change : change; path : string; new_oid : oid }
 
 (** Blob changes between two commits (no rename detection). *)
 let diff_tree t old new_ =
-  let out = output t [ "diff-tree"; "-r"; "-z"; "--no-renames"; "--no-commit-id"; old; new_ ] in
+  let out = output t [ "diff-tree"; "-r"; "-z"; "--no-renames"; "--no-commit-id"; "--end-of-options"; old; new_ ] in
   (* ":<old mode> <new mode> <old oid> <new oid> <status>" NUL "<path>" NUL *)
   let rec go acc = function
     | meta :: path :: rest when String.length meta > 0 && meta.[0] = ':' -> (
@@ -231,13 +235,13 @@ let diff_tree t old new_ =
 (** Commits in [(from, to_]], oldest first, following first parents. *)
 let rev_list t ~from ~to_ =
   let range = match from with None -> [ to_ ] | Some f -> [ f ^ ".." ^ to_ ] in
-  output t ([ "rev-list"; "--reverse"; "--first-parent" ] @ range)
+  output t ([ "rev-list"; "--reverse"; "--first-parent"; "--end-of-options" ] @ range)
   |> String.split_on_char '\n' |> List.filter (( <> ) "")
 
 let first_parent t commit = rev_parse t (commit ^ "^1")
 
 (** Author name of a commit. *)
-let author_name t commit = trim_nl (output t [ "log"; "-1"; "--format=%an"; commit ])
+let author_name t commit = trim_nl (output t [ "log"; "-1"; "--format=%an"; "--end-of-options"; commit ])
 
 type log_entry = {
   commit : oid;
@@ -251,7 +255,7 @@ type log_entry = {
 let log_path t commit path =
   let fmt = "%H%x1f%an%x1f%ad%x1f%s%x1f%(trailers:key=Coalesce-Op,valueonly,separator=%x2C)%x1e" in
   output ~env:[ ("TZ", "UTC") ] t
-    [ "log"; "--date=format-local:%Y-%m-%dT%H:%M:%SZ"; "--format=" ^ fmt; commit; "--"; path ]
+    [ "log"; "--date=format-local:%Y-%m-%dT%H:%M:%SZ"; "--format=" ^ fmt; "--end-of-options"; commit; "--"; path ]
   |> String.split_on_char '\x1e'
   |> List.filter_map (fun record ->
          match String.split_on_char '\x1f' (String.trim record) with
@@ -262,7 +266,7 @@ let log_path t commit path =
 
 (** Whether [ancestor] is an ancestor of (or equal to) [commit]. *)
 let is_ancestor t ~ancestor commit =
-  match call ~ok:[ 0; 1 ] t [ "merge-base"; "--is-ancestor"; ancestor; commit ] with
+  match call ~ok:[ 0; 1 ] t [ "merge-base"; "--is-ancestor"; "--end-of-options"; ancestor; commit ] with
   | 0, _ -> true
   | _ -> false
 
@@ -272,3 +276,11 @@ let get_config t key =
   match call ~ok:[ 0; 1 ] t [ "config"; "--local"; "--get"; key ] with
   | 0, out -> Some (trim_nl out)
   | _ -> None
+
+let git_dir t = t.git_dir
+
+module For_tests = struct
+  let run t = t.run
+  let call = call
+  let output = output
+end

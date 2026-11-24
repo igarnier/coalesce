@@ -543,14 +543,14 @@ let push_as_bob ~data changes =
   let clone = Filename.concat (Filename.dirname data) "clone.git" in
   rm_rf clone;
   let repo = Git.v mgr ~git_dir:clone in
-  (match repo.run [ "clone"; "--bare"; "--quiet"; store_dir data; clone ] with
+  (match Git.For_tests.run repo [ "clone"; "--bare"; "--quiet"; store_dir data; clone ] with
   | 0, _, _ -> ()
   | _, _, err -> Alcotest.failf "clone: %s" err);
   let parent = Option.get (Git.rev_parse repo "refs/heads/coalesce") in
   let tree = Git.write_tree repo ~base:(Some parent) changes in
   let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
   let c = Git.commit_tree repo ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"hand edit\n" in
-  match repo.run [ "--git-dir=" ^ clone; "push"; "--quiet"; store_dir data; c ^ ":refs/heads/coalesce" ] with
+  match Git.For_tests.run repo [ "--git-dir=" ^ clone; "push"; "--quiet"; store_dir data; c ^ ":refs/heads/coalesce" ] with
   | 0, _, _ -> Ok c
   | _, _, err -> Error err
 
@@ -594,7 +594,7 @@ let test_hook_upgrade () =
       ignore (setup ~sw ~server ~token));
   Sys.remove (hook_file data);
   let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(store_dir data) in
-  ignore (Git.output git [ "config"; "--unset"; "core.hooksPath" ]);
+  ignore (Git.For_tests.output git [ "config"; "--unset"; "core.hooksPath" ]);
   with_server ~data (fun ~sw:_ ~server:_ ~token:_ ~data:_ ->
       Alcotest.(check bool) "hook reinstalled" true (Sys.file_exists (hook_file data));
       Alcotest.(check (option string)) "hooks path" (Some "hooks") (Git.get_config git "core.hooksPath");
