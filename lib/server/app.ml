@@ -63,7 +63,24 @@ let idempotent t (req : request) caller pid f =
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
 
+(* What a restricted token may do at server level (wq8n4gkc, SPEC §1.2):
+   an allow-list, checked before dispatch, of what an agent host needs.
+   A route not on it is refused, so one added later is refused until
+   classified here. Project routes go through Auth.project_for (absent
+   outside the token's projects). *)
+let restricted_allows caller (meth : Http.Method.t) path =
+  let me = Handle.to_string (Caller.handle caller) in
+  match (meth, path) with
+  | `GET, ([ "whoami" ] | [ "projects" ] | [ "principals" ] | [ "presence" ] | [ "inbox" ]) -> true
+  | `POST, [ "inbox"; "ack" ] -> true
+  | (`POST | `DELETE), [ "principals"; h; "lease" ] -> h = me
+  | `GET, [ "profiles"; name ] -> (Caller.principal caller).profile = Some name
+  | _, "projects" :: _ :: _ -> true
+  | _ -> false
+
 let handle_v1 t (req : request) caller rest =
+  if Caller.restricted caller && not (restricted_allows caller req.meth rest) then
+    fail (Api_error.make 403 "restricted_token" "a restricted token cannot do this: it may work only in its projects");
   match (req.meth, rest) with
   | `GET, [ "whoami" ] -> (
       (* With a restricted token's restriction, so that a client can tell

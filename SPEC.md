@@ -58,6 +58,14 @@ Principals belong to the server, not to a project. A principal has:
       server admin's Admin too).
     - Outside them: nothing. Those projects answer as if they did not exist
       (404).
+    - At server level, only what an agent host needs: `whoami`, the
+      project list, its principal's own lease, the principals and the
+      presence, the inbox (and acknowledging), the live stream, and its
+      principal's own profile. Every other server-level route answers `403
+      restricted_token`: server-admin operations even for an admin's token,
+      creating, listing or revoking tokens, a password, principals,
+      profiles, projects. An allow-list: a route nobody classified is
+      refused.
     - Never a server admin, whatever its principal is. It manages no token
       (creating, listing, revoking: 403), so it cannot undo its own
       restriction.
@@ -973,6 +981,11 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/principals/{h}/tokens` | self, server admin, or the agent's sponsor; never with a restricted token | | `[{id, name, created_at, expires_at, issued_by, projects, role_cap}]`; `issued_by`: who created it (absent for a token from before it was recorded) |
 | `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self, server admin, or the agent's sponsor | | `{}`; only a token of `{h}`'s (else `404`) |
 | `PUT /api/v1/principals/{h}/password` | self or server admin | `{password, current_password}` | `{}` (*Web sessions*) |
+| `PATCH /api/v1/principals/{h}` | server admin (`disabled`, `sponsor`), the agent's sponsor (`profile`, `github`), or self (`github`) | `{disabled, reassign_to, sponsor, profile, github}`, each optional (§1.3, *Profiles*, *Reviews*) | Principal (with what disabling left) |
+| `GET /api/v1/profiles` | any | | `[Profile]` (*Profiles*) |
+| `GET /api/v1/profiles/{name}` | any | | Profile |
+| `PUT /api/v1/profiles/{name}` | server admin | Profile | `201` or `200`, Profile |
+| `DELETE /api/v1/profiles/{name}` | server admin | | `{}`; `409 in_use` if a principal names it |
 
 Reads first pick up any commits pushed to the store since the last request
 (§8.4), so they always reflect the branch head.

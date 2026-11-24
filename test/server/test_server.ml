@@ -843,6 +843,71 @@ let test_restricted_tokens () =
   C.with_idempotency "other-key" (fun () -> ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "Twice.")));
   Alcotest.(check int) "four writes" (n + 4) (posts ())
 
+(* The server-level allow-list (wq8n4gkc), checked against every route of
+   SPEC's endpoint table (§9.2), not a list kept by hand: a restricted
+   token gets 403 restricted_token from every route but those an agent
+   host needs and the project routes, which answer it otherwise. The
+   expected list below is the intent (SPEC §1.2); the server's own is in
+   App. *)
+let test_restricted_routes () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  let a = create admin "Paint the shed" in
+  let _, tok = ok (C.create_token admin bob ~name:"demo only" ~projects:[ "demo" ] ()) in
+  let r = client ~sw ~server tok in
+  let spec = In_channel.with_open_bin "../../SPEC.md" In_channel.input_all in
+  let routes =
+    List.filter_map
+      (fun line ->
+        if String.starts_with ~prefix:"| `" line then
+          match String.index_from_opt line 3 '`' with
+          | Some j -> (
+              match String.split_on_char ' ' (String.sub line 3 (j - 3)) with
+              | [ meth; path ] when String.starts_with ~prefix:"/api/v1/" path -> Some (meth, path)
+              | _ -> None)
+          | None -> None
+        else None)
+      (String.split_on_char '\n' spec)
+  in
+  Alcotest.(check bool) "the table read" true (List.length routes > 40);
+  let id = Id.to_string a in
+  let fill seg =
+    match seg with
+    | "{p}" -> "demo"
+    | "{h}" -> "bob"
+    | "{id}" | "{prereq}" -> id
+    | "{t}" -> "tasks/" ^ id
+    | "{path…}" -> "x.md"
+    | "{name}" -> "some-profile"
+    | "{token_id}" -> "x"
+    | s -> s
+  in
+  let allowed meth segs =
+    match (meth, segs) with
+    | "GET", ([ "whoami" ] | [ "projects" ] | [ "principals" ] | [ "presence" ] | [ "inbox" ] | [ "events" ]) -> true
+    | "POST", [ "inbox"; "ack" ] -> true
+    | ("POST" | "DELETE"), [ "principals"; "bob"; "lease" ] -> true
+    | _, "projects" :: _ :: _ -> true
+    | _ -> false
+  in
+  List.iter
+    (fun (meth, path) ->
+      let path = match String.index_opt path '[' with Some i -> String.sub path 0 i | None -> path in
+      let segs =
+        String.split_on_char '/' (String.sub path 8 (String.length path - 8))
+        |> List.concat_map (fun s -> String.split_on_char '/' (fill s))
+      in
+      (* Not through the allow-list: the live stream (its own endpoint,
+         filtered by the token's projects), and the web sign-in (a
+         password, no token). *)
+      if segs <> [ "events" ] && segs <> [ "session" ] then (
+        let m = match meth with "GET" -> `GET | "POST" -> `POST | "PUT" -> `PUT | "PATCH" -> `PATCH | _ -> `DELETE in
+        let status, body = ok (C.For_tests.json_body r m segs "{}") in
+        let refused = status = 403 && contains ~sub:"restricted_token" body in
+        if allowed meth segs && refused then Alcotest.failf "%s %s: refused, but an agent host needs it" meth path
+        else if (not (allowed meth segs)) && not refused then Alcotest.failf "%s %s: %d, not refused" meth path status))
+    routes
+
 let test_malformed_bodies () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, _ = setup ~sw ~server ~token in
@@ -1674,6 +1739,7 @@ let () =
           Alcotest.test_case "leaving a project" `Quick test_leaving;
           Alcotest.test_case "malformed bodies: 400" `Quick test_malformed_bodies;
           Alcotest.test_case "restricted tokens" `Quick test_restricted_tokens;
+          Alcotest.test_case "restricted tokens: every route" `Quick test_restricted_routes;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
