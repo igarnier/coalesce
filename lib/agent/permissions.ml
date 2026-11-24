@@ -27,7 +27,7 @@ type t = {
     of the sponsor; the answer, matched to an option by name, goes back to
     the agent. Any other answer rejects. *)
 let own_tool (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission) =
-  p.tool_kind = "other"
+  p.tool_kind = Acp.Tool_kind.Other
   &&
   match tools with
   | None -> false
@@ -76,7 +76,7 @@ let answers ~question ~asked (r : Sessions.reply) =
 
 let ask ?task t ~conn ~sid (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
-  let reject () = pick [ "reject_once"; "reject_always" ] in
+  let reject () = pick [ Acp.Option_kind.Reject_once; Reject_always ] in
   (* The coalesce tools enforce their own rules (scope): always allowed.
      Recognised by what the adapter reports, not by text the agent writes
      (84jyqfmf §2.2): an MCP tool's call is of kind "other" and titled by
@@ -100,11 +100,11 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
   in
   (* Only a title that could name one of ours waits for its session. *)
   let own =
-    p.tool_kind = "other"
+    p.tool_kind = Acp.Tool_kind.Other
     && String.starts_with ~prefix:"mcp__coalesce_" p.title
     && own_tool (Option.bind (session 60) (fun (s : Sessions.session) -> s.tools)) p
   in
-  if own then pick [ "allow_once"; "allow_always" ]
+  if own then pick [ Acp.Option_kind.Allow_once; Allow_always ]
   else
   let policy =
     match t.policy () with
@@ -119,7 +119,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
         | _ -> `Ask)
   in
   match policy with
-  | `Allow -> pick [ "allow_once"; "allow_always" ]
+  | `Allow -> pick [ Acp.Option_kind.Allow_once; Allow_always ]
   | `Deny -> reject ()
   | `Ask -> (
       match session 60 with

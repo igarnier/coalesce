@@ -617,7 +617,7 @@ let test_host_text () =
   Alcotest.(check string) "a fence longer than the text's" "````\na ``` b\n````" (T.code_block "a ``` b")
 
 let test_choice_labels () =
-  let o name = { Coalesce_agent.Acp.option_id = name; kind = "allow_once"; name } in
+  let o name = { Coalesce_agent.Acp.option_id = name; kind = Allow_once; name } in
   let long = "Yes, and don't ask again for `git commit` commands in " ^ String.make 120 'x' ^ "\nsecond line" in
   let accents = "Rejeter définitivement l'accès à ce répertoire " ^ String.concat "" (List.init 40 (fun _ -> "é")) in
   let options = [ o "Allow once"; o long; o long; o accents; o "" ] in
@@ -2568,7 +2568,7 @@ let test_own_tool () =
   let server = M.make ~name:"coalesce" ~version:"0" [ tool "post"; tool "complete" ] in
   let named = Some ("coalesce_0123456789abcdef", server) in
   let req ?(kind = "other") title =
-    { Coalesce_agent.Acp.title; options = []; command = None; request_id = "1"; tool_kind = kind }
+    { Coalesce_agent.Acp.title; options = []; command = None; request_id = "1"; tool_kind = Coalesce_agent.Acp.Tool_kind.of_string kind }
   in
   let check what expected tools title ?kind () = Alcotest.(check bool) what expected (P.own_tool tools (req ?kind title)) in
   check "its tool, by its server's name" true named "mcp__coalesce_0123456789abcdef__post" ();
@@ -2579,7 +2579,14 @@ let test_own_tool () =
   check "a tool its server does not have" false named "mcp__coalesce_0123456789abcdef__delete" ();
   check "a longer server name sharing the prefix" false named "mcp__coalesce_0123456789abcdef0__post" ();
   check "no tools at all" false None "mcp__coalesce_0123456789abcdef__post" ();
-  check "the legacy name, for a legacy session" true (Some ("coalesce", server)) "mcp__coalesce__post" ()
+  check "the legacy name, for a legacy session" true (Some ("coalesce", server)) "mcp__coalesce__post" ();
+  (* The kind as a type (rgt4g15b): one the adapter names otherwise, or
+     none, is never taken for "other". *)
+  check "a kind written otherwise" false named "mcp__coalesce_0123456789abcdef__post" ~kind:"Other" ();
+  check "no kind" false named "mcp__coalesce_0123456789abcdef__post" ~kind:"" ();
+  List.iter
+    (fun s -> Alcotest.(check string) ("round trip " ^ s) s Coalesce_agent.Acp.Tool_kind.(to_string (of_string s)))
+    [ "read"; "edit"; "delete"; "move"; "search"; "execute"; "think"; "fetch"; "switch_mode"; "other"; "newer" ]
 
 (* The Exporter on its own (SPEC §10.4, Code), over its context: the real
    server, the fake control plane, a real mirror; no host. Two exports of

@@ -30,9 +30,55 @@ type update =
   | Message_chunk of string  (** agent_message_chunk, text *)
   | Other of string  (** any other [sessionUpdate] kind, by name *)
 
+(** Why a turn ended (rgt4g15b). *)
+module Stop_reason : sig
+  type t =
+    | End_turn
+    | Max_tokens
+    | Max_turn_requests
+    | Refusal
+    | Cancelled
+    | Unknown of string  (** another, by name *)
+
+  val to_string : t -> string
+  val of_string : string -> t
+end
+
+(** A permission option's kind (rgt4g15b). *)
+module Option_kind : sig
+  type t =
+    | Allow_once
+    | Allow_always
+    | Reject_once
+    | Reject_always
+    | Unknown of string  (** another, by name: never taken for an allow *)
+
+  val to_string : t -> string
+  val of_string : string -> t
+end
+
+(** A tool call's kind, as the adapter reports it (rgt4g15b). *)
+module Tool_kind : sig
+  type t =
+    | Read
+    | Edit
+    | Delete
+    | Move
+    | Search
+    | Execute
+    | Think
+    | Fetch
+    | Switch_mode
+    | Other
+    | Unknown of string  (** another, or none (""): never taken for [Other] *)
+
+  val to_string : t -> string
+  val of_string : string -> t
+end
+
 (** A permission request: the tool call's title, and the options. The
     answer is [Some optionId] or [None] (cancelled). *)
-type option_ = { option_id : string; kind : string; name : string }
+type option_ = { option_id : string; kind : Option_kind.t; name : string }
 
 type permission = {
   title : string;
@@ -43,9 +89,7 @@ type permission = {
   request_id : string;
       (** the request's JSON-RPC id, as JSON text: the same when a relay sends
           the request again *)
-  tool_kind : string;
-      (** the tool call's [kind] (ACP: read, edit, execute, fetch, …,
-          other), as the adapter reports it *)
+  tool_kind : Tool_kind.t;  (** the tool call's [kind], as the adapter reports it *)
 }
 
 (** The bounds on permission requests waiting at once (hyvyfy85; SPEC's
@@ -124,7 +168,7 @@ val set_model : t -> session:string -> string -> unit
 (** Send a prompt and wait for the end of the turn: the stop reason
     (end_turn, max_tokens, max_turn_requests, refusal, cancelled). [on_id]
     learns the request's id before it is sent. *)
-val prompt : ?on_id:(json -> unit) -> t -> session:string -> string -> string
+val prompt : ?on_id:(json -> unit) -> t -> session:string -> string -> Stop_reason.t
 
 val cancel : t -> session:string -> unit
 

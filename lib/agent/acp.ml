@@ -22,7 +22,97 @@ type update =
 
 (** A permission request: the tool call's title, and the options. The
     answer is [Some optionId] or [None] (cancelled). *)
-type option_ = { option_id : string; kind : string; name : string }
+module Stop_reason = struct
+  type t =
+    | End_turn
+    | Max_tokens
+    | Max_turn_requests
+    | Refusal
+    | Cancelled
+    | Unknown of string
+
+  let to_string = function
+    | End_turn -> "end_turn"
+    | Max_tokens -> "max_tokens"
+    | Max_turn_requests -> "max_turn_requests"
+    | Refusal -> "refusal"
+    | Cancelled -> "cancelled"
+    | Unknown s -> s
+
+  let of_string = function
+    | "end_turn" -> End_turn
+    | "max_tokens" -> Max_tokens
+    | "max_turn_requests" -> Max_turn_requests
+    | "refusal" -> Refusal
+    | "cancelled" -> Cancelled
+    | s -> Unknown s
+end
+
+module Option_kind = struct
+  type t =
+    | Allow_once
+    | Allow_always
+    | Reject_once
+    | Reject_always
+    | Unknown of string
+
+  let to_string = function
+    | Allow_once -> "allow_once"
+    | Allow_always -> "allow_always"
+    | Reject_once -> "reject_once"
+    | Reject_always -> "reject_always"
+    | Unknown s -> s
+
+  let of_string = function
+    | "allow_once" -> Allow_once
+    | "allow_always" -> Allow_always
+    | "reject_once" -> Reject_once
+    | "reject_always" -> Reject_always
+    | s -> Unknown s
+end
+
+module Tool_kind = struct
+  type t =
+    | Read
+    | Edit
+    | Delete
+    | Move
+    | Search
+    | Execute
+    | Think
+    | Fetch
+    | Switch_mode
+    | Other
+    | Unknown of string
+
+  let to_string = function
+    | Read -> "read"
+    | Edit -> "edit"
+    | Delete -> "delete"
+    | Move -> "move"
+    | Search -> "search"
+    | Execute -> "execute"
+    | Think -> "think"
+    | Fetch -> "fetch"
+    | Switch_mode -> "switch_mode"
+    | Other -> "other"
+    | Unknown s -> s
+
+  let of_string = function
+    | "read" -> Read
+    | "edit" -> Edit
+    | "delete" -> Delete
+    | "move" -> Move
+    | "search" -> Search
+    | "execute" -> Execute
+    | "think" -> Think
+    | "fetch" -> Fetch
+    | "switch_mode" -> Switch_mode
+    | "other" -> Other
+    | s -> Unknown s
+end
+
+type option_ = { option_id : string; kind : Option_kind.t; name : string }
 
 type permission = {
   title : string;
@@ -33,7 +123,7 @@ type permission = {
   request_id : string;
       (** the request's JSON-RPC id, as JSON text: the same when a relay sends
           the request again *)
-  tool_kind : string;
+  tool_kind : Tool_kind.t;
       (** the tool call's [kind] (ACP: read, edit, execute, fetch, …,
           other), as the adapter reports it *)
 }
@@ -156,7 +246,7 @@ let handle_permission t id params =
   let title =
     match member "toolCall" params with Some tc -> str (member "title" tc) | None -> ""
   in
-  let tool_kind = match member "toolCall" params with Some tc -> str (member "kind" tc) | None -> "" in
+  let tool_kind = Tool_kind.of_string (match member "toolCall" params with Some tc -> str (member "kind" tc) | None -> "") in
   let command =
     match member "toolCall" params with
     | Some tc -> (
@@ -172,7 +262,7 @@ let handle_permission t id params =
           (fun o ->
             let option_id = str (member "optionId" o) in
             let name = match str (member "name" o) with "" -> option_id | n -> n in
-            { option_id; kind = str (member "kind" o); name })
+            { option_id; kind = Option_kind.of_string (str (member "kind" o)); name })
           l
     | _ -> []
   in
@@ -414,7 +504,7 @@ let prompt ?on_id t ~session text =
     request ?on_id t "session/prompt"
       (`Assoc [ ("sessionId", `String session); ("prompt", `List [ `Assoc [ ("type", `String "text"); ("text", `String text) ] ]) ])
   in
-  str (member "stopReason" res)
+  Stop_reason.of_string (str (member "stopReason" res))
 
 let cancel t ~session = notify t "session/cancel" (`Assoc [ ("sessionId", `String session) ])
 

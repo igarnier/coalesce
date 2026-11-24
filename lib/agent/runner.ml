@@ -190,7 +190,7 @@ let run_session t s =
     let outcome =
       match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
       | stop ->
-          t.ctx.base.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop);
+          t.ctx.base.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) (Acp.Stop_reason.to_string stop));
           `Ended
       | exception (Acp.Rpc_error { message; _ } as e) ->
           t.ctx.base.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message);

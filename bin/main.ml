@@ -1519,8 +1519,8 @@ let agent_cmds =
                  | A.Message_chunk s -> Render.out (Shown.block s); flush stdout
                  | A.Other _ -> ())
                ~on_permission:(fun ~session:_ (p : A.permission) ->
-                 let pick kind = List.find_opt (fun (o : A.option_) -> String.starts_with ~prefix:kind o.kind) p.options in
-                 let choice = if allow then pick "allow" else pick "reject" in
+                 let pick kinds = List.find_opt (fun (o : A.option_) -> List.mem o.kind kinds) p.options in
+                 let choice = if allow then pick [ A.Option_kind.Allow_once; Allow_always ] else pick [ Reject_once; Reject_always ] in
                  log (Printf.sprintf "permission: %s: %s" p.title (match choice with Some o -> o.name | None -> "cancelled"));
                  Option.map (fun (o : A.option_) -> o.option_id) choice)
                ~log ()
@@ -1539,7 +1539,7 @@ let agent_cmds =
              | _ -> 1
            in
            match outcome with
-           | `Stopped reason -> log ("stop reason: " ^ reason)
+           | `Stopped reason -> log ("stop reason: " ^ A.Stop_reason.to_string reason)
            | `Failed m -> (
                match Eio.Promise.peek (Coalesce_agent.Attach.ending link) with
                | Some (Exited status) ->
