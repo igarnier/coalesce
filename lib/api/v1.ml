@@ -953,10 +953,19 @@ end
 module Context = struct
   type t = {
     task : Task_view.t;
-    ancestors : Task_view.t list;  (** root first *)
+    ancestors : Task_view.t list;
+        (** root first; with [bounded], the nearest ones only, by title
+            beyond the [ancestors_described] nearest (description empty) *)
+    ancestors_total : int;  (** j8kjmqq1: how many there are *)
+    ancestors_described : int;  (** the nearest ones given with their description *)
     prerequisites : Task_view.t list;
+        (** with [bounded], each list: its first ones, by title (description
+            and acceptance empty); [*_total]: how many there are *)
+    prerequisites_total : int;
     dependents : Task_view.t list;
+    dependents_total : int;
     children : Task_view.t list;
+    children_total : int;
     timeline : Timeline.item list;
     timeline_total : int;  (** items in the whole timeline (j8kjmqq1) *)
     timeline_earlier : string option;
@@ -966,6 +975,7 @@ module Context = struct
         (** with [pinned]: the latest handoff, the latest decision and the
             open question's entry, when older than the page *)
     artifacts : (string * string option) list;  (** path, inlined content *)
+    artifacts_total : int;  (** with [bounded], the first ones only are given *)
   }
 
   let to_json c =
@@ -975,25 +985,43 @@ module Context = struct
         [
           "task" @: Task_view.to_json c.task;
           "ancestors" @: views c.ancestors;
+          "ancestors_total" @: int c.ancestors_total;
+          "ancestors_described" @: int c.ancestors_described;
           "prerequisites" @: views c.prerequisites;
+          "prerequisites_total" @: int c.prerequisites_total;
           "dependents" @: views c.dependents;
+          "dependents_total" @: int c.dependents_total;
           "children" @: views c.children;
+          "children_total" @: int c.children_total;
           "timeline" @: list Timeline.to_json c.timeline;
           "timeline_total" @: int c.timeline_total;
           opt "timeline_earlier" string c.timeline_earlier;
           nonempty "timeline_pinned" Timeline.to_json c.timeline_pinned;
           "artifacts"
           @: list (fun (path, content) -> obj [ "path" @: string path; opt "content" string content ]) c.artifacts;
+          "artifacts_total" @: int c.artifacts_total;
         ]
 
   let of_json j =
     let views k = J.list_field k Task_view.of_json j in
+    (* A server from before the totals: what it gave is all there is. *)
+    let total k l = J.default k J.get_int (List.length l) j in
+    let ancestors = views "ancestors" and prerequisites = views "prerequisites" in
+    let dependents = views "dependents" and children = views "children" in
+    let artifacts =
+      J.list_field "artifacts" (fun a -> (J.req "path" J.get_string a, J.opt_field "content" J.get_string a)) j
+    in
     {
       task = J.req "task" Task_view.of_json j;
-      ancestors = views "ancestors";
-      prerequisites = views "prerequisites";
-      dependents = views "dependents";
-      children = views "children";
+      ancestors;
+      ancestors_total = total "ancestors_total" ancestors;
+      ancestors_described = total "ancestors_described" ancestors;
+      prerequisites;
+      prerequisites_total = total "prerequisites_total" prerequisites;
+      dependents;
+      dependents_total = total "dependents_total" dependents;
+      children;
+      children_total = total "children_total" children;
       timeline = (match J.member "timeline" j with Some t -> Timeline.list_of_json t | None -> []);
       timeline_total =
         J.default "timeline_total" J.get_int
@@ -1001,10 +1029,8 @@ module Context = struct
           j;
       timeline_earlier = J.opt_field "timeline_earlier" J.get_string j;
       timeline_pinned = (match J.member "timeline_pinned" j with Some t -> Timeline.list_of_json t | None -> []);
-      artifacts =
-        J.list_field "artifacts"
-          (fun a -> (J.req "path" J.get_string a, J.opt_field "content" J.get_string a))
-          j;
+      artifacts;
+      artifacts_total = total "artifacts_total" artifacts;
     }
 end
 

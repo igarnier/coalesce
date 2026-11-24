@@ -615,6 +615,35 @@ let test_timeline_pages () =
   (* The timeline route pages the same way. *)
   Alcotest.(check int) "timeline ?limit" 2 (List.length (ok (C.timeline ~limit:2 admin "demo" a)))
 
+(* The bounded bundle at the source (j8kjmqq1): with bounded=true, what
+   the server sends is bounded, section by section, with the totals; without
+   it, everything, as before. *)
+let test_bounded_context () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  (* A chain of 25 enclosing tasks. *)
+  let leaf = ref (create admin "level 0") in
+  for k = 1 to 25 do leaf := create admin (Printf.sprintf "level %d" k) ~parent:!leaf done;
+  let deep = ok (C.context ~bounded:true admin "demo" !leaf) in
+  Alcotest.(check (pair int int)) "20 of 25 ancestors" (20, 25) (List.length deep.ancestors, deep.ancestors_total);
+  Alcotest.(check string) "the nearest, last" "level 24" (List.nth deep.ancestors 19).task.title;
+  Alcotest.(check int) "all 20 described (short)" 20 deep.ancestors_described;
+  (* 55 subtasks: 50 sent, without their descriptions. *)
+  let a = create admin "Many" in
+  for k = 1 to 55 do ignore (create admin (Printf.sprintf "sub %d" k) ~parent:a) done;
+  let text = String.make (40 * 1024) 'x' in
+  List.iter (fun n -> ignore (ok (C.put_artifact admin "demo" (Entry.Task a) n text))) [ "a.txt"; "b.txt"; "c.txt" ];
+  let b = ok (C.context ~bounded:true ~inline:true admin "demo" a) in
+  Alcotest.(check (pair int int)) "50 of 55 subtasks" (50, 55) (List.length b.children, b.children_total);
+  Alcotest.(check bool) "by title only" true (List.for_all (fun (v : V1.Task_view.t) -> v.task.description = "") b.children);
+  Alcotest.(check int) "three files" 3 b.artifacts_total;
+  Alcotest.(check int) "one inlined, within 64 KiB" 1 (List.length (List.filter (fun (_, c) -> c <> None) b.artifacts));
+  (* Without bounded: everything. *)
+  let all = ok (C.context ~inline:true admin "demo" a) in
+  Alcotest.(check int) "all subtasks" 55 (List.length all.children);
+  Alcotest.(check bool) "with descriptions" true (List.for_all (fun (v : V1.Task_view.t) -> v.task.description <> "") all.children);
+  Alcotest.(check int) "all inlined" 3 (List.length (List.filter (fun (_, c) -> c <> None) all.artifacts))
+
 (* A store created before hooks existed gets one when the server opens it. *)
 let test_hook_upgrade () =
   let base = Filename.temp_dir "coalesce-upgrade" "" in
@@ -1926,6 +1955,7 @@ let () =
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
+          Alcotest.test_case "the bundle bounded at the source" `Quick test_bounded_context;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
           Alcotest.test_case "web UI" `Quick test_web_ui;
           Alcotest.test_case "SSE decoder" `Quick test_sse_decoder;

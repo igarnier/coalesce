@@ -180,22 +180,76 @@ let pinned store id (items : (string * Timeline.item) list) ~from_cursor =
 
 let max_inline = 64 * 1024
 
+(* The bounded bundle (j8kjmqq1, SPEC §5.3): what [bounded=true] gives, the
+   agents' context, bounded where it is built, so that nothing unbounded
+   crosses the wire either. Each section says what it left out (the
+   context's totals). *)
+module Bundle = struct
+  let log_items = 100
+  let log_bytes = 192 * 1024
+  let ancestor_titles = 20
+  let ancestor_bytes = 64 * 1024
+  let list_lines = 50
+  let artifact_names = 100
+  let inline_bytes = 64 * 1024
+end
+
+let first n l = List.filteri (fun k _ -> k < n) l
+
+(* A task listed by title: its description and acceptance left out. *)
+let brief (v : Task_view.t) = { v with task = { v.task with description = ""; acceptance = None } }
+
 let context (req : request) store id =
   let snap = Store.snapshot store in
   let st = snap.state in
   let views ids = List.map (view snap) ids in
   let inline = query req "inline" = Some "true" in
+  let bounded = query req "bounded" = Some "true" in
   let target = Entry.Task id in
   let limit, max_bytes, before = page_params req in
+  let limit, max_bytes =
+    if bounded then (Some (Option.value limit ~default:Bundle.log_items), Some (Option.value max_bytes ~default:Bundle.log_bytes))
+    else (limit, max_bytes)
+  in
   let items = timeline_items store id in
   let page, total, earlier = timeline_page ?limit ?max_bytes ?before items in
-  let pinned = if query req "pinned" = Some "true" then pinned store id items ~from_cursor:earlier else [] in
+  let pinned = if bounded || query req "pinned" = Some "true" then pinned store id items ~from_cursor:earlier else [] in
+  (* The ids of each list first, the views only of those given. *)
+  let list ids = if bounded then List.map brief (views (first Bundle.list_lines ids)) else views ids in
+  let prerequisites = List.filter (State.mem st) (List.map fst (State.prereqs st id)) in
+  let dependents = Id.Set.elements (State.dependents st id) in
+  let children = Id.Set.elements (State.children st id) in
+  let ancestors_all = List.rev (State.ancestors st id) in
+  (* Ancestors: the nearest ones, described nearest first while their
+     descriptions fit, the rest by title. *)
+  let ancestors, described =
+    if not bounded then (views ancestors_all, List.length ancestors_all)
+    else
+      let nearest = first Bundle.ancestor_titles (List.rev ancestors_all) in
+      let rec describe budget n = function
+        | [] -> ([], n)
+        | (v : Task_view.t) :: rest when String.length v.task.description <= budget ->
+            let rest, n = describe (budget - String.length v.task.description) (n + 1) rest in
+            ({ v with task = { v.task with acceptance = None } } :: rest, n)
+        | rest -> (List.map brief rest, n)
+      in
+      let l, n = describe Bundle.ancestor_bytes 0 (views nearest) in
+      (List.rev l, n)
+  in
+  let paths = Store.artifacts store target in
+  let shown_paths = if bounded then first Bundle.artifact_names paths else paths in
+  let budget = ref (if bounded then Bundle.inline_bytes else max_int) in
   {
     Context.task = view snap id;
-    ancestors = views (List.rev (State.ancestors st id));
-    prerequisites = views (List.filter (State.mem st) (List.map fst (State.prereqs st id)));
-    dependents = views (Id.Set.elements (State.dependents st id));
-    children = views (Id.Set.elements (State.children st id));
+    ancestors;
+    ancestors_total = List.length ancestors_all;
+    ancestors_described = described;
+    prerequisites = list prerequisites;
+    prerequisites_total = List.length prerequisites;
+    dependents = list dependents;
+    dependents_total = List.length dependents;
+    children = list children;
+    children_total = List.length children;
     timeline = page;
     timeline_total = total;
     timeline_earlier = earlier;
@@ -204,14 +258,17 @@ let context (req : request) store id =
       List.map
         (fun path ->
           let content =
-            if not inline then None
+            if (not inline) || !budget <= 0 then None
             else
               match Store.artifact store target path with
-              | Some c when String.length c <= max_inline && Text.is_valid_utf8 c -> Some c
+              | Some c when String.length c <= max_inline && String.length c <= !budget && Text.is_valid_utf8 c ->
+                  if bounded then budget := !budget - String.length c;
+                  Some c
               | _ -> None
           in
           (Artifact_path.to_string path, content))
-        (Store.artifacts store target);
+        shown_paths;
+    artifacts_total = List.length paths;
   }
 
 (* ---------- Handlers ---------- *)

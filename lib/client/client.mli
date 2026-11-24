@@ -138,9 +138,19 @@ val dep_add : t -> string -> dependent:Id.t -> prereq:Id.t -> (Write_result.t, e
 val dep_rm : t -> string -> dependent:Id.t -> prereq:Id.t -> (Write_result.t, error) result
 (** A task's context; [limit] and [before]: a page of its timeline (the
     latest [limit] items, before the item whose cursor is [before]; the
-    context says the total, and the cursor of the page before). *)
+    context says the total, and the cursor of the page before). [bounded]:
+    the agents' bundle, every section bounded by the server (SPEC §5.3). *)
 val context :
-  ?inline:bool -> ?limit:int -> ?max_bytes:int -> ?before:string -> ?pinned:bool -> t -> string -> Id.t -> (Context.t, error) result
+  ?inline:bool ->
+  ?bounded:bool ->
+  ?limit:int ->
+  ?max_bytes:int ->
+  ?before:string ->
+  ?pinned:bool ->
+  t ->
+  string ->
+  Id.t ->
+  (Context.t, error) result
 
 val timeline : ?limit:int -> ?before:string -> t -> string -> Id.t -> (Timeline.item list, error) result
 

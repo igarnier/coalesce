@@ -136,7 +136,7 @@ let test_long_timeline () =
           (Entry.stored ~author:(Handle.of_string_exn "ilias") ~at:(Timestamp.of_string_exn "2026-11-24T10:00:00Z") ~kind:Message
              ~choices:[] ~resolves:false (Printf.sprintf "Entry %d." k)))
   in
-  let ctx n = { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; timeline = entries n; timeline_total = n; timeline_earlier = None; timeline_pinned = []; artifacts = [] } in
+  let ctx n = { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; ancestors_total = 0; ancestors_described = 0; prerequisites_total = 0; dependents_total = 0; children_total = 0; timeline = entries n; timeline_total = n; timeline_earlier = None; timeline_pinned = []; artifacts = []; artifacts_total = 0 } in
   let html m = Vdom.to_html (Task_page.view ~me:(Handle.of_string_exn "ilias") m) in
   let shown m = count (html m) {|class="entry kind-message"|} in
   let m, _ = Task_page.init ~project:"demo" v.task.id in

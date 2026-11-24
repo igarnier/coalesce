@@ -268,10 +268,11 @@ let page_query ?limit ?max_bytes ?before () =
   @ Option.to_list (Option.map (fun n -> ("max_bytes", string_of_int n)) max_bytes)
   @ Option.to_list (Option.map (fun c -> ("before", c)) before)
 
-let context ?(inline = false) ?limit ?max_bytes ?before ?(pinned = false) t p id =
+let context ?(inline = false) ?(bounded = false) ?limit ?max_bytes ?before ?(pinned = false) t p id =
   call t `GET [ "projects"; p; "tasks"; id_s id; "context" ]
     ~query:
       ((if inline then [ ("inline", "true") ] else [])
+      @ (if bounded then [ ("bounded", "true") ] else [])
       @ (if pinned then [ ("pinned", "true") ] else [])
       @ page_query ?limit ?max_bytes ?before ())
     Context.of_json

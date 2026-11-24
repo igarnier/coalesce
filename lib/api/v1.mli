@@ -335,10 +335,19 @@ end
 module Context : sig
   type t = {
     task : Task_view.t;
-    ancestors : Task_view.t list;  (** root first *)
+    ancestors : Task_view.t list;
+        (** root first; with [bounded], the nearest ones only, by title
+            beyond the [ancestors_described] nearest (description empty) *)
+    ancestors_total : int;  (** j8kjmqq1: how many there are *)
+    ancestors_described : int;  (** the nearest ones given with their description *)
     prerequisites : Task_view.t list;
+        (** with [bounded], each list: its first ones, by title (description
+            and acceptance empty); [*_total]: how many there are *)
+    prerequisites_total : int;
     dependents : Task_view.t list;
+    dependents_total : int;
     children : Task_view.t list;
+    children_total : int;
     timeline : Timeline.item list;
     timeline_total : int;  (** items in the whole timeline (j8kjmqq1) *)
     timeline_earlier : string option;
@@ -348,6 +357,7 @@ module Context : sig
         (** with [pinned]: the latest handoff, the latest decision and the
             open question's entry, when older than the page *)
     artifacts : (string * string option) list;  (** path, inlined content *)
+    artifacts_total : int;  (** with [bounded], the first ones only are given *)
   }
 
   val to_json : t -> J.t
