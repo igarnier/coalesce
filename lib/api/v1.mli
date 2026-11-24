@@ -66,8 +66,12 @@ module Api_error : sig
   val bad_request : ?field:string -> string -> t
   val unauthenticated : string -> t
   val forbidden : string -> t
-  val not_found : ?what:string -> string -> t
-  val not_found_what : t -> string option
+  (** What a 404 did not find (its [details.what]; rgt4g15b): a project or
+      a task, or a newer server's word, kept. *)
+  type missing = Project | Task | Other of string
+
+  val not_found : ?what:missing -> string -> t
+  val not_found_what : t -> missing option
 end
 
 (* ---------- Log ---------- *)

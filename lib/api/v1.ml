@@ -271,11 +271,17 @@ module Api_error = struct
 
   (* [what]: what was not found, for a client to act on (not the message,
      written for people): "task", "project", ... *)
-  let not_found ?what msg = make ~details:(match what with Some w -> [ ("what", J.string w) ] | None -> []) 404 "not_found" msg
+  type missing = Project | Task | Other of string
+
+  let missing_to_string = function Project -> "project" | Task -> "task" | Other s -> s
+  let missing_of_string = function "project" -> Project | "task" -> Task | s -> Other s
+
+  let not_found ?what msg =
+    make ~details:(match what with Some w -> [ ("what", J.string (missing_to_string w)) ] | None -> []) 404 "not_found" msg
 
   (** What a 404 says was not found ([details.what]), if it says. *)
   let not_found_what (e : t) =
-    if e.status <> 404 then None else match List.assoc_opt "what" e.details with Some (`String w) -> Some w | _ -> None
+    if e.status <> 404 then None else match List.assoc_opt "what" e.details with Some (`String w) -> Some (missing_of_string w) | _ -> None
 end
 
 (* ---------- Log ---------- *)

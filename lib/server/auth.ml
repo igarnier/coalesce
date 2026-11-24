@@ -24,14 +24,14 @@ let authenticate = Caller.authenticate
    projects, at the role it has there (capped). *)
 let project_for t (caller : Caller.t) pid ~required =
   match Registry.find_project t.registry pid with
-  | None -> fail (Api_error.not_found ~what:"project" ("no such project " ^ pid))
+  | None -> fail (Api_error.not_found ~what:Project ("no such project " ^ pid))
   | Some p -> (
       match Caller.role_in caller t.registry p with
-      | None -> fail (Api_error.not_found ~what:"project" ("no such project " ^ pid))
+      | None -> fail (Api_error.not_found ~what:Project ("no such project " ^ pid))
       | Some role when not (Role.at_least role ~required) -> fail (Api_error.forbidden (Role.to_string required))
       | Some role ->
           let store =
-            match Stores.find t.stores pid with Some s -> s | None -> fail (Api_error.not_found ~what:"project" ("no such project " ^ pid))
+            match Stores.find t.stores pid with Some s -> s | None -> fail (Api_error.not_found ~what:Project ("no such project " ^ pid))
           in
           (* Reads and writes see pushed commits (§9.2). *)
           Publish.process t p (Store.sync store);

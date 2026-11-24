@@ -18,7 +18,7 @@ let view (snap : Store.snapshot) id =
   Task_view.of_state snap.state ~etag:(Option.value (Id.Map.find_opt id snap.etags) ~default:"") id
 
 let task_or_404 (snap : Store.snapshot) id =
-  if State.mem snap.state id then id else fail (Api_error.not_found ~what:"task" ("no such task " ^ Id.to_string id))
+  if State.mem snap.state id then id else fail (Api_error.not_found ~what:Task ("no such task " ^ Id.to_string id))
 
 let task_response snap id =
   let v = view snap id in

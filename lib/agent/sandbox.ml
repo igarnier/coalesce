@@ -392,7 +392,7 @@ let verdict j (views : Task_view.t Id.Map.t) ~acted (r : record) : (verdict, uni
              tasks were just read); an older server says neither, and
              nothing is collected. *)
           match C.task j.j_client j.j_project task with
-          | Error (C.Api e) when Api_error.not_found_what e = Some "task" ->
+          | Error (C.Api e) when Api_error.not_found_what e = Some Api_error.Task ->
               Ok (Collect (Task_gone { task; answer = "404 " ^ e.message }))
           | Ok _ -> Ok (Keep "its task is not in this pass's list")
           | Error _ -> Error ()))

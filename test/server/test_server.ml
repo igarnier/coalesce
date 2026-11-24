@@ -1462,14 +1462,16 @@ let test_not_found_what () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
   let what = function Error (C.Api e) -> V1.Api_error.not_found_what e | _ -> None in
-  Alcotest.(check (option string)) "a task that does not exist" (Some "task")
-    (what (C.task admin "demo" (Id.of_string_exn "zzzzzzz1")));
+  let is w r = what r = Some w in
+  Alcotest.(check bool) "a task that does not exist" true (is V1.Api_error.Task (C.task admin "demo" (Id.of_string_exn "zzzzzzz1")));
   ignore (ok (C.create_project admin ~id:"private" ~name:"Private"));
-  Alcotest.(check (option string)) "a project one cannot see" (Some "project")
-    (what (C.task bob_c "private" (Id.of_string_exn "zzzzzzz1")));
+  Alcotest.(check bool) "a project one cannot see" true (is V1.Api_error.Project (C.task bob_c "private" (Id.of_string_exn "zzzzzzz1")));
   (* An older server's 404 says neither: not a task's. *)
-  Alcotest.(check (option string)) "no detail: none" None
-    (V1.Api_error.not_found_what { status = 404; code = "not_found"; message = "no such task zzzzzzz1"; details = [] })
+  let e details = { V1.Api_error.status = 404; code = "not_found"; message = "no such task zzzzzzz1"; details } in
+  Alcotest.(check bool) "no detail: none" true (V1.Api_error.not_found_what (e []) = None);
+  (* A newer server's word: kept, not taken for a task's. *)
+  Alcotest.(check bool) "another word: kept" true
+    (V1.Api_error.not_found_what (e [ ("what", `String "artifact") ]) = Some (V1.Api_error.Other "artifact"))
 
 (* The server's identity (bcne8w4x): served by GET /api, kept across a
    restart; a registry from before it gets one, kept; new-identity changes
