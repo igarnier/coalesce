@@ -79,6 +79,16 @@ coalesce member set some-agent member
 coalesce token create --for some-agent    # give this to the agent (COALESCE_TOKEN)
 ```
 
+An agent's tokens are issued by a person: its sponsor (without being a
+server admin) or a server admin. An agent cannot create one for itself, so
+revoking its tokens cuts it off. To rotate one, as its sponsor:
+
+```sh
+coalesce token create --for some-agent --name rotated   # the new one, for the agent's config
+coalesce token ls --for some-agent                      # find the old one's id
+coalesce token revoke --for some-agent OLD_TOKEN_ID
+```
+
 To let an agent work through its tasks on its own, run one dispatcher per
 agent principal, with the agent's token (SPEC §10.3). It claims each of the
 agent's ready tasks in dependency order and runs the command with

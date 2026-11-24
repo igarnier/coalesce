@@ -117,13 +117,16 @@ let init ?(projects = []) ~me ~origin ~project () =
 (* Who may manage [h]'s tokens: server admins, and [h] itself. *)
 (* Who may list and revoke a principal's tokens, and who may create them
    (the server's rule, Auth.token_access; its 403 stays authoritative):
-   itself, a server admin, and for an agent its sponsor, who does not
-   create them yet. *)
+   listing and revoking, itself, a server admin, or an agent's sponsor;
+   creating, a server admin, an agent's sponsor, or a human for itself,
+   never an agent for itself. *)
 let sponsors m (p : V1.Principal.t) =
   p.kind = V1.Principal.Agent && match p.sponsor with Some s -> Handle.equal s m.me.handle | None -> false
 
 let can_manage_tokens m (p : V1.Principal.t) = m.me.server_admin || Handle.equal m.me.handle p.handle || sponsors m p
-let can_create_tokens m h = m.me.server_admin || Handle.equal m.me.handle h
+let can_create_tokens m (p : V1.Principal.t) =
+  let self = Handle.equal m.me.handle p.handle in
+  (not (self && m.me.kind = V1.Principal.Agent)) && (m.me.server_admin || sponsors m p || self)
 
 (** The config file of a token: what `COALESCE_CONFIG` names. Without a
     project, a commented line says to set one: most commands, and the MCP
@@ -384,7 +387,11 @@ let tokens_box m h =
                      button ~cls:"link revoke" ~disabled:m.busy "Revoke" (Revoke (h, tk.id));
                    ])
                l));
-      (if can_create_tokens m h then
+      (if
+         match Option.bind m.principals (List.find_opt (fun (p : V1.Principal.t) -> Handle.equal p.handle h)) with
+         | Some p -> can_create_tokens m p
+         | None -> false
+       then
          Vdom.div
            ~a:[ Vdom.class_ "buttons" ]
            [

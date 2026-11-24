@@ -100,8 +100,10 @@ type token_op = List_tokens | Create_token | Revoke_token
 
 (* Who may manage [target]'s API tokens (SPEC §1.2, §9.2): one rule per
    operation, read off one match. Listing and revoking: itself, a server
-   admin, or, for an agent, its sponsor. Creating: itself or a server
-   admin. *)
+   admin, or, for an agent, its sponsor. Creating: a server admin, or for
+   an agent its sponsor, or a human for itself; never an agent for itself,
+   admin or not (Ilias on r63bnzvn): an agent's tokens are issued by a
+   person, so revoking them cuts it off. *)
 let token_access t (caller : Principal.t) op target =
   let self = Handle.equal caller.handle target in
   let sponsor =
@@ -113,6 +115,9 @@ let token_access t (caller : Principal.t) op target =
     match op with
     | List_tokens -> (self || caller.server_admin || sponsor, "itself, a server admin, or an agent's sponsor")
     | Revoke_token -> (self || caller.server_admin || sponsor, "itself, a server admin, or an agent's sponsor")
-    | Create_token -> (self || caller.server_admin, "itself or a server admin")
+    | Create_token ->
+        let agent_for_itself = self && caller.kind = Agent in
+        ( (not agent_for_itself) && (caller.server_admin || sponsor || self),
+          "a server admin, the agent's sponsor, or a human for itself (never an agent for itself)" )
   in
   if not allowed then fail (Api_error.forbidden who)

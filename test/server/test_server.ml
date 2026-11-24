@@ -1186,9 +1186,10 @@ let test_login_rate_limit () =
   (* Other handles are not affected. *)
   ignore (web_login ~sw ~server "ilias" "ilias's password")
 
-(* An agent's tokens, managed by its sponsor (r63bnzvn): listed and
-   revoked by it, besides the agent itself and server admins; nobody else,
-   and only the tokens of the principal in the path. *)
+(* An agent's tokens, managed by its sponsor (r63bnzvn): listed, revoked
+   and created by it, besides server admins; the agent lists and revokes
+   its own but never creates one; nobody else, and only the tokens of the
+   principal in the path. *)
 let test_sponsor_tokens () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, _ = setup ~sw ~server ~token in
@@ -1221,6 +1222,19 @@ let test_sponsor_tokens () =
   expect_api 401 (C.whoami (client ~sw ~server d2_secret));
   expect_api 403 (C.tokens dave_c erin);
   expect_api 403 (C.revoke_token dave_c erin (List.hd (ids erin)));
+  (* Creating (Ilias on r63bnzvn): the sponsor for its agent; never an
+     agent for itself. *)
+  let d3, d3_secret = ok (C.create_token carol_c dave ~name:"from carol" ()) in
+  ignore (ok (C.whoami (client ~sw ~server d3_secret)));
+  expect_api 403 (C.create_token dave_c dave ~name:"mine" ());
+  expect_api 403 (C.create_token carol_c erin ~name:"not mine" ());
+  ignore (ok (C.create_token carol_c carol ~name:"a human, for itself" ()));
+  (* Every token revoked by the sponsor: the agent can do nothing, not
+     even mint itself another. *)
+  List.iter (fun id -> ok (C.revoke_token carol_c dave id)) (List.map (fun (x : V1.Token_info.t) -> x.id) (ok (C.tokens carol_c dave)));
+  ignore d3;
+  expect_api 401 (C.whoami dave_c);
+  expect_api 401 (C.create_token dave_c dave ~name:"again" ());
   (* A former sponsor: no longer. *)
   ignore (ok (C.set_sponsor admin dave (Some ilias)));
   expect_api 403 (C.tokens carol_c dave)

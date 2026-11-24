@@ -53,6 +53,11 @@ Principals belong to the server, not to a project. A principal has:
   - Each token belongs to one principal.
   - Optional: an expiry, a restriction to a set of projects, and a role cap.
   - Agents authenticate with tokens only.
+  - **Who manages a principal's tokens.** Listing and revoking: the
+    principal itself, a server admin, or, for an agent, its sponsor.
+    Creating: a server admin, an agent's sponsor, or a human for itself;
+    never an agent for itself, server admin or not. An agent's tokens are
+    thus always issued by a person, and revoking them cuts the agent off.
 - **TLS:** multi-user deployments are expected to run behind TLS. The server terminates TLS itself or sits behind a reverse proxy.
 - **Bootstrap:** `coalesce admin init` creates the first server-admin principal and prints a token. With `--password-file`, it also sets that principal's password.
 
@@ -917,7 +922,7 @@ page, served from the same origin (*Web UI* below):
 | `POST /api/v1/principals/{h}/lease` | `h` itself | `{holder, host, ttl?, force?}` | `{ttl}`; `409` while another host holds it |
 | `DELETE /api/v1/principals/{h}/lease` | `h` itself | `{holder}` | `{}` |
 | `POST /api/v1/principals` | server admin | `{handle, kind, display_name, sponsor}` | Principal |
-| `POST /api/v1/principals/{h}/tokens` | self or server admin | `{name, expires_at}` | `{id, token}`; the token is shown only here |
+| `POST /api/v1/principals/{h}/tokens` | server admin, the agent's sponsor, or a human for itself (never an agent for itself, §1.2) | `{name, expires_at}` | `{id, token}`; the token is shown only here |
 | `GET /api/v1/principals/{h}/tokens` | self, server admin, or the agent's sponsor | | `[{id, name, created_at, expires_at}]` |
 | `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self, server admin, or the agent's sponsor | | `{}`; only a token of `{h}`'s (else `404`) |
 | `PUT /api/v1/principals/{h}/password` | self or server admin | `{password, current_password}` | `{}` (*Web sessions*) |
