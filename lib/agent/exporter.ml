@@ -14,7 +14,8 @@ type ctx = {
   control : Sandbox.control;
   fs : Eio.Fs.dir_ty Eio.Path.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
-  labels : Id.t -> (string * string) list;  (** a workstream's sandbox's labels *)
+  sandboxes : Id.t -> (Sandbox.record list, string) result;
+      (** a workstream's sandboxes this server may use (Sandbox.of_task) *)
 }
 
 let errors ctx what r = Workstream.errors ctx.ws what r
@@ -217,8 +218,8 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
    finds the work pushed. *)
 type t = { ctx : ctx; exporting : (Id.t, Eio.Mutex.t) Hashtbl.t  (** one export at a time per workstream *) }
 
-let create ws ~server ~control ~fs ~clock ~labels =
-  { ctx = { ws; server; control; fs; clock; labels }; exporting = Hashtbl.create 4 }
+let create ws ~server ~control ~fs ~clock ~sandboxes =
+  { ctx = { ws; server; control; fs; clock; sandboxes }; exporting = Hashtbl.create 4 }
 
 let export_root t root =
   let ctx = t.ctx in
@@ -233,7 +234,7 @@ let export_root t root =
   Eio.Mutex.use_ro lock @@ fun () ->
     match ctx.ws.code () with
     | Some c -> (
-        match Sandbox.list ctx.control ~labels:(ctx.labels root) with
+        match ctx.sandboxes root with
         | Ok (r :: _) when r.state = "running" ->
             (* The workstream's done tasks not exported yet, and those
                submitted for review (again: each submission pushes

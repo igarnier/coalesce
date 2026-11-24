@@ -71,7 +71,9 @@ let handle t (req : request) =
   try
     match req.path with
     | [ "api" ] when req.meth = `GET ->
-        json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version ])
+        (* "id": this server's identity (bcne8w4x), what its agent hosts
+           label their sandboxes with. *)
+        json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version; "id" @: string t.registry.server_id ])
     | [ "api"; "v1"; "session" ] -> Web_session.handle t req
     | "api" :: "v1" :: rest ->
         let caller, via = Auth.authenticate_with t req in

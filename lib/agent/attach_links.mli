@@ -18,6 +18,7 @@ type ctx = {
   sw : Eio.Switch.t;
   epoch : int;  (** this run's: higher than any earlier one's *)
   me : Handle.t;
+  server : string option;  (** the server's identity: whose sandboxes are ours (Sandbox.Owned) *)
   project : string;
   views : unit -> Task_view.t Id.Map.t;
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
@@ -38,10 +39,6 @@ type ctx = {
 type t
 
 val create : ctx -> t
-
-(** A workstream's sandbox's labels (the principal's, in the project, for
-    that root). *)
-val sandbox_labels : project:string -> me:Handle.t -> Id.t -> (string * string) list
 
 (** The live link of the task's workstream, if any; otherwise [None], and
     an attach started in the background (one at a time per workstream):

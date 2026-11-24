@@ -169,3 +169,11 @@ let admin_set_password ~data ~handle password =
   Registry.set_password r handle (Password.hash_blocking password);
   let sessions = Sessions.load dd in
   Sessions.remove_principal sessions handle
+
+let admin_new_identity ~data =
+  let dd = Datadir.v data in
+  Datadir.lock dd;
+  Fun.protect ~finally:(fun () -> Datadir.unlock dd) @@ fun () ->
+  let r = match Registry.load dd with Some r -> r | None -> failwith (data ^ " is not initialized") in
+  Registry.new_identity r;
+  r.server_id

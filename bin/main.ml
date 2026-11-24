@@ -1559,6 +1559,15 @@ let admin_cmds =
        run @@ fun () ->
        Coalesce_server.Http_server.admin_set_password ~data ~handle:(parse_handle h) (read_password (Option.get file))
   in
+  let new_identity =
+    cmd "new-identity"
+      ~doc:
+        "Give this data directory a new server identity, and print it (the server must be stopped). For a copy of \
+         another data directory: until then it is the same server to a sandbox control plane, and its agent hosts \
+         would take the original's sandboxes for their own."
+    @@ let+ data = data_t in
+       run @@ fun () -> line [ lit (Coalesce_server.Http_server.admin_new_identity ~data) ]
+  in
   let validate =
     cmd "validate" ~doc:"Check a project's store for problems (SPEC §8.4); exit code 5 if any."
     @@ let+ data = data_t and+ pid = Arg.(required & opt (some string) None & info [ "project" ] ~docv:"PROJECT") in
@@ -1603,7 +1612,7 @@ let admin_cmds =
            List.iter (fun r -> eline [ lit "  "; esc r ]) reasons;
            raise (Exit_with 5)
   in
-  Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; password; validate; pre_receive ]
+  Cmd.group (Cmd.info "admin" ~doc:"Local administration of a data directory.") [ init; password; new_identity; validate; pre_receive ]
 
 (* ---------- The command tree, from the operations (24k5vpe0) ----------
 

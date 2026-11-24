@@ -71,6 +71,7 @@ let record_of_json (j : Yojson.Safe.t) =
       }
   with Type_error (m, _) -> Error ("invalid sandbox record: " ^ m)
 
+let label_server = "coalesce.server"
 let label_project = "coalesce.project"
 let label_task = "coalesce.task"
 let label_principal = "coalesce.principal"
@@ -102,6 +103,32 @@ let is_answer (r : record) = List.mem_assoc label_answer r.labels
 (** A visit's sandbox (a review's or an answer's): someone else's task,
     removed with its volumes once done, never a workstream's. *)
 let is_visit r = is_review r || is_answer r
+
+(* ---------- Whose sandboxes (bcne8w4x) ---------- *)
+
+(* A sandbox (or its volumes) is this server's when it carries its id
+   (label coalesce.server); unlabelled under the key of one of our own
+   tasks, adoptable (made before the label: used, seeded, attached to,
+   never destroyed); otherwise not ours, and left alone. Only [classify]
+   makes an [Owned.t]: what destroys or stops a sandbox takes one. A host
+   whose server has no id (an older one) owns nothing. *)
+module Owned : sig
+  type t
+
+  val record : t -> record
+  val classify : server:string option -> own_key:(string -> bool) -> record -> [ `Ours of t | `Adoptable of record | `Not_ours of record ]
+end = struct
+  type t = record
+
+  let record r = r
+
+  let classify ~server ~own_key (r : record) =
+    match (List.assoc_opt label_server r.labels, server) with
+    | Some s, Some me when String.equal s me -> `Ours r
+    | Some _, _ -> `Not_ours r
+    | None, _ when Option.fold ~none:false ~some:own_key r.key -> `Adoptable r
+    | None, _ -> `Not_ours r
+end
 
 (** The reviews [me] does now ({!Owed.reviews}): a verdict owed this round
     on a leaf whose round's work is pushed. *)
@@ -233,6 +260,29 @@ let list c ~labels =
               rs (Ok [])
         | _ -> Error "control plane: no sandboxes in the answer")
     | _ -> Error "control plane: unexpected answer"
+
+(** The labels of a sandbox of this principal's in the project (and for
+    [task]): what it is created with ([server], this server's id, when
+    known) and listed by. Listed without the server's label, so that one
+    made before it is found and classified ({!Owned}). *)
+let labels ?server ~project ~me ?task () =
+  [ (label_project, project); (label_principal, Handle.to_string me) ]
+  @ (match task with Some t -> [ (label_task, Id.to_string t) ] | None -> [])
+  @ match server with Some id -> [ (label_server, id) ] | None -> []
+
+(** A task's own keys: its workstream's, and this principal's visits'. *)
+let task_keys ~project ~me task = [ key ~project task; review_key ~project ~me task; answer_key ~project ~me task ]
+
+(** Of [records], those this server may use: its own, and those made
+    before the label under one of its tasks' keys ([own_key]). *)
+let usable ~server ~own_key records =
+  List.filter_map
+    (fun r -> match Owned.classify ~server ~own_key r with `Ours o -> Some (Owned.record o) | `Adoptable r -> Some r | `Not_ours _ -> None)
+    records
+
+(** A task's sandboxes that this server may use (attach, seed, export). *)
+let of_task c ~server ~project ~me task =
+  Result.map (usable ~server ~own_key:(fun k -> List.mem k (task_keys ~project ~me task))) (list c ~labels:(labels ~project ~me ~task ()))
 
 (** The control plane's egress policy (GET /v1/info): an open set, where
     only "allowlist" limits egress. [None] if the control plane does not
@@ -546,19 +596,22 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
 
 (* ---------- Plan ---------- *)
 
+(* What stops or destroys a sandbox takes it as this server's (Owned):
+   another server's, or one made before the label, is never touched. *)
 type action =
   | Create of Id.t
-  | Recreate of Id.t * record  (** it stopped while it should run *)
-  | Suspend of Id.t * record
-  | Resume of Id.t * record  (** suspended on purpose, wanted again *)
-  | Remove of record  (** not wanted, or of no task we know *)
+  | Recreate of Id.t * Owned.t  (** it stopped while it should run *)
+  | Suspend of Id.t * Owned.t
+  | Resume of Id.t * record  (** suspended on purpose, wanted again (ours or adoptable) *)
+  | Remove of Owned.t  (** not wanted, or of no task we know *)
 
 let pp_action ppf = function
   | Create t -> Format.fprintf ppf "create %a" Id.pp t
-  | Recreate (t, r) -> Format.fprintf ppf "recreate %a (%s: %s)" Id.pp t r.state r.detail
-  | Suspend (t, r) -> Format.fprintf ppf "suspend %a (%s)" Id.pp t r.id
+  | Recreate (t, o) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" Id.pp t r.state r.detail
+  | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" Id.pp t (Owned.record o).id
   | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" Id.pp t r.id
-  | Remove r ->
+  | Remove o ->
+      let r = Owned.record o in
       Format.fprintf ppf "remove %s%s" r.id
         (match task_of r with Some t -> " (" ^ Id.to_string t ^ ")" | None -> "")
 
@@ -567,28 +620,39 @@ let live r = r.state = "running" || r.state = "creating"
 (** The actions that make [records] (the actual sandboxes) match [tasks]
     (the desired state by task; missing tasks are [Absent]). Nothing is
     created unless [can_create]. A sandbox being deleted is left alone. *)
-let plan ~can_create ~(tasks : (Id.t * desired) list) (records : record list) =
+let plan ~can_create ~(tasks : (Id.t * desired) list) records =
   let want t = Option.value (List.assoc_opt t tasks) ~default:Absent in
   let for_records =
     List.filter_map
-      (fun r ->
-        if r.state = "deleting" then None
-        else
-          match task_of r with
-          | None -> Some (Remove r)
-          | Some t -> (
-              match (want t, r.suspended) with
-              (* Set aside on purpose: brought back when wanted again. *)
-              | Running, Some _ -> Some (Resume (t, r))
-              | Suspended, Some _ -> None
-              | Running, None when live r -> None
-              (* Stopped by itself: a crash. *)
-              | Running, None -> if can_create then Some (Recreate (t, r)) else None
-              | Suspended, None -> Some (Suspend (t, r))
-              | Absent, _ -> Some (Remove r)))
+      (function
+        | `Not_ours _ -> None
+        | `Adoptable r -> (
+            (* Ours by its key, made before the label: brought back when
+               wanted, never stopped or removed. *)
+            match (task_of r, r.suspended) with
+            | Some t, Some _ when want t = Running && r.state <> "deleting" -> Some (Resume (t, r))
+            | _ -> None)
+        | `Ours o -> (
+            let r = Owned.record o in
+            if r.state = "deleting" then None
+            else
+              match task_of r with
+              | None -> Some (Remove o)
+              | Some t -> (
+                  match (want t, r.suspended) with
+                  (* Set aside on purpose: brought back when wanted again. *)
+                  | Running, Some _ -> Some (Resume (t, r))
+                  | Suspended, Some _ -> None
+                  | Running, None when live r -> None
+                  (* Stopped by itself: a crash. *)
+                  | Running, None -> if can_create then Some (Recreate (t, o)) else None
+                  | Suspended, None -> Some (Suspend (t, o))
+                  | Absent, _ -> Some (Remove o))))
       records
   in
-  let has t = List.exists (fun r -> task_of r = Some t) records in
+  (* Ours and adoptable: there already (no second one created). *)
+  let present = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable r -> Some r | `Not_ours _ -> None) records in
+  let has t = List.exists (fun r -> task_of r = Some t) present in
   let creates =
     if not can_create then []
     else List.filter_map (fun (t, d) -> if d = Running && not (has t) then Some (Create t) else None) tasks
@@ -612,7 +676,7 @@ type config = {
 
 (** The spec sent for [task]'s sandbox. It is the same on every pass (the
     control plane compares specs as sent). *)
-let spec config ~me task : Yojson.Safe.t =
+let spec ?server config ~me task : Yojson.Safe.t =
   let s x = `String x and h = Handle.to_string me in
   `Assoc
     ([ ("agent", s config.agent) ]
@@ -620,8 +684,7 @@ let spec config ~me task : Yojson.Safe.t =
     @ (match config.image with Some i -> [ ("image", s i) ] | None -> [])
     @ [
         ( "labels",
-          `Assoc
-            [ (label_project, s config.project); (label_task, s (Id.to_string task)); (label_principal, s h) ] );
+          `Assoc (List.map (fun (k, v) -> (k, s v)) (labels ?server ~project:config.project ~me ~task ())) );
         ( "env",
           `Assoc
             [
@@ -643,6 +706,10 @@ let spec config ~me task : Yojson.Safe.t =
 
 type t = {
   mutable config : config;
+  server : string option;
+      (** the server's identity (GET /api), labelled on what this creates;
+          [None] from an older server: then nothing is ours, and nothing is
+          stopped or destroyed (bcne8w4x) *)
   client : C.t;
   poster : C.As_host.t option;
       (** its notes, marked as the host's (SPEC §5.1) when run by an agent
@@ -794,7 +861,7 @@ let create t (v : Task_view.t) =
     | None -> key ~project:t.config.project v.task.id
   in
   let spec =
-    let s = spec t.config ~me:t.me v.task.id in
+    let s = spec ?server:t.server t.config ~me:t.me v.task.id in
     match (visit, s) with
     | Some (_, label), `Assoc l ->
         `Assoc
@@ -834,7 +901,8 @@ let create t (v : Task_view.t) =
       t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id r.state);
       set_field t v (Some "running")
 
-let remove t ?(why = "removed") (r : record) =
+let remove t ?(why = "removed") (o : Owned.t) =
+  let r = Owned.record o in
   (* A review's volumes are of no use once its verdict is given. *)
   match delete t.control ~keep_volume:(not (is_visit r)) r.id with
   | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
@@ -842,17 +910,19 @@ let remove t ?(why = "removed") (r : record) =
 
 let execute t views = function
   | Create task -> Option.iter (create t) (Id.Map.find_opt task views)
-  | Recreate (task, r) ->
+  | Recreate (task, o) ->
+      let r = Owned.record o in
       let status = match r.exit_status with Some c -> Printf.sprintf ", exit status %d" c | None -> "" in
       note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." r.state status r.detail);
-      remove t ~why:"stopped, recreating" r;
+      remove t ~why:"stopped, recreating" o;
       Option.iter (create t) (Id.Map.find_opt task views)
-  | Suspend (task, r) ->
+  | Suspend (task, o) ->
+      let r = Owned.record o in
       (* Stopped, volumes kept (abscind's suspend); deleted with its
          volumes kept by a control plane without it. *)
       (match suspend t.control r.id with
       | Ok () -> t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id)
-      | Error `Unsupported -> remove t ~why:"suspended (volumes kept)" r
+      | Error `Unsupported -> remove t ~why:"suspended (volumes kept)" o
       | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e));
       Option.iter (fun v -> set_field t v (Some "suspended")) (Id.Map.find_opt task views)
   | Resume (task, r) -> (
@@ -861,16 +931,16 @@ let execute t views = function
           t.log (Printf.sprintf "%s: resumed" r.id);
           Option.iter (fun v -> set_field t v (Some "running")) (Id.Map.find_opt task views)
       | Error e -> t.log (Printf.sprintf "%s: resume: %s" r.id e))
-  | Remove r ->
-      remove t r;
-      Option.iter (fun task -> Option.iter (fun v -> set_field t v None) (Id.Map.find_opt task views)) (task_of r)
+  | Remove o ->
+      remove t o;
+      Option.iter (fun task -> Option.iter (fun v -> set_field t v None) (Id.Map.find_opt task views)) (task_of (Owned.record o))
 
 (** One pass: read both states, compare, act. With [dry_run], only says
     what it would do. *)
 let pass ?(dry_run = false) t =
   match
     ( C.tasks t.client t.config.project C.no_filter,
-      list t.control ~labels:[ (label_project, t.config.project); (label_principal, Handle.to_string t.me) ] )
+      list t.control ~labels:(labels ~project:t.config.project ~me:t.me ()) )
   with
   (* Cut off from the project (SPEC §1.3: removed, made a viewer, disabled,
      its token revoked): nothing it runs there may go on, a turn in
@@ -882,18 +952,39 @@ let pass ?(dry_run = false) t =
         t.log
           (Format.asprintf "cut off from project %s (%a): suspending its %d sandbox(es)" t.config.project C.pp_error e
              (List.length running));
+        (* Ours suspended (or removed, volumes kept, by a control plane
+           without suspend); unlabelled under this project's keys (no task
+           to check them against: the board refuses us) suspended only,
+           which keeps everything; another server's left alone. *)
+        let own_key k = String.starts_with ~prefix:(t.config.project ^ "/") k in
         if not dry_run then
           List.iter
             (fun r ->
-              match suspend t.control r.id with
-              | Ok () -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
-              | Error `Unsupported -> remove t ~why:"cut off (volumes kept)" r
-              | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e))
+              match Owned.classify ~server:t.server ~own_key r with
+              | `Not_ours _ -> ()
+              | (`Ours _ | `Adoptable _) as c -> (
+                  match (suspend t.control r.id, c) with
+                  | Ok (), _ -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
+                  | Error `Unsupported, `Ours o -> remove t ~why:"cut off (volumes kept)" o
+                  | Error `Unsupported, _ -> t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id)
+                  | Error (`Failed e), _ -> t.log (Printf.sprintf "%s: suspend: %s" r.id e)))
             running
       end
   | Error e, _ -> t.log (Format.asprintf "tasks: %a" C.pp_error e)
   | _, Error e -> t.log e
   | Ok views, Ok records ->
+      (* Whose each sandbox is, once, here: a key ours when it is one of
+         our tasks' (a workstream's, or this principal's visit to it). *)
+      let own_key k =
+        List.exists
+          (fun (v : Task_view.t) ->
+            let id = v.task.id and project = t.config.project in
+            k = key ~project id || k = review_key ~project ~me:t.me id || k = answer_key ~project ~me:t.me id)
+          views
+      in
+      let classified = List.map (Owned.classify ~server:t.server ~own_key) records in
+      (* Another server's are not seen at all from here on. *)
+      let records = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable r -> Some r | `Not_ours _ -> None) classified in
       (* Refused before creating anything when the control plane says its
          egress is open; checked on every pass, as it may change. "hosts"
          is only the least any sandbox gets: each is then created with
@@ -967,7 +1058,7 @@ let pass ?(dry_run = false) t =
               | _ -> None)
             records
       in
-      let actions = plan ~can_create:(refused = None) ~tasks records in
+      let actions = plan ~can_create:(refused = None) ~tasks classified in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
         List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions
@@ -1017,7 +1108,15 @@ let run ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -
   in
   let poster = if me.Principal.kind = Principal.Agent then Some (C.As_host.of_client client) else None in
   let me = me.handle in
-  let t = { config; client; poster; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; log } in
+  let server =
+    match C.server_id client with
+    | Ok (Some id) -> Some id
+    | Ok None ->
+        log "the server gives no identity (an older server): sandboxes are not labelled as ours, and none is stopped or removed";
+        None
+    | Error e -> failwith (Format.asprintf "the server's identity: %a" C.pp_error e)
+  in
+  let t = { config; server; client; poster; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

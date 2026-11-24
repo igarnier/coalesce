@@ -47,5 +47,9 @@ val run :
 (** coalesce admin init: the first server admin, and its token (printed). *)
 val admin_init : data:string -> handle:Coalesce_core.Handle.t -> display_name:string -> string
 
+(** coalesce admin new-identity, with the server stopped: a new identity
+    for this data directory (a copy of another's), printed. *)
+val admin_new_identity : data:string -> string
+
 (** coalesce admin password, with the server stopped: ends its sessions. *)
 val admin_set_password : data:string -> handle:Coalesce_core.Handle.t -> string -> unit

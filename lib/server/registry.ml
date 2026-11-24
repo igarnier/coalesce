@@ -24,6 +24,10 @@ type project = {
 
 type t = {
   dd : Datadir.t;  (** where it is saved (not in the file) *)
+  mutable server_id : string;
+      (** this server's identity (bcne8w4x): random, made with the registry,
+          or when an older one is first loaded; what its agent hosts label
+          their sandboxes with. A copy of the data directory has the same. *)
   mutable principals : Principal.t Handle.Map.t;
   mutable tokens : token list;
   mutable passwords : string Handle.Map.t;  (** argon2id PHC strings (Password) *)
@@ -31,7 +35,10 @@ type t = {
   mutable profiles : Profile.t list;  (** agent profiles (§9.2), by name *)
 }
 
-let empty dd = { dd; principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = []; profiles = [] }
+let new_server_id () = Datadir.random_id 16
+
+let empty dd =
+  { dd; server_id = new_server_id (); principals = Handle.Map.empty; tokens = []; passwords = Handle.Map.empty; projects = []; profiles = [] }
 
 (* ---------- JSON ---------- *)
 
@@ -87,6 +94,7 @@ let to_json (r : t) =
     J.
       [
         "version" @: int 1;
+        "server_id" @: string r.server_id;
         "principals" @: list Principal.to_json (List.map snd (Handle.Map.bindings r.principals));
         "tokens" @: list token_to_json r.tokens;
         "passwords"
@@ -98,6 +106,7 @@ let to_json (r : t) =
 let of_json dd j =
   {
     dd;
+    server_id = (match J.opt_field "server_id" J.get_string j with Some id -> id | None -> new_server_id ());
     principals =
       J.list_field "principals" Principal.of_json j
       |> List.fold_left (fun m (p : Principal.t) -> Handle.Map.add p.handle p m) Handle.Map.empty;
@@ -118,7 +127,11 @@ let load dd =
   | None -> None
   | Some s -> (
       match J.decode (of_json dd) s with
-      | Ok r -> Some r
+      | Ok r ->
+          (* An older registry had none: made now, and kept. *)
+          if J.decode (fun j -> J.opt_field "server_id" J.get_string j) s = Ok None then
+            Datadir.atomic_write (Datadir.registry_file dd) (J.to_pretty_string (to_json r) ^ "\n");
+          Some r
       | Error e -> failwith (Printf.sprintf "%s: %s" (Datadir.registry_file dd) e))
 
 let save r = Datadir.atomic_write (Datadir.registry_file r.dd) (J.to_pretty_string (to_json r) ^ "\n")
@@ -395,3 +408,9 @@ let unsponsored r h =
     (fun _ (p : Principal.t) acc -> if p.kind = Agent && p.sponsor = Some h && not p.disabled then p.handle :: acc else acc)
     r.principals []
   |> List.rev
+
+(* A new identity (a copy of a data directory must not pass for the
+   original, bcne8w4x). *)
+let new_identity r =
+  r.server_id <- new_server_id ();
+  save r

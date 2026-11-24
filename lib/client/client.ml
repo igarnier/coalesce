@@ -97,6 +97,13 @@ let h_s = Handle.to_string
 
 (* ---------- Discovery ---------- *)
 
+(** The server's identity (GET /api's "id", bcne8w4x); [None] from a server
+    older than it. *)
+let server_id t =
+  let* status, _, content = raw t `GET [ "api" ] in
+  if status <> 200 then Error (api_error status content)
+  else match J.decode (J.opt_field "id" J.get_string) content with Ok id -> Ok id | Error e -> Error (Decode e)
+
 let versions t =
   let* status, _, content = raw t `GET [ "api" ] in
   if status <> 200 then Error (api_error status content)

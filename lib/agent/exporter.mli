@@ -12,14 +12,14 @@ type t
 
 (** Over the workstreams' context, with what exports need besides: the
     coalesce server's URL (links back to a task), the control plane, the
-    filesystem and clock, a workstream's sandbox's labels. *)
+    filesystem and clock, a workstream's sandboxes this server may use. *)
 val create :
   Workstream.t ->
   server:string ->
   control:Sandbox.control ->
   fs:Eio.Fs.dir_ty Eio.Path.t ->
   clock:float Eio.Time.clock_ty Eio.Resource.t ->
-  labels:(Id.t -> (string * string) list) ->
+  sandboxes:(Id.t -> (Sandbox.record list, string) result) ->
   t
 
 (** In review, its round not pushed yet ([host.export_round]). *)

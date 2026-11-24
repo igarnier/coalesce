@@ -23,6 +23,10 @@ type project = { id : string; name : string; branch : string; members : Role.t H
 
 type t = private {
   dd : Datadir.t;  (** where it is saved (not in the file) *)
+  mutable server_id : string;
+      (** this server's identity (bcne8w4x): random, made with the registry,
+          or when an older one is first loaded; what its agent hosts label
+          their sandboxes with. A copy of the data directory has the same. *)
   mutable principals : Principal.t Handle.Map.t;
   mutable tokens : token list;
   mutable passwords : string Handle.Map.t;  (** argon2id PHC strings (Password) *)
@@ -33,6 +37,10 @@ type t = private {
 (** For [admin init] only: an empty registry of that data directory, not
     saved yet (the first change saves it). *)
 val empty : Datadir.t -> t
+
+(** Give the server a new identity, saved (a copy of a data directory, so
+    that its agent hosts do not take the original's sandboxes for theirs). *)
+val new_identity : t -> unit
 
 (** [None] when the data directory has no registry yet. Fails on one that
     does not parse. *)

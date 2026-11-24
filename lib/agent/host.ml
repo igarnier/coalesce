@@ -422,7 +422,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       (* The turns an earlier run left running, each with its owner. *)
       Runner.await_earlier_turns t.runner ~timeout:stale_timeout;
       let on_stale ~task id msg = Runner.on_stale t.runner ~task id msg in
-      let labels = Attach_links.sandbox_labels ~project:config.project ~me:me.handle in
+      (* The server's identity (bcne8w4x): whose sandboxes are ours. An
+         older server gives none: nothing is ours, nothing is stopped or
+         removed (the reconciler says so). *)
+      let server_id = match C.server_id client with Ok id -> id | Error e -> failwith (Format.asprintf "the server's identity: %a" C.pp_error e) in
+      let sandboxes = Sandbox.of_task sb.control ~server:server_id ~project:config.project ~me:me.handle in
       (* The project's code (SPEC §10.4, Code): a mirror of its repository,
          and the sandboxes' copies of the base branch kept up to date. *)
       let mirrors = Filename.concat (Filename.dirname sb.state_file) "mirrors" in
@@ -483,7 +487,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       let export_root =
         Exporter.export_root
           (Exporter.create ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
-             ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~labels)
+             ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~sandboxes)
       in
       let following = Forge_follow.create ws in
       let follow_reviews () = Forge_follow.follow_reviews following in
@@ -499,6 +503,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             sw;
             epoch;
             me = me.handle;
+            server = server_id;
             project = config.project;
             views;
             may_be_in_turn;
@@ -584,11 +589,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 vs
             in
             if any_unexported && Option.is_some (get_code ()) then (
-              match
-                Sandbox.list sb.control
-                  ~labels:[ (Sandbox.label_project, config.project); (Sandbox.label_principal, Handle.to_string me.handle) ]
-              with
+              match Sandbox.list sb.control ~labels:(Sandbox.labels ~project:config.project ~me:me.handle ()) with
               | Ok records ->
+                  (* Only what this server may use (Sandbox.Owned). *)
+                  let records =
+                    Sandbox.usable ~server:server_id
+                      ~own_key:(fun k -> Id.Map.exists (fun id _ -> List.mem k (Sandbox.task_keys ~project:config.project ~me:me.handle id)) vs)
+                      records
+                  in
                   let open_roots = List.map fst (Sandbox.workstreams ~me:me.handle vs) in
                   List.iter
                     (fun (r : Sandbox.record) ->

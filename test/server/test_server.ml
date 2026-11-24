@@ -1055,6 +1055,34 @@ let test_host_question () =
   ignore (ok (C.post bob_c "demo" target Question "@ilias which shade?"));
   Alcotest.(check bool) "its own, replaced" true (waiting_entry () <> None)
 
+(* The server's identity (bcne8w4x): served by GET /api, kept across a
+   restart; a registry from before it gets one, kept; new-identity changes
+   it. *)
+let test_server_identity () =
+  let base = Filename.temp_dir "coalesce-identity" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  let first = ref None in
+  with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
+      let anon = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server () in
+      first := ok (C.server_id anon));
+  Alcotest.(check bool) "served" true (Option.is_some !first);
+  with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
+      let anon = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server () in
+      Alcotest.(check (option string)) "kept across a restart" !first (ok (C.server_id anon)));
+  (* A registry from before: no server_id in its file. *)
+  let file = Filename.concat data "registry.json" in
+  let j = Yojson.Safe.from_file file in
+  let without = match j with `Assoc l -> `Assoc (List.remove_assoc "server_id" l) | j -> j in
+  Yojson.Safe.to_file file without;
+  let r = Option.get (Coalesce_server.Registry.load (Coalesce_server.Datadir.v data)) in
+  let made = r.server_id in
+  Alcotest.(check bool) "made for an older one" true (made <> "" && Some made <> !first);
+  Alcotest.(check string) "and kept" made (Option.get (Coalesce_server.Registry.load (Coalesce_server.Datadir.v data))).server_id;
+  let renewed = Coalesce_server.Http_server.admin_new_identity ~data in
+  Alcotest.(check bool) "new-identity: another" true (renewed <> made);
+  Alcotest.(check string) "and kept" renewed (Option.get (Coalesce_server.Registry.load (Coalesce_server.Datadir.v data))).server_id
+
 (* A project in the registry whose store is not open (7msznjhn, step 1):
    'no such project', a 404, where a Hashtbl.find raised before. A state
    built by hand: a registry with the project, no store. *)
@@ -1524,6 +1552,7 @@ let () =
           Alcotest.test_case "the host's question" `Quick test_host_question;
           Alcotest.test_case "a request's body" `Quick test_request_body;
           Alcotest.test_case "a project without a store" `Quick test_project_without_store;
+          Alcotest.test_case "the server's identity" `Quick test_server_identity;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;

@@ -582,7 +582,13 @@ validated like any other write. This is the only way to un-cancel a task.
 #### Versioning
 - Every endpoint lives under a version prefix: `/api/v1/…`. `GET /api` (no
   authentication) returns the versions the server supports and its own
-  version: `{"versions": ["v1"], "server": "0.1.0"}`.
+  version, and its identity: `{"versions": ["v1"], "server": "0.1.0",
+  "id": "…"}`. The identity (bcne8w4x) is random, made by `admin init` or on
+  the first start of an older data directory, kept in `registry.json`; its
+  agent hosts label their sandboxes with it (§10.4, Sandboxes). A copy of a
+  data directory has the same identity, so it is the same server to a
+  sandbox control plane: it must not run agent hosts beside the original
+  until `coalesce admin new-identity --data DIR` gives it one of its own.
 - **Within a version, changes are additive only:** new endpoints, new
   optional request fields, new response fields, new values of enumerations
   marked *extensible* below. Nothing is removed, renamed or retyped.
@@ -963,7 +969,7 @@ rename it over the old one.
 ```
 <data dir>/
   lock                      # held by the running server: one process per data dir
-  registry.json             # principals, token and password hashes, projects, memberships, roles
+  registry.json             # the server's identity, principals, token and password hashes, projects, memberships, roles
   sessions.json             # web sessions: hashed ids, principal, expiry (§9.2, Web sessions)
   inbox/<handle>.json       # unread notifications of one principal
   projects/<id>/store.git   # the authoritative bare repository (§2)
@@ -1048,6 +1054,7 @@ coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interv
 coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies]  # port 0 picks a free port
 coalesce admin init --data DIR --handle H [--name N] [--password-file F|-]  # prints the first admin's token
 coalesce admin password --data DIR --handle H --password-file F|-  # server stopped; ends H's sessions
+coalesce admin new-identity --data DIR                    # server stopped; a copy of a data directory: a new identity (§9.2)
 coalesce admin validate --data DIR --project P             # exit code 5 if the store has problems
 coalesce admin pre-receive [--branch B] [--git-dir DIR]    # run by the pre-receive hook (§8.4)
 ```
@@ -1458,7 +1465,19 @@ in sandboxes*), and then this command is not needed.
 
 - **Level-triggered:** a pass reads the board (the project's tasks) and the
   control plane (the sandboxes labelled `coalesce.project` = the project and
-  `coalesce.principal` = the caller), and acts on the difference. A pass
+  `coalesce.principal` = the caller), and acts on the difference.
+- **Whose sandboxes** (bcne8w4x): each is also labelled `coalesce.server`
+  with the server's identity (§9.2) when it is created. A listed sandbox is
+  this server's when it carries its identity; *adoptable* when it carries
+  none (made before the label) and its key is one of the server's own
+  tasks' (a workstream's, or the caller's visit's); otherwise not this
+  server's. Only this server's sandboxes are ever suspended, recreated or
+  removed. An adoptable one is used (attached to, seeded, exported from,
+  resumed when wanted) and never stopped or removed; another server's is not
+  seen at all. A host whose server gives no identity (an older server)
+  owns nothing, and stops or removes nothing. Keys stay
+  `<project>/<task>`: two independent servers do not share task ids, but a
+  copy of a data directory does (§9.2). A pass
   runs at startup, after every revision of the project, after every event
   of the control plane's stream (`GET /v1/events`, filtered by those
   labels; used as a wake-up only), and every `--interval` seconds (default

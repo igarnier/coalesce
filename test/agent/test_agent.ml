@@ -631,16 +631,25 @@ let test_choice_labels () =
 
 module S = Coalesce_agent.Sandbox
 
-let rec_ ?(state = "running") ?(egress = "allowlist") ?task id =
+let rec_ ?(state = "running") ?(egress = "allowlist") ?task ?(server = Some "srv-a") ?key ?suspended id =
   {
-    S.id; key = None; state; detail = ""; exit_status = None; egress;
-    labels = (match task with Some t -> [ (S.label_task, t) ] | None -> []); problems = []; suspended = None;
+    S.id; key; state; detail = ""; exit_status = None; egress;
+    labels =
+      (match task with Some t -> [ (S.label_task, t) ] | None -> [])
+      @ (match server with Some s -> [ (S.label_server, s) ] | None -> []);
+    problems = []; suspended;
   }
 
 let actions =
   Alcotest.testable (Fmt.of_to_string (fun l -> String.concat "; " (List.map (Format.asprintf "%a" S.pp_action) l))) ( = )
 
-(* The plan, purely: each desired state against each actual one. *)
+(* Classified as this server (srv-a) sees them; [own] the classified form
+   of one of ours, for the expected actions. *)
+let classify ?(server = Some "srv-a") ?(own_key = fun _ -> false) rs = List.map (S.Owned.classify ~server ~own_key) rs
+let own r = match S.Owned.classify ~server:(Some "srv-a") ~own_key:(fun _ -> false) r with `Ours o -> o | _ -> Alcotest.fail "not ours"
+
+(* The plan, purely: each desired state against each actual one; and only
+   this server's sandboxes stopped or removed (bcne8w4x). *)
 let test_plan () =
   let i = Id.of_string_exn in
   let a = i "aaaaaaa1" and b = i "bbbbbbb2" and c = i "ccccccc3" and d = i "ddddddd4" in
@@ -649,13 +658,30 @@ let test_plan () =
   let orphan = rec_ ~task:"eeeeeee5" "se" and foreign = rec_ "sf" and gone = rec_ ~state:"deleting" ~task:"ddddddd4" "sd" in
   let tasks = [ (a, S.Running); (b, S.Suspended); (c, S.Running); (d, S.Running) ] in
   Alcotest.check actions "plan"
-    [ S.Suspend (b, rb); S.Recreate (c, rc); S.Remove orphan; S.Remove foreign ]
-    (S.plan ~can_create:true ~tasks [ ra; rb; rc; orphan; foreign; gone ]);
+    [ S.Suspend (b, own rb); S.Recreate (c, own rc); S.Remove (own orphan); S.Remove (own foreign) ]
+    (S.plan ~can_create:true ~tasks (classify [ ra; rb; rc; orphan; foreign; gone ]));
   Alcotest.check actions "creates what is missing" [ S.Create a; S.Create d ]
     (S.plan ~can_create:true ~tasks:[ (a, S.Running); (b, S.Absent); (d, S.Running) ] []);
-  Alcotest.check actions "refused: nothing created or recreated, the rest still applies" [ S.Suspend (b, rb) ]
-    (S.plan ~can_create:false ~tasks [ rb; rc ]);
-  Alcotest.check actions "absent" [ S.Remove ra ] (S.plan ~can_create:true ~tasks:[ (a, S.Absent) ] [ ra ])
+  Alcotest.check actions "refused: nothing created or recreated, the rest still applies" [ S.Suspend (b, own rb) ]
+    (S.plan ~can_create:false ~tasks (classify [ rb; rc ]));
+  Alcotest.check actions "absent" [ S.Remove (own ra) ] (S.plan ~can_create:true ~tasks:[ (a, S.Absent) ] (classify [ ra ]));
+  (* Another server's (another id): never touched, whatever its task. *)
+  let theirs = rec_ ~server:(Some "srv-b") ~task:"aaaaaaa1" "ta" and theirs_orphan = rec_ ~server:(Some "srv-b") ~task:"eeeeeee5" "te" in
+  Alcotest.check actions "another server's: left alone" []
+    (S.plan ~can_create:false ~tasks:[ (a, S.Absent) ] (classify [ theirs; theirs_orphan ]));
+  (* Made before the label: ours by its key only (adoptable): brought back
+     when wanted, counted as there (no second one), never stopped or
+     removed; under a key not ours, not ours. *)
+  let old_b = rec_ ~server:None ~key:"demo/bbbbbbb2" ~task:"bbbbbbb2" ~suspended:"stop" "ob" in
+  let own_key k = k = "demo/bbbbbbb2" in
+  Alcotest.check actions "adoptable: resumed, not created again" [ S.Resume (b, old_b) ]
+    (S.plan ~can_create:true ~tasks:[ (b, S.Running) ] (classify ~own_key [ old_b ]));
+  Alcotest.check actions "adoptable: not removed" [] (S.plan ~can_create:true ~tasks:[ (b, S.Absent) ] (classify ~own_key [ old_b ]));
+  let old_x = rec_ ~server:None ~key:"demo/xxxxxxx9" ~task:"xxxxxxx9" "ox" in
+  Alcotest.check actions "unlabelled, not our key: left alone" [] (S.plan ~can_create:true ~tasks:[] (classify ~own_key [ old_x ]));
+  (* A server with no identity (older): nothing is ours, nothing removed. *)
+  Alcotest.check actions "no identity: nothing stopped or removed" [ S.Create a ]
+    (S.plan ~can_create:true ~tasks:[ (a, S.Running); (b, S.Absent) ] (classify ~server:None [ rb; orphan ]))
 
 (* A control plane in memory, as abscind's API v1 describes it (sandbox
    README): records by key, created running with egress [egress]. *)
@@ -1112,10 +1138,29 @@ let test_sandboxes () =
   Alcotest.(check (list string)) "the ready task of bob's only" [ ka ] (keys fake);
   Alcotest.(check (option string)) "state on the task" (Some "running") (field admin a);
   let spec = fst (List.assoc ka fake.sandboxes) in
+  (* With this server's identity (bcne8w4x). *)
   Alcotest.(check string) "labels"
-    (Printf.sprintf {|{"coalesce.project":"demo","coalesce.task":"%s","coalesce.principal":"bob"}|} (Id.to_string a))
+    (Printf.sprintf {|{"coalesce.project":"demo","coalesce.principal":"bob","coalesce.task":"%s","coalesce.server":"%s"}|} (Id.to_string a)
+       (Option.get (ok (C.server_id bob_c))))
     (Yojson.Safe.to_string (Yojson.Safe.Util.member "labels" spec));
+  (* On the same control plane, with the same project and principal: another
+     server's sandbox (its label), for a task this server does not have; and
+     one made before the label, under a key that is not ours. To this
+     server's passes both were "of no task we know", and removed: now
+     neither is touched. *)
+  let other = [ ("coalesce.project", `String "demo"); ("coalesce.principal", `String "bob") ] in
+  let foreign key labels = (key, (`Assoc [ ("labels", `Assoc labels) ], [ ("id", `String ("abscind-" ^ String.map (function '/' -> '-' | c -> c) key)); ("state", `String "running"); ("egress", `String "allowlist") ])) in
+  fake.sandboxes <-
+    fake.sandboxes
+    @ [
+        foreign "demo/zzzzzzz1" (other @ [ ("coalesce.task", `String "zzzzzzz1"); ("coalesce.server", `String "another-server") ]);
+        foreign "demo/zzzzzzz2" (other @ [ ("coalesce.task", `String "zzzzzzz2") ]);
+      ];
   pass ();
+  Alcotest.(check bool) "another server's, and an unlabelled one not ours: left alone" true
+    (List.mem_assoc "demo/zzzzzzz1" fake.sandboxes && List.mem_assoc "demo/zzzzzzz2" fake.sandboxes
+    && not (List.exists (fun c -> contains c "zzzzzzz") fake.calls));
+  fake.sandboxes <- List.filter (fun (k, _) -> not (String.starts_with ~prefix:"demo/zzzzzzz" k)) fake.sandboxes;
   Alcotest.(check (list string)) "stable: the same spec again" [ "PUT " ^ ka ] fake.calls;
   (* A question to the sponsor suspends it, keeping the volumes. *)
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
@@ -1195,9 +1240,10 @@ let test_sandboxes () =
   Alcotest.(check (list string)) "recreated" [ ka ] (keys fake);
   Alcotest.(check int) "said so" 1 (List.length (entries_with admin a ~sub:"exit status 137"));
   (* Done: removed; its dependent becomes ready and gets one. A leftover of
-     a task we do not know is removed too. *)
+     ours (this server's label) for a task we do not know is removed too
+     (one without the label is not: above). *)
   fake.sandboxes <-
-    ("demo/zzzzzzz9", (`Assoc [ ("labels", `Assoc [ (S.label_project, `String "demo"); (S.label_task, `String "zzzzzzz9"); (S.label_principal, `String "bob") ]) ], [ ("id", `String "abscind-demo-zzzzzzz9"); ("state", `String "running") ]))
+    ("demo/zzzzzzz9", (`Assoc [ ("labels", `Assoc [ (S.label_project, `String "demo"); (S.label_task, `String "zzzzzzz9"); (S.label_principal, `String "bob"); (S.label_server, `String (Option.get (ok (C.server_id bob_c)))) ]) ], [ ("id", `String "abscind-demo-zzzzzzz9"); ("state", `String "running") ]))
     :: fake.sandboxes;
   ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   pass ();
@@ -2296,7 +2342,7 @@ let test_exporter () =
   let gate, open_gate = Eio.Promise.create () in
   with_control ~export_gate:(exports, gate) ~workspaces @@ fun fake control ->
   let env = env () in
-  let labels = Coalesce_agent.Attach_links.sandbox_labels ~project:"demo" ~me:bob in
+  let labels task = S.labels ~project:"demo" ~me:bob ~task () in
   (* A workstream's sandbox, running, its workspace on coalesce/<task>
      over main, with [commits] of the agent's. *)
   let sandbox task ~commits =
@@ -2340,7 +2386,8 @@ let test_exporter () =
   in
   let ex =
     E.create ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
-      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) ~labels
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(S.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
   in
   (* 1. Done, two commits: two exports at once, the first held. *)
   let a = create admin "Paint the shed" ~owner:bob in

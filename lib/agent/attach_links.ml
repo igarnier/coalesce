@@ -17,6 +17,7 @@ type ctx = {
   sw : Eio.Switch.t;
   epoch : int;  (** this run's: higher than any earlier one's *)
   me : Handle.t;
+  server : string option;  (** the server's identity: whose sandboxes are ours (Sandbox.Owned) *)
   project : string;
   views : unit -> Task_view.t Id.Map.t;
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
@@ -48,12 +49,9 @@ type t = {
 
 let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4 }
 
-(* A workstream's sandbox's labels (the principal's, in the project, for
-   that root). *)
-let sandbox_labels ~project ~me task =
-  [ (Sandbox.label_project, project); (Sandbox.label_principal, Handle.to_string me); (Sandbox.label_task, Id.to_string task) ]
-
-let labels ctx task = sandbox_labels ~project:ctx.project ~me:ctx.me task
+(* A task's sandboxes this server may use: its own, or made before the
+   label under the task's keys; never another server's (bcne8w4x). *)
+let sandboxes ctx task = Sandbox.of_task ctx.control ~server:ctx.server ~project:ctx.project ~me:ctx.me task
 
 let root_of ctx task = Sandbox.root_of ~me:ctx.me (ctx.views ()) task
 
@@ -88,7 +86,7 @@ let should_run ctx task (purpose : Sessions.kind) =
 let running ctx task purpose =
   let fits (r : Sandbox.record) = r.state = "running" && purpose_of r = purpose in
   let rec wait n =
-    match Sandbox.list ctx.control ~labels:(labels ctx task) with
+    match sandboxes ctx task with
     | Ok rs when List.exists fits rs -> List.find_opt fits rs
     | r ->
         (match r with Error e -> ctx.log e | Ok _ -> ());
@@ -133,7 +131,7 @@ let follow_main t =
   Hashtbl.iter
     (fun root ((l : Sessions.link), purpose) ->
       if l.alive then
-        match Sandbox.list t.ctx.control ~labels:(labels t.ctx root) with
+        match sandboxes t.ctx root with
         | Ok rs -> (
             match List.find_opt (fun (r : Sandbox.record) -> r.state = "running" && purpose_of r = purpose) rs with
             | Some r -> seed t.ctx ~root r.id
