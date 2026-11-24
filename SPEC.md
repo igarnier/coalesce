@@ -656,7 +656,7 @@ is extensible.
 | 400 | `bad_request` | Malformed request, invalid field, not a member (§1.3) | `field` |
 | 401 | `unauthenticated` | Missing, unknown, expired or disabled token | |
 | 403 | `forbidden` | Role too low (§1.3); CSRF token missing or wrong; wrong current password (*Web sessions*) | `required_role`; `reason`: `csrf`, `current_password` |
-| 404 | `not_found` | Unknown project, task, entry target, artifact, principal | |
+| 404 | `not_found` | Unknown project, task, entry target, artifact, principal | `what`: `task` (no such task in a project the caller can read), `project` (no such project, or not the caller's) |
 | 409 | `conflict` | Operation precondition failed (§4); a question open (§5.1) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`, `question_open`, `host_question`; `owner`, `unsatisfied: [{id, state}]`, `asker`, `agent` |
 | 412 | `precondition_failed` | `If-Match` does not match | `etag` (current) |
 | 422 | `invariant_violation` | The write would break an invariant (§3.6) | `violations: [{invariant, code, message}]` |
@@ -1482,9 +1482,11 @@ in sandboxes*), and then this command is not needed.
     committed and its own session (the conversation `host.acp.session`
     names); a task reopened later starts in a fresh sandbox from its
     branch, with a new session reading the log;
-  - when its task no longer exists: the server answers 404 "no such task"
-    for it, asked for itself in a pass that has just read the project's
-    tasks (a project the principal cannot read answers "no such project");
+  - when its task no longer exists: the server answers 404 with
+    `details.what` = `task` for it, asked for itself in a pass that has
+    just read the project's tasks (a project the principal cannot read
+    says `project`; a 404 without the detail, from an older server,
+    collects nothing);
   - when it is a visit's (a review's or an answer's) and nothing is owed
     there any more;
   - never a cancelled workstream's, nor one whose export failed or has

@@ -1186,7 +1186,10 @@ let test_collect () =
   pass ();
   Alcotest.(check bool) "another server's: kept" true (kept "demo/zzzzzzz7")
 
-(* At most three a pass, and a reason that changes starts its time again. *)
+(* At most three a pass, and a reason that changes starts its time again.
+   A pass with a failed read changes nothing: covered by reading only (the
+   fake cannot fail a read on demand; the path is collectable's Error and
+   collect's one log line). *)
 let test_collect_bounds () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->

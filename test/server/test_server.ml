@@ -1055,6 +1055,21 @@ let test_host_question () =
   ignore (ok (C.post bob_c "demo" target Question "@ilias which shade?"));
   Alcotest.(check bool) "its own, replaced" true (waiting_entry () <> None)
 
+(* A 404 says what was not found (details.what), for a client to act on:
+   the collector of kept volumes destroys on "task" only (xjqryv5a). *)
+let test_not_found_what () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let what = function Error (C.Api e) -> V1.Api_error.not_found_what e | _ -> None in
+  Alcotest.(check (option string)) "a task that does not exist" (Some "task")
+    (what (C.task admin "demo" (Id.of_string_exn "zzzzzzz1")));
+  ignore (ok (C.create_project admin ~id:"private" ~name:"Private"));
+  Alcotest.(check (option string)) "a project one cannot see" (Some "project")
+    (what (C.task bob_c "private" (Id.of_string_exn "zzzzzzz1")));
+  (* An older server's 404 says neither: not a task's. *)
+  Alcotest.(check (option string)) "no detail: none" None
+    (V1.Api_error.not_found_what { status = 404; code = "not_found"; message = "no such task zzzzzzz1"; details = [] })
+
 (* The server's identity (bcne8w4x): served by GET /api, kept across a
    restart; a registry from before it gets one, kept; new-identity changes
    it. *)
@@ -1553,6 +1568,7 @@ let () =
           Alcotest.test_case "a request's body" `Quick test_request_body;
           Alcotest.test_case "a project without a store" `Quick test_project_without_store;
           Alcotest.test_case "the server's identity" `Quick test_server_identity;
+          Alcotest.test_case "what a 404 did not find" `Quick test_not_found_what;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;

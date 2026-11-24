@@ -261,7 +261,7 @@ type t = {
   collect_hold : float;  (** how long a reason must hold before it acts ([hold]) *)
       (** kept volumes: not looked at, reported (what would be destroyed,
           and why: the default in the host), or collected *)
-  collecting : (string, string * float) Hashtbl.t;
+  collecting : (string * reason, float) Hashtbl.t;
       (** kept volumes found collectable: their reason, and since when it
           has held (a volume is destroyed only once it held [hold] seconds,
           over two passes at least); in memory *)
@@ -519,12 +519,14 @@ let collectable t (views : Task_view.t Id.Map.t) ~acted (r : record) : (reason o
                 Some (Exported { task; head })
             | _ -> None)
       | None -> (
-          (* Not in the list read this pass: asked for itself. Only "no such
-             task" says it is gone (the project's tasks were just read, so
-             it is not one we cannot see: those answer "no such project"). *)
+          (* Not in the list read this pass: asked for itself. Only a 404
+             saying the task is what was not found (details.what = task)
+             says it is gone; a project we cannot see says project (and its
+             tasks were just read); an older server says neither, and
+             nothing is collected. *)
           match C.task t.client t.config.project task with
-          | Error (C.Api { status = 404; message; _ }) when String.starts_with ~prefix:"no such task" message ->
-              Ok (Some (Task_gone { task; answer = "404 " ^ message }))
+          | Error (C.Api e) when Api_error.not_found_what e = Some "task" ->
+              Ok (Some (Task_gone { task; answer = "404 " ^ e.message }))
           | Ok _ -> Ok None
           | Error _ -> Error ()))
 
@@ -559,16 +561,16 @@ let collect ~mode t views ~acted =
             (* Keyed by the volume and its reason: a reason that changes (gone,
                then exported; a head that moves) starts again; one that no
                longer holds is forgotten. *)
-            let key (id, _, reason) = id ^ "\000" ^ reason_to_string reason in
+            let key (id, _, reason) = (id, reason) in
             let keys = List.map key found in
             Hashtbl.filter_map_inplace (fun k since -> if List.mem k keys then Some since else None) t.collecting;
             let ripe =
               List.filter
                 (fun c ->
                   match Hashtbl.find_opt t.collecting (key c) with
-                  | Some (_, since) -> now -. since >= t.collect_hold
+                  | Some since -> now -. since >= t.collect_hold
                   | None ->
-                      Hashtbl.replace t.collecting (key c) ("", now);
+                      Hashtbl.replace t.collecting (key c) now;
                       false)
                 found
             in

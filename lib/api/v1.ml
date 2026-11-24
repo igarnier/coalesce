@@ -269,7 +269,13 @@ module Api_error = struct
     make ~details:[ ("required_role", J.string required) ] 403 "forbidden"
       ("this requires the " ^ required ^ " role")
 
-  let not_found msg = make 404 "not_found" msg
+  (* [what]: what was not found, for a client to act on (not the message,
+     written for people): "task", "project", ... *)
+  let not_found ?what msg = make ~details:(match what with Some w -> [ ("what", J.string w) ] | None -> []) 404 "not_found" msg
+
+  (** What a 404 says was not found ([details.what]), if it says. *)
+  let not_found_what (e : t) =
+    if e.status <> 404 then None else match List.assoc_opt "what" e.details with Some (`String w) -> Some w | _ -> None
 end
 
 (* ---------- Log ---------- *)
