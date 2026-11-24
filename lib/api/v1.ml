@@ -849,7 +849,13 @@ module Project_info = struct
 end
 
 module Token_info = struct
-  type t = { id : string; name : string; created_at : Timestamp.t; expires_at : Timestamp.t option }
+  type t = {
+    id : string;
+    name : string;
+    created_at : Timestamp.t;
+    expires_at : Timestamp.t option;
+    issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
+  }
 
   let to_json t =
     J.obj
@@ -859,6 +865,7 @@ module Token_info = struct
           "name" @: string t.name;
           "created_at" @: timestamp t.created_at;
           opt "expires_at" timestamp t.expires_at;
+          opt "issued_by" handle t.issued_by;
         ]
 
   let of_json j =
@@ -867,6 +874,7 @@ module Token_info = struct
       name = J.default "name" J.get_string "" j;
       created_at = J.req "created_at" J.get_timestamp j;
       expires_at = J.opt_field "expires_at" J.get_timestamp j;
+      issued_by = J.opt_field "issued_by" J.get_handle j;
     }
 end
 

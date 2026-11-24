@@ -210,7 +210,7 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
       let name, expires_at =
         decode_body req (fun j -> (J.default "name" J.get_string "" j, J.opt_field "expires_at" J.get_timestamp j))
       in
-      let tok, secret = Registry.new_token t.registry ~principal:h ~name ~now:(Store.now ()) ?expires_at () in
+      let tok, secret = Registry.new_token t.registry ~principal:h ~issued_by:caller.Principal.handle ~name ~now:(Store.now ()) ?expires_at () in
       json ~status:201 (J.obj J.[ "id" @: string tok.id; "token" @: string secret ])
   | `PUT, [ "principals"; h; "password" ] -> Web_session.set_password t req ~via caller (parse_handle h)
   | `DELETE, [ "principals"; h; "tokens"; tid ] ->

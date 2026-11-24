@@ -12,6 +12,7 @@ type token = {
   name : string;
   created_at : Timestamp.t;
   expires_at : Timestamp.t option;
+  issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
 }
 
 type project = {
@@ -44,6 +45,7 @@ let token_to_json (t : token) =
         "name" @: string t.name;
         "created_at" @: timestamp t.created_at;
         opt "expires_at" timestamp t.expires_at;
+        opt "issued_by" handle t.issued_by;
       ]
 
 let token_of_json j : token =
@@ -54,6 +56,7 @@ let token_of_json j : token =
     name = J.default "name" J.get_string "" j;
     created_at = J.req "created_at" J.get_timestamp j;
     expires_at = J.opt_field "expires_at" J.get_timestamp j;
+    issued_by = J.opt_field "issued_by" J.get_handle j;
   }
 
 let project_to_json (p : project) =
@@ -147,10 +150,10 @@ let hash_token token = Digest.BLAKE256.to_hex (Digest.BLAKE256.string token)
 
 (** Create a token for [principal]; returns the token info and the secret,
     which is not stored. *)
-let new_token r ~principal ~name ~now ?expires_at () =
+let new_token r ~principal ~issued_by ~name ~now ?expires_at () =
   let secret = "coa_" ^ Datadir.hex (Datadir.random_bytes 32) in
   let t : token =
-    { id = Datadir.random_id 8; principal; hash = hash_token secret; name; created_at = now; expires_at }
+    { id = Datadir.random_id 8; principal; hash = hash_token secret; name; created_at = now; expires_at; issued_by = Some issued_by }
   in
   r.tokens <- r.tokens @ [ t ];
   save r;
@@ -176,7 +179,8 @@ let authenticate r ~now secret =
           | Some p when not p.disabled -> Some p
           | _ -> None))
 
-let token_info (t : token) = { Token_info.id = t.id; name = t.name; created_at = t.created_at; expires_at = t.expires_at }
+let token_info (t : token) =
+  { Token_info.id = t.id; name = t.name; created_at = t.created_at; expires_at = t.expires_at; issued_by = t.issued_by }
 
 (* ---------- Projects ---------- *)
 

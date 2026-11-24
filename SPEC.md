@@ -58,6 +58,9 @@ Principals belong to the server, not to a project. A principal has:
     Creating: a server admin, an agent's sponsor, or a human for itself;
     never an agent for itself, server admin or not. An agent's tokens are
     thus always issued by a person, and revoking them cuts the agent off.
+    Each token records who issued it (`issued_by`, the caller that
+    created it; for `admin init`'s, the admin itself), shown to whoever
+    may list it.
     No API makes a principal a server admin: the only one is the human
     that `admin init` creates.
 - **TLS:** multi-user deployments are expected to run behind TLS. The server terminates TLS itself or sits behind a reverse proxy.
@@ -929,7 +932,7 @@ page, served from the same origin (*Web UI* below):
 | `DELETE /api/v1/principals/{h}/lease` | `h` itself | `{holder}` | `{}` |
 | `POST /api/v1/principals` | server admin | `{handle, kind, display_name, sponsor}` | Principal |
 | `POST /api/v1/principals/{h}/tokens` | server admin, the agent's sponsor, or a human for itself (never an agent for itself, §1.2) | `{name, expires_at}` | `{id, token}`; the token is shown only here |
-| `GET /api/v1/principals/{h}/tokens` | self, server admin, or the agent's sponsor | | `[{id, name, created_at, expires_at}]` |
+| `GET /api/v1/principals/{h}/tokens` | self, server admin, or the agent's sponsor | | `[{id, name, created_at, expires_at, issued_by}]`; `issued_by`: who created it (absent for a token from before it was recorded) |
 | `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self, server admin, or the agent's sponsor | | `{}`; only a token of `{h}`'s (else `404`) |
 | `PUT /api/v1/principals/{h}/password` | self or server admin | `{password, current_password}` | `{}` (*Web sessions*) |
 

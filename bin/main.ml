@@ -622,6 +622,7 @@ let token_cmds =
                      lit (Printf.sprintf "%s  %s  " t.id (Timestamp.to_string t.created_at));
                      esc t.name;
                      lit (match t.expires_at with Some e -> " (expires " ^ Timestamp.to_string e ^ ")" | None -> "");
+                     lit (match t.issued_by with Some h -> ", issued by " ^ Handle.to_string h | None -> ", issuer unknown");
                    ])
                l)
   in

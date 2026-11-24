@@ -16,6 +16,7 @@ type token = {
   name : string;
   created_at : Timestamp.t;
   expires_at : Timestamp.t option;
+  issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
 }
 
 type project = { id : string; name : string; branch : string; members : Role.t Handle.Map.t }
@@ -44,7 +45,7 @@ val set_password : t -> Handle.t -> string -> unit
 (** Create a token for [principal]; returns it and its secret, which is not
     stored (only its hash). *)
 val new_token :
-  t -> principal:Handle.t -> name:string -> now:Timestamp.t -> ?expires_at:Timestamp.t -> unit -> token * string
+  t -> principal:Handle.t -> issued_by:Handle.t -> name:string -> now:Timestamp.t -> ?expires_at:Timestamp.t -> unit -> token * string
 
 (** Revoke [principal]'s token [id]: whether there was one. *)
 val remove_token : t -> principal:Handle.t -> id:string -> bool

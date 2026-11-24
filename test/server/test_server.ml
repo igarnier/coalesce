@@ -1374,6 +1374,18 @@ let test_sponsor_tokens () =
   ok (C.revoke_token dave_c dave d2);
   expect_api 401 (C.whoami (client ~sw ~server d2_secret));
   expect_api 403 (C.tokens dave_c erin);
+  (* Who issued each (977ecf8w): a sponsor's for its agent names the
+     sponsor; one the admin made, the admin; admin init's, the admin. *)
+  let d3, _ = ok (C.create_token carol_c dave ~name:"d3" ()) in
+  let issuer who id = (List.find (fun (x : V1.Token_info.t) -> x.id = id) (ok (C.tokens admin who))).issued_by in
+  Alcotest.(check (option string)) "issued by its sponsor" (Some "carol") (Option.map Handle.to_string (issuer dave d3));
+  Alcotest.(check (option string)) "issued by the admin" (Some "ilias")
+    (Option.map Handle.to_string (issuer erin (List.hd (ids erin))));
+  Alcotest.(check (list (option string))) "admin init's: the admin"
+    [ Some "ilias" ]
+    (List.filter_map
+       (fun (x : V1.Token_info.t) -> if x.name = "admin init" then Some (Option.map Handle.to_string x.issued_by) else None)
+       (ok (C.tokens admin ilias)));
   expect_api 403 (C.revoke_token dave_c erin (List.hd (ids erin)));
   (* Creating (Ilias on r63bnzvn): the sponsor for its agent; never an
      agent for itself. *)

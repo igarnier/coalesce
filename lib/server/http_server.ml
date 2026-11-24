@@ -150,7 +150,7 @@ let admin_init ~data ~handle ~display_name =
     { V1.Principal.handle; kind = Human; display_name; sponsor = None; disabled = false; server_admin = true; profile = None; github = None }
   in
   (match Registry.add_principal r p with Ok () -> () | Error _ -> failwith "admin init: the first principal refused");
-  let _, secret = Registry.new_token r ~principal:handle ~name:"admin init" ~now:(Store.now ()) () in
+  let _, secret = Registry.new_token r ~principal:handle ~issued_by:handle ~name:"admin init" ~now:(Store.now ()) () in
   secret
 
 (** Set a human principal's password directly in a data directory (no
