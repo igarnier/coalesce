@@ -58,10 +58,10 @@ let end_stale t task =
     t.stale
 
 
-let max_transcript = Sessions.max_transcript
+let max_transcript = Sessions.Transcript.max
 
 let save_transcript t s =
-  let content = Buffer.contents s.transcript in
+  let content = Sessions.Transcript.contents s.transcript in
   let content =
     if String.length content <= max_transcript then content
     else "…\n" ^ String.sub content (String.length content - max_transcript) max_transcript
@@ -180,7 +180,7 @@ let run_session t s =
     else
     let text = String.concat "\n\n---\n\n" (List.map (fun i -> i.text) items) in
     let acks = List.concat_map (fun i -> i.acks) items in
-    Sessions.add_transcript s ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
+    Sessions.Transcript.add s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
     (* While a turn runs, its sandbox is not suspended (the agent may be
        waiting for a permission). *)
     Sessions.begin_turn t.ctx.sessions s acks;

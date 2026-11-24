@@ -1372,20 +1372,27 @@ instruction to work on it; questions and answers go through the board
   host's tools (in a sandbox) meets all of them; one holding its
   principal's token (a local agent) meets only the server's.
 
-  | Input | Where | Bound |
-  |---|---|---|
-  | Permission requests in flight | host (ACP), per session the agent names, and per connection | 4 a session, 32 a connection; past either, answered `cancelled` at once (not allowed) |
-  | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once |
-  | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) |
-  | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB |
-  | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |
-  | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB |
-  | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question |
-  | Writes through the tools | board | none yet |
-  | Artifact size | board | 1 MiB through the tools; the server: none below a request (64 MiB) |
-  | Entry body, description, acceptance | board | none below a request (64 MiB) |
-  | Title | board | 200 characters |
-  | A question's choices | board | 10, of at most 100 bytes each |
+  | Input | Where | Bound | Constant |
+  |---|---|---|---|
+  | Permission requests in flight | host (ACP), per session the agent names, and per connection | 4 a session, 32 a connection; past either, answered `cancelled` at once (not allowed) | `Acp.max_permissions_in_flight`, `Acp.max_permissions_per_connection` |
+  | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once | `Session_open.max_tool_calls` |
+  | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
+  | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB | `Websocket.default_max_message` |
+  | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |  |
+  | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB | `Sessions.Transcript.max` |
+  | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question | `Visits.max_starts` |
+  | Writes through the tools | board | none yet |  |
+  | Artifact size | board | 1 MiB through the tools; the server: none below a request (64 MiB) | `Tools.max_artifact`; `Http_server.max_body` |
+  | Entry body, description, acceptance | board | none below a request (64 MiB) | `Http_server.max_body` |
+  | Title | board | 200 characters | `Task.max_title_length` |
+  | A question's choices | board | 10, of at most 100 bytes each | `Entry.max_choices`, `Entry.max_choice_length` |
+  | A task's labels | board | none yet (their characters only) |  |
+  | A task's fields | board | none yet (their keys' characters only) |  |
+  | A task's links | board | none yet (single lines) |  |
+  | A task's dependencies | board | none yet (tasks of the project, no cycle) |  |
+  | Subtasks, and their depth | board | none yet |  |
+  | A task's artifacts (count, names) | board | none yet |  |
+  | Watchers; mentions in a body | board | the project's members: a mention of anyone else notifies no one, and each member is notified once per entry |  |
 
 #### Sandboxes
 

@@ -49,6 +49,22 @@ type turn = Idle | In_turn of string list | Stale
     the log; [None] if none). *)
 type reply = { author : Handle.t; body : string; closed : bool; question : Entry.logged option }
 
+(** A session's transcript: what was said, bounded (hyvyfy85). *)
+module Transcript : sig
+  type t
+
+  (** What of a transcript is saved, at most (its end). *)
+  val max : int
+
+  val create : string -> t
+
+  (** Append; it keeps at most twice {!max}, cut from its start at a
+      character (marked "…"). *)
+  val add : t -> string -> unit
+
+  val contents : t -> string
+end
+
 (** A permission question's answer, awaited: the resolver, and whom the
     question was put to, once posted (the promise is made before, so that
     no early answer is missed). *)
@@ -63,7 +79,7 @@ type session = private {
       (** the name its coalesce tools' server was given for it, and that
           server (84jyqfmf §2.2); none without MCP *)
   queue : item Eio.Stream.t;
-  transcript : Buffer.t;
+  transcript : Transcript.t;
   mutable turn : turn;
   asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
       second request waits for the first (84jyqfmf §2.3) *)
@@ -130,14 +146,7 @@ val resolve_permission : session -> reply option -> bool
 (** No longer waiting (answered otherwise, or not asked after all). *)
 val clear_permission : session -> unit
 
-(** {1 Its transcript} *)
 
-(** What of a transcript is kept and saved, at most (its end). *)
-val max_transcript : int
-
-(** Append to the session's transcript; it keeps at most twice
-    {!max_transcript}, cut from the start (marked "…"). *)
-val add_transcript : session -> string -> unit
 
 val awaiting_permission : session -> bool
 

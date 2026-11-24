@@ -2030,9 +2030,9 @@ let test_one_session () =
   (* Its transcript in memory (hyvyfy85): an agent that talks without end
      leaves at most twice what is saved, cut at a character, marked. *)
   let chunk = String.concat "" (List.init 1000 (fun _ -> "é")) in
-  for _ = 1 to 2000 do S.add_transcript first chunk done;
-  let kept = Buffer.contents first.transcript in
-  Alcotest.(check bool) "bounded" true (String.length kept <= 2 * S.max_transcript);
+  for _ = 1 to 2000 do S.Transcript.add first.transcript chunk done;
+  let kept = S.Transcript.contents first.transcript in
+  Alcotest.(check bool) "bounded" true (String.length kept <= 2 * S.Transcript.max);
   Alcotest.(check bool) "marked as cut" true (String.starts_with ~prefix:"…\n" kept);
   Alcotest.(check bool) "valid UTF-8" true (Coalesce_core.Text.is_valid_utf8 kept);
   Alcotest.(check bool) "ends with what was said last" true (String.ends_with ~suffix:chunk kept)

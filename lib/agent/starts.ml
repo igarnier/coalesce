@@ -84,19 +84,19 @@ let start_review_session t task ~acks =
     Runner.ack t.runner acks
   end
   else
-  match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
+  let view = Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) in
+  (* The task, and the verdict it owes (none with a session already on it). *)
+  let owed =
+    match view with
+    | Some v when not (Sessions.mem t.sessions task) -> Option.map (fun r -> (v, Visits.Verdict r)) (Visits.verdict_owed ~me:t.base.me v)
+    | _ -> None
+  in
+  match owed with
   (* Started enough this round (Visits.max_starts, each ending without a
      verdict: failed prompts included): given up, said once. *)
-  | Some v
-    when (not (Sessions.mem t.sessions task))
-         && match Visits.verdict_owed ~me:t.base.me v with
-            | Some r -> (not (Visit_end.given_up t.visit_end (Verdict r))) && not (Visit_end.may_start t.visit_end (Verdict r))
-            | None -> false ->
-      let o = Visits.Verdict (Option.get (Visits.verdict_owed ~me:t.base.me v)) in
+  | Some (_, o) when (not (Visit_end.given_up t.visit_end o)) && not (Visit_end.may_start t.visit_end o) ->
       if Visit_end.say_given_up t.visit_end o then Runner.ack t.runner acks else List.iter (Runner.hold t.runner) acks
-  | Some v
-    when (not (Sessions.mem t.sessions task))
-         && match Visits.verdict_owed ~me:t.base.me v with Some r -> Visit_end.may_start t.visit_end (Verdict r) | None -> false -> (
+  | Some (v, o) when Visit_end.may_start t.visit_end o -> (
       match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
       | Error e, _ ->
           t.base.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
@@ -108,7 +108,7 @@ let start_review_session t task ~acks =
           match Runner.open_and_register ~kind:Review t.runner link task ~cwd ~transcript:"" with
           | None -> Runner.ack t.runner acks
           | Some s ->
-              Option.iter (fun r -> Visit_end.started t.visit_end (Verdict r)) (Visits.verdict_owed ~me:t.base.me v);
+              Visit_end.started t.visit_end o;
               let id = Id.to_string task in
               Runner.enqueue s
                 {

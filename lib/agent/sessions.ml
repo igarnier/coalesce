@@ -47,6 +47,35 @@ type turn = Idle | In_turn of string list | Stale
     the log; [None] if none). *)
 type reply = { author : Handle.t; body : string; closed : bool; question : Entry.logged option }
 
+(* What the agent says grows a transcript without end; only its last
+   [max] is ever saved, so no more is kept (hyvyfy85): trimmed once it
+   doubles, from a character's start, marked as cut. Abstract, so that
+   nothing appends around the bound. *)
+module Transcript = struct
+  type t = Buffer.t
+
+  let max = 256 * 1024
+
+  let create text =
+    let b = Buffer.create 4096 in
+    Buffer.add_string b text;
+    b
+
+  let contents = Buffer.contents
+
+  let add b text =
+    Buffer.add_string b text;
+    let n = Buffer.length b in
+    if n > 2 * max then begin
+      let rec start i = if i < n && Char.code (Buffer.nth b i) land 0xC0 = 0x80 then start (i + 1) else i in
+      let from = start (n - max + 4) in
+      let keep = Buffer.sub b from (n - from) in
+      Buffer.clear b;
+      Buffer.add_string b "…\n";
+      Buffer.add_string b keep
+    end
+end
+
 (** A permission question's answer, awaited: the resolver, and whom the
     question was put to, once posted (the promise is made before, so that
     no early answer is missed). *)
@@ -61,7 +90,7 @@ type session = {
       (** the name its coalesce tools' server was given for it, and that
           server (84jyqfmf §2.2); none without MCP *)
   queue : item Eio.Stream.t;
-  transcript : Buffer.t;
+  transcript : Transcript.t;
   mutable turn : turn;
   asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
       second request waits for the first (84jyqfmf §2.3) *)
@@ -81,9 +110,7 @@ let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined
 let link_gone l = l.alive <- false
 
 let make_session ~task ~sid ~link ~kind ~tools ~transcript =
-  let b = Buffer.create 4096 in
-  Buffer.add_string b transcript;
-  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = b; turn = Idle; asking = Eio.Mutex.create (); pending = None }
+  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = Transcript.create transcript; turn = Idle; asking = Eio.Mutex.create (); pending = None }
 
 (* The transitions of [turn], each checked from the state it starts from:
    said in the log when it is not the expected one (a convention broken). *)
@@ -129,23 +156,6 @@ let resolve_permission s answer =
 
 let clear_permission s = s.pending <- None
 
-let max_transcript = 256 * 1024
-
-(* What the agent says grows the transcript without end; only its last
-   [max_transcript] is ever saved, so no more is kept (hyvyfy85): trimmed
-   once it doubles, marked as cut. *)
-let add_transcript s text =
-  Buffer.add_string s.transcript text;
-  let n = Buffer.length s.transcript in
-  if n > 2 * max_transcript then begin
-    (* From a character's start (not inside a UTF-8 sequence). *)
-    let rec start i = if i < n && Char.code (Buffer.nth s.transcript i) land 0xC0 = 0x80 then start (i + 1) else i in
-    let from = start (n - max_transcript + 4) in
-    let keep = Buffer.sub s.transcript from (n - from) in
-    Buffer.clear s.transcript;
-    Buffer.add_string s.transcript "…\n";
-    Buffer.add_string s.transcript keep
-  end
 let awaiting_permission s = Option.is_some s.pending
 
 exception Already_registered of Id.t
