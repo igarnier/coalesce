@@ -166,15 +166,21 @@ let write_tree t ~base changes =
       (match base with
       | Some commit -> ignore (output ~env t [ "read-tree"; commit ])
       | None -> ignore (output ~env t [ "read-tree"; "--empty" ]));
+      (* NUL-terminated entries (-z): no path can end one and start
+         another. And the last line before git: a path with a NUL or a
+         newline is a bug wherever it came from (ydc9why4), not an entry. *)
       let info =
         List.map
           (fun (path, content) ->
+            if String.contains path '\000' || String.contains path '\n' then
+              invalid_arg (Printf.sprintf "Git.write_tree: a NUL or a newline in the path %S" path);
+            (* Always a plain file's mode: never a symlink or a gitlink. *)
             match content with
-            | Some c -> Printf.sprintf "100644 %s\t%s\n" (hash_object t c) path
-            | None -> Printf.sprintf "0 %s\t%s\n" (String.make 40 '0') path)
+            | Some c -> Printf.sprintf "100644 %s\t%s\000" (hash_object t c) path
+            | None -> Printf.sprintf "0 %s\t%s\000" (String.make 40 '0') path)
           changes
       in
-      ignore (output ~env ~stdin:(String.concat "" info) t [ "update-index"; "--add"; "--remove"; "--index-info" ]);
+      ignore (output ~env ~stdin:(String.concat "" info) t [ "update-index"; "-z"; "--add"; "--remove"; "--index-info" ]);
       trim_nl (output ~env t [ "write-tree" ]))
 
 type person = { name : string; email : string; date : string }

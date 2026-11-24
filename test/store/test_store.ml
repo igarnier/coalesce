@@ -367,6 +367,19 @@ let test_sizes () =
   let c = commit_on repo ~parent:(head store) [ (Layout.artifacts_dir target ^ "/big", Some (String.make (10 * 1024 * 1024 + 1) 'x')) ] in
   rejected store "a large artifact, pushed" ~expect:[ "the artifact: longer than 10 MiB" ] (push repo store c)
 
+(* The index (ydc9why4): entries NUL-terminated, so an odd name is one
+   entry, exactly; a path with a NUL or a newline never becomes one. *)
+let test_index () =
+  with_store @@ fun store ->
+  let git = store_git store in
+  let odd = "tasks/aa/aaaaaaaa/artifacts/a\tb c.md" in
+  let tree = Git.write_tree git ~base:None [ (odd, Some "x") ] in
+  let who = { Git.name = "t"; email = "t@t"; date = "2026-11-12T10:00:00Z" } in
+  let c = Git.commit_tree git ~tree ~parent:None ~author:who ~committer:who ~message:"m\n" in
+  Alcotest.(check (list string)) "one entry, exactly" [ odd ] (List.map (fun (e : Git.entry) -> e.path) (Git.ls_tree git c));
+  Alcotest.(check bool) "a newline: refused before git" true
+    (match Git.write_tree git ~base:None [ ("a\nb", Some "x") ] with _ -> false | exception Invalid_argument _ -> true)
+
 let test_push_hook () =
   with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
   let _ = create store "aaaaaaaa" "A" in
@@ -630,6 +643,7 @@ let () =
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
+          Alcotest.test_case "the index" `Quick test_index;
           Alcotest.test_case "a question's identity" `Quick test_waiting_entry;
           Alcotest.test_case "sizes" `Quick test_sizes;
           Alcotest.test_case "leaving: the owner changed as by assign" `Quick test_leave_reassignment;
