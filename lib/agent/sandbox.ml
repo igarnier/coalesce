@@ -182,6 +182,38 @@ let error_of status text =
 
 let enc = Uri.pct_encode ~component:`Authority
 
+(** A sandbox's volumes as the control plane keeps them (GET /v1/volumes):
+    kept by a deletion with keepVolume, or in use by its sandbox. *)
+type volume = { vid : string; vkey : string; vlabels : (string * string) list; in_use : bool }
+
+(** The volumes carrying all of [labels] (abscind's GET /v1/volumes, for
+    garbage collection). Read only. *)
+let volumes c ~labels =
+  let query = String.concat "&" (List.map (fun (k, v) -> "label=" ^ enc (k ^ "=" ^ v)) labels) in
+  let* status, text = request c `GET ("/v1/volumes?" ^ query) in
+  if status <> 200 then Error (error_of status text)
+  else
+    let* j = json text in
+    let member k = function `Assoc l -> List.assoc_opt k l | _ -> None in
+    let str k j = match member k j with Some (`String s) -> Some s | _ -> None in
+    match member "volumes" j with
+    | Some (`List vs) ->
+        List.fold_right
+          (fun v acc ->
+            let* acc = acc in
+            match (str "id" v, str "key" v) with
+            | Some vid, Some vkey ->
+                let vlabels =
+                  match member "labels" v with
+                  | Some (`Assoc l) -> List.filter_map (function k, `String s -> Some (k, s) | _ -> None) l
+                  | _ -> []
+                in
+                let in_use = match member "inUse" v with Some (`Bool b) -> b | _ -> true in
+                Ok ({ vid; vkey; vlabels; in_use } :: acc)
+            | _ -> Error "control plane: a volume without id or key")
+          vs (Ok [])
+    | _ -> Error "control plane: no volumes in the answer"
+
 (** The sandboxes carrying all of [labels]. *)
 let list c ~labels =
   let query = String.concat "&" (List.map (fun (k, v) -> "label=" ^ enc (k ^ "=" ^ v)) labels) in

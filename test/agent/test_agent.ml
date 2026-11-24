@@ -664,6 +664,10 @@ type fake = {
       (** key -> spec sent, record fields *)
   mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
   mutable starting : string list;  (** keys whose sandbox stays "creating" *)
+  mutable kept : (string * Yojson.Safe.t) list;
+      (** volumes kept by a deletion with keepVolume: key -> the labels of
+          its sandbox; dropped by a deletion without it, even when the
+          sandbox is gone (abscind's) *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -691,7 +695,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; starting = [] } in
+  let fake = { sandboxes = []; calls = []; starting = []; kept = [] } in
   Eio.Switch.run @@ fun sw ->
   (* Each sandbox's workspace, a real git repository (abscind's A3 import,
      simplified): in [workspaces]/<id>. *)
@@ -864,6 +868,21 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
       | `GET, [ "v1"; "images" ] ->
           respond 200 (Some (`Assoc [ ("images", `List [ `Assoc [ ("names", `List [ `String "localhost/abscind-x:latest" ]) ] ]) ]))
       | `GET, [ "v1"; "info" ] -> respond 200 (Some (`Assoc [ ("image", `String "x") ]))
+      (* abscind's volumes: those of live sandboxes (in use) and those kept. *)
+      | `GET, [ "v1"; "volumes" ] ->
+          let filters =
+            List.concat_map
+              (function
+                | "label", vs ->
+                    List.map (fun v -> match String.index_opt v '=' with Some i -> (String.sub v 0 i, String.sub v (i + 1) (String.length v - i - 1)) | None -> (v, "")) vs
+                | _ -> [])
+              (Uri.query uri)
+          in
+          let matching labels = List.for_all (fun (k, v) -> (match labels with `Assoc l -> List.assoc_opt k l | _ -> None) = Some (`String v)) filters in
+          let one k labels in_use = `Assoc [ ("id", `String (id_of k)); ("key", `String k); ("labels", labels); ("volumes", `List []); ("inUse", `Bool in_use) ] in
+          let live = List.filter_map (fun (k, (spec, _)) -> let l = Yojson.Safe.Util.member "labels" spec in if matching l then Some (one k l true) else None) fake.sandboxes in
+          let kept = List.filter_map (fun (k, l) -> if matching l && not (List.mem_assoc k fake.sandboxes) then Some (one k l false) else None) fake.kept in
+          respond 200 (Some (`Assoc [ ("volumes", `List (live @ kept)) ]))
       | `GET, [ "v1"; "sandboxes" ] ->
           let filters =
             List.concat_map
@@ -1005,6 +1024,10 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
             (Hashtbl.find_opt agents id);
           let keep = Uri.get_query_param uri "keepVolume" = Some "1" in
           fake.calls <- Printf.sprintf "DELETE %s%s" id (if keep then " keep" else "") :: fake.calls;
+          (match List.find_opt (fun (k, _) -> id_of k = id) fake.sandboxes with
+          | Some (k, (spec, _)) when keep -> fake.kept <- (k, Yojson.Safe.Util.member "labels" spec) :: List.remove_assoc k fake.kept
+          | _ -> ());
+          if not keep then fake.kept <- List.filter (fun (k, _) -> id_of k <> id) fake.kept;
           fake.sandboxes <- List.filter (fun (k, _) -> id_of k <> id) fake.sandboxes;
           respond 204 None
       (* abscind's suspend (mode stop: its agent stops, the record stays,
@@ -1053,6 +1076,29 @@ let is_suspended fake key =
 (* One pass at a time against the fake: creation, suspension while a
    question waits on the sponsor, resumption, recreation after an exit,
    removal once done, and leftovers removed. *)
+(* A sandbox's volumes as the control plane lists them (xjqryv5a, read
+   only): a live sandbox's in use; deleted with keepVolume, kept and not in
+   use; the labels filter them; a deletion without keepVolume removes the
+   kept ones, the sandbox gone already. *)
+let test_volumes () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let a = create admin ~owner:bob "a" in
+  let ka = "demo/" ^ Id.to_string a in
+  pass ();
+  let mine = [ (S.label_project, "demo"); (S.label_principal, "bob") ] in
+  let vols labels = match S.volumes control ~labels with Ok l -> List.map (fun (v : S.volume) -> (v.vkey, v.in_use)) l | Error e -> Alcotest.fail e in
+  Alcotest.(check (list (pair string bool))) "in use" [ (ka, true) ] (vols mine);
+  let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) ka in
+  Alcotest.(check bool) "deleted, kept" true (S.delete control ~keep_volume:true id = Ok ());
+  Alcotest.(check (list (pair string bool))) "kept, not in use" [ (ka, false) ] (vols mine);
+  Alcotest.(check (list (pair string bool))) "another principal's: none" [] (vols [ (S.label_principal, "carol") ]);
+  Alcotest.(check bool) "removed, the sandbox gone" true (S.delete control ~keep_volume:false id = Ok ());
+  Alcotest.(check (list (pair string bool))) "none left" [] (vols mine);
+  ignore fake
+
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -3292,6 +3338,7 @@ let () =
         [
           Alcotest.test_case "plan" `Quick test_plan;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
+          Alcotest.test_case "volumes, listed" `Quick test_volumes;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
           (* abscind's host-name proxy (A4 stage a): open, for us. *)
