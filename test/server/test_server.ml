@@ -799,8 +799,8 @@ let test_malformed_bodies () =
   let ts = Id.to_string t in
   List.iter
     (fun (what, meth, segs, body) ->
-      match C.raw admin meth ~headers:[ ("content-type", "application/json") ] ~body ([ "api"; "v1" ] @ segs) with
-      | Ok (status, _, _) -> Alcotest.(check int) what 400 status
+      match C.For_tests.json_body admin meth segs body with
+      | Ok (status, _) -> Alcotest.(check int) what 400 status
       | Error e -> Alcotest.failf "%s: no answer (%a)" what C.pp_error e)
     [
       ("assign a bad handle", `POST, [ "projects"; "demo"; "tasks"; ts; "assign" ], {|{"owner":"Bad Handle"}|});

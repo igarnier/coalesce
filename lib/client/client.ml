@@ -315,6 +315,12 @@ let posted_of_json j =
     own type, whose posts the server marks [via_host]. Its type keeps it
     apart from the plain client: the tools the host serves its agent take
     a plain one, so whatever the agent writes is unmarked. *)
+module For_tests = struct
+  let json_body t meth segments body =
+    let* status, _, content = raw t meth ~body ("api" :: "v1" :: segments) in
+    Ok (status, content)
+end
+
 module As_host = struct
   type nonrec t = { client : t }
 

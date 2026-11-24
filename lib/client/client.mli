@@ -30,7 +30,9 @@ val server : t -> string
 
 (** Its token, for one use only: handing the client's own credentials to
     a process it starts on its behalf (the dispatcher's command, SPEC
-    §10.3, as [COALESCE_TOKEN]). Nothing else reads it. *)
+    §10.3, as [COALESCE_TOKEN]). That process then has the dispatcher's
+    full rights, for as long as it runs: the decision this name records.
+    Nothing else reads it. *)
 val token_for_child : t -> string option
 
 (** Run [f] with idempotency keys (SPEC §9.2) derived from [base] on its
@@ -40,19 +42,13 @@ val token_for_child : t -> string option
     are at most 255 characters). *)
 val with_idempotency : string -> (unit -> 'a) -> 'a
 
-(** A request as given (under the server's root, not /api/v1): [segments]
-    joined with '/' (each may itself contain '/'), with the token, a JSON
-    content type when there is a body, and an idempotency key within
-    {!with_idempotency}. For what the typed calls cannot send (a malformed
-    body, in tests). *)
-val raw :
-  t ->
-  Http.Method.t ->
-  ?query:(string * string) list ->
-  ?headers:(string * string) list ->
-  ?body:string ->
-  string list ->
-  (int * Http.Header.t * string, error) result
+(** For tests only: what the typed calls cannot send. No headers can be
+    given (the host's mark, {!As_host}, is sent by nothing else). *)
+module For_tests : sig
+  (** A request under /api/v1 with [body] as its JSON body, as given (a
+      malformed one, to test the server's answer): its status and body. *)
+  val json_body : t -> Http.Method.t -> string list -> string -> (int * string, error) result
+end
 
 (** {1 Discovery} *)
 
@@ -169,7 +165,8 @@ type posted = {
 (** The agent host's own writes of entries (SPEC §5.1): a client of its
     own type, whose posts the server marks [via_host]. Its type keeps it
     apart from the plain client: the tools the host serves its agent take
-    a plain one, so whatever the agent writes is unmarked. *)
+    a plain one, so whatever the agent writes is unmarked. Nothing else in
+    this interface can send the mark's header (X-Coalesce-Via). *)
 module As_host : sig
   type client := t
   type t
