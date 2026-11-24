@@ -15,9 +15,17 @@ val asked : me:Handle.t -> Task_view.t -> bool
 (** Another's task on which [me] owes this round's verdict. *)
 val awaiting_verdict : me:Handle.t -> Task_view.t -> bool
 
+(** This round's work pushed by its host ([host.export_round]): the only
+    signal that an agent's round is there to review. *)
+val pushed : Task_view.t -> bool
+
 (** A review [me] does now: a verdict owed on a leaf whose round's work is
-    pushed (the branch to review exists). *)
-val reviews : me:Handle.t -> Task_view.t -> bool
+    {!pushed} (the branch to review exists), or which no host will push
+    ([expects_push] false, {!Push_expected}: a person's task, a project
+    without a repository; e576j2md). Every caller says what it passes; one
+    that cannot know passes [fun _ -> true] (no review without the
+    branch). *)
+val reviews : expects_push:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t -> bool
 
 (** The first task at or above [id] that is [me]'s own, open, with a
     session recorded ([host.acp.session]): the session that would see to

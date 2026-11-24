@@ -1830,6 +1830,17 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     (`coalesce/<task>`, from the repository) checked out as
     `review/<task>`, and the base branch beside it. Once the verdict is
     given (or the task leaves review), it is removed with its volumes.
+  - **When** (e576j2md): once the round's work is pushed (the owner's
+    host's `host.export_round` = the round, the only signal for an
+    agent's round); or at once when no host will push it: the owner is a
+    person, or the project has no repository (read from the server by
+    the reconciler each pass; until known, a push is expected). Such a
+    review is seeded with `coalesce/<task>` if someone pushed it by hand,
+    else with the base branch only, and its prompt says which: without
+    code, the task, its log, artifacts and links are what it reviews, and
+    it never approves code it could not read (if the task is about code
+    and neither a branch nor a link gives it, it requests changes saying
+    where the code should be).
   - Its **review session** (on `review_requested`, or as soon as the
     sandbox runs) is told what to review and how (the task's acceptance
     criteria, the diff against the base branch; not to change the code),

@@ -204,6 +204,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
      serves its agent use the plain client. *)
   let poster = C.As_host.of_client client in
   let base : Host_ctx.t = { client; poster; project = config.project; me = me.handle; log } in
+  (* Whose rounds a host will push (e576j2md): one, shared by the
+     reconciler (which refreshes it each pass) and the sessions. *)
+  let push = Push_expected.create client ~project:config.project in
   let opening =
     Session_open.create
       {
@@ -246,7 +249,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   in
   let starts =
     Starts.create
-      { Starts.base; runner; sessions; waiting; visit_end; opening; agents = (fun () -> (Eio.Promise.await stack).agents); poke }
+      { Starts.base; runner; sessions; waiting; visit_end; opening; agents = (fun () -> (Eio.Promise.await stack).agents); poke; push }
   in
   let notify = Notify.create { Notify.base; runner; starts; sessions; delivery } in
   let t =
@@ -409,7 +412,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             ~busy:(fun r ->
               may_be_in_turn r)
             ~attached:(fun r -> on_root r (fun _ -> true))
-            ~code:(fun () -> !has_code ())
+            ~code:(fun () -> !has_code ()) ~push
             ~ended:(fun v ->
               let given_up kind = match Visits.owed ~me:me.handle kind v with Some o -> Visit_end.given_up t.visit_end o | None -> false in
               given_up Review || given_up Answer)
@@ -508,6 +511,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             views;
             may_be_in_turn;
             code = get_code;
+            expects_push = Push_expected.expects push;
             open_acp =
               (fun ~task ~conn ~send ~receive ->
                 Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send ~receive
@@ -621,7 +625,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
               (* It checks the bound before looking for a link: a review given
                  up starts no attach. *)
               (fun id -> if not (Sessions.mem t.sessions id) then Starts.start_review_session t.starts id ~acks:[])
-              (Sandbox.reviewing ~me:me.handle (views ()));
+              (Sandbox.reviewing ~expects_push:(Push_expected.expects push) ~me:me.handle (views ()));
             (* Answers it owes without a session yet: the same, and also a
                question that outlived a review, which nothing notifies. (A
                local host has no such loop: it turns a question back when

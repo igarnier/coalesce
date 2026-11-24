@@ -22,6 +22,7 @@ type ctx = {
   views : unit -> Task_view.t Id.Map.t;
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
+  expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
   open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
       (** the ACP client over a new channel, with the host's callbacks *)
   prepare : root:Id.t -> conn:string -> unit;
@@ -59,16 +60,16 @@ let root_of ctx task = Sandbox.root_of ~me:ctx.me (ctx.views ()) task
    it cannot see); for another's (a visit), what is owed there now (a
    review it does, SPEC §10.4, Reviews; a question it owes, Questions on
    others' tasks), or nothing. Not whether it should run. *)
-let purpose_in ~me (views : Task_view.t Id.Map.t) task : Sessions.kind option =
+let purpose_in ~expects_push ~me (views : Task_view.t Id.Map.t) task : Sessions.kind option =
   match Id.Map.find_opt task views with
   | Some v when not (Handle.equal v.task.owner me) ->
-      if Owed.reviews ~me v then Some Review
+      if Owed.reviews ~expects_push ~me v then Some Review
       (* The reconciler's rule (a review it does covers the question). *)
-      else if Owed.owes_answer ~review_runs:(Owed.reviews ~me) ~me (fun i -> Id.Map.find_opt i views) v then Some Answer
+      else if Owed.owes_answer ~review_runs:(Owed.reviews ~expects_push ~me) ~me (fun i -> Id.Map.find_opt i views) v then Some Answer
       else None
   | _ -> Some Own
 
-let purpose ctx task = purpose_in ~me:ctx.me (ctx.views ()) task
+let purpose ctx task = purpose_in ~expects_push:ctx.expects_push ~me:ctx.me (ctx.views ()) task
 
 (* Whether a sandbox for [purpose] should run now: a workstream's, as its
    desired state says; a visit's, while owed (its purpose says so). *)
@@ -112,7 +113,15 @@ let seed ctx ~root id =
         let id = Id.to_string root and branch = "coalesce/" ^ Id.to_string root in
         match Id.Map.find_opt root (ctx.views ()) with
         (* A review: the reviewed branch, checked out to read. *)
-        | Some v when Owed.reviews ~me:ctx.me v -> Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
+        | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v && Owed.pushed v ->
+            Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
+        (* A review of a round no host pushes (e576j2md): the branch if
+           someone pushed it by hand (then review/<task>, the work), else
+           only the base branch (no review/<task>: no code to read). *)
+        | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v -> (
+            match Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id) with
+            | Ok _ as r -> r
+            | Error _ -> Code.seed c ~upstream ~start:c.branch ~import)
         (* An answer on someone's task: its pushed branch if it has one,
            else the base branch, checked out to read. *)
         | Some v when not (Handle.equal v.task.owner ctx.me) -> (

@@ -17,11 +17,13 @@ let asked ~me (v : Task_view.t) =
 
 let awaiting_verdict ~me (v : Task_view.t) = (not (mine ~me v)) && Handle.Set.mem me (Task.awaiting_review v.task)
 
-let reviews ~me (v : Task_view.t) =
+let pushed (v : Task_view.t) = Task.String_map.find_opt Task.Host.export_round v.task.fields = Some (string_of_int v.task.round)
+
+let reviews ~expects_push ~me (v : Task_view.t) =
   (* Once the round's work is pushed (its host's [export_round]): an agent
-     reviews the pushed branch, so not before it exists. *)
-  let pushed = Task.String_map.find_opt Task.Host.export_round v.task.fields = Some (string_of_int v.task.round) in
-  v.leaf && pushed && awaiting_verdict ~me v
+     reviews the pushed branch, so not before it exists; or at once if no
+     host will push it (e576j2md). *)
+  v.leaf && awaiting_verdict ~me v && (pushed v || not (expects_push v))
 
 let rec recorded_session ~me (lookup : lookup) id =
   match lookup id with

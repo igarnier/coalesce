@@ -2207,10 +2207,13 @@ let test_answering () =
     x
   in
   let unpushed = in_review () and pushed = in_review () in
+  (* A push expected of every round here (as of an agent's, in a project
+     with code): the rounds below e576j2md's. *)
+  let expected _ = true in
   let round = (task admin pushed).task.round in
   ignore
     (ok (C.edit_task admin "demo" pushed { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int round) ] }));
-  let owed = Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~me:bob) ~me:bob (views ()) in
+  let owed = Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~expects_push:expected ~me:bob) ~me:bob (views ()) in
   Alcotest.(check (list string)) "owed: the other's task, and the one under a task never started"
     (List.sort compare [ Id.to_string theirs; Id.to_string under_idle; Id.to_string unpushed ])
     (List.sort compare (List.map Id.to_string owed));
@@ -2219,7 +2222,7 @@ let test_answering () =
   (* What each task's sandbox is for (Attach_links.purpose_in), whatever
      its workstream's desired state. *)
   let purpose id =
-    match Coalesce_agent.Attach_links.purpose_in ~me:bob (views ()) id with
+    match Coalesce_agent.Attach_links.purpose_in ~expects_push:expected ~me:bob (views ()) id with
     | Some Own -> "own" | Some Review -> "review" | Some Answer -> "answer" | None -> "none"
   in
   Alcotest.(check string) "his own task, never started" "own" (purpose idle);
@@ -2228,9 +2231,28 @@ let test_answering () =
   Alcotest.(check string) "another's, a review it does" "review" (purpose pushed);
   Alcotest.(check string) "another's, its question closed" "none" (purpose theirs);
   Alcotest.(check string) "another's, nothing owed" "none" (purpose (create admin "Sweep the yard"));
-  Alcotest.(check bool) "the pushed review covers its question" true (Id.Set.mem pushed (Id.Set.of_list (Coalesce_agent.Sandbox.reviewing ~me:bob (views ()))));
+  Alcotest.(check bool) "the pushed review covers its question" true (Id.Set.mem pushed (Id.Set.of_list (Coalesce_agent.Sandbox.reviewing ~expects_push:expected ~me:bob (views ()))));
   Alcotest.(check (list string)) "closed, owed no more" (List.sort compare [ Id.to_string under_idle; Id.to_string unpushed ])
-    (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~me:bob) ~me:bob (views ()))))
+    (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~expects_push:expected ~me:bob) ~me:bob (views ()))));
+  (* A round no host pushes (e576j2md): reviewed at once, and the review
+     covers its question. ilias is a person; a project without a
+     repository, whoever the owner. Unknown facts: expected. *)
+  let module P = Coalesce_agent.Push_expected in
+  let reviews_with p id = Coalesce_agent.Owed.reviews ~expects_push:(P.expects p) ~me:bob (Id.Map.find id (views ())) in
+  let person = P.of_facts ~repository:true ~people:[ ilias ] and no_code = P.of_facts ~repository:false ~people:[] in
+  let agent_owner = P.of_facts ~repository:true ~people:[] in
+  Alcotest.(check (list bool)) "unpushed: a person's, no code, an agent's (waits)" [ true; true; false ]
+    (List.map (fun p -> reviews_with p unpushed) [ person; no_code; agent_owner ]);
+  Alcotest.(check bool) "pushed: reviewed whatever is expected" true (reviews_with agent_owner pushed);
+  Alcotest.(check bool) "nothing known yet: a push expected" true (P.expects (P.create bob_c ~project:"demo") (Id.Map.find unpushed (views ())));
+  Alcotest.(check string) "a person's unpushed round: a review" "review"
+    (match Coalesce_agent.Attach_links.purpose_in ~expects_push:(P.expects person) ~me:bob (views ()) unpushed with Some Review -> "review" | _ -> "other");
+  Alcotest.(check (list string)) "and its question covered by it" [ Id.to_string under_idle ]
+    (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~expects_push:(P.expects person) ~me:bob) ~me:bob (views ())));
+  (* Refreshed from the server: the demo project has no repository. *)
+  let live = P.create bob_c ~project:"demo" in
+  P.refresh live;
+  Alcotest.(check bool) "refreshed: no repository, no push expected" false (P.expects live (Id.Map.find unpushed (views ())))
 
 (* One session per task, enforced (Sessions.add): a second is refused,
    the first left registered. *)
@@ -2674,6 +2696,10 @@ let test_host_answer_then_review () =
   ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
   let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
   ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  (* A project with a repository (none there: its mirror fails, which is
+     only logged), so bob's round is to be pushed (e576j2md): the review
+     waits for it. *)
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = Filename.concat tmp "none.git"; branch = "main" })));
   let a = create admin "Paint the shed" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
@@ -2706,6 +2732,84 @@ let test_host_answer_then_review () =
   let index p = let rec go i = function [] -> max_int | c :: r -> if p c then i else go (i + 1) r in go 0 fake.calls in
   Alcotest.(check bool) "after the answer sandbox went" true
     (index (fun c -> c = "PUT " ^ review_key) < index (fun c -> String.starts_with ~prefix:("DELETE " ^ id_of answer_key) c));
+  Eio.Promise.resolve stopper ()
+
+(* A round no host pushes (e576j2md): in a project without a repository,
+   reviewed at once, from the task alone, and told never to approve code
+   it could not read. *)
+let test_host_review_unpushed () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop;
+  eventually "reviewed, never pushed: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
+  Alcotest.(check bool) "in its review sandbox" true (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev") fake.calls);
+  Alcotest.(check bool) "told where the work is not" true (has "No host pushes this task's work");
+  Alcotest.(check bool) "and never to approve code unread" true (has "Never approve code you could not read");
+  Eio.Promise.resolve stopper ()
+
+(* A person's task (e576j2md), its branch pushed by hand, no host's
+   export_round: reviewed at once, with that branch checked out. *)
+let test_host_review_hand_pushed () =
+  with_server @@ fun ~tmp ~admin ~bob:_ ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin "Paint the shed" ~owner:ilias in
+  let branch = "coalesce/" ^ Id.to_string a in
+  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
+        git_c branch (q work) git_c git_c (q work) branch);
+  ignore (ok (C.claim admin "demo" a ~steal:false));
+  ignore (ok (C.complete admin "demo" a ~force:false ()));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop;
+  eventually "reviewed: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
+  let ws = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a ^ "-review-rev") in
+  Alcotest.(check bool) "the hand-pushed branch checked out as review/<task>" true
+    (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify review/%s:colour >/dev/null 2>&1" (q ws) (Id.to_string a)) = 0);
+  Alcotest.(check bool) "told it may be a branch pushed by hand" true (has "pushed by hand");
   Eio.Promise.resolve stopper ()
 
 (* One workstream's sandbox slow to start does not hold up the others
@@ -3515,6 +3619,8 @@ let () =
           Alcotest.test_case "asked on another's task: answered" `Quick (test_host_answer ~mute:false);
           Alcotest.test_case "asked on another's task: turned back" `Quick (test_host_answer ~mute:true);
           Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
+          Alcotest.test_case "a round no host pushes: reviewed from the task" `Quick test_host_review_unpushed;
+          Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
           Alcotest.test_case "an answer across a restart" `Quick test_host_answer_restart;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;

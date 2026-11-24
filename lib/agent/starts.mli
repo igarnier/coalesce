@@ -22,6 +22,7 @@ type ctx = {
   opening : Session_open.t;
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
+  push : Push_expected.t;  (** whose rounds a host will push (the reconciler refreshes it) *)
 }
 
 type t

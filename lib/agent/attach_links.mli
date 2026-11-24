@@ -23,6 +23,7 @@ type ctx = {
   views : unit -> Task_view.t Id.Map.t;
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
+  expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
   open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
       (** the ACP client over a new channel, with the host's callbacks *)
   prepare : root:Id.t -> conn:string -> unit;
@@ -50,7 +51,7 @@ val link_for : t -> Id.t -> Sessions.link option
     ([Own]: a task of its own, or one it cannot see); for another's task,
     the visit owed there now ([Review], [Answer]), or [None]. Not whether
     it should run. A live link is handed out for it by this alone. *)
-val purpose_in : me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> Sessions.kind option
+val purpose_in : expects_push:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> Sessions.kind option
 
 (** The base branch moving: the live links' sandboxes' copies brought up
     to date (only their upstream refs; the agent's work is never

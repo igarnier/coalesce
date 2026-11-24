@@ -19,6 +19,7 @@ type ctx = {
   opening : Session_open.t;
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
+  push : Push_expected.t;  (** whose rounds a host will push (the reconciler refreshes it) *)
 }
 
 type t = ctx
@@ -80,6 +81,27 @@ let start_session t task ~acks =
                     close = false;
                   }))
 
+(* Where a review finds the work: the round its host pushed, checked out;
+   or, a round no host pushes (e576j2md), a branch pushed by hand if there
+   is one, else the task alone, and never an approval of code unread. *)
+let where_the_work ~cwd ~id (v : Task_view.t) =
+  if Owed.pushed v then
+    Printf.sprintf
+      "Its work is checked out in %s on branch review/%s; the project's base branch is beside it (compare with `git \
+       diff upstream/<base>...HEAD`; `git branch -a` lists them). Read the task with the context tool: its \
+       description and acceptance criteria say what the work must do."
+      cwd id
+  else
+    Printf.sprintf
+      "No host pushes this task's work (its owner is a person, or the project has no repository). If `git branch` \
+       in %s lists review/%s, that is the branch coalesce/%s, pushed by hand: review it as the work (the base \
+       branch is beside it: `git diff upstream/<base>...HEAD`). Otherwise there is no code to read: review the \
+       task, its log, its artifacts and its links (the context tool), which say what the work must do and what was \
+       done. Never approve code you could not read: if the task is about code and neither a branch nor a link gives \
+       it to you, request changes, saying where the code should be (the branch coalesce/%s in the project's \
+       repository, or a link on the task)."
+      cwd id id id
+
 (** A review session (SPEC §10.4, Reviews): [task] is someone else's, in
     review, and this principal owes a verdict on it. Its sandbox holds the
     reviewed branch, checked out as review/<task>. *)
@@ -126,15 +148,14 @@ let start_review_session t task ~acks =
                       "You are %s, a reviewer working through coalesce (a task tracker shared with humans and other \
                        agents). Task %s, owned by %s, was submitted for review (round %d), and you are one of \
                        its reviewers.\n\n\
-                       Its work is checked out in %s on branch review/%s; the project's base branch is beside it \
-                       (compare with `git diff upstream/<base>...HEAD`; `git branch -a` lists them). Read the task \
-                       with the context tool: its description and acceptance criteria say what the work must do.\n\n\
+                       %s\n\n\
                        Review the change against them: does it do what the task asks, correctly, with tests where \
                        they matter, clearly? Do not change the code or the task. To ask its owner something, post a \
                        message on the task.\n\n\
                        Then give your verdict with the review tool: approve, or request changes, saying what to \
                        change and why (concretely: files, lines, the reason). Then end your turn."
-                      (Handle.to_string t.base.me) id (Handle.to_string v.task.owner) v.task.round cwd id;
+                      (Handle.to_string t.base.me) id (Handle.to_string v.task.owner) v.task.round
+                      (where_the_work ~cwd ~id v);
                   acks;
                   close = false;
                 }))
@@ -154,7 +175,7 @@ let question_entry t task key =
     sandboxes, the question is turned back to its asker. *)
 (* A review of [v] can still run: owed and pushed, and not given up. *)
 let review_runs t v =
-  Owed.reviews ~me:t.base.me v
+  Owed.reviews ~expects_push:(Push_expected.expects t.push) ~me:t.base.me v
   && match Visits.verdict_owed ~me:t.base.me v with Some r -> not (Visit_end.given_up t.visit_end (Verdict r)) | None -> true
 
 let start_answer_session t task ~acks =

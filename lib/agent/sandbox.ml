@@ -20,9 +20,9 @@ module C = Coalesce_client.Client
 include Control_plane
 
 (** The reviews [me] does now ({!Owed.reviews}): a verdict owed this round
-    on a leaf whose round's work is pushed. *)
-let reviewing ~me (views : Task_view.t Id.Map.t) =
-  Id.Map.fold (fun id v acc -> if Owed.reviews ~me v then id :: acc else acc) views []
+    on a leaf whose round's work is pushed, or which no host will push. *)
+let reviewing ~expects_push ~me (views : Task_view.t Id.Map.t) =
+  Id.Map.fold (fun id v acc -> if Owed.reviews ~expects_push ~me v then id :: acc else acc) views []
 
 (* ---------- Workstreams ---------- *)
 
@@ -251,6 +251,7 @@ type t = {
   mutable refused : string option;
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
+  push : Push_expected.t;  (** whose rounds a host will push (refreshed each pass) *)
   mutable reviews : Id.Set.t;  (** the tasks it reviews now: their sandboxes are review ones *)
   mutable answers : Id.Set.t;  (** the tasks it answers on now: their sandboxes are answer ones *)
   ended : Task_view.t -> bool;
@@ -588,6 +589,7 @@ let collect ~mode t views ~acted =
 (** One pass: read both states, compare, act. With [dry_run], only says
     what it would do. *)
 let pass ?(dry_run = false) t =
+  Push_expected.refresh t.push;
   match
     ( C.tasks t.client t.config.project C.no_filter,
       list t.control ~labels:(labels ~project:t.config.project ~me:t.me ()) )
@@ -676,11 +678,11 @@ let pass ?(dry_run = false) t =
       let with_record kind = List.filter_map (fun r -> if kind r then task_of r else None) records in
       let answer_recs = with_record is_answer and review_recs = with_record is_review in
       let none_of l id = not (List.exists (Id.equal id) l) in
-      let reviews = List.filter (fun id -> live id && none_of answer_recs id) (reviewing ~me:t.me views) in
+      let reviews = List.filter (fun id -> live id && none_of answer_recs id) (reviewing ~expects_push:(Push_expected.expects t.push) ~me:t.me views) in
       (* A review it does covers the question; one given up is [ended]
          above, and its question turned back with no visit. *)
       let answers =
-        List.filter (fun id -> live id && none_of review_recs id) (answering ~review_runs:(Owed.reviews ~me:t.me) ~me:t.me views)
+        List.filter (fun id -> live id && none_of review_recs id) (answering ~review_runs:(Owed.reviews ~expects_push:(Push_expected.expects t.push) ~me:t.me) ~me:t.me views)
       in
       t.reviews <-
         Id.Set.of_list (reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
@@ -771,7 +773,7 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?(collect = `Off) ?(collect_hold = hold) ?(collecting = Hashtbl.create 8) ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?wake ?current ~sw ~clock ~client ~control config =
+let run ?(collect = `Off) ?(collect_hold = hold) ?(collecting = Hashtbl.create 8) ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let me =
     match C.whoami client with
     | Ok p -> p
@@ -787,7 +789,10 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?(collecting = Hashtbl.create 8
         None
     | Error e -> failwith (Format.asprintf "the server's identity: %a" C.pp_error e)
   in
-  let t = { config; server; client; poster; control; me; busy; attached; code; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; log } in
+  (* Whose rounds a host will push: the host's own (shared with its
+     sessions), or one read from this client. *)
+  let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
