@@ -8,30 +8,39 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
-type owed =
-  | Verdict of { task : Id.t; round : int }
-  | Reply of { task : Id.t; since : Timestamp.t; asker : Handle.t }
+type verdict = { task : Id.t; round : int }
+type reply = { task : Id.t; since : Timestamp.t; asker : Handle.t }
+type owed = Verdict of verdict | Reply of reply
 
-let owed ~me (kind : Sessions.kind) (v : Task_view.t) =
+let verdict_owed ~me (v : Task_view.t) =
+  if Owed.awaiting_verdict ~me v then Some { task = v.task.id; round = v.task.round } else None
+
+let reply_owed ~me (v : Task_view.t) : reply option =
+  match v.task.waiting with
+  | Some w when Owed.asked ~me v -> Some { task = v.task.id; since = w.since; asker = w.by }
+  | _ -> None
+
+let owed ~me (kind : Sessions.kind) v =
   match kind with
   | Own -> None
-  | Review -> if Owed.awaiting_verdict ~me v then Some (Verdict { task = v.task.id; round = v.task.round }) else None
-  | Answer -> (
-      match v.task.waiting with
-      | Some w when Owed.asked ~me v -> Some (Reply { task = v.task.id; since = w.since; asker = w.by })
-      | _ -> None)
+  | Review -> Option.map (fun r -> Verdict r) (verdict_owed ~me v)
+  | Answer -> Option.map (fun r -> Reply r) (reply_owed ~me v)
 
-let task_of = function Verdict { task; _ } | Reply { task; _ } -> task
+let task_of = function Verdict { task; _ } -> task | Reply { task; _ } -> task
 let max_turns = 2
 let max_starts = 3
 
-type t = { turns : (string, int) Hashtbl.t; starts : (string, int) Hashtbl.t; given_up : (string, unit) Hashtbl.t }
+(* What is owed, as a key: a question by its task and [since] (its asker
+   is not part of what it is). *)
+type key = K_verdict of Id.t * int | K_reply of Id.t * Timestamp.t
+
+type t = { turns : (key, int) Hashtbl.t; starts : (key, int) Hashtbl.t; given_up : (key, unit) Hashtbl.t }
 
 let create () = { turns = Hashtbl.create 4; starts = Hashtbl.create 4; given_up = Hashtbl.create 4 }
 
 let key = function
-  | Verdict { task; round } -> Printf.sprintf "verdict:%s:%d" (Id.to_string task) round
-  | Reply { task; since; _ } -> Printf.sprintf "reply:%s:%s" (Id.to_string task) (Timestamp.to_string since)
+  | Verdict { task; round } -> K_verdict (task, round)
+  | Reply { task; since; _ } -> K_reply (task, since)
 
 let count tbl k = Option.value (Hashtbl.find_opt tbl k) ~default:0
 let given_up t o = Hashtbl.mem t.given_up (key o)

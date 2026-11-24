@@ -11,9 +11,15 @@ open V1
 
 (** What a visit owes: this round's verdict; or a reply to this question
     (by its [since]), asked by [asker]. *)
-type owed =
-  | Verdict of { task : Id.t; round : int }
-  | Reply of { task : Id.t; since : Timestamp.t; asker : Handle.t }
+type verdict = { task : Id.t; round : int }
+type reply = { task : Id.t; since : Timestamp.t; asker : Handle.t }
+type owed = Verdict of verdict | Reply of reply
+
+(** This round's verdict, if [me] owes it on the task. *)
+val verdict_owed : me:Handle.t -> Task_view.t -> verdict option
+
+(** A reply to the task's question, if it waits on [me]. *)
+val reply_owed : me:Handle.t -> Task_view.t -> reply option
 
 (** What a session of that kind still owes on the task, if anything (its
     own task's sessions owe nothing here). *)
