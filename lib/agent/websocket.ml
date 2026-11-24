@@ -195,3 +195,8 @@ let accept flow ~respond =
            status (String.length body) body)
         flow;
       None
+
+module For_tests = struct
+  let server ~reader ~write = make Server ~reader ~write
+  let accept = accept
+end

@@ -808,7 +808,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   let relay_session (a : relay_agent) ic oc =
     let module W = Coalesce_agent.Websocket in
     let ws =
-      W.make W.Server ~reader:ic ~write:(fun s ->
+      W.For_tests.server ~reader:ic ~write:(fun s ->
           Eio.Buf_write.string oc s;
           Eio.Buf_write.flush oc)
     in
@@ -3054,7 +3054,7 @@ let test_attach_close () =
   let relay =
     Eio.Fiber.fork_promise ~sw (fun () ->
         let flow, _ = Eio.Net.accept ~sw socket in
-        let ws = Option.get (W.accept flow ~respond:(fun _ _ -> Ok ())) in
+        let ws = Option.get (W.For_tests.accept flow ~respond:(fun _ _ -> Ok ())) in
         W.send_text ws {|{"hello":{"channel":"c1","lastHostSeq":0}}|};
         (* Raw reads: the close frame is read, never answered; the end of
            the connection is what the test waits for. *)
@@ -3090,7 +3090,7 @@ let test_attach_back_pressure () =
   let relay_ws, set_relay_ws = Eio.Promise.create () in
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let flow, _ = Eio.Net.accept ~sw socket in
-      let ws = Option.get (W.accept flow ~respond:(fun _ _ -> Ok ())) in
+      let ws = Option.get (W.For_tests.accept flow ~respond:(fun _ _ -> Ok ())) in
       W.send_text ws {|{"hello":{"channel":"c1","lastHostSeq":0}}|};
       Eio.Promise.resolve set_relay_ws ws;
       (* A flood: ten messages of about 1000 bytes each. *)
@@ -3139,7 +3139,7 @@ let test_attach () =
   let accept answer =
     let flow, _ = Eio.Net.accept ~sw socket in
     let ws =
-      W.accept flow ~respond:(fun line headers ->
+      W.For_tests.accept flow ~respond:(fun line headers ->
           requests := line :: !requests;
           if List.assoc_opt "authorization" headers <> Some "Bearer t0k" then Error (401, "{}") else answer line)
     in

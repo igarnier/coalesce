@@ -1,0 +1,56 @@
+(** A minimal WebSocket (RFC 6455), for the attach transport ({!Attach}):
+    the client side, and the server side tests need ({!For_tests}). Text
+    and binary messages, fragmentation, ping/pong and close; no extensions.
+    cohttp-eio has no WebSocket support.
+
+    A socket is abstract (w32dh5ga). It keeps its role (a client masks
+    what it sends), one writer at a time, whether its close was sent
+    (after it, {!send_text} raises {!Closed}), and the size a message may
+    reach: past [max_message] bytes, the connection is given up
+    (hyvyfy85). *)
+
+(** The handshake's accept key for a client's key (RFC 6455 §4.2.2). *)
+val accept_key : string -> string
+
+type t
+type message = Text of string | Binary of string
+
+(** Sending on a socket whose close was sent. *)
+exception Closed
+
+(** A message's size at most, by default: 16 MiB (the tools take an
+    artifact of at most 10 MiB; the agent's own messages are far smaller). *)
+val default_max_message : int
+
+(** Open a WebSocket on [flow] (a connection to [host]) for [resource],
+    with [headers] on the upgrade request. [Error (status, body)] when the
+    server answers without upgrading. *)
+val connect :
+  ?max_message:int ->
+  [> `Flow | `R | `W ] Eio.Resource.t ->
+  host:string ->
+  resource:string ->
+  headers:(string * string) list ->
+  (t, int * string) result
+
+val send_text : t -> string -> unit
+
+(** The next message, answering pings on the way. [Error code] once the
+    connection is closed (the peer's close code, if it sent one), or a
+    message is too large. *)
+val receive : t -> (message, int option) result
+
+(** Send a close frame (once; [code] default 1000). *)
+val close : ?code:int -> t -> unit
+
+(** The server side, for tests (a fake relay). *)
+module For_tests : sig
+  (** A server's socket over an upgraded connection: [reader] for what
+      comes in, [write] for what goes out. *)
+  val server : reader:Eio.Buf_read.t -> write:(string -> unit) -> t
+
+  (** Accept a client's upgrade on [flow], with [respond] choosing, from
+      the request line and headers, between upgrading and an HTTP refusal
+      [(status, body)]. *)
+  val accept : [> `Flow | `R | `W ] Eio.Resource.t -> respond:(string -> (string * string) list -> (unit, int * string) result) -> t option
+end
