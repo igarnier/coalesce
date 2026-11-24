@@ -3,9 +3,28 @@
     what writes keep (idempotency, leases). Built by {!create}; the
     projects' stores are opened by {!Publish.catch_up}.
 
-    The record is public for now: as the resource modules move out of
-    App, it narrows (the stores behind one lookup, each sub-state reached
-    through its own module). *)
+    Each field is a module's own state, reached through that module's
+    functions (Stores, Lease, Sessions, Live_hub, Notifier, Idempotency
+    are abstract); the record holds them because several modules share
+    them, as follows (7msznjhn):
+
+    | Field | Used by |
+    |---|---|
+    | dd | Project_api (a new project's directory), Publish (cursors) |
+    | registry | almost every route: who is who, roles, projects |
+    | notifier | Publish (delivers), Inbox_api, Live_endpoint, Membership |
+    | live | Publish (publishes), Live_endpoint (streams) |
+    | sessions | Auth, Web_session, Principals_api (ended when a principal leaves) |
+    | stores | Auth, Project_api, Publish, Principals_api, Live_endpoint |
+    | leases | Principals_api (take, release, presence), Inbox_api (a long poll renews) |
+    | login_limiter, secure_cookies | Web_session only |
+    | init_store / open_store | Project_api / Publish only (how stores are made: the server's, or a test's) |
+    | timeout | Inbox_api only (the long poll) |
+    | idempotency | App only (before routing) |
+
+    The fields of one user only stay here because they are made with the
+    rest at the server's start (from its options) and handed to that user
+    with the state. *)
 
 open Coalesce_core
 open Coalesce_format
