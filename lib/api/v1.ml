@@ -639,6 +639,14 @@ module Profile = struct
 
   let permission_policies = [ "auto"; "ask"; "allow"; "deny" ]
 
+  (* What a permission policy is (dcx2smsd, SPEC §10.4): said where one
+     is chosen (the CLI's two --permissions, the profile editor), one
+     text so that they cannot drift. *)
+  let permissions_courtesy =
+    "Permission questions are a courtesy, not a boundary: the agent's own software asks them, and an agent steered \
+     into it can stop asking. What holds is the sandbox (its egress, its volumes); a local agent runs as the \
+     host's user, with nothing but these questions in its way."
+
   let to_json p =
     J.obj
       J.

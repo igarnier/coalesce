@@ -1583,6 +1583,8 @@ let test_profiles_tab () =
   Alcotest.(check int) "agent kinds offered" 1 (count page ">mock</option>");
   Alcotest.(check int) "images offered, the default named" 1 (count page "(the control plane's: localhost/abscind-agent:latest)");
   Alcotest.(check int) "the agent's models" 1 (count page ">Claude Sonnet 5.5</option>");
+  (* Where a policy is chosen, what it is worth (dcx2smsd). *)
+  Alcotest.(check int) "permissions: a courtesy, said" 1 (count page "Permission questions are a courtesy, not a boundary");
   msg (Profiles.Set (Model, "opus"));
   msg (Profiles.Set (Name, "strict"));
   msg (Profiles.Set (Permissions, "ask"));

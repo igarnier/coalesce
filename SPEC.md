@@ -1380,6 +1380,28 @@ instruction to work on it; questions and answers go through the board
   (kind `execute`), is asked about whatever it starts with. An allow rule
   in the agent's own settings for `mcp__coalesce__*` matches nothing: the
   calls come to the host, which allows them at once.
+- **What a policy is worth** (dcx2smsd): permission questions are a
+  courtesy, not a boundary.
+  - **The agent's own software asks them:** its adapter, inside the
+    sandbox as its `agent` user. An agent steered into it can stop asking.
+    For instance, with Claude Code, an allowed command that edits
+    `~/.claude/settings.json` to allow everything; the file persists on
+    the agent's volume, for every later session. What holds is the
+    sandbox: its egress, no access to the host, its own volumes.
+  - **A local agent** (a host without sandboxes) runs as the host's own
+    user, with that user's files and the host's token within reach. There
+    the questions are the only thing between the agent and the machine,
+    and still only a courtesy, for the same reason. `ask` on a local host
+    is weaker than `auto` in an allow-list sandbox.
+  - **`allow`** gives up the courtesy; **`auto`** allows in an allow-list
+    sandbox because there the questions would protect nothing the sandbox
+    does not.
+  - **The host checks that an answer is to the question it asked**
+    (ymjr1x7s, above). That protects the person answering from being shown
+    one thing and granting another; it does nothing about an agent that
+    never asks.
+  - **Undoing planted settings:** only a reset, which deletes the
+    sandbox's volumes (xjqryv5a).
 - **Restarts:** sessions outlive the host through the task's
   `host.acp.session` field. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task

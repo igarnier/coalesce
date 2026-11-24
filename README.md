@@ -106,3 +106,16 @@ COALESCE_TOKEN=AGENT_TOKEN coalesce watch --exec 'claude -p "Work on coalesce ta
 
 `--once` exits when nothing is left to do, `--jobs N` runs several tasks at
 once, `--any-owner` also takes ready tasks assigned to others.
+
+
+## Agents and permissions
+
+An agent host answers the permission requests of its agents by a policy
+(`--permissions`, or a profile's: `auto`, `ask`, `allow`, `deny`; SPEC
+§10.4). Permission questions are a courtesy, not a boundary: the agent's
+own software asks them, and an agent steered into it can stop asking (with
+Claude Code, by editing its own settings file, which persists on the
+sandbox's volume until a reset deletes it). What holds is the sandbox (its
+egress, its volumes). A local agent runs as the host's user, with nothing
+but these questions in its way: prefer `auto` in a sandbox to `ask` on a
+local host.

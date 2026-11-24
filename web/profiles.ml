@@ -250,6 +250,7 @@ let form_view m =
             ]
             Permissions;
         ];
+      Dom.elt "p" ~a:[ Dom.class_ "muted permissions-courtesy" ] [ Dom.text V1.Profile.permissions_courtesy ];
       (if f.runtime = "local" then
          text_field ~cls:"edit-command" ~label:"Command (ACP agent)" ~placeholder:"npx -y @agentclientprotocol/claude-agent-acp" f.command
            Command

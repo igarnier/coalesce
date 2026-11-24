@@ -588,7 +588,7 @@ let profile_cmds =
        and+ image = Arg.(value & opt (some string) None & info [ "image" ] ~docv:"IMAGE" ~doc:"The sandbox image (default: the control plane's).")
        and+ command = Arg.(value & opt (some string) None & info [ "command" ] ~docv:"COMMAND" ~doc:"A local agent's ACP command (runtime local).")
        and+ permissions =
-         Arg.(value & opt (enum (List.map (fun p -> (p, p)) Profile.permission_policies)) "auto" & info [ "permissions" ] ~docv:"POLICY" ~doc:"auto (the default), ask, allow or deny (SPEC §10.4).")
+         Arg.(value & opt (enum (List.map (fun p -> (p, p)) Profile.permission_policies)) "auto" & info [ "permissions" ] ~docv:"POLICY" ~doc:("auto (the default), ask, allow or deny (SPEC §10.4). " ^ Profile.permissions_courtesy))
        and+ egress_allow = Arg.(value & opt_all string [] & info [ "egress-allow" ] ~docv:"PATTERN" ~doc:"A host its sandboxes may reach besides the model API (repeatable): host[:port] or *.domain[:port].")
        and+ open_egress = Arg.(value & flag & info [ "open-egress" ] ~doc:"Accept sandboxes whose egress is not an allow-list (the model API reachable with any credential).")
        and+ model = Arg.(value & opt (some string) None & info [ "model" ] ~docv:"MODEL" ~doc:"The model its sessions run on (as its agent names them: see the control plane's offers); default: the agent's own.") in
@@ -1312,11 +1312,11 @@ let agent_cmds =
            & opt (some (enum [ ("auto", `Auto); ("ask", `Ask); ("allow", `Allow); ("deny", `Deny) ])) None
            & info [ "permissions" ] ~docv:"POLICY"
                ~doc:
-                 "How to answer the tool calls the agent asks permission for (its own allow-list applies first): \
+                 ("How to answer the tool calls the agent asks permission for (its own allow-list applies first): \
                   $(b,ask) posts a question with the options as choices on the task, for your sponsor to answer \
                   on the board; $(b,allow) and $(b,deny) answer at once; $(b,auto) (the default) allows them in \
                   a sandbox whose egress is an allow-list (nothing leaves it but through the host) and asks \
-                  otherwise.")
+                  otherwise. " ^ V1.Profile.permissions_courtesy))
        in
        run @@ fun () ->
        let p = project c in

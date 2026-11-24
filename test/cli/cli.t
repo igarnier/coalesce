@@ -459,6 +459,14 @@ artifact's name holding a bidi override is refused (ydc9why4).
   coalesce: artifact path: a control or invisible character
   [2]
 
+Where a permission policy is chosen, what it is worth (dcx2smsd), in
+both commands' help.
+
+  $ coalesce profile set --help=plain | grep -c 'a courtesy, not a boundary'
+  1
+  $ coalesce agent host --help=plain | grep -c 'a courtesy, not a boundary'
+  1
+
 Shutdown
 --------
 
