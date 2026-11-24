@@ -71,6 +71,16 @@ coalesce password set --password-file -       # type it, then Ctrl-D
 Behind a TLS-terminating proxy, have it send `X-Forwarded-Proto: https` or
 run `coalesce serve --secure-cookies`, so the session cookie is `Secure`.
 
+`registry.json` in the data directory (principals, tokens, projects,
+profiles) is the server's to write: change it through the CLI or the web UI.
+Its reader is strict (SPEC §9.3): a hand edit that leaves an unknown field,
+a mistyped value or a `null` where a value belongs stops the server from
+starting, rather than being read as something else (a token's restriction
+lost, a principal enabled). The server then exits at once with a message
+naming the file, the field and what is wrong; under systemd, read it with
+`journalctl --user -u coalesce`. Restore the file from a backup, or undo the
+edit, and start the server again.
+
 A copy of a data directory (a backup restored elsewhere, a test copy) has
 the same server identity as the original, so to a sandbox control plane it
 is the same server: don't run agent hosts against both. Give the copy its
