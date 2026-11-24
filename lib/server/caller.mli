@@ -14,16 +14,12 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
+(** A caller exists only for a credential the server has verified: it is
+    made by {!authenticate}, and nothing else. *)
 type t
 
 (** A token's restriction: its projects (None: every one) and its cap. *)
 type restriction = { projects : string list option; role_cap : Role.t option }
-
-(** A caller by a token; restricted if the token is. *)
-val of_token : Principal.t -> Registry.token -> t
-
-(** A caller by a web session, with its id: never restricted. *)
-val of_session : Principal.t -> string -> t
 
 val handle : t -> Handle.t
 val kind : t -> Principal.kind
@@ -55,3 +51,23 @@ val sees_project : t -> string -> bool
 (** Its role in [project]: the registry's (a server admin: Admin), [None]
     outside a restricted token's projects, at most its cap. *)
 val role_in : t -> Registry.t -> Registry.project -> Role.t option
+
+(** {1 Authentication} *)
+
+(** The caller of a request: by a bearer token first (restricted if the
+    token is), then the session cookie (never restricted; a write needs
+    its CSRF token); a 401 otherwise. *)
+val authenticate : Server_state.t -> Api_http.request -> t
+
+(** The session cookie's value, if the request carries one. *)
+val session_cookie : Api_http.request -> string option
+
+(** The principal [h], if it exists and is enabled. *)
+val active_principal : Server_state.t -> Handle.t -> Principal.t option
+
+(** The live session [id] and its principal, if still enabled. *)
+val find_session : Server_state.t -> string -> (Sessions.session * Principal.t) option
+
+(** A write with a session cookie carries the session's CSRF token in
+    X-CSRF-Token (compared in constant time); a 403 otherwise. *)
+val check_csrf : Api_http.request -> string -> unit

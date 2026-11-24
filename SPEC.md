@@ -54,8 +54,10 @@ Principals belong to the server, not to a project. A principal has:
   - Optional: an expiry, a restriction to a set of projects, and a role cap.
   - **A restricted token** (restricted to some projects, or capped at a
     role, or both; wq8n4gkc). A web session is never restricted.
-    - In its projects: its principal's role there, at most the cap (a
-      server admin's Admin too).
+    - In its projects: its principal's role there, at most the cap. A
+      server admin's token restricted to projects keeps the admin's role
+      (Admin) inside them, member or not, unless capped; outside them, and
+      at server level, it is no admin at all.
     - Outside them: nothing. Those projects answer as if they did not exist
       (404).
     - At server level, only what an agent host needs: `whoami`, the

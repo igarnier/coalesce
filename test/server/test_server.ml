@@ -822,6 +822,12 @@ let test_restricted_tokens () =
       Alcotest.(check bool) "whoami: its restriction" true
         (contains ~sub:{|"restriction":{"projects":["demo"],"role_cap":"member"}|} body)
   | s, b -> Alcotest.failf "whoami: %d %s" s b);
+  (* A server admin's token restricted to demo, not capped: Admin inside it
+     (an admin operation), absent outside it. *)
+  let _, admin_demo = ok (C.create_token admin ilias ~name:"admin, demo" ~projects:[ "demo" ] ()) in
+  let admin_demo = client ~sw ~server admin_demo in
+  ignore (ok (C.set_reviewers admin_demo "demo" []));
+  expect_api 404 (C.project admin_demo "other");
   (* An agent's token restricted to demo: other is absent for it, even once
      it is a member there. *)
   ignore (ok (C.set_member admin "other" bob V1.Role.Member));
@@ -1280,7 +1286,12 @@ let test_project_without_store () =
       ~open_store:(fun ~principals:_ ~git_dir:_ ~branch:_ -> failwith "no store")
       ~timeout:(fun _ f -> f ()) ()
   in
-  match S.Auth.project_for state (S.Caller.of_session p "s") "demo" ~required:V1.Role.Viewer with
+  (* A caller only for a verified credential: ilias's token, presented. *)
+  let _, secret = S.Registry.new_token registry ~principal:ilias ~issued_by:ilias ~name:"t" ~now:(Timestamp.of_string_exn "2026-01-01T00:00:00Z") () in
+  let req : S.Api_http.request =
+    { meth = `GET; path = []; query = []; body = ""; header = (function "authorization" -> Some ("Bearer " ^ secret) | _ -> None) }
+  in
+  match S.Auth.project_for state (S.Auth.authenticate state req) "demo" ~required:V1.Role.Viewer with
   | _ -> Alcotest.fail "a project without a store answered"
   | exception S.Api_http.Fail e -> Alcotest.(check int) "404" 404 e.status
 

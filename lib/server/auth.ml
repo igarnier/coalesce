@@ -14,63 +14,11 @@ open Server_state
    cookie-authenticated request that is not GET or HEAD must also carry the
    session's CSRF token in X-CSRF-Token. *)
 
-let csrf_header = "x-csrf-token"
-
-let session_cookie (req : request) =
-  match req.header "cookie" with
-  | None -> None
-  | Some v ->
-      List.find_map
-        (fun kv ->
-          match String.index_opt kv '=' with
-          | Some i when String.trim (String.sub kv 0 i) = Sessions.cookie_name ->
-              Some (String.trim (String.sub kv (i + 1) (String.length kv - i - 1)))
-          | _ -> None)
-        (String.split_on_char ';' v)
-
-let active_principal t h =
-  match Handle.Map.find_opt h t.registry.principals with
-  | Some (p : Principal.t) when not p.disabled -> Some p
-  | _ -> None
-
-(* The live session [id] and its principal, if still enabled. *)
-let find_session t id =
-  match Sessions.find t.sessions id with
-  | Some s -> Option.map (fun p -> (s, p)) (active_principal t s.principal)
-  | None -> None
-
-let equal_constant_time a b =
-  String.length a = String.length b
-  &&
-  let d = ref 0 in
-  String.iteri (fun i c -> d := !d lor (Char.code c lxor Char.code b.[i])) a;
-  !d = 0
-
-let check_csrf (req : request) id =
-  match req.meth with
-  | `GET | `HEAD -> ()
-  | _ -> (
-      match req.header csrf_header with
-      | Some tok when equal_constant_time (String.trim tok) (Sessions.csrf_token id) -> ()
-      | _ ->
-          fail
-            (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "csrf") ]
-               "missing or wrong X-CSRF-Token header (required with a session cookie)"))
-
-let authenticate t req =
-  match (req.header "authorization", session_cookie req) with
-  | Some v, _ when String.starts_with ~prefix:"Bearer " v -> (
-      let secret = String.trim (String.sub v 7 (String.length v - 7)) in
-      match Registry.authenticate t.registry ~now:(Store.now ()) secret with
-      | Some (p, tok) -> Caller.of_token p tok
-      | None -> fail (Api_error.unauthenticated "invalid or expired token"))
-  | _, Some id -> (
-      match find_session t id with
-      | Some (_, p) ->
-          check_csrf req id;
-          Caller.of_session p id
-      | None -> fail (Api_error.unauthenticated "invalid or expired session"))
-  | _ -> fail (Api_error.unauthenticated "missing bearer token or session cookie")
+let session_cookie = Caller.session_cookie
+let active_principal = Caller.active_principal
+let find_session = Caller.find_session
+let check_csrf = Caller.check_csrf
+let authenticate = Caller.authenticate
 
 (* A project as [caller] sees it: absent outside a restricted token's
    projects, at the role it has there (capped). *)
