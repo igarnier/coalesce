@@ -303,7 +303,15 @@ end = struct
       (* Its targets in the scope, before its body runs; each id resolved
          once for the call. *)
       Eio.Fiber.with_binding resolutions (Hashtbl.create 4) @@ fun () ->
-      (match access with Writes targets -> List.iter (check_target cfg) (targets args) | Read | Writes_outside _ -> ());
+      (match access with
+      | Writes targets -> (
+          (* No target is a bug in the tool, not the agent's doing: a write
+             with nothing checked would be Writes_outside without its
+             reason. *)
+          match targets args with
+          | [] -> invalid_arg (Printf.sprintf "tool %s: a write declared with no target" name)
+          | l -> List.iter (check_target cfg) l)
+      | Read | Writes_outside _ -> ());
       call args
     in
     {
@@ -896,3 +904,8 @@ let instructions cfg =
    session, as does the standalone server ('coalesce mcp'). *)
 let server ?(name = "coalesce") ?mode ?max_in_flight ?limits cfg =
   Mcp.make ~instructions:(instructions cfg) ?max_in_flight ~name ~version:"1" (tools ?mode ?limits cfg)
+
+module For_tests = struct
+  let writes_nothing cfg =
+    Tool.to_mcp (Tool.wrap cfg "writes_nothing" "A broken tool." ~access:(Writes (fun _ -> [])) [] (fun _ -> Mcp.ok (S.literal "ran")))
+end

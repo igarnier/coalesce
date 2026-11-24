@@ -63,3 +63,10 @@ val surface : ?limits:Limits.t -> config -> Tool.t list Coalesce_api.Operations.
     someone else's is asked on the board). [limits]: what the session may
     write (the host gives one per session, as does [coalesce mcp]). *)
 val server : ?name:string -> ?mode:mode -> ?max_in_flight:int -> ?limits:Limits.t -> config -> Mcp.t
+
+(** For tests only. *)
+module For_tests : sig
+  (** A tool declared as writing, with no target: the wrapper refuses it
+      (a bug in a tool, shown as an internal error), its body never run. *)
+  val writes_nothing : config -> Mcp.tool
+end

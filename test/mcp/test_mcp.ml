@@ -206,7 +206,10 @@ let test_tool_access () =
   spend ();
   let limited = Tools.server ~limits cfg in
   let read = (List.find (fun (t : Mcp.tool) -> t.name = "context") (Mcp.tools limited)).call (`Assoc []) in
-  Alcotest.(check bool) "a read, with no write left" false read.is_error
+  Alcotest.(check bool) "a read, with no write left" false read.is_error;
+  (* A write declared with no target: refused as a bug, its body not run. *)
+  let r = (Tools.For_tests.writes_nothing cfg).call (`Assoc []) in
+  Alcotest.(check bool) "no target: refused" true (r.is_error && contains r.text "no target" && not (contains r.text "ran"))
 
 let test_more_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
