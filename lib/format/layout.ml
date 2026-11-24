@@ -27,14 +27,14 @@ type kind =
 let classify path =
   match String.split_on_char '/' path with
   | [ "coalesce.toml" ] -> Project_file
-  | [ "project"; "entries"; f ] when Entry_file.is_filename f -> Entry (Entry.Project, f)
+  | [ "project"; "entries"; f ] when Option.is_some (Entry.Key.of_filename f) -> Entry (Entry.Project, f)
   | "project" :: "artifacts" :: (_ :: _ as rest) -> Artifact (Entry.Project, String.concat "/" rest)
   | "tasks" :: shard :: id :: rest -> (
       match Id.of_string id with
       | Ok tid when String.length shard = 2 && String.starts_with ~prefix:shard id -> (
           match rest with
           | [ "task.md" ] -> Task_file tid
-          | [ "entries"; f ] when Entry_file.is_filename f -> Entry (Entry.Task tid, f)
+          | [ "entries"; f ] when Option.is_some (Entry.Key.of_filename f) -> Entry (Entry.Task tid, f)
           | "artifacts" :: (_ :: _ as rest) -> Artifact (Entry.Task tid, String.concat "/" rest)
           | _ -> Unknown)
       | _ -> Unknown)

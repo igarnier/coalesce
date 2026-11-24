@@ -310,7 +310,23 @@ let test_waiting_entry () =
          (String.split_on_char '\n' printed))
   in
   let c = commit_on repo ~parent:(head store) [ (file, Some naming_note) ] in
-  rejected store "a waiting naming a note" ~expect:[ "is no question of this task" ] (push repo store c)
+  rejected store "a waiting naming a note" ~expect:[ "is no question of this task" ] (push repo store c);
+  (* Naming an older question of the same asker, with the current since:
+     refused (the key holds its own time). *)
+  let _ = ok (Store.post store ~actor:ilias ~now:(Timestamp.of_string_exn "2026-11-11T12:00:05Z") target Question "@bob and the door?") in
+  let replaced = State.get (Store.snapshot store).state (id "aaaaaaaa") in
+  let printed = Task_file.print replaced in
+  let naming_old =
+    String.concat "\n"
+      (List.map
+         (fun l -> if String.starts_with ~prefix:"waiting_entry" l then Printf.sprintf "waiting_entry = %S" (Entry.Key.to_string question) else l)
+         (String.split_on_char '\n' printed))
+  in
+  (match repo.Git.run [ "--git-dir=" ^ repo.git_dir; "fetch"; "--quiet"; (store_git store).git_dir; "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  | 0, _, _ -> ()
+  | _, _, e -> Alcotest.failf "fetch: %s" e);
+  let c = commit_on repo ~parent:(head store) [ (file, Some naming_old) ] in
+  rejected store "a waiting naming an older question" ~expect:[ "at its time" ] (push repo store c)
 
 let test_push_hook () =
   with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->

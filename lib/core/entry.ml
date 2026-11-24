@@ -171,9 +171,27 @@ module Key = struct
 
   let filename k = k ^ ".md"
 
+  let space = 32 * 32 * 32 * 32
+  let decode_suffix s = String.fold_left (fun acc c -> (acc * 32) + Option.get (String.index_opt alphabet c)) 0 s
+  let encode_suffix v = String.init suffix_length (fun i -> alphabet.[(v lsr (5 * (suffix_length - 1 - i))) land 31])
+
   (* "2026-11-11T15:37:00Z" -> "20261111T153700Z" *)
   let compact ts = String.to_seq (Timestamp.to_string ts) |> Seq.filter (fun c -> c <> '-' && c <> ':') |> String.of_seq
   let at_matches k at = String.equal (String.sub k 0 16) (compact at)
+
+  (* Keys sort in posting order: greater than the suffix of any key of the
+     same second already there; otherwise random, so that entries made on
+     different branches do not collide. *)
+  let fresh ~existing ~at rs =
+    let ts = compact at in
+    let same_second = List.filter (fun k -> String.starts_with ~prefix:(ts ^ "-") k) existing in
+    let v =
+      match List.map (fun k -> decode_suffix (String.sub k 17 suffix_length)) same_second with
+      | [] -> Random.State.int rs (32 * 32 * 32)
+      | vs -> List.fold_left max 0 vs + 1 + Random.State.int rs (32 * 32)
+    in
+    if v >= space then failwith "too many entries in the same second";
+    ts ^ "-" ^ encode_suffix v
 end
 
 type logged = { key : Key.t; entry : t }

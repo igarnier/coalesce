@@ -49,8 +49,9 @@ val mentions : string -> Handle.Set.t
 (** What names an entry in its log (a task's, or the project's): its
     file's name without [.md] (SPEC §7), [<time>-<suffix>], e.g.
     [20261111T153700Z-4k2q]. Unique within its log, not across the
-    project; in log order (the suffix grows within a second). Made only by
-    parsing that shape: an arbitrary string is not one. *)
+    project; in log order (the suffix grows within a second). Made by
+    parsing that shape, or by naming a new entry ({!fresh}): an arbitrary
+    string is not one. The one definition of that shape. *)
 module Key : sig
   type t
 
@@ -67,6 +68,11 @@ module Key : sig
   (** Whether the time in the key is [at] (to the second): an entry's file
       is named after its time. *)
   val at_matches : t -> Timestamp.t -> bool
+
+  (** A new entry's key at [at], among the keys [existing] in its log:
+      greater than those of the same second (posting order), otherwise
+      random (entries made on different branches do not collide). *)
+  val fresh : existing:t list -> at:Timestamp.t -> Random.State.t -> t
 end
 
 (** An entry as its log holds it: with its key. (An entry being written,

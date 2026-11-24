@@ -72,8 +72,8 @@ type turn = On | By
 type waiting = {
   on : Handle.Set.t;
   by : Handle.t;
-  since : Timestamp.t;
-  entry : Entry.Key.t;  (** the question's entry in the task's log (its identity) *)
+  since : Timestamp.t;  (** the question's time: its entry's (the time in [entry]) *)
+  entry : Entry.Key.t;  (** the question's entry in the task's log (its identity), asked at [since] *)
   turn : turn;
   choices : string list;
 }

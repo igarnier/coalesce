@@ -202,17 +202,22 @@ let test_entry () =
   (match Entry_file.parse (Entry_file.print q) with
   | Ok q' -> Alcotest.(check (list string)) "choices round trip" q.choices q'.choices
   | Error err -> Alcotest.fail err);
-  let f = Entry_file.filename e (Random.State.make [| 1 |]) in
+  (* Its key, and so its file's name (Entry.Key: the one definition). *)
+  let module K = Entry.Key in
+  let k = K.fresh ~existing:[] ~at:e.at (Random.State.make [| 1 |]) in
+  let f = K.filename k in
   Alcotest.(check bool) "filename prefix" true (String.starts_with ~prefix:"20261111T153700Z-" f);
-  Alcotest.(check bool) "is_filename" true (Entry_file.is_filename f);
-  Alcotest.(check bool) "not filename" false (Entry_file.is_filename "notes.md");
-  Alcotest.(check bool) "bad suffix" false (Entry_file.is_filename "20261111T153700Z-ABCD.md");
+  Alcotest.(check bool) "a key's file name" true (K.of_filename f <> None);
+  Alcotest.(check bool) "named after its time" true (K.at_matches k e.at);
+  Alcotest.(check bool) "not an entry's" true (K.of_filename "notes.md" = None);
+  Alcotest.(check bool) "bad suffix" true (K.of_filename "20261111T153700Z-ABCD.md" = None);
   (* Entries posted in the same second sort in posting order. *)
-  (match Entry_file.filename ~existing:[ "20261111T153700Z-zzzz.md" ] e (Random.State.make [| 5 |]) with
+  (match K.fresh ~existing:[ Result.get_ok (K.of_string "20261111T153700Z-zzzz") ] ~at:e.at (Random.State.make [| 5 |]) with
   | _ -> Alcotest.fail "expected overflow"
   | exception Failure _ -> ());
   let rs = Random.State.make [| 6 |] in
-  let names = List.fold_left (fun acc _ -> acc @ [ Entry_file.filename ~existing:acc e rs ]) [] (List.init 200 Fun.id) in
+  let keys = List.fold_left (fun acc _ -> acc @ [ K.fresh ~existing:acc ~at:e.at rs ]) [] (List.init 200 Fun.id) in
+  let names = List.map K.to_string keys in
   Alcotest.(check (list string)) "posting order" names (List.sort compare names);
   Alcotest.(check int) "distinct" 200 (List.length (List.sort_uniq compare names))
 

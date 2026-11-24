@@ -42,9 +42,10 @@ let rechecked snap = { snap with problems = check_problems snap.parse_errors sna
    inconsistent, said as a problem (not invented). *)
 let resolve_waiting git commit id ~by ~since given =
   let dir = Layout.entries_dir (Entry.Task id) in
-  let names = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir git commit) in
+  (* The question asked at [since] (the key holds the entry's time): read
+     directly; absent, it is no question. *)
   let question_by_asker key =
-    List.mem (Entry.Key.filename key) names
+    Entry.Key.at_matches key since
     &&
     match Git.show git commit (dir ^ "/" ^ Entry.Key.filename key) with
     | Some content -> (
@@ -55,8 +56,10 @@ let resolve_waiting git commit id ~by ~since given =
   in
   match given with
   | Some key ->
-      if question_by_asker key then Ok key else Error (Entry.Key.to_string key ^ " is no question of this task by its asker")
+      if question_by_asker key then Ok key
+      else Error (Entry.Key.to_string key ^ " is no question of this task by its asker at its time")
   | None -> (
+      let names = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir git commit) in
       let at_since = List.filter_map (fun n -> match Entry.Key.of_filename n with Some k when Entry.Key.at_matches k since -> Some k | _ -> None) names in
       match List.find_opt question_by_asker (List.rev (List.sort Entry.Key.compare at_since)) with
       | Some key -> Ok key
@@ -632,10 +635,9 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
               | Some (Ok entry) when State.mem state subject ->
                   let target = Entry.Task subject in
                   let dir = Layout.entries_dir target in
-                  let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
-                  let name = Entry_file.filename ~existing entry t.rs in
-                  let path = dir ^ "/" ^ name in
-                  let key = Option.get (Entry.Key.of_filename name) in
+                  let existing = List.filter_map (fun (e : Git.entry) -> Entry.Key.of_filename (Filename.basename e.path)) (Git.ls_tree ~dir t.git snap.commit) in
+                  let key = Entry.Key.fresh ~existing ~at:entry.at t.rs in
+                  let path = dir ^ "/" ^ Entry.Key.filename key in
                   let task = State.get state subject in
                   let closed = Eff.is_terminal (State.eff state subject) in
                   let state, writes =
@@ -678,10 +680,9 @@ let post ?(choices = []) ?(resolves = false) t ~actor ~now target kind body =
       (* Its file, and so its key in the log, chosen first: a question it
          opens is known by it. *)
       let dir = Layout.entries_dir target in
-      let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
-      let name = Entry_file.filename ~existing entry t.rs in
-      let path = dir ^ "/" ^ name in
-      let key = Option.get (Entry.Key.of_filename name) in
+      let existing = List.filter_map (fun (e : Git.entry) -> Entry.Key.of_filename (Filename.basename e.path)) (Git.ls_tree ~dir t.git snap.commit) in
+      let key = Entry.Key.fresh ~existing ~at:entry.at t.rs in
+      let path = dir ^ "/" ^ Entry.Key.filename key in
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =
@@ -761,8 +762,8 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
                         (Printf.sprintf "**%s left the project** (or may no longer work on it): %s." hs (String.concat "; " said))
                     in
                     let dir = Layout.entries_dir target in
-                    let existing = List.map (fun (e : Git.entry) -> Filename.basename e.path) (Git.ls_tree ~dir t.git snap.commit) in
-                    ((dir ^ "/" ^ Entry_file.filename ~existing entry t.rs, Some (Entry_file.print entry)), { target; entry }))
+                    let existing = List.filter_map (fun (e : Git.entry) -> Entry.Key.of_filename (Filename.basename e.path)) (Git.ls_tree ~dir t.git snap.commit) in
+                    ((dir ^ "/" ^ Entry.Key.filename (Entry.Key.fresh ~existing ~at:entry.at t.rs), Some (Entry_file.print entry)), { target; entry }))
                   changed
               in
               let writes = List.map (fun ((x : Task.t), _) -> (Layout.task_file x.id, Some (Task_file.print x))) changed in
