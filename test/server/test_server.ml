@@ -1055,6 +1055,30 @@ let test_host_question () =
   ignore (ok (C.post bob_c "demo" target Question "@ilias which shade?"));
   Alcotest.(check bool) "its own, replaced" true (waiting_entry () <> None)
 
+(* A project in the registry whose store is not open (7msznjhn, step 1):
+   'no such project', a 404, where a Hashtbl.find raised before. A state
+   built by hand: a registry with the project, no store. *)
+let test_project_without_store () =
+  let module S = Coalesce_server in
+  let root = Filename.temp_dir "coalesce-nostore" "" in
+  Fun.protect ~finally:(fun () -> rm_rf root) @@ fun () ->
+  let dd = S.Datadir.v root in
+  let registry = S.Registry.empty dd in
+  let p : V1.Principal.t =
+    { handle = ilias; kind = Human; display_name = "Ilias"; sponsor = None; disabled = false; server_admin = true; profile = None; github = None }
+  in
+  ignore (S.Registry.add_principal registry p);
+  ignore (S.Registry.create_project registry { id = "demo"; name = "Demo"; branch = "coalesce"; members = Handle.Map.singleton ilias V1.Role.Admin });
+  let state =
+    S.Server_state.create ~dd ~registry
+      ~init_store:(fun ~principals:_ ~git_dir:_ _ ~actor:_ -> failwith "no store")
+      ~open_store:(fun ~principals:_ ~git_dir:_ ~branch:_ -> failwith "no store")
+      ~timeout:(fun _ f -> f ()) ()
+  in
+  match S.Auth.project_for state p "demo" ~required:V1.Role.Viewer with
+  | _ -> Alcotest.fail "a project without a store answered"
+  | exception S.Api_http.Fail e -> Alcotest.(check int) "404" 404 e.status
+
 (* A request's body at most (hyvyfy85): 16 MiB, enforced while reading;
    past it, 413 (and the connection answered, not dropped). *)
 let test_request_body () =
@@ -1502,6 +1526,7 @@ let () =
           Alcotest.test_case "the host's mark" `Quick test_host_mark;
           Alcotest.test_case "the host's question" `Quick test_host_question;
           Alcotest.test_case "a request's body" `Quick test_request_body;
+          Alcotest.test_case "a project without a store" `Quick test_project_without_store;
           Alcotest.test_case "roles and tokens" `Quick test_roles;
           Alcotest.test_case "a DELETE without a body" `Quick test_bodyless_delete;
           Alcotest.test_case "profiles" `Quick test_profiles;
