@@ -126,6 +126,22 @@ let ls_tree ?dir t commit =
   let paths = match dir with None -> [] | Some d -> [ "--"; d ] in
   parse_ls_tree (output t ([ "ls-tree"; "-r"; "-z"; "--full-tree"; "--end-of-options"; commit ] @ paths))
 
+(** All blobs with their sizes in bytes ([ls-tree -l]): what a reader
+    checks before reading one (j8kjmqq1). *)
+let ls_tree_sized ?dir t commit =
+  let paths = match dir with None -> [] | Some d -> [ "--"; d ] in
+  split_z (output t ([ "ls-tree"; "-r"; "-l"; "-z"; "--full-tree"; "--end-of-options"; commit ] @ paths))
+  |> List.filter_map (fun rec_ ->
+         match String.index_opt rec_ '\t' with
+         | None -> None
+         | Some i -> (
+             let path = String.sub rec_ (i + 1) (String.length rec_ - i - 1) in
+             (* "<mode> blob <oid> <size, padded>" *)
+             match List.filter (( <> ) "") (String.split_on_char ' ' (String.sub rec_ 0 i)) with
+             | [ mode; "blob"; oid; size ] -> (
+                 match int_of_string_opt size with Some n -> Some ({ mode; oid; path }, n) | None -> None)
+             | _ -> None))
+
 (** Contents of many blobs, in one [cat-file --batch] process. *)
 let cat_blobs t oids =
   match oids with

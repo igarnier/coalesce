@@ -74,6 +74,10 @@ val entries_all : t -> oid -> (string * string * string) list
 (** All blobs of a commit's tree, optionally restricted to a directory. *)
 val ls_tree : ?dir:string -> t -> oid -> entry list
 
+(** The same, with each blob's size in bytes, for a reader that checks it
+    before reading. *)
+val ls_tree_sized : ?dir:string -> t -> oid -> (entry * int) list
+
 (** Contents of many blobs, in one [cat-file --batch] process, in order. *)
 val cat_blobs : t -> oid list -> string list
 

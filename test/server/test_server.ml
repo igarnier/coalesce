@@ -642,7 +642,18 @@ let test_bounded_context () =
   let all = ok (C.context ~inline:true admin "demo" a) in
   Alcotest.(check int) "all subtasks" 55 (List.length all.children);
   Alcotest.(check bool) "with descriptions" true (List.for_all (fun (v : V1.Task_view.t) -> v.task.description <> "") all.children);
-  Alcotest.(check int) "all inlined" 3 (List.length (List.filter (fun (_, c) -> c <> None) all.artifacts))
+  Alcotest.(check int) "all inlined" 3 (List.length (List.filter (fun (_, c) -> c <> None) all.artifacts));
+  (* Sizes known before reading (ls-tree -l): one over 64 KiB is listed,
+     not inlined, either way; one that fits exactly is. *)
+  ignore (ok (C.put_artifact admin "demo" (Entry.Task a) "big.txt" (String.make (100 * 1024) 'y')));
+  let small = create admin "Small" in
+  ignore (ok (C.put_artifact admin "demo" (Entry.Task small) "exact.txt" (String.make (64 * 1024) 'z')));
+  let all = ok (C.context ~inline:true admin "demo" a) in
+  Alcotest.(check bool) "big: listed, not inlined" true (List.assoc_opt "big.txt" all.artifacts = Some None);
+  Alcotest.(check int) "the others still" 3 (List.length (List.filter (fun (_, c) -> c <> None) all.artifacts));
+  let s = ok (C.context ~bounded:true ~inline:true admin "demo" small) in
+  Alcotest.(check bool) "64 KiB exactly: inlined" true
+    (match List.assoc_opt "exact.txt" s.artifacts with Some (Some c) -> String.length c = 64 * 1024 | _ -> false)
 
 (* A store created before hooks existed gets one when the server opens it. *)
 let test_hook_upgrade () =

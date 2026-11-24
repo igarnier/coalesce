@@ -1017,6 +1017,15 @@ let artifacts t target =
   |> List.filter_map (fun (e : Git.entry) ->
          Result.to_option (Artifact_path.stored (String.sub e.path (String.length dir + 1) (String.length e.path - String.length dir - 1))))
 
+let artifacts_sized t target =
+  let dir = Layout.artifacts_dir target in
+  Git.ls_tree_sized ~dir t.git t.snap.commit
+  |> List.filter_map (fun ((e : Git.entry), n) ->
+         Option.map
+           (fun p -> (p, n))
+           (Result.to_option
+              (Artifact_path.stored (String.sub e.path (String.length dir + 1) (String.length e.path - String.length dir - 1)))))
+
 let artifact t target (p : Artifact_path.t) = Git.show t.git t.snap.commit (Layout.artifacts_dir target ^ "/" ^ Artifact_path.to_string p)
 
 (** Commits that touched a task's file, newest first (SPEC §5.1 timeline). *)

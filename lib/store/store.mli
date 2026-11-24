@@ -184,5 +184,8 @@ val entries : t -> Entry.target -> Entry.logged list
 val artifacts : t -> Entry.target -> Artifact_path.t list
 val artifact : t -> Entry.target -> Artifact_path.t -> string option
 
+(** The artifacts with their sizes in bytes, known without reading them. *)
+val artifacts_sized : t -> Entry.target -> (Artifact_path.t * int) list
+
 (** Commits that touched a task's file, newest first (SPEC §5.1 timeline). *)
 val task_history : t -> Id.t -> Git.log_entry list

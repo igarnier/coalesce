@@ -236,7 +236,8 @@ let context (req : request) store id =
       let l, n = describe Bundle.ancestor_bytes 0 (views nearest) in
       (List.rev l, n)
   in
-  let paths = Store.artifacts store target in
+  (* With their sizes: a file is read only if it may be inlined. *)
+  let paths = Store.artifacts_sized store target in
   let shown_paths = if bounded then first Bundle.artifact_names paths else paths in
   let budget = ref (if bounded then Bundle.inline_bytes else max_int) in
   {
@@ -256,9 +257,9 @@ let context (req : request) store id =
     timeline_pinned = pinned;
     artifacts =
       List.map
-        (fun path ->
+        (fun (path, size) ->
           let content =
-            if (not inline) || !budget <= 0 then None
+            if (not inline) || size > max_inline || size > !budget then None
             else
               match Store.artifact store target path with
               | Some c when String.length c <= max_inline && String.length c <= !budget && Text.is_valid_utf8 c ->
