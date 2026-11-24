@@ -174,8 +174,10 @@ let attach t task =
    notification loop never waits on it: meanwhile the workstream's
    notifications are held, and handled again as soon as the agent is
    reachable. *)
-let link_for t task =
-  let root = root_of t.ctx task in
+let link_for ?(visit = false) t task =
+  (* A visit's sandbox is the visited task's own, wherever it sits (under
+     a task of its own too); a session on its own work, its workstream's. *)
+  let root = if visit then task else root_of t.ctx task in
   match Hashtbl.find_opt t.links root with
   | Some l when l.alive -> Some l
   | _ ->

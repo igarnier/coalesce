@@ -1527,7 +1527,7 @@ let test_host_merging () =
    task (its branch checked out), a review session, gives its verdict with
    the review tool; its approval completes the task, and the review sandbox
    goes, volumes too. *)
-let test_host_review () =
+let test_host_review ?(under_own = false) () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
   let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
@@ -1541,7 +1541,11 @@ let test_host_review () =
   ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
   let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
   ignore (ok (C.set_reviewers admin "demo" [ rev ]));
-  let a = create admin "Paint the shed" ~owner:bob in
+  (* [under_own]: the reviewed task is a subtask of one of rev's own open
+     tasks. Its review is still in its own review sandbox, not in the
+     workstream of rev's task above it. *)
+  let parent = if under_own then Some (create admin "Build the shed" ~owner:rev) else None in
+  let a = create admin "Paint the shed" ?parent ~owner:bob in
   (* bob's work, pushed on its branch; then bob submits it. *)
   let branch = "coalesce/" ^ Id.to_string a in
   sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
@@ -1571,6 +1575,8 @@ let test_host_review () =
   let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
   eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
   eventually "reviewed" (fun () -> has ("reviewing " ^ Id.to_string a));
+  Alcotest.(check bool) "in its review sandbox" true
+    (List.mem ("ATTACH abscind-" ^ String.map (function '/' -> '-' | c -> c) key) fake.calls);
   eventually "approved: done" (fun () -> status admin a = "done");
   Alcotest.(check bool) "the verdict's message, by rev" true
     (List.exists
@@ -2685,7 +2691,8 @@ let () =
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
-          Alcotest.test_case "reviews by an agent" `Quick test_host_review;
+          Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);
+          Alcotest.test_case "a review under a task of its own" `Quick (test_host_review ~under_own:true);
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick (test_host_restart_in_permission ?own:None);
