@@ -111,9 +111,12 @@ let line_mentions l acc =
   in
   scan 0 acc
 
+let max_body = 64 * 1024
+
 let make ~author ~at ~kind ?(choices = []) ?(resolves = false) ?(via_host = false) body =
   let body = Text.normalize_body body in
   if body = "" then Error "empty entry"
+  else if String.length body > max_body then Error "the entry: longer than 64 KiB (put longer text in an artifact)"
   else if not (Text.is_valid_utf8 body && List.for_all Text.is_valid_utf8 choices) then Error "the entry is not valid UTF-8"
   else
     match check_choices kind choices with

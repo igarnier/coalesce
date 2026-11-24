@@ -255,6 +255,8 @@ let check_push git ~branch updates =
               (* The host's mark is the server's to set, from the host's own
                  write (SPEC §5.1): never by a push. *)
               | Ok e when e.Entry.via_host -> Some (path, "via_host is set by the server only: a push cannot set it")
+              (* No more than a post may hold (hyvyfy85). *)
+              | Ok e when Result.is_error (Sizes.body e.body) -> Some (path, Result.get_error (Sizes.body e.body))
               (* The file's name is the entry's key in its log: named after
                  its time (log order and identity rest on it). *)
               | Ok e
@@ -336,11 +338,45 @@ let check_push git ~branch updates =
                     | None -> acc)
                   (State.tasks snap.state) []
         in
+        (* No more than a write may hold (hyvyfy85), checked against what
+           changes: the tasks the push changes (their changed fields), the
+           artifacts it adds or modifies. What was there before still loads. *)
+        let size_changes (snap : snapshot) =
+          let before = if is_zero_oid old_ then None else Result.to_option (load_snapshot git old_) in
+          let tasks =
+            Id.Map.fold
+              (fun id (t : Task.t) acc ->
+                let b = Option.bind before (fun (b : snapshot) -> State.find b.state id) in
+                List.map (fun m -> Printf.sprintf "%s: %s" (Id.to_string id) m) (Sizes.task_changes ~before:b t) @ acc)
+              (State.tasks snap.state) []
+          in
+          let artifacts =
+            let changed =
+              if is_zero_oid old_ then
+                List.filter_map
+                  (fun (e : Git.entry) -> match Layout.classify e.path with Artifact _ -> Some (e.path, e.oid) | _ -> None)
+                  (Git.ls_tree git new_)
+              else
+                List.filter_map
+                  (fun (d : Git.diff_entry) ->
+                    match (Layout.classify d.path, d.change) with
+                    | Artifact _, (Added | Modified) -> Some (d.path, d.new_oid)
+                    | _ -> None)
+                  (Git.diff_tree git old_ new_)
+            in
+            List.filter_map
+              (fun ((path, _), content) ->
+                match Sizes.artifact content with Error m -> Some (Printf.sprintf "%s: %s" path m) | Ok () -> None)
+              (List.combine changed (Git.cat_blobs git (List.map snd changed)))
+          in
+          tasks @ artifacts
+        in
         match load_snapshot git new_ with
         | Error e -> [ e ]
         | Ok snap ->
             rewritten snap
             @ review_changes snap
+            @ size_changes snap
             @ List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) (snap.parse_errors @ entry_errors ())
             @ List.map
                 (fun v ->
@@ -631,6 +667,17 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
         match Op.apply ctx snap.state op with
         | Error e -> Error (Op_error e)
         | Ok (_, change) when Op.is_noop change -> Ok None
+        (* What changes must fit (hyvyfy85): checked against what was. *)
+        | Ok (state, change)
+          when List.exists
+                 (fun id -> Sizes.task_changes ~before:(State.find snap.state id) (State.get state id) <> [])
+                 (Id.Set.elements change.upserted) ->
+            Error
+              (Bad_request
+                 (String.concat "; "
+                    (List.concat_map
+                       (fun id -> Sizes.task_changes ~before:(State.find snap.state id) (State.get state id))
+                       (Id.Set.elements change.upserted))))
         | Ok (state, change) ->
             let writes =
               List.map
@@ -822,6 +869,8 @@ let put_artifact t ~actor target path content =
       let exists = Git.show t.git snap.commit full <> None in
       match content with
       | None when not exists -> Error (Bad_request ("no such artifact " ^ path))
+      (* At most 10 MiB (hyvyfy85). *)
+      | Some c when Result.is_error (Sizes.artifact c) -> Error (Bad_request (Result.get_error (Sizes.artifact c)))
       | _ ->
           let op = if content = None then "artifact_rm" else "artifact_put" in
           let summary = Printf.sprintf "%s: %s %s" op (target_name target) (Shown.to_string (Shown.inline path)) in

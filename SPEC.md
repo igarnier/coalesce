@@ -301,7 +301,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
 | **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
-| **O12 artifact_put**(target, path, content) / **artifact_rm** | Size ≤ the project limit (default 10 MiB). | Creates, replaces or removes an artifact (§5.2). |
+| **O12 artifact_put**(target, path, content) / **artifact_rm** | Size ≤ 10 MiB (§10.4, Bounds; a push too). | Creates, replaces or removes an artifact (§5.2). |
 
 An operation that changes nothing (e.g. assigning a task to its current owner)
 succeeds without creating a revision.
@@ -1411,16 +1411,16 @@ instruction to work on it; questions and answers go through the board
   | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB | `Sessions.Transcript.max` |
   | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question | `Visits.max_starts` |
   | Writes through the tools, per session (the host's, and `coalesce mcp`'s) | board | 30 a minute, 50 tasks created an hour, 8 MiB of artifacts an hour (token buckets, refilled steadily); reads free; past one, refused, saying when to retry. An agent holding its token goes around them: a limit per principal at the server is drpj9vnv | `Limits.max_writes_per_minute`, `Limits.max_subtasks_per_hour`, `Limits.max_artifact_bytes_per_hour` |
-  | Artifact size | board | 1 MiB through the tools; the server: none below a request (64 MiB) | `Tools.max_artifact`; `Http_server.max_body` |
-  | Entry body, description, acceptance | board | none below a request (64 MiB) | `Http_server.max_body` |
+  | Artifact size | board | 10 MiB, for everyone, on a write and a push; 1 MiB through the tools | `Sizes.max_artifact`; `Tools.max_artifact` |
+  | Entry body, description, acceptance | board | 64 KiB each, for everyone, on a write and a push (what changes: a task already over still takes other edits) | `Entry.max_body` (`Sizes.max_body`) |
   | Title | board | 200 characters | `Task.max_title_length` |
   | A question's choices | board | 10, of at most 100 bytes each | `Entry.max_choices`, `Entry.max_choice_length` |
-  | A task's labels | board | none yet (their characters only) |  |
-  | A task's fields | board | none yet (their keys' characters only) |  |
-  | A task's links | board | none yet (single lines) |  |
-  | A task's dependencies | board | none yet (tasks of the project, no cycle) |  |
-  | Subtasks, and their depth | board | none yet |  |
-  | A task's artifacts (count, names) | board | none yet |  |
+  | A task's labels | board | 32, each at most 64 bytes (as above: what changes, by a write or a push) | `Sizes.max_labels`, `Sizes.max_label` |
+  | A task's fields | board | 64, keys at most 64 bytes, values at most 4 KiB | `Sizes.max_fields`, `Sizes.max_field_key`, `Sizes.max_field_value` |
+  | A task's links | board | 64, each at most 2 KiB | `Sizes.max_links`, `Sizes.max_link` |
+  | A task's dependencies | board | 256 | `Sizes.max_dependencies` |
+  | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
+  | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); otherwise none | |
   | Watchers; mentions in a body | board | the project's members: a mention of anyone else notifies no one, and each member is notified once per entry |  |
 
 #### Sandboxes

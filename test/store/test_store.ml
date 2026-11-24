@@ -328,6 +328,37 @@ let test_waiting_entry () =
   let c = commit_on repo ~parent:(head store) [ (file, Some naming_old) ] in
   rejected store "a waiting naming an older question" ~expect:[ "at its time" ] (push repo store c)
 
+(* How much one write may hold (hyvyfy85), by the API and by a push. *)
+let test_sizes () =
+  with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let target = Entry.Task (id "aaaaaaaa") in
+  let bad what = function
+    | Error (Store.Bad_request m) -> Alcotest.(check bool) (what ^ ": " ^ m) true true
+    | Ok _ -> Alcotest.failf "%s: accepted" what
+    | Error e -> Alcotest.failf "%s: %a" what Store.pp_error e
+  in
+  bad "a long description"
+    (Store.apply store ~ctx:(ctx ())
+       (Op.Create (Op.create ~id:(id "bbbbbbbb") ~title:"B" ~description:(String.make (64 * 1024 + 1) 'x') ())));
+  bad "33 labels"
+    (Store.apply store ~ctx:(ctx ())
+       (Op.Edit
+          { task = id "aaaaaaaa"; patch = { Op.empty_patch with labels = Some (Task.String_set.of_list (List.init 33 (Printf.sprintf "l%d"))) } }));
+  bad "a long entry" (Store.post store ~actor:ilias ~now target Note (String.make (64 * 1024 + 1) 'x'));
+  bad "a large artifact" (Store.put_artifact store ~actor:ilias target "big" (Some (String.make (10 * 1024 * 1024 + 1) 'x')));
+  (* By a push: the same limits. *)
+  let repo = clone store in
+  let file = Layout.task_file (id "aaaaaaaa") in
+  let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
+  let c = commit_on repo ~parent:(head store) [ (file, Some (Task_file.print { a with labels = Task.String_set.of_list (List.init 33 (Printf.sprintf "l%d")) })) ] in
+  rejected store "33 labels, pushed" ~expect:[ "labels: more than 32" ] (push repo store c);
+  let long = Entry.stored ~author:ilias ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false (String.make (64 * 1024 + 1) 'x') in
+  let c = commit_on repo ~parent:(head store) [ (Layout.entries_dir target ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print long)) ] in
+  rejected store "a long entry, pushed" ~expect:[ "the entry: longer than 64 KiB" ] (push repo store c);
+  let c = commit_on repo ~parent:(head store) [ (Layout.artifacts_dir target ^ "/big", Some (String.make (10 * 1024 * 1024 + 1) 'x')) ] in
+  rejected store "a large artifact, pushed" ~expect:[ "the artifact: longer than 10 MiB" ] (push repo store c)
+
 let test_push_hook () =
   with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
   let _ = create store "aaaaaaaa" "A" in
@@ -572,6 +603,7 @@ let () =
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
           Alcotest.test_case "a question's identity" `Quick test_waiting_entry;
+          Alcotest.test_case "sizes" `Quick test_sizes;
           Alcotest.test_case "leaving: the owner changed as by assign" `Quick test_leave_reassignment;
           Alcotest.test_case "one operation, one revision" `Quick test_one_revision;
           Alcotest.test_case "hook installation" `Quick test_hook_install;

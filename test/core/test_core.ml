@@ -921,6 +921,29 @@ let test_random_ops () =
      cancelled task); make sure enough of them went through. *)
   if !total < 4000 then Alcotest.failf "too few accepted operations: %d" !total
 
+(* How much one write may hold (hyvyfy85): checked against what changes,
+   so that a task already over a limit still takes other edits. *)
+let test_sizes () =
+  let mk ?(labels = []) ?(fields = []) ?(description = "d") i =
+    Task.make ~id:(id i) ~title:"t" ~description ~owner:ilias ~created_at:now ~created_by:ilias
+      ~labels:(Task.String_set.of_list labels) ~fields:(Task.String_map.of_seq (List.to_seq fields)) ()
+  in
+  let many n = List.init n (Printf.sprintf "l%d") in
+  let check name expected got = Alcotest.(check (list string)) name expected got in
+  check "a new task within the limits" [] (Sizes.task_changes ~before:None (mk "a"));
+  check "33 labels" [ "labels: more than 32" ] (Sizes.task_changes ~before:None (mk ~labels:(many 33) "a"));
+  check "a long description" [ "description: longer than 64 KiB" ]
+    (Sizes.task_changes ~before:None (mk ~description:(String.make (64 * 1024 + 1) 'x') "a"));
+  check "a long field" [ "field \"k\": longer than 4 KiB" ] (Sizes.task_changes ~before:None (mk ~fields:[ ("k", String.make 4097 'x') ] "a"));
+  let old = mk ~labels:(many 40) "a" in
+  check "over before, unchanged: other edits taken" [] (Sizes.task_changes ~before:(Some old) { old with title = "new" });
+  check "over before, changed: refused" [ "labels: more than 32" ]
+    (Sizes.task_changes ~before:(Some old) { old with labels = Task.String_set.of_list (many 41) });
+  Alcotest.(check bool) "an artifact of 10 MiB" true (Sizes.artifact (String.make (10 * 1024 * 1024) 'x') = Ok ());
+  Alcotest.(check bool) "one byte more" true (Result.is_error (Sizes.artifact (String.make (10 * 1024 * 1024 + 1) 'x')));
+  Alcotest.(check bool) "an entry over 64 KiB" true
+    (Result.is_error (Entry.make ~author:ilias ~at:now ~kind:Note (String.make (64 * 1024 + 1) 'x')))
+
 (* Untrusted text, made safe to show (n230e9a9): each class escaped,
    ordinary text kept, invalid bytes shown. *)
 let test_shown () =
@@ -986,7 +1009,8 @@ let () =
           Alcotest.test_case "close and edit" `Quick test_events_close_edit;
           Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "mentions" `Quick test_mentions;
-          Alcotest.test_case "untrusted text, shown" `Quick test_shown ] );
+          Alcotest.test_case "untrusted text, shown" `Quick test_shown;
+          Alcotest.test_case "sizes" `Quick test_sizes ] );
       ( "properties",
         [ Alcotest.test_case "cycle check = brute force" `Quick test_cycle_property;
           Alcotest.test_case "random operations" `Quick test_random_ops ] );

@@ -22,6 +22,9 @@ type t = private {
           server, from the host's marked write *)
 }
 
+(** An entry's body, at most (hyvyfy85, SPEC §10.4 Bounds): 64 KiB. *)
+val max_body : int
+
 (** A new entry: its body normalized ({!Text.normalize_body}), non-empty,
     valid UTF-8, its choices too and well-formed ({!check_choices}): the
     one way the server and its tools build one (84jyqfmf §3.2). *)
