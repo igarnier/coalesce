@@ -351,23 +351,27 @@ let run_session t s =
     let on_id id = Host_state.set t.state s.task (Option.map (fun a -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (* The agent gone (not an error it answered): what this turn was to
        deliver is held, not acknowledged, and handled again later. *)
-    let gone = ref false in
-    (match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
-    | stop -> t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop)
-    | exception (Acp.Rpc_error { message; _ } as e) ->
-        gone := Acp.is_gone e;
-        t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message)
-    | exception (Eio.Cancel.Cancelled _ as e) ->
-        ignore (Sessions.end_turn s);
-        raise e
-    | exception e -> t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e)));
+    (* How the turn went: the agent ended it (its stop reason), the prompt
+       failed (an error it answered), or the agent went. *)
+    let outcome =
+      match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
+      | stop ->
+          t.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) stop);
+          `Ended
+      | exception (Acp.Rpc_error { message; _ } as e) ->
+          t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) message);
+          if Acp.is_gone e then `Gone else `Failed
+      | exception (Eio.Cancel.Cancelled _ as e) ->
+          ignore (Sessions.end_turn s);
+          raise e
+      | exception e ->
+          t.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e));
+          `Failed
+    in
     (* The turn over: what it delivered is acknowledged at once (held if
        the agent went), before the steps after it, whose failure must not
        deliver it again. *)
-    if !gone then List.iter (hold t) acks
-    else begin
-      ack t acks;
-    end;
+    (match outcome with `Gone -> List.iter (hold t) acks | `Ended | `Failed -> ack t acks);
     (* Out of its turn only once that is recorded: an exception before
        (the acknowledgement itself) finds them in the turn, held. *)
     ignore (Sessions.end_turn s);
@@ -388,9 +392,16 @@ let run_session t s =
               end
               else false
           (* A visit: done once what it owes is given (or no longer asked);
-             else one more prompt, then ended (the bound). *)
+             else, after a turn the agent ended, one more prompt, then ended
+             (the bound). A turn that failed, or whose agent went, is not
+             the agent's: nothing is counted. Failed, the visit ends, and
+             the follow loop starts it again; gone, it ends with its link. *)
           | Review | Answer -> (
-              match Visits.owed ~me:t.me.handle s.kind v with None -> true | Some o -> unfinished_visit t s o))
+              match (Visits.owed ~me:t.me.handle s.kind v, outcome) with
+              | None, _ -> true
+              | Some o, `Ended -> unfinished_visit t s o
+              | Some _, `Failed -> true
+              | Some _, `Gone -> false))
     in
     if finished || List.exists (fun i -> i.close) items then begin
       forget_session t s;

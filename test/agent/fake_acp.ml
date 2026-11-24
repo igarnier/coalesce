@@ -41,6 +41,14 @@ let model_option sid =
     ]
 
 let respond id result = send (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("result", result) ])
+
+let respond_error id message =
+  send (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("error", `Assoc [ ("code", `Int (-32603)); ("message", `String message) ]) ])
+
+(* FAKE_ACP_FAIL_REVIEWS=n: the first n review prompts fail (an error
+   answered, the agent still there). *)
+let failed_reviews = ref 0
+let failing = ref false
 let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
 let str = function Some (`String s) -> s | _ -> ""
 
@@ -310,8 +318,16 @@ let () =
               at 0
             in
             let id = String.sub text i 8 in
-            log "reviewing %s" id;
-            tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String "approve"); ("body", `String "Looks right.") ])
+            let fails = Option.value ~default:0 (Option.bind (Sys.getenv_opt "FAKE_ACP_FAIL_REVIEWS") int_of_string_opt) in
+            if !failed_reviews < fails then begin
+              incr failed_reviews;
+              log "review prompt failed";
+              failing := true
+            end
+            else begin
+              log "reviewing %s" id;
+              tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String "approve"); ("body", `String "Looks right.") ])
+            end
           end
           else if contains text "asked you a question" || contains text "still waits on you" then begin
             (* An answer visit (7rda5b1p): it answers with a message, or,
@@ -391,7 +407,11 @@ let () =
                 log "lingered"
             | None -> ()
           end;
-          respond id (`Assoc [ ("stopReason", `String "end_turn") ])
+          if !failing then begin
+            failing := false;
+            respond_error id "internal error"
+          end
+          else respond id (`Assoc [ ("stopReason", `String "end_turn") ])
       | "session/set_config_option" ->
           let sid = str (member "sessionId" params) in
           let v = str (member "value" params) in
