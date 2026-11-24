@@ -193,7 +193,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   let on_update ~conn ~session = function
     | Acp.Message_chunk s -> (
         match Sessions.find_sid sessions ~conn ~sid:session with
-        | Some s' -> Buffer.add_string s'.transcript s
+        | Some s' -> Sessions.add_transcript s' s
         | None -> ())
     | Acp.Other _ -> ()
   in

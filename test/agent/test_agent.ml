@@ -2026,7 +2026,16 @@ let test_one_session () =
     (match S.add reg (session "s2") with () -> false | exception S.Already_registered id -> Id.equal id task);
   Alcotest.(check bool) "the first still registered" true (match S.find reg task with Some s -> s == first | None -> false);
   Alcotest.(check bool) "the second not findable" true (S.find_sid reg ~conn:"c" ~sid:"s2" = None);
-  Alcotest.(check bool) "the same one again is no error" true (match S.add reg first with () -> true | exception _ -> false)
+  Alcotest.(check bool) "the same one again is no error" true (match S.add reg first with () -> true | exception _ -> false);
+  (* Its transcript in memory (hyvyfy85): an agent that talks without end
+     leaves at most twice what is saved, cut at a character, marked. *)
+  let chunk = String.concat "" (List.init 1000 (fun _ -> "é")) in
+  for _ = 1 to 2000 do S.add_transcript first chunk done;
+  let kept = Buffer.contents first.transcript in
+  Alcotest.(check bool) "bounded" true (String.length kept <= 2 * S.max_transcript);
+  Alcotest.(check bool) "marked as cut" true (String.starts_with ~prefix:"…\n" kept);
+  Alcotest.(check bool) "valid UTF-8" true (Coalesce_core.Text.is_valid_utf8 kept);
+  Alcotest.(check bool) "ends with what was said last" true (String.ends_with ~suffix:chunk kept)
 
 (* A visit's bounds (Visits): one more prompt, then given up; a question
    gets at most max_starts answer visits; given up, none. *)

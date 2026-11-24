@@ -128,6 +128,24 @@ let resolve_permission s answer =
   | None, _ -> false
 
 let clear_permission s = s.pending <- None
+
+let max_transcript = 256 * 1024
+
+(* What the agent says grows the transcript without end; only its last
+   [max_transcript] is ever saved, so no more is kept (hyvyfy85): trimmed
+   once it doubles, marked as cut. *)
+let add_transcript s text =
+  Buffer.add_string s.transcript text;
+  let n = Buffer.length s.transcript in
+  if n > 2 * max_transcript then begin
+    (* From a character's start (not inside a UTF-8 sequence). *)
+    let rec start i = if i < n && Char.code (Buffer.nth s.transcript i) land 0xC0 = 0x80 then start (i + 1) else i in
+    let from = start (n - max_transcript + 4) in
+    let keep = Buffer.sub s.transcript from (n - from) in
+    Buffer.clear s.transcript;
+    Buffer.add_string s.transcript "…\n";
+    Buffer.add_string s.transcript keep
+  end
 let awaiting_permission s = Option.is_some s.pending
 
 exception Already_registered of Id.t

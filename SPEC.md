@@ -1378,8 +1378,8 @@ instruction to work on it; questions and answers go through the board
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once |
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) |
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB |
-  | `session/update` notifications | host | none yet (not requests: not counted above) |
-  | The session's transcript, in memory | host | none yet (saved: its last 256 KiB) |
+  | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |
+  | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB |
   | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question |
   | Writes through the tools | board | none yet |
   | Artifact size | board | 1 MiB through the tools; the server: none below a request (64 MiB) |

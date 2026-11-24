@@ -130,6 +130,15 @@ val resolve_permission : session -> reply option -> bool
 (** No longer waiting (answered otherwise, or not asked after all). *)
 val clear_permission : session -> unit
 
+(** {1 Its transcript} *)
+
+(** What of a transcript is kept and saved, at most (its end). *)
+val max_transcript : int
+
+(** Append to the session's transcript; it keeps at most twice
+    {!max_transcript}, cut from the start (marked "…"). *)
+val add_transcript : session -> string -> unit
+
 val awaiting_permission : session -> bool
 
 (** {1 The registry} *)
