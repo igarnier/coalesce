@@ -3,54 +3,10 @@
    binary messages, fragmentation, ping/pong and close; no extensions.
    cohttp-eio has no WebSocket support. *)
 
-(* ---------- SHA-1 (RFC 3174), for the handshake's accept key ---------- *)
+(* ---------- The handshake's accept key (RFC 6455 §4.2.2) ---------- *)
 
-let sha1 (s : string) =
-  let ( +% ) a b = Int32.add a b in
-  let rotl x n = Int32.logor (Int32.shift_left x n) (Int32.shift_right_logical x (32 - n)) in
-  let h = [| 0x67452301l; 0xEFCDAB89l; 0x98BADCFEl; 0x10325476l; 0xC3D2E1F0l |] in
-  let len = String.length s in
-  let padded = ((len + 8) / 64 + 1) * 64 in
-  let b = Bytes.make padded '\000' in
-  Bytes.blit_string s 0 b 0 len;
-  Bytes.set b len '\x80';
-  Bytes.set_int64_be b (padded - 8) (Int64.mul (Int64.of_int len) 8L);
-  let w = Array.make 80 0l in
-  for chunk = 0 to (padded / 64) - 1 do
-    for i = 0 to 15 do
-      w.(i) <- Bytes.get_int32_be b ((chunk * 64) + (i * 4))
-    done;
-    for i = 16 to 79 do
-      w.(i) <- rotl (Int32.logxor (Int32.logxor w.(i - 3) w.(i - 8)) (Int32.logxor w.(i - 14) w.(i - 16))) 1
-    done;
-    let a = ref h.(0) and b' = ref h.(1) and c = ref h.(2) and d = ref h.(3) and e = ref h.(4) in
-    for i = 0 to 79 do
-      let f, k =
-        if i < 20 then (Int32.logor (Int32.logand !b' !c) (Int32.logand (Int32.lognot !b') !d), 0x5A827999l)
-        else if i < 40 then (Int32.logxor !b' (Int32.logxor !c !d), 0x6ED9EBA1l)
-        else if i < 60 then
-          ( Int32.logor (Int32.logor (Int32.logand !b' !c) (Int32.logand !b' !d)) (Int32.logand !c !d),
-            0x8F1BBCDCl )
-        else (Int32.logxor !b' (Int32.logxor !c !d), 0xCA62C1D6l)
-      in
-      let temp = rotl !a 5 +% f +% !e +% k +% w.(i) in
-      e := !d;
-      d := !c;
-      c := rotl !b' 30;
-      b' := !a;
-      a := temp
-    done;
-    h.(0) <- h.(0) +% !a;
-    h.(1) <- h.(1) +% !b';
-    h.(2) <- h.(2) +% !c;
-    h.(3) <- h.(3) +% !d;
-    h.(4) <- h.(4) +% !e
-  done;
-  let out = Bytes.create 20 in
-  Array.iteri (fun i x -> Bytes.set_int32_be out (i * 4) x) h;
-  Bytes.to_string out
-
-let accept_key key = Base64.encode_string (sha1 (key ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+let accept_key key =
+  Base64.encode_string Digestif.SHA1.(to_raw_string (digest_string (key ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
 
 (* ---------- Connections ---------- *)
 

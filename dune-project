@@ -38,6 +38,8 @@
   (dune-configurator :build)
   (base64
    (>= 3.5))
+  (digestif
+   (>= 1.2))
   (tls
    (>= 2.0))
   (tls-eio
