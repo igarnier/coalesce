@@ -12,7 +12,12 @@ open V1
 (** What a visit owes: this round's verdict; or a reply to this question
     (by its [since]), asked by [asker]. *)
 type verdict = { task : Id.t; round : int }
-type reply = { task : Id.t; since : Timestamp.t; asker : Handle.t }
+type reply = {
+  task : Id.t;
+  since : Timestamp.t;
+  asker : Handle.t;
+  others_asked : bool;  (** others are asked too: the question is not only this principal's to answer *)
+}
 type owed = Verdict of verdict | Reply of reply
 
 (** This round's verdict, if [me] owes it on the task. *)

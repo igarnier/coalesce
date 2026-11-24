@@ -1730,6 +1730,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     kind's session ends, its sandbox goes, and the wanted one is made and
     seeded for what it is (asked before the round is pushed, then pushed:
     the answer visit, then the review).
+  - **When others are asked too** (the question mentions others, or went
+    to a project's admins), turning it back would take it from them: the
+    host posts a note instead, saying the agent cannot answer, and the
+    question stays waiting on the others (and on the agent, as the board
+    shows). Said once: the host does not post about it again.
   - **Without sandboxes**, the host does not answer in someone's
     checkout (its local agent has a shell there): notified, it turns the
     question back at once, by such a message.

@@ -2010,13 +2010,13 @@ let test_visits () =
   let module V = Coalesce_agent.Visits in
   let task = Id.of_string_exn "abcd1234" in
   let since = Timestamp.of_string_exn "2026-11-24T10:00:00Z" in
-  let reply = V.Reply { task; since; asker = ilias } and verdict = V.Verdict { task; round = 1 } in
+  let reply = V.Reply { task; since; asker = ilias; others_asked = false } and verdict = V.Verdict { task; round = 1 } in
   let t = V.create () in
   Alcotest.(check bool) "may start" true (V.may_start t reply);
   for _ = 1 to V.max_starts do V.started t reply done;
   Alcotest.(check bool) "visited enough" false (V.may_start t reply);
   Alcotest.(check bool) "another question: its own count" true
-    (V.may_start t (V.Reply { task; since = Timestamp.of_string_exn "2026-11-24T11:00:00Z"; asker = ilias }));
+    (V.may_start t (V.Reply { task; since = Timestamp.of_string_exn "2026-11-24T11:00:00Z"; asker = ilias; others_asked = false }));
   Alcotest.(check bool) "first turn unfinished: again" true (V.turn_ended t verdict = `Again);
   Alcotest.(check bool) "second: give up" true (V.turn_ended t verdict = `Give_up);
   Alcotest.(check bool) "not given up until said" true (V.may_start t verdict && not (V.given_up t verdict));
@@ -2047,6 +2047,29 @@ let test_host_answer_local () =
         (ok (C.entries admin "demo" (Entry.Task a))));
   Alcotest.(check bool) "no longer waiting on bob" true
     (match (task admin a).task.waiting with Some w -> not (Handle.Set.mem bob (Task.waiting_for w)) | None -> true);
+  Eio.Promise.resolve stopper ()
+
+(* A question put to a local host's agent and to someone else (Ilias on
+   7rda5b1p): the host does not take it from the others; a note says the
+   agent cannot answer, and the question stays waiting on them. *)
+let test_host_answer_local_others () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Human ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let config, _, _ = fake_host ~tmp () in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" in
+  ignore (ok (C.post admin "demo" (Entry.Task a) Question "@bob @carol which colour did you use last time?"));
+  let by_bob kind = List.filter (fun (e : Entry.t) -> Handle.equal e.author bob && e.kind = kind) (ok (C.entries admin "demo" (Entry.Task a))) in
+  eventually "a note from bob's host" (fun () ->
+      List.exists (fun (e : Entry.t) -> contains e.body "(The agent host of bob.)" && contains e.body "stays with the others") (by_bob Note));
+  let waiting_on h = match (task admin a).task.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false in
+  Alcotest.(check bool) "still waiting on carol" true (waiting_on carol);
+  Alcotest.(check int) "no message from bob (the turn not taken)" 0 (List.length (by_bob Message));
+  Alcotest.(check int) "said once" 1 (List.length (by_bob Note));
   Eio.Promise.resolve stopper ()
 
 (* The own-tool rule (Permissions.own_tool), case by case. *)
@@ -2920,6 +2943,7 @@ let () =
           Alcotest.test_case "a visit's bounds" `Quick test_visits;
           Alcotest.test_case "one session per task" `Quick test_one_session;
           Alcotest.test_case "asked on another's task, a local host" `Quick test_host_answer_local;
+          Alcotest.test_case "asked with others, a local host" `Quick test_host_answer_local_others;
           Alcotest.test_case "the host's texts" `Quick test_host_text;
           Alcotest.test_case "notification bookkeeping" `Quick test_delivery;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;

@@ -9,7 +9,12 @@ open Coalesce_api
 open V1
 
 type verdict = { task : Id.t; round : int }
-type reply = { task : Id.t; since : Timestamp.t; asker : Handle.t }
+type reply = {
+  task : Id.t;
+  since : Timestamp.t;
+  asker : Handle.t;
+  others_asked : bool;  (** others are asked too: the question is not only this principal's to answer *)
+}
 type owed = Verdict of verdict | Reply of reply
 
 let verdict_owed ~me (v : Task_view.t) =
@@ -17,7 +22,9 @@ let verdict_owed ~me (v : Task_view.t) =
 
 let reply_owed ~me (v : Task_view.t) : reply option =
   match v.task.waiting with
-  | Some w when Owed.asked ~me v -> Some { task = v.task.id; since = w.since; asker = w.by }
+  | Some w when Owed.asked ~me v ->
+      let others_asked = Handle.Set.exists (fun h -> not (Handle.equal h me)) (Task.waiting_for w) in
+      Some { task = v.task.id; since = w.since; asker = w.by; others_asked }
   | _ -> None
 
 let owed ~me (kind : Sessions.kind) v =

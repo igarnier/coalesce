@@ -32,17 +32,25 @@ let say_given_up ?(local = false) t (o : Visits.owed) =
   else
   let posted =
     match o with
-    | Reply { task; asker; _ } ->
+    | Reply { task; asker; others_asked; _ } ->
         let why =
           (* [local]: a host without sandboxes, which does not answer in
              someone's checkout. *)
           if local then "answers questions on others' tasks only in a sandbox, which this host does not run"
           else "could not answer this question"
         in
-        Host_ctx.errors t.base "turn the question back"
-          (C.post t.base.client t.base.project (Entry.Task task) Message
-             (Printf.sprintf "(The agent host of %s, speaking for it.) %s %s: the question is back with you, @%s." me me why
-                (Handle.to_string asker)))
+        if others_asked then
+          (* Others are asked too (Ilias on 7rda5b1p): a note, which leaves
+             the question waiting on them (a message from one asked would
+             pass the turn back to the asker, taking it from them). *)
+          Host_ctx.errors t.base "note"
+            (C.post t.base.client t.base.project (Entry.Task task) Note
+               (Printf.sprintf "(The agent host of %s.) %s %s; the question stays with the others it was asked of." me me why))
+        else
+          Host_ctx.errors t.base "turn the question back"
+            (C.post t.base.client t.base.project (Entry.Task task) Message
+               (Printf.sprintf "(The agent host of %s, speaking for it.) %s %s: the question is back with you, @%s." me me why
+                  (Handle.to_string asker)))
     | Verdict { task; _ } ->
         Host_ctx.errors t.base "note"
           (C.post t.base.client t.base.project (Entry.Task task) Note

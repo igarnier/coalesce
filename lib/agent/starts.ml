@@ -149,13 +149,16 @@ let start_answer_session t task ~acks =
       | Some ({ since; asker; _ } as r) ->
           let o = Visits.Reply r in
           let id = Id.to_string task and me = Handle.to_string t.base.me in
+          (* Others asked too, and already said that this agent cannot
+             answer (a note, the question left with them): nothing more. *)
+          if r.others_asked && Visit_end.given_up t.visit_end o then Runner.ack t.runner acks
           (* Turned back, no visit: visited enough; no sandbox here; its
              verdict given up (a review owed, none to run this round); or
-             this reply given up yet still waiting on it, which can only be
-             a newer question asked in the same second (a question is known
-             by its time, to the second; turning one back passes the turn):
-             never ignored. *)
-          if
+             this reply given up yet still waiting on it, which (the agent
+             alone asked) can only be a newer question asked in the same
+             second (a question is known by its time, to the second;
+             turning one back passes the turn): never ignored. *)
+          else if
             Visit_end.given_up t.visit_end o
             || (not (Visit_end.may_start t.visit_end o))
             || (not (t.agents ()).answers)
