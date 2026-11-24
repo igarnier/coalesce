@@ -1510,7 +1510,10 @@ instruction to work on it; questions and answers go through the board
   - A host that loses its lease (it lapsed, and another host took it)
     stops.
   - SIGINT and SIGTERM stop the host cleanly, releasing its lease.
-- **Not yet:** scoped tokens.
+- **An agent's token may be restricted** to its projects, or capped at a
+  role (§1.2, wq8n4gkc): what the host does needs only the server-level
+  routes a restricted token keeps (`whoami`, its own lease and profile,
+  the principals, the presence, its inbox and live stream).
 - **Text to the agent** (n230e9a9): whatever comes from the board, or from
   outside coalesce, reaches an agent through `Shown` (as the CLI's output,
   §10.1): one-line values escaped, bodies framed (each line prefixed with
