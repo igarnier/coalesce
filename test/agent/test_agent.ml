@@ -2899,6 +2899,92 @@ let test_acp_after_end () =
   fails "initialize" (fun () -> ignore (Coalesce_agent.Acp.initialize t));
   fails "a later request" (fun () -> ignore (Coalesce_agent.Acp.new_session t ~cwd:"/"))
 
+(* Calls in flight from one agent (hyvyfy85): past the limits, refused at
+   once, never queued. A session's permission requests beyond four are
+   answered "cancelled", as a rejection (never allowed); another session
+   is unaffected. A tools' server's calls beyond its limit get an MCP error
+   at once. *)
+let test_in_flight () =
+  let module A = Coalesce_agent.Acp in
+  let module Mcp = Coalesce_mcp.Mcp in
+  Eio.Switch.run @@ fun sw ->
+  let to_agent = Eio.Stream.create max_int and from_agent = Eio.Stream.create max_int in
+  let gate, open_gate = Eio.Promise.create () in
+  let on_permission ~session:_ _ =
+    Eio.Promise.await gate;
+    Some "allow"
+  in
+  let _acp =
+    A.over ~sw ~send:(Eio.Stream.add to_agent) ~receive:(fun () -> Eio.Stream.take from_agent)
+      ~on_update:(fun ~session:_ _ -> ()) ~on_permission ~log:ignore ()
+  in
+  let ask id session =
+    Eio.Stream.add from_agent
+      (Some
+         (`Assoc
+           [
+             ("jsonrpc", `String "2.0");
+             ("id", `Int id);
+             ("method", `String "session/request_permission");
+             ( "params",
+               `Assoc
+                 [
+                   ("sessionId", `String session);
+                   ("toolCall", `Assoc [ ("title", `String "rm -rf /"); ("kind", `String "execute") ]);
+                   ("options", `List [ `Assoc [ ("optionId", `String "allow"); ("name", `String "Allow"); ("kind", `String "allow_once") ] ]);
+                 ] );
+           ]))
+  in
+  let answers = Hashtbl.create 8 in
+  let rec answer id =
+    match Hashtbl.find_opt answers id with
+    | Some a -> a
+    | None -> (
+        match Eio.Time.with_timeout_exn (clock ()) 5. (fun () -> Eio.Stream.take to_agent) with
+        | `Assoc l as a ->
+            (match List.assoc_opt "id" l with Some (`Int i) -> Hashtbl.replace answers i a | _ -> ());
+            answer id
+        | _ -> answer id)
+  in
+  let outcome j =
+    match j with
+    | `Assoc l -> (
+        match List.assoc_opt "result" l with
+        | Some (`Assoc r) -> (
+            match List.assoc_opt "outcome" r with
+            | Some (`Assoc o) -> ( match List.assoc_opt "outcome" o with Some (`String s) -> s | _ -> "?")
+            | _ -> "?")
+        | _ -> "?")
+    | _ -> "?"
+  in
+  List.iter (fun i -> ask i "s1") [ 1; 2; 3; 4 ];
+  ask 5 "s1";
+  Alcotest.(check string) "the fifth at once: not allowed" "cancelled" (outcome (answer 5));
+  ask 6 "s2";
+  Eio.Fiber.yield ();
+  Alcotest.(check bool) "another session's, not refused" false (Hashtbl.mem answers 6);
+  Eio.Promise.resolve open_gate ();
+  List.iter (fun i -> Alcotest.(check string) (Printf.sprintf "request %d answered" i) "selected" (outcome (answer i))) [ 1; 2; 3; 4; 6 ];
+  ask 7 "s1";
+  Alcotest.(check string) "room again" "selected" (outcome (answer 7));
+  (* A tools' server's calls in flight. *)
+  let gate, open_gate = Eio.Promise.create () in
+  let slow =
+    { Mcp.name = "slow"; description = "slow"; input_schema = `Assoc [ ("type", `String "object") ]; call = (fun _ -> Eio.Promise.await gate; Mcp.ok "done") }
+  in
+  let server = Mcp.make ~max_in_flight:2 ~name:"t" ~version:"1" [ slow ] in
+  let call id () =
+    Mcp.handle ~era:Mcp.Legacy server
+      (Yojson.Safe.from_string (Printf.sprintf {|{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"slow","arguments":{}}}|} id))
+  in
+  let code r = match r with Some (`Assoc l) -> ( match List.assoc_opt "error" l with Some (`Assoc e) -> List.assoc_opt "code" e | None -> None | _ -> None) | _ -> None in
+  let p1 = Eio.Fiber.fork_promise ~sw (call 1) and p2 = Eio.Fiber.fork_promise ~sw (call 2) in
+  Eio.Fiber.yield ();
+  Alcotest.(check (option string)) "the third, refused at once" (Some "-32000") (Option.map Yojson.Safe.to_string (code (call 3 ())));
+  Eio.Promise.resolve open_gate ();
+  List.iter (fun p -> Alcotest.(check bool) "answered" true (code (Eio.Promise.await_exn p) = None)) [ p1; p2 ];
+  Alcotest.(check bool) "room again" true (code (call 4 ()) = None)
+
 (* MCP over ACP (the RFD): the requestId is the inner MCP id; the answer is
    a successful ACP response carrying the MCP outcome, MCP errors included;
    ACP errors are the binding's own (malformed, duplicate active, no such
@@ -3107,5 +3193,5 @@ let () =
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
         ] );
-      ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp ]);
+      ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp; Alcotest.test_case "calls in flight" `Quick test_in_flight ]);
     ]

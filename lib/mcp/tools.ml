@@ -751,4 +751,5 @@ let instructions cfg =
     (C.task_url cfg.client cfg.project example |> fun u -> String.sub u 0 (String.length u - 8) ^ "<id>")
     (link cfg example)
 
-let server ?(name = "coalesce") ?mode cfg = Mcp.make ~instructions:(instructions cfg) ~name ~version:"1" (tools ?mode cfg)
+let server ?(name = "coalesce") ?mode ?max_in_flight cfg =
+  Mcp.make ~instructions:(instructions cfg) ?max_in_flight ~name ~version:"1" (tools ?mode cfg)

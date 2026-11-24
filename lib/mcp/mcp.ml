@@ -26,9 +26,14 @@ type t = {
       (** for the client to give its model: how to use these tools (MCP's
           server instructions, in [initialize] and [server/discover]) *)
   tools : tool list;
+  max_in_flight : int option;
+      (** calls handled at once at most; past it, a call is refused with an
+          error at once (hyvyfy85: an agent flooding its tools' server) *)
+  in_flight : int ref;
 }
 
-let make ?instructions ~name ~version tools = { name; version; instructions; tools }
+let make ?instructions ?max_in_flight ~name ~version tools =
+  { name; version; instructions; tools; max_in_flight; in_flight = ref 0 }
 
 let instructions_field t = match t.instructions with Some i -> [ ("instructions", `String i) ] | None -> []
 
@@ -159,7 +164,11 @@ let handle ?(era = Dual) t (msg : json) : json option =
   let params = match member "params" msg with Some (`Assoc _ as p) -> p | _ -> `Assoc [] in
   match (id, member "method" msg) with
   | None, _ -> None (* notifications: initialized, cancelled, ... *)
+  | Some id, Some (`String _) when Option.fold ~none:false ~some:(fun m -> !(t.in_flight) >= m) t.max_in_flight ->
+      Some (error_response id (-32000) "too many calls in flight on this server: wait for one to finish")
   | Some id, Some (`String meth) -> (
+      incr t.in_flight;
+      Fun.protect ~finally:(fun () -> decr t.in_flight) @@ fun () ->
       match era with
       | Legacy -> Some (handle_legacy t id meth params)
       | Modern -> Some (handle_modern t ~era id meth params)

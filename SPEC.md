@@ -1367,6 +1367,25 @@ instruction to work on it; questions and answers go through the board
     stops.
   - SIGINT and SIGTERM stop the host cleanly, releasing its lease.
 - **Not yet:** scoped tokens.
+- **Bounds** (hyvyfy85): what one agent can grow, in the host and on the
+  board, and its bound. An agent that reaches the server only through its
+  host's tools (in a sandbox) meets all of them; one holding its
+  principal's token (a local agent) meets only the server's.
+
+  | Input | Where | Bound |
+  |---|---|---|
+  | Permission requests in flight | host (ACP), per session | 4; past it, answered `cancelled` at once (not allowed) |
+  | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once |
+  | Messages from the relay, queued | host | none yet |
+  | One message on the wire | host (WebSocket, ACP stdio) | 64 MiB |
+  | `session/update` notifications | host | none yet (not requests: not counted above) |
+  | The session's transcript, in memory | host | none yet (saved: its last 256 KiB) |
+  | Review sessions started per round | host | none yet (answers: 3 per question) |
+  | Writes through the tools | board | none yet |
+  | Artifact size | board | 1 MiB through the tools; the server: none below a request (64 MiB) |
+  | Entry body, description, acceptance | board | none below a request (64 MiB) |
+  | Title | board | 200 characters |
+  | A question's choices | board | 10, of at most 100 bytes each |
 
 #### Sandboxes
 

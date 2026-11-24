@@ -40,6 +40,10 @@ let kind_of t task : Sessions.kind =
 
 (* The MCP server through which the session of [task] uses coalesce: the
    toolset scoped to [task], its kind's. *)
+(* Calls an agent may have in flight on its session's tools at once
+   (hyvyfy85); past it, refused with an error, at once. *)
+let max_tool_calls = 8
+
 let toolset ~kind t task =
   let module Tools = Coalesce_mcp.Tools in
   let log = t.ctx.base.log in
@@ -50,7 +54,7 @@ let toolset ~kind t task =
         log (Printf.sprintf "%s: the agent %s" (Id.to_string task) (if approve then "approved it" else "requested changes"));
         t.ctx.verdict_given task ~approve body
   in
-  Tools.server ~mode:(Sessions.mode_of_kind kind) { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; on_event }
+  Tools.server ~mode:(Sessions.mode_of_kind kind) ~max_in_flight:max_tool_calls { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; on_event }
 
 (* Over ACP, under the fixed serverId coalesce:<task>, registered before
    the agent is even reached: a relay replays the agent's unanswered tool

@@ -49,6 +49,7 @@ type t = {
   on_update : session:string -> update -> unit;
   on_permission : session:string -> permission -> string option;
   mcp_active : (string, unit) Hashtbl.t;  (** active (serverId, requestId) *)
+  permissions_in_flight : (string, int) Hashtbl.t;  (** by session: its permission requests not yet answered *)
   on_stale : (json -> json -> unit) option;
       (** a response to a request that is not this client's (its id, the
           message): an earlier host's, on an attach channel *)
@@ -138,6 +139,11 @@ let handle_update t params =
       | kind -> t.on_update ~session (Other kind))
   | None -> ()
 
+(* Permission requests one session may have waiting at once (hyvyfy85):
+   the host asks them one at a time anyway (Sessions.permission_lock); past
+   this, refused as not allowed. *)
+let max_permissions_in_flight = 4
+
 let handle_permission t id params =
   let session = str (member "sessionId" params) in
   let title =
@@ -217,7 +223,25 @@ let dispatch t ~sw (j : json) =
       | Some id, Some (`String "session/request_permission") ->
           (* It may wait on a human: answer in its own fiber, so that the
              stream keeps flowing meanwhile. *)
-          Eio.Fiber.fork ~sw (fun () -> handle_permission t id (Option.value (member "params" j) ~default:`Null))
+          let params = Option.value (member "params" j) ~default:`Null in
+          let session = str (member "sessionId" params) in
+          let n = Option.value ~default:0 (Hashtbl.find_opt t.permissions_in_flight session) in
+          if n >= max_permissions_in_flight then begin
+            (* Too many at once from one session (hyvyfy85): not allowed,
+               answered at once as a rejection is (cancelled). *)
+            t.log (Printf.sprintf "session %s: too many permission requests in flight: refused" session);
+            respond t id (`Assoc [ ("outcome", `Assoc [ ("outcome", `String "cancelled") ]) ])
+          end
+          else begin
+            Hashtbl.replace t.permissions_in_flight session (n + 1);
+            Eio.Fiber.fork ~sw (fun () ->
+                Fun.protect
+                  ~finally:(fun () ->
+                    match Hashtbl.find_opt t.permissions_in_flight session with
+                    | Some 1 | None -> Hashtbl.remove t.permissions_in_flight session
+                    | Some k -> Hashtbl.replace t.permissions_in_flight session (k - 1))
+                  (fun () -> handle_permission t id params))
+          end
       | id, Some (`String "mcp/message") ->
           (* MCP over ACP (RFD "MCP over ACP"): the agent calls a server the
              client declared with type "acp". It may block on the board:
@@ -260,6 +284,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
       on_permission;
       on_mcp;
       mcp_active = Hashtbl.create 8;
+      permissions_in_flight = Hashtbl.create 8;
       on_stale;
       log;
       ended = None;
