@@ -77,8 +77,8 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
   in
   let initial = hello :: List.map (fun n -> Live.Notification n) unread in
   let first = ref (Some (String.concat "" (List.map encode initial))) in
-  hub.streams <- hub.streams + 1;
-  on_close (fun () -> hub.streams <- hub.streams - 1);
+  Live_hub.stream_opened hub;
+  on_close (fun () -> Live_hub.stream_closed hub);
   let now () = Eio.Time.now clock in
   let deadline = ref (now () +. keepalive) in
   let sent s =

@@ -496,10 +496,10 @@ let test_live_events () =
       Eio.Time.sleep (Eio.Stdenv.clock (env ())) 0.7;
       ignore (ok (C.post bob_c "demo" (Entry.Task a) Message "@ilias look"));
       Alcotest.(check (list string)) "own message" [ Id.to_string a ] (List.map Id.to_string (revision next).tasks);
-      Alcotest.(check int) "one stream" 1 app.live.streams);
+      Alcotest.(check int) "one stream" 1 (Coalesce_server.Live_hub.streams app.live));
   (* The client closed the connection: the server notices at a keep-alive. *)
   let rec gone n =
-    if app.live.streams > 0 then
+    if Coalesce_server.Live_hub.streams app.live > 0 then
       if n = 0 then Alcotest.fail "the stream was not released"
       else begin
         Eio.Time.sleep (Eio.Stdenv.clock (env ())) 0.1;
@@ -1293,10 +1293,7 @@ let test_web_sessions () =
   let b, _, _ = web_login ~sw ~server "ilias" pw in
   status_is "fresh session" 200 (web ~sw ~server b "whoami");
   let app = Option.get !app_ref in
-  app.sessions.sessions <-
-    List.map
-      (fun (s : Sessions.session) -> { s with expires_at = Timestamp.of_string_exn "2026-01-01T00:00:00Z" })
-      app.sessions.sessions;
+  Sessions.expire_all app.sessions ~at:(Timestamp.of_string_exn "2026-01-01T00:00:00Z");
   status_is "expired session" 401 (web ~sw ~server b "whoami");
   (* Bearer tokens need no CSRF token, cookie or not. *)
   ignore (create admin "By token")

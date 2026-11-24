@@ -56,3 +56,8 @@ let revision_event ~project (r : Coalesce_store.Store.revision) =
       (Id.Set.empty, false) r.paths
   in
   Revision { project; revision = r.commit; actor = r.actor; tasks = Id.Set.elements tasks; project_changed }
+
+(* Open streams, for monitoring and tests. *)
+let stream_opened t = t.streams <- t.streams + 1
+let stream_closed t = t.streams <- t.streams - 1
+let streams t = t.streams

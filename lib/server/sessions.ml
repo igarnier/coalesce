@@ -146,3 +146,7 @@ module Limiter = struct
 
   let succeeded (t : t) key = Hashtbl.remove t key
 end
+
+let ttl t = t.ttl
+
+let expire_all t ~at = t.sessions <- List.map (fun s -> { s with expires_at = at }) t.sessions

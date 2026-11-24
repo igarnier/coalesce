@@ -80,7 +80,7 @@ let handle t (req : request) =
       Option.iter (Sessions.remove t.sessions) (session_cookie req);
       let s, id = Sessions.create t.sessions p.handle in
       json ~status:201
-        ~headers:[ session_cookie_header t req ~value:id ~max_age:(int_of_float t.sessions.ttl) ]
+        ~headers:[ session_cookie_header t req ~value:id ~max_age:(int_of_float (Sessions.ttl t.sessions)) ]
         (session_body s id p)
   | `GET ->
       let id, s, p = current_session t req in
