@@ -478,9 +478,6 @@ let events c ~labels f =
   | exception (Eio.Io _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
   | exception (Unix.Unix_error _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
 
-(* ---------- Desired state ---------- *)
-
-type desired = Running | Suspended | Absent
 
 (* ---------- Code (abscind A3) ---------- *)
 

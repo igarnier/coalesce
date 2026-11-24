@@ -18,7 +18,7 @@ module C = Coalesce_client.Client
     in its own relay-mode sandbox on [control], reached over the attach
     transport; the host keeps the sandboxes too ([spec]). *)
 type sandboxes = {
-  control : Sandbox.control;
+  control : Control_plane.control;
   forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;
       (** pull requests (SPEC §10.4): the forge client for the project's
           repository (its URL), or why there is none *)
@@ -157,7 +157,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         | _ -> false)
     | _ -> false
   in
-  let first_offers = match config.sandboxes with Some sb -> Result.to_option (Sandbox.offers sb.control) | None -> None in
+  let first_offers = match config.sandboxes with Some sb -> Result.to_option (Control_plane.offers sb.control) | None -> None in
   (match C.lease ?offers:first_offers client me.handle ~holder ~host ~ttl:lease_ttl with
   | Ok () -> ()
   | Error (C.Api { status = 409; details; _ }) when gone_here details -> (
@@ -173,7 +173,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
      with each renewal: the server's profile editor lists them (§9.2). *)
   let offers () =
     match config.sandboxes with
-    | Some sb -> ( match Sandbox.offers sb.control with Ok o -> Some o | Error _ -> None)
+    | Some sb -> ( match Control_plane.offers sb.control with Ok o -> Some o | Error _ -> None)
     | None -> None
   in
   Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -377,7 +377,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         | None -> Id.Map.empty
       in
       (* The workstream root of a task (one sandbox per workstream). *)
-      let root_of task = Sandbox.root_of ~me:me.handle (views ()) task in
+      let root_of task = Sandbox_rules.root_of ~me:me.handle (views ()) task in
       (* A turn an earlier run left running in the workstream of [r] (its
          state file): the agent is in it, perhaps waiting for a permission,
          before this run has even attached. The reconciler keeps such a
@@ -429,7 +429,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
          older server gives none: nothing is ours, nothing is stopped or
          removed (the reconciler says so). *)
       let server_id = match C.server_id client with Ok id -> id | Error e -> failwith (Format.asprintf "the server's identity: %a" C.pp_error e) in
-      let sandboxes = Sandbox.of_task sb.control ~server:server_id ~project:config.project ~me:me.handle in
+      let sandboxes = Control_plane.of_task sb.control ~server:server_id ~project:config.project ~me:me.handle in
       (* The project's code (SPEC §10.4, Code): a mirror of its repository,
          and the sandboxes' copies of the base branch kept up to date. *)
       let mirrors = Filename.concat (Filename.dirname sb.state_file) "mirrors" in
@@ -526,7 +526,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
               (fun ~root ~conn ->
                 let vs = views () in
                 let members =
-                  root :: List.filter (fun st -> Id.equal (Sandbox.root_of ~me:me.handle vs st) root) (Runner.saved_tasks t.runner)
+                  root :: List.filter (fun st -> Id.equal (Sandbox_rules.root_of ~me:me.handle vs st) root) (Runner.saved_tasks t.runner)
                 in
                 List.iter
                   (fun st ->
@@ -569,7 +569,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                   Id.Map.exists
                     (fun id (v : Task_view.t) ->
                       Handle.equal v.task.owner me.handle
-                      && Id.equal (Sandbox.root_of ~me:me.handle vs id) root
+                      && Id.equal (Sandbox_rules.root_of ~me:me.handle vs id) root
                       && ((v.leaf && submitted v)
                          || (v.effective_status = Eff.Done && not (Task.String_map.mem Task.Host.export v.task.fields))))
                     vs
@@ -578,7 +578,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                   in_turn_here root
                 in
                 if left && not in_turn then export_root root)
-              (Sandbox.workstreams ~me:me.handle vs);
+              (Sandbox_rules.workstreams ~me:me.handle vs);
             (* Done roots of its whose work is not exported, their sandbox
                kept for it by the reconciler (0s9a39pm): exported from
                here, one listing of its sandboxes for all of them. (Done
@@ -593,25 +593,25 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 vs
             in
             if any_unexported && Option.is_some (get_code ()) then (
-              match Sandbox.list sb.control ~labels:(Sandbox.labels ~project:config.project ~me:me.handle ()) with
+              match Control_plane.list sb.control ~labels:(Control_plane.labels ~project:config.project ~me:me.handle ()) with
               | Ok records ->
-                  (* Only what this server may use (Sandbox.Owned). *)
+                  (* Only what this server may use (Control_plane.Owned). *)
                   let records =
-                    Sandbox.usable ~server:server_id
-                      ~own_key:(fun k -> Id.Map.exists (fun id _ -> List.mem k (Sandbox.task_keys ~project:config.project ~me:me.handle id)) vs)
+                    Control_plane.usable ~server:server_id
+                      ~own_key:(fun k -> Id.Map.exists (fun id _ -> List.mem k (Control_plane.task_keys ~project:config.project ~me:me.handle id)) vs)
                       records
                   in
-                  let open_roots = List.map fst (Sandbox.workstreams ~me:me.handle vs) in
+                  let open_roots = List.map fst (Sandbox_rules.workstreams ~me:me.handle vs) in
                   List.iter
-                    (fun (r : Sandbox.record) ->
-                      match Sandbox.task_of r with
+                    (fun (r : Control_plane.record) ->
+                      match Control_plane.task_of r with
                       (* The sandboxes the reconciler keeps for it, by the same
                          predicate: not an open workstream's (handled above). *)
                       | Some id
                         when r.state = "running"
-                             && (not (Sandbox.is_visit r))
+                             && (not (Control_plane.is_visit r))
                              && (not (List.exists (Id.equal id) open_roots))
-                             && Sandbox.unexported_under ~me:me.handle vs id ->
+                             && Sandbox_rules.unexported_under ~me:me.handle vs id ->
                           let in_turn =
                             in_turn_here id
                           in
@@ -625,7 +625,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
               (* It checks the bound before looking for a link: a review given
                  up starts no attach. *)
               (fun id -> if not (Sessions.mem t.sessions id) then Starts.start_review_session t.starts id ~acks:[])
-              (Sandbox.reviewing ~expects_push:(Push_expected.expects push) ~me:me.handle (views ()));
+              (Sandbox_rules.reviewing ~expects_push:(Push_expected.expects push) ~me:me.handle (views ()));
             (* Answers it owes without a session yet: the same, and also a
                question that outlived a review, which nothing notifies. (A
                local host has no such loop: it turns a question back when
@@ -634,7 +634,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                question it turns back needs none). *)
             List.iter
               (fun id -> if not (Sessions.mem t.sessions id) then Starts.start_answer_session t.starts id ~acks:[])
-              (Sandbox.answering ~review_runs:(Starts.review_runs t.starts) ~me:me.handle (views ()));
+              (Sandbox_rules.answering ~review_runs:(Starts.review_runs t.starts) ~me:me.handle (views ()));
             loop ()
           in
           forever log "the follow loop" loop);
@@ -662,7 +662,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       in
       log
         (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
-           (Handle.to_string me.handle) (Sandbox.base sb.control) epoch);
+           (Handle.to_string me.handle) (Control_plane.base sb.control) epoch);
       { agents; following = Some following }
   in
   Eio.Promise.resolve set_stack built;

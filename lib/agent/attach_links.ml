@@ -9,7 +9,7 @@ open Coalesce_api
 open V1
 
 type ctx = {
-  control : Sandbox.control;
+  control : Control_plane.control;
   connect : log:(string -> unit) -> Attach.config -> (Attach.t, Attach.ending) result;
       (** a channel to a sandbox's agent through its relay ({!Attach.connect}) *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
@@ -17,7 +17,7 @@ type ctx = {
   sw : Eio.Switch.t;
   epoch : int;  (** this run's: higher than any earlier one's *)
   me : Handle.t;
-  server : string option;  (** the server's identity: whose sandboxes are ours (Sandbox.Owned) *)
+  server : string option;  (** the server's identity: whose sandboxes are ours (Control_plane.Owned) *)
   project : string;
   views : unit -> Task_view.t Id.Map.t;
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
@@ -39,8 +39,8 @@ type ctx = {
 (* What a sandbox is for: sessions of one kind (Sessions.kind: its own
    work, a review, an answer), as its labels say. A task has at most one
    of each; one never stands in for another (Sandbox.pass). *)
-let purpose_of (r : Sandbox.record) : Sessions.kind =
-  if Sandbox.is_review r then Review else if Sandbox.is_answer r then Answer else Own
+let purpose_of (r : Control_plane.record) : Sessions.kind =
+  if Control_plane.is_review r then Review else if Control_plane.is_answer r then Answer else Own
 
 type t = {
   ctx : ctx;
@@ -52,9 +52,9 @@ let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4 }
 
 (* A task's sandboxes this server may use: its own, or made before the
    label under the task's keys; never another server's (bcne8w4x). *)
-let sandboxes ctx task = Sandbox.of_task ctx.control ~server:ctx.server ~project:ctx.project ~me:ctx.me task
+let sandboxes ctx task = Control_plane.of_task ctx.control ~server:ctx.server ~project:ctx.project ~me:ctx.me task
 
-let root_of ctx task = Sandbox.root_of ~me:ctx.me (ctx.views ()) task
+let root_of ctx task = Sandbox_rules.root_of ~me:ctx.me (ctx.views ()) task
 
 (* What the task's sandbox is for: its own work (a task of its own, or one
    it cannot see); for another's (a visit), what is owed there now (a
@@ -76,8 +76,8 @@ let purpose ctx task = purpose_in ~expects_push:ctx.expects_push ~me:ctx.me (ctx
 let should_run ctx task (purpose : Sessions.kind) =
   match purpose with
   | Own -> (
-      match List.assoc_opt task (Sandbox.workstreams ~me:ctx.me (ctx.views ())) with
-      | Some members -> Sandbox.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox.Running
+      match List.assoc_opt task (Sandbox_rules.workstreams ~me:ctx.me (ctx.views ())) with
+      | Some members -> Sandbox_rules.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox_rules.Running
       | None -> false)
   | Review | Answer -> true
 
@@ -85,7 +85,7 @@ let should_run ctx task (purpose : Sessions.kind) =
    a while for the reconciler to create it (a sandbox of another purpose
    for the task is not it). *)
 let running ctx task purpose =
-  let fits (r : Sandbox.record) = r.state = "running" && purpose_of r = purpose in
+  let fits (r : Control_plane.record) = r.state = "running" && purpose_of r = purpose in
   let rec wait n =
     match sandboxes ctx task with
     | Ok rs when List.exists fits rs -> List.find_opt fits rs
@@ -107,9 +107,9 @@ let seed ctx ~root id =
       let result =
         let ( let* ) = Result.bind in
         let* () = Code.fetch c in
-        let* state = Sandbox.git_status ctx.control id in
-        let upstream = Option.map (fun (g : Sandbox.git_state) -> g.upstream) state in
-        let import ~branch ?start file = Sandbox.import ctx.control ~fs:ctx.fs id ~branch ?start file in
+        let* state = Control_plane.git_status ctx.control id in
+        let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
+        let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
         let id = Id.to_string root and branch = "coalesce/" ^ Id.to_string root in
         match Id.Map.find_opt root (ctx.views ()) with
         (* A review: the reviewed branch, checked out to read. *)
@@ -143,7 +143,7 @@ let follow_main t =
       if l.alive then
         match sandboxes t.ctx root with
         | Ok rs -> (
-            match List.find_opt (fun (r : Sandbox.record) -> r.state = "running" && purpose_of r = purpose) rs with
+            match List.find_opt (fun (r : Control_plane.record) -> r.state = "running" && purpose_of r = purpose) rs with
             | Some r -> seed t.ctx ~root r.id
             | None -> ())
         | Error _ -> ())
@@ -154,7 +154,7 @@ let attach t task =
   match Option.bind (purpose ctx task) (fun p -> Option.map (fun r -> (r, p)) (running ctx task p)) with
   | None -> None
   | Some (r, purpose) -> (
-      let cfg = { Attach.base = Uri.of_string (Sandbox.base ctx.control); token = Sandbox.token ctx.control; sandbox = r.id; epoch = ctx.epoch } in
+      let cfg = { Attach.base = Uri.of_string (Control_plane.base ctx.control); token = Control_plane.token ctx.control; sandbox = r.id; epoch = ctx.epoch } in
       match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) cfg with
       | Error (Attach.Lost why) ->
           ctx.log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
@@ -219,7 +219,7 @@ let attach t task =
    notifications are held, and handled again as soon as the agent is
    reachable. *)
 let link_for t task =
-  (* The task's sandbox (Sandbox.root_of: its workstream's, or a visit's
+  (* The task's sandbox (Sandbox_rules.root_of: its workstream's, or a visit's
      own). *)
   let root = root_of t.ctx task in
   (* A live link, if its sandbox is for what the task's sandbox is for (a

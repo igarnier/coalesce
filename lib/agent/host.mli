@@ -16,7 +16,7 @@ module C = Coalesce_client.Client
     in its own relay-mode sandbox on [control], reached over the attach
     transport; the host keeps the sandboxes too ([spec]). *)
 type sandboxes = {
-  control : Sandbox.control;
+  control : Control_plane.control;
   forge : (url:string -> (Coalesce_forge.Forge.t, string) result) option;
       (** pull requests (SPEC §10.4): the forge client for the project's
           repository (its URL), or why there is none *)

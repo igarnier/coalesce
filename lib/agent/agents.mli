@@ -15,7 +15,7 @@ type t = {
           their own, not someone's checkout) *)
   link_for : Id.t -> Sessions.link option;
       (** the agent connection for a task's session, if reachable now: in
-          its sandbox, its workstream's or a visit's own (Sandbox.root_of) *)
+          its sandbox, its workstream's or a visit's own (Sandbox_rules.root_of) *)
   workdir : Id.t -> (string, string) result;  (** a session's working directory *)
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)

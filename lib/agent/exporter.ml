@@ -11,11 +11,11 @@ module C = Coalesce_client.Client
 type ctx = {
   ws : Workstream.t;
   server : string;  (** the coalesce server's URL, for links back to a task *)
-  control : Sandbox.control;
+  control : Control_plane.control;
   fs : Eio.Fs.dir_ty Eio.Path.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
-  sandboxes : Id.t -> (Sandbox.record list, string) result;
-      (** a workstream's sandboxes this server may use (Sandbox.of_task) *)
+  sandboxes : Id.t -> (Control_plane.record list, string) result;
+      (** a workstream's sandboxes this server may use (Control_plane.of_task) *)
 }
 
 let errors ctx what r = Workstream.errors ctx.ws what r
@@ -134,10 +134,10 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
   Fun.protect ~finally @@ fun () ->
-  let state = match Sandbox.git_status ctx.control sandbox with Ok (Some g) -> Some g | _ -> None in
-  let base = Option.bind state (fun (g : Sandbox.git_state) -> List.assoc_opt (Code.branch c) g.upstream) in
+  let state = match Control_plane.git_status ctx.control sandbox with Ok (Some g) -> Some g | _ -> None in
+  let base = Option.bind state (fun (g : Control_plane.git_state) -> List.assoc_opt (Code.branch c) g.upstream) in
   let message = Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title id in
-  let export commit_dirty = Sandbox.export ctx.control ~fs:ctx.fs sandbox ~ref_ ?base ~commit_dirty ~message file in
+  let export commit_dirty = Control_plane.export ctx.control ~fs:ctx.fs sandbox ~ref_ ?base ~commit_dirty ~message file in
   (* Only the tracked files' changes are committed for the agent: its
      new files are its to commit, and what it leaves untracked
      (scratch files, outputs nobody ignores) is listed for the

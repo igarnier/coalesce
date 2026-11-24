@@ -1389,7 +1389,7 @@ let agent_cmds =
              (if sandboxes then
                 Some
                   {
-                    control = Coalesce_agent.Sandbox.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
+                    control = Coalesce_agent.Control_plane.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
                     forge = forge_options ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env);
                     spec = sandbox_spec ~project:p ~relay:true;
                     follow = 120.;
@@ -1436,7 +1436,7 @@ let agent_cmds =
        Eio.Switch.run @@ fun sw ->
        let net = Eio.Stdenv.net env in
        let client = C.make ~sw ~net ~server ~token () in
-       let control = Coalesce_agent.Sandbox.control ~sw ~net ~base:control ~token:control_token in
+       let control = Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token in
        Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
          (sandbox_options ~project:p ~relay)
   in

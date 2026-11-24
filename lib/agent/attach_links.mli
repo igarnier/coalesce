@@ -10,7 +10,7 @@ open Coalesce_api
 open V1
 
 type ctx = {
-  control : Sandbox.control;
+  control : Control_plane.control;
   connect : log:(string -> unit) -> Attach.config -> (Attach.t, Attach.ending) result;
       (** a channel to a sandbox's agent through its relay ({!Attach.connect}) *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
@@ -18,7 +18,7 @@ type ctx = {
   sw : Eio.Switch.t;
   epoch : int;  (** this run's: higher than any earlier one's *)
   me : Handle.t;
-  server : string option;  (** the server's identity: whose sandboxes are ours (Sandbox.Owned) *)
+  server : string option;  (** the server's identity: whose sandboxes are ours (Control_plane.Owned) *)
   project : string;
   views : unit -> Task_view.t Id.Map.t;
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)

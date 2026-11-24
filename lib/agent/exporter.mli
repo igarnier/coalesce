@@ -16,10 +16,10 @@ type t
 val create :
   Workstream.t ->
   server:string ->
-  control:Sandbox.control ->
+  control:Control_plane.control ->
   fs:Eio.Fs.dir_ty Eio.Path.t ->
   clock:float Eio.Time.clock_ty Eio.Resource.t ->
-  sandboxes:(Id.t -> (Sandbox.record list, string) result) ->
+  sandboxes:(Id.t -> (Control_plane.record list, string) result) ->
   t
 
 (** In review, its round not pushed yet ([host.export_round]). *)

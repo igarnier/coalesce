@@ -166,8 +166,6 @@ val destroy : control -> log:(string -> unit) -> reason -> Owned.t -> (unit, str
     each event's kind, until it ends: used as wake-ups only. *)
 val events : control -> labels:(string * string) list -> (string -> unit) -> (unit, string) result
 
-(** The desired state of a sandbox (the reconciler's). *)
-type desired = Running | Suspended | Absent
 
 (** {1 Its workspace's git} *)
 
