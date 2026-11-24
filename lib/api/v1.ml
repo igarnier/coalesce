@@ -285,12 +285,20 @@ module Entry_json = struct
           (if e.resolves then "resolves" @: bool true else None);
         ]
 
+  (* An entry with its key in its log (what the API returns): "key" beside
+     the entry's fields. *)
+  let logged_to_json (l : Entry.logged) =
+    match to_json l.entry with `Assoc fields -> `Assoc (("key", `String (Entry.Key.to_string l.key)) :: fields) | j -> j
+
   let of_json j : Entry.t =
     Entry.stored ~author:(J.req "author" J.get_handle j) ~at:(J.req "at" J.get_timestamp j)
       ~kind:(J.req "kind" (fun v -> J.of_result (Entry.kind_of_string (J.get_string v))) j)
       ~choices:(J.list_field "choices" J.get_string j)
       ~resolves:(Option.value ~default:false (J.opt_field "resolves" J.get_bool j))
       (J.req "body" J.get_string j)
+
+  let logged_of_json j : Entry.logged =
+    { key = J.req "key" (fun v -> J.of_result (Entry.Key.of_string (J.get_string v))) j; entry = of_json j }
 end
 
 module Timeline = struct

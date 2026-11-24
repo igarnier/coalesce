@@ -43,3 +43,32 @@ val check_choices : kind -> string list -> (unit, string) result
     code blocks (four spaces, not continuing a paragraph). Code spans may
     cross the lines of a paragraph. *)
 val mentions : string -> Handle.Set.t
+
+(** {1 An entry's key in its log} *)
+
+(** What names an entry in its log (a task's, or the project's): its
+    file's name without [.md] (SPEC §7), [<time>-<suffix>], e.g.
+    [20261111T153700Z-4k2q]. Unique within its log, not across the
+    project; in log order (the suffix grows within a second). Made only by
+    parsing that shape: an arbitrary string is not one. *)
+module Key : sig
+  type t
+
+  val of_string : string -> (t, string) result
+  val to_string : t -> string
+  val equal : t -> t -> bool
+  val compare : t -> t -> int
+
+  (** From an entry file's name ([<key>.md]), if it has the shape. *)
+  val of_filename : string -> t option
+
+  val filename : t -> string
+
+  (** Whether the time in the key is [at] (to the second): an entry's file
+      is named after its time. *)
+  val at_matches : t -> Timestamp.t -> bool
+end
+
+(** An entry as its log holds it: with its key. (An entry being written,
+    from {!make}, has none yet.) *)
+type logged = { key : Key.t; entry : t }

@@ -86,7 +86,7 @@ let list_tasks (req : request) (snap : Store.snapshot) =
   |> List.map (fun (_, id) -> Task_view.to_json (view snap id))
 
 let timeline store id =
-  let entries = List.map (fun e -> Timeline.Entry e) (Store.entries store (Entry.Task id)) in
+  let entries = List.map (fun (l : Entry.logged) -> Timeline.Entry l.entry) (Store.entries store (Entry.Task id)) in
   let revisions =
     List.filter_map
       (fun (l : Git.log_entry) ->
@@ -197,7 +197,7 @@ let handle_log t (req : request) caller pid prefix tail =
   match (req.meth, tail) with
   | `GET, [ "entries" ] ->
       let _, _, store = read () in
-      json (J.list Entry_json.to_json (Store.entries store (log_target store pid prefix)))
+      json (J.list Entry_json.logged_to_json (Store.entries store (log_target store pid prefix)))
   | `POST, [ "entries" ] ->
       let p, _, store = write () in
       let target = log_target store pid prefix in

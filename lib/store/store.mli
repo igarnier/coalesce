@@ -161,7 +161,7 @@ val set_project :
 
 (** {1 Reads} *)
 
-val entries : t -> Entry.target -> Entry.t list
+val entries : t -> Entry.target -> Entry.logged list
 val artifacts : t -> Entry.target -> string list
 val artifact : t -> Entry.target -> string -> string option
 

@@ -262,8 +262,12 @@ let timeline t p id = call t `GET [ "projects"; p; "tasks"; id_s id; "timeline" 
 
 let target_segments = function Entry.Project -> [ "project" ] | Entry.Task id -> [ "tasks"; id_s id ]
 
-let entries t p target =
-  call t `GET ([ "projects"; p ] @ target_segments target @ [ "entries" ]) (J.get_list Entry_json.of_json)
+(** A log's entries, with their keys. *)
+let log t p target =
+  call t `GET ([ "projects"; p ] @ target_segments target @ [ "entries" ]) (J.get_list Entry_json.logged_of_json)
+
+(** A log's entries (their contents). *)
+let entries t p target = Result.map (List.map (fun (l : Entry.logged) -> l.entry)) (log t p target)
 
 let revision_of_json j = J.opt_field "revision" J.get_string j
 

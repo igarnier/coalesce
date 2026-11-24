@@ -780,8 +780,11 @@ let entries t target =
   let files = Git.ls_tree ~dir:(Layout.entries_dir target) t.git snap.commit in
   let files = List.sort (fun (a : Git.entry) b -> compare a.path b.path) files in
   List.combine files (Git.cat_blobs t.git (List.map (fun (e : Git.entry) -> e.oid) files))
-  |> List.filter_map (fun (_, content) -> Result.to_option (Entry_file.parse content))
-  |> List.stable_sort (fun (a : Entry.t) b -> Timestamp.compare a.at b.at)
+  |> List.filter_map (fun ((f : Git.entry), content) ->
+         match (Entry.Key.of_filename (Filename.basename f.path), Entry_file.parse content) with
+         | Some key, Ok entry -> Some { Entry.key; entry }
+         | _ -> None)
+  |> List.stable_sort (fun (a : Entry.logged) (b : Entry.logged) -> Timestamp.compare a.entry.at b.entry.at)
 
 let artifacts t target =
   let dir = Layout.artifacts_dir target in

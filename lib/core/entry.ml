@@ -143,3 +143,37 @@ let mentions body =
               | None -> go rest ~fenced:None ~para:(l :: para) acc))
   in
   go (String.split_on_char '\n' body) ~fenced:None ~para:[] Handle.Set.empty
+
+(* ---------- An entry's key in its log ---------- *)
+
+module Key = struct
+  (* "<time>-<suffix>": the entry file's name without ".md" (SPEC §7),
+     e.g. "20261111T153700Z-4k2q". *)
+  type t = string
+
+  let alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+  let suffix_length = 4
+
+  let valid s =
+    String.length s = 16 + 1 + suffix_length
+    && s.[8] = 'T' && s.[15] = 'Z' && s.[16] = '-'
+    && String.for_all (fun c -> c >= '0' && c <= '9') (String.sub s 0 8)
+    && String.for_all (fun c -> c >= '0' && c <= '9') (String.sub s 9 6)
+    && String.for_all (String.contains alphabet) (String.sub s 17 suffix_length)
+
+  let of_string s = if valid s then Ok s else Error (Printf.sprintf "%S is not an entry key (<time>-<suffix>)" s)
+  let to_string k = k
+  let equal = String.equal
+  let compare = String.compare
+
+  let of_filename f =
+    if String.ends_with ~suffix:".md" f then Result.to_option (of_string (String.sub f 0 (String.length f - 3))) else None
+
+  let filename k = k ^ ".md"
+
+  (* "2026-11-11T15:37:00Z" -> "20261111T153700Z" *)
+  let compact ts = String.to_seq (Timestamp.to_string ts) |> Seq.filter (fun c -> c <> '-' && c <> ':') |> String.of_seq
+  let at_matches k at = String.equal (String.sub k 0 16) (compact at)
+end
+
+type logged = { key : Key.t; entry : t }

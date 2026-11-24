@@ -148,7 +148,14 @@ let test_entries_and_artifacts () =
   let _ = ok (Store.post store ~actor:bob ~now:(Timestamp.of_string_exn "2026-11-11T12:00:01Z") target Note "Progress") in
   let es = Store.entries store target in
   Alcotest.(check (list string)) "entries in order" [ "Hi @bob, see `@nobody`"; "Progress" ]
-    (List.map (fun (e : Entry.t) -> e.body) es);
+    (List.map (fun (l : Entry.logged) -> l.entry.body) es);
+  (* Each with its key: its file's name, unique in the log, in log order,
+     named after its time. *)
+  let keys = List.map (fun (l : Entry.logged) -> l.key) es in
+  Alcotest.(check int) "two keys" 2 (List.length (List.sort_uniq Entry.Key.compare keys));
+  Alcotest.(check bool) "in log order" true (Entry.Key.compare (List.nth keys 0) (List.nth keys 1) < 0);
+  Alcotest.(check bool) "named after its time" true
+    (List.for_all (fun (l : Entry.logged) -> Entry.Key.at_matches l.key l.entry.at) es);
   (match Store.post store ~actor:ilias ~now (Entry.Task (id "zzzzzzzz")) Note "x" with
   | Error (Bad_request _) -> ()
   | _ -> Alcotest.fail "expected Bad_request");
@@ -409,7 +416,7 @@ let test_one_revision () =
   let _ = ok (Store.apply store ~ctx:(ctx ()) ~say:"**Approved.**" (Op.Review { task = id "aaaaaaaa"; approve = true })) in
   Alcotest.(check int) "the verdict and its message: one revision" (before + 1) (count ());
   Alcotest.(check bool) "the message there" true
-    (List.exists (fun (e : Entry.t) -> e.body = "**Approved.**") (Store.entries store (Entry.Task (id "aaaaaaaa"))));
+    (List.exists (fun (l : Entry.logged) -> l.entry.body = "**Approved.**") (Store.entries store (Entry.Task (id "aaaaaaaa"))));
   let before = count () in
   ignore (ok (Store.leave store ~ctx:(ctx ()) ~keep_tasks:true ilias));
   Alcotest.(check int) "leaving: one revision" (before + 1) (count ());
