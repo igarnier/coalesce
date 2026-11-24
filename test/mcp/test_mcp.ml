@@ -311,6 +311,10 @@ let test_tools () =
   let entries = List.length (Result.get_ok (C.entries admin "demo" (Entry.Task root))) in
   let revisions = List.length (List.filter (function V1.Timeline.Revision _ -> true | _ -> false) (Result.get_ok (C.context admin "demo" root)).timeline) in
   Alcotest.(check int) "context: one header per entry or revision" (entries + revisions) (headers ctx);
+  (* An error echoing what it was given: escaped. *)
+  let r = call "context" {|{"task":"zz\u001b[2J\u202e"}|} in
+  Alcotest.(check bool) "an error, escaped" true
+    (r.is_error && contains r.text "⟨U+001B⟩[2J⟨U+202E⟩" && not (String.contains r.text '\027'));
   let log = expect_ok "project_log" "{}" in
   Alcotest.(check bool) "project log: framed" true (contains log "\n│ --- 2026-11-24T10:00:00Z bob (its agent host)");
   Alcotest.(check int) "project log: one header per entry" (List.length (Result.get_ok (C.entries admin "demo" Entry.Project))) (headers log);

@@ -227,7 +227,16 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
       Mcp.name;
       description;
       input_schema = schema ?required props;
-      call = (fun args -> match call args with r -> r | exception Refused m -> Mcp.error (S.inline m));
+      (* Every error through Shown: a refusal (the program's words, which
+         may quote a server's, over lines), and any other exception, whose
+         message may echo the board (a handle, a path, a value). *)
+      call =
+        (fun args ->
+          match call args with
+          | r -> r
+          | exception Refused m -> Mcp.error (S.block m)
+          | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+          | exception e -> Mcp.error (S.( ^ ) (S.literal "internal error: ") (S.block (Printexc.to_string e))));
     }
   in
   let p = cfg.project in
@@ -590,7 +599,8 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
   in
   let get_artifact_tool =
     tool "get_artifact"
-      "Read a file attached to a task (default: your task), anywhere in the project."
+      "Read a file attached to a task (default: your task), anywhere in the project. Invisible and control characters \
+       (other than newlines and tabs) are shown as ⟨U+XXXX⟩: they are not in the stored file, which is unchanged."
       ~required:[ "path" ]
       [ ("path", prop "File name, as list_artifacts gives it"); task_prop ]
       (fun args ->
