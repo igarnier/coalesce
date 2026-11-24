@@ -54,7 +54,9 @@ let toolset ~kind t task =
         log (Printf.sprintf "%s: the agent %s" (Id.to_string task) (if approve then "approved it" else "requested changes"));
         t.ctx.verdict_given task ~approve body
   in
-  Tools.server ~mode:(Sessions.mode_of_kind kind) ~max_in_flight:max_tool_calls { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; on_event }
+  Tools.server ~mode:(Sessions.mode_of_kind kind) ~max_in_flight:max_tool_calls
+    ~limits:(Coalesce_mcp.Limits.create ~now:Unix.gettimeofday ())
+    { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; on_event }
 
 (* Over ACP, under the fixed serverId coalesce:<task>, registered before
    the agent is even reached: a relay replays the agent's unanswered tool

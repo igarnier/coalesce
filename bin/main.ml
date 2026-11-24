@@ -1099,7 +1099,12 @@ let mcp =
      Eio.Switch.run @@ fun sw ->
      let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ?token:c.conf.token () in
      let scope = Option.map (fun t -> ok (C.resolve client p t)) task in
-     let tools = Coalesce_mcp.Tools.server { client; project = p; scope; on_event = (fun _ -> ()) } in
+     (* Limited as the host's tools are (SPEC §10.4 Bounds): an agent using
+        it writes at the same rate. *)
+     let tools =
+       Coalesce_mcp.Tools.server ~limits:(Coalesce_mcp.Limits.create ~now:Unix.gettimeofday ())
+         { client; project = p; scope; on_event = (fun _ -> ()) }
+     in
      Coalesce_mcp.Mcp.serve_stdio tools ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env)
 
 (* The sandbox control plane (abscind's control): its URL, and its token,

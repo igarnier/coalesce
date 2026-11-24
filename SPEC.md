@@ -1410,7 +1410,7 @@ instruction to work on it; questions and answers go through the board
   | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |  |
   | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB | `Sessions.Transcript.max` |
   | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question | `Visits.max_starts` |
-  | Writes through the tools | board | none yet |  |
+  | Writes through the tools, per session (the host's, and `coalesce mcp`'s) | board | 30 a minute, 50 tasks created an hour, 8 MiB of artifacts an hour (token buckets, refilled steadily); reads free; past one, refused, saying when to retry. An agent holding its token goes around them: a limit per principal at the server is drpj9vnv | `Limits.max_writes_per_minute`, `Limits.max_subtasks_per_hour`, `Limits.max_artifact_bytes_per_hour` |
   | Artifact size | board | 1 MiB through the tools; the server: none below a request (64 MiB) | `Tools.max_artifact`; `Http_server.max_body` |
   | Entry body, description, acceptance | board | none below a request (64 MiB) | `Http_server.max_body` |
   | Title | board | 200 characters | `Task.max_title_length` |

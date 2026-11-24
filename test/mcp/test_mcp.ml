@@ -413,7 +413,43 @@ let test_tools () =
   ignore (ok (C.complete admin "demo" outside ~force:false ()));
   ignore (expect_ok "complete" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string child)));
   Alcotest.(check bool) "completed event" true (List.mem (Tools.Completed child) !events);
-  Alcotest.(check string) "root done" "done" (Eff.to_string (ok (C.task admin "demo" root)).effective_status)
+  Alcotest.(check string) "root done" "done" (Eff.to_string (ok (C.task admin "demo" root)).effective_status);
+  (* What a session may write (hyvyfy85): 30 writes a minute, 50 tasks
+     created and 8 MiB of artifacts an hour; reads are free; past a limit,
+     refused, saying when to retry; refilled with time. A fake clock. *)
+  let clock = ref 0. in
+  let limited = Tools.server ~limits:(Coalesce_mcp.Limits.create ~now:(fun () -> !clock) ()) cfg in
+  let lcall name args = (List.find (fun (t : Mcp.tool) -> t.name = name) limited.tools).call (Yojson.Safe.from_string args) in
+  for k = 1 to 30 do
+    let r = lcall "post" (Printf.sprintf {|{"kind":"note","body":"Note %d."}|} k) in
+    if r.is_error then Alcotest.failf "post %d: %s" k r.text
+  done;
+  let r = lcall "post" {|{"kind":"note","body":"One too many."}|} in
+  Alcotest.(check bool) ("the 31st refused: " ^ r.text) true (r.is_error && contains r.text "at most 30 writes a minute");
+  Alcotest.(check bool) "reads are free" false (lcall "context" "{}").is_error;
+  clock := !clock +. 2.;
+  Alcotest.(check bool) "refilled with time" false (lcall "post" {|{"kind":"note","body":"Later."}|}).is_error;
+  (* Tasks created: 50 an hour (2 s apart, so that writes refill; over
+     the 102 s, the hour's bucket refills by 1.4: 51 in all). *)
+  let created = ref 0 and refused = ref "" in
+  for k = 1 to 52 do
+    clock := !clock +. 2.;
+    let r = lcall "create_subtask" (Printf.sprintf {|{"title":"Step %d","description":"s"}|} k) in
+    if not r.is_error then incr created else refused := r.text
+  done;
+  Alcotest.(check int) "50, and one refilled" 51 !created;
+  Alcotest.(check bool) ("past them: " ^ !refused) true (contains !refused "at most 50 tasks created an hour");
+  (* Bytes of artifacts: 8 MiB an hour. *)
+  let mib = String.make (1024 * 1024 - 1) 'x' in
+  let put k = lcall "put_artifact" (Yojson.Safe.to_string (`Assoc [ ("path", `String (Printf.sprintf "f%d" k)); ("content", `String mib) ])) in
+  for k = 1 to 8 do
+    clock := !clock +. 2.;
+    let r = put k in
+    if r.is_error then Alcotest.failf "artifact %d: %s" k r.text
+  done;
+  clock := !clock +. 2.;
+  let r = put 9 in
+  Alcotest.(check bool) ("the 9th MiB refused: " ^ r.text) true (r.is_error && contains r.text "bytes of artifacts an hour")
 
 let () =
   Eio_main.run @@ fun env ->

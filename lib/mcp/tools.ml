@@ -221,8 +221,30 @@ let answer_tools = List.filter (fun n -> n <> "review") review_tools
     answer's on another's task. *)
 type mode = [ `Own | `Review | `Answer ]
 
-let surface cfg : Mcp.tool list Operations.offer Operations.t =
+(* The tools that read only; every other one is a write (Limits). *)
+let reads = [ "context"; "get_artifact"; "list_artifacts"; "list"; "project_log" ]
+
+(* What a call costs against the session's limits (hyvyfy85): a write,
+   a task created, the bytes of an artifact. *)
+let cost name args =
+  let writes = if List.mem name reads then 0 else 1 in
+  let subtasks = if name = "create_subtask" || name = "create_task" then 1 else 0 in
+  let bytes =
+    if name = "put_artifact" then match args with `Assoc l -> (match List.assoc_opt "content" l with Some (`String s) -> String.length s | _ -> 0) | _ -> 0
+    else 0
+  in
+  (writes, subtasks, bytes)
+
+let surface ?limits cfg : Mcp.tool list Operations.offer Operations.t =
   let tool name description ?required props call =
+    (* Past the session's limits, refused before anything is done. *)
+    let call args =
+      match limits with
+      | None -> call args
+      | Some l -> (
+          let writes, subtasks, bytes = cost name args in
+          match Limits.charge l ~writes ~subtasks ~bytes with Ok () -> call args | Error m -> raise (Refused m))
+    in
     {
       Mcp.name;
       description;
@@ -784,11 +806,11 @@ let surface cfg : Mcp.tool list Operations.offer Operations.t =
 
 (** The tools, in the order of the operations; for a review session, only
     {!review_tools}; for an answer session, only {!answer_tools}. *)
-let tools ?(mode : mode = `Own) cfg =
+let tools ?(mode : mode = `Own) ?limits cfg =
   List.filter
     (fun (t : Mcp.tool) ->
       match mode with `Own -> true | `Review -> List.mem t.name review_tools | `Answer -> List.mem t.name answer_tools)
-    (List.concat (Operations.offered (surface cfg)))
+    (List.concat (Operations.offered (surface ?limits cfg)))
 
 (** What the client tells its model about these tools (MCP server
     instructions): above all, that a task mentioned to a person is a link
@@ -809,5 +831,7 @@ let instructions cfg =
     (C.task_url cfg.client cfg.project example |> fun u -> String.sub u 0 (String.length u - 8) ^ "<id>")
     (link cfg example)
 
-let server ?(name = "coalesce") ?mode ?max_in_flight cfg =
-  Mcp.make ~instructions:(instructions cfg) ?max_in_flight ~name ~version:"1" (tools ?mode cfg)
+(* [limits]: what the session may write (Limits); the host gives one per
+   session, as does the standalone server ('coalesce mcp'). *)
+let server ?(name = "coalesce") ?mode ?max_in_flight ?limits cfg =
+  Mcp.make ~instructions:(instructions cfg) ?max_in_flight ~name ~version:"1" (tools ?mode ?limits cfg)
