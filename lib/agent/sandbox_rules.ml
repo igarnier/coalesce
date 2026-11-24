@@ -119,7 +119,7 @@ type action =
 
 let pp_action ppf = function
   | Create t -> Format.fprintf ppf "create %a" Id.pp t
-  | Recreate (t, o) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" Id.pp t r.state r.detail
+  | Recreate (t, o) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" Id.pp t (State.to_string r.state) r.detail
   | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" Id.pp t (Owned.record o).id
   | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" Id.pp t r.id
   | Remove o ->
@@ -127,7 +127,19 @@ let pp_action ppf = function
       Format.fprintf ppf "remove %s%s" r.id
         (match task_of r with Some t -> " (" ^ Id.to_string t ^ ")" | None -> "")
 
-let live r = r.state = "running" || r.state = "creating"
+(* What the plan does with a sandbox by its state (rgt4g15b), every state
+   named: live (kept), stopped by itself (a crash: recreated), being
+   deleted (left), or left alone: paused without being suspended (paused
+   outside control, or a resume in progress: never broken, experiments-01)
+   and a state the host does not know. Left alone means: present (no
+   second sandbox for its task), never recreated nor suspended, removed
+   only when its task is absent; the reconciler says it once. *)
+let condition r =
+  match r.state with
+  | State.Creating | Running -> `Live
+  | Exited | Gone -> `Stopped
+  | Deleting -> `Deleting
+  | Paused | Unknown _ -> `Left_alone
 
 (** The actions that make [records] (the actual sandboxes) match [tasks]
     (the desired state by task; missing tasks are [Absent]). Nothing is
@@ -142,25 +154,34 @@ let plan ~can_create ~(tasks : (Id.t * desired) list) records =
             (* Ours by its key, made before the label: brought back when
                wanted, never stopped or removed. *)
             let r = Owned.Adoptable.record a in
-            match (task_of r, r.suspended) with
-            | Some t, Some _ when want t = Running && r.state <> "deleting" -> Some (Resume (t, r))
-            | _ -> None)
+            match (task_of r, r.suspended, r.state) with
+            | Some t, Some _, (Creating | Running | Paused | Exited | Gone) when want t = Running -> Some (Resume (t, r))
+            (* Being deleted, or a state not known: left alone. *)
+            | _, _, (Creating | Running | Paused | Exited | Gone | Deleting | Unknown _) -> None)
         | `Ours o -> (
             let r = Owned.record o in
-            if r.state = "deleting" then None
-            else
+            match condition r with
+            | `Deleting -> None
+            | (`Live | `Stopped | `Left_alone) as c -> (
               match task_of r with
               | None -> Some (Remove o)
               | Some t -> (
-                  match (want t, r.suspended) with
+                  match (want t, r.suspended, c) with
+                  | Absent, _, _ -> Some (Remove o)
+                  (* Left alone, whatever is wanted (but its removal). *)
+                  | (Running | Suspended), _, `Left_alone -> (
+                      (* Suspended by control and paused: its own; resumed
+                         when wanted, as any suspended one. *)
+                      match (r.state, r.suspended, want t) with
+                      | Paused, Some _, Running -> Some (Resume (t, r))
+                      | _ -> None)
                   (* Set aside on purpose: brought back when wanted again. *)
-                  | Running, Some _ -> Some (Resume (t, r))
-                  | Suspended, Some _ -> None
-                  | Running, None when live r -> None
+                  | Running, Some _, (`Live | `Stopped) -> Some (Resume (t, r))
+                  | Suspended, Some _, (`Live | `Stopped) -> None
+                  | Running, None, `Live -> None
                   (* Stopped by itself: a crash. *)
-                  | Running, None -> if can_create then Some (Recreate (t, o)) else None
-                  | Suspended, None -> Some (Suspend (t, o))
-                  | Absent, _ -> Some (Remove o))))
+                  | Running, None, `Stopped -> if can_create then Some (Recreate (t, o)) else None
+                  | Suspended, None, (`Live | `Stopped) -> Some (Suspend (t, o))))))
       records
   in
   (* Ours and adoptable: there already (no second one created). *)

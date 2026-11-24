@@ -85,7 +85,8 @@ let should_run ctx task (purpose : Sessions.kind) =
    a while for the reconciler to create it (a sandbox of another purpose
    for the task is not it). *)
 let running ctx task purpose =
-  let fits (r : Control_plane.record) = r.state = "running" && purpose_of r = purpose in
+  (* Running only: creating, paused, or a state not known, is waited for. *)
+  let fits (r : Control_plane.record) = Control_plane.State.is_running r.state && purpose_of r = purpose in
   let rec wait n =
     match sandboxes ctx task with
     | Ok rs when List.exists fits rs -> List.find_opt fits rs
@@ -143,7 +144,7 @@ let follow_main t =
       if l.alive then
         match sandboxes t.ctx root with
         | Ok rs -> (
-            match List.find_opt (fun (r : Control_plane.record) -> r.state = "running" && purpose_of r = purpose) rs with
+            match List.find_opt (fun (r : Control_plane.record) -> Control_plane.State.is_running r.state && purpose_of r = purpose) rs with
             | Some r -> seed t.ctx ~root r.id
             | None -> ())
         | Error _ -> ())
@@ -189,7 +190,7 @@ let attach t task =
                    (Host_text.reopening info) (Host_text.describe_mode mcp_mode));
               let link =
                 Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
-                  ~root:(Some task) ~confined:(r.egress = "allowlist")
+                  ~root:(Some task) ~confined:(Control_plane.Egress.confined r.egress)
               in
               Eio.Fiber.fork_daemon ~sw:ctx.sw (fun () ->
                   let why =

@@ -10,6 +10,33 @@
 
 open Coalesce_core
 
+(** A sandbox's state (rgt4g15b), as abscind's control reports it (at
+    764a499): creating, running, paused, exited, deleting; anything else
+    passes through ([Unknown]: Podman's "unknown", or a later state), which
+    the host leaves alone. Paused without [suspended] is never broken:
+    paused outside control, or a resume in progress. [Gone] is ours: a kept
+    volume's sandbox ({!record_of_volume}). *)
+module State : sig
+  type t = Creating | Running | Paused | Exited | Deleting | Gone | Unknown of string
+
+  val of_string : string -> t
+  val to_string : t -> string
+
+  (** Running, and nothing else (an attach, an export, a reset's check). *)
+  val is_running : t -> bool
+end
+
+(** A sandbox's egress: an unknown one is never taken for an allow-list. *)
+module Egress : sig
+  type t = Open | Allowlist | Unknown of string
+
+  val of_string : string -> t
+  val to_string : t -> string
+
+  (** An allow-list, and nothing else: what skips approvals (§10.4). *)
+  val confined : t -> bool
+end
+
 (** What went wrong for a sandbox (abscind's [problems]): [pkey] is its
     kind and subject, stable while it lasts; [message] is for a person. *)
 type problem = { pkey : string; pkind : string; message : string }
@@ -17,10 +44,10 @@ type problem = { pkey : string; pkind : string; message : string }
 type record = {
   id : string;
   key : string option;
-  state : string;
+  state : State.t;
   detail : string;
   exit_status : int option;
-  egress : string;  (** "open" or "allowlist" *)
+  egress : Egress.t;
   labels : (string * string) list;
   problems : problem list;
   suspended : string option;

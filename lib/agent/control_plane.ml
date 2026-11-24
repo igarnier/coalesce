@@ -16,15 +16,62 @@ open V1
     "proxy-down", "model-credential-rejected", "model-quota", … *)
 type problem = { pkey : string; pkind : string; message : string }
 
+(* A sandbox's state (rgt4g15b), as abscind's control reports it (its
+   control.ml at 764a499, experiments-01): creating (Podman's created,
+   configured or initialized, while control creates it; otherwise such a
+   container reads exited, "never started"), running, paused, exited
+   (Podman's stopping, exited or stopped), deleting (Podman's removing).
+   "deleted" is only in its events stream, never in a record. Anything else
+   passes through: in practice Podman's "unknown" (also control's when
+   Podman gives no state), or a later state: [Unknown], which the host
+   leaves alone. Paused without [suspended] is never "broken": paused
+   outside control (podman pause), or a resume in progress (control clears
+   [suspended], then unpauses). [Gone] is ours: a kept volume's sandbox. *)
+module State = struct
+  type t = Creating | Running | Paused | Exited | Deleting | Gone | Unknown of string
+
+  let of_string = function
+    | "creating" -> Creating
+    | "running" -> Running
+    | "paused" -> Paused
+    | "exited" -> Exited
+    | "deleting" -> Deleting
+    | s -> Unknown s
+
+  let to_string = function
+    | Creating -> "creating"
+    | Running -> "running"
+    | Paused -> "paused"
+    | Exited -> "exited"
+    | Deleting -> "deleting"
+    | Gone -> "gone"
+    | Unknown s -> s
+
+  let is_running = function Running -> true | Creating | Paused | Exited | Deleting | Gone | Unknown _ -> false
+end
+
+(* A sandbox's egress (rgt4g15b): an unknown one is never taken for an
+   allow-list (neither confined nor accepted where one is required). *)
+module Egress = struct
+  type t = Open | Allowlist | Unknown of string
+
+  let of_string = function "open" -> Open | "allowlist" -> Allowlist | s -> Unknown s
+  let to_string = function Open -> "open" | Allowlist -> "allowlist" | Unknown s -> s
+
+  (* Confined: an allow-list, and nothing else (approvals are skipped in
+     it, SPEC §10.4). *)
+  let confined = function Allowlist -> true | Open | Unknown _ -> false
+end
+
 (** A sandbox as the control plane reports it. [state] is an open set:
     "creating", "running", "paused", "exited", "deleting", … *)
 type record = {
   id : string;
   key : string option;
-  state : string;
+  state : State.t;
   detail : string;
   exit_status : int option;
-  egress : string;  (** "open" or "allowlist" *)
+  egress : Egress.t;
   labels : (string * string) list;
   problems : problem list;
   suspended : string option;
@@ -39,10 +86,10 @@ let record_of_json (j : Yojson.Safe.t) =
       {
         id = j |> member "id" |> to_string;
         key = j |> member "key" |> to_string_option;
-        state = j |> member "state" |> to_string;
+        state = State.of_string (j |> member "state" |> to_string);
         detail = (match j |> member "detail" with `String s -> s | _ -> "");
         exit_status = j |> member "exitStatus" |> to_int_option;
-        egress = (match j |> member "egress" with `String s -> s | _ -> "open");
+        egress = (match j |> member "egress" with `String s -> Egress.of_string s | _ -> Open);
         labels =
           (match j |> member "labels" with
           | `Assoc l -> List.filter_map (function k, `String v -> Some (k, v) | _ -> None) l
@@ -247,7 +294,7 @@ type volume = { vid : string; vkey : string; vlabels : (string * string) list; i
 
 (* A kept volume as the record of its (gone) sandbox, to classify it. *)
 let record_of_volume (v : volume) =
-  { id = v.vid; key = Some v.vkey; state = "gone"; detail = ""; exit_status = None; egress = ""; labels = v.vlabels; problems = []; suspended = None }
+  { id = v.vid; key = Some v.vkey; state = Gone; detail = ""; exit_status = None; egress = Unknown ""; labels = v.vlabels; problems = []; suspended = None }
 
 (** The volumes carrying all of [labels] (abscind's GET /v1/volumes, for
     garbage collection). Read only. *)

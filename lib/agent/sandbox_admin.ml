@@ -97,7 +97,7 @@ let unknown why = { dirty = None; modified = None; untracked = []; untracked_tru
    is one of the workstream's pushed heads, or an upstream tip). The
    endpoint shows no stashes: they are not checked. *)
 let at_risk control (r : record) ~pushed =
-  if r.state <> "running" then unknown ("the sandbox is " ^ r.state ^ ", not running")
+  if not (State.is_running r.state) then unknown ("the sandbox is " ^ State.to_string r.state ^ ", not running")
   else
     match git_status control r.id with
     | Error e -> unknown ("its git status: " ^ e)

@@ -212,11 +212,18 @@ let report_problems t (v : Task_view.t) (r : record) =
     | Ok _ -> ()
     | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id problems_field C.pp_error e)
 
-let egress_ok t e = t.config.allow_open_egress || e = "allowlist"
+(* An unknown egress is taken for open (rgt4g15b): refused unless open
+   egress is accepted. *)
+(* The left-alone sandboxes already said (rgt4g15b). *)
+let left_alone_said : (string, unit) Hashtbl.t = Hashtbl.create 4
+
+let egress_ok t (e : Control_plane.Egress.t) =
+  match e with Allowlist -> true | Open | Unknown _ -> t.config.allow_open_egress
 
 let refusal e =
   Printf.sprintf
-    "the control plane gives sandboxes egress %S, not an allow-list (run with --allow-open-egress to accept it)" e
+    "the control plane gives sandboxes egress %S, not an allow-list (run with --allow-open-egress to accept it)"
+    (Control_plane.Egress.to_string e)
 
 (* A task that should have a sandbox but will not get one: said once. *)
 let refuse t (v : Task_view.t) why =
@@ -266,7 +273,7 @@ let create t (v : Task_view.t) =
       t.log (Format.asprintf "%a: no allow-list for its sandbox: %s" Id.pp v.task.id why);
       refuse t v ("the control plane would not limit this sandbox's egress to an allow-list: " ^ why
         ^ " (or run the host with --allow-open-egress to accept it)")
-  | Ok ((Created _ | Existing _) as made) when not (egress_ok t (match made with Created o -> (Owned.record o).egress | Existing r -> r.egress | _ -> "")) ->
+  | Ok ((Created _ | Existing _) as made) when not (egress_ok t (match made with Created o -> (Owned.record o).egress | Existing r -> r.egress | _ -> Unknown "")) ->
       (* The control plane did not say beforehand (GET /v1/info). Deleted
          (volumes kept) only if ours: what this call created, or an existing
          one carrying this server's identity; otherwise left, and said. *)
@@ -285,10 +292,10 @@ let create t (v : Task_view.t) =
       refuse t v why
   | Ok (Created o) ->
       let r = Owned.record o in
-      t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id r.state);
+      t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id (Control_plane.State.to_string r.state));
       set_field t v (Some "running")
   | Ok (Existing r) ->
-      t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id r.state);
+      t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id (Control_plane.State.to_string r.state));
       set_field t v (Some "running")
 
 let remove t ?(why = "removed") (o : Owned.t) =
@@ -303,7 +310,7 @@ let execute t views = function
   | Recreate (task, o) ->
       let r = Owned.record o in
       let status = match r.exit_status with Some c -> Printf.sprintf ", exit status %d" c | None -> "" in
-      note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." r.state status r.detail);
+      note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail);
       remove t ~why:"stopped, recreating" o;
       Option.iter (create t) (Id.Map.find_opt task views)
   | Suspend (task, o) ->
@@ -481,7 +488,16 @@ let pass ?(dry_run = false) t =
      progress included. Its sandboxes are suspended (kept: someone else
      may take the work over). *)
   | Error (C.Api { status = 401 | 403 | 404; _ } as e), Ok records ->
-      let running = List.filter (fun r -> r.suspended = None && r.state <> "deleting") records in
+      (* Every state but one being deleted, a state not known included:
+         the one exception to leaving it alone, since it may be running
+         the agent of a principal cut off (a suspension keeps its volumes). *)
+      let running =
+        List.filter
+          (fun r ->
+            r.suspended = None
+            && match r.state with Creating | Running | Paused | Exited | Gone | Unknown _ -> true | Deleting -> false)
+          records
+      in
       if running <> [] then begin
         t.log
           (Format.asprintf "cut off from project %s (%a): suspending its %d sandbox(es)" t.config.project C.pp_error e
@@ -534,7 +550,9 @@ let pass ?(dry_run = false) t =
         | Some _ as r -> r
         | None -> (
             match egress t.control with
-            | Ok (Some e) when not (egress_ok t e || e = "hosts") -> Some (refusal e)
+            (* The control plane's policy (GET /v1/info): "hosts" too limits it. *)
+            | Ok (Some e) when not (egress_ok t (Control_plane.Egress.of_string e) || e = "hosts") ->
+                Some (refusal (Control_plane.Egress.of_string e))
             | Ok _ -> None
             | Error e ->
                 t.log e;
@@ -598,6 +616,21 @@ let pass ?(dry_run = false) t =
               | _ -> None)
             records
       in
+      (* Left alone by the plan (paused outside control, a state not known):
+         said once per sandbox and state. *)
+      List.iter
+        (fun (r : Control_plane.record) ->
+          if Sandbox_rules.condition r = `Left_alone then begin
+            let k = r.id ^ "\000" ^ Control_plane.State.to_string r.state in
+            if not (Hashtbl.mem left_alone_said k) then begin
+              Hashtbl.replace left_alone_said k ();
+              t.log
+                (Printf.sprintf "%s: %s%s: left alone (not recreated, not suspended; removed only when its task is gone)" r.id
+                   (Control_plane.State.to_string r.state)
+                   (if r.suspended = None then "" else ", suspended"))
+            end
+          end)
+        records;
       let actions = plan ~can_create:(refused = None) ~tasks classified in
       (* The tasks this pass acts on: no volume of theirs is collected now. *)
       let acted =

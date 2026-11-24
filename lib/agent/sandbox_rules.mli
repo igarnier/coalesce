@@ -65,6 +65,14 @@ type action =
 
 val pp_action : Format.formatter -> action -> unit
 
+(** What the plan does with a sandbox by its state (rgt4g15b): live
+    (creating, running: kept), stopped by itself (exited: a crash,
+    recreated), being deleted (left), or left alone (paused without being
+    suspended: paused outside control or a resume in progress, never
+    broken; or a state not known): present for its task (no second one),
+    never recreated nor suspended, removed only when its task is absent. *)
+val condition : Control_plane.record -> [ `Live | `Stopped | `Deleting | `Left_alone ]
+
 (** The actions that make [records] (the actual sandboxes, classified by
     {!Owned.classify}) match [tasks] (the desired state by task; missing
     tasks are [Absent]). Nothing is created unless [can_create]. A sandbox

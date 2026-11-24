@@ -235,7 +235,7 @@ let export_root t root =
     match ctx.ws.code () with
     | Some c -> (
         match ctx.sandboxes root with
-        | Ok (r :: _) when r.state = "running" ->
+        | Ok (r :: _) when Control_plane.State.is_running r.state ->
             (* The workstream's done tasks not exported yet, and those
                submitted for review (again: each submission pushes
                the fixes): below the root (itself included), the

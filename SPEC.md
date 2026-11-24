@@ -1744,13 +1744,26 @@ in sandboxes*), and then this command is not needed.
   (`POST …/resume`, the same container), not recreated. A control plane
   without these endpoints gets the earlier behaviour: suspending deletes
   the sandbox keeping its volumes, which a recreated one reuses. One that
-  stopped by itself (not `suspended`) while it should run is deleted and
-  recreated, with a note on the task.
+  stopped by itself (`exited`, not `suspended`) while it should run is
+  deleted and recreated, with a note on the task.
   A sandbox that should be absent, or whose task is unknown, is deleted,
   also keeping its volumes: they hold the agent's work until it is pushed
   (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox
   of the key with another spec) is left to a person.
-- **Egress** (an open set: any value but `allowlist` counts as open):
+  **Left alone** (rgt4g15b): a sandbox `paused` without being `suspended`
+  (paused outside the control plane, or a resume in progress: never
+  broken, abscind says) and one in a state the host does not know
+  (Podman's `unknown`, or a later one). Recreating is the one action that
+  deletes, and such a state is no evidence of a crash. It counts as
+  present (no second sandbox for its task), is not running (an attach waits
+  for it, an export does not use it, a reset cannot tell what it holds), is
+  never recreated nor suspended, and is removed only when its task is
+  absent; the host says it once. The one exception: when the principal is
+  cut off from the project, every sandbox of its but one being deleted is
+  suspended, a state not known included (it may be running the agent).
+- **Egress** (an open set: any value but `allowlist` counts as open, so
+  one the host does not know is never taken for an allow-list: neither
+  confined nor accepted where one is required):
   unless `--allow-open-egress`, every sandbox must have an allow-list
   (abscind's `allowlist`: only the listed hosts, and the model API only
   with the control plane's credential, which never enters the sandbox).

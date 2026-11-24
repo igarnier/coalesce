@@ -635,7 +635,7 @@ module R = Coalesce_agent.Sandbox_rules
 
 let rec_ ?(state = "running") ?(egress = "allowlist") ?task ?(server = Some "srv-a") ?key ?suspended id =
   {
-    CP.id; key; state; detail = ""; exit_status = None; egress;
+    CP.id; key; state = CP.State.of_string state; detail = ""; exit_status = None; egress = CP.Egress.of_string egress;
     labels =
       (match task with Some t -> [ (CP.label_task, t) ] | None -> [])
       @ (match server with Some s -> [ (CP.label_server, s) ] | None -> []);
@@ -683,7 +683,41 @@ let test_plan () =
   Alcotest.check actions "unlabelled, not our key: left alone" [] (R.plan ~can_create:true ~tasks:[] (classify ~own_key [ old_x ]));
   (* A server with no identity (older): nothing is ours, nothing removed. *)
   Alcotest.check actions "no identity: nothing stopped or removed" [ R.Create a ]
-    (R.plan ~can_create:true ~tasks:[ (a, R.Running); (b, R.Absent) ] (classify ~server:None [ rb; orphan ]))
+    (R.plan ~can_create:true ~tasks:[ (a, R.Running); (b, R.Absent) ] (classify ~server:None [ rb; orphan ]));
+  (* Left alone (rgt4g15b): a state not known (Podman's "unknown", a later
+     one) and paused without being suspended (paused outside control, or a
+     resume in progress: experiments-01). Present (no second one created),
+     never recreated nor suspended, removed only when its task is absent. *)
+  List.iter
+    (fun state ->
+      let r = rec_ ~state ~task:"aaaaaaa1" "sx" in
+      Alcotest.(check bool) (state ^ ": left alone") true (R.condition r = `Left_alone);
+      Alcotest.check actions (state ^ ": wanted running: nothing, not created again") []
+        (R.plan ~can_create:true ~tasks:[ (a, R.Running) ] (classify [ r ]));
+      Alcotest.check actions (state ^ ": wanted suspended: not suspended") []
+        (R.plan ~can_create:true ~tasks:[ (a, R.Suspended) ] (classify [ r ]));
+      Alcotest.check actions (state ^ ": its task absent: removed") [ R.Remove (own r) ]
+        (R.plan ~can_create:true ~tasks:[ (a, R.Absent) ] (classify [ r ]));
+      let adoptable = rec_ ~state ~server:None ~key:"demo/aaaaaaa1" ~task:"aaaaaaa1" ~suspended:"stop" "ax" in
+      if state <> "paused" then
+        Alcotest.check actions (state ^ ": adoptable, not resumed") []
+          (R.plan ~can_create:true ~tasks:[ (a, R.Running) ] (classify ~own_key:(( = ) "demo/aaaaaaa1") [ adoptable ])))
+    [ "unknown"; "restarting"; "paused" ];
+  (* Paused and suspended by control: its own suspension, resumed when
+     wanted. *)
+  let ps = rec_ ~state:"paused" ~suspended:"pause" ~task:"aaaaaaa1" "sp" in
+  Alcotest.check actions "paused, suspended: resumed" [ R.Resume (a, ps) ] (R.plan ~can_create:true ~tasks:[ (a, R.Running) ] (classify [ ps ]));
+  List.iter
+    (fun (state, c) -> Alcotest.(check bool) state true (R.condition (rec_ ~state "s") = c))
+    [ ("creating", `Live); ("running", `Live); ("exited", `Stopped); ("deleting", `Deleting) ];
+  (* Running only, for an attach, an export, a reset's check. *)
+  List.iter
+    (fun (s, want) -> Alcotest.(check bool) ("is_running " ^ s) want (CP.State.is_running (CP.State.of_string s)))
+    [ ("running", true); ("creating", false); ("paused", false); ("exited", false); ("unknown", false) ];
+  (* An egress not known is never confined (approvals not skipped). *)
+  List.iter
+    (fun (e, want) -> Alcotest.(check bool) ("confined " ^ e) want (CP.Egress.confined (CP.Egress.of_string e)))
+    [ ("allowlist", true); ("open", false); ("Allowlist", false); ("", false); ("hosts", false) ]
 
 (* A control plane in memory, as abscind's API v1 describes it (sandbox
    README): records by key, created running with egress [egress]. *)
@@ -3876,6 +3910,9 @@ let () =
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
+          (* An egress not known is taken for open (rgt4g15b). *)
+          Alcotest.test_case "unknown egress refused, announced" `Quick (test_sandboxes_egress ~egress:"future" ~announce:true);
+          Alcotest.test_case "unknown egress refused, learnt" `Quick (test_sandboxes_egress ~egress:"future" ~announce:false);
           (* abscind's host-name proxy (A4 stage a): open, for us. *)
           Alcotest.test_case "egress required per sandbox" `Quick test_sandboxes_require;
           Alcotest.test_case "egress: every reason of a refusal" `Quick test_sandboxes_egress_reasons;

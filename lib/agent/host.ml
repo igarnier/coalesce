@@ -608,7 +608,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                       (* The sandboxes the reconciler keeps for it, by the same
                          predicate: not an open workstream's (handled above). *)
                       | Some id
-                        when r.state = "running"
+                        when Control_plane.State.is_running r.state
                              && (not (Control_plane.is_visit r))
                              && (not (List.exists (Id.equal id) open_roots))
                              && Sandbox_rules.unexported_under ~me:me.handle vs id ->
