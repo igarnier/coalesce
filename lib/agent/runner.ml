@@ -113,9 +113,59 @@ let after_turn t s what f =
   | Eio.Cancel.Cancelled _ as e -> raise e
   | e -> t.ctx.base.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string s.task) what (Printexc.to_string e))
 
+(* After a turn, whichever ended it (the agent: [`Ended]; the prompt
+   failed; the agent went; or a turn an earlier run started, whose end
+   came now: [`Earlier]): out of the turn, the saved prompt cleared, the
+   transcript saved, the work exported; then whether the session is done.
+   Its own task: once done (integrated). A visit: once nothing is owed;
+   else, after a turn the agent ended, one more prompt then the end (the
+   bound, Visit_end); after a turn that failed, or an earlier run's, the
+   visit ends uncounted and the follow loop starts it again (a review's
+   restarts uncapped, hyvyfy85; an answer's capped by Visits.max_starts);
+   after its agent went, it ends with its link. *)
+let turn_over t s outcome =
+  ignore (Sessions.end_turn s);
+  Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }));
+  after_turn t s "saving the transcript" (fun () -> save_transcript t s);
+  after_turn t s "exporting" (fun () -> (t.ctx.agents ()).after_turn s);
+  (* The agent completing its task notifies nobody it would hear from:
+     look after each turn. *)
+  match Host_ctx.task t.ctx.base s.task with
+  | None -> false
+  | Some v -> (
+      match s.kind with
+      | Own ->
+          if v.effective_status = Eff.Done then begin
+            after_turn t s "integrating" (fun () -> (t.ctx.agents ()).finished s v);
+            true
+          end
+          else false
+      | Review | Answer -> (
+          match (Visits.owed ~me:t.ctx.base.me s.kind v, outcome) with
+          | None, _ -> true
+          | Some o, `Ended -> (
+              match Visit_end.unfinished t.ctx.visit_end v o with
+              | `Prompt text ->
+                  enqueue s { text; acks = []; close = false };
+                  false
+              | `End -> true)
+          | Some _, (`Failed | `Earlier) -> true
+          | Some _, `Gone -> false))
+
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
 let run_session t s =
+  let drain_rest () =
+    let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
+    drain []
+  in
+  (* The session done: forgotten; what was still queued will not be
+     delivered: acknowledged. *)
+  let close () =
+    forget_session t s;
+    ack t (List.concat_map (fun i -> i.acks) (drain_rest ()));
+    t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
+  in
   let rec loop () =
     let first = Eio.Stream.take s.queue in
     let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
@@ -158,51 +208,8 @@ let run_session t s =
     (match outcome with `Gone -> List.iter (hold t) acks | `Ended | `Failed -> ack t acks);
     (* Out of its turn only once that is recorded: an exception before
        (the acknowledgement itself) finds them in the turn, held. *)
-    ignore (Sessions.end_turn s);
-    Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }));
-    after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-    after_turn t s "exporting" (fun () -> (t.ctx.agents ()).after_turn s);
-    (* The agent completing its task notifies nobody it would hear from:
-       look after each turn. *)
-    let finished =
-      match Host_ctx.errors t.ctx.base "task" (C.task t.ctx.base.client t.ctx.base.project s.task) with
-      | None -> false
-      | Some v -> (
-          match s.kind with
-          | Own ->
-              if v.effective_status = Eff.Done then begin
-                after_turn t s "integrating" (fun () -> (t.ctx.agents ()).finished s v);
-                true
-              end
-              else false
-          (* A visit: done once what it owes is given (or no longer asked);
-             else, after a turn the agent ended, one more prompt, then ended
-             (the bound). A turn that failed, or whose agent went, is not
-             the agent's: nothing is counted. Failed, the visit ends, and
-             the follow loop starts it again; gone, it ends with its link. *)
-          | Review | Answer -> (
-              match (Visits.owed ~me:t.ctx.base.me s.kind v, outcome) with
-              | None, _ -> true
-              | Some o, `Ended -> (
-                  match Visit_end.unfinished t.ctx.visit_end v o with
-                  | `Prompt text ->
-                      enqueue s { text; acks = []; close = false };
-                      false
-                  | `End -> true)
-              (* Restarted by the follow loop: an answer's restarts are
-                 capped (Visits.max_starts), a review's are not (hyvyfy85). *)
-              | Some _, `Failed -> true
-              | Some _, `Gone -> false))
-    in
-    if finished || List.exists (fun i -> i.close) items then begin
-      forget_session t s;
-      (* What was still queued will not be delivered: acknowledge it. *)
-      let rest = drain [] in
-      let acks = List.concat_map (fun i -> i.acks) rest in
-      ack t acks;
-      t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
-    end
-    else loop ()
+    let finished = turn_over t s (outcome :> [ `Ended | `Failed | `Gone | `Earlier ]) in
+    if finished || List.exists (fun i -> i.close) items then close () else loop ()
   in
   (* A turn an earlier run of the host started and did not see end: the
      agent is still in it. Nothing is prompted until it ends (its response
@@ -215,22 +222,7 @@ let run_session t s =
       Sessions.begin_stale t.ctx.sessions s;
       Eio.Promise.await ended;
       end_stale t s.task;
-      ignore (Sessions.end_turn s);
-      Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }));
-      after_turn t s "saving the transcript" (fun () -> save_transcript t s);
-      after_turn t s "exporting" (fun () -> (t.ctx.agents ()).after_turn s);
-      let finished =
-        match Host_ctx.errors t.ctx.base "task" (C.task t.ctx.base.client t.ctx.base.project s.task) with
-        | Some v when v.effective_status = Eff.Done ->
-            after_turn t s "integrating" (fun () -> (t.ctx.agents ()).finished s v);
-            true
-        | _ -> false
-      in
-      if finished then begin
-        forget_session t s;
-        t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
-      end
-      else loop ()
+      if turn_over t s `Earlier then close () else loop ()
 
 
 

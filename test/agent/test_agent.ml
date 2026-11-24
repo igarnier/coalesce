@@ -2260,6 +2260,49 @@ let test_host_answer ~mute () =
   eventually "the answer sandbox removed" (fun () -> not (List.mem_assoc key fake.sandboxes));
   Eio.Promise.resolve stopper ()
 
+(* An answer visit whose turn spans a restart of the host (review of
+   e41f987): the new host's session waits for that turn; when it ends,
+   answered, the visit is done. Before, only 'the task is done' closed a
+   session after such a turn: the visit went on to its queued start
+   prompt and answered again. *)
+let test_host_answer_restart () =
+  with_server @@ fun ~tmp ~admin ~bob:_ ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, ("FAKE_ACP_SLOW_ANSWER", "15") :: base.env) @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop1;
+  let a = create admin "Paint the shed" in
+  ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev which colour did you use?"));
+  let key = "demo/" ^ Id.to_string a ^ "/answer/rev" in
+  eventually "the slow answer started" (fun () -> has "slow answer");
+  (* The host goes, the agent stays in its turn; another comes. *)
+  Eio.Promise.resolve stopper1 ();
+  released admin rev;
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop2;
+  let by_rev sub = List.exists (fun (e : Entry.t) -> Handle.equal e.author rev && contains e.body sub) (ok (C.entries admin "demo" (Entry.Task a))) in
+  eventually "answered, in that turn" (fun () -> by_rev "Blue, as before.");
+  eventually "the visit done: its sandbox removed" (fun () -> not (List.mem_assoc key fake.sandboxes));
+  (* Done after that turn: not prompted again to answer what it answered. *)
+  Alcotest.(check int) "answered once" 1
+    (List.length
+       (List.filter (fun (e : Entry.t) -> Handle.equal e.author rev && contains e.body "Blue, as before.") (ok (C.entries admin "demo" (Entry.Task a)))));
+  Eio.Promise.resolve stopper2 ()
+
 (* Asked before the round is pushed, then pushed (review of 4c58692): the
    answer visit in its answer sandbox, then the review in a review sandbox
    of its own, made once the answer one is gone: one never stands in for
@@ -2911,6 +2954,7 @@ let () =
           Alcotest.test_case "asked on another's task: answered" `Quick (test_host_answer ~mute:false);
           Alcotest.test_case "asked on another's task: turned back" `Quick (test_host_answer ~mute:true);
           Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
+          Alcotest.test_case "an answer across a restart" `Quick test_host_answer_restart;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick (test_host_restart_in_permission ?own:None);

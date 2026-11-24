@@ -334,6 +334,21 @@ let () =
             (* An answer visit (7rda5b1p): it answers with a message, or,
                with FAKE_ACP_MUTE, says nothing (to test the bound). *)
             log "answering";
+            (* FAKE_ACP_SLOW_ANSWER: a long answering turn (seconds), to
+               restart the host in the middle of it. *)
+            (match Option.bind (Sys.getenv_opt "FAKE_ACP_SLOW_ANSWER") float_of_string_opt with
+            | Some secs ->
+                log "slow answer";
+                let deadline = Unix.gettimeofday () +. secs in
+                let rec work () =
+                  match read_line ~deadline () with
+                  | Some l ->
+                      !dispatch (Yojson.Safe.from_string l);
+                      work ()
+                  | None -> ()
+                in
+                work ()
+            | None -> ());
             if Sys.getenv_opt "FAKE_ACP_MUTE" = None then
               tool sid "post" (`Assoc [ ("kind", `String "message"); ("body", `String "Blue, as before.") ])
           end
