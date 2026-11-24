@@ -52,6 +52,22 @@ Principals belong to the server, not to a project. A principal has:
   - 256 random bits, shown once at creation and stored hashed.
   - Each token belongs to one principal.
   - Optional: an expiry, a restriction to a set of projects, and a role cap.
+  - **A restricted token** (restricted to some projects, or capped at a
+    role, or both; wq8n4gkc). A web session is never restricted.
+    - In its projects: its principal's role there, at most the cap (a
+      server admin's Admin too).
+    - Outside them: nothing. Those projects answer as if they did not exist
+      (404).
+    - Never a server admin, whatever its principal is. It manages no token
+      (creating, listing, revoking: 403), so it cannot undo its own
+      restriction.
+    - `whoami` says its restriction (`restriction: {projects, role_cap}`),
+      so a client can tell why it sees less.
+    - Its idempotency keys (§9.2) are its own: a key used by its
+      principal's other tokens or sessions never replays for it, nor the
+      reverse.
+    - Created with `projects` (existing ones, at least one) and `role_cap`;
+      listed with both.
   - Agents authenticate with tokens only.
   - **Who manages a principal's tokens.** Listing and revoking: the
     principal itself, a server admin, or, for an agent, its sponsor.
@@ -953,8 +969,8 @@ page, served from the same origin (*Web UI* below):
 | `POST /api/v1/principals/{h}/lease` | `h` itself | `{holder, host, ttl?, force?}` | `{ttl}`; `409` while another host holds it |
 | `DELETE /api/v1/principals/{h}/lease` | `h` itself | `{holder}` | `{}` |
 | `POST /api/v1/principals` | server admin | `{handle, kind, display_name, sponsor}` | Principal |
-| `POST /api/v1/principals/{h}/tokens` | server admin, the agent's sponsor, or a human for itself (never an agent for itself, §1.2) | `{name, expires_at}` | `{id, token}`; the token is shown only here |
-| `GET /api/v1/principals/{h}/tokens` | self, server admin, or the agent's sponsor | | `[{id, name, created_at, expires_at, issued_by}]`; `issued_by`: who created it (absent for a token from before it was recorded) |
+| `POST /api/v1/principals/{h}/tokens` | server admin, the agent's sponsor, or a human for itself (never an agent for itself, §1.2); never with a restricted token | `{name, expires_at, projects, role_cap}`, each optional (`projects`: existing ones, at least one; §1.2) | `{id, token}`; the token is shown only here |
+| `GET /api/v1/principals/{h}/tokens` | self, server admin, or the agent's sponsor; never with a restricted token | | `[{id, name, created_at, expires_at, issued_by, projects, role_cap}]`; `issued_by`: who created it (absent for a token from before it was recorded) |
 | `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self, server admin, or the agent's sponsor | | `{}`; only a token of `{h}`'s (else `404`) |
 | `PUT /api/v1/principals/{h}/password` | self or server admin | `{password, current_password}` | `{}` (*Web sessions*) |
 

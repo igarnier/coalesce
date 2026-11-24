@@ -262,8 +262,17 @@ val put_profile : t -> Profile.t -> (Profile.t, error) result
 val delete_profile : t -> string -> (unit, error) result
 val tokens : t -> Handle.t -> (Token_info.t list, error) result
 
-(** A new token for [h]: its id, and the token itself (shown once). *)
-val create_token : t -> Handle.t -> ?name:string -> ?expires_at:Timestamp.t -> unit -> (string * string, error) result
+(** A new token for [h]: its id, and the token itself (shown once).
+    [projects], [role_cap]: a restricted token (SPEC §1.2, wq8n4gkc). *)
+val create_token :
+  t ->
+  Handle.t ->
+  ?name:string ->
+  ?expires_at:Timestamp.t ->
+  ?projects:string list ->
+  ?role_cap:Role.t ->
+  unit ->
+  (string * string, error) result
 
 val revoke_token : t -> Handle.t -> string -> (unit, error) result
 

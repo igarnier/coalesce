@@ -12,12 +12,12 @@ open Server_state
 open Auth
 open Membership
 
-let handle t (req : request) ~via (caller : Principal.t) rest =
+let handle t (req : request) (caller : Caller.t) rest =
   match (req.meth, rest) with
   | (`POST | `DELETE), [ "principals"; h; "lease" ] -> (
       (* A principal's own lease: only it takes, renews or releases it. *)
       let h = parse_handle h in
-      if not (Handle.equal h caller.handle) then
+      if not (Handle.equal h (Caller.handle caller)) then
         fail (Api_error.make 403 "forbidden" "only a principal itself holds its lease");
       let holder, ttl, host, force, offers =
         decode_body req (fun j ->
@@ -71,7 +71,7 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
       match Handle.Map.find_opt h t.registry.principals with
       | None -> fail (Api_error.not_found "no such principal")
       | Some p ->
-          let sponsor = match p.sponsor with Some s -> Handle.equal s caller.handle | None -> false in
+          let sponsor = match p.sponsor with Some s -> Handle.equal s (Caller.handle caller) | None -> false in
           let fields = match body_json req with `Assoc l -> l | _ -> fail (Api_error.bad_request "a JSON object is expected") in
           (* Disabling (SPEC §1.3): server admins; revoked at once, then
              it leaves each project it can, its open tasks to
@@ -85,9 +85,9 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
           (match List.assoc_opt "disabled" fields with
           | None -> ()
           | Some (`Bool d) ->
-              if not caller.server_admin then fail (Api_error.forbidden "server admin, to disable or enable a principal");
+              if not (Caller.server_admin caller) then fail (Api_error.forbidden "server admin, to disable or enable a principal");
               if d && not p.disabled then begin
-                if Handle.equal p.handle caller.handle then fail (Api_error.bad_request ~field:"disabled" "not oneself");
+                if Handle.equal p.handle (Caller.handle caller) then fail (Api_error.bad_request ~field:"disabled" "not oneself");
                 (* Revoke first, clean up after (ilias, 7nqpj7x0): disabled at
                    once, whatever its projects hold (it is also what is done
                    about a leaked token); then, in each project it can be,
@@ -149,11 +149,11 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
           | Some _ -> fail (Api_error.bad_request ~field:"disabled" "a boolean"));
           let disabled = match List.assoc_opt "disabled" fields with Some (`Bool d) -> d | _ -> p.disabled in
           let fields = List.filter (fun (k, _) -> k <> "disabled" && k <> "reassign_to") fields in
-          let self = Handle.equal caller.handle p.handle in
+          let self = Handle.equal (Caller.handle caller) p.handle in
           (* An agent's sponsor: server admins (the rule: Registry). *)
-          if List.mem_assoc "sponsor" fields && not caller.server_admin then
+          if List.mem_assoc "sponsor" fields && not (Caller.server_admin caller) then
             fail (Api_error.forbidden "server admin, to change an agent's sponsor");
-          if not (caller.server_admin || sponsor || (self && List.for_all (fun (k, _) -> k = "github") fields)) then
+          if not ((Caller.server_admin caller) || sponsor || (self && List.for_all (fun (k, _) -> k = "github") fields)) then
             fail (Api_error.forbidden "server admin or the agent's sponsor (or oneself, for one's GitHub login)");
           let github =
             match List.assoc_opt "github" fields with
@@ -207,12 +207,28 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
       let h = parse_handle h in
       token_access t caller Create_token h;
       if not (Handle.Map.mem h t.registry.principals) then fail (Api_error.not_found "no such principal");
-      let name, expires_at =
-        decode_body req (fun j -> (J.default "name" J.get_string "" j, J.opt_field "expires_at" J.get_timestamp j))
+      let name, expires_at, projects, role_cap =
+        decode_body req (fun j ->
+            ( J.default "name" J.get_string "" j,
+              J.opt_field "expires_at" J.get_timestamp j,
+              J.opt_field "projects" (J.get_list J.get_string) j,
+              J.opt_field "role_cap" Role.of_json j ))
       in
-      let tok, secret = Registry.new_token t.registry ~principal:h ~issued_by:caller.Principal.handle ~name ~now:(Store.now ()) ?expires_at () in
+      (* A restriction (wq8n4gkc): existing projects, at least one. *)
+      Option.iter
+        (fun l ->
+          if l = [] then fail (Api_error.bad_request ~field:"projects" "at least one project (or none given: every one)");
+          List.iter
+            (fun pid ->
+              if Registry.find_project t.registry pid = None then fail (Api_error.bad_request ~field:"projects" ("no such project " ^ pid)))
+            l)
+        projects;
+      let projects = Option.map (List.sort_uniq String.compare) projects in
+      let tok, secret =
+        Registry.new_token t.registry ~principal:h ~issued_by:(Caller.handle caller) ~name ~now:(Store.now ()) ?expires_at ?projects ?role_cap ()
+      in
       json ~status:201 (J.obj J.[ "id" @: string tok.id; "token" @: string secret ])
-  | `PUT, [ "principals"; h; "password" ] -> Web_session.set_password t req ~via caller (parse_handle h)
+  | `PUT, [ "principals"; h; "password" ] -> Web_session.set_password t req caller (parse_handle h)
   | `DELETE, [ "principals"; h; "tokens"; tid ] ->
       let h = parse_handle h in
       token_access t caller Revoke_token h;

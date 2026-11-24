@@ -38,9 +38,9 @@ let can_leave t (p : Registry.project) store ?reassign_to h =
              (Printf.sprintf "%s cannot take %s's tasks in %s: not a member there, other than the one leaving"
                 (Handle.to_string k) (Handle.to_string h) p.id))
 
-let leaving t (caller : Principal.t) (p : Registry.project) store ?reassign_to ?(keep_tasks = false) h =
+let leaving t (caller : Caller.t) (p : Registry.project) store ?reassign_to ?(keep_tasks = false) h =
   if not keep_tasks then can_leave t p store ?reassign_to h;
-  let ctx = op_ctx t caller p in
+  let ctx = op_ctx t (Caller.handle caller) p in
   (match Store.leave store ~ctx ?reassign_to ~keep_tasks h with
   | Error e -> fail (store_error e)
   | Ok (pending, own) -> Publish.process t p (pending @ Option.to_list own));

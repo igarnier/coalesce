@@ -794,6 +794,55 @@ let test_leaving () =
 
 (* Malformed bodies are answered 400, never a dropped connection (84jyqfmf
    §1.1): the ones the review found. *)
+(* Restricted tokens (wq8n4gkc, SPEC §1.2): in their projects, the role
+   capped; outside them, absent; no token operation; whoami says the
+   restriction; idempotency keys their own. *)
+let test_restricted_tokens () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  ignore (ok (C.create_project admin ~id:"other" ~name:"Other"));
+  let a = create admin "Paint the shed" in
+  (* Creation's checks. *)
+  expect_api 400 (C.create_token admin ilias ~projects:[] ());
+  expect_api 400 (C.create_token admin ilias ~projects:[ "nope" ] ());
+  (* The server admin's own token, capped at member in demo. *)
+  let _, capped = ok (C.create_token admin ilias ~name:"capped" ~projects:[ "demo" ] ~role_cap:V1.Role.Member ()) in
+  let capped = client ~sw ~server capped in
+  ignore (ok (C.post capped "demo" (Entry.Task a) Note "As a member."));
+  expect_api 403 (C.set_reviewers capped "demo" []);
+  expect_api 404 (C.project capped "other");
+  expect_api 404 (C.tasks capped "other" C.no_filter);
+  (* Never a server admin, and no token operation. *)
+  Alcotest.(check bool) "whoami: not a server admin" false (ok (C.whoami capped)).server_admin;
+  expect_api 403 (C.create_token capped bob ());
+  expect_api 403 (C.tokens capped ilias);
+  (* whoami says the restriction. *)
+  (match ok (C.For_tests.json_body capped `GET [ "whoami" ] "") with
+  | 200, body ->
+      Alcotest.(check bool) "whoami: its restriction" true
+        (contains ~sub:{|"restriction":{"projects":["demo"],"role_cap":"member"}|} body)
+  | s, b -> Alcotest.failf "whoami: %d %s" s b);
+  (* An agent's token restricted to demo: other is absent for it, even once
+     it is a member there. *)
+  ignore (ok (C.set_member admin "other" bob V1.Role.Member));
+  let _, bob_r = ok (C.create_token admin bob ~name:"demo only" ~projects:[ "demo" ] ()) in
+  let bob_r = client ~sw ~server bob_r in
+  ignore (ok (C.tasks bob_r "demo" C.no_filter));
+  expect_api 404 (C.tasks bob_r "other" C.no_filter);
+  ignore (ok (C.tasks bob_c "other" C.no_filter));
+  (* Listed with its restriction. *)
+  Alcotest.(check bool) "listed with it" true
+    (List.exists (fun (t : V1.Token_info.t) -> t.projects = Some [ "demo" ] && t.role_cap = None) (ok (C.tokens admin bob)));
+  (* Idempotency: one key, by the unrestricted and the restricted token of
+     one principal, in either order: two writes, no replay. *)
+  let posts () = List.length (ok (C.entries admin "demo" (Entry.Task a))) in
+  let n = posts () in
+  C.with_idempotency "same-key" (fun () -> ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "Once.")));
+  C.with_idempotency "same-key" (fun () -> ignore (ok (C.post bob_r "demo" (Entry.Task a) Note "Once.")));
+  C.with_idempotency "other-key" (fun () -> ignore (ok (C.post bob_r "demo" (Entry.Task a) Note "Twice.")));
+  C.with_idempotency "other-key" (fun () -> ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "Twice.")));
+  Alcotest.(check int) "four writes" (n + 4) (posts ())
+
 let test_malformed_bodies () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, _ = setup ~sw ~server ~token in
@@ -1166,7 +1215,7 @@ let test_project_without_store () =
       ~open_store:(fun ~principals:_ ~git_dir:_ ~branch:_ -> failwith "no store")
       ~timeout:(fun _ f -> f ()) ()
   in
-  match S.Auth.project_for state p "demo" ~required:V1.Role.Viewer with
+  match S.Auth.project_for state (S.Caller.of_session p "s") "demo" ~required:V1.Role.Viewer with
   | _ -> Alcotest.fail "a project without a store answered"
   | exception S.Api_http.Fail e -> Alcotest.(check int) "404" 404 e.status
 
@@ -1624,6 +1673,7 @@ let () =
           Alcotest.test_case "reviewers" `Quick test_reviewers;
           Alcotest.test_case "leaving a project" `Quick test_leaving;
           Alcotest.test_case "malformed bodies: 400" `Quick test_malformed_bodies;
+          Alcotest.test_case "restricted tokens" `Quick test_restricted_tokens;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;

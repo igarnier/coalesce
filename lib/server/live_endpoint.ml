@@ -57,7 +57,7 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
     | None ->
         List.filter_map
           (fun (p : Registry.project) ->
-            if Registry.role app.registry caller p <> None then Some p.id else None)
+            if Caller.role_in caller app.registry p <> None then Some p.id else None)
           app.registry.projects
   in
   List.iter (fun pid -> ignore (Auth.project_for app caller pid ~required:Role.Viewer)) projects;
@@ -73,7 +73,7 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
          projects)
   in
   let unread =
-    List.filter (fun (n : Notification.t) -> wanted n.project) (Notifier.list app.notifier caller.handle)
+    List.filter (fun (n : Notification.t) -> wanted n.project) (Notifier.list app.notifier (Caller.handle caller))
   in
   let initial = hello :: List.map (fun n -> Live.Notification n) unread in
   let first = ref (Some (String.concat "" (List.map encode initial))) in
@@ -88,16 +88,16 @@ let open_stream ~clock ~keepalive ~on_close (app : Server_state.t) (req : Api_ht
   (* The caller as of now: a revoked token or a disabled principal ends the
      stream, and a changed role applies to the next events. *)
   let current_caller () = match Auth.authenticate app req with p -> Some p | exception Api_http.Fail _ -> None in
-  let render (caller : Principal.t) = function
+  let render (caller : Caller.t) = function
     | Live_hub.Revision r ->
         let member =
           match Registry.find_project app.registry r.project with
-          | Some p -> Registry.role app.registry caller p <> None
+          | Some p -> Caller.role_in caller app.registry p <> None
           | None -> false
         in
         if member && wanted r.project then Some (encode (Revision r)) else None
     | Notification (h, n) ->
-        if Handle.equal h caller.handle && wanted n.project then Some (encode (Notification n)) else None
+        if Handle.equal h (Caller.handle caller) && wanted n.project then Some (encode (Notification n)) else None
   in
   let rec next () =
     match !first with

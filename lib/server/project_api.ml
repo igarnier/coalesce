@@ -121,7 +121,7 @@ let handle t (req : request) caller pid rest =
               | Ok repo -> Ok { pf with repository = Some repo }
               | Error e -> Error e)
       in
-      match Store.set_project store ~actor:caller.handle edit with
+      match Store.set_project store ~actor:(Caller.handle caller) edit with
       | Error e -> error_response (store_error e)
       | Ok (pending, own) ->
           Publish.process t p (pending @ Option.to_list own);
@@ -156,13 +156,13 @@ let handle t (req : request) caller pid rest =
 
 
 let project_entry t caller (p : Registry.project) =
-  match Registry.role t.registry caller p with
+  match Caller.role_in caller t.registry p with
   | Some role -> Some (J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json role ])
   | None -> None
 
 (* The projects: those the caller is in (GET), a new one (POST, server
    admins: its store made, the caller its admin). *)
-let handle_collection t (req : request) (caller : Principal.t) =
+let handle_collection t (req : request) (caller : Caller.t) =
   match (req.meth, [ "projects" ]) with
   | `GET, [ "projects" ] -> json (`List (List.filter_map (project_entry t caller) t.registry.projects))
   | `POST, [ "projects" ] ->
@@ -173,12 +173,12 @@ let handle_collection t (req : request) (caller : Principal.t) =
       (* Checked before anything is made on disk; and again as it is added. *)
       if Registry.find_project t.registry pid <> None then fail (registry_error (Project_exists pid));
       let project =
-        { Registry.id = pid; name = pname; branch = "coalesce"; members = Handle.Map.singleton caller.handle Role.Admin }
+        { Registry.id = pid; name = pname; branch = "coalesce"; members = Handle.Map.singleton (Caller.handle caller) Role.Admin }
       in
       Datadir.mkdir_p (Datadir.project_dir t.dd pid);
       let store =
         t.init_store ~principals:(Registry.store_principals t.registry pid) ~git_dir:(Datadir.store_dir t.dd pid)
-          { Project_file.id = pid; name = pname; repository = None; reviewers = []; max_artifacts = None } ~actor:caller.handle
+          { Project_file.id = pid; name = pname; repository = None; reviewers = []; max_artifacts = None } ~actor:(Caller.handle caller)
       in
       Stores.add t.stores pid store;
       or_fail (Registry.create_project t.registry project);

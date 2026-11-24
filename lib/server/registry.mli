@@ -17,6 +17,8 @@ type token = {
   created_at : Timestamp.t;
   expires_at : Timestamp.t option;
   issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
+  projects : string list option;  (** restricted to these projects (wq8n4gkc); None: every one *)
+  role_cap : Role.t option;  (** its role in a project at most *)
 }
 
 type project = { id : string; name : string; branch : string; members : Role.t Handle.Map.t }
@@ -53,7 +55,16 @@ val set_password : t -> Handle.t -> string -> unit
 (** Create a token for [principal]; returns it and its secret, which is not
     stored (only its hash). *)
 val new_token :
-  t -> principal:Handle.t -> issued_by:Handle.t -> name:string -> now:Timestamp.t -> ?expires_at:Timestamp.t -> unit -> token * string
+  t ->
+  principal:Handle.t ->
+  issued_by:Handle.t ->
+  name:string ->
+  now:Timestamp.t ->
+  ?expires_at:Timestamp.t ->
+  ?projects:string list ->
+  ?role_cap:Role.t ->
+  unit ->
+  token * string
 
 (** Revoke [principal]'s token [id]: whether there was one. *)
 val remove_token : t -> principal:Handle.t -> id:string -> bool
@@ -61,7 +72,7 @@ val remove_token : t -> principal:Handle.t -> id:string -> bool
 (** {1 Reads} *)
 
 (** The enabled principal whose unexpired token this secret is. *)
-val authenticate : t -> now:Timestamp.t -> string -> Principal.t option
+val authenticate : t -> now:Timestamp.t -> string -> (Principal.t * token) option
 
 val token_info : token -> Token_info.t
 val find_project : t -> string -> project option

@@ -14,8 +14,6 @@ open Server_state
    cookie-authenticated request that is not GET or HEAD must also carry the
    session's CSRF token in X-CSRF-Token. *)
 
-type credential = Token | Session of string  (** the session id *)
-
 let csrf_header = "x-csrf-token"
 
 let session_cookie (req : request) =
@@ -59,28 +57,28 @@ let check_csrf (req : request) id =
             (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "csrf") ]
                "missing or wrong X-CSRF-Token header (required with a session cookie)"))
 
-let authenticate_with t req =
+let authenticate t req =
   match (req.header "authorization", session_cookie req) with
   | Some v, _ when String.starts_with ~prefix:"Bearer " v -> (
       let secret = String.trim (String.sub v 7 (String.length v - 7)) in
       match Registry.authenticate t.registry ~now:(Store.now ()) secret with
-      | Some p -> (p, Token)
+      | Some (p, tok) -> Caller.of_token p tok
       | None -> fail (Api_error.unauthenticated "invalid or expired token"))
   | _, Some id -> (
       match find_session t id with
       | Some (_, p) ->
           check_csrf req id;
-          (p, Session id)
+          Caller.of_session p id
       | None -> fail (Api_error.unauthenticated "invalid or expired session"))
   | _ -> fail (Api_error.unauthenticated "missing bearer token or session cookie")
 
-let authenticate t req = fst (authenticate_with t req)
-
-let project_for t (caller : Principal.t) pid ~required =
+(* A project as [caller] sees it: absent outside a restricted token's
+   projects, at the role it has there (capped). *)
+let project_for t (caller : Caller.t) pid ~required =
   match Registry.find_project t.registry pid with
   | None -> fail (Api_error.not_found ~what:"project" ("no such project " ^ pid))
   | Some p -> (
-      match Registry.role t.registry caller p with
+      match Caller.role_in caller t.registry p with
       | None -> fail (Api_error.not_found ~what:"project" ("no such project " ^ pid))
       | Some role when not (Role.at_least role ~required) -> fail (Api_error.forbidden (Role.to_string required))
       | Some role ->
@@ -91,11 +89,10 @@ let project_for t (caller : Principal.t) pid ~required =
           Publish.process t p (Store.sync store);
           (p, role, store))
 
-let require_server_admin (caller : Principal.t) =
-  if not caller.server_admin then fail (Api_error.forbidden "server admin")
+let require_server_admin (caller : Caller.t) = if not (Caller.server_admin caller) then fail (Api_error.forbidden "server admin")
 
-let require_self_or_admin (caller : Principal.t) h =
-  if not (caller.server_admin || Handle.equal caller.handle h) then fail (Api_error.forbidden "server admin")
+let require_self_or_admin (caller : Caller.t) h =
+  if not (Caller.server_admin caller || Handle.equal (Caller.handle caller) h) then fail (Api_error.forbidden "server admin")
 
 
 type token_op = List_tokens | Create_token | Revoke_token
@@ -106,20 +103,25 @@ type token_op = List_tokens | Create_token | Revoke_token
    an agent its sponsor, or a human for itself; never an agent for itself,
    admin or not (Ilias on r63bnzvn): an agent's tokens are issued by a
    person, so revoking them cuts it off. *)
-let token_access t (caller : Principal.t) op target =
-  let self = Handle.equal caller.handle target in
+let token_access t (caller : Caller.t) op target =
+  (* A restricted token manages no token (wq8n4gkc): it could otherwise
+     undo its own restriction. *)
+  if Caller.restricted caller then fail (Api_error.forbidden "an unrestricted token or a web session");
+  let me = Caller.handle caller in
+  let self = Handle.equal me target in
   let sponsor =
     match Handle.Map.find_opt target t.registry.principals with
-    | Some { V1.Principal.kind = Agent; sponsor = Some s; _ } -> Handle.equal s caller.handle
+    | Some { V1.Principal.kind = Agent; sponsor = Some s; _ } -> Handle.equal s me
     | _ -> false
   in
+  let admin = Caller.server_admin caller in
   let allowed, who =
     match op with
-    | List_tokens -> (self || caller.server_admin || sponsor, "itself, a server admin, or an agent's sponsor")
-    | Revoke_token -> (self || caller.server_admin || sponsor, "itself, a server admin, or an agent's sponsor")
+    | List_tokens -> (self || admin || sponsor, "itself, a server admin, or an agent's sponsor")
+    | Revoke_token -> (self || admin || sponsor, "itself, a server admin, or an agent's sponsor")
     | Create_token ->
-        let agent_for_itself = self && caller.kind = Agent in
-        ( (not agent_for_itself) && (caller.server_admin || sponsor || self),
+        let agent_for_itself = self && Caller.kind caller = Agent in
+        ( (not agent_for_itself) && (admin || sponsor || self),
           "a server admin, the agent's sponsor, or a human for itself (never an agent for itself)" )
   in
   if not allowed then fail (Api_error.forbidden who)

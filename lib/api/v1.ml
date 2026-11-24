@@ -872,6 +872,8 @@ module Token_info = struct
     created_at : Timestamp.t;
     expires_at : Timestamp.t option;
     issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
+    projects : string list option;  (** restricted to these projects (wq8n4gkc); absent: every one *)
+    role_cap : Role.t option;  (** its role in a project at most *)
   }
 
   let to_json t =
@@ -883,6 +885,8 @@ module Token_info = struct
           "created_at" @: timestamp t.created_at;
           opt "expires_at" timestamp t.expires_at;
           opt "issued_by" handle t.issued_by;
+          opt "projects" (list string) t.projects;
+          opt "role_cap" Role.to_json t.role_cap;
         ]
 
   let of_json j =
@@ -892,6 +896,8 @@ module Token_info = struct
       created_at = J.req "created_at" J.get_timestamp j;
       expires_at = J.opt_field "expires_at" J.get_timestamp j;
       issued_by = J.opt_field "issued_by" J.get_handle j;
+      projects = J.opt_field "projects" (J.get_list J.get_string) j;
+      role_cap = J.opt_field "role_cap" Role.of_json j;
     }
 end
 

@@ -131,7 +131,7 @@ let context (req : request) store id =
 (* ---------- Handlers ---------- *)
 
 let task_action t (req : request) caller project store id action =
-  let ctx = op_ctx t caller project in
+  let ctx = op_ctx t (Caller.handle caller) project in
   let bool k j = J.default k J.get_bool false j in
   (* Every body through decode_body: a malformed one is the request's 400. *)
   let body f = decode_body req f in
@@ -143,7 +143,7 @@ let task_action t (req : request) caller project store id action =
     | "start", `POST -> Op.Start id
     | "release", `POST -> Op.Release id
     | "assign", `POST ->
-        let owner, steal = body (fun j -> (J.default "owner" J.get_handle caller.handle j, bool "steal" j)) in
+        let owner, steal = body (fun j -> (J.default "owner" J.get_handle (Caller.handle caller) j, bool "steal" j)) in
         Op.Assign { task = id; owner; steal }
     | "claim", `POST -> Op.Claim { task = id; steal = body (bool "steal") }
     | "complete", `POST ->
@@ -233,12 +233,12 @@ let handle_log t (req : request) caller pid prefix tail =
       let via_host =
         match req.header "x-coalesce-via" with
         | None -> false
-        | Some "host" when caller.kind = Principal.Agent -> true
+        | Some "host" when (Caller.kind caller) = Principal.Agent -> true
         | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
         | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
       in
       (* With the new entry's key in its log (SPEC §9.2). *)
-      (match Store.post ~choices ~resolves ~via_host store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body with
+      (match Store.post ~choices ~resolves ~via_host store ~actor:(Caller.handle caller) ~now:(Store.now ()) target kind body with
       | Error e -> revision_response t p (Error e)
       | Ok (r, posted) ->
           revision_response
@@ -273,8 +273,8 @@ let handle_log t (req : request) caller pid prefix tail =
       let p, _, store = write () in
       let target = log_target store pid prefix in
       revision_response t p
-        (if req.meth = `PUT then Store.put_artifact store ~actor:caller.handle target (fresh_path path) req.body
-         else Store.remove_artifact store ~actor:caller.handle target (stored_path path))
+        (if req.meth = `PUT then Store.put_artifact store ~actor:(Caller.handle caller) target (fresh_path path) req.body
+         else Store.remove_artifact store ~actor:(Caller.handle caller) target (stored_path path))
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
 (* Writes with an Idempotency-Key header (§9.2): a repeat of the same
@@ -285,7 +285,7 @@ let handle_log t (req : request) caller pid prefix tail =
 let handle t (req : request) caller pid rest =
   let read () = project_for t caller pid ~required:Role.Viewer in
   let write () = project_for t caller pid ~required:Role.Member in
-  let ctx (project : Registry.project) = op_ctx t caller project in
+  let ctx (project : Registry.project) = op_ctx t (Caller.handle caller) project in
   match (req.meth, rest) with
   | `GET, [ "tasks" ] ->
       let _, _, store = read () in
@@ -313,7 +313,7 @@ let handle t (req : request) caller pid rest =
             in
             (* Not those who left since (a backstop: leaving removes them). *)
             { c with reviewers = Some (Handle.Set.of_list (List.filter (Registry.is_member t.registry p) default)) }
-        | Some _ when role = Role.Admin || caller.server_admin -> c
+        | Some _ when role = Role.Admin || (Caller.server_admin caller) -> c
         | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
       in
       write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create c))
@@ -325,7 +325,7 @@ let handle t (req : request) caller pid rest =
       let p, role, store = write () in
       let id = parse_id id in
       let patch = decode_body req Request.patch_of_json in
-      if patch.reviewers <> None && not (role = Role.Admin || caller.server_admin) then
+      if patch.reviewers <> None && not (role = Role.Admin || (Caller.server_admin caller)) then
         fail (Api_error.forbidden "a project admin, to change a task's reviewers");
       write_response t p store id
         (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Edit { task = id; patch }))

@@ -7,7 +7,7 @@ open V1
 open Api_http
 open Server_state
 
-let handle t (req : request) (caller : Principal.t) rest =
+let handle t (req : request) (caller : Caller.t) rest =
   match (req.meth, rest) with
   | `GET, [ "inbox" ] ->
       let project = query req "project" in
@@ -21,7 +21,7 @@ let handle t (req : request) (caller : Principal.t) rest =
       in
       let deadline = Unix.gettimeofday () +. wait in
       let rec loop () =
-        let l = Notifier.list ?project t.notifier caller.handle in
+        let l = Notifier.list ?project t.notifier (Caller.handle caller) in
         let remaining = deadline -. Unix.gettimeofday () in
         if l <> [] || remaining <= 0. then l
         else begin
@@ -35,7 +35,7 @@ let handle t (req : request) (caller : Principal.t) rest =
         decode_body req (fun j ->
             if J.default "all" J.get_bool false j then `All else `Ids (J.list_field "ids" J.get_string j))
       in
-      json (J.obj J.[ "acked" @: int (Notifier.ack t.notifier caller.handle which) ])
+      json (J.obj J.[ "acked" @: int (Notifier.ack t.notifier (Caller.handle caller) which) ])
   | `GET, [ "presence" ] ->
       let now = Unix.gettimeofday () in
       json

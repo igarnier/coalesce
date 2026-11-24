@@ -92,7 +92,7 @@ let handle t (req : request) =
       json ~headers:[ session_cookie_header t req ~value:"" ~max_age:0 ] (`Assoc [])
   | _ -> fail (Api_error.not_found "no such endpoint")
 
-let set_password t (req : request) ~via (caller : Principal.t) h =
+let set_password t (req : request) (caller : Caller.t) h =
   require_self_or_admin caller h;
   let target =
     match Handle.Map.find_opt h t.registry.principals with
@@ -105,8 +105,8 @@ let set_password t (req : request) ~via (caller : Principal.t) h =
   in
   (match Password.check password with Error e -> fail (Api_error.bad_request ~field:"password" e) | Ok () -> ());
   (* From a web session, one's own password changes only with the current one. *)
-  (match via with
-  | Session _ when Handle.equal caller.handle h ->
+  (match Caller.session caller with
+  | Some _ when Handle.equal (Caller.handle caller) h ->
       let current = Option.value current ~default:"" in
       if not (check_password t ~key:(Handle.to_string h) (Some target) current) then
         fail
@@ -116,6 +116,6 @@ let set_password t (req : request) ~via (caller : Principal.t) h =
   let encoded = Password.hash password in
   Registry.set_password t.registry h encoded;
   (* The principal's other sessions end. *)
-  Sessions.remove_principal ?except:(match via with Session id -> Some id | Token -> None) t.sessions h;
+  Sessions.remove_principal ?except:(Caller.session caller) t.sessions h;
   json (`Assoc [])
 

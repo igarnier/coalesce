@@ -8,4 +8,4 @@ open V1
 
 (** [principals/…]; [via]: how the caller authenticated (a password
     change keeps the caller's own session). *)
-val handle : Server_state.t -> Api_http.request -> via:Auth.credential -> Principal.t -> string list -> Api_http.response
+val handle : Server_state.t -> Api_http.request -> Caller.t -> string list -> Api_http.response

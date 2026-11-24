@@ -13,6 +13,8 @@ type token = {
   created_at : Timestamp.t;
   expires_at : Timestamp.t option;
   issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
+  projects : string list option;  (** restricted to these projects (wq8n4gkc); None: every one *)
+  role_cap : Role.t option;  (** its role in a project at most *)
 }
 
 type project = {
@@ -53,6 +55,8 @@ let token_to_json (t : token) =
         "created_at" @: timestamp t.created_at;
         opt "expires_at" timestamp t.expires_at;
         opt "issued_by" handle t.issued_by;
+        opt "projects" (list string) t.projects;
+        opt "role_cap" Role.to_json t.role_cap;
       ]
 
 let token_of_json j : token =
@@ -64,6 +68,8 @@ let token_of_json j : token =
     created_at = J.req "created_at" J.get_timestamp j;
     expires_at = J.opt_field "expires_at" J.get_timestamp j;
     issued_by = J.opt_field "issued_by" J.get_handle j;
+    projects = J.opt_field "projects" (J.get_list J.get_string) j;
+    role_cap = J.opt_field "role_cap" Role.of_json j;
   }
 
 let project_to_json (p : project) =
@@ -163,10 +169,20 @@ let hash_token token = Digest.BLAKE256.to_hex (Digest.BLAKE256.string token)
 
 (** Create a token for [principal]; returns the token info and the secret,
     which is not stored. *)
-let new_token r ~principal ~issued_by ~name ~now ?expires_at () =
+let new_token r ~principal ~issued_by ~name ~now ?expires_at ?projects ?role_cap () =
   let secret = "coa_" ^ Datadir.hex (Datadir.random_bytes 32) in
   let t : token =
-    { id = Datadir.random_id 8; principal; hash = hash_token secret; name; created_at = now; expires_at; issued_by = Some issued_by }
+    {
+      id = Datadir.random_id 8;
+      principal;
+      hash = hash_token secret;
+      name;
+      created_at = now;
+      expires_at;
+      issued_by = Some issued_by;
+      projects;
+      role_cap;
+    }
   in
   r.tokens <- r.tokens @ [ t ];
   save r;
@@ -189,11 +205,19 @@ let authenticate r ~now secret =
       | Some e when Timestamp.compare e now <= 0 -> None
       | _ -> (
           match Handle.Map.find_opt t.principal r.principals with
-          | Some p when not p.disabled -> Some p
+          | Some p when not p.disabled -> Some (p, t)
           | _ -> None))
 
 let token_info (t : token) =
-  { Token_info.id = t.id; name = t.name; created_at = t.created_at; expires_at = t.expires_at; issued_by = t.issued_by }
+  {
+    Token_info.id = t.id;
+    name = t.name;
+    created_at = t.created_at;
+    expires_at = t.expires_at;
+    issued_by = t.issued_by;
+    projects = t.projects;
+    role_cap = t.role_cap;
+  }
 
 (* ---------- Projects ---------- *)
 

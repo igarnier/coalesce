@@ -7,9 +7,6 @@ open Coalesce_store
 open Coalesce_api
 open V1
 
-(** How a request authenticated. *)
-type credential = Token | Session of string  (** the session id *)
-
 (** The session cookie's value, if the request carries one. *)
 val session_cookie : Api_http.request -> string option
 
@@ -23,24 +20,23 @@ val find_session : Server_state.t -> string -> (Sessions.session * Principal.t) 
     X-CSRF-Token (compared in constant time); a 403 otherwise. *)
 val check_csrf : Api_http.request -> string -> unit
 
-(** The caller and how it authenticated: a bearer token first, then the
-    session cookie; a 401 otherwise. *)
-val authenticate_with : Server_state.t -> Api_http.request -> Principal.t * credential
-
-val authenticate : Server_state.t -> Api_http.request -> Principal.t
+(** The caller (by a bearer token first, then the session cookie); a 401
+    otherwise. *)
+val authenticate : Server_state.t -> Api_http.request -> Caller.t
 
 (** The project [pid] for [caller] at least at [required], its role and
     its store, synced with what was pushed (Publish): 404 when it does not
-    exist or the caller is not in it, 403 when the role is too low. *)
+    exist, the caller is not in it, or a restricted token is not for it;
+    403 when the role (capped) is too low. *)
 val project_for :
-  Server_state.t -> Principal.t -> string -> required:Role.t -> Registry.project * Role.t * Store.t
+  Server_state.t -> Caller.t -> string -> required:Role.t -> Registry.project * Role.t * Store.t
 
-val require_server_admin : Principal.t -> unit
-val require_self_or_admin : Principal.t -> Handle.t -> unit
+val require_server_admin : Caller.t -> unit
+val require_self_or_admin : Caller.t -> Handle.t -> unit
 
 (** What is done with a principal's API tokens. *)
 type token_op = List_tokens | Create_token | Revoke_token
 
 (** Whether [caller] may do [op] on [target]'s tokens (SPEC §1.2, §9.2);
     a 403 naming who may, otherwise. *)
-val token_access : Server_state.t -> Principal.t -> token_op -> Handle.t -> unit
+val token_access : Server_state.t -> Caller.t -> token_op -> Handle.t -> unit

@@ -488,9 +488,18 @@ let delete_profile t name = call t `DELETE [ "profiles"; name ] ignore_body
 
 let tokens t h = call t `GET [ "principals"; h_s h; "tokens" ] (J.get_list Token_info.of_json)
 
-let create_token t h ?name ?expires_at () =
+let create_token t h ?name ?expires_at ?projects ?role_cap () =
   call t `POST [ "principals"; h_s h; "tokens" ]
-    ~body:(J.to_string (J.obj J.[ opt "name" string name; opt "expires_at" timestamp expires_at ]))
+    ~body:
+      (J.to_string
+         (J.obj
+            J.
+              [
+                opt "name" string name;
+                opt "expires_at" timestamp expires_at;
+                opt "projects" (list string) projects;
+                opt "role_cap" Role.to_json role_cap;
+              ]))
     (fun j -> (J.req "id" J.get_string j, J.req "token" J.get_string j))
 
 let revoke_token t h tid = call t `DELETE [ "principals"; h_s h; "tokens"; tid ] ignore_body

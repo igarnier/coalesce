@@ -13,4 +13,4 @@ val handle : Server_state.t -> Api_http.request -> Api_http.response
     a server admin; [h]'s other sessions end, the caller's own one kept
     when it authenticated [via] it. *)
 val set_password :
-  Server_state.t -> Api_http.request -> via:Auth.credential -> Principal.t -> Handle.t -> Api_http.response
+  Server_state.t -> Api_http.request -> Caller.t -> Handle.t -> Api_http.response

@@ -62,4 +62,4 @@ val create :
 
 (** The context of an operation by [caller] on [project] (Op.ctx): one
     place for its clock and its membership test. *)
-val op_ctx : t -> Principal.t -> Registry.project -> Op.ctx
+val op_ctx : t -> Handle.t -> Registry.project -> Op.ctx

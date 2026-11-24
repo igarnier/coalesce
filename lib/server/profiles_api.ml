@@ -7,7 +7,7 @@ open Api_http
 open Server_state
 open Auth
 
-let handle t (req : request) (caller : Principal.t) rest =
+let handle t (req : request) (caller : Caller.t) rest =
   match (req.meth, rest) with
   | `GET, [ "profiles" ] -> json (J.list Profile.to_json t.registry.profiles)
   | `GET, [ "profiles"; name ] -> (

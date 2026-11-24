@@ -17,6 +17,6 @@ val open_owned : Store.t -> Handle.t -> Id.t list
     from its inbox. Checked first (a read-only project, a [reassign_to]
     that is not another member), so that disabling never stops half-way. *)
 val leaving :
-  Server_state.t -> Principal.t -> Registry.project -> Store.t -> ?reassign_to:Handle.t -> ?keep_tasks:bool -> Handle.t -> unit
+  Server_state.t -> Caller.t -> Registry.project -> Store.t -> ?reassign_to:Handle.t -> ?keep_tasks:bool -> Handle.t -> unit
 
 val keeps_an_admin : Server_state.t -> Registry.project -> Handle.t -> bool

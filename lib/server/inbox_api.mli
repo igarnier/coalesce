@@ -5,4 +5,4 @@ open Coalesce_api
 open V1
 
 (** [inbox], [inbox/ack], [presence]. *)
-val handle : Server_state.t -> Api_http.request -> Principal.t -> string list -> Api_http.response
+val handle : Server_state.t -> Api_http.request -> Caller.t -> string list -> Api_http.response

@@ -45,7 +45,13 @@ let idempotent t (req : request) caller pid f =
       in
       match
         Idempotency.run t.idempotency
-          ~scope:(pid ^ "\000" ^ Handle.to_string caller.Principal.handle)
+          (* A restricted token's keys are its own (wq8n4gkc): a key used by
+             its principal's other credentials never replays for it, nor
+             the reverse. *)
+          ~scope:
+            (String.concat "\000"
+               ([ pid; Handle.to_string (Caller.handle caller) ]
+               @ match (Caller.restricted caller, Caller.token_id caller) with true, Some id -> [ id ] | _ -> []))
           ~key ~fingerprint
           ~keep:(fun (r : response) -> r.status < 500)
           run
@@ -57,13 +63,25 @@ let idempotent t (req : request) caller pid f =
             (Api_error.make 422 "idempotency_key_reused" "this Idempotency-Key was used for another request"))
   | _ -> f ()
 
-let handle_v1 t (req : request) ~via caller rest =
+let handle_v1 t (req : request) caller rest =
   match (req.meth, rest) with
-  | `GET, [ "whoami" ] -> json (Principal.to_json caller)
+  | `GET, [ "whoami" ] -> (
+      (* With a restricted token's restriction, so that a client can tell
+         why it sees less (wq8n4gkc). *)
+      match (Principal.to_json (Caller.principal caller), Caller.restriction caller) with
+      | `Assoc l, Some r ->
+          json
+            (`Assoc
+               (l
+               @ [
+                   ( "restriction",
+                     J.obj J.[ opt "projects" (list string) r.projects; opt "role_cap" Role.to_json r.role_cap ] );
+                 ]))
+      | j, _ -> json j)
   | _, [ "projects" ] -> Project_api.handle_collection t req caller
   | _, "projects" :: pid :: rest -> idempotent t req caller pid (fun () -> Project_api.handle t req caller pid rest)
   | _, ("inbox" | "presence") :: _ -> Inbox_api.handle t req caller rest
-  | _, "principals" :: _ -> Principals_api.handle t req ~via caller rest
+  | _, "principals" :: _ -> Principals_api.handle t req caller rest
   | _, "profiles" :: _ -> Profiles_api.handle t req caller rest
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
@@ -76,8 +94,8 @@ let handle t (req : request) =
         json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version; "id" @: string t.registry.server_id ])
     | [ "api"; "v1"; "session" ] -> Web_session.handle t req
     | "api" :: "v1" :: rest ->
-        let caller, via = Auth.authenticate_with t req in
-        handle_v1 t req ~via caller rest
+        let caller = Auth.authenticate t req in
+        handle_v1 t req caller rest
     | "api" :: _ -> error_response (Api_error.not_found "no such endpoint")
     | path ->
         (* The web UI (§9.2, "Web UI"). *)
