@@ -2301,7 +2301,7 @@ let test_limits_per_task () =
   let so = SO.create { base; session_kind = (fun _ -> Some Coalesce_agent.Sessions.Own); verdict_given = (fun _ ~approve:_ _ -> ()) } in
   let post () =
     let server = Option.get (SO.registered so a) in
-    let tool = List.find (fun (t : Coalesce_mcp.Mcp.tool) -> t.name = "post") server.tools in
+    let tool = List.find (fun (t : Coalesce_mcp.Mcp.tool) -> t.name = "post") (Coalesce_mcp.Mcp.tools server) in
     tool.call (Yojson.Safe.from_string {|{"kind":"note","body":"n"}|})
   in
   SO.register ~kind:Own so a;

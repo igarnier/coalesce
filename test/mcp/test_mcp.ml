@@ -166,7 +166,7 @@ let test_more_tools () =
   let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = ignore } in
   Alcotest.(check (list string)) "the surface is consistent" [] (Operations.check (Tools.surface cfg));
   let server = Tools.server cfg in
-  let call name args = (List.find (fun (t : Mcp.tool) -> t.name = name) server.tools).call (Yojson.Safe.from_string args) in
+  let call name args = (List.find (fun (t : Mcp.tool) -> t.name = name) (Mcp.tools server)).call (Yojson.Safe.from_string args) in
   let expect_ok name args =
     let r = call name args in
     if r.is_error then Alcotest.failf "%s failed: %s" name r.text;
@@ -205,11 +205,11 @@ let test_more_tools () =
   (* A review session's tools (§2.4): read, post, review; nothing else. *)
   Alcotest.(check (list string)) "review tools"
     [ "review"; "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]
-    (List.map (fun (t : Mcp.tool) -> t.name) (Tools.server ~mode:`Review cfg).tools);
+    (List.map (fun (t : Mcp.tool) -> t.name) (Mcp.tools (Tools.server ~mode:`Review cfg)));
   (* An answer session's (7rda5b1p): read and post; not even a verdict. *)
   Alcotest.(check (list string)) "answer tools"
     [ "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]
-    (List.map (fun (t : Mcp.tool) -> t.name) (Tools.server ~mode:`Answer cfg).tools);
+    (List.map (fun (t : Mcp.tool) -> t.name) (Mcp.tools (Tools.server ~mode:`Answer cfg)));
   (* cancel: below the session's task, with a reason; not its own task. *)
   ignore (expect_ok "cancel" (Printf.sprintf {|{"task":"%s","reason":"A tarp will do."}|} (s roof)));
   Alcotest.(check string) "cancelled" "cancelled" (Eff.to_string (view roof).effective_status);
@@ -270,7 +270,7 @@ let test_tools () =
   let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = (fun e -> events := e :: !events) } in
   let server = Tools.server cfg in
   let call name args =
-    let tool = List.find (fun (t : Mcp.tool) -> t.name = name) server.tools in
+    let tool = List.find (fun (t : Mcp.tool) -> t.name = name) (Mcp.tools server) in
     tool.call (Yojson.Safe.from_string args)
   in
   let expect_ok name args =
@@ -290,12 +290,12 @@ let test_tools () =
       "cancel"; "context"; "list"; "post"; "ask"; "resolve"; "project_log"; "post_to_project"; "put_artifact";
       "get_artifact"; "list_artifacts"; "remove_artifact";
     ]
-    (List.map (fun (t : Mcp.tool) -> t.name) server.tools);
+    (List.map (fun (t : Mcp.tool) -> t.name) (Mcp.tools server));
   List.iter
     (fun (t : Mcp.tool) ->
       Alcotest.(check (option string)) (t.name ^ " schema") (Some "object")
         (Option.map Yojson.Safe.Util.to_string (field [ "type" ] t.input_schema)))
-    server.tools;
+    (Mcp.tools server);
   (* Reads, defaulting to the scope. *)
   Alcotest.(check bool) "context" true (contains (expect_ok "context" "{}") "# Paint the house");
   (* A body forging an entry's header, the host's mark included, and
@@ -357,7 +357,7 @@ let test_tools () =
   (* Without a task of its own (coalesce mcp without --task): at the root. *)
   let unscoped = Tools.server { cfg with scope = None } in
   let r =
-    (List.find (fun (t : Mcp.tool) -> t.name = "create_task") unscoped.tools).call
+    (List.find (fun (t : Mcp.tool) -> t.name = "create_task") (Mcp.tools unscoped)).call
       (Yojson.Safe.from_string {|{"title":"Paint the fence","description":"White."}|})
   in
   Alcotest.(check bool) ("a root task: " ^ r.text) true ((not r.is_error) && contains r.text "at the project's root");
@@ -369,7 +369,13 @@ let test_tools () =
   Alcotest.(check bool) "url" true (String.ends_with ~suffix:("/#/p/demo/tasks/" ^ Id.to_string child) (url child));
   Alcotest.(check bool) "listed as a link" true
     (contains (expect_ok "list" "{}") (Printf.sprintf "[%s](%s)" (Id.to_string child) (url child)));
-  let instructions = Option.value server.instructions ~default:"" in
+  (* As a client gets them: in initialize's result. *)
+  let instructions =
+    let init = `Assoc [ ("jsonrpc", `String "2.0"); ("id", `Int 1); ("method", `String "initialize"); ("params", `Assoc [ ("protocolVersion", `String "2025-06-18") ]) ] in
+    match Mcp.handle ~era:Mcp.Legacy server init with
+    | Some j -> Option.value ~default:"" Yojson.Safe.Util.(j |> member "result" |> member "instructions" |> to_string_option)
+    | None -> ""
+  in
   Alcotest.(check bool) "instructions: the link format, with the server's URL" true
     (contains instructions (String.sub (url child) 0 (String.length (url child) - 8) ^ "<id>")
     && contains instructions "markdown link");
@@ -419,7 +425,7 @@ let test_tools () =
      refused, saying when to retry; refilled with time. A fake clock. *)
   let clock = ref 0. in
   let limited = Tools.server ~limits:(Coalesce_mcp.Limits.create ~now:(fun () -> !clock) ()) cfg in
-  let lcall name args = (List.find (fun (t : Mcp.tool) -> t.name = name) limited.tools).call (Yojson.Safe.from_string args) in
+  let lcall name args = (List.find (fun (t : Mcp.tool) -> t.name = name) (Mcp.tools limited)).call (Yojson.Safe.from_string args) in
   for k = 1 to 30 do
     let r = lcall "post" (Printf.sprintf {|{"kind":"note","body":"Note %d."}|} k) in
     if r.is_error then Alcotest.failf "post %d: %s" k r.text

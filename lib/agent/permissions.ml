@@ -38,7 +38,7 @@ let own_tool (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission)
       String.starts_with ~prefix p.title
       &&
       let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
-      List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools
+      List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) (Coalesce_mcp.Mcp.tools m)
 
 (* ---------- Which question a reply answers (ymjr1x7s) ---------- *)
 

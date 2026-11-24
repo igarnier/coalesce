@@ -38,6 +38,7 @@ type t = {
 let make ?instructions ?max_in_flight ~name ~version tools =
   { name; version; instructions; tools; max_in_flight; in_flight = ref 0 }
 
+let tools t = t.tools
 let instructions_field t = match t.instructions with Some i -> [ ("instructions", `String i) ] | None -> []
 
 (* Legacy protocol versions (an [initialize] handshake), newest first. A
