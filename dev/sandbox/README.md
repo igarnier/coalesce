@@ -20,11 +20,16 @@ that boundary, like any image a sandbox runs.
 Every input is pinned in `build.sh` and recorded as a label on the image
 (`coalesce.sandbox.*`). `dev/sandbox/check.sh [IMAGE]` prints the labels,
 then every Debian and opam package with its version. Two builds from one
-commit print the same.
+commit, on one base, print the same.
+
+The base is the exception: it is an input the build records, not one the
+repository fixes. `build.sh` takes whatever `localhost/abscind-agent:latest`
+is on the machine at build time. Rebuilding on another base gives another
+image, and the label says which.
 
 - **abscind's agent image** (`coalesce.sandbox.base`, also `abscind.base`):
   the one tagged `localhost/abscind-agent:latest` when `build.sh` ran,
-  pinned by its image id. It brings Debian bookworm, the agent itself
+  recorded by its image id. It brings Debian bookworm, the agent itself
   (agentd, the adapters, `claude`, in `/opt/agent`), git and the CA
   certificates. What is in it is abscind's to pin. This image adds no agent
   software of its own.
@@ -35,7 +40,10 @@ commit print the same.
 - **opam-repository at a commit** (`coalesce.sandbox.opam-repository`):
   its GitHub tarball at `OPAM_REPO_COMMIT`, checked against
   `OPAM_REPO_SHA256`. It gives the packages' build instructions and the
-  checksums their sources are checked against when downloaded.
+  checksums their sources are checked against when downloaded. A source
+  without a checksum fails the build (`OPAMREQUIRECHECKSUMS`). At that
+  commit, every locked package with a source has one, and 15 have no
+  source.
 - **The lock** (`coalesce.sandbox.lock`, the sha256 of
   `coalesce.opam.locked`, checked during the build): which version of each
   opam package is installed, the compiler's (ocaml-base-compiler 5.3.0)
@@ -64,7 +72,12 @@ Whoever rebuilds the image bumps what has moved:
   computed. If a locked version is newer than `OPAM_REPO_COMMIT`'s
   repository, bump the commit (`git ls-remote
   https://github.com/ocaml/opam-repository refs/heads/master`) and its
-  tarball's `sha256sum`.
+  tarball's `sha256sum`;
+- **if the tarball's check fails at an unchanged commit:** GitHub generates
+  those archives and does not promise they stay byte-identical. Don't just
+  paste the new hash. Clone opam-repository, check out `OPAM_REPO_COMMIT`,
+  compare its tree with the new tarball's contents (`diff -r`), and only
+  then update `OPAM_REPO_SHA256`.
 
 To compare two builds: `TAG=localhost/abscind-coalesce-dev:a NO_CACHE=1
 dev/sandbox/build.sh`, the same with `:b`, then `diff <(dev/sandbox/check.sh

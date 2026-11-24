@@ -53,8 +53,9 @@ RUN apt-get update \
 # opam-repository at OPAM_REPO_COMMIT, its tarball checked against
 # OPAM_REPO_SHA256 (the packages' metadata and their sources' checksums);
 # the lock checked against LOCK_SHA256, so that the label cannot say
-# another.
-ENV OPAMROOT=/opt/opam OPAMYES=1 OPAMCOLOR=never
+# another. OPAMREQUIRECHECKSUMS: a package whose source has no checksum
+# there fails the build (opam would otherwise fetch it unchecked).
+ENV OPAMROOT=/opt/opam OPAMYES=1 OPAMCOLOR=never OPAMREQUIRECHECKSUMS=1
 COPY coalesce.opam coalesce.opam.locked /tmp/coalesce/
 RUN echo "$LOCK_SHA256  /tmp/coalesce/coalesce.opam.locked" | sha256sum -c - \
  && curl -fsSL -o /tmp/opam-repository.tar.gz "https://github.com/ocaml/opam-repository/archive/$OPAM_REPO_COMMIT.tar.gz" \
