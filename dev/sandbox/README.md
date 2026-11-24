@@ -15,6 +15,12 @@ agent. What contains the agent is the sandbox: its egress, its own
 volumes, no access to the host (abscind's guarantees). The image is inside
 that boundary, like any image a sandbox runs.
 
+That holds only while abscind's control runs its own image (`--image`):
+the egress proxy, part of the boundary, runs from it, never from a
+sandbox's image. Don't point control's `--image` at this image or any
+other derived one. This image is for the sandboxes' spec (the host's
+`--image`, or a profile's).
+
 ## What the image trusts
 
 Every input is pinned in `build.sh` and recorded as a label on the image
