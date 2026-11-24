@@ -58,8 +58,11 @@ let key = function
 let count tbl k = Option.value (Hashtbl.find_opt tbl k) ~default:0
 let given_up t o = Hashtbl.mem t.given_up (key o)
 
-let may_start t o =
-  (not (given_up t o)) && match o with Verdict _ -> true | Reply _ -> count t.starts (key o) < max_starts
+(* Sessions started for one thing owed, at most: an answer's per
+   question, a verdict's per round. A session whose prompt fails ends
+   uncounted as a turn (Runner's outcomes), so these starts are what
+   bounds an agent whose prompts always fail (hyvyfy85). *)
+let may_start t o = (not (given_up t o)) && count t.starts (key o) < max_starts
 
 let started t o =
   let k = key o in

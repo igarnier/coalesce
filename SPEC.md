@@ -1380,7 +1380,7 @@ instruction to work on it; questions and answers go through the board
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB |
   | `session/update` notifications | host | none yet (not requests: not counted above) |
   | The session's transcript, in memory | host | none yet (saved: its last 256 KiB) |
-  | Review sessions started per round | host | none yet (answers: 3 per question) |
+  | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question |
   | Writes through the tools | board | none yet |
   | Artifact size | board | 1 MiB through the tools; the server: none below a request (64 MiB) |
   | Entry body, description, acceptance | board | none below a request (64 MiB) |
@@ -1751,9 +1751,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     turned back the same way. A message from one of those asked passes the
     turn back: the asker is told, and it no longer waits on the agent. A
     turn whose prompt failed (the agent answered an error, or went) is not
-    counted as the agent's: the visit ends and is started again, so for a
-    question the three-session cap does count such failures; a review's
-    restarts are not capped. What the host posts about one thing owed
+    counted as the agent's: the visit ends and is started again, and the
+    three-session caps count such failures: a question's three answer
+    sessions, and a review's three sessions a round (hyvyfy85), after
+    which the round's review is given up with its note, as after two turns
+    without a verdict. What the host posts about one thing owed
     (turning a question back, a review's note) is bounded by the host
     itself: three posts at most, whatever the server does with the turn.
   - **Its sandbox** (an answer sandbox), like a review's: key

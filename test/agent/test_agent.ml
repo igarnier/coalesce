@@ -1570,7 +1570,7 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
     (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
-  let base, _, has = fake_host ~tmp () in
+  let base, lines, has = fake_host ~tmp () in
   (* [failing]: the first review prompts fail (an error answered): not the
      agent's doing, not counted; the review is done all the same. *)
   let agent_env =
@@ -1597,7 +1597,18 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
   (* Written by rev's host as itself: marked (SPEC §5.1). *)
   let by_rev_host sub = List.exists (fun (e : Entry.t) -> Handle.equal e.author rev && e.via_host && contains e.body sub) (entries ()) in
   let waits_on_rev () = match (task admin a).task.waiting with Some w -> Handle.Set.mem rev (Task.waiting_for w) | None -> false in
-  if no_verdict then begin
+  if failing >= 100 then begin
+    (* Its prompts always fail (hyvyfy85): three review sessions this
+       round, then given up and said; no more. *)
+    let failed () = List.length (List.filter (fun l -> contains l "review prompt failed") (lines ())) in
+    eventually "given up after three, said" (fun () -> by_rev_host "**No verdict**");
+    Alcotest.(check int) "three sessions" 3 (failed ());
+    Eio.Time.sleep (clock ()) 4.;
+    Alcotest.(check int) "none after" 3 (failed ());
+    Alcotest.(check bool) "still in review" true (status admin a = "in_review");
+    Eio.Promise.resolve stopper ()
+  end
+  else if no_verdict then begin
     (* [no_verdict]: the review ends twice without one, while a question
        to rev waits there: the review is given up, said, and the question,
        which no review covers any more, turned back with it. *)
@@ -3234,6 +3245,7 @@ let () =
           Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);
           Alcotest.test_case "a review under a task of its own" `Quick (test_host_review ~under_own:true);
           Alcotest.test_case "a review whose prompts fail" `Quick (test_host_review ~failing:2);
+          Alcotest.test_case "a review whose prompts always fail" `Quick (test_host_review ~failing:100);
           Alcotest.test_case "a review given up, a question there" `Quick (test_host_review ~no_verdict:true);
           Alcotest.test_case "asked on another's task: answered" `Quick (test_host_answer ~mute:false);
           Alcotest.test_case "asked on another's task: turned back" `Quick (test_host_answer ~mute:true);
