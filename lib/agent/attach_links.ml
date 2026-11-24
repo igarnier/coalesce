@@ -34,7 +34,18 @@ type ctx = {
   log : string -> unit;
 }
 
-type t = { ctx : ctx; links : (Id.t, Sessions.link) Hashtbl.t; attaching : (Id.t, unit) Hashtbl.t }
+(* What a sandbox is for: a workstream's own work, a review, an answer
+   (its labels say how it was created). A task has at most one of each
+   kind; one never stands in for another (Sandbox.pass). *)
+type purpose = Work | Review | Answer
+
+let purpose_of (r : Sandbox.record) = if Sandbox.is_review r then Review else if Sandbox.is_answer r then Answer else Work
+
+type t = {
+  ctx : ctx;
+  links : (Id.t, Sessions.link * purpose) Hashtbl.t;
+  attaching : (Id.t, unit) Hashtbl.t;
+}
 
 let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4 }
 
@@ -47,22 +58,27 @@ let labels ctx task = sandbox_labels ~project:ctx.project ~me:ctx.me task
 
 let root_of ctx task = Sandbox.root_of ~me:ctx.me (ctx.views ()) task
 
-(* The task's sandbox once running, if it should run: waits a while for
-   the reconciler to create it. *)
-let running ctx task =
-  let wanted () =
-    match List.assoc_opt task (Sandbox.workstreams ~me:ctx.me (ctx.views ())) with
-    | Some members -> Sandbox.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox.Running
-    (* A visit: a review it does (SPEC §10.4, Reviews), or a question it
-       owes an answer on (Questions on others' tasks). *)
-    | None ->
-        let vs = ctx.views () in
-        List.exists (Id.equal task) (Sandbox.reviewing ~me:ctx.me vs) || List.exists (Id.equal task) (Sandbox.answering ~me:ctx.me vs)
-  in
+(* What the task's sandbox should be for now, if it should run: its
+   workstream's (running), or a visit (a review it does, SPEC §10.4,
+   Reviews; a question it owes, Questions on others' tasks). *)
+let wanted_purpose ctx task =
+  let vs = ctx.views () in
+  match List.assoc_opt task (Sandbox.workstreams ~me:ctx.me vs) with
+  | Some members ->
+      if Sandbox.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox.Running then Some Work else None
+  | None ->
+      if List.exists (Id.equal task) (Sandbox.reviewing ~me:ctx.me vs) then Some Review
+      else if List.exists (Id.equal task) (Sandbox.answering ~me:ctx.me vs) then Some Answer
+      else None
+
+(* The task's sandbox for [purpose], once running: waits a while for the
+   reconciler to create it (a sandbox of another purpose for the task is
+   not it). *)
+let running ctx task purpose =
+  let fits (r : Sandbox.record) = r.state = "running" && purpose_of r = purpose in
   let rec wait n =
     match Sandbox.list ctx.control ~labels:(labels ctx task) with
-    | Ok rs when List.exists (fun (r : Sandbox.record) -> r.state = "running") rs ->
-        List.find_opt (fun (r : Sandbox.record) -> r.state = "running") rs
+    | Ok rs when List.exists fits rs -> List.find_opt fits rs
     | r ->
         (match r with Error e -> ctx.log e | Ok _ -> ());
         if n = 0 then None
@@ -70,7 +86,7 @@ let running ctx task =
           Eio.Time.sleep ctx.clock 2.;
           wait (n - 1))
   in
-  if wanted () then wait 60 else None
+  wait 60
 
 (* The project's code (SPEC §10.4, Code) in a sandbox: the base branch, kept
    up to date; for a review, the reviewed branch, checked out to read. *)
@@ -104,18 +120,21 @@ let seed ctx ~root id =
 
 let follow_main t =
   Hashtbl.iter
-    (fun root (l : Sessions.link) ->
+    (fun root ((l : Sessions.link), purpose) ->
       if l.alive then
         match Sandbox.list t.ctx.control ~labels:(labels t.ctx root) with
-        | Ok (r :: _) when r.state = "running" -> seed t.ctx ~root r.id
-        | _ -> ())
+        | Ok rs -> (
+            match List.find_opt (fun (r : Sandbox.record) -> r.state = "running" && purpose_of r = purpose) rs with
+            | Some r -> seed t.ctx ~root r.id
+            | None -> ())
+        | Error _ -> ())
     (Hashtbl.copy t.links)
 
 let attach t task =
   let ctx = t.ctx in
-  match running ctx task with
+  match Option.bind (wanted_purpose ctx task) (fun p -> Option.map (fun r -> (r, p)) (running ctx task p)) with
   | None -> None
-  | Some r -> (
+  | Some (r, purpose) -> (
       let cfg = { Attach.base = Uri.of_string ctx.control.base; token = ctx.control.token; sandbox = r.id; epoch = ctx.epoch } in
       match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) cfg with
       | Error (Attach.Lost why) ->
@@ -160,7 +179,7 @@ let attach t task =
                     | Attach.Lost why -> why
                   in
                   Sessions.link_gone link;
-                  (match Hashtbl.find_opt t.links task with Some l when l == link -> Hashtbl.remove t.links task | _ -> ());
+                  (match Hashtbl.find_opt t.links task with Some (l, _) when l == link -> Hashtbl.remove t.links task | _ -> ());
                   ctx.on_link_end ~root:task link why;
                   `Stop_daemon);
               (* The code, before any session starts in it: the link is
@@ -172,7 +191,7 @@ let attach t task =
               | exception e ->
                   Attach.close a;
                   raise e);
-              if link.alive then Hashtbl.replace t.links task link;
+              if link.alive then Hashtbl.replace t.links task (link, purpose);
               Some link))
 
 (* Attaching (waiting for the sandbox, connecting, seeding the code) happens
@@ -184,8 +203,10 @@ let link_for t task =
   (* The task's sandbox (Sandbox.root_of: its workstream's, or a visit's
      own). *)
   let root = root_of t.ctx task in
+  (* A live link, if its sandbox is for what the task wants now (a review
+     does not run in an answer's sandbox, nor the reverse). *)
   match Hashtbl.find_opt t.links root with
-  | Some l when l.alive -> Some l
+  | Some (l, purpose) when l.alive && wanted_purpose t.ctx root = Some purpose -> Some l
   | _ ->
       if not (Hashtbl.mem t.attaching root) then begin
         Hashtbl.replace t.attaching root ();

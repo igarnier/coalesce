@@ -2221,6 +2221,51 @@ let test_host_answer ~mute () =
   eventually "the answer sandbox removed" (fun () -> not (List.mem_assoc key fake.sandboxes));
   Eio.Promise.resolve stopper ()
 
+(* Asked before the round is pushed, then pushed (review of 4c58692): the
+   answer visit in its answer sandbox, then the review in a review sandbox
+   of its own, made once the answer one is gone: one never stands in for
+   the other. *)
+let test_host_answer_then_review () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+  let base, _, has = fake_host ~tmp () in
+  (* Mute: the answer visit lingers (two turns), so the push comes while it
+     runs. *)
+  with_control ~agent:(base.argv, ("FAKE_ACP_MUTE", "1") :: base.env) @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop;
+  ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev is blue fine?"));
+  let id_of key = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
+  let answer_key = "demo/" ^ Id.to_string a ^ "/answer/rev" and review_key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  eventually "the answer visit" (fun () -> List.mem ("PUT " ^ answer_key) fake.calls && has "answering");
+  (* The round pushed: a review is owed now. *)
+  ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  eventually "reviewed, approved: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
+  Alcotest.(check bool) "in a review sandbox of its own" true
+    (List.mem ("PUT " ^ review_key) fake.calls && List.mem ("ATTACH " ^ id_of review_key) fake.calls);
+  (* Newest first: the review sandbox made after the answer one was removed. *)
+  let index p = let rec go i = function [] -> max_int | c :: r -> if p c then i else go (i + 1) r in go 0 fake.calls in
+  Alcotest.(check bool) "after the answer sandbox went" true
+    (index (fun c -> c = "PUT " ^ review_key) < index (fun c -> String.starts_with ~prefix:("DELETE " ^ id_of answer_key) c));
+  Eio.Promise.resolve stopper ()
+
 (* One workstream's sandbox slow to start does not hold up the others
    (ygjg581g): the host attaches in the background, holding that
    workstream's notifications meanwhile, and goes on once it runs. *)
@@ -2825,6 +2870,7 @@ let () =
           Alcotest.test_case "a review given up, a question there" `Quick (test_host_review ~no_verdict:true);
           Alcotest.test_case "asked on another's task: answered" `Quick (test_host_answer ~mute:false);
           Alcotest.test_case "asked on another's task: turned back" `Quick (test_host_answer ~mute:true);
+          Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
           Alcotest.test_case "merging, closing, merged by hand" `Quick test_host_merging;
           Alcotest.test_case "a slow sandbox holds up nothing else" `Quick test_host_slow_sandbox;
           Alcotest.test_case "restart while a permission waits" `Quick (test_host_restart_in_permission ?own:None);

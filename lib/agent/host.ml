@@ -405,6 +405,8 @@ let run_session t s =
               match (Visits.owed ~me:t.me.handle s.kind v, outcome) with
               | None, _ -> true
               | Some o, `Ended -> unfinished_visit t s v o
+              (* Restarted by the follow loop: an answer's restarts are
+                 capped (Visits.max_starts), a review's are not (hyvyfy85). *)
               | Some _, `Failed -> true
               | Some _, `Gone -> false))
     in
@@ -1518,7 +1520,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter
-              (fun id -> if (not (Sessions.mem t.sessions id)) && (agents t).link_for id <> None then start_review_session t id ~acks:[])
+              (* It checks the bound before looking for a link: a review given
+                 up starts no attach. *)
+              (fun id -> if not (Sessions.mem t.sessions id) then start_review_session t id ~acks:[])
               (Sandbox.reviewing ~me:me.handle (views ()));
             (* Answers it owes without a session yet: the same, and also a
                question that outlived a review, which nothing notifies. (A

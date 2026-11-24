@@ -626,7 +626,8 @@ type t = {
   mutable answers : Id.Set.t;  (** the tasks it answers on now: their sandboxes are answer ones *)
   ended : Task_view.t -> bool;
       (** a visit on that task given up by the host (Visits): no sandbox for
-          it until something new is owed there *)
+          it until something new is owed there. Asked only of tasks in
+          [reviewing] or [answering]. *)
   log : string -> unit;
 }
 
@@ -862,8 +863,16 @@ let pass ?(dry_run = false) t =
          sandbox each, while it owes the verdict or the answer (or a turn
          runs there), unless the host gave that visit up. *)
       let live id = match Id.Map.find_opt id views with Some v -> not (t.ended v) | None -> false in
-      let reviews = List.filter live (reviewing ~me:t.me views) in
-      let answers = List.filter live (answering ~me:t.me views) in
+      (* One visit sandbox per task at a time, never standing in for the
+         other kind: a review is not wanted while the task's answer
+         sandbox is there, nor an answer while its review sandbox is (no
+         longer wanted itself, that one goes once its session ends; then
+         the other is made, and seeded for what it is). *)
+      let with_record kind = List.filter_map (fun r -> if kind r then task_of r else None) records in
+      let answer_recs = with_record is_answer and review_recs = with_record is_review in
+      let none_of l id = not (List.exists (Id.equal id) l) in
+      let reviews = List.filter (fun id -> live id && none_of answer_recs id) (reviewing ~me:t.me views) in
+      let answers = List.filter (fun id -> live id && none_of review_recs id) (answering ~me:t.me views) in
       t.reviews <-
         Id.Set.of_list (reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
       t.answers <-
