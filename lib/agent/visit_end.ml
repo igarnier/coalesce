@@ -93,8 +93,10 @@ let unfinished t (v : Task_view.t) (o : Visits.owed) =
       `End
 
 (* A review waiting for its round's push (e576j2md): said once a round,
-   found said in the task's log (a message marked as this host's, naming
-   the round), so a restart does not say it again. To the owner's
+   by whichever reviewer's host first sees it due; found said in the
+   task's log (a message marked as a host's, naming the round: no agent
+   can write one), so neither another reviewer nor a restart says it
+   again. To the owner's
    sponsor: the owner is an agent whose host should push; if that host is
    down, or pushes nothing, its sponsor is who can act. *)
 let push_awaited_marker round = Printf.sprintf "**Waiting for the push** (round %d)" round
@@ -107,7 +109,7 @@ let say_push_awaited t (v : Task_view.t) =
   | Some entries ->
       if
         List.exists
-          (fun (e : Entry.t) -> Handle.equal e.author t.base.me && e.via_host && String.starts_with ~prefix:marker e.body)
+          (fun (e : Entry.t) -> e.via_host && String.starts_with ~prefix:marker e.body)
           entries
       then true
       else
@@ -123,8 +125,8 @@ let say_push_awaited t (v : Task_view.t) =
           (Host_ctx.errors t.base "note"
              (C.As_host.post t.base.poster t.base.project (Entry.Task task) Message
                 (Printf.sprintf
-                   "%s: %s reviews this task once this round's work is pushed (branch coalesce/%s), and it \
-                    has not been. The push is %s's agent host's to make. If that host is down, or runs no \
+                   "%s: its reviewers review this task once this round's work is pushed (branch \
+                    coalesce/%s), and it has not been. The push is %s's agent host's to make. If that host is down, or runs no \
                     sandboxes, nothing will push it: restart the host, or withdraw the task and submit it \
                     again. @%s: the review starts as soon as the push arrives."
-                   marker (Handle.to_string t.base.me) id (Handle.to_string owner) who)))
+                   marker id (Handle.to_string owner) who)))

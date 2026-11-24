@@ -1897,8 +1897,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     on the task, once a round: a message marked as its host's, beginning
     `**Waiting for the push** (round N)`, to the owner's sponsor (who can
     restart the owner's host, or withdraw and resubmit), or to the owner
-    without one. Found in the task's log, it is not said again, after a
-    restart either. The review starts when the push arrives, however late.
+    without one, about its reviewers (not one of them). Found in the
+    task's log (any host's marked message for the round: no agent can
+    write one), it is not said again, by another reviewer's host or after
+    a restart either. The review starts when the push arrives, however late.
   - Its **review session** (on `review_requested`, or as soon as the
     sandbox runs) is told what to review and how (the task's acceptance
     criteria, the diff against the base branch; not to change the code),
