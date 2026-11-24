@@ -373,13 +373,17 @@ let check_push git ~branch updates =
         in
         (* Artifacts as the API takes them (ydc9why4): a path the push adds
            or changes follows the strict rule, beside no file or directory
-           of its name; and nothing in the tree but plain files (no
-           symlink, no gitlink). What was there before still loads. *)
+           of its name; and nothing it adds or changes but plain files (no
+           symlink, no gitlink). What was there before still loads and
+           does not block a push (a whole-store check is the validator's,
+           xqx4jqjp). *)
         let artifact_errors () =
+          let before = Hashtbl.create 64 in
+          if not (is_zero_oid old_) then List.iter (fun e -> Hashtbl.replace before e ()) (Git.entries_all git old_);
           let modes =
             List.filter_map
-              (fun (mode, kind, path) ->
-                if kind = "blob" && (mode = "100644" || mode = "100755") then None
+              (fun ((mode, kind, path) as e) ->
+                if Hashtbl.mem before e || (kind = "blob" && (mode = "100644" || mode = "100755")) then None
                 else Some (Printf.sprintf "%s: a %s (mode %s): the store holds plain files only" path kind mode))
               (Git.entries_all git new_)
           in

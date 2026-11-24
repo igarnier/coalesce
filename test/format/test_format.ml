@@ -288,7 +288,7 @@ let test_layout () =
       ("../x", false, false); ("/etc/passwd", false, false); ("a//b", false, false); ("a/./b", false, false); ("", false, false);
       ("a\nb", false, false); ("a\000b", false, false);
       ("a\tb", false, true); ("x\226\128\174.md", false, true); ("x\243\160\129\129", false, true); ("a\\b", false, true);
-      (".git/config", false, true); (".gitmodules", false, true); ("d/.GitAttributes", false, true); ("x.gitignore", true, true);
+      (".git/config", false, true); (".gitmodules", false, true); ("d/.GitAttributes", false, true); ("x.gitignore", true, true); ("d/GIT~1", false, true); ("git~2", true, true);
       ("ends.", false, true); ("ends ", false, true); (" lead", false, true);
       (String.make 256 'a', false, true); (String.concat "/" (List.init 205 (fun _ -> "abcd")), true, true); (String.concat "/" (List.init 206 (fun _ -> "abcd")), false, true);
       ("\255\254", false, true);

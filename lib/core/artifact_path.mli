@@ -10,7 +10,8 @@
       backslash;
     - a legal entry of a git tree that people clone: no segment that is
       [.git] or begins with [.git] in any letter case ([.gitmodules],
-      [.gitattributes], [.gitignore]), none ending in a dot or a space, none
+      [.gitattributes], [.gitignore]), nor [git~1] (its short name on NTFS),
+      none ending in a dot or a space, none
       with leading or trailing blanks.
     Names that differ only in letter case, or only in Unicode normalisation,
     are distinct here and may collide in a checkout on some file systems: a

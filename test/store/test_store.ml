@@ -416,6 +416,13 @@ let test_push_hook () =
     Git.commit_tree repo ~tree ~parent:(Some base) ~author:who ~committer:who ~message:"link\n"
   in
   rejected store "a symlink" ~expect:[ "the store holds plain files only" ] (push repo store symlink);
+  (* A delta (ydc9why4): a symlink already there does not block a later
+     push that leaves it alone; one the push brings does. *)
+  let after = commit_on repo ~parent:symlink [ (art "plain.md", Some "x") ] in
+  Alcotest.(check (list string)) "an entry already there: not refused" []
+    (List.filter (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (symlink, after, "refs/heads/coalesce") ]));
+  Alcotest.(check bool) "brought by the push: refused" true
+    (List.exists (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (base, after, "refs/heads/coalesce") ]));
   (* The host's mark is the server's to set (SPEC §5.1): not by a push. *)
   let marked = Entry.stored ~via_host:true ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false "Says the host." in
   let c = commit_on repo ~parent:base [ (Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print marked)) ] in

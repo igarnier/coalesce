@@ -43,6 +43,7 @@ let strict s =
             (fun seg ->
               if String.length seg > max_segment then Some (Printf.sprintf "a segment longer than %d bytes" max_segment)
               else if starts_with_git seg then Some "a segment beginning with .git"
+              else if String.lowercase_ascii seg = "git~1" then Some "a segment git~1 (.git's short name on NTFS)"
               else if seg.[String.length seg - 1] = '.' then Some "a segment ending in a dot"
               else if String.trim seg <> seg then Some "a segment with leading or trailing blanks"
               else None)
