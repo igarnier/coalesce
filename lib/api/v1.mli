@@ -1,0 +1,321 @@
+(** API version 1 (SPEC §9.2): its representations and their JSON
+    codecs, as the server, the client and the web UI share them. Only
+    additive changes are allowed here; a breaking change goes into a new
+    module [V2]. Plain data: the records are the API's, built and read by
+    every side.
+
+    The decoders of what a client or a push supplies go through the
+    checked constructors (J's [get_id], [get_handle], [get_timestamp],
+    [get_date]; [Entry.stored]; [Entry.Key.of_string]): w32dh5ga. *)
+
+open Coalesce_core
+
+val version : string
+
+(** ["/api/v1"]. *)
+val prefix : string
+
+(* ---------- Roles ---------- *)
+module Role : sig
+  type t = Viewer | Member | Admin
+
+  val rank : t -> int
+  val at_least : t -> required:t -> bool
+  val to_string : t -> string
+  val of_string : string -> (t, string) result
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+(* ---------- Tasks ---------- *)
+module Task_view : sig
+  type t = {
+    task : Task.t;
+    effective_status : Eff.t;
+    readiness : string option;  (** extensible *)
+    leaf : bool;
+    prerequisites : (Id.t * string) list;  (** state is extensible *)
+    children : Id.t list;
+    dependents : Id.t list;
+    etag : string;
+  }
+
+  val of_state :
+    Coalesce_core.State.t -> etag:string -> Coalesce_core.Id.t -> t
+  val link_to_json : Coalesce_core.Task.link -> J.t
+  val link_of_json : J.t -> Coalesce_core.Task.link
+  val to_json : t -> J.t
+  val eff_of_string : string -> Coalesce_core.Eff.t
+  val of_json : J.t -> t
+end
+
+module Write_result : sig
+  type t = { revision : string option; task : Task_view.t option }
+
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+(* ---------- Errors ---------- *)
+module Api_error : sig
+  type t = { status : int; code : string; message : string; details : (string * J.t) list }
+
+  val make : ?details:(string * J.t) list -> int -> string -> string -> t
+  val to_json : t -> J.t
+  val of_json : status:int -> J.t -> t
+  val bad_request : ?field:string -> string -> t
+  val unauthenticated : string -> t
+  val forbidden : string -> t
+  val not_found : ?what:string -> string -> t
+  val not_found_what : t -> string option
+end
+
+(* ---------- Log ---------- *)
+module Entry_json : sig
+  val to_json : Coalesce_core.Entry.t -> J.t
+  val logged_to_json : Coalesce_core.Entry.logged -> J.t
+  val of_json : J.t -> Coalesce_core.Entry.t
+  val logged_of_json : J.t -> Coalesce_core.Entry.logged
+end
+
+module Timeline : sig
+  type revision = {
+    revision : string;
+    at : Timestamp.t;
+    actor : string;  (** commit author; not necessarily a handle *)
+    op : string option;
+    summary : string;
+  }
+
+  type item = Entry of Entry.t | Revision of revision
+
+  val at : item -> Coalesce_core.Timestamp.t
+  val to_json : item -> J.t
+  val of_json : J.t -> item option
+  val list_of_json : J.t -> item list
+end
+
+(* ---------- Notifications ---------- *)
+module Notification : sig
+  type t = {
+    id : string;  (** <commit>-<n> *)
+    project : string;
+    revision : string;
+    at : Timestamp.t;
+    kind : string;  (** extensible *)
+    message : string;
+    fields : (string * string) list;  (** kind-specific: task, prereq, ... *)
+  }
+
+  val target_string : Coalesce_core.Entry.target -> string
+  val of_event :
+    project:string ->
+    revision:string ->
+    at:Coalesce_core.Timestamp.t -> index:int -> Coalesce_core.Event.t -> t
+  val to_json : t -> J.t
+  val known : string list
+  val of_json : J.t -> t
+end
+
+(* ---------- Live updates (GET /api/v1/events, SPEC §6.3) ---------- *)
+module Live : sig
+  type head = { project : string; revision : string }
+
+  type revision = {
+    project : string;
+    revision : string;  (** the new head *)
+    actor : Handle.t option;  (** commit author, when it is a handle *)
+    tasks : Id.t list;  (** tasks whose files (task.md, entries, artifacts) changed, sorted *)
+    project_changed : bool;  (** coalesce.toml or the project log changed *)
+  }
+
+  (** One event of the stream; the SSE event name is in parentheses.
+      Event names are extensible: [Unknown] keeps the others verbatim. *)
+  type t =
+    | Hello of head list  (** (hello) first event: the heads of the projects in scope *)
+    | Revision of revision  (** (revision) a new revision of a project *)
+    | Notification of Notification.t  (** (notification) unread, or newly delivered *)
+    | Unknown of Sse.event
+
+  val head_to_json : head -> J.t
+  val head_of_json : J.t -> head
+  val revision_to_json : revision -> J.t
+  val revision_of_json : J.t -> revision
+  val to_sse : t -> Sse.event
+  val of_sse : Sse.event -> (t, string) result
+end
+
+(* ---------- Principals, members, projects ---------- *)
+module Principal : sig
+  type kind = Human | Agent
+
+  type t = {
+    handle : Handle.t;
+    kind : kind;
+    display_name : string;
+    sponsor : Handle.t option;
+    disabled : bool;
+    server_admin : bool;
+    profile : string option;  (** an agent's profile (§9.2, Profiles): how it runs *)
+    github : string option;
+        (** its GitHub login (§9.2): whose reviews are whose, and whom to
+            ask for one *)
+  }
+
+  (** What disabling left in one project (SPEC §1.3), in the answer to the
+      PATCH that disabled: open tasks still its own, the project skipped
+      (left for later, and why), no enabled admin left there. *)
+  type left = { project : string; kept_tasks : string list; skipped : string option; no_admin : bool }
+
+  val kind_to_string : kind -> string
+  val check_github : string -> (string, string) result
+  val kind_of_string : string -> (kind, string) result
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+  val left_of_json : J.t -> left
+  val left_to_json : left -> J.t
+  val disabled_of_json : J.t -> t * left list * Coalesce_core.Handle.t list
+  val describe_unsponsored : Coalesce_core.Handle.t list -> string option
+  val describe_left : left -> string
+end
+
+module Profile : sig
+  type runtime = Sandbox | Local
+
+  type t = {
+    name : string;
+    runtime : runtime;  (** in a sandbox of a control plane, or a local process *)
+    agent : string;  (** the agent kind in a sandbox (abscind's spec [agent]) *)
+    image : string option;  (** the sandbox image; default: the control plane's *)
+    command : string option;  (** a local agent's ACP command (runtime [Local]) *)
+    permissions : string;  (** auto, ask, allow or deny (§10.4) *)
+    egress_allow : string list;  (** hosts its sandboxes may reach besides the model API ([host[:port]], [*.domain[:port]]) *)
+    open_egress : bool;
+        (** accept sandboxes whose egress is not an allow-list (the model API
+            reachable with any credential); off by default *)
+    model : string option;  (** the model its sessions run on; none (or "default"): the agent's own *)
+  }
+
+  val runtime_to_string : runtime -> string
+  val runtime_of_string : string -> (runtime, string) result
+  val permission_policies : string list
+  val permissions_courtesy : string
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+  val is_name : string -> bool
+  val is_pattern : string -> bool
+  val check : t -> (unit, string) result
+end
+
+module Offers : sig
+  type model = { id : string; name : string }
+
+  type agent = {
+    name : string;
+    models : model list option;  (** [None]: not known *)
+    default_model : string option;
+    models_source : string option;  (** "api" or "aliases" *)
+    injectable : string list;  (** the credentials that give an allow-list sandbox *)
+  }
+
+  type t = { image : string option; images : string list; agents : agent list }
+
+  val model_to_json : model -> J.t
+  val model_of_json : J.t -> model
+  val agent_to_json : agent -> J.t
+  val agent_of_json : J.t -> agent
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+module Presence : sig
+  type t = {
+    handle : Handle.t;
+    online : bool;
+    host : string;
+    since : Timestamp.t;
+    last_seen : Timestamp.t;
+    offers : Offers.t option;  (** what its host's control plane offers, if reported *)
+  }
+
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+module Session : sig
+  type t = { principal : Principal.t; csrf_token : string; expires_at : Timestamp.t }
+
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+module Member : sig
+  type t = { handle : Handle.t; role : Role.t }
+
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+module Project_info : sig
+  (** The project's code repository (SPEC §7). [kind]: "git". *)
+  type repository = { kind : string; url : string; branch : string }
+
+  type t = {
+    id : string;
+    name : string;
+    role : Role.t;
+    revision : string option;
+    problems : string list;
+    warnings : string list;  (** W1–W3 (SPEC §3.6): allowed, said *)
+    repository : repository option;
+    reviewers : Handle.t list;  (** asked to review every pull request (SPEC §10.4) *)
+    max_artifacts : int;  (** artifacts a task (or the project) may have at most (ydc9why4) *)
+  }
+
+  val repository_to_json : repository -> J.t
+  val repository_of_json : J.t -> repository
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+module Token_info : sig
+  type t = {
+    id : string;
+    name : string;
+    created_at : Timestamp.t;
+    expires_at : Timestamp.t option;
+    issued_by : Handle.t option;  (** who created it (a token from before: unknown) *)
+    projects : string list option;  (** restricted to these projects (wq8n4gkc); absent: every one *)
+    role_cap : Role.t option;  (** its role in a project at most *)
+  }
+
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+  val restriction : t -> string option
+end
+
+(* ---------- Context bundle (§5.3) ---------- *)
+module Context : sig
+  type t = {
+    task : Task_view.t;
+    ancestors : Task_view.t list;  (** root first *)
+    prerequisites : Task_view.t list;
+    dependents : Task_view.t list;
+    children : Task_view.t list;
+    timeline : Timeline.item list;
+    artifacts : (string * string option) list;  (** path, inlined content *)
+  }
+
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
+(* ---------- Request bodies ---------- *)
+module Request : sig
+  val create_to_json : Coalesce_core.Op.create -> J.t
+  val priority : J.t -> Coalesce_core.Task.priority
+  val create_of_json :
+    id:Coalesce_core.Id.t -> J.t -> Coalesce_core.Op.create
+  val patch_to_json : Coalesce_core.Op.patch -> J.t
+  val patch_of_json : J.t -> Coalesce_core.Op.patch
+end
