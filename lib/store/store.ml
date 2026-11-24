@@ -647,7 +647,8 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
               | Some task -> task.title
               | None -> (State.get snap.state subject).title
             in
-            let summary = Printf.sprintf "%s: %s %s" (Op.name op) (Id.to_string subject) title in
+            (* Read with git log, in a terminal: the title escaped. *)
+            let summary = Printf.sprintf "%s: %s %s" (Op.name op) (Id.to_string subject) (Shown.to_string (Shown.inline title)) in
             let said, state, writes =
               match said_entry with
               | Some (Ok entry) when State.mem state subject ->
@@ -823,7 +824,7 @@ let put_artifact t ~actor target path content =
       | None when not exists -> Error (Bad_request ("no such artifact " ^ path))
       | _ ->
           let op = if content = None then "artifact_rm" else "artifact_put" in
-          let summary = Printf.sprintf "%s: %s %s" op (target_name target) path in
+          let summary = Printf.sprintf "%s: %s %s" op (target_name target) (Shown.to_string (Shown.inline path)) in
           Ok (Some ([ (full, content) ], snap.state, [], message ~summary ~op ~actor ()))
   in
   write t ~actor ~prepare

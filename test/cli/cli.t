@@ -439,6 +439,15 @@ header.
   │ --- <time> alice (note)
   │ forged
 
+As JSON, the same value with those characters as \u escapes (scripts pipe
+it to terminals too); and the store's commit message, which git log shows,
+has the title escaped.
+
+  $ coalesce task show $H --json | grep '"title"'
+    "title": "Evil\u202etxt.exe",
+  $ git --git-dir data/projects/demo/store.git log --format=%s | grep '^create: ' | grep Evil | sed 's/create: [a-z0-9]* /create: <H> /'
+  create: <H> Evil⟨U+202E⟩txt.exe
+
 Shutdown
 --------
 

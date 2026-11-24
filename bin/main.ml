@@ -103,7 +103,14 @@ let project c =
   | Some p -> p
   | None -> usage "no project selected: use --project, COALESCE_PROJECT or `coalesce login --project`"
 
-let print_json j = print_endline (J.to_pretty_string j)
+(* Scripts pipe it to terminals too: escaped (Shown.json), the same JSON. *)
+let print_json j = print_endline (Shown.json (J.to_pretty_string j))
+
+(* A line of text that holds what came from the board or from outside
+   (names, URLs, titles, problems): through Shown, as Render does. *)
+let say parts = Render.out (Shown.concat Shown.empty (parts @ [ Shown.literal "\n" ]))
+let lit = Shown.literal
+let esc = Shown.inline
 
 let read_text = function
   | "-" -> In_channel.input_all stdin
@@ -203,9 +210,13 @@ let whoami =
          let p = ok (C.whoami client) in
          if c.json then print_json (Principal.to_json p)
          else
-           Printf.printf "%s (%s%s) %s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
-             (if p.server_admin then ", server admin" else "")
-             p.display_name)
+           say
+             [
+               lit
+                 (Printf.sprintf "%s (%s%s) " (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
+                    (if p.server_admin then ", server admin" else ""));
+               esc p.display_name;
+             ])
 
 (* ---------- projects, members, principals, tokens ---------- *)
 
@@ -222,7 +233,8 @@ let project_cmds =
                   (fun (p : C.project_entry) ->
                     J.obj J.[ "id" @: string p.id; "name" @: string p.name; "role" @: Role.to_json p.role ])
                   l)
-           else List.iter (fun (p : C.project_entry) -> Printf.printf "%-20s %-8s %s\n" p.id (Role.to_string p.role) p.name) l)
+           else
+             List.iter (fun (p : C.project_entry) -> say [ lit (Printf.sprintf "%-20s %-8s " p.id (Role.to_string p.role)); esc p.name ]) l)
   in
   let create =
     cmd "create" ~doc:"Create a project (server admins)."
@@ -245,23 +257,28 @@ let project_cmds =
            let p = ok (C.project ~warnings client (project c)) in
            if c.json then print_json (Project_info.to_json p)
            else begin
-             Printf.printf "%s (%s), your role: %s, revision %s\n" p.id p.name (Role.to_string p.role)
-               (Option.value p.revision ~default:"-");
+             say
+               [
+                 lit (p.id ^ " (");
+                 esc p.name;
+                 lit (Printf.sprintf "), your role: %s, revision %s" (Role.to_string p.role) (Option.value p.revision ~default:"-"));
+               ];
              Option.iter
-               (fun (r : Project_info.repository) -> Printf.printf "repository: %s (%s), branch %s\n" r.url r.kind r.branch)
+               (fun (r : Project_info.repository) ->
+                 say [ lit "repository: "; esc r.url; lit " ("; esc r.kind; lit "), branch "; esc r.branch ])
                p.repository;
              if p.reviewers <> [] then
                Printf.printf "reviewers: %s\n" (String.concat ", " (List.map Handle.to_string p.reviewers));
              if p.problems <> [] then begin
                print_endline "The store is read-only until these problems are fixed:";
-               List.iter (fun s -> print_endline ("  " ^ s)) p.problems
+               List.iter (fun s -> say [ lit "  "; esc s ]) p.problems
              end;
              if warnings then
                match p.warnings with
                | [] -> print_endline "no warnings"
                | l ->
                    print_endline "Warnings (allowed, worth a look):";
-                   List.iter (fun s -> print_endline ("  " ^ s)) l
+                   List.iter (fun s -> say [ lit "  "; esc s ]) l
            end)
   in
   let set =
@@ -309,7 +326,7 @@ let project_cmds =
                if c.json then print_json (Project_info.to_json p)
                else (
                  (match p.repository with
-                 | Some r -> Printf.printf "%s: repository %s, branch %s\n" p.id r.url r.branch
+                 | Some r -> say [ lit (p.id ^ ": repository "); esc r.url; lit ", branch "; esc r.branch ]
                  | None -> Printf.printf "%s: no repository\n" p.id);
                  Printf.printf "reviewers: %s\n"
                    (match p.reviewers with [] -> "none" | l -> String.concat ", " (List.map Handle.to_string l))))
@@ -376,11 +393,14 @@ let principal_cmds =
                    | Some x -> Printf.sprintf " [offline since %s]" (Timestamp.to_string x.last_seen)
                    | None -> ""
                  in
-                 Printf.printf "%-20s %-6s %s%s%s%s\n" (Handle.to_string p.handle) (Principal.kind_to_string p.kind)
-                   p.display_name
-                   (match p.github with Some g -> " (GitHub " ^ g ^ ")" | None -> "")
-                   (if p.disabled then " (disabled)" else "")
-                   where)
+                 say
+                   [
+                     lit (Printf.sprintf "%-20s %-6s " (Handle.to_string p.handle) (Principal.kind_to_string p.kind));
+                     esc p.display_name;
+                     (match p.github with Some g -> Shown.concat Shown.empty [ lit " (GitHub "; esc g; lit ")" ] | None -> Shown.empty);
+                     lit (if p.disabled then " (disabled)" else "");
+                     esc where;
+                   ])
                l)
   in
   let add =
@@ -429,9 +449,13 @@ let principal_cmds =
        with_client c (fun client ->
            let h = parse_handle h in
            let show (p : Principal.t) =
-             Printf.printf "%s: %s, %s\n" (Handle.to_string p.handle)
-               (match p.profile with Some x -> "profile " ^ x | None -> "no profile")
-               (match p.github with Some g -> "GitHub " ^ g | None -> "no GitHub login")
+             say
+               [
+                 lit (Handle.to_string p.handle ^ ": ");
+                 (match p.profile with Some x -> Shown.( ^ ) (lit "profile ") (esc x) | None -> lit "no profile");
+                 lit ", ";
+                 (match p.github with Some g -> Shown.( ^ ) (lit "GitHub ") (esc g) | None -> lit "no GitHub login");
+               ]
            in
            let github =
              match (github, no_github) with
@@ -486,13 +510,16 @@ let principal_cmds =
 
 let profile_cmds =
   let show_profile (p : Profile.t) =
-    Printf.printf "name:         %s\nruntime:      %s\nagent:        %s\nimage:        %s\ncommand:      %s\npermissions:  %s\negress allow: %s\nopen egress:  %s\n"
-      p.name (Profile.runtime_to_string p.runtime) p.agent
-      (Option.value p.image ~default:"(the control plane's)")
-      (Option.value p.command ~default:"-") p.permissions
-      (match p.egress_allow with [] -> "-" | l -> String.concat " " l)
-      (if p.open_egress then "accepted" else "refused");
-    Printf.printf "model:        %s\n" (Option.value p.model ~default:"(the agent's default)")
+    let row k v = say [ lit (Printf.sprintf "%-14s" (k ^ ":")); esc v ] in
+    row "name" p.name;
+    row "runtime" (Profile.runtime_to_string p.runtime);
+    row "agent" p.agent;
+    row "image" (Option.value p.image ~default:"(the control plane's)");
+    row "command" (Option.value p.command ~default:"-");
+    row "permissions" p.permissions;
+    row "egress allow" (match p.egress_allow with [] -> "-" | l -> String.concat " " l);
+    row "open egress" (if p.open_egress then "accepted" else "refused");
+    row "model" (Option.value p.model ~default:"(the agent's default)")
   in
   let ls =
     cmd "ls" ~doc:"List agent profiles."
@@ -504,7 +531,10 @@ let profile_cmds =
            else
              List.iter
                (fun (p : Profile.t) ->
-                 Printf.printf "%-20s %-8s %-8s permissions %s\n" p.name (Profile.runtime_to_string p.runtime) p.agent p.permissions)
+                 say
+                   [
+                     esc (Printf.sprintf "%-20s %-8s %-8s permissions %s" p.name (Profile.runtime_to_string p.runtime) p.agent p.permissions);
+                   ])
                l)
   in
   let show =
@@ -553,8 +583,12 @@ let token_cmds =
            else
              List.iter
                (fun (t : Token_info.t) ->
-                 Printf.printf "%s  %s  %s%s\n" t.id (Timestamp.to_string t.created_at) t.name
-                   (match t.expires_at with Some e -> " (expires " ^ Timestamp.to_string e ^ ")" | None -> ""))
+                 say
+                   [
+                     lit (Printf.sprintf "%s  %s  " t.id (Timestamp.to_string t.created_at));
+                     esc t.name;
+                     lit (match t.expires_at with Some e -> " (expires " ^ Timestamp.to_string e ^ ")" | None -> "");
+                   ])
                l)
   in
   let create =
@@ -721,9 +755,13 @@ let waiting =
                  | Some w -> (Handle.to_string w.by, Timestamp.to_string w.since, w.turn = Task.By)
                  | None -> ("?", "", false)
                in
-               Printf.printf "%s  %-12s question by %-10s %s%s  %s\n" (Id.to_string v.task.id) p by since
-                 (if replied then " (replied)" else "")
-                 v.task.title)
+               say
+                 [
+                   lit
+                     (Printf.sprintf "%s  %-12s question by %-10s %s%s  " (Id.to_string v.task.id) p by since
+                        (if replied then " (replied)" else ""));
+                   esc v.task.title;
+                 ])
              l)
 
 let task_edit =
@@ -927,7 +965,8 @@ let artifact_cmds =
            let content = ok (C.artifact client p (resolve_target client p t) path) in
            match out with
            | Some f -> Out_channel.with_open_bin f (fun oc -> Out_channel.output_string oc content)
-           | None -> print_string content)
+           (* The file itself to a pipe or a file; to a terminal, escaped. *)
+           | None -> if Unix.isatty Unix.stdout then Render.out (Shown.block content) else print_string content)
   in
   let put =
     cmd "put" ~doc:"Create or replace an artifact from FILE ($(b,-) or nothing: stdin)."
@@ -1384,7 +1423,9 @@ let agent_cmds =
            let acp =
              A.over ~id_prefix:(string_of_int config.epoch) ~sw ~send:(Coalesce_agent.Attach.send link)
                ~receive:(fun () -> Coalesce_agent.Attach.receive link)
-               ~on_update:(fun ~session:_ -> function A.Message_chunk s -> print_string s; flush stdout | A.Other _ -> ())
+               ~on_update:(fun ~session:_ -> function
+                 | A.Message_chunk s -> Render.out (Shown.block s); flush stdout
+                 | A.Other _ -> ())
                ~on_permission:(fun ~session:_ (p : A.permission) ->
                  let pick kind = List.find_opt (fun (o : A.option_) -> String.starts_with ~prefix:kind o.kind) p.options in
                  let choice = if allow then pick "allow" else pick "reject" in
@@ -1487,12 +1528,12 @@ let admin_cmds =
        (* The warnings too (W1–W4, without the registry: membership and known
           principals are the server's): said, not failing. *)
        List.iter
-         (fun w -> Format.printf "warning: %a@." Validate.pp_warning w)
+         (fun w -> say [ lit "warning: "; esc (Format.asprintf "%a" Validate.pp_warning w) ])
          (Validate.warnings snap.state);
        match Coalesce_store.Store.problems snap with
        | [] -> print_endline "ok"
        | ps ->
-           List.iter print_endline ps;
+           List.iter (fun p -> say [ esc p ]) ps;
            raise (Exit_with 5)
   in
   let pre_receive =

@@ -26,6 +26,11 @@ type t
 (** One line: everything above escaped, newline and tab included. *)
 val inline : string -> t
 
+(** A JSON text, with the characters {!inline} escapes written as [\u]
+    escapes inside its strings: the same JSON value, nothing a terminal
+    acts on (a byte that is not UTF-8 becomes U+FFFD). *)
+val json : string -> string
+
 (** A block of lines: as {!inline}, but newline and tab are kept. *)
 val block : string -> t
 

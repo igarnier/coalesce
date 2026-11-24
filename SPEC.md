@@ -991,8 +991,10 @@ rename it over the old one.
     are shown as `⟨U+XXXX⟩`, bytes that are not UTF-8 as `⟨xNN⟩`; bodies
     (entries, descriptions, acceptance, artifacts in a context) are framed,
     each line prefixed with `│ `, so that none can pass for the output
-    around it;
-  - `--json`, or `COALESCE_OUTPUT=json`, emits the API v1 representations (§9.2), under the same compatibility rules.
+    around it; an artifact fetched to a terminal is escaped, to a pipe or a
+    file written as it is;
+  - `--json`, or `COALESCE_OUTPUT=json`, emits the API v1 representations (§9.2), under the same compatibility rules; the characters escaped above are written as `\u` escapes inside its strings (the same JSON value).
+  - The store's commit messages (read with `git log`) have titles and artifact paths escaped the same way.
 - **IDs:** full ids are always accepted. Unique prefixes of at least 4 characters are accepted for convenience. Scripts should use full ids.
 - **Exit codes:**
 

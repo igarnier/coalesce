@@ -944,6 +944,12 @@ let test_shown () =
   Alcotest.(check bool) "escaped: not a letter" false (S.escaped (Uchar.of_int 0x05D0));
   check "annotation and hieroglyph format controls" "⟨U+FFF9⟩⟨U+13430⟩" (i "\239\191\185\240\147\144\176");
   check "a visible format character stays" "\216\128" (i "\216\128");
+  (* In JSON: \u escapes, the same value. *)
+  check "json" {|"a\u009bb\u202ec\udb40\udc41é"|} (S.json "\"a\194\155b\226\128\174c\243\160\129\129é\"");
+  check "json: the value unchanged" "a\194\155b\243\160\129\129"
+    (match Yojson.Safe.from_string (S.json (Yojson.Safe.to_string (`String "a\194\155b\243\160\129\129"))) with
+    | `String v -> v
+    | _ -> "?");
   (* The table, pinned (Unicode 15.1): changing it is deliberate. *)
   Alcotest.(check int) "ranges" 20 (List.length S.escaped_ranges);
   Alcotest.(check (pair int int)) "the first" (0x00AD, 0x00AD) (List.hd S.escaped_ranges);

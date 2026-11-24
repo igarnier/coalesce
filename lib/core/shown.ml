@@ -63,6 +63,35 @@ let escape ~keep s =
   Buffer.contents b
 
 let inline s = escape ~keep:(fun _ -> false) s
+
+(* In a JSON text, the characters [inline] escapes become \u escapes (as
+   UTF-16 surrogate pairs past U+FFFF): the same JSON value, nothing a
+   terminal acts on. Outside strings a JSON text is ASCII without
+   controls; a byte that is not UTF-8 becomes U+FFFD. *)
+let json s =
+  let b = Buffer.create (String.length s) in
+  let u16 c = Buffer.add_string b (Printf.sprintf "\\u%04x" c) in
+  let rec go i =
+    if i < String.length s then begin
+      let d = String.get_utf_8_uchar s i in
+      let n = Uchar.utf_decode_length d in
+      if not (Uchar.utf_decode_is_valid d) then (u16 0xFFFD; go (i + 1))
+      else begin
+        let u = Uchar.utf_decode_uchar d in
+        let c = Uchar.to_int u in
+        (if c >= 0x20 && escaped u then
+           if c > 0xFFFF then (
+             let c' = c - 0x10000 in
+             u16 (0xD800 lor (c' lsr 10));
+             u16 (0xDC00 lor (c' land 0x3FF)))
+           else u16 c
+         else Buffer.add_string b (String.sub s i n));
+        go (i + n)
+      end
+    end
+  in
+  go 0;
+  Buffer.contents b
 let block s = escape ~keep:(fun c -> c = 0x0A || c = 0x09) s
 
 let framed s =
