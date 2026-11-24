@@ -139,7 +139,7 @@ type t = {
   mutable model : string option;  (** the model sessions should run on now, likewise *)
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
-  mcp_servers : Host_tools.t;  (** the tools' servers, by serverId (ACP) or URL secret (HTTP) *)
+  opening : Session_open.t;  (** opening sessions: the tools' servers (Session_open) *)
   log : string -> unit;
 }
 
@@ -154,10 +154,6 @@ let hold t id = Delivery.hold t.delivery id
    resolved. *)
 let agents t = (Eio.Promise.await t.stack).agents
 
-(* The agent reviewed a task: its verdict on the task's pull request too
-   (SPEC §10.4). *)
-let verdict_given t task ~approve body =
-  Option.iter (fun f -> Forge_follow.verdict f task ~approve body) (Eio.Promise.await t.stack).following
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
@@ -514,92 +510,12 @@ let register ~kind ?tools t link task sid ~transcript =
       `Stop_daemon);
   s
 
-let fail_session t task what = function
-  | Acp.Rpc_error { message; _ } -> t.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string task) what message)
-  | e -> raise e
-
-(* The MCP server through which the session of [task] uses coalesce
-   (SPEC §10.4, §10.5): the toolset scoped to [task]. Over ACP, under the
-   fixed serverId coalesce:<task>, registered before the agent is even
-   reached: a relay replays the agent's unanswered tool calls as soon as a
-   host attaches. *)
-let acp_server_id = Host_tools.server_id
-
-(* The kind of session [task] would have when nobody says (an earlier
-   run's sessions, registered again as the agent is reached): its live
-   session's; else from the task, failing closed: its own, Own; a verdict
-   owed there, Review; anything else, or unreadable, Answer (the fewest
-   tools). *)
-let kind_of t task : kind =
-  match Sessions.find t.sessions task with
-  | Some s -> s.kind
-  | None -> (
-      match C.task t.client t.config.project task with
-      | Ok v when Handle.equal v.task.owner t.me.handle -> Own
-      | Ok v when Owed.awaiting_verdict ~me:t.me.handle v -> Review
-      | _ -> Answer)
-
-let toolset ~kind t task =
-  let module Tools = Coalesce_mcp.Tools in
-  let on_event = function
-    | Tools.Asked id -> t.log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
-    | Tools.Completed id -> t.log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
-    | Tools.Reviewed { task; approve; body } ->
-        t.log (Printf.sprintf "%s: the agent %s" (Id.to_string task) (if approve then "approved it" else "requested changes"));
-        verdict_given t task ~approve body
-  in
-  let mode = Sessions.mode_of_kind kind in
-  Tools.server ~mode { Tools.client = t.client; project = t.config.project; scope = Some task; on_event }
-
-let register_mcp ~kind t task = Host_tools.register t.mcp_servers task (toolset ~kind t task)
-
-(* The declarations of that server for session/new and session/load: an
-   "acp" server (MCP over ACP) or one at a secret local URL. *)
-let mcp_servers_for ~kind t (link : link) task : Yojson.Safe.t list * (string * Coalesce_mcp.Mcp.t) option =
-  match link.mcp_mode with
-  | `None -> ([], None)
-  | `Acp ->
-      register_mcp ~kind t task;
-      let name = "coalesce_" ^ Secret.hex 8 in
-      ( [ `Assoc [ ("type", `String "acp"); ("name", `String name); ("serverId", `String (acp_server_id task)) ] ],
-        Option.map (fun m -> (name, m)) (Host_tools.registered t.mcp_servers task) )
-  | `Http base ->
-      let secret = Secret.hex 32 in
-      let name = "coalesce_" ^ Secret.hex 8 in
-      let server = toolset ~kind t task in
-      Host_tools.register_secret t.mcp_servers secret server;
-      ( [
-        `Assoc
-          [
-            ("type", `String "http");
-            ("name", `String name);
-            ("url", `String (base ^ "/mcp/" ^ secret));
-            ("headers", `List []);
-          ];
-      ],
-        Some (name, server) )
-
-(* A new ACP session for [task], recorded in its field acp.session. *)
-let open_session ~kind t link task ~cwd =
-  let mcp_servers, tools = mcp_servers_for ~kind t link task in
-  match Acp.new_session ~mcp_servers link.acp ~cwd with
-  | exception e ->
-      fail_session t task "session/new" e;
-      None
-  | sid ->
-      t.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
-      (* Recorded on its own tasks only: a visit's task is someone
-         else's. *)
-      if match kind with Own -> true | Review | Answer -> false then
-        ignore
-          (errors t "record the session"
-             (C.edit_task t.client t.config.project task { Op.empty_patch with set_fields = [ (Task.Host.acp_session, sid) ] }));
-      Some (sid, tools)
-
 (* A new session of [kind], with that kind's tools, registered: one step,
    so that kind and tools cannot disagree. *)
 let open_and_register ~kind t link task ~cwd ~transcript =
-  Option.map (fun (sid, tools) -> register ~kind ?tools t link task sid ~transcript) (open_session ~kind t link task ~cwd)
+  Option.map
+    (fun (sid, tools) -> register ~kind ?tools t link task sid ~transcript)
+    (Session_open.open_session ~kind t.opening link task ~cwd)
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. *)
@@ -811,7 +727,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         match (previous, live) with
         | _, Some sid ->
             t.log (Printf.sprintf "%s: session %s still live in its agent" (Id.to_string task) sid);
-            register_mcp ~kind:Own t task;
+            Session_open.register ~kind:Own t.opening task;
             (* The tools' server keeps the name the session was given. A
                session recorded by a host from before per-session names
                (no [tools_name]) was given the fixed "coalesce": kept for it
@@ -820,29 +736,29 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
                the agent's own configuration, as they were; to drop once
                no such session remains. *)
             let name = Option.value (Option.bind (Host_state.find t.state task) (fun a -> a.tools_name)) ~default:"coalesce" in
-            let tools = Option.map (fun m -> (name, m)) (Host_tools.registered t.mcp_servers task) in
+            let tools = Option.map (fun m -> (name, m)) (Session_open.registered t.opening task) in
             Some (register ~kind:Own ?tools t link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
                the conversation (the transcript artifact). *)
-            let mcp_servers, tools = mcp_servers_for ~kind:Own t link task in
+            let mcp_servers, tools = Session_open.declare ~kind:Own t.opening link task in
             match Acp.resume_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
                 Some (register ~kind:Own ?tools t link task sid ~transcript:(transcript sid))
             | exception e ->
-                fail_session t task "session/resume" e;
+                Session_open.failed t.opening task "session/resume" e;
                 None)
         | Some sid, None when link.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
-            let mcp_servers, tools = mcp_servers_for ~kind:Own t link task in
+            let mcp_servers, tools = Session_open.declare ~kind:Own t.opening link task in
             match Acp.load_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
                 Some (register ~kind:Own ?tools t link task sid ~transcript:(transcript sid))
             | exception e ->
-                fail_session t task "session/load" e;
+                Session_open.failed t.opening task "session/load" e;
                 None)
         | _, None -> None
       in
@@ -983,24 +899,7 @@ let handle t (n : Notification.t) =
 
 let ask_permission ?task t = Permissions.ask ?task t.asking
 
-(* A tool call over ACP, keyed for idempotency by the connection, the
-   server and the request (SPEC §9.2): replayed on the same connection, it
-   writes nothing twice. *)
-let on_mcp mcp_servers ~conn ~server msg =
-  (* MCP over ACP speaks the stateless revision only (the RFD's binding). *)
-  match Host_tools.find mcp_servers server with
-  | None -> `No_server
-  | Some s -> (
-      let handle () = Coalesce_mcp.Mcp.handle ~era:Coalesce_mcp.Mcp.Modern s msg in
-      let reply =
-        match msg with
-        | `Assoc l -> (
-            match List.assoc_opt "id" l with
-            | Some (`String rid) -> C.with_idempotency (String.concat ":" [ conn; server; rid ]) handle
-            | _ -> handle ())
-        | _ -> handle ()
-      in
-      match reply with Some r -> `Reply r | None -> `No_reply)
+
 
 let random_hex = Secret.hex
 
@@ -1099,13 +998,27 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         | None -> ())
     | Acp.Other _ -> ()
   in
-  let mcp_servers = Host_tools.create () in
+  (* The stack is built after the host (its callbacks reach it): the
+     verdict hook reads it then. *)
+  let stack, set_stack = Eio.Promise.create () in
+  let opening =
+    Session_open.create
+      {
+        client;
+        project = config.project;
+        me = me.handle;
+        log;
+        session_kind = (fun id -> Option.map (fun (s : Sessions.session) -> s.kind) (Sessions.find sessions id));
+        verdict_given =
+          (fun task ~approve body ->
+            Option.iter (fun f -> Forge_follow.verdict f task ~approve body) (Eio.Promise.await stack).following);
+      }
+  in
   let state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log in
   let policy = ref config.permissions in
   let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* The sandbox reconciler's wake-up (read only with sandboxes). *)
   let wake = Eio.Stream.create 1 in
-  let stack, set_stack = Eio.Promise.create () in
   let t =
     {
       config;
@@ -1130,7 +1043,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         { client; project = config.project; me; clock = clock_r; sessions; state; policy = (fun () -> !policy); log };
       sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
       model = config.model;
-      mcp_servers;
+      opening;
       sw;
       git =
         (fun args ->
@@ -1180,7 +1093,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       let conn = random_hex 16 in
       let acp, proc =
         Acp.start ~sw ~process_mgr ~env ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:None ~conn)
-          ~on_mcp:(on_mcp mcp_servers ~conn) ~log:(fun m -> log ("agent: " ^ m)) config.argv
+          ~on_mcp:(Session_open.on_mcp opening ~conn) ~log:(fun m -> log ("agent: " ^ m)) config.argv
       in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           let why =
@@ -1204,7 +1117,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       in
       let mcp_mode =
         if info.mcp_acp then `Acp
-        else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log (Host_tools.find mcp_servers))
+        else if info.mcp_http then `Http (Mcp_http.start ~sw ~net ~log (Session_open.find opening))
         else `None
       in
       log
@@ -1416,7 +1329,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
               (fun ~task ~conn ~send ~receive ->
                 Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send ~receive
                   ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
-                  ~on_mcp:(on_mcp mcp_servers ~conn)
+                  ~on_mcp:(Session_open.on_mcp opening ~conn)
                   ~log:(fun m -> log (Id.to_string task ^ ": agent: " ^ m))
                   ());
             (* The sessions an earlier run had in this workstream: their
@@ -1431,7 +1344,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 List.iter
                   (fun st ->
                     (match Host_state.find t.state st with Some a when a.channel <> conn -> end_stale t st | _ -> ());
-                    register_mcp ~kind:(kind_of t st) t st)
+                    Session_open.register ~kind:(Session_open.kind_of t.opening st) t.opening st)
                   (List.sort_uniq Id.compare members));
             on_link_end =
               (fun ~root link why ->
