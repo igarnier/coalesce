@@ -701,16 +701,12 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
 (* The task, among [task] and its ancestors, whose session (recorded in
    acp.session) should handle what happens to [task]: owned by the host's
    principal and not closed. *)
-let rec resumable t task =
-  match errors t "task" (C.task t.client t.config.project task) with
-  | None -> None
-  | Some v ->
-      if
-        Handle.equal v.task.owner t.me.handle
-        && (not (Eff.is_terminal v.effective_status))
-        && Task.String_map.mem Task.Host.acp_session v.task.fields
-      then Some v
-      else match v.task.parent with Some p -> resumable t p | None -> None
+(* A task through the client, for the pure rules (Owed). *)
+let lookup t id = errors t "task" (C.task t.client t.config.project id)
+
+(* The session of an earlier run that would see to [task]: its own, open,
+   recorded, at or above it. *)
+let resumable t task = Owed.recorded_session ~me:t.me.handle (lookup t) task
 
 (* The session working on [task] or on one of its ancestors (agents create
    subtasks below their task). *)
@@ -722,29 +718,9 @@ let rec session_for t task =
       | Some { task = { parent = Some p; _ }; _ } -> session_for t p
       | _ -> None)
 
-(* Whether this principal owes an answer on [task] (SPEC §10.4, Questions
-   on others' tasks): not its own, open, its question waiting on it, and
-   no open task of its own above it with a session recorded (that session
-   answers instead; one never started would not). Sandbox.answering's
-   rule. *)
-let owes_answer t task =
-  let me = t.me.handle in
-  let rec under_own_open id =
-    match errors t "task" (C.task t.client t.config.project id) with
-    | Some v ->
-        (Handle.equal v.task.owner me
-        && (not (Eff.is_terminal v.effective_status))
-        && Task.String_map.mem Task.Host.acp_session v.task.fields)
-        || (match v.task.parent with Some p -> under_own_open p | None -> false)
-    | None -> false
-  in
-  match errors t "task" (C.task t.client t.config.project task) with
-  | Some v ->
-      (match v.task.waiting with Some w -> Handle.Set.mem me (Task.waiting_for w) | None -> false)
-      && (not (Eff.is_terminal v.effective_status))
-      && (not (Handle.equal v.task.owner me))
-      && not (match v.task.parent with Some p -> under_own_open p | None -> false)
-  | None -> false
+(* Whether this principal owes an answer on [task] (Owed.owes_answer, the
+   reconciler's rule too). *)
+let owes_answer t task = match lookup t task with Some v -> Owed.owes_answer ~me:t.me.handle (lookup t) v | None -> false
 
 let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
 

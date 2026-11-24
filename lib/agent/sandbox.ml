@@ -93,14 +93,7 @@ let is_review (r : record) = List.mem_assoc label_review r.labels
 (** The tasks [me] owes a verdict on (SPEC §3.2): in review, [me] one of
     their reviewers (not their owner), with no verdict this round. *)
 let reviewing ~me (views : Task_view.t Id.Map.t) =
-  Id.Map.fold
-    (fun id (v : Task_view.t) acc ->
-      (* Once the round's work is pushed (its host's [export_round]): an
-         agent reviews the pushed branch, so not before it exists. *)
-      let pushed = Task.String_map.find_opt Task.Host.export_round v.task.fields = Some (string_of_int v.task.round) in
-      if v.leaf && pushed && (not (Handle.equal v.task.owner me)) && Handle.Set.mem me (Task.awaiting_review v.task) then id :: acc
-      else acc)
-    views []
+  Id.Map.fold (fun id v acc -> if Owed.reviews ~me v then id :: acc else acc) views []
 
 (* ---------- Control plane client ---------- *)
 
@@ -451,33 +444,11 @@ let unexported_under ~me (views : Task_view.t Id.Map.t) root =
       && under id)
     views
 
-(** The open workstreams: each root with its members (the root first). *)
-(* The questions it owes on others' tasks (SPEC §10.4, Questions on
-   others' tasks): a task not its own, open, not under an open task of its
-   own with a session recorded (that session answers it, live or resumed:
-   one never started would not), not one it reviews (the review covers
-   it), whose question waits on it. *)
+(* The questions it owes on others' tasks (Owed.owes_answer). *)
 let answering ~me (views : Task_view.t Id.Map.t) =
-  let reviews = reviewing ~me views in
-  let rec under_own_open id =
-    match Id.Map.find_opt id views with
-    | Some v ->
-        (Handle.equal v.task.owner me && open_ v && Task.String_map.mem Task.Host.acp_session v.task.fields)
-        || (match v.task.parent with Some p -> under_own_open p | None -> false)
-    | None -> false
-  in
-  Id.Map.fold
-    (fun id (v : Task_view.t) acc ->
-      let asked = match v.task.waiting with Some w -> Handle.Set.mem me (Task.waiting_for w) | None -> false in
-      if
-        asked && open_ v
-        && (not (Handle.equal v.task.owner me))
-        && (not (match v.task.parent with Some p -> under_own_open p | None -> false))
-        && not (List.exists (Id.equal id) reviews)
-      then id :: acc
-      else acc)
-    views []
+  Id.Map.fold (fun id v acc -> if Owed.owes_answer ~me (fun i -> Id.Map.find_opt i views) v then id :: acc else acc) views []
 
+(** The open workstreams: each root with its members (the root first). *)
 let workstreams ~me (views : Task_view.t Id.Map.t) =
   let tbl = Hashtbl.create 8 in
   Id.Map.iter

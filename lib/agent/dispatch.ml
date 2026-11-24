@@ -19,9 +19,9 @@ type facts = {
           ask) *)
   resumable : bool Lazy.t;  (** an earlier session of this principal owns it, or a task above it *)
   owes_answer : bool Lazy.t;
-      (** a task not its own, open, not under an open task of its own, whose
-          question waits on this principal (SPEC §10.4, Questions on others'
-          tasks) *)
+      (** {!Owed.owes_answer}: a task not its own whose question waits on
+          this principal, no review of it covering it, and no recorded
+          session of its own above it *)
 }
 
 type action =

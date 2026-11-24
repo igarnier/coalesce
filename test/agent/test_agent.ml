@@ -1902,14 +1902,29 @@ let test_answering () =
   (* bob's own task: his own session's. *)
   let mine = create admin "Fix the gate" ~owner:bob in
   ask mine;
+  (* In review, bob a reviewer: a round never pushed gets no review, so
+     its question is owed; once pushed, the review covers it. *)
+  ignore (ok (C.set_reviewers admin "demo" [ bob ]));
+  let in_review () =
+    let x = create admin "Mend the roof" ~owner:ilias in
+    ignore (ok (C.claim admin "demo" x ~steal:false));
+    ignore (ok (C.complete admin "demo" x ~force:false ()));
+    ask x;
+    x
+  in
+  let unpushed = in_review () and pushed = in_review () in
+  let round = (task admin pushed).task.round in
+  ignore
+    (ok (C.edit_task admin "demo" pushed { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int round) ] }));
   let owed = Coalesce_agent.Sandbox.answering ~me:bob (views ()) in
   Alcotest.(check (list string)) "owed: the other's task, and the one under a task never started"
-    (List.sort compare [ Id.to_string theirs; Id.to_string under_idle ])
+    (List.sort compare [ Id.to_string theirs; Id.to_string under_idle; Id.to_string unpushed ])
     (List.sort compare (List.map Id.to_string owed));
   (* Closed by its asker: owed no more. *)
   ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task theirs) Message "Never mind."));
-  Alcotest.(check (list string)) "closed, owed no more" [ Id.to_string under_idle ]
-    (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~me:bob (views ())))
+  Alcotest.(check bool) "the pushed review covers its question" true (Id.Set.mem pushed (Id.Set.of_list (Coalesce_agent.Sandbox.reviewing ~me:bob (views ()))));
+  Alcotest.(check (list string)) "closed, owed no more" (List.sort compare [ Id.to_string under_idle; Id.to_string unpushed ])
+    (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~me:bob (views ()))))
 
 (* The own-tool rule (Permissions.own_tool), case by case. *)
 let test_own_tool () =
