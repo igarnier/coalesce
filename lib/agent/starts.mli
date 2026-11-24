@@ -1,0 +1,58 @@
+(** Starting the agent host's sessions (SPEC §10.4): its own task's, a
+    review's, an answer's, an earlier run's resumed, and stopping one; and
+    feedback for a task's agent. It owns no state of its own: what waits
+    is {!Feedback}'s, the sessions {!Runner}'s, the bounds {!Visit_end}'s.
+
+    Invariants: a review or an answer starts only when it is owed, when
+    its bounds allow it (Visit_end), and when the task has no session; a
+    start that cannot proceed acknowledges what it was given (nothing to
+    do, or it will be asked again by the follow loop) or holds it (to be
+    handled again once the agent is reachable), as each says. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+type ctx = {
+  base : Host_ctx.t;
+  runner : Runner.t;
+  sessions : Sessions.t;  (** the registry, read (Runner registers) *)
+  feedback : Feedback.t;
+  visit_end : Visit_end.t;
+  opening : Session_open.t;
+  agents : unit -> Agents.t;  (** the stack (the one cycle) *)
+  poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
+}
+
+type t
+
+val create : ctx -> t
+
+(** Feedback for the task's agent (review feedback, a failed push, a
+    merge conflict, a moved head): to its live session at once; otherwise
+    kept until its session is resumed, which is asked for. *)
+val give_feedback : t -> Task_view.t -> string -> unit
+
+(** A session on its own task: claimed if still todo, then prompted with
+    the protocol; [acks] delivered by that first turn. *)
+val start_session : t -> Id.t -> acks:string list -> unit
+
+(** A review it owes, in the reviewed task's sandbox (hosts with
+    sandboxes only). *)
+val start_review_session : t -> Id.t -> acks:string list -> unit
+
+(** An answer it owes on another's task (SPEC §10.4, Questions on others'
+    tasks): a visit, or the question turned back (no sandbox here, visited
+    enough, its verdict given up). *)
+val start_answer_session : t -> Id.t -> acks:string list -> unit
+
+(** Its session of an earlier run, resumed (or loaded, or a new one primed
+    to read the log), [prompt] delivered first with [acks]; [None] if it
+    could not be now (held, or wanted again later). *)
+val resume_session : t -> Task_view.t -> prompt:string option -> acks:string list -> Sessions.session option
+
+(** The session stopped, told why. *)
+val stop_session : t -> Sessions.session -> reason:string -> acks:string list -> unit
+
+(** A review of the task can still run: owed and pushed, not given up. *)
+val review_runs : t -> Task_view.t -> bool
