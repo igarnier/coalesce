@@ -83,11 +83,12 @@ let handle t (n : Notification.t) =
          | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_requested ),
        _ ) ->
        ()
-   (* A newer server's kind: acknowledged by decide, said once. *)
+   (* A newer server's kind: said once; decide tells it to a session with
+      the context, if any. *)
    | Unknown k, _ ->
        if not (Hashtbl.mem unknown_kinds k) then begin
          Hashtbl.replace unknown_kinds k ();
-         t.base.log ("a notification of a kind this host does not know (" ^ k ^ "): acknowledged")
+         t.base.log ("a notification of a kind this host does not know (" ^ k ^ "): told to a session with the context, if any, else acknowledged")
        end);
   match task with
   | None -> Runner.ack t.runner acks

@@ -2286,9 +2286,12 @@ let test_dispatch () =
   row "anything else, a session" "tell" { base with session_for = lazy true };
   row "anything else, an earlier session owns it" "resume" { base with resumable = lazy true };
   row "anything else, nothing of ours" "ack" base;
-  (* A newer server's kind: acknowledged, whatever the sessions (rgt4g15b). *)
-  row "an unknown kind, even with a session" "ack"
-    { base with kind = V1.Notification.Unknown "newer_kind"; has_session = true; session_for = lazy true; resumable = lazy true };
+  (* A newer server's kind (rgt4g15b): told to a session with the context,
+     or the earlier one resumed; nothing started for it. *)
+  let unknown = { base with kind = V1.Notification.Unknown "newer_kind" } in
+  row "an unknown kind, a session" "tell" { unknown with has_session = true; session_for = lazy true };
+  row "an unknown kind, an earlier session owns it" "resume" { unknown with resumable = lazy true };
+  row "an unknown kind, an answer owed: no visit" "ack" { unknown with owes_answer = lazy true };
   (* A question it owes on another's task (7rda5b1p): only when nobody of
      its own has the context. *)
   row "owed, nothing of ours" "start answer" { base with kind = V1.Notification.Known Event.Name.Mentioned; owes_answer = lazy true };

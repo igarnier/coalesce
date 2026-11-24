@@ -42,8 +42,12 @@ let decide f =
   let open Event.Name in
   match (f.kind, f.task) with
   | _, None -> Ack
-  (* A kind from a newer server: nothing known to do (the host logs it). *)
-  | Coalesce_api.V1.Notification.Unknown _, Some _ -> Ack
+  (* A kind from a newer server (the host logs it once): its message still
+     means something to a session that has the context, so it is told, or
+     the earlier session owning the task resumed with it; but nothing is
+     started for a kind the host does not know (no answer visit). *)
+  | Coalesce_api.V1.Notification.Unknown _, Some _ ->
+      if Lazy.force f.session_for then Tell else if Lazy.force f.resumable then Resume else Ack
   | Known (Message_posted | Mentioned), Some _ when f.is_answer -> Ack
   | Known (Replied | Closed), Some _ when f.awaiting_permission -> Answer_permission
   | Known Message_posted, Some _ when f.author <> None && f.answered -> Ack_answered

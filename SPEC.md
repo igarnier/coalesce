@@ -1393,7 +1393,7 @@ instruction to work on it; questions and answers go through the board
   | `task_ready` for a task without a session | starts a session |
   | `owner_changed` away from the caller, `task_cancelled` | `session/cancel`, then a last prompt asking for a handoff; the session ends |
   | anything else about the task or a task below it | a prompt describing it; messages, mentions and answers quote the entry |
-  | a kind the host does not know (a newer server's) | acknowledged; the host says it in its log, once per kind |
+  | a kind the host does not know (a newer server's) | its message (the server's own sentence) told to the session that has the context, or the earlier session owning the task resumed with it; otherwise acknowledged. Never a session started for it (no answer visit). The host says it in its log, once per kind. A newer server's kind is thus not lost to an older host's working session (e.g. a new kind about a question) |
 
   The host decides on the kind as a type, every kind named (rgt4g15b): a
   kind added to §6.2 is not taken by any of these rows until the host is
