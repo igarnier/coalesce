@@ -63,9 +63,10 @@ type t = {
           neither the item nor the page's known ids change. *)
   offline : Handle.Set.t;  (** agents whose host is not running (presence) *)
   show_all : bool;
-      (** the whole timeline shown, not only its latest [shown_at_first]
-          items (n230e9a9: a task of thousands of entries); kept across
-          live updates *)
+      (** the whole timeline fetched and shown, not only its latest
+          [shown_at_first] items (n230e9a9, j8kjmqq1: a task of thousands
+          of entries is not downloaded unless asked); kept across live
+          updates *)
   prereq_input : string;  (** the "add a prerequisite" field: an id or a prefix *)
   move : string option;  (** the move prompt, when open: the new parent (an id or a prefix; empty: the root) *)
   confirm_delete : bool;  (** the delete confirmation, when open *)
@@ -120,6 +121,9 @@ type msg =
 (** The agents now offline (presence). *)
 let set_offline m offline = if Handle.Set.equal offline m.offline then m else { m with offline }
 
+(* The timeline's items shown at first: the latest; the rest on demand. *)
+let shown_at_first = 300
+
 let init ~project id =
   ( {
       project;
@@ -147,11 +151,13 @@ let init ~project id =
       deleted = false;
     },
     [
-      Api.Http (Api.context project id, fun r -> Loaded (Api.decode V1.Context.of_json r));
+      Api.Http (Api.context ~limit:shown_at_first project id, fun r -> Loaded (Api.decode V1.Context.of_json r));
       Api.Http (Api.tasks project, fun r -> Got_ids (Api.decode (J.get_list V1.Task_view.of_json) r));
     ] )
 
-let refetch m = Api.Http (Api.context m.project m.id, fun r -> Loaded (Api.decode V1.Context.of_json r))
+let refetch m =
+  let limit = if m.show_all then None else Some shown_at_first in
+  Api.Http (Api.context ?limit m.project m.id, fun r -> Loaded (Api.decode V1.Context.of_json r))
 
 (* Keep the items of the old list that did not change, physically, so that
    [Dom.memo] skips them. *)
@@ -565,7 +571,10 @@ let update m = function
         ( "remove the prerequisite",
           Api.request Api.DELETE [ "projects"; m.project; "tasks"; Id.to_string m.id; "deps"; Id.to_string p ] )
   | Composer_input s -> ({ m with composer = s }, [])
-  | Show_earlier -> ({ m with show_all = true }, [])
+  | Show_earlier ->
+      (* Fetched now, not revealed: the page held only the latest. *)
+      let m = { m with show_all = true } in
+      (m, [ refetch m ])
   | Composer_kind k -> ({ m with composer_kind = k }, [])
   | Post ->
       if String.trim m.composer = "" then (m, [])
@@ -708,8 +717,6 @@ let task_list ?(empty = "None.") items =
 
 let section title children = Dom.elt "section" (Dom.elt "h3" [ Dom.line title ] :: children)
 
-(* The timeline's items shown at first: the latest; the rest on demand. *)
-let shown_at_first = 300
 
 let timeline_item ((refs, item) : refs * V1.Timeline.item) =
   match item with
@@ -1164,9 +1171,9 @@ let view ~me m =
             [
               (* Its latest items at first (n230e9a9), the earlier ones on
                  demand. *)
-              (let n = List.length m.rows in
-               let hidden = if m.show_all then 0 else max 0 (n - shown_at_first) in
-               let rows = List.filteri (fun i _ -> i >= hidden) m.rows in
+              (let shown = List.length m.rows in
+               let hidden = if m.show_all then 0 else max 0 (c.timeline_total - shown) in
+               let rows = m.rows in
                Dom.div
                  [
                    (if hidden = 0 then Dom.text ""

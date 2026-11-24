@@ -1184,8 +1184,11 @@ browser. The page uses API v1 from the same origin.
 - Task page:
   - editing of fields;
   - prerequisites, dependents and children;
-  - timeline with a message composer: its latest 300 items at first, with
-    a button that shows the earlier ones (kept while the page is open);
+  - timeline with a message composer: its latest 300 items at first (only
+    those are fetched: the context's `limit`, §9.2), with a button that
+    fetches the earlier ones (kept while the page is open); the rest of the
+    page (enclosing tasks, lists, artifacts) in full, not `bounded`: a
+    person may want every subtask;
   - browsing and uploading artifacts.
 - Ready view and inbox.
 - Live updates over SSE.

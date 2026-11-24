@@ -125,29 +125,39 @@ let test_untrusted_titles () =
   in
   Alcotest.(check (list string)) "web modules render through Dom" [] raw
 
-(* A task of thousands of entries (n230e9a9): its latest 300 at first,
-   with a button for the earlier ones; once shown, kept across a live
-   update. *)
+(* A task of thousands of entries (n230e9a9, j8kjmqq1): its latest 300
+   fetched at first (the server pages), with a button that fetches the
+   earlier ones; once shown, kept across a live update. *)
 let test_long_timeline () =
   let v = List.hd (Lazy.force sample) in
-  let entries n =
-    List.init n (fun k ->
+  let entries ?(from = 0) n =
+    List.init (n - from) (fun k ->
+        let k = k + from in
         V1.Timeline.Entry
           (Entry.stored ~author:(Handle.of_string_exn "ilias") ~at:(Timestamp.of_string_exn "2026-11-24T10:00:00Z") ~kind:Message
              ~choices:[] ~resolves:false (Printf.sprintf "Entry %d." k)))
   in
-  let ctx n = { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; ancestors_total = 0; ancestors_described = 0; prerequisites_total = 0; dependents_total = 0; children_total = 0; timeline = entries n; timeline_total = n; timeline_earlier = None; timeline_pinned = []; artifacts = []; artifacts_total = 0 } in
+  (* What the server sends: the latest [page] of [n] items, or all. *)
+  let ctx ?page n =
+    let from = match page with Some p -> max 0 (n - p) | None -> 0 in
+    { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; ancestors_total = 0; ancestors_described = 0; prerequisites_total = 0; dependents_total = 0; children_total = 0; timeline = entries ~from n; timeline_total = n; timeline_earlier = (if from > 0 then Some "e:cursor" else None); timeline_pinned = []; artifacts = []; artifacts_total = 0 }
+  in
   let html m = Vdom.to_html (Task_page.view ~me:(Handle.of_string_exn "ilias") m) in
   let shown m = count (html m) {|class="entry kind-message"|} in
   let m, _ = Task_page.init ~project:"demo" v.task.id in
-  let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 1000))) in
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx ~page:300 1000))) in
   Alcotest.(check int) "the latest 300" 300 (shown m);
   Alcotest.(check bool) "the latest, not the first" true (count (html m) "Entry 999." = 1 && count (html m) "Entry 0." = 0);
   Alcotest.(check bool) "a button for the rest" true (count (html m) "Show the 700 earlier" = 1);
-  let m, _ = Task_page.update m Task_page.Show_earlier in
-  Alcotest.(check int) "all, once asked" 1000 (shown m);
+  (* A live update before: still the latest 300, the count moved. *)
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx ~page:300 1001))) in
+  Alcotest.(check bool) "updated" true (shown m = 300 && count (html m) "Show the 701 earlier" = 1);
+  let m, cmds = Task_page.update m Task_page.Show_earlier in
+  Alcotest.(check int) "asked: fetched, not revealed" 1 (List.length cmds);
   let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 1001))) in
-  Alcotest.(check int) "kept across a live update" 1001 (shown m);
+  Alcotest.(check int) "all, once fetched" 1001 (shown m);
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 1002))) in
+  Alcotest.(check int) "kept across a live update" 1002 (shown m);
   let m, _ = Task_page.init ~project:"demo" v.task.id in
   let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 20))) in
   Alcotest.(check bool) "a short timeline: no button" true (shown m = 20 && count (html m) "earlier" = 0)
@@ -490,7 +500,7 @@ let test_task_view () =
   Alcotest.(check int) "no start" 0 (count html ">Start<");
   (* Coming back to the same task refreshes it. *)
   send h (App.Route_changed (Route.Task ("demo", a)));
-  Alcotest.check strings "refresh" [ "GET /api/v1/projects/demo/tasks/aaaa0001/context" ] (log h)
+  Alcotest.check strings "refresh" [ "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ] (log h)
 
 (* A late answer reaches only the page that asked for it (84jyqfmf §5):
    a's context, asked first and answered last, does not replace b's page,
@@ -647,7 +657,7 @@ let test_task_edit () =
   Alcotest.check strings "PATCH with If-Match, only the changed fields, then a refetch"
     [
       {|PATCH /api/v1/projects/demo/tasks/aaaa0001 if-match:sample {"title":"New title","labels":["ui","web"],"due":"2026-12-01"}|};
-      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300";
     ]
     (log h);
   Alcotest.(check bool) "form closed" true ((page h).form = None);
@@ -676,7 +686,7 @@ let test_task_edit_conflict () =
   let tp = page h in
   Alcotest.(check bool) "edits kept" true (match tp.form with Some f -> f.title = "Mine" | None -> false);
   Alcotest.(check bool) "explained" true (match tp.error with Some e -> count e "changed meanwhile" = 1 | None -> false);
-  Alcotest.(check int) "refetched" 1 (count (String.concat "\n" (log h)) "GET /api/v1/projects/demo/tasks/aaaa0001/context");
+  Alcotest.(check int) "refetched" 1 (count (String.concat "\n" (log h)) "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300");
   Alcotest.(check bool) "not busy" false tp.busy;
   (* The refetch shows that someone changed the priority: the form follows
      it, keeps the edited title, and saving again sends only the title. *)
@@ -717,7 +727,7 @@ let test_task_operations () =
   task_msg h Task_page.Reason_confirm;
   settle h;
   Alcotest.check strings "cancel"
-    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/cancel {"reason":"duplicate"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/cancel {"reason":"duplicate"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ]
     (log h);
   Alcotest.(check bool) "prompt closed" true ((page h).reason = None);
   Alcotest.(check (option string)) "no error" None (page h).error
@@ -731,14 +741,14 @@ let test_task_prereqs () =
   task_msg h (Task_page.Remove_prereq (id "ffff0006"));
   settle h;
   Alcotest.check strings "removed, then a refetch"
-    [ "DELETE /api/v1/projects/demo/tasks/aaaa0001/deps/ffff0006"; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    [ "DELETE /api/v1/projects/demo/tasks/aaaa0001/deps/ffff0006"; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ]
     (log h);
   h.log <- [];
   task_msg h (Task_page.Prereq_input " DDDD ");
   task_msg h Task_page.Add_prereq;
   settle h;
   Alcotest.check strings "added by a unique prefix"
-    [ "PUT /api/v1/projects/demo/tasks/aaaa0001/deps/dddd0004"; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    [ "PUT /api/v1/projects/demo/tasks/aaaa0001/deps/dddd0004"; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ]
     (log h);
   Alcotest.(check string) "the field cleared" "" (page h).prereq_input;
   h.log <- [];
@@ -812,7 +822,7 @@ let test_task_assign () =
   Alcotest.check strings "assign"
     [
       {|POST /api/v1/projects/demo/tasks/aaaa0001/assign {"owner":"claude","steal":true}|};
-      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300";
     ]
     (log h);
   Alcotest.(check bool) "prompt closed" true ((page h).assign = None)
@@ -851,7 +861,7 @@ let test_new_task () =
     [
       {|POST /api/v1/projects/demo/tasks {"title":"Write tests","description":"Unit tests for the spike.","priority":"p2","parent":"aaaa0001","owner":"claude"}|};
       "route #/p/demo/tasks/bbbb0002";
-      "GET /api/v1/projects/demo/tasks/bbbb0002/context";
+      "GET /api/v1/projects/demo/tasks/bbbb0002/context?limit=300";
       "GET /api/v1/projects/demo/tasks";
     ]
     (List.filter (fun l -> not (String.starts_with ~prefix:"remember" l)) (log h));
@@ -921,7 +931,7 @@ let test_answer_box () =
   Alcotest.check strings "answer posted"
     [
       {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"message","body":"Allow once"}|};
-      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300";
     ]
     (log h)
 
@@ -970,7 +980,7 @@ let test_post_and_close () =
   Alcotest.check strings "posted, closing"
     [
       {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"message","body":"Thanks, settled.","resolve":true}|};
-      "GET /api/v1/projects/demo/tasks/aaaa0001/context";
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300";
     ]
     (log h)
 
@@ -983,7 +993,7 @@ let test_task_log () =
   task_msg h Task_page.Post;
   settle h;
   Alcotest.check strings "post"
-    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"note","body":"Looks good @claude"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ]
+    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"note","body":"Looks good @claude"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ]
     (log h);
   Alcotest.(check string) "composer cleared" "" (page h).composer;
   (* The refetched timeline reuses the unchanged items. *)
@@ -1101,7 +1111,7 @@ let test_live_refetch () =
   h.log <- [];
   event h (revision "r4");
   fire_timers h;
-  Alcotest.check strings "task page" [ "after 200"; "GET /api/v1/projects/demo/tasks/aaaa0001/context" ] (log h)
+  Alcotest.check strings "task page" [ "after 200"; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ] (log h)
 
 let test_live_reconnect () =
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in

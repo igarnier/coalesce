@@ -133,7 +133,10 @@ let projects = get [ "projects" ]
 let tasks ?(query = []) p = get ~query [ "projects"; p; "tasks" ]
 let task p id = get [ "projects"; p; "tasks"; Id.to_string id ]
 let members p = get [ "projects"; p; "members" ]
-let context p id = get [ "projects"; p; "tasks"; Id.to_string id; "context" ]
+(** A task's context; [limit]: only the latest items of its timeline
+    (j8kjmqq1: the page does not fetch what it does not show). *)
+let context ?limit p id =
+  get ~query:(match limit with Some n -> [ ("limit", string_of_int n) ] | None -> []) [ "projects"; p; "tasks"; Id.to_string id; "context" ]
 
 let patch ?etag p id (patch : Op.patch) =
   request PATCH [ "projects"; p; "tasks"; Id.to_string id ] ~body:(Json (V1.Request.patch_to_json patch)) ?if_match:etag
