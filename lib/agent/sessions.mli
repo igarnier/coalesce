@@ -122,8 +122,11 @@ val awaiting_permission : session -> bool
 
 (** {1 The registry} *)
 
-(** Register a session. One per task: the callers check first; a second
-    one replaces the first, said in the log. *)
+(** Raised by {!add} for a second session on a task. *)
+exception Already_registered of Id.t
+
+(** Register a session. One per task, enforced: a second session on a
+    task raises {!Already_registered} (logged), the first left as it is. *)
 val add : t -> session -> unit
 
 (** Forget that very session: whether it was the one registered for its

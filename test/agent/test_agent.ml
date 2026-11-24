@@ -1983,6 +1983,27 @@ let test_answering () =
   Alcotest.(check (list string)) "closed, owed no more" (List.sort compare [ Id.to_string under_idle; Id.to_string unpushed ])
     (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~review_runs:(Coalesce_agent.Owed.reviews ~me:bob) ~me:bob (views ()))))
 
+(* One session per task, enforced (Sessions.add): a second is refused,
+   the first left registered. *)
+let test_one_session () =
+  let module S = Coalesce_agent.Sessions in
+  Eio.Switch.run @@ fun sw ->
+  let acp =
+    Coalesce_agent.Acp.over ~sw ~send:ignore ~receive:(fun () -> None) ~on_update:(fun ~session:_ _ -> ())
+      ~on_permission:(fun ~session:_ _ -> None) ~log:ignore ()
+  in
+  let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false in
+  let reg = S.create ~log:ignore in
+  let task = Id.of_string_exn "abcd1234" in
+  let session sid = S.make_session ~task ~sid ~link ~kind:S.Own ~tools:None ~transcript:"" in
+  let first = session "s1" in
+  S.add reg first;
+  Alcotest.(check bool) "a second refused" true
+    (match S.add reg (session "s2") with () -> false | exception S.Already_registered id -> Id.equal id task);
+  Alcotest.(check bool) "the first still registered" true (match S.find reg task with Some s -> s == first | None -> false);
+  Alcotest.(check bool) "the second not findable" true (S.find_sid reg ~conn:"c" ~sid:"s2" = None);
+  Alcotest.(check bool) "the same one again is no error" true (match S.add reg first with () -> true | exception _ -> false)
+
 (* A visit's bounds (Visits): one more prompt, then given up; a question
    gets at most max_starts answer visits; given up, none. *)
 let test_visits () =
@@ -2854,6 +2875,7 @@ let () =
           Alcotest.test_case "the table of notifications" `Quick test_dispatch;
           Alcotest.test_case "questions owed on others' tasks" `Quick test_answering;
           Alcotest.test_case "a visit's bounds" `Quick test_visits;
+          Alcotest.test_case "one session per task" `Quick test_one_session;
           Alcotest.test_case "asked on another's task, a local host" `Quick test_host_answer_local;
           Alcotest.test_case "the host's texts" `Quick test_host_text;
           Alcotest.test_case "notification bookkeeping" `Quick test_delivery;

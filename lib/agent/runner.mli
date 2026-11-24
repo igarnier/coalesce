@@ -5,8 +5,10 @@
     their own.
 
     Invariants:
-    - a task has at most one registered session (Sessions.add logs a
-      second; only Runner adds and removes);
+    - a task has at most one registered session: {!register} and
+      {!open_and_register} raise {!Sessions.Already_registered} for a
+      second (the per-notification guard then holds that notification);
+      only Runner adds and removes;
     - a registered session has exactly one fiber running its turns (forked
       by {!register}, nowhere else);
     - every notification handed to a session is acknowledged or held once:
@@ -20,8 +22,8 @@
       ({!on_stale}), its channel ending ({!end_stale}), or its owner's
       timer, and its saved prompt is then cleared unless a session took it
       over.
-    These hold by the code's structure; none is checked at run time beyond
-    Sessions.add's log of a second session. *)
+    The first is checked at run time (Sessions.add); the others hold by the
+    code's structure. *)
 
 open Coalesce_core
 open Coalesce_api
@@ -61,7 +63,8 @@ val wake_retry : t -> unit
 (** A prompt queued for the session's next turn. *)
 val enqueue : Sessions.session -> Sessions.item -> unit
 
-(** A session registered and its fiber started (one turn at a time); its
+(** A session registered (raising {!Sessions.Already_registered} if the
+    task has one) and its fiber started (one turn at a time); its
     saved state recorded; the profile's model applied; feedback waiting
     for its task queued. [transcript] continues an earlier one. *)
 val register :

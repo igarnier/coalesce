@@ -117,12 +117,16 @@ let resolve_permission s answer =
 let clear_permission s = s.pending <- None
 let awaiting_permission s = Option.is_some s.pending
 
+exception Already_registered of Id.t
+
 let add t s =
+  (* One session per task: the invariant the others rest on (two fibers on
+     one task, and a notification acknowledged or held once is gone),
+     enforced here rather than by each caller's check. *)
   (match Hashtbl.find_opt t.by_task s.task with
   | Some old when old != s ->
-      (* One session per task: the callers check first; said when not. *)
-      t.log (Printf.sprintf "%s: a second session (%s) registered over %s" (Id.to_string s.task) s.sid old.sid);
-      Hashtbl.remove t.by_sid (sid_key old.link.conn old.sid)
+      t.log (Printf.sprintf "%s: a second session (%s) refused: %s is registered" (Id.to_string s.task) s.sid old.sid);
+      raise (Already_registered s.task)
   | _ -> ());
   Hashtbl.replace t.by_task s.task s;
   Hashtbl.replace t.by_sid (sid_key s.link.conn s.sid) s

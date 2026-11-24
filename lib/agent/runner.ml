@@ -279,6 +279,9 @@ let register ~kind ?tools t link task sid ~transcript =
 (* A new session of [kind], with that kind's tools, registered: one step,
    so that kind and tools cannot disagree. *)
 let open_and_register ~kind t link task ~cwd ~transcript =
+  (* Refused before anything is opened with the agent (Sessions.add would
+     refuse the registration after). *)
+  if Sessions.mem t.ctx.sessions task then raise (Sessions.Already_registered task);
   Option.map
     (fun (sid, tools) -> register ~kind ?tools t link task sid ~transcript)
     (Session_open.open_session ~kind t.ctx.opening link task ~cwd)
