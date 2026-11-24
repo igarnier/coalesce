@@ -1,6 +1,9 @@
 #!/bin/sh
 # Build localhost/abscind-coalesce-dev:latest (dev/sandbox/Containerfile) on
-# abscind's current agent image, pinned by its image id.
+# abscind's current agent image, pinned by its image id, with every other
+# input pinned here (3abqfb18; dev/sandbox/README.md says how to bump them).
+# TAG overrides the tag (e.g. to compare two builds); NO_CACHE=1 builds
+# afresh.
 #
 # abscind's control refuses an image whose abscind.protocol label (the
 # interface between control and the image's agentd) is not its own; ours
@@ -8,11 +11,33 @@
 # each new abscind image, at least when its protocol changes.
 set -eu
 cd "$(dirname "$0")/../.."
+
+# Debian's archive at this date (snapshot.debian.org); the base's own, as
+# its sources record it, when last bumped.
+APT_SNAPSHOT=20261104T212339Z
+# opam-repository at this commit, and its GitHub tarball's sha256.
+OPAM_REPO_COMMIT=d7820b76e9e4359f87fecaf673192ee4da296b54
+OPAM_REPO_SHA256=75e03fbf4213bb5b7c348bf5142525249d6119481aae34e38bead7b669eff58a
+
+tag=${TAG:-localhost/abscind-coalesce-dev:latest}
 base=$(podman image inspect --format '{{.Id}}' localhost/abscind-agent:latest)
 protocol=$(podman image inspect --format '{{index .Config.Labels "abscind.protocol"}}' "$base" 2>/dev/null || true)
 echo "base: localhost/abscind-agent:latest = $base (protocol ${protocol:-none})"
 if [ -z "$protocol" ] || [ "$protocol" = "<no value>" ]; then
   echo "warning: abscind's image has no abscind.protocol label: a control plane with version checks will refuse this image; rebuild abscind's image first" >&2
 fi
-podman build --build-arg BASE="$base" -t localhost/abscind-coalesce-dev:latest -f dev/sandbox/Containerfile .
-echo "built localhost/abscind-coalesce-dev:latest, protocol ${protocol:-none}"
+# The base's own snapshot: ours older or newer mixes two archives' states.
+base_snapshot=$(podman run --rm --entrypoint sh "$base" -c \
+  "sed -n 's|^# http://snapshot.debian.org/archive/debian/\([0-9TZ]*\)\$|\\1|p' /etc/apt/sources.list.d/debian.sources" 2>/dev/null | head -n 1 || true)
+if [ -n "$base_snapshot" ] && [ "$base_snapshot" != "$APT_SNAPSHOT" ]; then
+  echo "warning: the base was built from Debian's snapshot $base_snapshot, this image pins $APT_SNAPSHOT: bump APT_SNAPSHOT in $0" >&2
+fi
+lock=$(sha256sum coalesce.opam.locked | cut -d ' ' -f 1)
+podman build ${NO_CACHE:+--no-cache} \
+  --build-arg BASE="$base" \
+  --build-arg APT_SNAPSHOT="$APT_SNAPSHOT" \
+  --build-arg OPAM_REPO_COMMIT="$OPAM_REPO_COMMIT" \
+  --build-arg OPAM_REPO_SHA256="$OPAM_REPO_SHA256" \
+  --build-arg LOCK_SHA256="$lock" \
+  -t "$tag" -f dev/sandbox/Containerfile .
+echo "built $tag, protocol ${protocol:-none}"

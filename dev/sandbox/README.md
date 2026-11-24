@@ -1,0 +1,75 @@
+# The coalesce development sandbox image
+
+`localhost/abscind-coalesce-dev:latest`: abscind's agent image plus the
+toolchain coalesce builds and tests with (OCaml 5.3, the locked opam
+dependencies, node, the build tools), for agents working on coalesce in a
+sandbox. A sandbox's egress does not reach opam's repositories, so all of
+it is installed when the image is built. Build it with
+`dev/sandbox/build.sh`, then run the host with
+`--image localhost/abscind-coalesce-dev:latest`.
+
+## The sandbox is the boundary, not the image
+
+A pinned image is about knowing what is in it, not about containing the
+agent. What contains the agent is the sandbox: its egress, its own
+volumes, no access to the host (abscind's guarantees). The image is inside
+that boundary, like any image a sandbox runs.
+
+## What the image trusts
+
+Every input is pinned in `build.sh` and recorded as a label on the image
+(`coalesce.sandbox.*`). `dev/sandbox/check.sh [IMAGE]` prints the labels,
+then every Debian and opam package with its version. Two builds from one
+commit print the same.
+
+- **abscind's agent image** (`coalesce.sandbox.base`, also `abscind.base`):
+  the one tagged `localhost/abscind-agent:latest` when `build.sh` ran,
+  pinned by its image id. It brings Debian bookworm, the agent itself
+  (agentd, the adapters, `claude`, in `/opt/agent`), git and the CA
+  certificates. What is in it is abscind's to pin. This image adds no agent
+  software of its own.
+- **Debian's archive at a date** (`coalesce.sandbox.apt-snapshot`):
+  `https://snapshot.debian.org`, at `APT_SNAPSHOT`, for the build tools,
+  opam, node and the libraries. Packages are checked by the archive's
+  signatures, against the keys in the base image, not by hashes kept here.
+- **opam-repository at a commit** (`coalesce.sandbox.opam-repository`):
+  its GitHub tarball at `OPAM_REPO_COMMIT`, checked against
+  `OPAM_REPO_SHA256`. It gives the packages' build instructions and the
+  checksums their sources are checked against when downloaded.
+- **The lock** (`coalesce.sandbox.lock`, the sha256 of
+  `coalesce.opam.locked`, checked during the build): which version of each
+  opam package is installed, the compiler's (ocaml-base-compiler 5.3.0)
+  included.
+- **Nothing at run time**: the image fetches nothing once built.
+
+The only other fetches are the packages' own sources: Debian's from the
+snapshot, opam's from their upstream URLs, each checked as above.
+
+## Bumping
+
+The image gets **no security update** until `APT_SNAPSHOT` is bumped.
+That is the price of a reproducible image. `check.sh` warns once the
+snapshot is older than 60 days (`MAX_AGE_DAYS`).
+
+Whoever rebuilds the image bumps what has moved:
+
+- **after a new abscind image:** rebuild. `build.sh` warns if the base was
+  built from another Debian snapshot than `APT_SNAPSHOT`. Set
+  `APT_SNAPSHOT` to the base's (its `/etc/apt/sources.list.d/debian.sources`
+  names it), since mixing two archives' states is what to avoid;
+- **at least every two months, or for a security fix:** a newer
+  `APT_SNAPSHOT` (a `YYYYMMDDTHHMMSSZ` timestamp
+  snapshot.debian.org has), preferably by rebuilding abscind's image first;
+- **after `scripts/lock.sh`:** nothing to edit, since the lock's hash is
+  computed. If a locked version is newer than `OPAM_REPO_COMMIT`'s
+  repository, bump the commit (`git ls-remote
+  https://github.com/ocaml/opam-repository refs/heads/master`) and its
+  tarball's `sha256sum`.
+
+To compare two builds: `TAG=localhost/abscind-coalesce-dev:a NO_CACHE=1
+dev/sandbox/build.sh`, the same with `:b`, then `diff <(dev/sandbox/check.sh
+…:a) <(dev/sandbox/check.sh …:b)`.
+
+snapshot.debian.org is slower than the usual mirrors and sometimes
+unavailable: a build failing in `apt-get update` may be the service, not
+the Containerfile. Try again later.

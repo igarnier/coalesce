@@ -1,10 +1,9 @@
 # A sandbox image for agents working on coalesce itself: abscind's agent
 # image plus the toolchain coalesce builds and tests with, preinstalled,
 # since a sandbox's egress does not reach opam's repositories. Build it with
-# dev/sandbox/build.sh, which pins the base (abscind's pipeline retags
-# :latest on every rebuild), then run the host with
-# `--image localhost/abscind-coalesce-dev:latest`. Rebuild when
-# coalesce.opam.locked or abscind's image changes.
+# dev/sandbox/build.sh, which passes every input pinned (see
+# dev/sandbox/README.md: what the image trusts, and how to bump each), then
+# run the host with `--image localhost/abscind-coalesce-dev:latest`.
 #
 # What a derived image must keep (abscind's agent, 2026-11-20): /opt/agent
 # (agentd, the adapters, claude), CLAUDE_BIN, DISABLE_AUTOUPDATER, PATH with
@@ -14,10 +13,32 @@
 
 ARG BASE=localhost/abscind-agent:latest
 FROM ${BASE}
+# Every input, pinned by build.sh (3abqfb18), and recorded as labels.
 ARG BASE
-LABEL abscind.base=${BASE}
+ARG APT_SNAPSHOT
+ARG OPAM_REPO_COMMIT
+ARG OPAM_REPO_SHA256
+ARG LOCK_SHA256
+LABEL abscind.base=${BASE} \
+      coalesce.sandbox.base=${BASE} \
+      coalesce.sandbox.apt-snapshot=${APT_SNAPSHOT} \
+      coalesce.sandbox.opam-repository=${OPAM_REPO_COMMIT} \
+      coalesce.sandbox.lock=${LOCK_SHA256}
 
 USER root
+
+# Debian's archive as it was at APT_SNAPSHOT (snapshot.debian.org, over
+# https; its Release files are past their validity, hence the option),
+# signed by the keys in the base. No security update past that date until
+# the snapshot is bumped (README).
+RUN test -n "$APT_SNAPSHOT" && test -n "$OPAM_REPO_COMMIT" && test -n "$OPAM_REPO_SHA256" && test -n "$LOCK_SHA256" \
+ && printf '%s\n' \
+      'Types: deb' "URIs: https://snapshot.debian.org/archive/debian/$APT_SNAPSHOT" 'Suites: bookworm bookworm-updates' \
+      'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' '' \
+      'Types: deb' "URIs: https://snapshot.debian.org/archive/debian-security/$APT_SNAPSHOT" 'Suites: bookworm-security' \
+      'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+      > /etc/apt/sources.list.d/debian.sources \
+ && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99snapshot
 
 # Build tools, opam, node (the web UI's DOM tests), libargon2 (passwords).
 RUN apt-get update \
@@ -29,9 +50,19 @@ RUN apt-get update \
 # coalesce's locked dependencies, test ones included. --no-depexts: the
 # system packages are installed above (conf-libargon2 names Debian's old
 # libargon2-0, bookworm's is libargon2-1).
+# opam-repository at OPAM_REPO_COMMIT, its tarball checked against
+# OPAM_REPO_SHA256 (the packages' metadata and their sources' checksums);
+# the lock checked against LOCK_SHA256, so that the label cannot say
+# another.
 ENV OPAMROOT=/opt/opam OPAMYES=1 OPAMCOLOR=never
 COPY coalesce.opam coalesce.opam.locked /tmp/coalesce/
-RUN opam init --bare --disable-sandboxing --no-setup \
+RUN echo "$LOCK_SHA256  /tmp/coalesce/coalesce.opam.locked" | sha256sum -c - \
+ && curl -fsSL -o /tmp/opam-repository.tar.gz "https://github.com/ocaml/opam-repository/archive/$OPAM_REPO_COMMIT.tar.gz" \
+ && echo "$OPAM_REPO_SHA256  /tmp/opam-repository.tar.gz" | sha256sum -c - \
+ && mkdir /opt/opam-repository \
+ && tar xzf /tmp/opam-repository.tar.gz --strip-components=1 -C /opt/opam-repository \
+ && rm /tmp/opam-repository.tar.gz \
+ && opam init --bare --disable-sandboxing --no-setup default /opt/opam-repository \
  && opam switch create default ocaml-base-compiler.5.3.0 \
  && cd /tmp/coalesce && opam install . --deps-only --with-test --locked --no-depexts \
  && opam clean -a -c -s --logs \
