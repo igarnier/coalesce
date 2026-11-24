@@ -1734,7 +1734,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     to a project's admins), turning it back would take it from them: the
     host posts a note instead, saying the agent cannot answer, and the
     question stays waiting on the others (and on the agent, as the board
-    shows). Said once: the host does not post about it again.
+    shows). Said once: the host does not post about it again. The asker
+    is not notified (a note notifies no one): if every other one asked
+    gives up too, the question waits for ever (declining a question,
+    syf7kp3y, would end that).
   - **Without sandboxes**, the host does not answer in someone's
     checkout (its local agent has a shell there): notified, it turns the
     question back at once, by such a message.
