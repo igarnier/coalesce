@@ -1301,14 +1301,18 @@ instruction to work on it; questions and answers go through the board
   reply closed it already. Only a reply to that very question answers
   it: the host knows it by its entry (the key the post returns, §9.2), and
   takes a reply only if the question it follows (the latest asked before
-  it) is that entry, marked as the host's (§5.1). A reply to another
+  it) is that entry, marked as the host's (§5.1), and its author is one of
+  those the question was put to (the waiting's `on`, read once after the
+  post and only if it names that entry; otherwise the request is
+  rejected). A reply to another
   question (one its agent asked, or an answer given before, seen late)
   rejects, said in a note that closes the permission's question if still
   open. A request sent again after a restart (the relay resends it) finds
   its question by the entry the host saved with the request's id once
-  posted (its state file): still open, it is awaited; answered, the first
-  reply after it (before any other question) is taken, by the same rule.
-  A request saved without its entry, or another, is asked anew: never
+  posted, with whom it was put to (its state file): still open, it is
+  awaited; answered, the first reply after it by one of those (before any
+  other question) is taken, by the same rule. A request saved without
+  them, or another, is asked anew: never
   matched to a question that only looks like it. With the server's rule (§5.1, the host's question), its agent
   cannot swap a question of its own in. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`

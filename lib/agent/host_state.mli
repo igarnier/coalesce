@@ -7,15 +7,18 @@ open Coalesce_core
 
 (* Per task. [prompt]: the id (JSON text) of the session/prompt
    in flight. *)
+(** A permission question asked: its request's id (a request with this id
+    is the same one, sent again), its entry, and whom it was put to.
+    Written only once the post has returned and the task's waiting names
+    that entry. *)
+type permission = { request : string; question : Entry.Key.t; asked : Handle.Set.t }
+
 type agent_state = {
   channel : string;
   session : string;
   prompt : string option;
   acks : string list;  (** the notifications the prompt in flight delivers *)
-  permission : (string * Entry.Key.t) option;
-      (** the permission question last asked: its request's id (a request
-          with this id is the same one, sent again) and its entry (the
-          question itself), saved once posted *)
+  permission : permission option;  (** the permission question last asked *)
   tools_name : string option;
       (** the name the session knows the coalesce tools' server by
           (the session's [tools]): a session still live in its agent after a

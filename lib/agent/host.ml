@@ -529,7 +529,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 (* Its permission requests will never be answered through
                    it: released (the relay resends them to the next
                    attach). *)
-                Sessions.iter sessions (fun s -> if s.link == link then Sessions.resolve_permission s None);
+                Sessions.iter sessions (fun s -> if s.link == link then ignore (Sessions.resolve_permission s None));
                 Sessions.iter sessions (fun s -> if s.link == link then Runner.end_stale t.runner s.task);
                 Runner.end_stale t.runner root;
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);

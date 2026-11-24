@@ -45,7 +45,7 @@ type turn = Idle | In_turn of string list | Stale
 (** A reply to a permission question: its body, whether it closed the
     question, and the question it answers (the latest asked before it in
     the log; [None] if none). *)
-type reply = { body : string; closed : bool; question : Entry.logged option }
+type reply = { author : Handle.t; body : string; closed : bool; question : Entry.logged option }
 
 type session = {
   task : Id.t;
@@ -61,6 +61,9 @@ type session = {
   asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
       second request waits for the first (84jyqfmf §2.3) *)
   mutable pending : reply option Eio.Promise.u option;  (** the permission question waiting for its answer *)
+  mutable asked : Handle.Set.t option;
+      (** whom that question was put to, once known: only their replies
+          reach it *)
       (** changed only by the transitions below (a turn's notifications,
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
@@ -78,7 +81,7 @@ let link_gone l = l.alive <- false
 let make_session ~task ~sid ~link ~kind ~tools ~transcript =
   let b = Buffer.create 4096 in
   Buffer.add_string b transcript;
-  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = b; turn = Idle; asking = Eio.Mutex.create (); pending = None }
+  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = b; turn = Idle; asking = Eio.Mutex.create (); pending = None; asked = None }
 
 (* The transitions of [turn], each checked from the state it starts from:
    said in the log when it is not the expected one (a convention broken). *)
@@ -108,16 +111,25 @@ let await_permission t s =
   | None -> ());
   let p, u = Eio.Promise.create () in
   s.pending <- Some u;
+  s.asked <- None;
   p
 
-let resolve_permission s answer =
-  match s.pending with
-  | Some u ->
-      s.pending <- None;
-      Eio.Promise.resolve u answer
-  | None -> ()
+let permission_asked s asked = s.asked <- Some asked
 
-let clear_permission s = s.pending <- None
+let resolve_permission s answer =
+  match (s.pending, answer) with
+  (* A reply by someone the question was not put to: not its answer. *)
+  | Some _, Some (r : reply) when Option.fold ~none:false ~some:(fun a -> not (Handle.Set.mem r.author a)) s.asked -> false
+  | Some u, _ ->
+      s.pending <- None;
+      s.asked <- None;
+      Eio.Promise.resolve u answer;
+      true
+  | None, _ -> false
+
+let clear_permission s =
+  s.pending <- None;
+  s.asked <- None
 let awaiting_permission s = Option.is_some s.pending
 
 exception Already_registered of Id.t

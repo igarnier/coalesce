@@ -481,6 +481,18 @@ let test_host ~mcp () =
     (List.exists
        (fun (e : Entry.t) -> e.kind = Question && e.choices <> [] && contains e.body "```\ndune build @runtest && git commit -m work\n```")
        (ok (C.entries admin "demo" (Entry.Task a))));
+  (* A member the question was not put to answers it (ymjr1x7s): not its
+     answer; it still waits on ilias. *)
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
+  let server, _ = !last_server in
+  let carol_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:carol_token () in
+  ignore (ok (C.post carol_c "demo" (Entry.Task a) Message "Allow once"));
+  Eio.Time.sleep (clock ()) 2.;
+  Alcotest.(check bool) "not granted by one not asked" false (has "permission selected");
+  Alcotest.(check bool) "still waiting on ilias" true (List.mem a (waiting_on_ilias ()));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "the agent got the permission" (fun () -> has "permission selected allow-once");
   eventually "the agent completes the task" (fun () -> status admin a = "done");
@@ -2021,8 +2033,9 @@ let test_permission_reply () =
     let key = Result.get_ok (Entry.Key.of_string (Printf.sprintf "20261124T100000Z-%04d" !n)) in
     { key; entry = Entry.stored ~via_host ~author ~at ~kind ~choices:[] ~resolves:false body }
   in
-  let answers ~question log =
-    match S.reply_in log ~author:"ilias" ~closed:true with Some r -> S.answers ~question r | None -> false
+  let asked = Handle.Set.singleton ilias in
+  let answers ?(author = "ilias") ~question log =
+    match S.reply_in log ~author ~closed:true with Some r -> S.answers ~question ~asked r | None -> false
   in
   let host_q = logged ~via_host:true bob Question "@ilias may bob run `make`?" in
   let allow = logged ilias Message "Allow" in
@@ -2036,7 +2049,20 @@ let test_permission_reply () =
   (* The key, but not the host's (unmarked). *)
   let unmarked = { host_q with entry = Entry.stored ~author:bob ~at:host_q.entry.at ~kind:Question ~choices:[] ~resolves:false "@ilias ?" } in
   Alcotest.(check bool) "not marked" false (answers ~question:host_q.key [ unmarked; allow ]);
-  Alcotest.(check bool) "no question" false (answers ~question:host_q.key [ allow ])
+  Alcotest.(check bool) "no question" false (answers ~question:host_q.key [ allow ]);
+  (* By someone it was not asked of. *)
+  let carol = Handle.of_string_exn "carol" in
+  let carol_allow = logged carol Message "Allow" in
+  Alcotest.(check bool) "not asked of them" false (answers ~author:"carol" ~question:host_q.key [ host_q; carol_allow ]);
+  (* After a restart: the first reply by one asked, not the first reply.
+     carol's "Allow", then ilias's "Reject": ilias's. *)
+  let reject = logged ilias Message "Reject" in
+  (match S.answer_after [ host_q; carol_allow; reject ] ~question:host_q.key ~asked with
+  | Some r -> Alcotest.(check string) "the answer of one asked" "Reject" r.body
+  | None -> Alcotest.fail "no answer found");
+  Alcotest.(check bool) "none by one asked" true (S.answer_after [ host_q; carol_allow ] ~question:host_q.key ~asked = None);
+  Alcotest.(check bool) "not past another question" true
+    (S.answer_after [ host_q; swapped; allow ] ~question:host_q.key ~asked = None)
 
 let test_visits () =
   let module V = Coalesce_agent.Visits in

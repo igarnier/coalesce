@@ -47,22 +47,24 @@ let reply_in log ~author ~closed =
     List.fold_left
       (fun (question, reply) (l : Entry.logged) ->
         let reply =
-          if Handle.to_string l.entry.author = author then Some { Sessions.body = l.entry.body; closed; question } else reply
+          if Handle.to_string l.entry.author = author then
+            Some { Sessions.author = l.entry.author; body = l.entry.body; closed; question }
+          else reply
         in
         ((if l.entry.kind = Question then Some l else question), reply))
       (None, None) log
   in
   reply
 
-let answer_after log ~question ~me =
+let answer_after log ~question ~asked =
   let rec from = function
     | [] -> None
     | (l : Entry.logged) :: rest when Entry.Key.equal l.key question ->
         let rec first = function
           | [] -> None
           | (e : Entry.logged) :: _ when e.entry.kind = Question -> None
-          | (e : Entry.logged) :: _ when not (Handle.equal e.entry.author me) ->
-              Some { Sessions.body = e.entry.body; closed = true; question = Some l }
+          | (e : Entry.logged) :: _ when Handle.Set.mem e.entry.author asked ->
+              Some { Sessions.author = e.entry.author; body = e.entry.body; closed = true; question = Some l }
           | _ :: rest -> first rest
         in
         first rest
@@ -70,8 +72,9 @@ let answer_after log ~question ~me =
   in
   from log
 
-let answers ~question (r : Sessions.reply) =
-  match r.question with Some q -> Entry.Key.equal q.key question && q.entry.via_host | None -> false
+let answers ~question ~asked (r : Sessions.reply) =
+  Handle.Set.mem r.author asked
+  && match r.question with Some q -> Entry.Key.equal q.key question && q.entry.via_host | None -> false
 
 let ask ?task t ~conn ~sid (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
@@ -165,19 +168,20 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
              since. Never another question that looks like it. *)
           let earlier =
             match Host_state.find t.state s.task with
-            | Some { permission = Some (request, question); _ } when request = p.request_id -> Some question
+            | Some { permission = Some saved; _ } when saved.request = p.request_id -> Some saved
             | _ -> None
           in
           let earlier_state =
             match earlier with
             | None -> `Ask
-            | Some question -> (
+            | Some saved -> (
+                let { Host_state.question; asked; _ } = saved in
                 match (C.task t.client t.project s.task, C.log t.client t.project (Entry.Task s.task)) with
                 | Ok v, _ when Option.fold ~none:false ~some:(fun (w : Task.waiting) -> Entry.Key.equal w.entry question) v.task.waiting ->
-                    `Open question
+                    `Open (Ok (question, asked))
                 | _, Ok log -> (
-                    match answer_after log ~question ~me:t.me.handle with
-                    | Some r when answers ~question r -> `Answered r
+                    match answer_after log ~question ~asked with
+                    | Some r when answers ~question ~asked r -> `Answered r
                     | _ -> `Ask)
                 | _ -> `Ask)
           in
@@ -189,22 +193,30 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
           | (`Open _ | `Ask) as st -> (
           let asked =
             match st with
-            | `Open question -> Ok question
-            | `Ask ->
-                Result.map
-                  (fun (r : C.posted) ->
-                    (* Saved once posted: its id with its question. *)
-                    Host_state.set t.state s.task
-                      (Option.map (fun (a : Host_state.agent_state) -> { a with permission = Some (p.request_id, r.entry) }));
-                    r.entry)
-                  (C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body)
+            | `Open q -> q
+            | `Ask -> (
+                match C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body with
+                | Error e -> Error (Format.asprintf "%a" C.pp_error e)
+                | Ok (r : C.posted) -> (
+                    (* Whom it was put to: the waiting, read once, if it
+                       names that very entry (its agent cannot have
+                       replaced it: the server's rule, SPEC §5.1). *)
+                    match C.task t.client t.project s.task with
+                    | Ok { task = { waiting = Some w; _ }; _ } when Entry.Key.equal w.entry r.entry ->
+                        (* Saved only now: its id, its question, whom it asks. *)
+                        Host_state.set t.state s.task
+                          (Option.map (fun (a : Host_state.agent_state) ->
+                               { a with permission = Some { request = p.request_id; question = r.entry; asked = w.on } }));
+                        Ok (r.entry, w.on)
+                    | _ -> Error "posted, but the task's question is not it any more (answered or replaced at once)"))
           in
           match asked with
           | Error e ->
               Sessions.clear_permission s;
-              t.log (Format.asprintf "permission question: %a" C.pp_error e);
+              t.log (Printf.sprintf "%s: permission question: %s" (Id.to_string s.task) e);
               reject ()
-          | Ok question -> (
+          | Ok (question, asked) -> (
+              Sessions.permission_asked s asked;
               t.log
                 (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
                    (match st with `Open _ -> "still asked" | `Ask -> "asked") p.title);
@@ -214,7 +226,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
                  it (ymjr1x7s): one to another question (one its agent
                  asked, swapped in) rejects the permission, said in a note,
                  which closes the permission's question if still open. *)
-              | Some r when not (answers ~question r) ->
+              | Some r when not (answers ~question ~asked r) ->
                   t.log (Printf.sprintf "%s: a reply to another question than the permission's: rejected" (Id.to_string s.task));
                   let still_open =
                     match C.task t.client t.project s.task with

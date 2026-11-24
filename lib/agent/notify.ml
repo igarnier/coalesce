@@ -59,7 +59,12 @@ let rec session_for t task =
 let owes_answer t task =
   match lookup t task with Some v -> Owed.owes_answer ~review_runs:(Starts.review_runs t.starts) ~me:t.base.me (lookup t) v | None -> false
 
-let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
+let resolve_pending t task answer =
+  match Sessions.find t.sessions task with
+  | Some s ->
+      if not (Sessions.resolve_permission s answer) then
+        t.base.log (Id.to_string task ^ ": a reply by someone the permission was not asked of, or none waiting: not its answer")
+  | None -> ()
 
 (* ---------- Notifications ---------- *)
 

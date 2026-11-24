@@ -315,7 +315,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
 (* The session of an earlier run that would see to [task]: its own, open,
    recorded, at or above it. *)
 let stop_session t s ~reason ~acks =
-  Sessions.resolve_permission s None;
+  ignore (Sessions.resolve_permission s None);
   if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
   Runner.enqueue s
     {

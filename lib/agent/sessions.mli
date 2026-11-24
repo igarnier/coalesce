@@ -47,7 +47,7 @@ type turn = Idle | In_turn of string list | Stale
 (** A reply to a permission question: its body, whether it closed the
     question, and the question it answers (the latest asked before it in
     the log; [None] if none). *)
-type reply = { body : string; closed : bool; question : Entry.logged option }
+type reply = { author : Handle.t; body : string; closed : bool; question : Entry.logged option }
 
 type session = private {
   task : Id.t;
@@ -63,6 +63,9 @@ type session = private {
   asking : Eio.Mutex.t;  (** one permission question at a time (it holds one open question): a
       second request waits for the first (84jyqfmf §2.3) *)
   mutable pending : reply option Eio.Promise.u option;  (** the permission question waiting for its answer *)
+  mutable asked : Handle.Set.t option;
+      (** whom that question was put to, once known: only their replies
+          reach it *)
       (** changed only by the transitions below (a turn's notifications,
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
@@ -114,8 +117,13 @@ val permission_lock : session -> (unit -> 'a) -> 'a
 (** A question asked: its answer, when it comes, or [None] (released). *)
 val await_permission : t -> session -> reply option Eio.Promise.t
 
-(** The answer, to the question waiting (if any). *)
-val resolve_permission : session -> reply option -> unit
+(** Whom the question waiting was put to: from then on, only their replies
+    reach it. *)
+val permission_asked : session -> Handle.Set.t -> unit
+
+(** The answer, to the question waiting (if any): [false] if none waits,
+    or the reply is by someone it was not put to (then it still waits). *)
+val resolve_permission : session -> reply option -> bool
 
 (** No longer waiting (answered otherwise, or not asked after all). *)
 val clear_permission : session -> unit

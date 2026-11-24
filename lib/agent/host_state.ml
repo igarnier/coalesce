@@ -7,15 +7,18 @@ open Coalesce_core
 
 (* Per task. [prompt]: the id (JSON text) of the session/prompt
    in flight. *)
+(** A permission question asked: its request's id (a request with this id
+    is the same one, sent again), its entry, and whom it was put to.
+    Written only once the post has returned and the task's waiting names
+    that entry. *)
+type permission = { request : string; question : Entry.Key.t; asked : Handle.Set.t }
+
 type agent_state = {
   channel : string;
   session : string;
   prompt : string option;
   acks : string list;  (** the notifications the prompt in flight delivers *)
-  permission : (string * Entry.Key.t) option;
-      (** the permission question last asked: its request's id (a request
-          with this id is the same one, sent again) and its entry (the
-          question itself), saved once posted *)
+  permission : permission option;  (** the permission question last asked *)
   tools_name : string option;
       (** the name the session knows the coalesce tools' server by
           (the session's [tools]): a session still live in its agent after a
@@ -24,17 +27,20 @@ type agent_state = {
 
 type t = { file : string option; tbl : (Id.t, agent_state) Hashtbl.t; log : string -> unit }
 
-(* The saved permission: its request and its question's entry. An earlier
-   form (the request id alone, saved before the question was posted) is
-   none: the request is asked anew. *)
+(* The saved permission. An earlier form (the request id alone, saved
+   before the question was posted; or without whom it was asked) is none:
+   the request is asked anew. *)
 let permission v =
   match v with
   | `Assoc l -> (
       match List.assoc_opt "permission" l with
       | Some (`Assoc p) -> (
-          match (List.assoc_opt "request" p, List.assoc_opt "question" p) with
-          | Some (`String request), Some (`String q) -> (
-              match Entry.Key.of_string q with Ok question -> Some (request, question) | Error _ -> None)
+          match (List.assoc_opt "request" p, List.assoc_opt "question" p, List.assoc_opt "asked" p) with
+          | Some (`String request), Some (`String q), Some (`List hs) -> (
+              let asked = List.filter_map (function `String h -> Result.to_option (Handle.of_string h) | _ -> None) hs in
+              match Entry.Key.of_string q with
+              | Ok question when asked <> [] -> Some { request; question; asked = Handle.Set.of_list asked }
+              | _ -> None)
           | _ -> None)
       | _ -> None)
   | _ -> None
@@ -79,8 +85,16 @@ let save t =
                    @ (match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> [])
                    @ (if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ])
                    @ (match a.permission with
-                     | Some (request, question) ->
-                         [ ("permission", `Assoc [ ("request", `String request); ("question", `String (Entry.Key.to_string question)) ]) ]
+                     | Some p ->
+                         [
+                           ( "permission",
+                             `Assoc
+                               [
+                                 ("request", `String p.request);
+                                 ("question", `String (Entry.Key.to_string p.question));
+                                 ("asked", `List (List.map (fun h -> `String (Handle.to_string h)) (Handle.Set.elements p.asked)));
+                               ] );
+                         ]
                      | None -> [])
                    @ match a.tools_name with Some n -> [ ("tools_name", `String n) ] | None -> []) )
                :: acc)

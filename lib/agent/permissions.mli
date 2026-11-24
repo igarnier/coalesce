@@ -40,14 +40,16 @@ val own_tool : (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
     it answers, the latest asked before it. *)
 val reply_in : Entry.logged list -> author:string -> closed:bool -> Sessions.reply option
 
-(** The first reply to [question] in [log], by another than [me], before
-    any other question: how an earlier run's question was answered. *)
-val answer_after : Entry.logged list -> question:Entry.Key.t -> me:Handle.t -> Sessions.reply option
+(** The first reply to [question] in [log] by one of those it was [asked]
+    of, before any other question: how an earlier run's question was
+    answered. *)
+val answer_after : Entry.logged list -> question:Entry.Key.t -> asked:Handle.Set.t -> Sessions.reply option
 
-(** The reply answers [question], the host's own: that very entry, and
-    marked as the host's ([via_host], SPEC §5.1). A reply to any other
-    question (one its agent asked, or one asked since) does not. *)
-val answers : question:Entry.Key.t -> Sessions.reply -> bool
+(** The reply answers [question], the host's own: by one of those it was
+    [asked] of, to that very entry, marked as the host's ([via_host], SPEC
+    §5.1). A reply by anyone else, or to any other question (one its agent
+    asked, or one asked since), does not. *)
+val answers : question:Entry.Key.t -> asked:Handle.Set.t -> Sessions.reply -> bool
 
 (** The option chosen for the request from session [sid] on connection
     [conn] ([None]: no answer, the request is abandoned). [task] is the

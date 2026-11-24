@@ -91,7 +91,7 @@ let enqueue s item = Eio.Stream.add s.queue item
    task with a new one. *)
 let abandon t s ~queued =
   (* The end of a session rejects its permission request (SPEC §10.4). *)
-  Sessions.resolve_permission s None;
+  ignore (Sessions.resolve_permission s None);
   List.iter (fun i -> List.iter (hold t) i.acks) queued;
   List.iter (hold t) (Sessions.end_turn s);
   let rec drain () =
