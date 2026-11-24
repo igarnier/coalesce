@@ -218,21 +218,10 @@ let handle_log t (req : request) caller pid prefix tail =
         | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
         | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
       in
-      (* The new entry's key in its log (SPEC §9.2): its file, among the
-         revision's paths. *)
-      let entry (own : Store.revision option) =
-        let dir = Layout.entries_dir target in
-        match own with
-        | Some r ->
-            List.find_map
-              (fun path -> if Filename.dirname path = dir then Entry.Key.of_filename (Filename.basename path) else None)
-              r.paths
-            |> Option.map (fun k -> J.("entry" @: string (Entry.Key.to_string k)))
-            |> Option.to_list
-        | None -> []
-      in
-      revision_response ~extra:entry t p
-        (Store.post ~choices ~resolves ~via_host store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body)
+      (* With the new entry's key in its log (SPEC §9.2). *)
+      (match Store.post ~choices ~resolves ~via_host store ~actor:caller.Principal.handle ~now:(Store.now ()) target kind body with
+      | Error e -> revision_response t p (Error e)
+      | Ok (r, key) -> revision_response ~extra:(fun _ -> J.[ "entry" @: string (Entry.Key.to_string key) ]) t p (Ok r))
   | `GET, [ "artifacts" ] ->
       let _, _, store = read () in
       json (J.list J.string (Store.artifacts store (log_target store pid prefix)))

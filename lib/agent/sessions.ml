@@ -118,19 +118,6 @@ let resolve_permission s answer =
   | None -> ()
 
 let clear_permission s = s.pending <- None
-
-let reply_in log ~author ~closed =
-  let _, reply =
-    List.fold_left
-      (fun (question, reply) (l : Entry.logged) ->
-        let reply = if Handle.to_string l.entry.author = author then Some { body = l.entry.body; closed; question } else reply in
-        ((if l.entry.kind = Question then Some l else question), reply))
-      (None, None) log
-  in
-  reply
-
-let answers ~question (r : reply) =
-  match r.question with Some q -> Entry.Key.equal q.key question && q.entry.via_host | None -> false
 let awaiting_permission s = Option.is_some s.pending
 
 exception Already_registered of Id.t

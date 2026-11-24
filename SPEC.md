@@ -1304,8 +1304,12 @@ instruction to work on it; questions and answers go through the board
   it) is that entry, marked as the host's (§5.1). A reply to another
   question (one its agent asked, or an answer given before, seen late)
   rejects, said in a note that closes the permission's question if still
-  open. The host's question is found again after a restart only if it is
-  marked. With the server's rule (§5.1, the host's question), its agent
+  open. A request sent again after a restart (the relay resends it) finds
+  its question by the entry the host saved with the request's id once
+  posted (its state file): still open, it is awaited; answered, the first
+  reply after it (before any other question) is taken, by the same rule.
+  A request saved without its entry, or another, is asked anew: never
+  matched to a question that only looks like it. With the server's rule (§5.1, the host's question), its agent
   cannot swap a question of its own in. The answer is not also delivered to
   the session as a prompt. There is no timeout: the question waits. `allow`
   and `deny` answer at once. `auto` allows at once in a sandbox whose

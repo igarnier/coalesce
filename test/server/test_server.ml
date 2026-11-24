@@ -1030,7 +1030,7 @@ let test_host_question () =
   let asked = waiting_entry () in
   Alcotest.(check bool) "asked" true (asked <> None);
   (* The post returns the new entry's key: the question's. *)
-  Alcotest.(check bool) "its key returned" true (Option.equal Entry.Key.equal posted.entry asked);
+  Alcotest.(check bool) "its key returned" true (Option.equal Entry.Key.equal (Some posted.entry) asked);
   expect_api 409 ~reason:"host_question" (C.post bob_c ~choices:[ "Allow"; "Deny" ] "demo" target Question "@ilias may bob run `rm`?");
   expect_api 409 ~reason:"host_question" (C.post bob_c ~resolve:true "demo" target Note "Never mind.");
   Alcotest.(check bool) "still the host's question" true (waiting_entry () = asked);

@@ -694,6 +694,8 @@ let replaces_host_question t (snap : snapshot) id ~author (before : Task.waiting
   | _ -> false
 
 let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now target kind body =
+  (* The key chosen by the attempt that commits (each attempt chooses). *)
+  let chosen = ref None in
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
     else
@@ -705,6 +707,7 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
       (* Its file, and so its key in the log, chosen first: a question it
          opens is known by it. *)
       let key, path = fresh_key t.git t.rs snap target entry in
+      chosen := Some key;
       (* Questions and answers change the task's waiting state (§5.1), in
          the same commit as the entry. *)
       let task_change =
@@ -750,7 +753,8 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
                  [ { target; entry } ],
                  message ~summary ~op:"post" ~actor () ))
   in
-  write t ~actor ~prepare
+  (* A post always adds its entry (never a no-op), so a key was chosen. *)
+  Result.map (fun r -> (r, Option.get !chosen)) (write t ~actor ~prepare)
 
 (** [h] leaves the project, or may no longer work on it (SPEC §1.3: removed,
     made a viewer, disabled), in one commit by [ctx.actor]:

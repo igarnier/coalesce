@@ -2013,7 +2013,7 @@ let test_one_session () =
    server refuses the swap itself (test_server: the host's question); this
    is the host's own rule, beside it. *)
 let test_permission_reply () =
-  let module S = Coalesce_agent.Sessions in
+  let module S = Coalesce_agent.Permissions in
   let n = ref 0 in
   let logged ?(via_host = false) author kind body : Entry.logged =
     incr n;
@@ -2506,6 +2506,58 @@ let test_host_restart_in_permission ?own () =
   end;
   eventually "completed" (fun () -> status admin a = "done");
   Alcotest.(check int) "still not suspended" before (suspensions ());
+  Eio.Promise.resolve stopper2 ()
+
+(* A permission answered while no host runs (ymjr1x7s): the new host finds
+   its question by the entry saved with the request's id, and takes the
+   answer that follows it in the log. [`Legacy]: the state holds the id
+   alone (as written before the question was posted, or by an earlier
+   host): the question is not found by resemblance, but asked anew. *)
+let test_host_permission_answered_down saved () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
+  let state_file = Filename.concat tmp "host-state.json" in
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 60. }; repo = None }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "the agent's question" (fun () -> has "begin");
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  let permission_questions () =
+    List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
+  in
+  eventually "the permission question" (fun () -> permission_questions () = 1);
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  (* Answered while no host runs. *)
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  let j = Yojson.Safe.from_file state_file in
+  let task_state = Yojson.Safe.Util.member (Id.to_string a) j in
+  let saved_permission = Yojson.Safe.Util.member "permission" task_state in
+  Alcotest.(check bool) "its question saved with its id" true
+    (Yojson.Safe.Util.member "question" saved_permission <> `Null);
+  if saved = `Legacy then begin
+    let request = Yojson.Safe.Util.member "request" saved_permission in
+    let rec rewrite = function
+      | `Assoc l -> `Assoc (List.map (fun (k, v) -> if k = "permission" then (k, request) else (k, rewrite v)) l)
+      | j -> j
+    in
+    Yojson.Safe.to_file state_file (rewrite j)
+  end;
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  (match saved with
+  | `Saved ->
+      eventually "granted on its own question's answer" (fun () -> has "permission selected allow-once");
+      Alcotest.(check int) "not asked again" 1 (permission_questions ())
+  | `Legacy ->
+      eventually "asked anew" (fun () -> permission_questions () = 2);
+      Eio.Time.sleep (clock ()) 2.;
+      Alcotest.(check bool) "not granted on the earlier answer" false (has "permission selected allow-once"));
   Eio.Promise.resolve stopper2 ()
 
 (* A host restarted in the middle of a turn (SPEC §10.4, Sessions in
@@ -3024,6 +3076,8 @@ let () =
           Alcotest.test_case "restart while a permission waits" `Quick (test_host_restart_in_permission ?own:None);
           Alcotest.test_case "restart: its tools' name kept" `Quick (test_host_restart_in_permission ~own:"named");
           Alcotest.test_case "restart: a session of an earlier host" `Quick (test_host_restart_in_permission ~own:"legacy");
+          Alcotest.test_case "restart: a permission answered meanwhile" `Quick (test_host_permission_answered_down `Saved);
+          Alcotest.test_case "restart: a request saved without its question" `Quick (test_host_permission_answered_down `Legacy);
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
         ] );

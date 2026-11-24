@@ -38,7 +38,7 @@ let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
    in the log). *)
 let permission_reply t task author ~closed =
   Option.bind (Host_ctx.errors t.base "entries" (C.log t.base.client t.base.project (Entry.Task task))) (fun l ->
-      Sessions.reply_in l ~author ~closed)
+      Permissions.reply_in l ~author ~closed)
 
 
 

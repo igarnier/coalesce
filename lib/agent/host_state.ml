@@ -12,9 +12,10 @@ type agent_state = {
   session : string;
   prompt : string option;
   acks : string list;  (** the notifications the prompt in flight delivers *)
-  permission : string option;
-      (** the request id of the permission question last asked: a request
-          with this id is the same one, sent again *)
+  permission : (string * Entry.Key.t) option;
+      (** the permission question last asked: its request's id (a request
+          with this id is the same one, sent again) and its entry (the
+          question itself), saved once posted *)
   tools_name : string option;
       (** the name the session knows the coalesce tools' server by
           (the session's [tools]): a session still live in its agent after a
@@ -22,6 +23,21 @@ type agent_state = {
 }
 
 type t = { file : string option; tbl : (Id.t, agent_state) Hashtbl.t; log : string -> unit }
+
+(* The saved permission: its request and its question's entry. An earlier
+   form (the request id alone, saved before the question was posted) is
+   none: the request is asked anew. *)
+let permission v =
+  match v with
+  | `Assoc l -> (
+      match List.assoc_opt "permission" l with
+      | Some (`Assoc p) -> (
+          match (List.assoc_opt "request" p, List.assoc_opt "question" p) with
+          | Some (`String request), Some (`String q) -> (
+              match Entry.Key.of_string q with Ok question -> Some (request, question) | Error _ -> None)
+          | _ -> None)
+      | _ -> None)
+  | _ -> None
 
 let load file =
   let tbl = Hashtbl.create 8 in
@@ -40,7 +56,7 @@ let load file =
                     | _ -> [])
                 | _ -> []
               in
-              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = str "permission"; tools_name = str "tools_name" }
+              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = permission v; tools_name = str "tools_name" }
           | _ -> ())
         tasks
   | _ -> ()
@@ -62,7 +78,10 @@ let save t =
                    ([ ("channel", `String a.channel); ("session", `String a.session) ]
                    @ (match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> [])
                    @ (if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ])
-                   @ (match a.permission with Some p -> [ ("permission", `String p) ] | None -> [])
+                   @ (match a.permission with
+                     | Some (request, question) ->
+                         [ ("permission", `Assoc [ ("request", `String request); ("question", `String (Entry.Key.to_string question)) ]) ]
+                     | None -> [])
                    @ match a.tools_name with Some n -> [ ("tools_name", `String n) ] | None -> []) )
                :: acc)
              t.tbl [])

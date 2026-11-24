@@ -34,6 +34,21 @@ type t = {
     command itself). *)
 val own_tool : (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
 
+(** {1 Which question a reply answers (ymjr1x7s)} *)
+
+(** [author]'s latest entry in a task's [log], as a reply: with the question
+    it answers, the latest asked before it. *)
+val reply_in : Entry.logged list -> author:string -> closed:bool -> Sessions.reply option
+
+(** The first reply to [question] in [log], by another than [me], before
+    any other question: how an earlier run's question was answered. *)
+val answer_after : Entry.logged list -> question:Entry.Key.t -> me:Handle.t -> Sessions.reply option
+
+(** The reply answers [question], the host's own: that very entry, and
+    marked as the host's ([via_host], SPEC §5.1). A reply to any other
+    question (one its agent asked, or one asked since) does not. *)
+val answers : question:Entry.Key.t -> Sessions.reply -> bool
+
 (** The option chosen for the request from session [sid] on connection
     [conn] ([None]: no answer, the request is abandoned). [task] is the
     workstream's root when the request comes through a sandbox's link: a

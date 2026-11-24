@@ -143,7 +143,7 @@ let test_entries_and_artifacts () =
   with_store @@ fun store ->
   let _ = create store "aaaaaaaa" "A" ~owner:bob in
   let target = Entry.Task (id "aaaaaaaa") in
-  let _, r = ok (Store.post store ~actor:ilias ~now target Message "Hi @bob, see `@nobody`\n\n") in
+  let (_, r), _ = ok (Store.post store ~actor:ilias ~now target Message "Hi @bob, see `@nobody`\n\n") in
   Alcotest.(check (list string)) "message events" [ "mentioned" ] (names r);
   let _ = ok (Store.post store ~actor:bob ~now:(Timestamp.of_string_exn "2026-11-11T12:00:01Z") target Note "Progress") in
   let es = Store.entries store target in

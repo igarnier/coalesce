@@ -120,15 +120,6 @@ val resolve_permission : session -> reply option -> unit
 (** No longer waiting (answered otherwise, or not asked after all). *)
 val clear_permission : session -> unit
 
-(** [author]'s latest entry in a task's [log], as a reply: with the question
-    it answers, the latest asked before it. *)
-val reply_in : Entry.logged list -> author:string -> closed:bool -> reply option
-
-(** The reply answers [question], the host's own: that very entry, and
-    marked as the host's ([via_host], SPEC §5.1). A reply to any other
-    question (one its agent asked, or one asked since) does not. *)
-val answers : question:Entry.Key.t -> reply -> bool
-
 val awaiting_permission : session -> bool
 
 (** {1 The registry} *)

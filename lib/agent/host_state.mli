@@ -12,9 +12,10 @@ type agent_state = {
   session : string;
   prompt : string option;
   acks : string list;  (** the notifications the prompt in flight delivers *)
-  permission : string option;
-      (** the request id of the permission question last asked: a request
-          with this id is the same one, sent again *)
+  permission : (string * Entry.Key.t) option;
+      (** the permission question last asked: its request's id (a request
+          with this id is the same one, sent again) and its entry (the
+          question itself), saved once posted *)
   tools_name : string option;
       (** the name the session knows the coalesce tools' server by
           (the session's [tools]): a session still live in its agent after a

@@ -146,7 +146,8 @@ val post :
   Entry.target ->
   Entry.kind ->
   string ->
-  (revision list * revision option, error) result
+  ((revision list * revision option) * Entry.Key.t, error) result
+(** ... and the new entry's key in its log. *)
 
 (** [h] leaves the project, or may no longer work on it (SPEC §1.3), in one
     commit by [ctx.actor]: {!Op.leave}, a note on each task changed, and

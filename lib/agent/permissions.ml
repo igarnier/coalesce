@@ -40,6 +40,39 @@ let own_tool (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission)
       let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
       List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) m.tools
 
+(* ---------- Which question a reply answers (ymjr1x7s) ---------- *)
+
+let reply_in log ~author ~closed =
+  let _, reply =
+    List.fold_left
+      (fun (question, reply) (l : Entry.logged) ->
+        let reply =
+          if Handle.to_string l.entry.author = author then Some { Sessions.body = l.entry.body; closed; question } else reply
+        in
+        ((if l.entry.kind = Question then Some l else question), reply))
+      (None, None) log
+  in
+  reply
+
+let answer_after log ~question ~me =
+  let rec from = function
+    | [] -> None
+    | (l : Entry.logged) :: rest when Entry.Key.equal l.key question ->
+        let rec first = function
+          | [] -> None
+          | (e : Entry.logged) :: _ when e.entry.kind = Question -> None
+          | (e : Entry.logged) :: _ when not (Handle.equal e.entry.author me) ->
+              Some { Sessions.body = e.entry.body; closed = true; question = Some l }
+          | _ :: rest -> first rest
+        in
+        first rest
+    | _ :: rest -> from rest
+  in
+  from log
+
+let answers ~question (r : Sessions.reply) =
+  match r.question with Some q -> Entry.Key.equal q.key question && q.entry.via_host | None -> false
+
 let ask ?task t ~conn ~sid (p : Acp.permission) =
   let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
   let reject () = pick [ "reject_once"; "reject_always" ] in
@@ -108,107 +141,80 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
                  (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in
           let promise = Sessions.await_permission t.sessions s in
+          let norm x = String.lowercase_ascii (String.trim x) in
+          let decide (r : Sessions.reply) ~closed =
+            match List.find_opt (fun (l, _) -> norm l = norm r.body) labels with
+            | Some ((_, o) : string * Acp.option_) ->
+                (* A choice: that closed the question. *)
+                t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) o.name);
+                Some o.option_id
+            | None ->
+                (* Any other reply rejects, and the host, which asked,
+                   closes the question (§5.1), unless the reply did. *)
+                (match
+                   C.As_host.post ~resolve:(not closed) t.poster t.project (Entry.Task s.task) Note
+                     "Permission rejected: the reply was not one of the choices."
+                 with
+                | Ok _ -> ()
+                | Error e -> t.log (Format.asprintf "closing the permission question: %a" C.pp_error e));
+                reject ()
+          in
           (* The same request again (a relay resends the agent's unanswered
-             requests to a new host): the question asked for it is still
-             open, with the same choices; it is answered there, not asked
-             twice. *)
-          (* The same request again (same id, recorded when it was asked)? *)
-          let resent =
-            match Host_state.find t.state s.task with Some (a : Host_state.agent_state) -> a.permission = Some p.request_id | None -> false
+             requests to a new host)? Its question is the entry saved with
+             its id, once posted: still open, answered there; or answered
+             since. Never another question that looks like it. *)
+          let earlier =
+            match Host_state.find t.state s.task with
+            | Some { permission = Some (request, question); _ } when request = p.request_id -> Some question
+            | _ -> None
           in
-          let already_open =
-            if not resent then None
-            else
-              match C.task t.client t.project s.task with
-              | Ok v -> (
-                  match v.task.waiting with
-                  | Some w ->
-                      (* Still asked of the sponsor: one asked of someone
-                         else (a mention in the command, before commands
-                         were fenced) is asked again, which replaces it. *)
-                      let of_sponsor = match t.me.sponsor with Some sp -> Handle.Set.mem sp w.on | None -> true in
-                      (* And the host's own (marked), not one its agent
-                         asked with the same choices. *)
-                      let marked () =
-                        match C.log t.client t.project (Entry.Task s.task) with
-                        | Ok l -> List.exists (fun (l : Entry.logged) -> Entry.Key.equal l.key w.entry && l.entry.via_host) l
-                        | Error _ -> false
-                      in
-                      if Handle.equal w.by t.me.handle && w.turn = Task.On && w.choices = choices && of_sponsor && marked ()
-                      then Some w.entry
-                      else None
-                  | None -> None)
-              | Error _ -> None
+          let earlier_state =
+            match earlier with
+            | None -> `Ask
+            | Some question -> (
+                match (C.task t.client t.project s.task, C.log t.client t.project (Entry.Task s.task)) with
+                | Ok v, _ when Option.fold ~none:false ~some:(fun (w : Task.waiting) -> Entry.Key.equal w.entry question) v.task.waiting ->
+                    `Open question
+                | _, Ok log -> (
+                    match answer_after log ~question ~me:t.me.handle with
+                    | Some r when answers ~question r -> `Answered r
+                    | _ -> `Ask)
+                | _ -> `Ask)
           in
-          (* Or it was already answered, before this host got the request
-             again: the latest such question of ours, closed by a choice. *)
-          let answered_before =
-            if already_open <> None || not resent then None
-            else
-              match C.entries t.client t.project (Entry.Task s.task) with
-              | Error _ -> None
-              | Ok entries -> (
-                  let rec after_ours = function
-                    | [] -> None
-                    | (e : Entry.t) :: rest ->
-                        if e.kind = Question && Handle.equal e.author t.me.handle && e.via_host && e.choices = choices then
-                          match after_ours rest with Some _ as later -> later | None -> Some rest
-                        else after_ours rest
-                  in
-                  match after_ours entries with
-                  | None -> None
-                  | Some later ->
-                      (* Answers to it: until another question is asked. *)
-                      let rec until_question = function
-                        | (e : Entry.t) :: rest when e.kind <> Question -> e :: until_question rest
-                        | _ -> []
-                      in
-                      let later = until_question later in
-                      let norm x = String.lowercase_ascii (String.trim x) in
-                      List.find_map
-                        (fun (e : Entry.t) ->
-                          if (not (Handle.equal e.author t.me.handle)) && e.kind = Message
-                             && List.exists (fun c -> norm c = norm e.body) choices
-                          then Some e.body
-                          else None)
-                        later)
-          in
-          match answered_before with
-          | Some answer ->
+          match earlier_state with
+          | `Answered r ->
               Sessions.clear_permission s;
-              t.log (Printf.sprintf "%s: permission already answered: %s" (Id.to_string s.task) answer);
-              let norm x = String.lowercase_ascii (String.trim x) in
-              (match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
-              | Some ((_, o) : string * Acp.option_) -> Some o.option_id
-              | None -> reject ())
-          | None ->
-          Host_state.set t.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with permission = Some p.request_id }));
-          (* Its question, by its entry: the one open, or the one posted. *)
+              t.log (Printf.sprintf "%s: permission already answered: %s" (Id.to_string s.task) r.body);
+              decide r ~closed:true
+          | (`Open _ | `Ask) as st -> (
           let asked =
-            match already_open with
-            | Some key -> Ok (Some key)
-            | None -> Result.map (fun (r : C.posted) -> r.entry) (C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body)
+            match st with
+            | `Open question -> Ok question
+            | `Ask ->
+                Result.map
+                  (fun (r : C.posted) ->
+                    (* Saved once posted: its id with its question. *)
+                    Host_state.set t.state s.task
+                      (Option.map (fun (a : Host_state.agent_state) -> { a with permission = Some (p.request_id, r.entry) }));
+                    r.entry)
+                  (C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body)
           in
           match asked with
           | Error e ->
               Sessions.clear_permission s;
               t.log (Format.asprintf "permission question: %a" C.pp_error e);
               reject ()
-          | Ok None ->
-              Sessions.clear_permission s;
-              t.log (Printf.sprintf "%s: permission question: posted, but its entry is unknown" (Id.to_string s.task));
-              reject ()
-          | Ok (Some question) -> (
+          | Ok question -> (
               t.log
                 (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
-                   (if already_open <> None then "still asked" else "asked") p.title);
+                   (match st with `Open _ -> "still asked" | `Ask -> "asked") p.title);
               match Eio.Promise.await promise with
               | None -> None
               (* Only a reply to that very question, the host's own, answers
                  it (ymjr1x7s): one to another question (one its agent
                  asked, swapped in) rejects the permission, said in a note,
                  which closes the permission's question if still open. *)
-              | Some r when not (Sessions.answers ~question r) ->
+              | Some r when not (answers ~question r) ->
                   t.log (Printf.sprintf "%s: a reply to another question than the permission's: rejected" (Id.to_string s.task));
                   let still_open =
                     match C.task t.client t.project s.task with
@@ -222,21 +228,5 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
                   | Ok _ -> ()
                   | Error e -> t.log (Format.asprintf "rejecting the permission: %a" C.pp_error e));
                   reject ()
-              | Some { body = answer; closed; _ } -> (
-                  let norm x = String.lowercase_ascii (String.trim x) in
-                  match List.find_opt (fun (l, _) -> norm l = norm answer) labels with
-                  | Some (_, o) ->
-                      (* A choice: that closed the question. *)
-                      t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) o.name);
-                      Some o.option_id
-                  | None ->
-                      (* Any other reply rejects, and the host, which asked,
-                         closes the question (§5.1), unless the reply did. *)
-                      (match
-                         C.As_host.post ~resolve:(not closed) t.poster t.project (Entry.Task s.task) Note
-                           "Permission rejected: the reply was not one of the choices."
-                       with
-                      | Ok _ -> ()
-                      | Error e -> t.log (Format.asprintf "closing the permission question: %a" C.pp_error e));
-                      reject ()))))
+              | Some r -> decide r ~closed:r.closed))))
 
