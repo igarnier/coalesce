@@ -70,8 +70,6 @@ let save_transcript t s =
     (Host_ctx.errors t.ctx.base "transcript"
        (C.put_artifact t.ctx.base.client t.ctx.base.project (Entry.Task s.task) ("transcripts/" ^ s.sid ^ ".md") content))
 
-(* One fiber per session: one turn at a time; what arrived meanwhile is
-   delivered together as the next prompt. *)
 let forget_session t s =
   (* What is kept by task (its tools, its saved state) is that session's
      only if it was the one registered. *)
@@ -115,6 +113,8 @@ let after_turn t s what f =
   | Eio.Cancel.Cancelled _ as e -> raise e
   | e -> t.ctx.base.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string s.task) what (Printexc.to_string e))
 
+(* One fiber per session: one turn at a time; what arrived meanwhile is
+   delivered together as the next prompt. *)
 let run_session t s =
   let rec loop () =
     let first = Eio.Stream.take s.queue in
@@ -135,8 +135,6 @@ let run_session t s =
        waiting for a permission). *)
     Sessions.begin_turn t.ctx.sessions s acks;
     let on_id id = Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
-    (* The agent gone (not an error it answered): what this turn was to
-       deliver is held, not acknowledged, and handled again later. *)
     (* How the turn went: the agent ended it (its stop reason), the prompt
        failed (an error it answered), or the agent went. *)
     let outcome =
@@ -236,8 +234,6 @@ let run_session t s =
 
 
 
-(* Register a session and start its fiber; [transcript] continues an
-   earlier one. *)
 (* [s]'s model as it should be (the profile's; none: the agent's default),
    if the agent offers a model option (ACP Session Config Options) and it
    differs: set from its next turn. *)
@@ -250,6 +246,8 @@ let apply_model t s =
       | exception Acp.Rpc_error { message; _ } -> t.ctx.base.log (Printf.sprintf "%s: choosing model %s: %s" (Id.to_string s.task) want message))
   | _ -> ()
 
+(* Register a session and start its fiber; [transcript] continues an
+   earlier one. *)
 let register ~kind ?tools t link task sid ~transcript =
   let s = Sessions.make_session ~task ~sid ~link ~kind ~tools ~transcript in
   Sessions.add t.ctx.sessions s;
