@@ -38,6 +38,8 @@ type permission = {
           other), as the adapter reports it *)
 }
 
+type mcp_handler = server:string -> json -> [ `Reply of json | `No_reply | `No_server | `Failed of string ]
+
 type t = {
   transmit : json -> unit;
   pending : (string, (json, exn) result Eio.Promise.u) Hashtbl.t;  (** by id, as JSON text *)
