@@ -53,8 +53,11 @@ let running ctx task =
   let wanted () =
     match List.assoc_opt task (Sandbox.workstreams ~me:ctx.me (ctx.views ())) with
     | Some members -> Sandbox.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox.Running
-    (* A review it owes (SPEC §10.4, Reviews). *)
-    | None -> List.exists (Id.equal task) (Sandbox.reviewing ~me:ctx.me (ctx.views ()))
+    (* A visit: a review it does (SPEC §10.4, Reviews), or a question it
+       owes an answer on (Questions on others' tasks). *)
+    | None ->
+        let vs = ctx.views () in
+        List.exists (Id.equal task) (Sandbox.reviewing ~me:ctx.me vs) || List.exists (Id.equal task) (Sandbox.answering ~me:ctx.me vs)
   in
   let rec wait n =
     match Sandbox.list ctx.control ~labels:(labels ctx task) with

@@ -10,6 +10,9 @@ open V1
 type t = {
   protocol : Id.t -> string;  (** the agent protocol for a session on a task (its variant applied) *)
   reviews : bool;  (** agents can review here (a sandbox holds the reviewed branch) *)
+  answers : bool;
+      (** agents answer questions on others' tasks here (in a sandbox of
+          their own, not someone's checkout) *)
   link_for : Id.t -> Sessions.link option;
       (** the agent connection for a task's session, if reachable now: in
           its sandbox, its workstream's or a visit's own (Sandbox.root_of) *)

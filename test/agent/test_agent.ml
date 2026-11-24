@@ -1940,6 +1940,45 @@ let test_answering () =
   Alcotest.(check (list string)) "closed, owed no more" (List.sort compare [ Id.to_string under_idle; Id.to_string unpushed ])
     (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox.answering ~me:bob (views ()))))
 
+(* A visit's bounds (Visits): one more prompt, then given up; a question
+   gets at most max_starts answer visits; given up, none. *)
+let test_visits () =
+  let module V = Coalesce_agent.Visits in
+  let task = Id.of_string_exn "abcd1234" in
+  let since = Timestamp.of_string_exn "2026-11-24T10:00:00Z" in
+  let reply = V.Reply { task; since; asker = ilias } and verdict = V.Verdict { task; round = 1 } in
+  let t = V.create () in
+  Alcotest.(check bool) "may start" true (V.may_start t reply);
+  for _ = 1 to V.max_starts do V.started t reply done;
+  Alcotest.(check bool) "visited enough" false (V.may_start t reply);
+  Alcotest.(check bool) "another question: its own count" true
+    (V.may_start t (V.Reply { task; since = Timestamp.of_string_exn "2026-11-24T11:00:00Z"; asker = ilias }));
+  Alcotest.(check bool) "first turn unfinished: again" true (V.turn_ended t verdict = `Again);
+  Alcotest.(check bool) "second: give up" true (V.turn_ended t verdict = `Give_up);
+  Alcotest.(check bool) "not given up until said" true (V.may_start t verdict && not (V.given_up t verdict));
+  V.gave_up t verdict;
+  Alcotest.(check bool) "given up: no visit" false (V.may_start t verdict);
+  Alcotest.(check bool) "next round: its own" true (V.may_start t (V.Verdict { task; round = 2 }))
+
+(* A local host asked on a task not its own (7rda5b1p): it does not answer
+   in someone's checkout; it turns the question back, by a message saying
+   it is the host speaking, so that the asker is told. *)
+let test_host_answer_local () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, _ = fake_host ~tmp () in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" in
+  ignore (ok (C.post admin "demo" (Entry.Task a) Question "@bob which colour did you use last time?"));
+  eventually "turned back" (fun () ->
+      List.exists
+        (fun (e : Entry.t) -> Handle.equal e.author bob && e.kind = Message && contains e.body "(The agent host of bob, speaking for it.)")
+        (ok (C.entries admin "demo" (Entry.Task a))));
+  Alcotest.(check bool) "no longer waiting on bob" true
+    (match (task admin a).task.waiting with Some w -> not (Handle.Set.mem bob (Task.waiting_for w)) | None -> true);
+  Eio.Promise.resolve stopper ()
+
 (* The own-tool rule (Permissions.own_tool), case by case. *)
 let test_own_tool () =
   let module P = Coalesce_agent.Permissions in
@@ -2672,6 +2711,8 @@ let () =
           Alcotest.test_case "the own-tool rule" `Quick test_own_tool;
           Alcotest.test_case "the table of notifications" `Quick test_dispatch;
           Alcotest.test_case "questions owed on others' tasks" `Quick test_answering;
+          Alcotest.test_case "a visit's bounds" `Quick test_visits;
+          Alcotest.test_case "asked on another's task, a local host" `Quick test_host_answer_local;
           Alcotest.test_case "the host's texts" `Quick test_host_text;
           Alcotest.test_case "notification bookkeeping" `Quick test_delivery;
           Alcotest.test_case "one host per principal" `Quick test_host_lease;

@@ -1671,12 +1671,43 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     the task). Reviews need sandboxes: a host without them only logs that
     one was asked. Its session is not recorded
     on the task, which is someone else's, nor is the sandbox's state. It
-    closes once the verdict is given.
+    closes once the verdict is given. If a turn ends without it, the
+    session is prompted once more; if the next turn ends without it too,
+    the host ends the session and says so on the task in a note, and the
+    agent is not asked again until the next round.
   - The agent's verdict, given with `review`, is also posted on the task's
     pull request as a comment by the bot account. GitHub refuses approvals
     from a pull request's author, which the bot is; and the author's host
     does not mirror the bot's own comments back.
   - A task's owner gives no verdict on its own task (O13).
+
+- **Questions on others' tasks** (7rda5b1p). A question can wait on an
+  agent on a task that is not its own (someone mentions it, or asks it):
+  - **Who answers.** Whoever has the context: a session of the agent on
+    the task or on a task above it is told, as any notification; else an
+    earlier run's session that owns it (a task of its own, open, at or
+    above it, with a session recorded) is resumed with it. Only otherwise
+    does the agent owe the answer itself: the task not its own, open, not
+    one it reviews (that review covers it; before the round is pushed, an
+    answer visit may come first), its question waiting on the agent, and
+    no recorded session of its own above it.
+  - **An answer session**, on such a notification or from the host's
+    follow loop (which also catches a question that outlived a review):
+    told the task, who asked, and the question, quoted as data and not as
+    instructions; with only the read tools and `post` (not `review`, nor
+    anything that changes the task). Not recorded on the task. It ends
+    once the question no longer waits on the agent. Bounded like a review:
+    a turn that ends with the question still waiting on it gets one more
+    prompt; after the next, the host turns the question back to its asker
+    by a message from the agent saying, first, that it is the host
+    speaking. A question gets at most three answer sessions; then it is
+    turned back the same way. A message from one of those asked passes the
+    turn back: the asker is told, and it no longer waits on the agent.
+  - **Without sandboxes**, the host does not answer in someone's
+    checkout (its local agent has a shell there): notified, it turns the
+    question back at once, by such a message.
+  - The counts (turns, sessions, what was given up) are the host's, in
+    memory: a restart gives a fresh allowance.
 
 - **Merging** (5znzzjq8). Only a pull request whose branch is the task's
   own (`coalesce/<task>`) is acted on, and merged only at the head this
