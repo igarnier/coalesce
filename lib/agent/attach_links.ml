@@ -117,11 +117,12 @@ let seed ctx ~root id =
             Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
         (* A review of a round no host pushes (e576j2md): the branch if
            someone pushed it by hand (then review/<task>, the work), else
-           only the base branch (no review/<task>: no code to read). *)
-        | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v -> (
-            match Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id) with
-            | Ok _ as r -> r
-            | Error _ -> Code.seed c ~upstream ~start:c.branch ~import)
+           only the base branch (no review/<task>: no code to read). Only
+           the branch's absence from the (just fetched) mirror falls back:
+           another error leaves it unseeded, tried again by the attach. *)
+        | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v ->
+            if Result.is_ok (Code.tip ~branch c) then Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
+            else Code.seed c ~upstream ~start:c.branch ~import
         (* An answer on someone's task: its pushed branch if it has one,
            else the base branch, checked out to read. *)
         | Some v when not (Handle.equal v.task.owner ctx.me) -> (
