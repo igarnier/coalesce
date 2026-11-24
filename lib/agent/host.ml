@@ -118,6 +118,7 @@ type t = {
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   runner : Runner.t;  (** sessions at work, the saved state, an earlier run's turns (Runner) *)
   starts : Starts.t;  (** starting and stopping sessions (Starts) *)
+  notify : Notify.t;  (** what is done with each notification (Notify) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   stale_timeout : float;  (** how long an earlier run's turn is awaited at most *)
       (** with sandboxes, after each turn: export and push the work of the
@@ -150,113 +151,8 @@ let agents t = (Eio.Promise.await t.stack).agents
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
-(* ---------- Prompts (Host_text) ---------- *)
-
-let protocol t task = (agents t).protocol task
-
-(* The latest entry by [author] on [task], to quote in the prompt. *)
-let latest_entry t task author =
-  match errors t "entries" (C.entries t.client t.config.project (Entry.Task task)) with
-  | Some l -> List.find_opt (fun (e : Entry.t) -> Handle.to_string e.author = author) (List.rev l)
-  | None -> None
-
-let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
-
-(* A task through the client, for the pure rules (Owed). *)
-let lookup t id = errors t "task" (C.task t.client t.config.project id)
-
-(* ---------- Sessions ---------- *)
-
-let git t args = t.git args
-let resumable t task = Owed.recorded_session ~me:t.me.handle (lookup t) task
-
-(* The session working on [task] or on one of its ancestors (agents create
-   subtasks below their task). *)
-let rec session_for t task =
-  match Sessions.find t.sessions task with
-  | Some s -> Some s
-  | None -> (
-      match errors t "task" (C.task t.client t.config.project task) with
-      | Some { task = { parent = Some p; _ }; _ } -> session_for t p
-      | _ -> None)
-
-(* Whether this principal owes an answer on [task] (Owed.owes_answer, the
-   reconciler's rule too). *)
-let owes_answer t task =
-  match lookup t task with Some v -> Owed.owes_answer ~review_runs:(Starts.review_runs t.starts) ~me:t.me.handle (lookup t) v | None -> false
-
-let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
-
-(* ---------- Notifications ---------- *)
-
-let handle t (n : Notification.t) =
-  let field k = List.assoc_opt k n.fields in
-  let task = Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)) in
-  let acks = [ n.id ] in
-  (match (n.kind, task) with
-  | ("replied" | "closed"), Some id -> Delivery.note_answer t.delivery n id
-  | _ -> ());
-  match task with
-  | None -> Runner.ack t.runner acks
-  | Some id -> (
-      let own = Sessions.find t.sessions id in
-      let above = lazy (session_for t id) in
-      let resumed = lazy (resumable t id) in
-      let author = field "author" in
-      let facts : Dispatch.facts =
-        {
-          kind = n.kind;
-          task;
-          author;
-          owner = field "owner";
-          me = Handle.to_string t.me.handle;
-          is_answer = Delivery.is_answer t.delivery n id;
-          awaiting_permission = (match own with Some s -> Sessions.awaiting_permission s | None -> false);
-          answered = (match author with Some a -> Delivery.answered t.delivery id a | None -> false);
-          has_session = own <> None;
-          session_for = lazy (Option.is_some (Lazy.force above));
-          resumable = lazy (Option.is_some (Lazy.force resumed));
-          owes_answer = lazy (owes_answer t id);
-        }
-      in
-      match Dispatch.decide facts with
-      | Ack -> Runner.ack t.runner acks
-      | Answer_permission ->
-          (* The answer to a permission question: back to the agent, not
-             as a prompt. *)
-          let body = Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body) in
-          Option.iter (Delivery.note_answered t.delivery id) author;
-          resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
-          Runner.ack t.runner acks
-      | Ack_answered ->
-          Option.iter (fun a -> ignore (Delivery.take_answered t.delivery id a)) author;
-          Runner.ack t.runner acks
-      | Start_review -> Starts.start_review_session t.starts id ~acks
-      | Start_if_ready -> (
-          match errors t "task" (C.task t.client t.config.project id) with
-          | Some v when v.readiness = Some "ready" || v.task.status = Task.In_progress -> Starts.start_session t.starts id ~acks
-          | _ ->
-              (* Blocked (or not a leaf): task_ready will start it. *)
-              Runner.ack t.runner acks)
-      | Start -> Starts.start_session t.starts id ~acks
-      | Stop reason -> (
-          match own with Some s -> Starts.stop_session t.starts s ~reason ~acks | None -> Runner.ack t.runner acks)
-      | Tell -> (
-          match Lazy.force above with
-          | Some s -> Runner.enqueue s { text = describe t n; acks; close = false }
-          | None -> Runner.ack t.runner acks)
-      | Resume -> (
-          (* No live session (the host restarted): resume the one that owns
-             this task, and deliver it there. *)
-          match Lazy.force resumed with
-          | Some v -> ignore (Starts.resume_session t.starts v ~prompt:(Some (describe t n)) ~acks)
-          | None -> Runner.ack t.runner acks)
-      | Start_answer -> Starts.start_answer_session t.starts id ~acks)
 
 let ask_permission ?task t = Permissions.ask ?task t.asking
-
-
-
 let random_hex = Secret.hex
 
 (** Run until cancelled: wait for notifications (long-poll) and handle each
@@ -287,12 +183,8 @@ let rec forever log what f =
       log (Printf.sprintf "%s: %s (going on)" what (Printexc.to_string e));
       forever log what f
 
-(* Handling one notification, guarded (84jyqfmf §2.7): an exception is
-   logged and the notification held, to be handled again; after three
-   failures it is acknowledged (and said so), rather than failing for
-   ever, or stopping the host, and on its restart again. *)
 let handle_guarded t (n : Notification.t) =
-  Delivery.guarded t.delivery ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) (handle t) n
+  Notify.guarded t.notify ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) n
 
 let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale_timeout = 1800.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
@@ -402,6 +294,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
     Starts.create
       { Starts.base; runner; sessions; feedback; visit_end; opening; agents = (fun () -> (Eio.Promise.await stack).agents); poke }
   in
+  let notify = Notify.create { Notify.base; runner; starts; sessions; delivery } in
   let t =
     {
       config;
@@ -411,6 +304,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       clock = clock_r;
       runner;
       starts;
+      notify;
       poke;
       stale_timeout;
       sessions;

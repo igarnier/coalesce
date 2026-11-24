@@ -1,0 +1,130 @@
+(* What the agent host does with one notification (SPEC §10.4): the
+   facts it is decided on, gathered here (the table's lookups among them:
+   a session on the task or above, an earlier run's session owning it, an
+   answer owed), Dispatch.decide's action, and that action carried out
+   through Starts and Runner. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+module C = Coalesce_client.Client
+open Sessions
+
+type ctx = {
+  base : Host_ctx.t;
+  runner : Runner.t;
+  starts : Starts.t;
+  sessions : Sessions.t;  (** the registry, read (Runner registers) *)
+  delivery : Delivery.t;  (** the notifications' bookkeeping (answers noted here) *)
+}
+
+type t = ctx
+
+let create ctx = ctx
+
+(* A task through the client, for the pure rules (Owed). *)
+let lookup t id = Host_ctx.errors t.base "task" (C.task t.base.client t.base.project id)
+
+(* The latest entry by [author] on [task], to quote in the prompt. *)
+let latest_entry t task author =
+  match Host_ctx.errors t.base "entries" (C.entries t.base.client t.base.project (Entry.Task task)) with
+  | Some l -> List.find_opt (fun (e : Entry.t) -> Handle.to_string e.author = author) (List.rev l)
+  | None -> None
+
+let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
+
+(* A task through the client, for the pure rules (Owed). *)
+let lookup t id = Host_ctx.errors t.base "task" (C.task t.base.client t.base.project id)
+
+let resumable t task = Owed.recorded_session ~me:t.base.me (lookup t) task
+
+(* The session working on [task] or on one of its ancestors (agents create
+   subtasks below their task). *)
+let rec session_for t task =
+  match Sessions.find t.sessions task with
+  | Some s -> Some s
+  | None -> (
+      match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
+      | Some { task = { parent = Some p; _ }; _ } -> session_for t p
+      | _ -> None)
+
+(* Whether this principal owes an answer on [task] (Owed.owes_answer, the
+   reconciler's rule too). *)
+let owes_answer t task =
+  match lookup t task with Some v -> Owed.owes_answer ~review_runs:(Starts.review_runs t.starts) ~me:t.base.me (lookup t) v | None -> false
+
+let resolve_pending t task answer = Option.iter (fun s -> Sessions.resolve_permission s answer) (Sessions.find t.sessions task)
+
+(* ---------- Notifications ---------- *)
+
+let handle t (n : Notification.t) =
+  let field k = List.assoc_opt k n.fields in
+  let task = Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)) in
+  let acks = [ n.id ] in
+  (match (n.kind, task) with
+  | ("replied" | "closed"), Some id -> Delivery.note_answer t.delivery n id
+  | _ -> ());
+  match task with
+  | None -> Runner.ack t.runner acks
+  | Some id -> (
+      let own = Sessions.find t.sessions id in
+      let above = lazy (session_for t id) in
+      let resumed = lazy (resumable t id) in
+      let author = field "author" in
+      let facts : Dispatch.facts =
+        {
+          kind = n.kind;
+          task;
+          author;
+          owner = field "owner";
+          me = Handle.to_string t.base.me;
+          is_answer = Delivery.is_answer t.delivery n id;
+          awaiting_permission = (match own with Some s -> Sessions.awaiting_permission s | None -> false);
+          answered = (match author with Some a -> Delivery.answered t.delivery id a | None -> false);
+          has_session = own <> None;
+          session_for = lazy (Option.is_some (Lazy.force above));
+          resumable = lazy (Option.is_some (Lazy.force resumed));
+          owes_answer = lazy (owes_answer t id);
+        }
+      in
+      match Dispatch.decide facts with
+      | Ack -> Runner.ack t.runner acks
+      | Answer_permission ->
+          (* The answer to a permission question: back to the agent, not
+             as a prompt. *)
+          let body = Option.bind author (fun a -> latest_entry t id a) |> Option.map (fun (e : Entry.t) -> e.body) in
+          Option.iter (Delivery.note_answered t.delivery id) author;
+          resolve_pending t id (Option.map (fun b -> (b, n.kind = "closed")) body);
+          Runner.ack t.runner acks
+      | Ack_answered ->
+          Option.iter (fun a -> ignore (Delivery.take_answered t.delivery id a)) author;
+          Runner.ack t.runner acks
+      | Start_review -> Starts.start_review_session t.starts id ~acks
+      | Start_if_ready -> (
+          match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project id) with
+          | Some v when v.readiness = Some "ready" || v.task.status = Task.In_progress -> Starts.start_session t.starts id ~acks
+          | _ ->
+              (* Blocked (or not a leaf): task_ready will start it. *)
+              Runner.ack t.runner acks)
+      | Start -> Starts.start_session t.starts id ~acks
+      | Stop reason -> (
+          match own with Some s -> Starts.stop_session t.starts s ~reason ~acks | None -> Runner.ack t.runner acks)
+      | Tell -> (
+          match Lazy.force above with
+          | Some s -> Runner.enqueue s { text = describe t n; acks; close = false }
+          | None -> Runner.ack t.runner acks)
+      | Resume -> (
+          (* No live session (the host restarted): resume the one that owns
+             this task, and deliver it there. *)
+          match Lazy.force resumed with
+          | Some v -> ignore (Starts.resume_session t.starts v ~prompt:(Some (describe t n)) ~acks)
+          | None -> Runner.ack t.runner acks)
+      | Start_answer -> Starts.start_answer_session t.starts id ~acks)
+
+
+(* Handling one notification, guarded (84jyqfmf §2.7): an exception is
+   logged and the notification held, to be handled again; after three
+   failures it is acknowledged (and said so), rather than failing for
+   ever, or stopping the host, and on its restart again. [fatal]: those
+   that stop the host. *)
+let guarded t ~fatal (n : Notification.t) = Delivery.guarded t.delivery ~fatal (handle t) n
