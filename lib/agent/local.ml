@@ -85,4 +85,4 @@ let integrate ctx (s : Sessions.session) (v : Task_view.t) =
 
 
 let agents ctx ~protocol link : Agents.t =
-  { protocol; reviews = false; link_for = (fun _ -> Some link); visit_link = (fun _ -> Some link); workdir = workdir ctx; after_turn = ignore; finished = integrate ctx }
+  { protocol; reviews = false; link_for = (fun _ -> Some link); workdir = workdir ctx; after_turn = ignore; finished = integrate ctx }

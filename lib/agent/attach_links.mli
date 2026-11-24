@@ -47,9 +47,7 @@ val sandbox_labels : project:string -> me:Handle.t -> Id.t -> (string * string) 
     an attach started in the background (one at a time per workstream):
     waiting for its sandbox to run if it should, connecting, the code
     seeded; {!ctx.on_attached} once reachable. *)
-val link_for : ?visit:bool -> t -> Id.t -> Sessions.link option
-(** With [visit] (a review): the visited task's own sandbox, not the
-    workstream of a task of its own above it. *)
+val link_for : t -> Id.t -> Sessions.link option
 
 (** The base branch moving: the live links' sandboxes' copies brought up
     to date (only their upstream refs; the agent's work is never

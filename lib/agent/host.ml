@@ -550,7 +550,7 @@ let start_review_session t task ~acks =
   else
   match errors t "task" (C.task t.client t.config.project task) with
   | Some v when Handle.Set.mem t.me.handle (Task.awaiting_review v.task) && not (Sessions.mem t.sessions task) -> (
-      match ((agents t).workdir task, (agents t).visit_link task) with
+      match ((agents t).workdir task, (agents t).link_for task) with
       | Error e, _ ->
           t.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
           ack t acks
@@ -1337,7 +1337,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter
-              (fun id -> if (not (Sessions.mem t.sessions id)) && (agents t).visit_link id <> None then start_review_session t id ~acks:[])
+              (fun id -> if (not (Sessions.mem t.sessions id)) && (agents t).link_for id <> None then start_review_session t id ~acks:[])
               (Sandbox.reviewing ~me:me.handle (views ()));
             loop ()
           in
@@ -1358,7 +1358,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
           protocol = Host_text.protocol ~sandboxes:true ~project:config.project ~me;
           reviews = true;
           link_for = Attach_links.link_for links;
-          visit_link = Attach_links.link_for ~visit:true links;
           workdir = (fun _ -> Ok "/workspace");
           after_turn = (fun s -> Option.iter export_root s.link.root);
           finished = (fun _ _ -> ());

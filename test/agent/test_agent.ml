@@ -1900,6 +1900,14 @@ let test_answering () =
   ignore (ok (C.edit_task bob_c "demo" own { Op.empty_patch with set_fields = [ (Task.Host.acp_session, "s-1") ] }));
   let below = create admin "Order the wood" ~parent:own in
   ask below;
+  (* Which sandbox (Sandbox.root_of): a task of bob's own below his task
+     climbs to it (its workstream); another's below it is its own (a
+     visit's sandbox). *)
+  let own_below = create admin "Saw the planks" ~parent:own ~owner:bob in
+  Alcotest.(check string) "his own: the workstream's root" (Id.to_string own)
+    (Id.to_string (Coalesce_agent.Sandbox.root_of ~me:bob (views ()) own_below));
+  Alcotest.(check string) "another's under his: its own" (Id.to_string below)
+    (Id.to_string (Coalesce_agent.Sandbox.root_of ~me:bob (views ()) below));
   (* Under bob's own task never started (no session): nobody of his would
      answer, so it is owed. *)
   let idle = create admin "Paint the fence" ~owner:bob in

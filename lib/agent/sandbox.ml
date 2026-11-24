@@ -425,7 +425,11 @@ let root_of ~me (views : Task_view.t Id.Map.t) id =
         match Id.Map.find_opt p views with Some pv when mine pv -> up p | _ -> id)
     | _ -> id
   in
-  up id
+  (* Which sandbox a task's sessions are in: one of its own climbs to its
+     workstream's root (the topmost open task of its own above it); another's
+     (a visit: a review, an answer) is its own sandbox's, wherever it sits,
+     under a task of its own too. *)
+  match Id.Map.find_opt id views with Some v when not (Handle.equal v.task.owner me) -> id | _ -> up id
 
 (** Whether some done task of [me]'s at or below [root] (by the parent
     chain) has no [export]: work to export from [root]'s sandbox, kept for

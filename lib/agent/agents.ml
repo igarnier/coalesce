@@ -11,10 +11,8 @@ type t = {
   protocol : Id.t -> string;  (** the agent protocol for a session on a task (its variant applied) *)
   reviews : bool;  (** agents can review here (a sandbox holds the reviewed branch) *)
   link_for : Id.t -> Sessions.link option;
-      (** the agent connection for a task's session, if reachable now *)
-  visit_link : Id.t -> Sessions.link option;
-      (** the agent connection for a visit (a review) on that task, in that
-          task's own sandbox, if reachable now *)
+      (** the agent connection for a task's session, if reachable now: in
+          its sandbox, its workstream's or a visit's own (Sandbox.root_of) *)
   workdir : Id.t -> (string, string) result;  (** a session's working directory *)
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)
