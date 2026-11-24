@@ -71,7 +71,7 @@ let close ?(code = 1000) t =
     t.close_sent <- true;
     let b = Bytes.create 2 in
     Bytes.set_uint16_be b 0 code;
-    try write_frame t ~opcode:8 (Bytes.to_string b) with _ -> ())
+    try write_frame t ~opcode:8 (Bytes.to_string b) with Eio.Cancel.Cancelled _ as e -> raise e | _ -> ())
 
 (* One frame: (fin, opcode, payload). *)
 let read_frame t =
@@ -103,7 +103,7 @@ let receive t =
     | fin, opcode, payload -> (
         match opcode with
         | 0x9 ->
-            (try write_frame t ~opcode:0xA payload with _ -> ());
+            (try write_frame t ~opcode:0xA payload with Eio.Cancel.Cancelled _ as e -> raise e | _ -> ());
             loop kind
         | 0xA -> loop kind
         | 0x8 ->
@@ -167,7 +167,7 @@ let connect ?max_message flow ~host ~resource ~headers =
       let body =
         match Option.bind (List.assoc_opt "content-length" hs) int_of_string_opt with
         | Some n -> ( try Eio.Buf_read.take n r with End_of_file -> "")
-        | None -> ( try Eio.Buf_read.take_all r with _ -> "")
+        | None -> ( try Eio.Buf_read.take_all r with Eio.Cancel.Cancelled _ as e -> raise e | _ -> "")
       in
       Error (code, body)
   | None -> Error (502, "not HTTP: " ^ status_line)

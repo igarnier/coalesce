@@ -3351,7 +3351,11 @@ let test_attach_back_pressure () =
   for _ = 1 to 9 do ignore (Eio.Time.with_timeout_exn clock 2. (fun () -> A.receive link)) done;
   Eio.Time.sleep clock 0.3;
   Alcotest.(check int) "all read once taken" 10 !acks;
-  A.close link
+  A.close link;
+  (* After the end, every receive gives None, the second too (xqx12sgv):
+     none blocks. *)
+  Alcotest.(check bool) "ended: None" true (Eio.Time.with_timeout_exn clock 2. (fun () -> A.receive link) = None);
+  Alcotest.(check bool) "and again: None" true (Eio.Time.with_timeout_exn clock 2. (fun () -> A.receive link) = None)
 
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the

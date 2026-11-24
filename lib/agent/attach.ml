@@ -91,7 +91,10 @@ let close t = finish t (Lost "closed by this host")
    is one of ours ([seq]). *)
 let write t frame =
   match t.ws with
-  | Some ws -> ( try Websocket.send_text ws frame with _ -> t.log "attach: send failed; will resend")
+  | Some ws -> (
+      try Websocket.send_text ws frame with
+      | Eio.Cancel.Cancelled _ as e -> raise e
+      | _ -> t.log "attach: send failed; will resend")
   | None -> ()
 
 (** Send one message to the agent. *)
@@ -108,6 +111,9 @@ let receive t =
   let m, n = Eio.Stream.take t.incoming in
   t.queued <- t.queued - n;
   Eio.Condition.broadcast t.room;
+  (* The end, for every later receive too (one None is queued at the end):
+     put back, so a second receive does not block for ever. *)
+  if m = None then Eio.Stream.add t.incoming (None, 0);
   m
 
 (* Bytes of the agent's messages held for the reader at most (hyvyfy85):
@@ -189,7 +195,7 @@ let pump ?(on_hello = ignore) t ws =
 
 (* A refusal before the upgrade: what it means for us. *)
 let refused t (status, body) =
-  let record = try member "sandbox" (Yojson.Safe.from_string body) with _ -> None in
+  let record = try member "sandbox" (Yojson.Safe.from_string body) with Yojson.Json_error _ -> None in
   let field k = Option.bind record (member k) in
   match (status, field "state", field "exitStatus") with
   | 409, _, Some s when s <> `Null -> `End (Exited s)
@@ -321,8 +327,8 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
            is reading (the pump, waiting on a peer that may never answer a
            close frame); a shutdown ends that read at once. *)
         let release () =
-          (try Eio.Flow.shutdown raw `All with _ -> ());
-          try Eio.Flow.close raw with _ -> ()
+          (try Eio.Flow.shutdown raw `All with Eio.Cancel.Cancelled _ as e -> raise e | _ -> ());
+          try Eio.Flow.close raw with Eio.Cancel.Cancelled _ as e -> raise e | _ -> ()
         in
         (* Whatever fails from here, the connection is closed (no
            descriptor left per failed handshake). *)
