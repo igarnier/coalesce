@@ -33,9 +33,9 @@ let request_ack ids =
 let item (n : V1.Notification.t) =
   let field k = List.assoc_opt k n.fields in
   Dom.elt "li" ~key:n.id
-    ~a:[ Dom.class_ ("notification kind-" ^ n.kind); Dom.attr "data-id" n.id ]
+    ~a:[ Dom.class_ ("notification kind-" ^ V1.Notification.kind_to_string n.kind); Dom.attr "data-id" n.id ]
     [
-      Dom.txt_span ~a:[ Dom.class_ "badge kind" ] (String.map (function '_' -> ' ' | c -> c) n.kind);
+      Dom.txt_span ~a:[ Dom.class_ "badge kind" ] (String.map (function '_' -> ' ' | c -> c) (V1.Notification.kind_to_string n.kind));
       (match Option.bind (field "task") (fun t -> Result.to_option (Coalesce_core.Id.of_string t)) with
       | Some id -> Common.link ~cls:"message" (Common.task_href n.project id) [ Dom.text n.message ]
       | None -> Dom.txt_span ~a:[ Dom.class_ "message" ] n.message);

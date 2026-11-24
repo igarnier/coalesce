@@ -295,8 +295,16 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
          prerequisites, lost tasks) is left for the agent and the humans. *)
       let consumed (n : Notification.t) =
         n.project = p
-        && (n.kind = "task_ready" || n.kind = "prereq_done"
-           || (n.kind = "owner_changed" && List.assoc_opt "owner" n.fields = Some (Handle.to_string me)))
+        &&
+        let open Event.Name in
+        match n.kind with
+        | Known (Task_ready | Prereq_done) -> true
+        | Known Owner_changed -> List.assoc_opt "owner" n.fields = Some (Handle.to_string me)
+        | Known
+            ( Prereq_cancelled | Prereq_reopened | Task_done | Task_cancelled | Task_edited | Replied | Closed
+            | Message_posted | Mentioned | Asked | Review_requested )
+        | Unknown _ ->
+            false
       in
       let rec poll delay =
         let wait = max 1 (min 300 (int_of_float config.interval)) in

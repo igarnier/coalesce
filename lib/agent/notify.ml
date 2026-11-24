@@ -68,13 +68,27 @@ let resolve_pending t task answer =
 
 (* ---------- Notifications ---------- *)
 
+(* The unknown kinds already said (once per host). *)
+let unknown_kinds : (string, unit) Hashtbl.t = Hashtbl.create 4
+
 let handle t (n : Notification.t) =
   let field k = List.assoc_opt k n.fields in
   let task = Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)) in
   let acks = [ n.id ] in
-  (match (n.kind, task) with
-  | ("replied" | "closed"), Some id -> Delivery.note_answer t.delivery n id
-  | _ -> ());
+  (let open Event.Name in
+   match (n.kind, task) with
+   | Known (Replied | Closed), Some id -> Delivery.note_answer t.delivery n id
+   | ( Known
+         ( Replied | Closed | Message_posted | Mentioned | Asked | Task_edited | Prereq_done | Prereq_cancelled
+         | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_requested ),
+       _ ) ->
+       ()
+   (* A newer server's kind: acknowledged by decide, said once. *)
+   | Unknown k, _ ->
+       if not (Hashtbl.mem unknown_kinds k) then begin
+         Hashtbl.replace unknown_kinds k ();
+         t.base.log ("a notification of a kind this host does not know (" ^ k ^ "): acknowledged")
+       end);
   match task with
   | None -> Runner.ack t.runner acks
   | Some id -> (
@@ -103,7 +117,7 @@ let handle t (n : Notification.t) =
       | Answer_permission ->
           (* The answer to a permission question: back to the agent, not
              as a prompt. *)
-          let reply = Option.bind author (fun a -> permission_reply t id a ~closed:(n.kind = "closed")) in
+          let reply = Option.bind author (fun a -> permission_reply t id a ~closed:(n.kind = Known Closed)) in
           Option.iter (Delivery.note_answered t.delivery id) author;
           resolve_pending t id reply;
           Runner.ack t.runner acks

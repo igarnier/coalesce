@@ -214,7 +214,7 @@ let test_wakeup () =
   in
   Alcotest.(check bool) "stopped" true s.stopped;
   Alcotest.(check int) "ran" 2 s.ran;
-  let left = List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox bob_c)) in
+  let left = List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox bob_c)) in
   Alcotest.(check (list string)) "consumed notifications acknowledged" [] left
 
 (* A stop request interrupts the running command, which is recorded. *)
@@ -391,7 +391,7 @@ let test_host_agent_dies () =
   Alcotest.(check bool) "the message not acknowledged" true
     (List.exists
        (* The answer to its question: "replied". *)
-       (fun (n : V1.Notification.t) -> n.kind = "replied" && List.assoc_opt "task" n.fields = Some (Id.to_string a))
+       (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "replied" && List.assoc_opt "task" n.fields = Some (Id.to_string a))
        (ok (C.inbox bob_c)))
 
 let test_host_resume ~resume () =
@@ -543,7 +543,7 @@ let test_delivery () =
   let d = D.create ~ack:(fun ids -> acked := !acked @ ids) ~log:ignore in
   let n id =
     { V1.Notification.id; project = "demo"; revision = "c"; at = Timestamp.of_string_exn "2026-11-11T12:00:00Z";
-      kind = "task_ready"; message = ""; fields = [] }
+      kind = V1.Notification.Known Event.Name.Task_ready; message = ""; fields = [] }
   in
   let failing _ = failwith "boom" in
   Alcotest.(check bool) "new" true (D.start d (n "c-0"));
@@ -599,7 +599,7 @@ let test_host_text () =
   Alcotest.(check bool) "placeholders filled" true (contains p "agent-1" && contains p "abcd1234" && contains p "ilias" && not (contains p "{{"));
   let n =
     { V1.Notification.id = "c-0"; project = "demo"; revision = "c"; at = Timestamp.of_string_exn "2026-11-11T12:00:00Z";
-      kind = "message_posted"; message = "abcd1234: message from ilias"; fields = [ ("task", "abcd1234"); ("author", "ilias") ] }
+      kind = V1.Notification.Known Event.Name.Message_posted; message = "abcd1234: message from ilias"; fields = [ ("task", "abcd1234"); ("author", "ilias") ] }
   in
   let entry = Entry.stored ~author:(Handle.of_string_exn "ilias") ~at:n.at ~kind:Message ~choices:[] ~resolves:false "Blue, please." in
   let d = Coalesce_core.Shown.to_string (T.describe ~latest_entry:(fun _ a -> if a = "ilias" then Some entry else None) n) in
@@ -2235,7 +2235,7 @@ let test_dispatch () =
   let forced = ref false in
   let base =
     {
-      D.kind = "message_posted";
+      D.kind = V1.Notification.Known Event.Name.Message_posted;
       task = Some id;
       author = Some "ilias";
       owner = None;
@@ -2265,31 +2265,34 @@ let test_dispatch () =
   let above b = lazy (forced := true; b) in
   row "no task" "ack" { base with task = None };
   row "the entry that answered" "ack" { base with is_answer = true; session_for = above true };
-  row "mentioned, the entry that answered" "ack" { base with kind = "mentioned"; is_answer = true };
-  row "a reply to a waiting permission" "answer permission" { base with kind = "replied"; awaiting_permission = true; session_for = above true };
-  row "a closing of a waiting permission" "answer permission" { base with kind = "closed"; awaiting_permission = true };
-  row "a reply, no permission waiting" "tell" { base with kind = "replied"; session_for = lazy true };
+  row "mentioned, the entry that answered" "ack" { base with kind = V1.Notification.Known Event.Name.Mentioned; is_answer = true };
+  row "a reply to a waiting permission" "answer permission" { base with kind = V1.Notification.Known Event.Name.Replied; awaiting_permission = true; session_for = above true };
+  row "a closing of a waiting permission" "answer permission" { base with kind = V1.Notification.Known Event.Name.Closed; awaiting_permission = true };
+  row "a reply, no permission waiting" "tell" { base with kind = V1.Notification.Known Event.Name.Replied; session_for = lazy true };
   row "the message that answered a permission" "ack answered" { base with answered = true; session_for = above true };
   row "answered, but no author" "tell" { base with answered = true; author = None; session_for = lazy true };
-  row "a review asked" "start review" { base with kind = "review_requested"; has_session = true };
-  row "assigned to me" "start if ready" { base with kind = "owner_changed"; owner = Some "bob" };
-  row "assigned to me, a session already" "ack" { base with kind = "owner_changed"; owner = Some "bob"; has_session = true };
+  row "a review asked" "start review" { base with kind = V1.Notification.Known Event.Name.Review_requested; has_session = true };
+  row "assigned to me" "start if ready" { base with kind = V1.Notification.Known Event.Name.Owner_changed; owner = Some "bob" };
+  row "assigned to me, a session already" "ack" { base with kind = V1.Notification.Known Event.Name.Owner_changed; owner = Some "bob"; has_session = true };
   row "reassigned, its session stopped" ("stop: " ^ Id.to_string id ^ " was reassigned to carol")
-    { base with kind = "owner_changed"; owner = Some "carol"; has_session = true };
-  row "reassigned, no session" "ack" { base with kind = "owner_changed"; owner = Some "carol"; session_for = above true };
-  row "cancelled, its session stopped" ("stop: " ^ Id.to_string id ^ " was cancelled") { base with kind = "task_cancelled"; has_session = true };
-  row "a subtask cancelled, told above" "tell" { base with kind = "task_cancelled"; session_for = lazy true };
-  row "cancelled, nobody working on it" "ack" { base with kind = "task_cancelled" };
-  row "ready, no session" "start" { base with kind = "task_ready" };
-  row "ready, a session above" "tell" { base with kind = "task_ready"; session_for = lazy true };
-  row "ready, its own session (told)" "tell" { base with kind = "task_ready"; has_session = true; session_for = lazy true };
+    { base with kind = V1.Notification.Known Event.Name.Owner_changed; owner = Some "carol"; has_session = true };
+  row "reassigned, no session" "ack" { base with kind = V1.Notification.Known Event.Name.Owner_changed; owner = Some "carol"; session_for = above true };
+  row "cancelled, its session stopped" ("stop: " ^ Id.to_string id ^ " was cancelled") { base with kind = V1.Notification.Known Event.Name.Task_cancelled; has_session = true };
+  row "a subtask cancelled, told above" "tell" { base with kind = V1.Notification.Known Event.Name.Task_cancelled; session_for = lazy true };
+  row "cancelled, nobody working on it" "ack" { base with kind = V1.Notification.Known Event.Name.Task_cancelled };
+  row "ready, no session" "start" { base with kind = V1.Notification.Known Event.Name.Task_ready };
+  row "ready, a session above" "tell" { base with kind = V1.Notification.Known Event.Name.Task_ready; session_for = lazy true };
+  row "ready, its own session (told)" "tell" { base with kind = V1.Notification.Known Event.Name.Task_ready; has_session = true; session_for = lazy true };
   row "anything else, a session" "tell" { base with session_for = lazy true };
   row "anything else, an earlier session owns it" "resume" { base with resumable = lazy true };
   row "anything else, nothing of ours" "ack" base;
+  (* A newer server's kind: acknowledged, whatever the sessions (rgt4g15b). *)
+  row "an unknown kind, even with a session" "ack"
+    { base with kind = V1.Notification.Unknown "newer_kind"; has_session = true; session_for = lazy true; resumable = lazy true };
   (* A question it owes on another's task (7rda5b1p): only when nobody of
      its own has the context. *)
-  row "owed, nothing of ours" "start answer" { base with kind = "mentioned"; owes_answer = lazy true };
-  row "owed, asked" "start answer" { base with kind = "asked"; owes_answer = lazy true };
+  row "owed, nothing of ours" "start answer" { base with kind = V1.Notification.Known Event.Name.Mentioned; owes_answer = lazy true };
+  row "owed, asked" "start answer" { base with kind = V1.Notification.Known Event.Name.Asked; owes_answer = lazy true };
   row "owed, but a session above has the context" "tell" { base with owes_answer = above true; session_for = lazy true };
   row "owed, but an earlier session owns it" "resume" { base with owes_answer = above true; resumable = lazy true };
   Alcotest.(check bool) "the ancestors read only where asked" false !forced

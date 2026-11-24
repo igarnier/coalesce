@@ -61,7 +61,7 @@ let deliver t pairs =
 let retire_stale t ~project ~ready h =
   let l = load t h in
   let stale (n : Notification.t) =
-    n.project = project && n.kind = "task_ready"
+    n.project = project && n.kind = Known Task_ready
     && match Option.bind (List.assoc_opt "task" n.fields) (fun s -> Result.to_option (Id.of_string s)) with
        | Some id -> not (ready id)
        | None -> false

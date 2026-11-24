@@ -148,7 +148,7 @@ let guarded t ~fatal handle (n : Notification.t) =
   | Eio.Cancel.Cancelled _ as e -> raise e
   | e ->
       let k = 1 + Option.value (Hashtbl.find_opt t.failures n.id) ~default:0 in
-      t.log (Printf.sprintf "notification %s (%s): %s (failure %d)" n.id n.kind (Printexc.to_string e) k);
+      t.log (Printf.sprintf "notification %s (%s): %s (failure %d)" n.id (Notification.kind_to_string n.kind) (Printexc.to_string e) k);
       if k >= 3 then begin
         Hashtbl.remove t.failures n.id;
         t.log (Printf.sprintf "notification %s: given up, acknowledged" n.id);

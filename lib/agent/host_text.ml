@@ -67,8 +67,10 @@ let protocol ~sandboxes ~project ~(me : Principal.t) task =
 let describe ~latest_entry (n : Notification.t) =
   let field k = List.assoc_opt k n.fields in
   let quote =
+    let open Event.Name in
     match (n.kind, field "task", field "author") with
-    | ("message_posted" | "mentioned" | "replied" | "closed" | "asked"), Some task, Some author -> (
+    (* Kinds about an entry: the entry quoted. *)
+    | Known (Message_posted | Mentioned | Replied | Closed | Asked), Some task, Some author -> (
         match Option.bind (Result.to_option (Id.of_string task)) (fun task -> latest_entry task author) with
         | Some (e : Entry.t) ->
             Shown.concat Shown.empty
@@ -77,8 +79,16 @@ let describe ~latest_entry (n : Notification.t) =
                 Shown.framed e.body;
               ]
         | None -> Shown.empty)
-    | "task_edited", Some task, _ -> Shown.concat Shown.empty [ Shown.literal "\n\nRe-read it with the context tool (task "; Shown.inline task; Shown.literal ")." ]
-    | _ -> Shown.empty
+    | Known Task_edited, Some task, _ -> Shown.concat Shown.empty [ Shown.literal "\n\nRe-read it with the context tool (task "; Shown.inline task; Shown.literal ")." ]
+    (* Every kind named (rgt4g15b): the message alone for these, and for
+       the above without their task or author. *)
+    | ( Known
+          ( Message_posted | Mentioned | Replied | Closed | Asked | Task_edited | Prereq_done | Prereq_cancelled
+          | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_requested ),
+        _,
+        _ )
+    | Unknown _, _, _ ->
+        Shown.empty
   in
   Shown.concat Shown.empty [ Shown.literal "[coalesce] "; Shown.inline n.message; quote ]
 

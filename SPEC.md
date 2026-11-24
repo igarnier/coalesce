@@ -1393,6 +1393,11 @@ instruction to work on it; questions and answers go through the board
   | `task_ready` for a task without a session | starts a session |
   | `owner_changed` away from the caller, `task_cancelled` | `session/cancel`, then a last prompt asking for a handoff; the session ends |
   | anything else about the task or a task below it | a prompt describing it; messages, mentions and answers quote the entry |
+  | a kind the host does not know (a newer server's) | acknowledged; the host says it in its log, once per kind |
+
+  The host decides on the kind as a type, every kind named (rgt4g15b): a
+  kind added to §6.2 is not taken by any of these rows until the host is
+  told what to do with it.
 
 - **Delivery:** one turn at a time per session; notifications arriving
   during a turn are delivered together as the next prompt. A notification

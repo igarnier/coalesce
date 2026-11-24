@@ -28,6 +28,35 @@ type kind =
 
 type t = { kind : kind; recipients : Handle.Set.t }
 
+(** The kinds without their payload (rgt4g15b): what a notification says
+    of its event. *)
+module Name : sig
+  type t =
+    | Prereq_done
+    | Prereq_cancelled
+    | Prereq_reopened
+    | Task_ready
+    | Task_done
+    | Task_cancelled
+    | Task_edited
+    | Replied
+    | Closed
+    | Owner_changed
+    | Message_posted
+    | Mentioned
+    | Asked
+    | Review_requested
+
+  val all : t list
+
+  (** Its name in the API (["prereq_done"], …). *)
+  val to_string : t -> string
+
+  val of_string : string -> t option
+end
+
+val name_of_kind : kind -> Name.t
+
 (** Its name in the API (["prereq_done"], …). *)
 val kind_name : kind -> string
 

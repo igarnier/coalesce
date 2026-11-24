@@ -134,4 +134,4 @@ let context (c : Context.t) =
 
 let notification (n : Notification.t) =
   (* As "%s  %-16s %s  %s". *)
-  out (S.concat S.empty [ i n.id; l "  "; pad 16 (i n.kind); l " "; i n.project; l "  "; i n.message; nl ])
+  out (S.concat S.empty [ i n.id; l "  "; pad 16 (i (Notification.kind_to_string n.kind)); l " "; i n.project; l "  "; i n.message; nl ])

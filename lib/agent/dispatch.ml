@@ -4,7 +4,7 @@
 open Coalesce_core
 
 type facts = {
-  kind : string;
+  kind : Coalesce_api.V1.Notification.kind;
   task : Id.t option;
   author : string option;  (** the notification's [author] field *)
   owner : string option;  (** its [owner] field (owner_changed) *)
@@ -36,25 +36,33 @@ type action =
   | Resume  (** the session of an earlier run that owns it, resumed with it *)
   | Start_answer  (** a short session answering the question it owes there *)
 
+(* Every kind is named (rgt4g15b): a new one does not compile until it is
+   said what the host does with it. *)
 let decide f =
+  let open Event.Name in
   match (f.kind, f.task) with
   | _, None -> Ack
-  | ("message_posted" | "mentioned"), Some _ when f.is_answer -> Ack
-  | ("replied" | "closed"), Some _ when f.awaiting_permission -> Answer_permission
-  | "message_posted", Some _ when f.author <> None && f.answered -> Ack_answered
-  | "review_requested", Some _ -> Start_review
-  | "owner_changed", Some _ when f.owner = Some f.me -> if f.has_session then Ack else Start_if_ready
-  | "owner_changed", Some id ->
+  (* A kind from a newer server: nothing known to do (the host logs it). *)
+  | Coalesce_api.V1.Notification.Unknown _, Some _ -> Ack
+  | Known (Message_posted | Mentioned), Some _ when f.is_answer -> Ack
+  | Known (Replied | Closed), Some _ when f.awaiting_permission -> Answer_permission
+  | Known Message_posted, Some _ when f.author <> None && f.answered -> Ack_answered
+  | Known Review_requested, Some _ -> Start_review
+  | Known Owner_changed, Some _ when f.owner = Some f.me -> if f.has_session then Ack else Start_if_ready
+  | Known Owner_changed, Some id ->
       if f.has_session then
         Stop (Printf.sprintf "%s was reassigned to %s" (Id.to_string id) (Option.value f.owner ~default:"someone else"))
       else Ack
-  | "task_cancelled", Some id ->
+  | Known Task_cancelled, Some id ->
       if f.has_session then Stop (Id.to_string id ^ " was cancelled") else if Lazy.force f.session_for then Tell else Ack
-  | "task_ready", Some _ when (not f.has_session) && not (Lazy.force f.session_for) -> Start
-  (* Whoever has the context answers: a session on it or above, else an
-     earlier one owning it; only otherwise a visit, if it owes an answer
-     there. *)
-  | _, Some _ ->
+  | Known Task_ready, Some _ when (not f.has_session) && not (Lazy.force f.session_for) -> Start
+  (* The rest, news about a task: whoever has the context answers: a
+     session on it or above, else an earlier one owning it; only otherwise
+     a visit, if it owes an answer there. *)
+  | ( Known
+        ( Task_ready | Prereq_done | Prereq_cancelled | Prereq_reopened | Task_done | Task_edited | Replied | Closed
+        | Message_posted | Mentioned | Asked ),
+      Some _ ) ->
       if Lazy.force f.session_for then Tell
       else if Lazy.force f.resumable then Resume
       else if Lazy.force f.owes_answer then Start_answer

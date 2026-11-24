@@ -4,7 +4,7 @@
 open Coalesce_core
 
 type facts = {
-  kind : string;
+  kind : Coalesce_api.V1.Notification.kind;
   task : Id.t option;
   author : string option;  (** the notification's [author] field *)
   owner : string option;  (** its [owner] field (owner_changed) *)

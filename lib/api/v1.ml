@@ -360,12 +360,19 @@ end
 (* ---------- Notifications ---------- *)
 
 module Notification = struct
+  (** Its event's kind: one this version knows, or a newer server's
+      (extensible: kept, by name). *)
+  type kind = Known of Event.Name.t | Unknown of string
+
+  let kind_to_string = function Known n -> Event.Name.to_string n | Unknown s -> s
+  let kind_of_string s = match Event.Name.of_string s with Some n -> Known n | None -> Unknown s
+
   type t = {
     id : string;  (** <commit>-<n> *)
     project : string;
     revision : string;
     at : Timestamp.t;
-    kind : string;  (** extensible *)
+    kind : kind;
     message : string;
     fields : (string * string) list;  (** kind-specific: task, prereq, ... *)
   }
@@ -402,7 +409,7 @@ module Notification = struct
       project;
       revision;
       at;
-      kind = Event.kind_name e.kind;
+      kind = Known (Event.name_of_kind e.kind);
       message = Format.asprintf "%a" Event.pp_kind e.kind;
       fields;
     }
@@ -415,7 +422,7 @@ module Notification = struct
            "project" @: string n.project;
            "revision" @: string n.revision;
            "at" @: timestamp n.at;
-           "kind" @: string n.kind;
+           "kind" @: string (kind_to_string n.kind);
            "message" @: string n.message;
          ]
       @ List.map (fun (k, v) -> J.(k @: string v)) n.fields)
@@ -428,7 +435,7 @@ module Notification = struct
       project = J.req "project" J.get_string j;
       revision = J.req "revision" J.get_string j;
       at = J.req "at" J.get_timestamp j;
-      kind = J.req "kind" J.get_string j;
+      kind = kind_of_string (J.req "kind" J.get_string j);
       message = J.default "message" J.get_string "" j;
       fields =
         List.filter_map

@@ -97,12 +97,19 @@ end
 
 (* ---------- Notifications ---------- *)
 module Notification : sig
+  (** Its event's kind: one this version knows, or a newer server's
+      (extensible: kept, by name; rgt4g15b). *)
+  type kind = Known of Coalesce_core.Event.Name.t | Unknown of string
+
+  val kind_to_string : kind -> string
+  val kind_of_string : string -> kind
+
   type t = {
     id : string;  (** <commit>-<n> *)
     project : string;
     revision : string;
     at : Timestamp.t;
-    kind : string;  (** extensible *)
+    kind : kind;
     message : string;
     fields : (string * string) list;  (** kind-specific: task, prereq, ... *)
   }

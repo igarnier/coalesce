@@ -26,21 +26,63 @@ type kind =
 
 type t = { kind : kind; recipients : Handle.Set.t }
 
-let kind_name = function
-  | Prereq_done _ -> "prereq_done"
-  | Prereq_cancelled _ -> "prereq_cancelled"
-  | Prereq_reopened _ -> "prereq_reopened"
-  | Task_ready _ -> "task_ready"
-  | Task_done _ -> "task_done"
-  | Task_cancelled _ -> "task_cancelled"
-  | Task_edited _ -> "task_edited"
-  | Replied _ -> "replied"
-  | Closed _ -> "closed"
-  | Owner_changed _ -> "owner_changed"
-  | Message_posted _ -> "message_posted"
-  | Mentioned _ -> "mentioned"
-  | Asked _ -> "asked"
-  | Review_requested _ -> "review_requested"
+(* The kinds by name, without their payload (rgt4g15b): what a
+   notification carries, matched as a type, not a string. *)
+module Name = struct
+  type t =
+    | Prereq_done
+    | Prereq_cancelled
+    | Prereq_reopened
+    | Task_ready
+    | Task_done
+    | Task_cancelled
+    | Task_edited
+    | Replied
+    | Closed
+    | Owner_changed
+    | Message_posted
+    | Mentioned
+    | Asked
+    | Review_requested
+
+  let all = [ Prereq_done; Prereq_cancelled; Prereq_reopened; Task_ready; Task_done; Task_cancelled; Task_edited; Replied; Closed; Owner_changed; Message_posted; Mentioned; Asked; Review_requested ]
+
+  let to_string = function
+    | Prereq_done -> "prereq_done"
+    | Prereq_cancelled -> "prereq_cancelled"
+    | Prereq_reopened -> "prereq_reopened"
+    | Task_ready -> "task_ready"
+    | Task_done -> "task_done"
+    | Task_cancelled -> "task_cancelled"
+    | Task_edited -> "task_edited"
+    | Replied -> "replied"
+    | Closed -> "closed"
+    | Owner_changed -> "owner_changed"
+    | Message_posted -> "message_posted"
+    | Mentioned -> "mentioned"
+    | Asked -> "asked"
+    | Review_requested -> "review_requested"
+
+  let of_string s = List.find_opt (fun n -> to_string n = s) all
+end
+
+let name_of_kind : kind -> Name.t = function
+  | Prereq_done _ -> Prereq_done
+  | Prereq_cancelled _ -> Prereq_cancelled
+  | Prereq_reopened _ -> Prereq_reopened
+  | Task_ready _ -> Task_ready
+  | Task_done _ -> Task_done
+  | Task_cancelled _ -> Task_cancelled
+  | Task_edited _ -> Task_edited
+  | Replied _ -> Replied
+  | Closed _ -> Closed
+  | Owner_changed _ -> Owner_changed
+  | Message_posted _ -> Message_posted
+  | Mentioned _ -> Mentioned
+  | Asked _ -> Asked
+  | Review_requested _ -> Review_requested
+
+let kind_name k = Name.to_string (name_of_kind k)
 
 let pp_target ppf = function
   | Entry.Task id -> Id.pp ppf id

@@ -120,7 +120,7 @@ let test_tasks_and_notifications () =
   let b = create admin "Implement" ~deps:[ a ] in
   (* bob was assigned a: notified. *)
   let n = ok (C.inbox bob_c) in
-  Alcotest.(check (list string)) "bob's inbox" [ "owner_changed" ] (List.map (fun (n : V1.Notification.t) -> n.kind) n);
+  Alcotest.(check (list string)) "bob's inbox" [ "owner_changed" ] (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) n);
   ignore (ok (C.ack bob_c `All));
   Alcotest.(check int) "acked" 0 (List.length (ok (C.inbox bob_c)));
   (* Not ready / not owner. *)
@@ -138,7 +138,7 @@ let test_tasks_and_notifications () =
   Alcotest.(check bool) "revision" true (result.revision <> None);
   (* ilias owns b (prereq_done, task_ready) and sponsors bob (task_done). *)
   Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_done"; "task_ready" ]
-    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) notes));
   List.iter
     (fun (n : V1.Notification.t) ->
       Alcotest.(check bool) "id is commit-index" true
@@ -172,8 +172,8 @@ let test_tasks_and_notifications () =
   ignore (ok (C.cancel admin "demo" d ~reason:"not needed"));
   let notes = ok (C.inbox bob_c) in
   Alcotest.(check (list string)) "bob: edit, cancel" [ "owner_changed"; "task_cancelled"; "task_edited" ]
-    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
-  let edited = List.find (fun (n : V1.Notification.t) -> n.kind = "task_edited") notes in
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) notes));
+  let edited = List.find (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "task_edited") notes in
   Alcotest.(check (option string)) "edited fields" (Some "description") (List.assoc_opt "fields" edited.fields);
   (* A task_ready about a task cancelled since is retired (§6.3). *)
   let y = create admin "Prepare" ~owner:bob in
@@ -184,7 +184,7 @@ let test_tasks_and_notifications () =
   let y = create admin "Prepare again" ~owner:bob in
   let x = create admin "Follow up again" ~owner:bob ~deps:[ y ] in
   ignore (ok (C.complete bob_c "demo" y ~force:false ()));
-  let ready_about l = List.filter (fun (n : V1.Notification.t) -> n.kind = "task_ready") l in
+  let ready_about l = List.filter (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "task_ready") l in
   Alcotest.(check int) "x is ready" 1 (List.length (ready_about (ok (C.inbox bob_c))));
   ignore (ok (C.cancel admin "demo" x ~reason:"later"));
   Alcotest.(check int) "retired" 0 (List.length (ready_about (ok (C.inbox bob_c))))
@@ -197,7 +197,7 @@ let test_log_and_context () =
   ignore (ok (C.ack bob_c `All));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "@bob can you look at this?"));
   Alcotest.(check (list string)) "mention" [ "mentioned" ]
-    (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox bob_c)));
+    (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox bob_c)));
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Handoff "State: started.\nNext: tests."));
   ignore (ok (C.put_artifact bob_c "demo" (Entry.Task a) "notes/design.md" "# Design\n"));
   Alcotest.(check string) "artifact" "# Design\n" (ok (C.artifact admin "demo" (Entry.Task a) "notes/design.md"));
@@ -221,7 +221,7 @@ let test_log_and_context () =
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Message "@ilias please confirm."));
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "Just a note."));
   Alcotest.(check (list string)) "sponsor hears" [ "mentioned"; "message_posted"; "message_posted" ]
-    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin))))
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox admin))))
 
 (* Questions (SPEC §5.1): bob, ilias's agent, asks; ilias sees it waiting
    on him and answers; bob hears. *)
@@ -237,14 +237,14 @@ let test_questions () =
   let v = ok (C.task admin "demo" a) in
   Alcotest.(check (option string)) "asked by" (Some "bob") (Option.map (fun (w : Task.waiting) -> Handle.to_string w.by) v.task.waiting);
   Alcotest.(check (list string)) "ilias notified" [ "message_posted" ]
-    (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)));
+    (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox admin)));
   (* A note does not answer; a message does. *)
   ignore (ok (C.post admin "demo" (Entry.Task a) Note "Thinking."));
   Alcotest.(check int) "still waiting" 1 (List.length (waiting ilias));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "SQLite."));
   Alcotest.(check int) "answered" 0 (List.length (waiting ilias));
   Alcotest.(check (list string)) "bob hears" [ "message_posted"; "replied" ]
-    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox bob_c))));
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox bob_c))));
   (* Refused: on the project log, or with nobody to ask. *)
   expect_api 400 (C.post bob_c "demo" Entry.Project Question "Anyone?");
   expect_api 400 (C.post admin "demo" (Entry.Task (create admin "Mine")) Question "Me?")
@@ -320,7 +320,7 @@ let test_reviewers () =
      (84jyqfmf §3.3). *)
   Alcotest.(check bool) "the owner told" true
     (List.exists
-       (fun (n : V1.Notification.t) -> n.kind = "message_posted" && List.assoc_opt "task" n.fields = Some (Id.to_string t.id))
+       (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "message_posted" && List.assoc_opt "task" n.fields = Some (Id.to_string t.id))
        (ok (C.inbox bob_c)));
   expect_api 409 (C.review bob_c "demo" t.id ~approve:true ())
 
@@ -379,7 +379,7 @@ let test_restart_catch_up () =
       ignore (Git.update_ref git ~ref_:"refs/heads/coalesce" ~old:(Some parent) ~new_:c));
   with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
       let admin = client ~sw ~server !admin_token in
-      let kinds = List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)) in
+      let kinds = List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox admin)) in
       Alcotest.(check (list string)) "caught up" [ "prereq_done"; "task_done"; "task_ready" ] (List.sort compare kinds))
 
 (* Two agents claim the same todo task concurrently (O5b): exactly one wins,
@@ -420,7 +420,7 @@ let test_concurrent_claim () =
   done;
   (* The previous owner is notified; claiming one's own in-progress task is a
      no-op; stealing works. *)
-  let kinds = List.map (fun (n : V1.Notification.t) -> n.kind) (ok (C.inbox admin)) in
+  let kinds = List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox admin)) in
   Alcotest.(check bool) "ilias told of owner changes" true (List.mem "owner_changed" kinds);
   let a = create admin "Mine" in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
@@ -486,7 +486,7 @@ let test_live_events () =
       Alcotest.(check (list string)) "tasks" [ Id.to_string a ] (List.map Id.to_string r.tasks);
       Alcotest.(check bool) "project unchanged" false r.project_changed;
       let n = notification next in
-      Alcotest.(check string) "owner_changed" "owner_changed" n.kind;
+      Alcotest.(check string) "owner_changed" "owner_changed" (V1.Notification.kind_to_string n.kind);
       Alcotest.(check (list string)) "same as the inbox" [ n.id ]
         (List.map (fun (n : V1.Notification.t) -> n.id) (ok (C.inbox bob_c)));
       (* Changes in a project bob is not in are not streamed. *)
@@ -514,7 +514,7 @@ let test_live_events () =
      filter keeps only "other". *)
   with_stream bob_c (fun next ->
       ignore (hello next);
-      Alcotest.(check string) "unread replayed" "owner_changed" (notification next).kind);
+      Alcotest.(check string) "unread replayed" "owner_changed" (V1.Notification.kind_to_string (notification next).kind));
   with_stream ~projects:[ "other" ] admin (fun next ->
       Alcotest.(check (list string)) "filtered hello" [ "other" ] (List.map fst (hello next));
       ignore (create admin "In demo" ~owner:bob);
@@ -581,9 +581,27 @@ let test_push () =
   (* No request touches the project: the server's poller picks the push up. *)
   let notes = ok (C.inbox ~wait:10 admin) in
   Alcotest.(check (list string)) "ilias notified" [ "prereq_done"; "task_done"; "task_ready" ]
-    (List.sort compare (List.map (fun (n : V1.Notification.t) -> n.kind) notes));
+    (List.sort compare (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) notes));
   List.iter (fun (n : V1.Notification.t) -> Alcotest.(check string) "revision" c n.revision) notes;
   ignore (ok (C.start admin "demo" b))
+
+(* Notification kinds as a type (rgt4g15b): every known kind round-trips
+   by its API name; a newer server's kind is kept, by name. *)
+let test_notification_kinds () =
+  List.iter
+    (fun n ->
+      let k = V1.Notification.Known n in
+      Alcotest.(check bool) (Event.Name.to_string n) true (V1.Notification.kind_of_string (V1.Notification.kind_to_string k) = k))
+    Event.Name.all;
+  Alcotest.(check int) "fourteen" 14 (List.length Event.Name.all);
+  let j =
+    Yojson.Safe.from_string
+      {|{"id":"c-0","project":"demo","revision":"c","at":"2026-11-24T10:00:00Z","kind":"newer_kind","message":"m"}|}
+  in
+  let n = V1.Notification.of_json j in
+  Alcotest.(check bool) "unknown, kept" true (n.kind = V1.Notification.Unknown "newer_kind");
+  Alcotest.(check string) "and written back the same" "newer_kind"
+    (match V1.Notification.to_json n with `Assoc l -> (match List.assoc "kind" l with `String s -> s | _ -> "") | _ -> "")
 
 (* The timeline paged (j8kjmqq1): the latest [limit] items, the total, and
    the cursor of the page before; a cursor names an item, so an entry
@@ -933,7 +951,7 @@ let test_leaving () =
   (* …and they are told (84jyqfmf §1.6). *)
   Alcotest.(check bool) "the admin notified" true
     (List.exists
-       (fun (n : V1.Notification.t) -> n.kind = "asked" && List.assoc_opt "task" n.fields = Some (Id.to_string agents))
+       (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "asked" && List.assoc_opt "task" n.fields = Some (Id.to_string agents))
        (ok (C.inbox admin)));
   (* The last admin stays. *)
   expect_api ~reason:"last_admin" 409 (C.remove_member admin "demo" ilias_h);
@@ -1966,6 +1984,7 @@ let () =
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
+          Alcotest.test_case "notification kinds" `Quick test_notification_kinds;
           Alcotest.test_case "the bundle bounded at the source" `Quick test_bounded_context;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
           Alcotest.test_case "web UI" `Quick test_web_ui;
