@@ -345,36 +345,73 @@ let max_destroyed = 3
 (* An export's head (40 or 12+ hex digits), not "none" or "failed". *)
 let is_head s = String.length s >= 12 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
 
-(* Why [r]'s volumes may go, if they may; [Error ()] when a read failed
-   (the pass then changes nothing). *)
-let collectable t (views : Task_view.t Id.Map.t) ~acted (r : record) : (reason option, unit) result =
+(* What the collector decides for one of our kept volumes: collected, for
+   a reason (once it has held), or kept, and why. *)
+type verdict = Collect of reason | Keep of string
+
+(* What the verdict reads: the pass's state, or, for the listing, the same
+   read afresh (no session known, nothing acted on). *)
+type judge = {
+  j_me : Handle.t;
+  j_client : C.t;
+  j_project : string;
+  j_reviews : Id.Set.t;  (** the visits served now *)
+  j_answers : Id.Set.t;
+  j_attached : Id.t -> bool;
+  j_busy : Id.t -> bool;
+}
+
+(* The collector's verdict on [r]'s volumes; [Error ()] when a read failed
+   (the pass then changes nothing). One function for the pass and the
+   listing (coalesce agent volumes). *)
+let verdict j (views : Task_view.t Id.Map.t) ~acted (r : record) : (verdict, unit) result =
   match task_of r with
-  | None -> Ok None
-  | Some task when Id.Set.mem task acted || t.attached task || t.busy task -> Ok None
+  | None -> Ok (Keep "of no task")
+  | Some task when Id.Set.mem task acted -> Ok (Keep "its task is acted on this pass")
+  | Some task when j.j_attached task || j.j_busy task -> Ok (Keep "a session is open on it")
   | Some task when is_visit r ->
       (* A visit's, left behind (the host stopped before removing it): over
          when nothing is owed there any more. *)
-      Ok (if Id.Set.mem task t.reviews || Id.Set.mem task t.answers then None else Some Visit_over)
+      Ok (if Id.Set.mem task j.j_reviews || Id.Set.mem task j.j_answers then Keep "its visit is still owed" else Collect Visit_over)
   | Some task -> (
       match Id.Map.find_opt task views with
       | Some v ->
           Ok
             (match Task.String_map.find_opt Task.Host.export v.task.fields with
             | Some head
-              when v.effective_status = Eff.Done && is_head head && not (unexported_under ~me:t.me views task) ->
-                Some (Exported { task; head })
-            | _ -> None)
+              when v.effective_status = Eff.Done && is_head head && not (unexported_under ~me:j.j_me views task) ->
+                Collect (Exported { task; head })
+            | _ when v.effective_status = Eff.Cancelled ->
+                Keep "a cancelled workstream's: its unpushed work is only there (until a reset or the task's deletion)"
+            | _ when v.effective_status = Eff.Done -> Keep "done, its work not all exported"
+            | _ -> Keep "its task is open")
       | None -> (
           (* Not in the list read this pass: asked for itself. Only a 404
              saying the task is what was not found (details.what = task)
              says it is gone; a project we cannot see says project (and its
              tasks were just read); an older server says neither, and
              nothing is collected. *)
-          match C.task t.client t.config.project task with
+          match C.task j.j_client j.j_project task with
           | Error (C.Api e) when Api_error.not_found_what e = Some "task" ->
-              Ok (Some (Task_gone { task; answer = "404 " ^ e.message }))
-          | Ok _ -> Ok None
+              Ok (Collect (Task_gone { task; answer = "404 " ^ e.message }))
+          | Ok _ -> Ok (Keep "its task is not in this pass's list")
           | Error _ -> Error ()))
+
+let listing_verdict ~client ~project ~me ~reviews ~answers views r =
+  verdict
+    { j_me = me; j_client = client; j_project = project; j_reviews = reviews; j_answers = answers; j_attached = (fun _ -> false); j_busy = (fun _ -> false) }
+    views ~acted:Id.Set.empty r
+
+let judge_of t =
+  {
+    j_me = t.me;
+    j_client = t.client;
+    j_project = t.config.project;
+    j_reviews = t.reviews;
+    j_answers = t.answers;
+    j_attached = t.attached;
+    j_busy = t.busy;
+  }
 
 let collect ~mode t views ~acted =
   if mode = `Off then ()
@@ -392,10 +429,10 @@ let collect ~mode t views ~acted =
                   else
                     match Owned.classify ~server:t.server ~own_key:(fun _ -> false) (record_of_volume v) with
                     | `Ours o -> (
-                        match collectable t views ~acted (Owned.record o) with
+                        match verdict (judge_of t) views ~acted (Owned.record o) with
                         | Error () -> Error ()
-                        | Ok None -> acc
-                        | Ok (Some reason) -> Ok ((v.vid, o, reason) :: l))
+                        | Ok (Keep _) -> acc
+                        | Ok (Collect reason) -> Ok ((v.vid, o, reason) :: l))
                     | `Adoptable _ | `Not_ours _ -> acc))
             (Ok []) vs
         in
@@ -487,7 +524,7 @@ let pass ?(dry_run = false) t =
       in
       let classified = List.map (Owned.classify ~server:t.server ~own_key) records in
       (* Another server's are not seen at all from here on. *)
-      let records = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable r -> Some r | `Not_ours _ -> None) classified in
+      let records = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) classified in
       (* Refused before creating anything when the control plane says its
          egress is open; checked on every pass, as it may change. "hosts"
          is only the least any sandbox gets: each is then created with

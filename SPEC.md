@@ -1447,11 +1447,9 @@ instruction to work on it; questions and answers go through the board
     (ymjr1x7s, above). That protects the person answering from being shown
     one thing and granting another; it does nothing about an agent that
     never asks.
-  - **Undoing planted settings:** only deleting the sandbox's volumes.
-    Coalesce has no command for it yet (xjqryv5a): by hand, on the control
-    plane, `DELETE /v1/sandboxes/<id>` without `keepVolume` (it removes
-    the volumes kept earlier too), while no session runs there; the next
-    sandbox for the task starts from scratch.
+  - **Undoing planted settings:** only deleting the sandbox's volumes:
+    `coalesce agent reset TASK` (§10.4, Sandboxes), by whoever runs the
+    agent host; the next sandbox for the task starts from scratch.
 - **Restarts:** sessions outlive the host through the task's
   `host.acp.session` field. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task
@@ -1570,7 +1568,39 @@ in sandboxes*), and then this command is not needed.
   fails once; a pass with a failed read changes nothing; at most 3 a pass.
   In memory: a restart of the host starts the time again. Each is logged
   with its key and reason before it acts. Without `--collect-volumes` the
-  host only reports what it would collect, and why.
+  host only reports what it would collect, and why (Ilias on xjqryv5a:
+  report only for now).
+- **By hand** (xjqryv5a), by whoever runs the agent host, with the agent's
+  configuration and the control plane's token:
+  - `coalesce agent volumes` lists the principal's volumes in the project,
+    in use or kept, each with its status: this server's, with the
+    collector's own verdict (collectable, and why; or kept, and why); made
+    before the label under one of its tasks' keys (never collected; a reset
+    removes it); another server's (never touched); or unlabelled, of no
+    task of ours (its task gone, or another server's from before the label:
+    neither collected nor reset; only the control plane's own `DELETE
+    /v1/sandboxes/<id>` without `keepVolume` removes it). Read-only: no
+    lease taken, nothing changed, the collector's memory included.
+  - `coalesce agent reset TASK [--force]` deletes the sandbox of TASK's
+    workstream (its root's) with its volumes (`destroy`, reason
+    `Reset_by`), forgets the sessions recorded on its tasks
+    (`host.acp.session`), and says so on the root in a note marked as the
+    host's. The agent's session in it is always lost. It holds the
+    principal's lease while it acts, so it is refused while an agent host
+    runs (stop it first; no `--force` for this), and a host started
+    meanwhile cannot take the lease. Unless `--force`, it is refused when
+    the workspace holds what was not pushed, as the sandbox's git endpoint
+    shows it (erring towards refusing): uncommitted or untracked files, or
+    a local branch whose tip is neither a head pushed for one of the
+    workstream's tasks (`host.export`) nor an upstream tip; and when that
+    cannot be told (the sandbox not running, no repository, the endpoint
+    failing). Stashes are not shown by the endpoint, so not checked. With
+    `--force`, the note lists what was lost as the check saw it. Another
+    server's sandbox, or an unlabelled one under a key not ours, is never
+    reset; one made before the label under its own task's key is (the only
+    way such a sandbox is destroyed), and the next is made with the label.
+  Cancelled workstreams' volumes are kept until a reset or the task's
+  deletion (Ilias on xjqryv5a).
 - **Level-triggered:** a pass reads the board (the project's tasks) and the
   control plane (the sandboxes labelled `coalesce.project` = the project and
   `coalesce.principal` = the caller), and acts on the difference.

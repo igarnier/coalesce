@@ -1,0 +1,66 @@
+(** What a person who runs an agent host does to its sandboxes by hand
+    (SPEC §10.4, Sandboxes; xjqryv5a): list their volumes, with what the
+    collector decides for each and why ([coalesce agent volumes]), and
+    reset a workstream's sandbox ([coalesce agent reset]). *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+
+(** Whose a volume is, and so what may happen to it. *)
+type status =
+  | Ours of Sandbox.verdict  (** this server's: the collector's own verdict *)
+  | Made_before_label of Id.t
+      (** unlabelled, under one of our own tasks' keys (that task): never
+          collected; [coalesce agent reset] removes it *)
+  | Another_server of string  (** labelled by another server (its id): never touched *)
+  | Unknown
+      (** unlabelled, of no task of ours (its task gone, or another
+          server's from before the label): neither the collector nor a reset
+          touches it; only the control plane's own call removes it *)
+
+type line = { volume : Control_plane.volume; status : status }
+
+(** The principal's volumes in [project] on the control plane, with each
+    one's status. Read-only: it takes no lease and changes nothing, the
+    collector's memory included. *)
+val volumes : client:Coalesce_client.Client.t -> control:Control_plane.control -> project:string -> (line list, string) result
+
+val status_to_string : status -> string
+
+(** What a reset would lose, as the sandbox's git endpoint shows it. *)
+type at_risk = {
+  dirty : bool option;  (** uncommitted changes, tracked or untracked; [None]: could not tell *)
+  modified : int option;
+  untracked : string list;
+  untracked_truncated : bool;
+  unpushed : (string * string) list;
+      (** local branches whose tip is neither a head pushed for one of the
+          workstream's tasks ([host.export]) nor an upstream tip *)
+  cannot_tell : string option;  (** why it could not be inspected (not running, the endpoint failed) *)
+}
+
+(** Nothing that the check sees is at risk (the agent's session is always
+    lost). *)
+val nothing_at_risk : at_risk -> bool
+
+val at_risk_to_string : at_risk -> string
+
+(** Reset the sandbox of [task]'s workstream (its root's, for a task of the
+    principal's own): its sandbox and volumes deleted
+    ({!Control_plane.destroy}, [Reset_by]), the workstream's recorded
+    sessions forgotten, a note on the root marked as the host's. Done
+    while holding the principal's lease: refused while an agent host holds
+    it ("stop the agent host first"; no [force] for that). Refused, unless
+    [force], when something is {!at_risk} or cannot be told. Refused for
+    another server's sandbox, or an unlabelled one under a key not ours.
+    The agent's session in it is always lost. [Ok] gives what was at
+    risk (lost, when forced). *)
+val reset :
+  client:Coalesce_client.Client.t ->
+  control:Control_plane.control ->
+  project:string ->
+  force:bool ->
+  log:(string -> unit) ->
+  Id.t ->
+  (at_risk, string) result

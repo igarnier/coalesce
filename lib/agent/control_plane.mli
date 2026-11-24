@@ -65,13 +65,29 @@ module Owned : sig
 
   val record : t -> record
 
+  (** Unlabelled, made before the label, under one of our own tasks' keys:
+      used, never stopped or destroyed by the reconciler. Made only by
+      {!classify}. *)
+  module Adoptable : sig
+    type t
+
+    val record : t -> record
+  end
+
   (** Ours (this server's identity), adoptable (unlabelled: made before the
       label, under one of our own tasks' keys, [own_key]: used, never
       stopped or destroyed), or not ours (another identity, or unlabelled
       under a key not ours: left alone). With [server] [None] (an older
       server) nothing is ours. *)
   val classify :
-    server:string option -> own_key:(string -> bool) -> record -> [ `Ours of t | `Adoptable of record | `Not_ours of record ]
+    server:string option -> own_key:(string -> bool) -> record -> [ `Ours of t | `Adoptable of Adoptable.t | `Not_ours of record ]
+
+  (** A person's deliberate reset ([coalesce agent reset], xjqryv5a) of a
+      sandbox made before the label under one of our own tasks' keys: the
+      one way from an adoptable sandbox to {!delete} or {!destroy}. Only
+      {!classify} makes an {!Adoptable.t}, so another server's sandbox, or
+      an unlabelled one under a key not ours, cannot reach them. *)
+  val for_reset : Adoptable.t -> t
 end
 
 (** What may be suspended: ours; or, cut off from the board (no task to
@@ -173,6 +189,9 @@ type git_state = {
   upstream : (string * string) list;  (** the remote-tracking refs and their heads *)
   untracked : string list;
   untracked_truncated : bool;
+  branches : (string * string) list;  (** the local branches: (name, tip) *)
+  dirty : bool option;  (** tracked or untracked changes; [None]: the sandbox could not tell *)
+  modified : int option;  (** tracked files changed; [None]: could not tell *)
 }
 
 val git_status : control -> string -> (git_state option, string) result

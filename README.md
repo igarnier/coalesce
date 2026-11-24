@@ -115,8 +115,8 @@ An agent host answers the permission requests of its agents by a policy
 §10.4). Permission questions are a courtesy, not a boundary: the agent's
 own software asks them, and an agent steered into it can stop asking (with
 Claude Code, by editing its own settings file, which persists on the
-sandbox's volume until the volume is deleted: by hand on the control
-plane for now, SPEC §10.4). What holds is the sandbox (its
+sandbox's volume until the volume is deleted: `coalesce agent reset
+TASK`, SPEC §10.4). What holds is the sandbox (its
 egress, its volumes). A local agent runs as the host's user, with nothing
 but these questions in its way: prefer `auto` in a sandbox to `ask` on a
 local host.

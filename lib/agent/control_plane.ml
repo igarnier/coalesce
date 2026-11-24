@@ -111,12 +111,25 @@ module Owned : sig
   (* What [put] just created ([Created]): ours, by construction. *)
   val made : record -> t
 
-  val classify : server:string option -> own_key:(string -> bool) -> record -> [ `Ours of t | `Adoptable of record | `Not_ours of record ]
+  module Adoptable : sig
+    type t
+
+    val record : t -> record
+  end
+
+  val classify : server:string option -> own_key:(string -> bool) -> record -> [ `Ours of t | `Adoptable of Adoptable.t | `Not_ours of record ]
+  val for_reset : Adoptable.t -> t
 end = struct
   type t = record
 
   let record r = r
   let made r = r
+
+  module Adoptable = struct
+    type t = record
+
+    let record r = r
+  end
 
   let classify ~server ~own_key (r : record) =
     match (List.assoc_opt label_server r.labels, server) with
@@ -124,6 +137,8 @@ end = struct
     | Some _, _ -> `Not_ours r
     | None, _ when Option.fold ~none:false ~some:own_key r.key -> `Adoptable r
     | None, _ -> `Not_ours r
+
+  let for_reset a = a
 end
 
 (* What may be suspended: ours, or, cut off from the board (no task to
@@ -145,7 +160,7 @@ end = struct
   let cut_off ~server ~project (r : record) =
     match Owned.classify ~server ~own_key:(fun k -> String.starts_with ~prefix:(project ^ "/") k) r with
     | `Ours o -> Some (Owned.record o)
-    | `Adoptable r -> Some r
+    | `Adoptable a -> Some (Owned.Adoptable.record a)
     | `Not_ours _ -> None
 end
 
@@ -298,7 +313,7 @@ let task_keys ~project ~me task = [ key ~project task; review_key ~project ~me t
     before the label under one of its tasks' keys ([own_key]). *)
 let usable ~server ~own_key records =
   List.filter_map
-    (fun r -> match Owned.classify ~server ~own_key r with `Ours o -> Some (Owned.record o) | `Adoptable r -> Some r | `Not_ours _ -> None)
+    (fun r -> match Owned.classify ~server ~own_key r with `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None)
     records
 
 (** A task's sandboxes that this server may use (attach, seed, export). *)
@@ -493,6 +508,9 @@ type git_state = {
       (** files neither tracked nor ignored, which an export with
           [`Tracked] leaves out (at most abscind's cap) *)
   untracked_truncated : bool;  (** more than [untracked] lists *)
+  branches : (string * string) list;  (** the local branches: (name, tip) *)
+  dirty : bool option;  (** tracked or untracked changes; [None]: the sandbox could not tell *)
+  modified : int option;  (** tracked files changed; [None]: could not tell *)
 }
 
 (** The sandbox's repository: [None] before any import. *)
@@ -513,6 +531,9 @@ let git_status c id =
                upstream = pairs (member "upstream");
                untracked;
                untracked_truncated = member "untrackedTruncated" = `Bool true;
+               branches = pairs (member "branches");
+               dirty = (match member "dirty" with `Bool b -> Some b | _ -> None);
+               modified = (match member "modified" with `Int n -> Some n | _ -> None);
              })
 
 (** Load a git bundle into the sandbox: only its upstream refs change; the

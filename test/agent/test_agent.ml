@@ -749,11 +749,27 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
       ignore
         (Sys.command
            (Printf.sprintf "git -C %s ls-files --others --exclude-standard > %s" (Filename.quote dir) (Filename.quote untracked)));
+      (* The local branches, and the tracked changes, as abscind's control
+         says them (xjqryv5a). *)
+      let heads = Filename.temp_file "heads" "" and modified = Filename.temp_file "modified" "" in
+      ignore
+        (Sys.command
+           (Printf.sprintf "git -C %s for-each-ref --format='%%(refname:lstrip=2) %%(objectname)' refs/heads/ > %s"
+              (Filename.quote dir) (Filename.quote heads)));
+      ignore (Sys.command (Printf.sprintf "git -C %s diff HEAD --name-only > %s 2>/dev/null" (Filename.quote dir) (Filename.quote modified)));
+      let branches =
+        List.filter_map (fun l -> match String.split_on_char ' ' l with [ b; sha ] -> Some (b, `String sha) | _ -> None) (read_lines heads)
+      in
+      let untracked = List.filter (( <> ) "") (read_lines untracked) in
+      let m = List.length (List.filter (( <> ) "") (read_lines modified)) in
       `Assoc
         [
           ("repository", `Bool true);
+          ("dirty", `Bool (m > 0 || untracked <> []));
+          ("modified", `Int m);
           ("upstream", `Assoc refs);
-          ("untracked", `List (List.map (fun f -> `String f) (List.filter (( <> ) "") (read_lines untracked))));
+          ("branches", `Assoc branches);
+          ("untracked", `List (List.map (fun f -> `String f) untracked));
           ("untrackedTruncated", `Bool false);
         ]
   in
@@ -1132,6 +1148,71 @@ let test_volumes () =
   Alcotest.(check bool) "removed, the sandbox gone" true (CP.destroy control ~log:ignore (CP.Reset_by bob) ours = Ok ());
   Alcotest.(check (list (pair string bool))) "none left" [] (vols mine);
   ignore fake
+
+(* By hand (xjqryv5a): the listing, with each volume's status; a reset
+   refused while a host holds the lease (nothing deleted), refused for
+   another server's sandbox, refused when it cannot tell or would lose
+   unpushed work unless forced; a reset done (volumes destroyed, the note
+   posted), and an adoptable sandbox reset and made again with our label. *)
+let test_reset () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent.Sandbox_admin in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let a = create admin ~owner:bob "a" and d = create admin ~owner:bob "d" and e = create admin ~owner:bob "e" in
+  let key t = "demo/" ^ Id.to_string t in
+  let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
+  (* d's sandbox made before the label (unlabelled, under its key); e's by
+     another server: put by hand before the first pass. *)
+  let put k labels = ignore (CP.put control ~key:k (`Assoc [ ("agent", `String "mock"); ("labels", `Assoc labels) ])) in
+  let base_labels t = [ (CP.label_project, `String "demo"); (CP.label_principal, `String "bob"); (CP.label_task, `String (Id.to_string t)) ] in
+  put (key d) (base_labels d);
+  put (key e) ((CP.label_server, `String "another-server") :: base_labels e);
+  pass ();
+  let status t =
+    match A.volumes ~client:bob_c ~control ~project:"demo" with
+    | Ok l -> (match List.find_opt (fun (x : A.line) -> x.volume.vkey = key t) l with Some x -> A.status_to_string x.status | None -> "none")
+    | Error e -> Alcotest.fail e
+  in
+  Alcotest.(check bool) "a: ours, in use" true (contains (status a) "this server's; kept: in use");
+  Alcotest.(check bool) "d: made before the label" true (contains (status d) "made before the label");
+  Alcotest.(check bool) "e: another server's" true (contains (status e) "another server's");
+  let deletions () = List.filter (fun c -> String.starts_with ~prefix:"DELETE" c) fake.calls in
+  let before = deletions () in
+  let reset ?(force = false) t = A.reset ~client:bob_c ~control ~project:"demo" ~force ~log:ignore t in
+  let refused what sub r =
+    match r with Error m -> Alcotest.(check bool) (what ^ ": " ^ m) true (contains m sub) | Ok _ -> Alcotest.failf "%s: reset" what
+  in
+  (* A host holds the lease: refused, nothing deleted. *)
+  ignore (ok (C.lease bob_c bob ~holder:"a-host" ~host:"h" ~ttl:60));
+  refused "a host running" "stop the agent host first" (reset a);
+  ignore (ok (C.release_lease bob_c bob ~holder:"a-host"));
+  refused "another server's" "another server's" (reset e);
+  (* a's workspace: a branch with a commit nothing pushed. *)
+  let ws = Filename.concat workspaces (id_of (key a)) in
+  let sh c = if Sys.command (c ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" c in
+  sh (Printf.sprintf "git init -q -b work %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Filename.quote ws) (Filename.quote ws));
+  refused "unpushed work" "branch work" (reset a);
+  Alcotest.(check (list string)) "nothing deleted yet" before (deletions ());
+  (* Forced: destroyed (no keepVolume), the note posted. *)
+  (match reset ~force:true a with Ok risk -> Alcotest.(check bool) "what was lost, said" false (A.nothing_at_risk risk) | Error m -> Alcotest.fail m);
+  Alcotest.(check bool) "destroyed" true (List.mem ("DELETE " ^ id_of (key a)) fake.calls);
+  Alcotest.(check bool) "the note" true
+    (List.exists (fun (en : Entry.t) -> en.via_host && contains en.body "**Reset**" && contains en.body "Lost (forced)") (ok (C.entries admin "demo" (Entry.Task a))));
+  (* d, made before the label: cannot be inspected (no repository), so
+     forced; destroyed, then made again by the next pass, with our label. *)
+  refused "cannot tell" "Push it first" (reset d);
+  (match reset ~force:true d with Ok _ -> () | Error m -> Alcotest.fail m);
+  Alcotest.(check bool) "d destroyed" true (List.mem ("DELETE " ^ id_of (key d)) fake.calls);
+  pass ();
+  let server = Option.get (ok (C.server_id bob_c)) in
+  Alcotest.(check bool) "made again, with our label" true
+    (match CP.list control ~labels:[ (CP.label_task, Id.to_string d) ] with
+    | Ok [ r ] -> List.assoc_opt CP.label_server r.labels = Some server
+    | _ -> false)
 
 (* Kept volumes collected (xjqryv5a): only this server's, not in use, once
    their reason has held [hold] over two passes, at most three a pass;
@@ -3759,6 +3840,7 @@ let () =
           Alcotest.test_case "a round no host pushes: reviewed from the task" `Quick test_host_review_unpushed;
           Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
           Alcotest.test_case "push_wait" `Quick test_push_wait;
+          Alcotest.test_case "volumes listed; reset" `Quick test_reset;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;

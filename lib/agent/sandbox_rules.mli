@@ -73,6 +73,6 @@ val pp_action : Format.formatter -> action -> unit
 val plan :
   can_create:bool ->
   tasks:(Id.t * desired) list ->
-  [< `Adoptable of record | `Not_ours of record | `Ours of Owned.t ] list ->
+  [< `Adoptable of Owned.Adoptable.t | `Not_ours of record | `Ours of Owned.t ] list ->
   action list
 

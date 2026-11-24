@@ -34,6 +34,24 @@ type config = {
     only). *)
 val field : string
 
+(** What the collector decides for one of this server's kept volumes:
+    collected, for a reason (once it has held), or kept, and why. *)
+type verdict = Collect of reason | Keep of string
+
+(** The collector's own verdict (the function each pass uses), for a
+    listing ([coalesce agent volumes]): no session known, nothing acted
+    on, the visits served given; read-only (no memory of earlier passes
+    is touched). [Error ()]: a read failed. *)
+val listing_verdict :
+  client:Coalesce_client.Client.t ->
+  project:string ->
+  me:Handle.t ->
+  reviews:Id.Set.t ->
+  answers:Id.Set.t ->
+  Task_view.t Id.Map.t ->
+  record ->
+  (verdict, unit) result
+
 (** Kept volumes: not looked at, reported (what would be destroyed, and
     why), or collected. *)
 type collect_mode = [ `Off | `Report | `On ]

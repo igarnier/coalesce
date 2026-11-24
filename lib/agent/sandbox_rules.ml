@@ -138,9 +138,10 @@ let plan ~can_create ~(tasks : (Id.t * desired) list) records =
     List.filter_map
       (function
         | `Not_ours _ -> None
-        | `Adoptable r -> (
+        | `Adoptable a -> (
             (* Ours by its key, made before the label: brought back when
                wanted, never stopped or removed. *)
+            let r = Owned.Adoptable.record a in
             match (task_of r, r.suspended) with
             | Some t, Some _ when want t = Running && r.state <> "deleting" -> Some (Resume (t, r))
             | _ -> None)
@@ -163,7 +164,7 @@ let plan ~can_create ~(tasks : (Id.t * desired) list) records =
       records
   in
   (* Ours and adoptable: there already (no second one created). *)
-  let present = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable r -> Some r | `Not_ours _ -> None) records in
+  let present = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) records in
   let has t = List.exists (fun r -> task_of r = Some t) present in
   let creates =
     if not can_create then []

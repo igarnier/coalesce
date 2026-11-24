@@ -1539,7 +1539,62 @@ let agent_cmds =
                | Some (Lost why) -> die 1 "%s" why
                | None -> die 1 "%s" m)
   in
-  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach ]
+  (* By hand, by whoever runs the host (xjqryv5a): the volumes, and a reset. *)
+  let with_control c (control, control_token) f =
+    let p = project c in
+    let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
+    let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
+    let control_token = control_token () in
+    Eio_main.run @@ fun env ->
+    Eio.Switch.run @@ fun sw ->
+    let net = Eio.Stdenv.net env in
+    let client = C.make ~sw ~net ~server ~token () in
+    f ~project:p ~client ~control:(Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token)
+  in
+  let volumes =
+    cmd "volumes"
+      ~doc:
+        "List your sandboxes' volumes on the control plane, in use or kept, with what automatic collection does with \
+         each and why (SPEC §10.4, Sandboxes). Read-only."
+    @@ let+ c = common and+ cp = control_plane in
+       run @@ fun () ->
+       with_control c cp (fun ~project ~client ~control ->
+           match Coalesce_agent.Sandbox_admin.volumes ~client ~control ~project with
+           | Error e -> die 1 "%s" e
+           | Ok [] -> line [ lit "No volume." ]
+           | Ok l ->
+               List.iter
+                 (fun (x : Coalesce_agent.Sandbox_admin.line) ->
+                   line
+                     [
+                       esc x.volume.vkey;
+                       lit (if x.volume.in_use then "  in use  " else "  kept  ");
+                       esc (Coalesce_agent.Sandbox_admin.status_to_string x.status);
+                     ])
+                 l)
+  in
+  let reset =
+    cmd "reset"
+      ~doc:
+        "Reset a task's workstream sandbox: delete it with its volumes, so that the next one starts from scratch \
+         (SPEC §10.4, Sandboxes). The agent's session in it is always lost. Refused while an agent host runs for \
+         you (stop it first), and, unless $(b,--force), when the workspace holds work not pushed, or cannot be \
+         inspected."
+    @@ let+ c = common
+       and+ cp = control_plane
+       and+ t = Arg.(required & pos 0 (some string) None & info [] ~docv:"TASK")
+       and+ force = Arg.(value & flag & info [ "force" ] ~doc:"Reset even if work would be lost (it is listed).") in
+       run @@ fun () ->
+       with_control c cp (fun ~project ~client ~control ->
+           let task = ok (C.resolve client project t) in
+           match Coalesce_agent.Sandbox_admin.reset ~client ~control ~project ~force ~log:(fun m -> Stdlib.prerr_endline m) task with
+           | Error e -> die 1 "%s" e
+           | Ok risk ->
+               line [ lit "Reset: its sandbox and volumes are deleted; the agent's session in it is lost." ];
+               if not (Coalesce_agent.Sandbox_admin.nothing_at_risk risk) then
+                 line [ lit "Lost (forced): "; esc (Coalesce_agent.Sandbox_admin.at_risk_to_string risk) ])
+  in
+  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach; volumes; reset ]
 
 (* ---------- serve, admin ---------- *)
 
