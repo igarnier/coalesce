@@ -45,6 +45,7 @@ let project_info ?(warnings = false) t (p : Registry.project) role store : Proje
           { Project_info.kind = (match r.kind with `Git -> "git"); url = r.url; branch = r.branch })
         snap.project.repository;
     reviewers = snap.project.reviewers;
+    max_artifacts = Project_file.max_artifacts snap.project;
   }
 
 let handle t (req : request) caller pid rest =
@@ -97,8 +98,19 @@ let handle t (req : request) caller pid rest =
                 | Error e -> fail (Api_error.bad_request ~field:"repository" e)))
         | _ -> fail (Api_error.bad_request "a JSON object is expected")
       in
+      (* The artifact limit (ydc9why4): here only, never by a push. *)
+      let max_artifacts =
+        match List.assoc_opt "max_artifacts" fields with
+        | None -> None
+        | Some (`Int n) -> (
+            match Project_file.check_max_artifacts n with
+            | Ok n -> Some n
+            | Error e -> fail (Api_error.bad_request ~field:"max_artifacts" e))
+        | Some _ -> fail (Api_error.bad_request ~field:"max_artifacts" "an integer")
+      in
       let edit (pf : Project_file.t) =
         let pf = match reviewers with Some reviewers -> { pf with reviewers } | None -> pf in
+        let pf = match max_artifacts with Some n -> { pf with max_artifacts = Some n } | None -> pf in
         match repository with
         | `Keep -> Ok pf
         | `Remove -> Ok { pf with repository = None }
@@ -166,7 +178,7 @@ let handle_collection t (req : request) (caller : Principal.t) =
       Datadir.mkdir_p (Datadir.project_dir t.dd pid);
       let store =
         t.init_store ~principals:(Registry.store_principals t.registry pid) ~git_dir:(Datadir.store_dir t.dd pid)
-          { Project_file.id = pid; name = pname; repository = None; reviewers = [] } ~actor:caller.handle
+          { Project_file.id = pid; name = pname; repository = None; reviewers = []; max_artifacts = None } ~actor:caller.handle
       in
       Stores.add t.stores pid store;
       or_fail (Registry.create_project t.registry project);

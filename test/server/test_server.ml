@@ -931,6 +931,13 @@ let test_web_ui () =
   (* A malformed escape (%zz) cannot be sent through Uri (it re-encodes it,
      %25zz): decode_segment's unit test covers it. *)
   status_is "under a file" 409 (raw_put "my%20file.md/more");
+  (* The limit (ydc9why4): a project setting, 1 to 100000; the task has
+     three artifacts, so at 3 a fourth is refused (409), a replacement not. *)
+  expect_api 400 (C.set_max_artifacts admin "demo" 0);
+  Alcotest.(check int) "set" 3 (ok (C.set_max_artifacts admin "demo" 3)).max_artifacts;
+  status_is "past the limit" 409 (raw_put "fourth.md");
+  ignore (ok (C.put_artifact admin "demo" target "my file.md" "y"));
+  Alcotest.(check int) "back to the default" 1000 (ok (C.set_max_artifacts admin "demo" 1000)).max_artifacts;
   (* Its Content-Security-Policy: scripts from the server only (s958jbcb). *)
   Alcotest.(check bool) "a CSP" true
     (match header "content-security-policy" with Some c -> contains c "script-src 'self'" && contains c "frame-ancestors 'none'" | None -> false);

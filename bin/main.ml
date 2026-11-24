@@ -317,7 +317,9 @@ let project_cmds =
   in
   let set =
     cmd "set"
-      ~doc:"Set the current project's settings (project admins): its code repository (SPEC §7), its reviewers (§10.4)."
+      ~doc:
+        "Set the current project's settings (project admins): its code repository (SPEC §7), its reviewers (§10.4), \
+         its artifact limit (§5.2)."
     @@ let+ c = common
        and+ url =
          Arg.(
@@ -333,7 +335,13 @@ let project_cmds =
            & opt (some (list string)) None
            & info [ "reviewers" ] ~docv:"H1,H2"
                ~doc:"The principals asked to review every pull request (members of the project).")
-       and+ no_reviewers = Arg.(value & flag & info [ "no-reviewers" ] ~doc:"No reviewers.") in
+       and+ no_reviewers = Arg.(value & flag & info [ "no-reviewers" ] ~doc:"No reviewers.")
+       and+ max_artifacts =
+         Arg.(
+           value
+           & opt (some int) None
+           & info [ "max-artifacts" ] ~docv:"N"
+               ~doc:"Artifacts a task (or the project) may have at most, 1 to 100000 (default 1000).") in
        run @@ fun () ->
        let r =
          match (url, none) with
@@ -349,12 +357,15 @@ let project_cmds =
          | None, true -> Some []
          | None, false -> None
        in
-       if r = None && rv = None then
-         usage "nothing to set: give --repository URL [--branch B], --no-repository, --reviewers or --no-reviewers";
+       if r = None && rv = None && max_artifacts = None then
+         usage
+           "nothing to set: give --repository URL [--branch B], --no-repository, --reviewers, --no-reviewers or \
+            --max-artifacts N";
        with_client c (fun client ->
            let last = ref None in
            Option.iter (fun r -> last := Some (ok (C.set_repository client (project c) r))) r;
            Option.iter (fun l -> last := Some (ok (C.set_reviewers client (project c) l))) rv;
+           Option.iter (fun n -> last := Some (ok (C.set_max_artifacts client (project c) n))) max_artifacts;
            Option.iter
              (fun (p : Project_info.t) ->
                if c.json then print_json (Project_info.to_json p)
@@ -363,7 +374,8 @@ let project_cmds =
                  | Some r -> line [ lit (p.id ^ ": repository "); esc r.url; lit ", branch "; esc r.branch ]
                  | None -> line [ esc p.id; lit ": no repository" ]);
                  Printf.ksprintf (fun s -> line [ lit s ]) "reviewers: %s"
-                   (match p.reviewers with [] -> "none" | l -> String.concat ", " (List.map Handle.to_string l))))
+                   (match p.reviewers with [] -> "none" | l -> String.concat ", " (List.map Handle.to_string l));
+                 Printf.ksprintf (fun s -> line [ lit s ]) "max artifacts: %d" p.max_artifacts))
              !last)
   in
   (ls, create, show, set)

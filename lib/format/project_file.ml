@@ -13,7 +13,8 @@ type t = {
   id : string;
   name : string;
   repository : repository option;
-  reviewers : Handle.t list;  (** asked to review every pull request (SPEC §10.4) *)
+  reviewers : Handle.t list;
+  max_artifacts : int option;  (** asked to review every pull request (SPEC §10.4) *)
 }
 
 (* Project ids follow the same rule as handles: [a-z][a-z0-9-]{1,31}. *)
@@ -42,6 +43,12 @@ let check_repository r =
   else if not (valid_branch r.branch) then Error ("invalid branch name " ^ r.branch)
   else Ok r
 
+let default_max_artifacts = 1000
+let max_artifacts p = Option.value p.max_artifacts ~default:default_max_artifacts
+
+let check_max_artifacts n =
+  if n >= 1 && n <= 100_000 then Ok n else Error (Printf.sprintf "%d: between 1 and 100000" n)
+
 let print p =
   let open Toml_out in
   let b = create () in
@@ -49,6 +56,7 @@ let print p =
   str b "id" p.id;
   str b "name" p.name;
   str_list b "reviewers" (List.map Handle.to_string p.reviewers);
+  Option.iter (fun n -> raw b "max_artifacts" (string_of_int n)) p.max_artifacts;
   Option.iter
     (fun r ->
       section b "repository";
@@ -84,8 +92,13 @@ let parse src =
           match check_repository repo with Ok repo -> repo | Error e -> fail "repository: %s" e)
     in
     let reviewers = list t "reviewers" handle in
+    let max_artifacts =
+      opt t "max_artifacts" (fun k -> function
+        | TomlInteger n -> (match check_max_artifacts n with Ok n -> n | Error e -> fail "%s: %s" k e)
+        | v -> fail "%s must be an integer, not %s" k (type_name v))
+    in
     finish t;
-    { id; name; repository; reviewers }
+    { id; name; repository; reviewers; max_artifacts }
   with
   | p -> Ok p
   | exception Toml_in.Error e -> Error e

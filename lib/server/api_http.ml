@@ -86,6 +86,7 @@ let store_error (e : Store.error) =
   | Bad_request m -> Api_error.bad_request m
   | Question_open by -> conflict "question_open" ~details:[ ("asker", J.handle by) ] msg
   | Path_conflict _ -> conflict "path_conflict" msg
+  | Too_many_artifacts n -> conflict "too_many_artifacts" ~details:[ ("limit", `Int n) ] msg
   | Host_question h -> conflict "host_question" ~details:[ ("agent", J.handle h) ] msg
   | Holds_tasks (h, ids) ->
       conflict "holds_tasks" ~details:[ ("principal", J.handle h); ("tasks", J.list J.id ids) ] msg

@@ -828,6 +828,7 @@ module Project_info = struct
     warnings : string list;  (** W1–W3 (SPEC §3.6): allowed, said *)
     repository : repository option;
     reviewers : Handle.t list;  (** asked to review every pull request (SPEC §10.4) *)
+    max_artifacts : int;  (** artifacts a task (or the project) may have at most (ydc9why4) *)
   }
 
   let repository_to_json r = J.obj J.[ "kind" @: string r.kind; "url" @: string r.url; "branch" @: string r.branch ]
@@ -847,6 +848,7 @@ module Project_info = struct
           "warnings" @: list string p.warnings;
           opt "repository" repository_to_json p.repository;
           "reviewers" @: list handle p.reviewers;
+          "max_artifacts" @: int p.max_artifacts;
         ]
 
   let of_json j =
@@ -859,6 +861,7 @@ module Project_info = struct
       warnings = J.list_field "warnings" J.get_string j;
       repository = J.opt_field "repository" repository_of_json j;
       reviewers = J.list_field "reviewers" J.get_handle j;
+      max_artifacts = J.default "max_artifacts" J.get_int 1000 j;
     }
 end
 

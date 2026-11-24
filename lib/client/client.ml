@@ -143,6 +143,9 @@ let task_url t p id =
 let set_repository t p (r : Project_info.repository option) =
   let body : J.t = `Assoc [ ("repository", match r with Some r -> Project_info.repository_to_json r | None -> `Null) ] in
   call t `PATCH [ "projects"; p ] ~body:(J.to_string body) Project_info.of_json
+let set_max_artifacts t p n =
+  call t `PATCH [ "projects"; p ] ~body:(J.to_string (`Assoc [ ("max_artifacts", `Int n) ])) Project_info.of_json
+
 (** The principals asked to review every pull request (SPEC §10.4). *)
 let set_reviewers t p reviewers =
   let body : J.t = `Assoc [ ("reviewers", `List (List.map (fun h -> `String (h_s h)) reviewers)) ] in

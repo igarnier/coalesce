@@ -75,6 +75,10 @@ val task_url : t -> string -> Id.t -> string
 (** Set ([Some]) or remove ([None]) the project's repository (admins). *)
 val set_repository : t -> string -> Project_info.repository option -> (Project_info.t, error) result
 
+(** Artifacts a task (or the project) may have at most (project admins;
+    1 to 100000), ydc9why4. *)
+val set_max_artifacts : t -> string -> int -> (Project_info.t, error) result
+
 (** The principals asked to review every pull request (SPEC §10.4). *)
 val set_reviewers : t -> string -> Handle.t list -> (Project_info.t, error) result
 

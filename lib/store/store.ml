@@ -415,7 +415,39 @@ let check_push git ~branch updates =
                 else None)
               changed
           in
-          modes @ paths @ clashes
+          (* The limit in force before the push (a push may not change it,
+             below): a target the push adds an artifact to may not end up
+             past it. *)
+          let limit =
+            if is_zero_oid old_ then Project_file.default_max_artifacts
+            else match load_snapshot git old_ with Ok b -> Project_file.max_artifacts b.project | Error _ -> Project_file.default_max_artifacts
+          in
+          let added_to =
+            let added =
+              if is_zero_oid old_ then List.map (fun (_, _, full) -> full) changed
+              else List.filter_map (fun (d : Git.diff_entry) -> if d.change = Added then Some d.path else None) (Git.diff_tree git old_ new_)
+            in
+            List.sort_uniq compare
+              (List.filter_map (fun (target, _, full) -> if List.mem full added then Some (Layout.artifacts_dir target) else None) changed)
+          in
+          let counts =
+            List.filter_map
+              (fun dir ->
+                let n = List.length (Git.ls_tree ~dir git new_) in
+                if n > limit then Some (Printf.sprintf "%s: %d artifacts, past the project's limit of %d (max_artifacts)" dir n limit) else None)
+              added_to
+          in
+          modes @ paths @ clashes @ counts
+        in
+        (* The artifact limit changes through the API only (project admins):
+           the hook does not know who pushes (§8.4). *)
+        let limit_changed (snap : snapshot) =
+          if is_zero_oid old_ then (if snap.project.max_artifacts = None then [] else [ Layout.project_file ^ ": max_artifacts changes through the API only" ])
+          else
+            match load_snapshot git old_ with
+            | Ok b when b.project.max_artifacts <> snap.project.max_artifacts ->
+                [ Layout.project_file ^ ": max_artifacts changes through the API only" ]
+            | _ -> []
         in
         match load_snapshot git new_ with
         | Error e -> [ e ]
@@ -424,6 +456,7 @@ let check_push git ~branch updates =
             @ review_changes snap
             @ size_changes snap
             @ artifact_errors ()
+            @ limit_changed snap
             @ List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) (snap.parse_errors @ entry_errors ())
             @ List.map
                 (fun v ->
@@ -581,6 +614,7 @@ type error =
   | Bad_request of string
   | Question_open of Handle.t  (** a question by this principal is open on the task (§5.1) *)
   | Path_conflict of string  (** an artifact where a directory of its name is, or the reverse *)
+  | Too_many_artifacts of int  (** a new artifact past the project's limit (this many) *)
   | Host_question of Handle.t
       (** its agent host's open question, which this agent's own write
           would replace or close (§5.1) *)
@@ -599,6 +633,8 @@ let pp_error ppf = function
   | Question_open by ->
       Format.fprintf ppf "a question by %a is open on this task: reply in it, or wait until it is closed" Handle.pp by
   | Path_conflict m -> Format.pp_print_string ppf m
+  | Too_many_artifacts n ->
+      Format.fprintf ppf "this already has %d artifacts, the project's limit (max_artifacts): remove one first" n
   | Host_question h ->
       Format.fprintf ppf
         "the open question on this task is %a's agent host's: only the host replaces or closes it, or those it asks answer it"
@@ -924,6 +960,10 @@ let write_artifact t ~actor target path content =
       match (content, clash) with
       | None, _ when not exists -> Error (Bad_request ("no such artifact " ^ path))
       | Some _, Some q -> Error (Path_conflict (Printf.sprintf "%s: %s is there already, a file and a directory of one name cannot both be" path q))
+      (* At most max_artifacts a task (or the project), ydc9why4: a new one
+         past it refused; existing ones still replaced and removed. *)
+      | Some _, None when (not exists) && List.length existing >= Project_file.max_artifacts snap.project ->
+          Error (Too_many_artifacts (Project_file.max_artifacts snap.project))
       (* At most 10 MiB (hyvyfy85). *)
       | Some c, _ when Result.is_error (Sizes.artifact c) -> Error (Bad_request (Result.get_error (Sizes.artifact c)))
       | _ ->

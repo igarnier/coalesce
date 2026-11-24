@@ -48,7 +48,7 @@ let with_store ?hook_exe f =
       let git_dir = Filename.concat dir "store.git" in
       let store =
         Store.init ?hook_exe ~principals:Store.anyone (get_mgr ()) ~git_dir ~branch:"coalesce"
-          { Project_file.id = "demo"; name = "Demo"; repository = None; reviewers = [] } ~actor:ilias
+          { Project_file.id = "demo"; name = "Demo"; repository = None; reviewers = []; max_artifacts = None } ~actor:ilias
       in
       gits := (store, Git.v (get_mgr ()) ~git_dir) :: !gits;
       f store)
@@ -174,6 +174,18 @@ let test_entries_and_artifacts () =
   | Error (Path_conflict _) -> ()
   | _ -> Alcotest.fail "a file over a directory accepted");
   Alcotest.(check (list string)) "unchanged" [ "design/notes.md" ] (names (Store.artifacts store target));
+  (* The limit (ydc9why4): two here; a third refused, a replacement and a
+     removal still made; then a new one again. *)
+  let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with max_artifacts = Some 2 })) in
+  let _ = ok (Store.put_artifact store ~actor:ilias target (fresh "b.md") "b") in
+  (match Store.put_artifact store ~actor:ilias target (fresh "c.md") "c" with
+  | Error (Too_many_artifacts 2) -> ()
+  | _ -> Alcotest.fail "a third accepted past the limit of 2");
+  let _ = ok (Store.put_artifact store ~actor:ilias target (fresh "b.md") "b2") in
+  let _ = ok (Store.remove_artifact store ~actor:ilias target (stored "b.md")) in
+  let _ = ok (Store.put_artifact store ~actor:ilias target (fresh "c.md") "c") in
+  let _ = ok (Store.remove_artifact store ~actor:ilias target (stored "c.md")) in
+  let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with max_artifacts = None })) in
   (* Deleting a task removes its whole directory. *)
   let _ = apply store (Op.Delete (id "aaaaaaaa")) in
   Alcotest.(check (list string)) "dir gone" []
@@ -423,6 +435,14 @@ let test_push_hook () =
     (List.filter (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (symlink, after, "refs/heads/coalesce") ]));
   Alcotest.(check bool) "brought by the push: refused" true
     (List.exists (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ (base, after, "refs/heads/coalesce") ]));
+  (* The artifact limit (ydc9why4): a push may not change it, and is
+     judged by the one before it. *)
+  let limited = Project_file.print { (Result.get_ok (Project_file.parse (Option.get (Git.show (store_git store) base Layout.project_file)))) with max_artifacts = Some 1 } in
+  let c = commit_on repo ~parent:base [ (Layout.project_file, Some limited) ] in
+  rejected store "the limit changed by a push" ~expect:[ "max_artifacts changes through the API only" ] (push repo store c);
+  let c = commit_on repo ~parent:base [ (art "one.md", Some "1"); (art "two.md", Some "2") ] in
+  Alcotest.(check bool) "under the default: accepted" true
+    (not (List.exists (fun e -> contains ~sub:"max_artifacts" e) (Store.check_push repo ~branch:"coalesce" [ (base, c, "refs/heads/coalesce") ])));
   (* A hook's input whose oids are not oids (git never writes one): refused
      before any command (30d3a4d's review). *)
   Alcotest.(check bool) "an option for an oid: refused" true
@@ -527,6 +547,15 @@ let test_push_hook () =
   let sub = Task.make ~id:(id "dddddddd") ~title:"Half" ~description:"d" ~owner:bob ~created_at:now ~created_by:bob ~parent:(id "cccccccc") () in
   let c = commit_on repo ~parent:base [ (file "dddddddd", Some (Task_file.print sub)); (file "cccccccc", Some (Task_file.print { cc with status = Open })) ] in
   rejected store "a subtask by a push" ~expect:[ "a subtask of a task with reviewers" ] (push repo store c);
+  (* Past the limit before the push (lowered through the store, as the API
+     does): two artifacts added to a task allowed one, refused. *)
+  let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with max_artifacts = Some 1 })) in
+  (match Git.For_tests.run repo [ "--git-dir=" ^ Git.git_dir repo; "fetch"; "--quiet"; Git.git_dir (store_git store); "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  | 0, _, _ -> ()
+  | _, _, e -> Alcotest.failf "fetch: %s" e);
+  let c = commit_on repo ~parent:(head store) [ (art "one.md", Some "1"); (art "two.md", Some "2") ] in
+  rejected store "past the limit" ~expect:[ "past the project's limit of 1" ] (push repo store c);
+  let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with max_artifacts = None })) in
   (* Through the API too, an entry must be valid UTF-8. *)
   match Store.post store ~actor:bob ~now (Entry.Task (id "aaaaaaaa")) Note "bad \xff byte" with
   | Error (Store.Bad_request _) -> ()

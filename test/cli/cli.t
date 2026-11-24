@@ -104,6 +104,7 @@ A project names its code repository (SPEC §7): git only, for now.
   $ coalesce project set --project demo --repository https://example.com/demo.git --branch trunk
   demo: repository https://example.com/demo.git, branch trunk
   reviewers: none
+  max artifacts: 1000
   $ coalesce project show --project demo | grep repository
   repository: https://example.com/demo.git (git), branch trunk
   $ run coalesce project set --project demo --repository=--upload-pack=x
@@ -112,6 +113,7 @@ A project names its code repository (SPEC §7): git only, for now.
   $ coalesce project set --project demo --no-repository
   demo: no repository
   reviewers: none
+  max artifacts: 1000
 
 Common options may precede the subcommand.
 

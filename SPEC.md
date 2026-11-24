@@ -480,6 +480,14 @@ The principal who caused an event doesn't receive it, except for `task_ready`.
 
 - **`coalesce.toml`** holds the project's own settings:
   - `format_version`, `id`, `name`;
+  - optionally `max_artifacts` (ydc9why4): how many artifacts a task, or
+    the project, may have at most, 1 to 100000; absent, 1000. Past it, a
+    new artifact is refused (`409 too_many_artifacts`, with the `limit`),
+    through the API and in a push; existing ones are still read, replaced
+    and removed. Project admins change it through the API only
+    (`PATCH /api/v1/projects/{p}`, `coalesce project set --max-artifacts`):
+    a push may not change it (the hook does not know who pushes, §8.4),
+    and a push is judged by the limit in force before it.
   - optionally a `[repository]` table, the project's code repository:
     - `kind`: `"git"`, the only kind for now;
     - `url`: anything git accepts (https, ssh, scp-like, a path), with no
@@ -559,7 +567,7 @@ on the store branch:
 ### 8.4 External changes
 - Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
 - Pushes must be fast-forward.
-- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too; an entry it adds must be valid UTF-8 (as through the API). What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round, and the agent host's `host.` fields (a task created by a push has none of these). Nor may a push create a subtask of a task with reviewers: through the API it takes them. Nor may it move a task with reviewers into or out of review, or to done: the review is not bypassed by a push. The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W4) do not reject a push.
+- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too; an entry it adds must be valid UTF-8 (as through the API). What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round, the agent host's `host.` fields, and the project's `max_artifacts` (a task created by a push has none of these). Nor may a push create a subtask of a task with reviewers: through the API it takes them. Nor may it move a task with reviewers into or out of review, or to done: the review is not bypassed by a push. The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W4) do not reject a push.
 - **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
 - **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
 - **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.
@@ -905,7 +913,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects` | any | | `[{id, name, role}]`, projects the caller belongs to |
 | `POST /api/v1/projects` | server admin | `{id, name}` | `{id, name, role}`; the caller becomes its admin |
 | `GET /api/v1/projects/{p}` | viewer | | `{id, name, role, revision, problems: [string], repository?: {kind, url, branch}}` |
-| `PATCH /api/v1/projects/{p}` | admin | `{repository: {kind, url, branch} \| null}` (`null` removes it; §7) | the project, as for `GET` |
+| `PATCH /api/v1/projects/{p}` | admin | `{repository: {kind, url, branch} \| null, reviewers, max_artifacts}`, each optional (`null` removes the repository; §7) | the project, as for `GET` (with `max_artifacts`, the limit in force) |
 | `GET /api/v1/projects/{p}/members` | viewer | | `[Member]` |
 | `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role, reassign_to?}` | Member |
 | `DELETE /api/v1/projects/{p}/members/{h}[?reassign_to=K]` | admin | | `{}` |
@@ -1480,7 +1488,7 @@ instruction to work on it; questions and answers go through the board
   | A task's links | board | 64, each at most 2 KiB | `Sizes.max_links`, `Sizes.max_link` |
   | A task's dependencies | board | 256 | `Sizes.max_dependencies` |
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
-  | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name's length, and their count: none yet (ydc9why4) | |
+  | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
   | A request's body | server, before anything is parsed | 16 MiB (an artifact of 10 MiB, sent as raw bytes, with margin): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Http_server.max_body` |
   | A lease's holder and host (kept in memory, shown with presence) | server | 256 bytes each | |

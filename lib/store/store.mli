@@ -114,6 +114,7 @@ type error =
   | Bad_request of string
   | Question_open of Handle.t  (** asked by *)
   | Path_conflict of string  (** an artifact where a directory of its name is, or the reverse (409) *)
+  | Too_many_artifacts of int  (** a new artifact past the project's limit, this many (409) *)
   | Host_question of Handle.t  (** its agent host's question (§5.1), which the agent's own write would replace or close *)
   | Holds_tasks of Handle.t * Id.t list  (** leaving with open tasks and no one to take them *)
   | Busy  (** lost too many races in a row *)

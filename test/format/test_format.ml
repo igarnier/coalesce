@@ -225,7 +225,7 @@ let test_entry () =
   Alcotest.(check int) "distinct" 200 (List.length (List.sort_uniq compare names))
 
 let test_project_file () =
-  let p = { Project_file.id = "coalesce"; name = "Coalesce \"tracker\""; repository = None; reviewers = [] } in
+  let p = { Project_file.id = "coalesce"; name = "Coalesce \"tracker\""; repository = None; reviewers = []; max_artifacts = None } in
   (match Project_file.parse (Project_file.print p) with
   | Ok p' -> Alcotest.(check bool) "project round trip" true (p = p')
   | Error e -> Alcotest.fail e);
@@ -235,6 +235,14 @@ let test_project_file () =
   (match Project_file.parse "format_version = 1\nid = \"Bad Id\"\nname = \"n\"\n" with
   | Error _ -> ()
   | Ok _ -> Alcotest.fail "expected id error");
+  (* The artifact limit (ydc9why4): kept, defaulted, bounded. *)
+  (match Project_file.parse (Project_file.print { p with max_artifacts = Some 5 }) with
+  | Ok p' -> Alcotest.(check int) "max_artifacts kept" 5 (Project_file.max_artifacts p')
+  | Error e -> Alcotest.fail e);
+  Alcotest.(check int) "default" 1000 (Project_file.max_artifacts p);
+  Alcotest.(check bool) "0 refused" true
+    (Result.is_error (Project_file.parse "format_version = 1\nid = \"x1\"\nname = \"n\"\nmax_artifacts = 0\n"));
+  Alcotest.(check bool) "100001 refused" true (Result.is_error (Project_file.check_max_artifacts 100_001));
   (* The repository (git only). *)
   let r = { Project_file.kind = `Git; url = "git@github.com:me/coalesce.git"; branch = "main" } in
   let p = { p with repository = Some r } in
