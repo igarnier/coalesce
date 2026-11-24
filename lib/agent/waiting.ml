@@ -1,4 +1,4 @@
-(* What waits for a task's session (SPEC §10.4): feedback for its agent
+(* Waiting: what waits for a task's session (SPEC §10.4): feedback for its agent
    (review feedback, a failed push, a merge conflict, a moved head), and
    the sessions of an earlier run waiting for their agent to be reachable.
    Kept here, read and taken through these functions only. *)

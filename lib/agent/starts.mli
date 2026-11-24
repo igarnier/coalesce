@@ -1,7 +1,7 @@
 (** Starting the agent host's sessions (SPEC §10.4): its own task's, a
     review's, an answer's, an earlier run's resumed, and stopping one; and
     feedback for a task's agent. It owns no state of its own: what waits
-    is {!Feedback}'s, the sessions {!Runner}'s, the bounds {!Visit_end}'s.
+    is {!Waiting}'s, the sessions {!Runner}'s, the bounds {!Visit_end}'s.
 
     Invariants: a review or an answer starts only when it is owed, when
     its bounds allow it (Visit_end), and when the task has no session; a
@@ -17,7 +17,7 @@ type ctx = {
   base : Host_ctx.t;
   runner : Runner.t;
   sessions : Sessions.t;  (** the registry, read (Runner registers) *)
-  feedback : Feedback.t;
+  waiting : Waiting.t;
   visit_end : Visit_end.t;
   opening : Session_open.t;
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)

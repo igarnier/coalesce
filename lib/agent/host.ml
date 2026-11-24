@@ -125,7 +125,7 @@ type t = {
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
   visit_end : Visit_end.t;  (** reviews and answers on others' tasks: their ends and bounds (Visit_end) *)
-  feedback : Feedback.t;  (** feedback and resumes waiting for a task's session (Feedback) *)
+  waiting : Waiting.t;  (** what waits for a task's session: feedback, resumes (Waiting) *)
   delivery : Delivery.t;  (** what is being delivered, held, retried (Delivery) *)
   policy : policy ref;  (** the permission policy now: the configuration's, then the profile's *)
   asking : Permissions.t;  (** the permission requests (Permissions), over the policy now *)
@@ -266,7 +266,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* The sandbox reconciler's wake-up (read only with sandboxes). *)
   let wake = Eio.Stream.create 1 in
-  let feedback = Feedback.create () in
+  let waiting = Waiting.create () in
   let model = ref config.model in
   let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
   let delivery =
@@ -287,12 +287,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         agents = (fun () -> (Eio.Promise.await stack).agents);
         model = (fun () -> !model);
         poke;
-        take_feedback = Feedback.take feedback;
+        take_feedback = Waiting.take waiting;
       }
   in
   let starts =
     Starts.create
-      { Starts.base; runner; sessions; feedback; visit_end; opening; agents = (fun () -> (Eio.Promise.await stack).agents); poke }
+      { Starts.base; runner; sessions; waiting; visit_end; opening; agents = (fun () -> (Eio.Promise.await stack).agents); poke }
   in
   let notify = Notify.create { Notify.base; runner; starts; sessions; delivery } in
   let t =
@@ -309,7 +309,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       stale_timeout;
       sessions;
       visit_end;
-      feedback;
+      waiting;
       delivery;
       policy;
       asking =
@@ -590,7 +590,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
             (try follow_reviews () with Eio.Io _ as e -> log ("reviews: " ^ Printexc.to_string e));
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
-            List.iter (fun id -> ignore ((agents t).link_for id)) (Feedback.waiting t.feedback);
+            List.iter (fun id -> ignore ((agents t).link_for id)) (Waiting.waiting t.waiting);
             (* Work left unpushed (a submitted round, a done task not
                exported) in a workstream whose sandbox runs and where no
                turn runs: pushed now, level-triggered (84jyqfmf). *)
@@ -782,7 +782,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         (* Every 15 seconds, or as soon as an agent becomes reachable. *)
         Delivery.await_retry t.delivery ~clock ~every:15.;
         (* Sessions of an earlier run whose agent was not reachable yet. *)
-        let pending = Feedback.take_resumes t.feedback in
+        let pending = Waiting.take_resumes t.waiting in
         List.iter
           (fun (task, v) -> if not (Sessions.mem t.sessions task) then ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[]))
           pending;

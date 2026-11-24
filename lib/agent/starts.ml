@@ -14,7 +14,7 @@ type ctx = {
   base : Host_ctx.t;
   runner : Runner.t;
   sessions : Sessions.t;  (** the registry, read (Runner registers) *)
-  feedback : Feedback.t;
+  waiting : Waiting.t;
   visit_end : Visit_end.t;
   opening : Session_open.t;
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
@@ -35,8 +35,8 @@ let give_feedback t (v : Task_view.t) text =
   match Sessions.find t.sessions id with
   | Some s when s.link.alive -> Runner.enqueue s { text; acks = []; close = false }
   | _ ->
-      Feedback.add t.feedback id text;
-      Feedback.want_resume t.feedback v;
+      Waiting.add t.waiting id text;
+      Waiting.want_resume t.waiting v;
       t.poke ();
       Runner.wake_retry t.runner
 
@@ -143,7 +143,7 @@ let review_runs t v =
 
 let start_answer_session t task ~acks =
   match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
-  | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.base.me ((fun id -> Host_ctx.errors t.base "task" (C.task t.base.client t.base.project id))) v -> (
+  | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.base.me ((Host_ctx.task t.base)) v -> (
       match Visits.reply_owed ~me:t.base.me v with
       | None -> Runner.ack t.runner acks
       | Some ({ since; asker; _ } as r) ->
@@ -215,7 +215,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
   let task = v.task.id in
   (* Review feedback waiting for this session (its sandbox was suspended):
      the prompt, told as it is. *)
-  let feedback = if prompt = None && (t.agents ()).link_for task <> None then Feedback.take t.feedback task else None in
+  let feedback = if prompt = None && (t.agents ()).link_for task <> None then Waiting.take t.waiting task else None in
   let prompt = match feedback with Some _ -> feedback | None -> prompt in
   let previous = Task.String_map.find_opt Task.Host.acp_session v.task.fields in
   match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
@@ -228,7 +228,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
          in the inbox for a later look. *)
       t.base.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
       List.iter (fun id -> Runner.hold t.runner id) acks;
-      if prompt = None && acks = [] then Feedback.want_resume t.feedback v;
+      if prompt = None && acks = [] then Waiting.want_resume t.waiting v;
       None
   | Ok cwd, Some link -> (
       let transcript sid =

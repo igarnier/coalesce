@@ -23,7 +23,7 @@ type t = ctx
 let create ctx = ctx
 
 (* A task through the client, for the pure rules (Owed). *)
-let lookup t id = Host_ctx.errors t.base "task" (C.task t.base.client t.base.project id)
+let lookup t id = Host_ctx.task t.base id
 
 (* The latest entry by [author] on [task], to quote in the prompt. *)
 let latest_entry t task author =
@@ -33,8 +33,7 @@ let latest_entry t task author =
 
 let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
 
-(* A task through the client, for the pure rules (Owed). *)
-let lookup t id = Host_ctx.errors t.base "task" (C.task t.base.client t.base.project id)
+
 
 let resumable t task = Owed.recorded_session ~me:t.base.me (lookup t) task
 
