@@ -29,6 +29,10 @@ type link = private {
 (** A session on one of its own tasks; reviewing someone else's (SPEC
     §10.4, Reviews: the review tools); or answering a question asked of it
     on someone else's (Questions on others' tasks: read and post only). *)
+(** A session's coalesce tools: their server, with the name the session
+    knows it by. *)
+type tools = string * Coalesce_mcp.Mcp.t
+
 type kind = Own | Review | Answer
 
 (** Its toolset ({!Coalesce_mcp.Tools.mode}): one per kind, so that a
@@ -45,7 +49,7 @@ type session = private {
   sid : string;
   link : link;
   kind : kind;
-  tools : (string * Coalesce_mcp.Mcp.t) option;
+  tools : tools option;
       (** the name its coalesce tools' server was given for it, and that
           server (84jyqfmf §2.2); none without MCP *)
   queue : item Eio.Stream.t;
@@ -81,7 +85,7 @@ val link_gone : link -> unit
 
 (** A new session, idle, its transcript so far given. *)
 val make_session :
-  task:Id.t -> sid:string -> link:link -> kind:kind -> tools:(string * Coalesce_mcp.Mcp.t) option -> transcript:string -> session
+  task:Id.t -> sid:string -> link:link -> kind:kind -> tools:tools option -> transcript:string -> session
 
 (** {1 Turns}: each transition checked from the state it starts from (said
     in the log when it is not the expected one). *)

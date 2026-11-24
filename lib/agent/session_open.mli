@@ -8,13 +8,9 @@
     ([Own]) is recorded on the task ([host.acp.session]). *)
 
 open Coalesce_core
-module C = Coalesce_client.Client
 
 type ctx = {
-  client : C.t;
-  project : string;
-  me : Handle.t;
-  log : string -> unit;
+  base : Host_ctx.t;  (** client, project, principal, log *)
   session_kind : Id.t -> Sessions.kind option;  (** the kind of the task's live session, if any *)
   verdict_given : Id.t -> approve:bool -> string -> unit;  (** an agent's verdict, said on the pull request too *)
 }
@@ -41,12 +37,12 @@ val registered : t -> Id.t -> Coalesce_mcp.Mcp.t option
     /resume (an "acp" server, or one at a secret local URL), and the
     server with the name the session was given. *)
 val declare :
-  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> Yojson.Safe.t list * (string * Coalesce_mcp.Mcp.t) option
+  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> Yojson.Safe.t list * Sessions.tools option
 
 (** A new ACP session for the task, of that kind: its id and its tools'
     server; [None] if session/new failed (logged). *)
 val open_session :
-  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> (string * (string * Coalesce_mcp.Mcp.t) option) option
+  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> (string * Sessions.tools option) option
 
 (** A session request that failed: logged if the agent answered an error;
     anything else raised. *)

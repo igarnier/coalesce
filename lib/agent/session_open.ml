@@ -10,10 +10,7 @@ open V1
 module C = Coalesce_client.Client
 
 type ctx = {
-  client : C.t;
-  project : string;
-  me : Handle.t;
-  log : string -> unit;
+  base : Host_ctx.t;
   session_kind : Id.t -> Sessions.kind option;  (** the kind of the task's live session, if any *)
   verdict_given : Id.t -> approve:bool -> string -> unit;  (** an agent's verdict, said on the pull request too *)
 }
@@ -21,10 +18,10 @@ type ctx = {
 type t = { ctx : ctx; servers : Host_tools.t }
 
 let create ctx = { ctx; servers = Host_tools.create () }
-let errors t what = function Ok x -> Some x | Error e -> t.ctx.log (Format.asprintf "%s: %a" what C.pp_error e); None
+let errors t what r = Host_ctx.errors t.ctx.base what r
 
 let failed t task what = function
-  | Acp.Rpc_error { message; _ } -> t.ctx.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string task) what message)
+  | Acp.Rpc_error { message; _ } -> t.ctx.base.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string task) what message)
   | e -> raise e
 
 (* The kind of session [task] would have when nobody says (an earlier
@@ -36,16 +33,16 @@ let kind_of t task : Sessions.kind =
   match t.ctx.session_kind task with
   | Some k -> k
   | None -> (
-      match C.task t.ctx.client t.ctx.project task with
-      | Ok v when Handle.equal v.task.owner t.ctx.me -> Own
-      | Ok v when Owed.awaiting_verdict ~me:t.ctx.me v -> Review
+      match C.task t.ctx.base.client t.ctx.base.project task with
+      | Ok v when Handle.equal v.task.owner t.ctx.base.me -> Own
+      | Ok v when Owed.awaiting_verdict ~me:t.ctx.base.me v -> Review
       | _ -> Answer)
 
 (* The MCP server through which the session of [task] uses coalesce: the
    toolset scoped to [task], its kind's. *)
 let toolset ~kind t task =
   let module Tools = Coalesce_mcp.Tools in
-  let log = t.ctx.log in
+  let log = t.ctx.base.log in
   let on_event = function
     | Tools.Asked id -> log (Printf.sprintf "%s: the agent asked a question" (Id.to_string id))
     | Tools.Completed id -> log (Printf.sprintf "%s: the agent completed it" (Id.to_string id))
@@ -53,7 +50,7 @@ let toolset ~kind t task =
         log (Printf.sprintf "%s: the agent %s" (Id.to_string task) (if approve then "approved it" else "requested changes"));
         t.ctx.verdict_given task ~approve body
   in
-  Tools.server ~mode:(Sessions.mode_of_kind kind) { Tools.client = t.ctx.client; project = t.ctx.project; scope = Some task; on_event }
+  Tools.server ~mode:(Sessions.mode_of_kind kind) { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; on_event }
 
 (* Over ACP, under the fixed serverId coalesce:<task>, registered before
    the agent is even reached: a relay replays the agent's unanswered tool
@@ -63,7 +60,7 @@ let registered t task = Host_tools.registered t.servers task
 
 (* The declarations of that server for session/new, /load and /resume: an
    "acp" server (MCP over ACP) or one at a secret local URL. *)
-let declare ~kind t (link : Sessions.link) task : Yojson.Safe.t list * (string * Coalesce_mcp.Mcp.t) option =
+let declare ~kind t (link : Sessions.link) task : Yojson.Safe.t list * Sessions.tools option =
   match link.mcp_mode with
   | `None -> ([], None)
   | `Acp ->
@@ -91,13 +88,13 @@ let open_session ~kind t (link : Sessions.link) task ~cwd =
       failed t task "session/new" e;
       None
   | sid ->
-      t.ctx.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
+      t.ctx.base.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
       (* Recorded on its own tasks only: a visit's task is someone
          else's. *)
       if match kind with Sessions.Own -> true | Review | Answer -> false then
         ignore
           (errors t "record the session"
-             (C.edit_task t.ctx.client t.ctx.project task
+             (C.edit_task t.ctx.base.client t.ctx.base.project task
                 { Op.empty_patch with set_fields = [ (Task.Host.acp_session, sid) ] }));
       Some (sid, tools)
 

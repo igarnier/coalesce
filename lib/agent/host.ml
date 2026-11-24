@@ -1001,13 +1001,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   (* The stack is built after the host (its callbacks reach it): the
      verdict hook reads it then. *)
   let stack, set_stack = Eio.Promise.create () in
+  let base : Host_ctx.t = { client; project = config.project; me = me.handle; log } in
   let opening =
     Session_open.create
       {
-        client;
-        project = config.project;
-        me = me.handle;
-        log;
+        base;
         session_kind = (fun id -> Option.map (fun (s : Sessions.session) -> s.kind) (Sessions.find sessions id));
         verdict_given =
           (fun task ~approve body ->
