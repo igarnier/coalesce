@@ -409,10 +409,29 @@ let resume c id =
   | Ok ((200 | 204), _) -> Ok ()
   | Ok (status, text) -> Error (error_of status text)
 
-let delete c ~keep_volume (o : Owned.t) =
+let delete_raw c ~keep_volume (o : Owned.t) =
   let id = (Owned.record o).id in
   let* status, text = request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") in
   if status = 204 || status = 200 || status = 404 then Ok () else Error (error_of status text)
+
+let delete c o = delete_raw c ~keep_volume:true o
+
+type reason =
+  | Visit_over
+  | Task_gone of { task : Id.t; answer : string }
+  | Exported of { task : Id.t; head : string }
+  | Reset_by of Handle.t
+
+let reason_to_string = function
+  | Visit_over -> "a visit's sandbox, its visit over"
+  | Task_gone { task; answer } -> Printf.sprintf "its task %s no longer exists (the server: %s)" (Id.to_string task) answer
+  | Exported { task; head } -> Printf.sprintf "its workstream %s done, its work exported (%s)" (Id.to_string task) head
+  | Reset_by h -> "reset by " ^ Handle.to_string h
+
+let destroy c ~log reason (o : Owned.t) =
+  let r = Owned.record o in
+  log (Printf.sprintf "%s (%s): destroyed with its volumes: %s" r.id (Option.value r.key ~default:"?") (reason_to_string reason));
+  delete_raw c ~keep_volume:false o
 
 (** Follow the control plane's event stream (GET /v1/events) for the
     sandboxes carrying [labels], calling [f] with each event's kind

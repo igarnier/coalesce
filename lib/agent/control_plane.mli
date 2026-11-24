@@ -140,9 +140,23 @@ val suspend : control -> Suspendable.t -> (unit, [ `Failed of string | `Unsuppor
 (** Bring a suspended sandbox back (ours or adoptable). *)
 val resume : control -> string -> (unit, string) result
 
-(** Delete it (idempotent): its volumes kept with [keep_volume] (a sandbox
-    recreated for the same key reuses them), else removed with it. *)
-val delete : control -> keep_volume:bool -> Owned.t -> (unit, string) result
+(** Delete it (idempotent), its volumes kept: a sandbox recreated for the
+    same key reuses them. *)
+val delete : control -> Owned.t -> (unit, string) result
+
+(** Why a sandbox's volumes are destroyed: every way, in one type. *)
+type reason =
+  | Visit_over  (** a review's or an answer's sandbox, its visit over *)
+  | Task_gone of { task : Id.t; answer : string }  (** the server said, for that task, that it no longer exists *)
+  | Exported of { task : Id.t; head : string }  (** its workstream done, its work exported (the head pushed) *)
+  | Reset_by of Handle.t  (** recreated from scratch, at that person's request *)
+
+val reason_to_string : reason -> string
+
+(** Delete it with its volumes (idempotent; also when the sandbox is gone
+    already): the only call that destroys volumes. Logged ([log]) with the
+    key and the reason first. *)
+val destroy : control -> log:(string -> unit) -> reason -> Owned.t -> (unit, string) result
 
 (** Follow the event stream (GET /v1/events) for [labels], calling [f] with
     each event's kind, until it ends: used as wake-ups only. *)

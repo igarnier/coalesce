@@ -423,7 +423,7 @@ let create t (v : Task_view.t) =
         | _ -> ( match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None)
       in
       (match owned with
-      | Some o -> ignore (delete t.control ~keep_volume:true o)
+      | Some o -> ignore (delete t.control o)
       | None -> t.log (Printf.sprintf "%s: refused for its egress, and not ours by its label: left as it is" r.id));
       t.refused <- Some why;
       t.log why;
@@ -439,7 +439,7 @@ let create t (v : Task_view.t) =
 let remove t ?(why = "removed") (o : Owned.t) =
   let r = Owned.record o in
   (* A review's volumes are of no use once its verdict is given. *)
-  match delete t.control ~keep_volume:(not (is_visit r)) o with
+  match if is_visit r then destroy t.control ~log:t.log Visit_over o else delete t.control o with
   | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
   | Error e -> t.log (Printf.sprintf "%s: %s" r.id e)
 

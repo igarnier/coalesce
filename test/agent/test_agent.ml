@@ -1123,10 +1123,10 @@ let test_volumes () =
     | Ok [ r ] -> ( match S.Owned.classify ~server:(ok (C.server_id bob_c)) ~own_key:(fun _ -> false) r with `Ours o -> o | _ -> Alcotest.fail "not ours")
     | _ -> Alcotest.fail "one sandbox"
   in
-  Alcotest.(check bool) "deleted, kept" true (S.delete control ~keep_volume:true ours = Ok ());
+  Alcotest.(check bool) "deleted, kept" true (S.delete control ours = Ok ());
   Alcotest.(check (list (pair string bool))) "kept, not in use" [ (ka, false) ] (vols mine);
   Alcotest.(check (list (pair string bool))) "another principal's: none" [] (vols [ (S.label_principal, "carol") ]);
-  Alcotest.(check bool) "removed, the sandbox gone" true (S.delete control ~keep_volume:false ours = Ok ());
+  Alcotest.(check bool) "removed, the sandbox gone" true (S.destroy control ~log:ignore (S.Reset_by bob) ours = Ok ());
   Alcotest.(check (list (pair string bool))) "none left" [] (vols mine);
   ignore fake
 
