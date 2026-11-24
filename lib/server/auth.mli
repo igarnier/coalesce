@@ -37,3 +37,10 @@ val project_for :
 
 val require_server_admin : Principal.t -> unit
 val require_self_or_admin : Principal.t -> Handle.t -> unit
+
+(** What is done with a principal's API tokens. *)
+type token_op = List_tokens | Create_token | Revoke_token
+
+(** Whether [caller] may do [op] on [target]'s tokens (SPEC §1.2, §9.2);
+    a 403 naming who may, otherwise. *)
+val token_access : Server_state.t -> Principal.t -> token_op -> Handle.t -> unit

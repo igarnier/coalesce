@@ -1186,6 +1186,42 @@ let test_login_rate_limit () =
   (* Other handles are not affected. *)
   ignore (web_login ~sw ~server "ilias" "ilias's password")
 
+(* An agent's tokens, managed by its sponsor (r63bnzvn): listed and
+   revoked by it, besides the agent itself and server admins; nobody else,
+   and only the tokens of the principal in the path. *)
+let test_sponsor_tokens () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  let carol = h "carol" and frank = h "frank" and dave = h "dave" and erin = h "erin" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ()));
+  ignore (ok (C.add_principal admin ~handle:frank ~kind:Human ()));
+  ignore (ok (C.add_principal admin ~handle:dave ~kind:Agent ~sponsor:carol ()));
+  ignore (ok (C.add_principal admin ~handle:erin ~kind:Agent ~sponsor:ilias ()));
+  let client_of who = let _, tk = ok (C.create_token admin who ~name:"t" ()) in (client ~sw ~server tk, tk) in
+  let carol_c, _ = client_of carol and dave_c, _ = client_of dave and erin_c, _ = client_of erin in
+  ignore (client_of frank);
+  let ids who = List.map (fun (x : V1.Token_info.t) -> x.id) (ok (C.tokens admin who)) in
+  (* carol, dave's sponsor: lists and revokes dave's tokens. *)
+  let d1, d1_secret = ok (C.create_token admin dave ~name:"d1" ()) in
+  Alcotest.(check bool) "the sponsor lists them" true (List.exists (fun (x : V1.Token_info.t) -> x.id = d1) (ok (C.tokens carol_c dave)));
+  ok (C.revoke_token carol_c dave d1);
+  expect_api 401 (C.whoami (client ~sw ~server d1_secret));
+  (* Not another sponsor's agent, nor a human. *)
+  expect_api 403 (C.tokens carol_c erin);
+  expect_api 403 (C.revoke_token carol_c erin (List.hd (ids erin)));
+  expect_api 403 (C.tokens carol_c frank);
+  (* Only the tokens of the principal in the path: erin's id under dave's
+     path is not found, and erin's token still works. *)
+  expect_api 404 (C.revoke_token carol_c dave (List.hd (ids erin)));
+  ignore (ok (C.whoami erin_c));
+  (* An agent: its own tokens, not another agent's. *)
+  ignore (ok (C.tokens dave_c dave));
+  expect_api 403 (C.tokens dave_c erin);
+  expect_api 403 (C.revoke_token dave_c erin (List.hd (ids erin)));
+  (* A former sponsor: no longer. *)
+  ignore (ok (C.set_sponsor admin dave (Some ilias)));
+  expect_api 403 (C.tokens carol_c dave)
+
 (* The registry's integrity rules (Registry), one by one, without HTTP:
    each refused change leaves the registry as it was. *)
 let test_registry_rules () =
@@ -1273,6 +1309,7 @@ let () =
         [
           Alcotest.test_case "basics and auth" `Quick test_basics;
           Alcotest.test_case "the registry's integrity rules" `Quick test_registry_rules;
+          Alcotest.test_case "a sponsor manages its agent's tokens" `Quick test_sponsor_tokens;
           Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "questions" `Quick test_questions;

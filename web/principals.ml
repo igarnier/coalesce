@@ -115,7 +115,15 @@ let init ?(projects = []) ~me ~origin ~project () =
     fetch :: fetch_profiles :: List.map (fun (p, _) -> fetch_members p) projects )
 
 (* Who may manage [h]'s tokens: server admins, and [h] itself. *)
-let can_manage_tokens m h = m.me.server_admin || Handle.equal m.me.handle h
+(* Who may list and revoke a principal's tokens, and who may create them
+   (the server's rule, Auth.token_access; its 403 stays authoritative):
+   itself, a server admin, and for an agent its sponsor, who does not
+   create them yet. *)
+let sponsors m (p : V1.Principal.t) =
+  p.kind = V1.Principal.Agent && match p.sponsor with Some s -> Handle.equal s m.me.handle | None -> false
+
+let can_manage_tokens m (p : V1.Principal.t) = m.me.server_admin || Handle.equal m.me.handle p.handle || sponsors m p
+let can_create_tokens m h = m.me.server_admin || Handle.equal m.me.handle h
 
 (** The config file of a token: what `COALESCE_CONFIG` names. Without a
     project, a commented line says to set one: most commands, and the MCP
@@ -376,12 +384,14 @@ let tokens_box m h =
                      button ~cls:"link revoke" ~disabled:m.busy "Revoke" (Revoke (h, tk.id));
                    ])
                l));
-      Vdom.div
-        ~a:[ Vdom.class_ "buttons" ]
-        [
-          input ~cls:"token-name" ~label:"Name (optional)" ~placeholder:"laptop, sandbox host…" m.token_name Token_name;
-          button ~cls:"primary create-token" ~disabled:m.busy "Create a token" (Create_token h);
-        ];
+      (if can_create_tokens m h then
+         Vdom.div
+           ~a:[ Vdom.class_ "buttons" ]
+           [
+             input ~cls:"token-name" ~label:"Name (optional)" ~placeholder:"laptop, sandbox host…" m.token_name Token_name;
+             button ~cls:"primary create-token" ~disabled:m.busy "Create a token" (Create_token h);
+           ]
+       else Vdom.text "");
     ]
 
 (* A select of the profiles, [current] selected; "" is none. *)
@@ -515,7 +525,7 @@ let row m ~presence (p : V1.Principal.t) =
            profile_of m p;
            Vdom.text " ";
            presence_of presence p;
-           (if can_manage_tokens m p.handle then
+           (if can_manage_tokens m p then
               if shown then button ~cls:"link" "Hide tokens" Hide_tokens else button ~cls:"link show-tokens" "Tokens" (Show_tokens p.handle)
             else Vdom.text "");
            (if m.me.server_admin && not (Handle.equal p.handle m.me.handle) then

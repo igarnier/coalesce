@@ -95,3 +95,24 @@ let require_server_admin (caller : Principal.t) =
 let require_self_or_admin (caller : Principal.t) h =
   if not (caller.server_admin || Handle.equal caller.handle h) then fail (Api_error.forbidden "server admin")
 
+
+type token_op = List_tokens | Create_token | Revoke_token
+
+(* Who may manage [target]'s API tokens (SPEC §1.2, §9.2): one rule per
+   operation, read off one match. Listing and revoking: itself, a server
+   admin, or, for an agent, its sponsor. Creating: itself or a server
+   admin. *)
+let token_access t (caller : Principal.t) op target =
+  let self = Handle.equal caller.handle target in
+  let sponsor =
+    match Handle.Map.find_opt target t.registry.principals with
+    | Some { V1.Principal.kind = Agent; sponsor = Some s; _ } -> Handle.equal s caller.handle
+    | _ -> false
+  in
+  let allowed, who =
+    match op with
+    | List_tokens -> (self || caller.server_admin || sponsor, "itself, a server admin, or an agent's sponsor")
+    | Revoke_token -> (self || caller.server_admin || sponsor, "itself, a server admin, or an agent's sponsor")
+    | Create_token -> (self || caller.server_admin, "itself or a server admin")
+  in
+  if not allowed then fail (Api_error.forbidden who)

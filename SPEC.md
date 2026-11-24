@@ -918,8 +918,8 @@ page, served from the same origin (*Web UI* below):
 | `DELETE /api/v1/principals/{h}/lease` | `h` itself | `{holder}` | `{}` |
 | `POST /api/v1/principals` | server admin | `{handle, kind, display_name, sponsor}` | Principal |
 | `POST /api/v1/principals/{h}/tokens` | self or server admin | `{name, expires_at}` | `{id, token}`; the token is shown only here |
-| `GET /api/v1/principals/{h}/tokens` | self or server admin | | `[{id, name, created_at, expires_at}]` |
-| `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self or server admin | | `{}` |
+| `GET /api/v1/principals/{h}/tokens` | self, server admin, or the agent's sponsor | | `[{id, name, created_at, expires_at}]` |
+| `DELETE /api/v1/principals/{h}/tokens/{token_id}` | self, server admin, or the agent's sponsor | | `{}`; only a token of `{h}`'s (else `404`) |
 | `PUT /api/v1/principals/{h}/password` | self or server admin | `{password, current_password}` | `{}` (*Web sessions*) |
 
 Reads first pick up any commits pushed to the store since the last request

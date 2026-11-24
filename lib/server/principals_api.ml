@@ -193,7 +193,7 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
           match Principal.to_json p with `Assoc l when extra <> [] -> json (`Assoc (l @ extra)) | j -> json j)
   | `GET, [ "principals"; h; "tokens" ] ->
       let h = parse_handle h in
-      require_self_or_admin caller h;
+      token_access t caller List_tokens h;
       json
         (J.list Token_info.to_json
            (List.filter_map
@@ -202,7 +202,7 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
               t.registry.tokens))
   | `POST, [ "principals"; h; "tokens" ] ->
       let h = parse_handle h in
-      require_self_or_admin caller h;
+      token_access t caller Create_token h;
       if not (Handle.Map.mem h t.registry.principals) then fail (Api_error.not_found "no such principal");
       let name, expires_at =
         decode_body req (fun j -> (J.default "name" J.get_string "" j, J.opt_field "expires_at" J.get_timestamp j))
@@ -212,7 +212,8 @@ let handle t (req : request) ~via (caller : Principal.t) rest =
   | `PUT, [ "principals"; h; "password" ] -> Web_session.set_password t req ~via caller (parse_handle h)
   | `DELETE, [ "principals"; h; "tokens"; tid ] ->
       let h = parse_handle h in
-      require_self_or_admin caller h;
+      token_access t caller Revoke_token h;
+      (* Only a token of [h]'s: the authorization is on [h]. *)
       if not (Registry.remove_token t.registry ~principal:h ~id:tid) then fail (Api_error.not_found "no such token");
       ok_empty ()
   | _ -> error_response (Api_error.not_found "no such endpoint")
