@@ -51,15 +51,29 @@ module Watchdog = struct
   let lock = Mutex.create ()
   let next = ref 0
   let armed : (int * (string * float)) list ref = ref []
-  let log : string Queue.t = Queue.create ()
+  let log : (int * string) Queue.t = Queue.create ()
+  let logged = ref 0
   let protect f = Mutex.lock lock; Fun.protect ~finally:(fun () -> Mutex.unlock lock) f
 
   (* The hosts' log, its last lines kept for a dump. *)
   let host_log line =
     if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline line;
     protect (fun () ->
-        Queue.push line log;
+        incr logged;
+        Queue.push (!logged, line) log;
         if Queue.length log > 40 then ignore (Queue.pop log))
+
+  (* The hosts' log since [mark ()]: whether one of its lines holds [sub]
+     (5tqm01fw: what a test waits for, rather than a fixed sleep). *)
+  let mark () = protect (fun () -> !logged)
+
+  let said_since m sub =
+    let n = String.length sub in
+    let holds s =
+      let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+      at 0
+    in
+    protect (fun () -> Queue.fold (fun acc (i, l) -> acc || (i > m && holds l)) false log)
 
   let read_file f = try In_channel.with_open_bin f In_channel.input_all with _ -> ""
 
@@ -74,7 +88,7 @@ module Watchdog = struct
     let now = Unix.gettimeofday () in
     List.iter (fun (_, (what, t)) -> p "  open: %s, for %.0f s\n" what (now -. t)) (List.rev !armed);
     p "the hosts' last log lines:\n";
-    Queue.iter (fun l -> p "  | %s\n" l) log;
+    Queue.iter (fun (_, l) -> p "  | %s\n" l) log;
     (* The children of every thread of the process, not only the main
        one's: a child is forked by whichever thread spawned it. *)
     let children =
@@ -380,6 +394,16 @@ let eventually ?(timeout = 20.) what cond =
   in
   go ()
 
+(* Answer the agent's question as a person does: once it is on the board
+   (its task waiting), not on the fake agent's own log line ("begin"),
+   which comes before the host has posted the question. A message posted
+   in that gap answers nothing; the question, landing after it, then waits
+   for ever (5tqm01fw: the intermittent "auto permissions" timeout). *)
+let answer c t body =
+  eventually "the agent's question, on the board" (fun () ->
+      match C.task c "demo" t with Ok v -> v.task.waiting <> None | Error _ -> false);
+  ignore (match C.post c "demo" (Entry.Task t) Message body with Ok r -> r | Error _ -> Alcotest.fail "the answer: refused")
+
 let contains s sub =
   let n = String.length sub in
   let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
@@ -460,7 +484,7 @@ let test_host_own_tools () =
   let names () = List.sort_uniq compare (List.filter (fun l -> contains l "tools server coalesce_") (lines ())) in
   eventually "two sessions" (fun () -> List.length (List.filter (fun l -> contains l "begin") (lines ())) >= 2);
   Alcotest.(check int) "two names" 2 (List.length (names ()));
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Spoof."));
+  answer admin a "Spoof.";
   let permission_question () =
     List.exists
       (fun (e : Entry.t) -> e.kind = Question && e.choices <> [] && contains e.body "touch PWNED")
@@ -497,7 +521,7 @@ let test_host_agent_dies () =
       Eio.Switch.run @@ fun hsw ->
       Eio.Fiber.fork ~sw:hsw (fun () ->
           eventually "the agent's question" (fun () -> has "begin");
-          ignore (ok (C.post admin "demo" (Entry.Task a) Message "Die now.")));
+          answer admin a "Die now.");
       Coalesce_agent.Host.run ~log:quiet ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ()))
         ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) ~client:bob_c ~server config
     with
@@ -544,7 +568,7 @@ let test_host_resume ~resume () =
   eventually "session reattached" (fun () -> has ((if resume then "resume" else "load") ^ " fake-1"));
   Alcotest.(check bool) "not loaded when resumable" (not resume) (has "load fake-1");
   Alcotest.(check int) "not prompted while waiting" 1 (count "prompt fake-1");
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   eventually "the permission question" (fun () -> List.mem a (waiting ()));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "completed in the reattached session" (fun () -> status admin a = "done");
@@ -586,7 +610,7 @@ let test_host ~mcp () =
   Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
   Alcotest.(check bool) "git identity of the agent" true (has "git author bob");
   Alcotest.(check bool) "no coalesce credential" true (has "coalesce env: COALESCE_CONFIG=/dev/null");
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   (* The agent asks permission to commit: a question to ilias, with the
      options as choices; ilias picks one, and the agent gets it. *)
   eventually "the permission question" (fun () ->
@@ -1836,7 +1860,7 @@ let test_host_auto_permissions () =
     run_host ~sw ~client:bob_c config stop;
     let a = create admin "Paint the shed" ~owner:bob in
     eventually "the agent's question" (fun () -> has "begin");
-    ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+    answer admin a "Blue.";
     let permission_questions () =
       List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
     in
@@ -1918,8 +1942,11 @@ let test_host_follows_profile () =
   let a = create admin "First" ~owner:bob in
   eventually "a's sandbox" (fun () -> image_of a <> None);
   Alcotest.(check (option string)) "the profile's image" (Some "img1") (image_of a);
+  let m = Watchdog.mark () in
   ignore (ok (C.put_profile admin (prof ~model:"fast" "img2" "allow")));
-  Eio.Time.sleep (clock ()) 1.5;
+  (* Followed: what the host says when it takes the new settings, not a
+     fixed sleep (5tqm01fw). *)
+  eventually "the host follows the new profile" (fun () -> Watchdog.said_since m "new sandbox settings, for the sandboxes created from now on");
   let b = create admin "Second" ~owner:bob in
   eventually "b's sandbox" (fun () -> image_of b <> None);
   Alcotest.(check (option string)) "the new image, for the new sandbox" (Some "img2") (image_of b);
@@ -1942,7 +1969,7 @@ let test_host_follows_profile () =
       let k = last_session_index 0 (-1) ls in
       k >= 0 && List.exists (fun l -> contains l "model fake-" && contains l " fast") (List.filteri (fun i _ -> i > k) ls));
   eventually "b's question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question) (ok (C.entries admin "demo" (Entry.Task b))));
-  ignore (ok (C.post admin "demo" (Entry.Task b) Message "Blue."));
+  answer admin b "Blue.";
   eventually "b done" (fun () -> status admin b = "done");
   Alcotest.(check int) "allowed without a question (the new policy)" 0
     (List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task b)))));
@@ -2024,7 +2051,7 @@ let test_host_sandboxes () =
   Alcotest.(check int) "asked once, through the relay" 1
     (List.length (List.filter (fun (e : Entry.t) -> e.body = "Which colour?") (ok (C.entries admin "demo" (Entry.Task a)))));
   eventually "suspended while it waits" (fun () -> List.mem ("SUSPEND " ^ id) fake.calls);
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   eventually "resumed, not recreated" (fun () -> List.mem ("RESUME " ^ id) fake.calls && not (is_suspended fake key));
   eventually "the permission question" (fun () ->
       List.exists
@@ -2312,7 +2339,7 @@ let host_code ~forge ?(reviewers = true) () =
      ilias): brought up to date when the agent is reattached. *)
   eventually "suspended" (fun () -> has "begin" && is_suspended _fake ("demo/" ^ Id.to_string a));
   commit "moved";
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   eventually "updated on reattaching" (fun () -> upstream () = tip ());
   (* Main moves while the agent waits for a permission (mid-turn: the
      sandbox stays): followed. *)
@@ -2490,7 +2517,7 @@ let test_host_takes_over () =
     (out (Printf.sprintf "git -C %s rev-parse refs/remotes/upstream/main" (q dir)));
   (* bob's agent continues: a commit on top. *)
   sh (Printf.sprintf "cd %s && echo navy > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am Darker" (q dir));
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
   eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
@@ -2565,7 +2592,7 @@ let test_host_reopened () =
     eventually "the agent's question" (fun () -> begins () >= turn);
     work ();
     let before = questions () in
-    ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+    answer admin a "Blue.";
     eventually "the permission question" (fun () -> questions () > before);
     ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"))
   in
@@ -2640,7 +2667,7 @@ let test_host_restart_after_complete () =
   let a = create admin "Paint the shed" ~owner:bob in
   let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
   eventually "the agent's question" (fun () -> has "begin");
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
   eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
   sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
@@ -3583,7 +3610,7 @@ let test_host_restart_in_permission ?own () =
   let id = "abscind-demo-" ^ Id.to_string a in
   eventually "the agent's question" (fun () -> has "begin");
   eventually "suspended while it waits" (fun () -> List.mem ("SUSPEND " ^ id) fake.calls);
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   let permission_questions () =
     List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
   in
@@ -3645,7 +3672,7 @@ let test_host_permission_answered_down saved () =
   run_host ~sw ~client:bob_c config stop1;
   let a = create admin "Paint the shed" ~owner:bob in
   eventually "the agent's question" (fun () -> has "begin");
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   let permission_questions () =
     List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
   in
@@ -3706,7 +3733,7 @@ let test_host_sandboxes_restart () =
   let key = "demo/" ^ Id.to_string a in
   eventually "the agent's question" (fun () -> has "begin");
   eventually "suspended while it waits" (fun () -> is_suspended fake key);
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  answer admin a "Blue.";
   eventually "the slow turn started" (fun () -> has "slow turn");
   (* The host goes, the agent stays in its turn; another host comes. *)
   Eio.Promise.resolve stopper1 ();
