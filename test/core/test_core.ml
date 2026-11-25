@@ -544,6 +544,8 @@ let test_rights () =
   let st' = allowed "watch itself on ilias's" st (edit ~patch:(watch [ agent ]) "c") in
   ignore (allowed "and stop" st' (edit ~patch:(watch []) "c"));
   refused "add another as a watcher" st (edit ~patch:(watch [ agent; bob ]) "c");
+  refused "watch itself and set a label" st
+    (edit ~patch:{ (watch [ agent ]) with labels = Some (Task.String_set.singleton "mine") } "c");
   (* Moving: its own, to its own or the root; never into another's. *)
   refused "move ilias's" st (Op.Move { task = id "c"; parent = None });
   refused "move its own under ilias's" st (Op.Move { task = id "k"; parent = Some (id "p") });

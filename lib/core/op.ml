@@ -295,10 +295,10 @@ let may_change ctx st id = may_change_as ctx.kind ctx.actor st id
 
 (* An edit that only adds or removes its actor as a watcher: an agent may
    make it on any task (how it follows a prerequisite); it destroys
-   nothing. *)
+   nothing. "Only": the patch without its watchers is the empty one, which
+   a field added to [patch] later cannot escape. *)
 let self_watch ctx (t : Task.t) (p : patch) =
-  p.title = None && p.description = None && p.priority = None && p.labels = None && p.due = None && p.links = None
-  && p.acceptance = None && p.set_fields = [] && p.unset_fields = [] && p.reviewers = None
+  { p with watchers = None } = empty_patch
   &&
   match p.watchers with
   | Some w ->
