@@ -105,6 +105,7 @@ let seed ctx ~root id =
   match ctx.code () with
   | None -> ()
   | Some c -> (
+      let taken_over = ref false in
       let result =
         let ( let* ) = Result.bind in
         let* () = Code.fetch c in
@@ -115,24 +116,39 @@ let seed ctx ~root id =
         match Id.Map.find_opt root (ctx.views ()) with
         (* A review: the reviewed branch, checked out to read. *)
         | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v && Owed.pushed v ->
-            Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
+            Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id)
         (* A review of a round no host pushes (e576j2md): the branch if
            someone pushed it by hand (then review/<task>, the work), else
            only the base branch (no review/<task>: no code to read). Only
            the branch's absence from the (just fetched) mirror falls back:
            another error leaves it unseeded, tried again by the attach. *)
         | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v ->
-            if Result.is_ok (Code.tip ~branch c) then Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
+            let* pushed = Code.has_branch c branch in
+            if pushed then Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id)
             else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import
         (* An answer on someone's task: its pushed branch if it has one,
            else the base branch, checked out to read. *)
         | Some v when not (Handle.equal v.task.owner ctx.me) -> (
-            match Code.seed_review c ~upstream ~import ~branch ~start:("answer/" ^ id) with
+            match Code.seed_branch c ~upstream ~import ~branch ~start:("answer/" ^ id) with
             | Ok _ as r -> r
             | Error _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:("answer/" ^ id) ~import)
-        | _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(branch :> string) ~import
+        (* Its own work. A new sandbox starts on the task's branch as
+           pushed, if it was (d9v64j5b: work taken over from a previous
+           owner, a task reopened, a sandbox made again): from the base
+           branch, its export would be no fast-forward of it. The branch
+           is believed absent only from the mirror just fetched (above),
+           listed: any doubt leaves the sandbox unseeded, for the next
+           attach. *)
+        | _ -> (
+            let* pushed = if upstream = None then Code.has_branch c branch else Ok false in
+            if pushed then (
+              taken_over := true;
+              Code.seed_branch c ~upstream ~import ~branch ~start:(branch :> string))
+            else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(branch :> string) ~import)
       in
       match result with
+      | Ok `Created when !taken_over ->
+          ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s, its pushed work)" (Id.to_string root) (Id.to_string root))
       | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))
       | Ok `Updated -> ctx.log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) (Code.branch c))
       | Ok `Up_to_date -> ()

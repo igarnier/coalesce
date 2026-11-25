@@ -2432,6 +2432,70 @@ let host_code ~forge ?(reviewers = true) () =
   Eio.Promise.resolve stopper ()
   end
 
+(* Work already pushed, taken over (d9v64j5b): the task's branch is in the
+   repository (a previous owner's host pushed it; an owner change drops the
+   host's fields, so the new host knows only the branch). bob's host starts
+   its sandbox on that branch as pushed, the base branch beside it; bob's
+   agent commits on top, and its export is a fast-forward of the pushed
+   work, both commits in the repository. *)
+let test_host_takes_over () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let a = create admin "Paint the shed" ~owner:bob in
+  let branch = "coalesce/" ^ Id.to_string a in
+  (* The earlier owner's work, pushed. *)
+  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
+        git_c branch (q work) git_c git_c (q work) branch);
+  let earlier = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _ control ->
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
+  eventually "the agent's question" (fun () -> has "begin");
+  Alcotest.(check string) "on the task's branch" branch (out (Printf.sprintf "git -C %s symbolic-ref --short HEAD" (q dir)));
+  Alcotest.(check string) "as pushed" earlier (out (Printf.sprintf "git -C %s rev-parse HEAD" (q dir)));
+  Alcotest.(check string) "the base branch beside it"
+    (out (Printf.sprintf "git -C %s rev-parse main" (q origin)))
+    (out (Printf.sprintf "git -C %s rev-parse refs/remotes/upstream/main" (q dir)));
+  (* bob's agent continues: a commit on top. *)
+  sh (Printf.sprintf "cd %s && echo navy > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am Darker" (q dir));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+  let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
+  eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
+  eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
+  let now = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
+  Alcotest.(check bool) "moved" true (now <> earlier);
+  Alcotest.(check bool) "a fast-forward of the earlier work" true
+    (Sys.command (Printf.sprintf "git -C %s merge-base --is-ancestor %s %s" (q origin) earlier now) = 0);
+  Alcotest.(check string) "both commits, in order" "Darker\nPaint"
+    (out (Printf.sprintf "git -C %s log --format=%%s main..refs/heads/%s" (q origin) branch));
+  Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
+  Eio.Promise.resolve stopper ()
+
 (* The agent completes its task, and the host stops while the turn still
    runs (849eb0c): the next host finds that turn awaited, for a task no
    longer in progress (no session for it, nothing attaching), and must
@@ -3947,9 +4011,43 @@ let test_code_receive_refusals () =
   Alcotest.(check bool) "nothing pushed" false
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/aaaa0001 >/dev/null 2>&1" (q origin)) = 0);
   (* Its own branch only: pushed. *)
-  match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) (bundle "own" "main..coalesce/aaaa0001") with
+  let ref_ = Code.Task_branch.of_task (Id.of_string_exn "aaaa0001") in
+  (match Code.receive c ~ref_ (bundle "own" "main..coalesce/aaaa0001") with
   | Ok (_, n) -> Alcotest.(check int) "one commit over main" 1 n
-  | Error e -> Alcotest.fail e
+  | Error e -> Alcotest.fail e);
+  let pushed () =
+    let f = Filename.temp_file "tip" "" in
+    if Sys.command (Printf.sprintf "git -C %s rev-parse refs/heads/coalesce/aaaa0001 > %s 2>/dev/null" (q origin) (q f)) <> 0 then
+      Alcotest.fail "the repository has no branch";
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let first = pushed () in
+  (* Work on top of it: a fast-forward, pushed (d9v64j5b). *)
+  commit "more";
+  (match Code.receive c ~ref_ (bundle "more" "main..coalesce/aaaa0001") with
+  | Ok (_, n) -> Alcotest.(check int) "two commits over main" 2 n
+  | Error e -> Alcotest.fail e);
+  let second = pushed () in
+  Alcotest.(check bool) "moved forward" true (second <> first);
+  (* The pushed work rewritten (reset to main, another commit): refused,
+     saying why; the pushed branch kept, in the mirror and the repository. *)
+  sh (Printf.sprintf "cd %s && git reset -q --hard main" (q work));
+  commit "afresh";
+  (match Code.receive c ~ref_ (bundle "afresh" "main..coalesce/aaaa0001") with
+  | Ok _ -> Alcotest.fail "a rewrite pushed"
+  | Error e -> Alcotest.(check bool) ("refused: " ^ e) true (contains e "not a fast-forward" && contains e "pushed work is kept"));
+  Alcotest.(check string) "the repository's branch kept" second (pushed ());
+  Alcotest.(check (result string string)) "the mirror's kept" (Ok second) (Code.tip ~branch:ref_ c);
+  (* Whether the mirror has a branch, positively (d9v64j5b). *)
+  Alcotest.(check (result bool string)) "a branch there" (Ok true) (Code.has_branch c ref_);
+  Alcotest.(check (result bool string)) "a branch not there" (Ok false) (Code.has_branch c (Code.Task_branch.of_task (Id.of_string_exn "bbbb0002")));
+  (* The mirror broken (last: git can no longer read it): its branch is
+     not taken for absent. *)
+  let mirror = Filename.concat tmp "mirror.git" in
+  sh (Printf.sprintf "rm -rf %s/objects %s/refs && echo garbage > %s/HEAD" (q mirror) (q mirror) (q mirror));
+  match Code.has_branch c ref_ with
+  | Error _ -> ()
+  | Ok x -> Alcotest.failf "a broken mirror says %b" x
 
 (* The sandbox's reported tip of the base branch (dysr9des): its own word,
    so the agent's. Not an object id (an option such as --all, which would
@@ -4688,6 +4786,7 @@ let () =
           Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
+          Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
           Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);

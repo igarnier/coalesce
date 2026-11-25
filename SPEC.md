@@ -2003,7 +2003,12 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     any session starts there, it brings the sandbox's copy of the base
     branch up to date (abscind A3 import). It sends a complete bundle of
     the base branch to a sandbox without a repository, which then starts
-    on branch `coalesce/<root task>`. Otherwise it sends an incremental
+    on branch `coalesce/<root task>`: as pushed, if the repository has
+    that branch (work taken over from a previous owner, a task reopened, a
+    sandbox made again; d9v64j5b), the base branch beside it; else a new
+    one from the base branch. The branch is taken as absent only when the
+    mirror, fetched just before, lists its refs without it: when that
+    cannot be told, the sandbox waits for the next attach. Otherwise it sends an incremental
     bundle since the sandbox's `upstream/<base>`, or a complete one if the
     mirror does not have that commit.
   - **Following:** every 120 seconds the host fetches the mirror, and the
@@ -2031,7 +2036,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      gave), and its only head must be `refs/heads/coalesce/<task>`.
   3. It fetches the bundle into the mirror, its objects checked as they
      come (`fetch.fsckObjects`: a malformed one is refused), and pushes the
-     branch to the repository, neither forced. The commands on the bundle
+     branch to the repository, neither forced. What holds the agent
+     instructions' "never rewrite" is this: a bundle that is not a
+     fast-forward of the branch as already pushed (its own work, or a
+     previous owner's) is refused, the note saying so, and the pushed work
+     is kept. The commands on the bundle
      (verify, list its heads, the fetch from it) run without the
      operator's global and system git configuration: only those that talk
      to the repository (fetch from it, push) use the operator's git

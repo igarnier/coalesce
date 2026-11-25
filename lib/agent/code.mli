@@ -52,6 +52,10 @@ val fetch : t -> (unit, string) result
     when it has no such branch. *)
 val tip : ?branch:Task_branch.t -> t -> (string, string) result
 
+(** Whether the mirror has [branch]: [Ok false] only when its refs are
+    listed and that one is not among them; [Error] when git cannot tell. *)
+val has_branch : t -> Task_branch.t -> (bool, string) result
+
 (** A new file name where a bundle may be written (the caller removes it). *)
 val temp : t -> string
 
@@ -66,11 +70,12 @@ val seed :
   start:string ->
   ([ `Created | `Up_to_date | `Updated ], string) result
 
-(** A review sandbox's code (SPEC §10.4, Reviews): the reviewed branch
-    (e.g. coalesce/<task>), checked out as [start], and the base branch
-    beside it, to compare. Once, when the sandbox is new ([upstream] is
-    [None]); then nothing. *)
-val seed_review :
+(** A sandbox's code from a branch already pushed (e.g. coalesce/<task>),
+    checked out as [start], and the base branch beside it: for a review
+    (SPEC §10.4, Reviews; [start] review/<task>), an answer, or work taken
+    over (d9v64j5b; [start] the branch itself). Once, when the sandbox is
+    new ([upstream] is [None]); then nothing. *)
+val seed_branch :
   t ->
   import:(branch:string -> ?start:string -> string -> (unit, string) result) ->
   upstream:(string * string) list option ->
@@ -81,8 +86,9 @@ val seed_review :
 (** Take a bundle a sandbox exported for branch [ref_] (e.g.
     coalesce/<task>), and push it: [git bundle verify] in the mirror (its
     prerequisites, commits the host gave, must be there), its only head must
-    be refs/heads/[ref_], then a fetch into the mirror (not forced: the
-    agent never rewrites what it exported) and a push to the repository
+    be refs/heads/[ref_], then a fetch into the mirror, taken only as a
+    fast-forward of the branch already pushed (the agent never rewrites
+    what it exported: [Error] saying so), and a push to the repository
     (not forced either). The branch's new tip, and how many commits it has
     over the base branch. *)
 val receive : t -> ref_:Task_branch.t -> string -> (string * int, string) result

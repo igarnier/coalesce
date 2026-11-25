@@ -91,6 +91,15 @@ let tip ?branch t =
 
 let has t sha = Result.is_ok (git t [ "cat-file"; "-e"; "--end-of-options"; sha ^ "^{commit}" ])
 
+(* Whether the mirror has [branch], established positively: [Ok false]
+   only when git lists the mirror's refs and that one is not among them;
+   a mirror git cannot read is an [Error], never taken for its absence
+   (d9v64j5b: a branch there but not seen would be started afresh). *)
+let has_branch t (branch : Task_branch.t) =
+  let full = "refs/heads/" ^ (branch :> string) in
+  let* refs = git t [ "for-each-ref"; "--format=%(refname)"; "--end-of-options"; full ] in
+  Ok (List.mem full (List.map String.trim (String.split_on_char '\n' refs)))
+
 let temp t = Filename.temp_file ~temp_dir:t.tmp "coalesce-" ".bundle"
 
 (** A bundle of the base branch, complete, or since [since] when the
@@ -150,7 +159,7 @@ let seed ?(log = ignore) t ~(import : branch:string -> ?start:string -> string -
     (e.g. coalesce/<task>), checked out as [start], and the base branch
     beside it, to compare. Once, when the sandbox is new ([upstream] is
     [None]); then nothing. *)
-let seed_review t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~(branch : Task_branch.t) ~start =
+let seed_branch t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~(branch : Task_branch.t) ~start =
   let branch = (branch :> string) in
   match upstream with
   | Some _ -> Ok `Up_to_date
@@ -199,9 +208,32 @@ let receive t ~(ref_ : Task_branch.t) file =
   in
   (* Its objects checked as they come (fetch.fsckObjects): a malformed one
      never reaches the mirror, nor the forge. *)
+  (* Into a ref of the host's own first, so that the branch already
+     pushed is compared with it before it moves: a bundle that is not a
+     fast-forward of it (the agent rewrote work already pushed: its own,
+     or a previous owner's, d9v64j5b) is refused, saying so, and nothing
+     is lost. *)
+  let incoming = "refs/coalesce-incoming/" ^ (ref_ :> string) in
+  let drop () = ignore (git t [ "update-ref"; "-d"; "--end-of-options"; incoming ]) in
   let* _ =
     Result.map_error (fun e -> "fetching it: " ^ e)
-      (isolated t [ "-c"; "fetch.fsckObjects=true"; "fetch"; "--quiet"; "--end-of-options"; file; full ^ ":" ^ full ])
+      (isolated t [ "-c"; "fetch.fsckObjects=true"; "fetch"; "--quiet"; "--end-of-options"; file; "+" ^ full ^ ":" ^ incoming ])
+  in
+  let* () =
+    Fun.protect ~finally:drop @@ fun () ->
+    let* pushed = has_branch t ref_ in
+    let* old = if pushed then tip ~branch:ref_ t else Ok "" in
+    let* () =
+      if (not pushed) || Result.is_ok (git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; old; incoming ]) then Ok ()
+      else
+        Error
+          (Printf.sprintf
+             "not a fast-forward of %s as already pushed (%s): that work was rewritten. Nothing is pushed and the \
+              pushed work is kept; new commits go on top of it"
+             (ref_ :> string) (String.sub old 0 (min 12 (String.length old))))
+    in
+    (* Moved only from the tip just compared (or created). *)
+    Result.map ignore (git t [ "update-ref"; "--end-of-options"; full; incoming; old ])
   in
   let* _ = Result.map_error (fun e -> "pushing it: " ^ e) (git t [ "push"; "--quiet"; "--end-of-options"; "origin"; full ^ ":" ^ full ]) in
   let* sha = tip ~branch:ref_ t in
