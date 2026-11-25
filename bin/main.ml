@@ -1371,6 +1371,15 @@ let agent_cmds =
                ~doc:"Code repository: each session works in its own git worktree of it, on branch coalesce/TASK.")
        and+ worktrees =
          Arg.(value & opt (some string) None & info [ "worktrees" ] ~docv:"DIR" ~doc:"Where the worktrees go (default: REPO.worktrees).")
+       and+ git_timeout =
+         Arg.(
+           value
+           & opt (some float) None
+           & info [ "git-timeout" ] ~docv:"SECONDS"
+               ~doc:
+                 "The longest any git command of the project's mirror may run (default 3600: an hour), as a last \
+                  resort for a transfer that trickles for ever; a stalled one (nothing for 60 s) ends sooner, by \
+                  git's own low-speed limit and ssh's keep-alive (28c7mr40).")
        and+ permissions =
          Arg.(
            value
@@ -1478,7 +1487,7 @@ let agent_cmds =
        Sys.set_signal Sys.sigterm on_signal;
        Eio.Fiber.first (fun () -> Eio.Condition.await_no_mutex interrupted) @@ fun () ->
        Eio.Switch.run @@ fun hsw ->
-       Coalesce_agent.Host.run ~sw:hsw ~net:(Eio.Stdenv.net env) ~fs:(Eio.Stdenv.fs env) ~process_mgr:(Eio.Stdenv.process_mgr env)
+       Coalesce_agent.Host.run ?git_ceiling:git_timeout ~sw:hsw ~net:(Eio.Stdenv.net env) ~fs:(Eio.Stdenv.fs env) ~process_mgr:(Eio.Stdenv.process_mgr env)
          ~clock:(Eio.Stdenv.clock env) ~client ~server
          {
            project = p;

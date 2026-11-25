@@ -4230,6 +4230,61 @@ let test_code_receive_refusals () =
   | Error _ -> ()
   | Ok x -> Alcotest.failf "a broken mirror says %b" x
 
+(* A forge that never answers (28c7mr40): over git://, the command ends at
+   its ceiling; over http, at git's own low-speed limit (the mirror's
+   stall), well before it. Either way, git and its helpers are gone after
+   (each command in a process group of its own). *)
+let test_code_forge_stalls () =
+  Eio.Switch.run @@ fun sw ->
+  let env = env () in
+  let module Code = Coalesce_agent.Code in
+  let process_mgr = Eio.Stdenv.process_mgr env and net = Eio.Stdenv.net env and clock = clock () in
+  let silent () =
+    let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        let rec accept () =
+          let _flow, _ = Eio.Net.accept ~sw socket in
+          accept ()
+        in
+        accept ());
+    port
+  in
+  let left port =
+    (* Git or a helper still running for this port (the bracket: pgrep's
+       own shell, whose command line holds the pattern, does not match). *)
+    Sys.command (Printf.sprintf "pgrep -f '[1]27[.]0[.]0[.]1:%d' >/dev/null" port) = 0
+  in
+  let settled port =
+    let rec wait k = if not (left port) then true else if k = 0 then false else (Eio.Time.sleep clock 0.1; wait (k - 1)) in
+    wait 30
+  in
+  (* The ceiling (git:// has no low-speed limit). In a directory of its
+     own: dune's sandbox holds a broken .git, which git would read. *)
+  let port = silent () in
+  let here = Filename.temp_dir "coalesce-forge" "" in
+  let t0 = Eio.Time.now clock in
+  (match Code.process_runner ~ceiling:1. ~process_mgr ~isolated:true [ "-C"; here; "ls-remote"; Printf.sprintf "git://127.0.0.1:%d/r" port ] with
+  | Ok _ -> Alcotest.fail "a silent forge answered"
+  | Error e -> Alcotest.(check bool) ("past the ceiling: " ^ e) true (contains e "no end within 1 s, running command: git -C"));
+  Alcotest.(check bool) "at the ceiling, not later" true (Eio.Time.now clock -. t0 < 3.);
+  Alcotest.(check bool) "git gone after" true (settled port);
+  (* The stall, over http: a fetch through the mirror, 2 s of nothing. *)
+  let port = silent () in
+  let tmp = Filename.temp_dir "coalesce-forge" "" in
+  let git = Code.process_runner ~process_mgr ~isolated:false in
+  let c =
+    match Code.mirror ~stall:2. ~git ~dir:(Filename.concat tmp "mirror.git") ~url:(Printf.sprintf "http://127.0.0.1:%d/r.git" port) ~branch:"main" () with
+    | Ok c -> c
+    | Error e -> Alcotest.fail e
+  in
+  let t0 = Eio.Time.now clock in
+  (match Code.fetch c with
+  | Ok () -> Alcotest.fail "a silent forge fetched"
+  | Error e -> Alcotest.(check bool) ("by git's low-speed limit: " ^ e) true (contains e "too slow"));
+  Alcotest.(check bool) "a stalled transfer ends by git's own limit, well before the ceiling" true (Eio.Time.now clock -. t0 < 15.);
+  Alcotest.(check bool) "git and git-remote-http gone after" true (settled port)
+
 (* The sandbox's reported tip of the base branch (dysr9des): its own word,
    so the agent's. Not an object id (an option such as --all, which would
    put every branch of the mirror in the bundle it is sent; or anything
@@ -5097,7 +5152,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

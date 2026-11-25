@@ -17,6 +17,7 @@ type t = {
   lock : Eio.Mutex.t;
       (** one operation on the mirror at a time: a pruning fetch must not
           run between a receive's fetch and its push (84jyqfmf §6) *)
+  network : string list Lazy.t;  (** git's options for the commands that talk to the forge *)
 }
 
 (* A task's branch, coalesce/<task> (dysr9des): made from a task id only,
@@ -44,10 +45,31 @@ let ( let* ) = Result.bind
 let git t args = t.git ("-C" :: t.dir :: args)
 let isolated t args = t.isolated ("-C" :: t.dir :: args)
 
+(* A command that talks to the forge (fetch from origin, push): a stalled
+   transfer ends in about [stall] (28c7mr40), a slow one goes on. *)
+let forge t args = git t (Lazy.force t.network @ args)
+
+(* Git's own instruments for a stall: over http(s), a transfer below 1 KB/s
+   for [stall] is aborted (http.lowSpeedLimit/Time); over ssh, the
+   connection's keep-alive gives up after [stall] without an answer, unless
+   the operator chose the ssh command (GIT_SSH_COMMAND, GIT_SSH,
+   core.sshCommand), which is then left as it is. *)
+let network_options ~git ~dir ~stall =
+  let secs = string_of_int (max 1 (int_of_float stall)) in
+  let http = [ "-c"; "http.lowSpeedLimit=1000"; "-c"; "http.lowSpeedTime=" ^ secs ] in
+  let operator_ssh =
+    Sys.getenv_opt "GIT_SSH_COMMAND" <> None
+    || Sys.getenv_opt "GIT_SSH" <> None
+    || match git [ "-C"; dir; "config"; "--get"; "core.sshCommand" ] with Ok s -> String.trim s <> "" | Error _ -> false
+  in
+  if operator_ssh then http
+  else
+    let interval = max 1 (int_of_float stall / 4) in
+    http @ [ "-c"; Printf.sprintf "core.sshCommand=ssh -o ServerAliveInterval=%d -o ServerAliveCountMax=4" interval ]
+
 (** A process runner for git, with the environment as it is, or
     [isolated]: no global or system configuration. *)
-let process_runner ~process_mgr ~isolated args =
-  let out = Buffer.create 64 and err = Buffer.create 64 in
+let process_runner ?(ceiling = Coalesce_deadline.Deadline.git_ceiling) ~process_mgr ~isolated args =
   let env =
     if not isolated then None
     else
@@ -58,14 +80,20 @@ let process_runner ~process_mgr ~isolated args =
                  (fun kv -> not (String.starts_with ~prefix:"GIT_CONFIG_GLOBAL=" kv || String.starts_with ~prefix:"GIT_CONFIG_NOSYSTEM=" kv))
                  (Array.to_list (Unix.environment ())))))
   in
-  match Eio.Process.run process_mgr ?env ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink err) ("git" :: args) with
-  | () -> Ok (Buffer.contents out)
-  | exception e -> Error (Printexc.to_string e ^ "\n" ^ Buffer.contents err)
+  (* In a process group of its own (28c7mr40): cancelled, or past the
+     ceiling, git goes with its helpers (git-remote-https, ssh). *)
+  let command = String.concat " " ("git" :: args) in
+  match Coalesce_deadline.Deadline.within ceiling (fun () -> Process_group.run ~process_mgr ?env ("git" :: args)) with
+  | None -> Error (Printf.sprintf "no end within %.0f s, running command: %s" ceiling command)
+  | Some (`Exited 0, out, _) -> Ok out
+  | Some (`Exited n, _, err) -> Error (Printf.sprintf "exited (code %d), running command: %s\n%s" n command err)
+  | Some (`Signaled n, _, err) -> Error (Printf.sprintf "killed (signal %d), running command: %s\n%s" n command err)
 
 (** The mirror in [dir], created if needed, its remote set to [url]. *)
-let mirror ?isolated ~git ~dir ~url ~branch () =
+let mirror ?isolated ?(stall = Coalesce_deadline.Deadline.stall) ~git ~dir ~url ~branch () =
   let isolated = Option.value isolated ~default:git in
-  let t = { git; isolated; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create () } in
+  let network = lazy (network_options ~git ~dir ~stall) in
+  let t = { git; isolated; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create (); network } in
   let add () = Result.map ignore (git [ "-C"; dir; "remote"; "add"; "--end-of-options"; "origin"; url ]) in
   let* () =
     if not (Sys.file_exists dir) then
@@ -82,7 +110,7 @@ let mirror ?isolated ~git ~dir ~url ~branch () =
   Ok t
 
 (** Fetch every branch of the repository into the mirror (same names). *)
-let fetch t = locked t @@ fun () -> Result.map ignore (git t [ "fetch"; "--quiet"; "--prune"; "--end-of-options"; "origin"; "+refs/heads/*:refs/heads/*" ])
+let fetch t = locked t @@ fun () -> Result.map ignore (forge t [ "fetch"; "--quiet"; "--prune"; "--end-of-options"; "origin"; "+refs/heads/*:refs/heads/*" ])
 
 (** The tip of [branch] (default: the base branch) in the mirror. *)
 let tip ?branch t =
@@ -235,7 +263,7 @@ let receive t ~(ref_ : Task_branch.t) file =
     (* Moved only from the tip just compared (or created). *)
     Result.map ignore (git t [ "update-ref"; "--end-of-options"; full; incoming; old ])
   in
-  let* _ = Result.map_error (fun e -> "pushing it: " ^ e) (git t [ "push"; "--quiet"; "--end-of-options"; "origin"; full ^ ":" ^ full ]) in
+  let* _ = Result.map_error (fun e -> "pushing it: " ^ e) (forge t [ "push"; "--quiet"; "--end-of-options"; "origin"; full ^ ":" ^ full ]) in
   let* sha = tip ~branch:ref_ t in
   let* count = git t [ "rev-list"; "--count"; "--end-of-options"; "refs/heads/" ^ t.branch ^ ".." ^ full ] in
   Ok (sha, Option.value (int_of_string_opt (String.trim count)) ~default:0)

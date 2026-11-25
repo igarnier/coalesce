@@ -17,3 +17,11 @@ val long_poll_margin : float
     lease release): short, so that a stop is prompt whatever the server;
     what it releases lapses by itself if the request fails. *)
 val release_at_stop : float
+
+(** A transfer with no progress for this long is stalled (git's own
+    low-speed limit, ssh's keep-alive): 60 s. *)
+val stall : float
+
+(** A git command's whole run at most, as a last resort for a transfer
+    that trickles for ever (the operator's to change): an hour. *)
+val git_ceiling : float

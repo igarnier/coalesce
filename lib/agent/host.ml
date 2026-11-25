@@ -138,7 +138,7 @@ let rec forever log what f =
 let handle_guarded t (n : Notification.t) =
   Notify.guarded t.notify ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) n
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
      taken before anything else, renewed every third of its lifetime, and
@@ -280,8 +280,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       model;
       opening;
       sw;
-      git = Code.process_runner ~process_mgr ~isolated:false;
-      git_isolated = Code.process_runner ~process_mgr ~isolated:true;
+      git = Code.process_runner ?ceiling:git_ceiling ~process_mgr ~isolated:false;
+      git_isolated = Code.process_runner ?ceiling:git_ceiling ~process_mgr ~isolated:true;
       log;
     }
   in

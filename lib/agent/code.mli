@@ -27,6 +27,7 @@ end
     [dir]. *)
 val mirror :
   ?isolated:(string list -> (string, string) result) ->
+  ?stall:float ->
   git:(string list -> (string, string) result) ->
   dir:string ->
   url:string ->
@@ -35,9 +36,16 @@ val mirror :
   (t, string) result
 
 (** A git runner over [process_mgr]: the environment as it is, or
-    [isolated] (no global or system configuration). *)
+    [isolated] (no global or system configuration). Each command in a
+    process group of its own, so that a cancel ends its helpers too
+    (git-remote-https, ssh), and within [ceiling] (default an hour: a last
+    resort; a stalled transfer ends sooner, by the mirror's [stall]). *)
 val process_runner :
-  process_mgr:[> [> `Generic ] Eio.Process.mgr_ty ] Eio.Resource.t -> isolated:bool -> string list -> (string, string) result
+  ?ceiling:float ->
+  process_mgr:[> Eio_unix.Process.mgr_ty ] Eio.Resource.t ->
+  isolated:bool ->
+  string list ->
+  (string, string) result
 
 (** The repository's URL. *)
 val url : t -> string
