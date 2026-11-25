@@ -30,10 +30,6 @@ type config = {
           without it, it only reports them (xjqryv5a) *)
 }
 
-(** The task field showing the state of its sandbox (its owner's tasks
-    only). *)
-val field : string
-
 (** What the collector decides for one of this server's kept volumes:
     collected, for a reason (once it has held), or kept, and why. *)
 type verdict = Collect of reason | Keep of string

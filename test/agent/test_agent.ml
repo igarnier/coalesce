@@ -1251,7 +1251,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
 let sandbox_config =
   { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; model = None; interval = 30.; relay = false; collect_volumes = false }
 
-let field c id = Task.String_map.find_opt S.field (task c id).task.fields
+let field c id = Task.String_map.find_opt Coalesce_agent.Host_fields.Sandbox_state.key (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
 
 (* The sandbox of [key] is suspended (abscind's suspend, stop): its record

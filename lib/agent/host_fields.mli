@@ -17,6 +17,9 @@ open V1
 module Sandbox_state : sig
   type t = Running | Suspended | Refused | Conflict | Failed
 
+  (** The field's name. *)
+  val key : string
+
   val to_string : t -> string
   val get : Task_view.t -> t option
 
@@ -86,6 +89,9 @@ end
 (** [host.sandbox.problems]: the problems reported, by key, space-separated
     (keys hold no space). *)
 module Sandbox_problems : sig
+  (** The field's name. *)
+  val key : string
+
   val get : Task_view.t -> string list
 
   (** Set, or unset when empty. *)

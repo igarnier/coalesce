@@ -109,8 +109,8 @@ type t = {
   log : string -> unit;
 }
 
-(** The task field showing the state of its sandbox. *)
-let field = Task.Host.sandbox
+(* The task fields, by name (for log lines): Host_fields's. *)
+let field = Host_fields.Sandbox_state.key
 
 let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
   (* Only its own tasks: a task it reviews is someone else's. *)
@@ -136,10 +136,9 @@ let post t target kind body =
 
 (* ---------- Problems (SPEC §10.4) ---------- *)
 
-(** The task field listing the problems of its sandbox already reported
-    (their keys, space-separated), so that each is said once, across
-    restarts of the host. *)
-let problems_field = Task.Host.sandbox_problems
+(* The problems of its sandbox already reported, in their field (their
+   keys), so that each is said once, across restarts of the host. *)
+let problems_field = Host_fields.Sandbox_problems.key
 
 (** The kinds that stop the agent's work: reported to the sponsor, and
     again when they clear, by a message on the project log (an agent's
