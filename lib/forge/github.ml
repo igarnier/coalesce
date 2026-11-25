@@ -35,7 +35,20 @@ let headers ?etag c ~body =
      ]
     @ if body then [ ("content-type", "application/json") ] else [])
 
+(* GitHub's own text in an error, at most 1 KiB (pgp27de4): an error page
+   (HTML, up to 16 MiB) must not reach a note whole. Cut at a character's
+   start, said. *)
+let max_said = 1024
+
+let cut s =
+  let s = String.trim s in
+  if String.length s <= max_said then s
+  else
+    let rec start i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then start (i - 1) else i in
+    String.sub s 0 (start max_said) ^ " … (cut)"
+
 let message_of text =
+  cut @@
   match Yojson.Safe.from_string text with
   | `Assoc l -> (
       match List.assoc_opt "message" l with
@@ -76,7 +89,7 @@ let call c meth ?body path =
   | Some (resp, text) -> (
       let status = Http.Status.to_int (Http.Response.status resp) in
       let header k = Http.Header.get (Http.Response.headers resp) k in
-      let json () = try Ok (Yojson.Safe.from_string text) with _ -> Error (Other ("GitHub: not JSON: " ^ text)) in
+      let json () = try Ok (Yojson.Safe.from_string text) with _ -> Error (Other ("GitHub: not JSON: " ^ cut text)) in
       (* Rate limits: the primary one says when it resets; the secondary
          ones say how long to wait (Retry-After). *)
       let rate_limited () =
@@ -197,8 +210,11 @@ let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Co
     let path = repo ^ "/git/refs/heads/" ^ String.concat "/" (List.map enc (String.split_on_char '/' branch)) in
     match call c `DELETE path with
     | Ok _ -> Ok ()
-    (* Already gone (GitHub answers 422 "Reference does not exist"). *)
-    | Error (Not_found _ | Conflict _) -> Ok ()
+    (* Already gone: a 404, or GitHub's 422 "Reference does not exist".
+       Another refusal (a protected branch: 422 "Cannot delete…") is an
+       error, not done (pgp27de4). *)
+    | Error (Not_found _) -> Ok ()
+    | Error (Conflict m) when String.starts_with ~prefix:"Reference does not exist" m -> Ok ()
     | Error e -> Error e
   in
   let get_change n =

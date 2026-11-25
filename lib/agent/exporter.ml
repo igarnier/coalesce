@@ -118,10 +118,10 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
                   ctx.ws.log (Printf.sprintf "%s: pull request %s opened" id ch.url)
               | Error e ->
                   set_review ctx v `Failed;
-                  note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e)))
+                  note (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e))))
           | Error e ->
               set_review ctx v `Failed;
-              note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e))))
+              note (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e)))))
 
 let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let id = Id.to_string v.task.id in

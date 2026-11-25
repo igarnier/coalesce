@@ -64,7 +64,26 @@ let changes () =
   Alcotest.(check (list string)) "deleted" [ "coalesce/t1" ] fake.deleted;
   ok (forge.delete_branch "coalesce/t1");
   Alcotest.(check bool) "the branch's slash kept in the path" true
-    (List.mem "DELETE /repos/o/r/git/refs/heads/coalesce/t1" fake.calls)
+    (List.mem "DELETE /repos/o/r/git/refs/heads/coalesce/t1" fake.calls);
+  (* A protected branch's refusal is an error, not "already gone"
+     (pgp27de4). *)
+  fake.protected <- [ "coalesce/kept" ];
+  (match forge.delete_branch "coalesce/kept" with
+  | Error (Forge.Conflict m) -> Alcotest.(check bool) ("refused: " ^ m) true (String.length m > 0)
+  | Ok () -> Alcotest.fail "a protected branch: taken as deleted"
+  | Error e -> Alcotest.fail (Forge.error_to_string e));
+  (* An error page (HTML, 100 KiB): its text at most 1 KiB, said as cut. *)
+  fake.error_page <- true;
+  (match forge.whoami () with
+  | Ok _ -> Alcotest.fail "an error page: accepted"
+  | Error e ->
+      let m = Forge.error_to_string e in
+      Alcotest.(check bool) (Printf.sprintf "cut (%d bytes)" (String.length m)) true (String.length m < 1200 && String.ends_with ~suffix:"(cut)" m));
+  fake.error_page <- false;
+  (* What the host quotes from GitHub: every line in a blockquote; a code
+     span that a backtick in it cannot close. *)
+  Alcotest.(check string) "quoted" "> one\n> **two**" (Forge.quoted "one\n**two**");
+  Alcotest.(check string) "a code span" "`a b c`" (Forge.code_span "a`\nb c`")
 
 (* What was said on a change: reviews with their line comments, comments,
    oldest first; asked again, unchanged answers come back as 304s. *)

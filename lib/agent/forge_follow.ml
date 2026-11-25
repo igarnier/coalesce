@@ -21,24 +21,27 @@ let contains s sub =
   let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
   at 0
 
+let quoted = Coalesce_forge.Forge.quoted
+let code = Coalesce_forge.Forge.code_span
+
 let render (e : Coalesce_forge.Forge.event) =
   let module F = Coalesce_forge.Forge in
   let lines l =
     String.concat ""
       (List.map
          (fun (c : F.line_comment) ->
-           Printf.sprintf "\n- `%s%s`: %s" c.path (match c.line with Some n -> ":" ^ string_of_int n | None -> "") c.body)
+           Printf.sprintf "\n- %s, its comment:\n\n%s\n" (code (c.path ^ match c.line with Some n -> ":" ^ string_of_int n | None -> "")) (quoted c.body))
          l)
   in
   match e with
   | Review r ->
-      Printf.sprintf "**Review** by %s: %s%s%s" r.author (F.verdict_to_string r.verdict)
-        (if r.body = "" then "" else "\n\n" ^ r.body)
+      Printf.sprintf "**Review** by %s: %s%s%s" (code r.author) (F.verdict_to_string r.verdict)
+        (if r.body = "" then "" else "\n\nIts words:\n\n" ^ quoted r.body)
         (if r.comments = [] then "" else "\n" ^ lines r.comments)
   | Comment c ->
-      Printf.sprintf "**Comment** by %s%s:\n\n%s" c.author
-        (match c.at with Some l -> Printf.sprintf " on `%s%s`" l.path (match l.line with Some n -> ":" ^ string_of_int n | None -> "") | None -> "")
-        c.body
+      Printf.sprintf "**Comment** by %s%s:\n\n%s" (code c.author)
+        (match c.at with Some l -> " on " ^ code (l.path ^ match l.line with Some n -> ":" ^ string_of_int n | None -> "") | None -> "")
+        (quoted c.body)
 
 let actionable (e : Coalesce_forge.Forge.event) =
   match e with Review { verdict = Changes_requested | Commented; _ } | Comment _ -> true | Review _ -> false
@@ -111,7 +114,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   in
   if not own_branch then
     refuse Wrong_branch
-      (Printf.sprintf "the pull request in the field `pr` is for branch %s, not this task's coalesce/%s" ch.branch ids)
+      (Printf.sprintf "the pull request in the field `pr` is for branch %s, not this task's coalesce/%s" (code ch.branch) ids)
   else
   match ch.state with
   (* Approved before this round's work was pushed: wait for the push. *)
@@ -139,7 +142,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
              round of review. *)
           if not (said (Conflict v.task.round)) then begin
             mark (Conflict v.task.round);
-            note (Printf.sprintf "**Cannot merge** %s: %s. Back to its agent." ch.url why);
+            note (Printf.sprintf "**Cannot merge** %s. Back to its agent. GitHub said:\n\n%s" ch.url (quoted why));
             ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
             (* The forge's words (its reason) are outside text: framed. *)
             ctx.feedback v

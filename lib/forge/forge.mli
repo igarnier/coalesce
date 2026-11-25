@@ -66,3 +66,13 @@ val error_to_string : error -> string
 (** The repository ([owner/name]) of a URL on [host] (https, ssh, or
     scp-like), if it is one. *)
 val repository_of_url : host:string -> string -> string option
+
+(** Text from the forge (a review's body, a comment, a refusal's reason),
+    written by anyone with access to the repository, for a note the agent
+    host posts as itself: every line in a blockquote, at most 16 KiB
+    (pgp27de4). The caller introduces it as whose words. *)
+val quoted : string -> string
+
+(** A one-line value from the forge (a branch, a path, a login) inside the
+    host's own sentence: a code span it cannot close. *)
+val code_span : string -> string

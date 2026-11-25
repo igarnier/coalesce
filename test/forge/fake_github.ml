@@ -21,6 +21,8 @@ type t = {
   mutable calls : string list;  (** "METHOD path", latest first *)
   mutable merges : (int * Yojson.Safe.t) list;  (** each merge's request body *)
   mutable deleted : string list;  (** branches deleted *)
+  mutable protected : string list;  (** branches GitHub refuses to delete *)
+  mutable error_page : bool;  (** answer every request with a large HTML page (a 502) *)
   mutable mergeable : bool;
   mutable rate_limited : bool;  (** answer 403 with a spent rate limit *)
   mutable reviews : (int * Yojson.Safe.t) list;  (** pull number, review (GitHub's JSON) *)
@@ -180,7 +182,8 @@ let handle t meth path query (body : Yojson.Safe.t) =
           (200, Some (`Assoc [ ("merged", `Bool true); ("sha", `String "squashed"); ("message", `String "Pull Request successfully merged") ])))
   | `DELETE, "repos" :: _ :: _ :: "git" :: "refs" :: "heads" :: branch ->
       let b = String.concat "/" branch in
-      if List.mem b t.deleted then error 422 "Reference does not exist"
+      if List.mem b t.protected then error 422 "Cannot delete this protected branch"
+      else if List.mem b t.deleted then error 422 "Reference does not exist"
       else (
         t.deleted <- b :: t.deleted;
         (204, None))
@@ -199,6 +202,8 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
       calls = [];
       merges = [];
       deleted = [];
+      protected = [];
+      error_page = false;
       mergeable = true;
       rate_limited = false;
       reviews = [];
@@ -219,6 +224,13 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
     let text = try Eio.Buf_read.(parse_exn take_all) body ~max_size:1_000_000 with _ -> "" in
     let json = try Yojson.Safe.from_string text with _ -> `Null in
     let headers = Http.Request.headers req in
+    if t.error_page then
+      `Response
+        (Cohttp_eio.Server.respond_string ~status:(Http.Status.of_int 502)
+           ~headers:(Http.Header.of_list [ ("content-type", "text/html") ])
+           ~body:("<html><body>" ^ String.make (100 * 1024) 'x' ^ "</body></html>")
+           ())
+    else
     let status, j, extra =
       if Http.Header.get headers "authorization" <> Some ("Bearer " ^ token) then
         let s, j = error 401 "Bad credentials" in
