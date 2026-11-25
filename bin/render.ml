@@ -74,9 +74,9 @@ let show (v : Task_view.t) =
   List.iter (fun (lk : Task.link) -> p (String.concat "" [ "link "; Task.link_rel_to_string lk.rel ]) (i lk.target)) t.links;
   Task.String_map.iter (fun k x -> out (pad 14 (i k ^ l ":") ^ l " " ^ i x ^ nl)) t.fields;
   p "created" (ts t.created_at ^ l " by " ^ handle t.created_by);
-  Option.iter (fun (c : Task.closure) -> p "closed" (ts c.at ^ l " by " ^ handle c.by)) t.closed;
-  Option.iter (fun r -> p "close reason" (i r)) t.close_reason;
-  if not (Id.Set.is_empty t.forced_over) then p "forced over" (ids (Id.Set.elements t.forced_over));
+  Option.iter (fun (c : Task.closure) -> p "closed" (ts c.at ^ l " by " ^ handle c.by)) (Task.closed t);
+  Option.iter (fun r -> p "close reason" (i r)) (Task.close_reason t);
+  if not (Id.Set.is_empty (Task.forced_over t)) then p "forced over" (ids (Id.Set.elements (Task.forced_over t)));
   Option.iter
     (fun (w : Task.waiting) ->
       p "waiting on"

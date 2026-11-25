@@ -48,8 +48,8 @@ let task_changes ~before (t : Task.t) =
          | Some m -> Some m
          | None -> List.find_map (fun (l : Task.link) -> too_long "a link's target" max_link l.target) t.links
        else None);
-      (if changed (fun (x : Task.t) -> x.close_reason) (Option.equal String.equal) then
-         Option.bind t.close_reason (too_long "the reason" max_body)
+      (if changed Task.close_reason (Option.equal String.equal) then
+         Option.bind (Task.close_reason t) (too_long "the reason" max_body)
        else None);
       (if changed (fun (x : Task.t) -> x.depends_on) Id.Set.equal then
          too_many "dependencies" max_dependencies (Id.Set.cardinal t.depends_on)

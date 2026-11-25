@@ -216,7 +216,7 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
                 (fun acc a -> if Id.Set.mem a newly_cancelled then Handle.Set.union acc (interested after a) else acc)
                 Handle.Set.empty (State.ancestors after id)
             in
-            emit (Task_cancelled { task = id; via = t.cancelled_via }) (Handle.Set.diff (interested after id) covered));
+            emit (Task_cancelled { task = id; via = Task.cancelled_via t }) (Handle.Set.diff (interested after id) covered));
       (* Edits of the fields that describe the work. *)
       (match old_task with
       | Some o -> (

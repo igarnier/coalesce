@@ -199,8 +199,8 @@ let test_complete () =
   | e -> Alcotest.failf "wrong error: %a" Op.pp_error e);
   let st = apply st (Op.Complete { task = id "b"; force = true; reason = Some "urgent" }) in
   let b = State.get st (id "b") in
-  Alcotest.(check bool) "forced_over" true (Id.Set.equal b.forced_over (Id.Set.singleton (id "a")));
-  Alcotest.(check bool) "closed" true (Option.is_some b.closed);
+  Alcotest.(check bool) "forced_over" true (Id.Set.equal (Task.forced_over b) (Id.Set.singleton (id "a")));
+  Alcotest.(check bool) "closed" true (Option.is_some (Task.closed b));
   (* Internal tasks cannot be completed directly. *)
   let st = build [ create "p"; create ~parent:"p" "c" ] in
   ignore (expect_error st (Op.Complete { task = id "p"; force = false; reason = None }))
@@ -329,8 +329,8 @@ let test_review_rules () =
   let done_ = apply st (review "d") in
   check_status done_ "d" Done;
   let d = State.get done_ (id "d") in
-  Alcotest.(check bool) "forced over p" true (Id.Set.mem (id "p") d.forced_over);
-  Alcotest.(check (option string)) "its reason" (Some "urgent") d.close_reason;
+  Alcotest.(check bool) "forced over p" true (Id.Set.mem (id "p") (Task.forced_over d));
+  Alcotest.(check (option string)) "its reason" (Some "urgent") (Task.close_reason d);
   assert_valid done_;
   (* With a pull request: approved, then completed by its owner without
      force (after the merge). *)
@@ -339,18 +339,18 @@ let test_review_rules () =
   check_status st2 "d" In_review;
   let merged = apply ~actor:agent st2 (complete "d") in
   check_status merged "d" Done;
-  Alcotest.(check (option string)) "still its reason" (Some "urgent") (State.get merged (id "d")).close_reason;
+  Alcotest.(check (option string)) "still its reason" (Some "urgent") (Task.close_reason (State.get merged (id "d")));
   assert_valid merged;
   (* Withdrawing ends the round, force and all. *)
   let w = apply ~actor:agent st (Op.Start (id "d")) in
-  Alcotest.(check bool) "force gone" true (Id.Set.is_empty (State.get w (id "d")).forced_over);
+  Alcotest.(check bool) "force gone" true (Id.Set.is_empty (Task.forced_over (State.get w (id "d"))));
   assert_valid w;
   (* So does a request for changes (the verdict kept). *)
   let st3 = build [ create "q"; create ~owner:agent ~deps:[ "q" ] "e"; reviewers "e" [ ilias ] ] in
   let st3 = apply ~actor:agent st3 (complete ~force:true ~reason:"urgent" "e") in
   let back = apply st3 (review ~approve:false "e") in
   let e = State.get back (id "e") in
-  Alcotest.(check bool) "changes: force gone" true (Id.Set.is_empty e.forced_over && e.close_reason = None);
+  Alcotest.(check bool) "changes: force gone" true (Id.Set.is_empty (Task.forced_over e) && Task.close_reason e = None);
   Alcotest.(check int) "the verdict kept" 1 (List.length e.verdicts);
   (* An owner change settles the review: its only reviewer made owner, it
      has none left, back in progress. *)
@@ -488,7 +488,7 @@ let test_cancel_subtree () =
   check_status st "c" Cancelled;
   check_status st "q" Cancelled;
   Alcotest.(check (option string)) "cancelled_via" (Some "p0000000")
-    (Option.map Id.to_string (State.get st (id "c")).cancelled_via);
+    (Option.map Id.to_string (Task.cancelled_via (State.get st (id "c"))));
   check_eff st "p" Cancelled;
   (* Terminal: no reopen below, no new children. *)
   ignore (expect_error st (Op.Reopen { task = id "a"; reason = "x" }));

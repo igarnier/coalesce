@@ -78,7 +78,7 @@ Body right after the delimiter.
   Alcotest.(check int) "deps" 2 (Id.Set.cardinal t.depends_on);
   Alcotest.(check string) "timestamp normalized" "2026-11-11T15:37:00Z" (Timestamp.to_string t.created_at);
   Alcotest.(check (option string)) "due" (Some "2026-12-01") (Option.map Date.to_string t.due);
-  Alcotest.(check bool) "closed" true (Option.is_some t.closed);
+  Alcotest.(check bool) "closed" true (Option.is_some (Task.closed t));
   Alcotest.(check int) "links" 1 (List.length t.links);
   Alcotest.(check (option string)) "quoted field key" (Some "x") (Task.String_map.find_opt "a.b" t.fields);
   Alcotest.(check string) "body" "Body right after the delimiter." t.description;

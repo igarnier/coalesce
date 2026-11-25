@@ -1004,17 +1004,17 @@ let details ?(offline = Handle.Set.empty) project (v : V1.Task_view.t) =
          opt "Due" (fun d -> txt (Date.to_string d)) t.due;
          (if v.leaf then [] else [ ("Stored status", txt (Task.status_to_string t.status)) ]);
          [ ("Created", txt (Common.time t.created_at ^ " by " ^ Handle.to_string t.created_by)) ];
-         opt "Closed" (fun (c : Task.closure) -> txt (Common.time c.at ^ " by " ^ Handle.to_string c.by)) t.closed;
-         opt "Reason" txt t.close_reason;
-         opt "Cancelled via" (fun i -> Common.link (Common.task_href project i) [ txt (Id.to_string i) ]) t.cancelled_via;
-         (if Id.Set.is_empty t.forced_over then []
+         opt "Closed" (fun (c : Task.closure) -> txt (Common.time c.at ^ " by " ^ Handle.to_string c.by)) (Task.closed t);
+         opt "Reason" txt (Task.close_reason t);
+         opt "Cancelled via" (fun i -> Common.link (Common.task_href project i) [ txt (Id.to_string i) ]) (Task.cancelled_via t);
+         (if Id.Set.is_empty (Task.forced_over t) then []
           else
             [
               ( "Forced over",
                 Dom.elt "span"
                   (List.concat_map
                      (fun i -> [ Dom.text " "; Common.link ~cls:"id-ref" (Common.task_href project i) [ txt (Id.to_string i) ] ])
-                     (Id.Set.elements t.forced_over)) );
+                     (Id.Set.elements (Task.forced_over t))) );
             ]);
          (if Handle.Set.is_empty t.watchers then []
           else [ ("Watchers", txt (String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.watchers)))) ]);

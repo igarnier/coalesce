@@ -119,6 +119,25 @@ val make :
     copied to a task one of them owns). *)
 val effective_reviewers : t -> Handle.Set.t
 
+(** {2 Its closed state}
+
+    Read through these, not the record's fields (fn442ta6): the fields
+    become a typed status, and these keep their meaning. *)
+
+(** When and by whom it was closed: done or cancelled (I7). *)
+val closed : t -> closure option
+
+(** A forced completion's reason (done, or in review submitted forced),
+    or a cancellation's. *)
+val close_reason : t -> string option
+
+(** The ancestor whose cancellation cascaded to it (I10). *)
+val cancelled_via : t -> Id.t option
+
+(** The prerequisites a forced completion went past (done, or in review
+    submitted forced); empty otherwise. *)
+val forced_over : t -> Id.Set.t
+
 (** Every reviewer approves in the current round. *)
 val approved : t -> bool
 
