@@ -20,6 +20,9 @@ type kind =
   | Asked of { task : Id.t; author : Handle.t }
       (** a question on [task] waits on the recipient, who neither follows
           the task nor was mentioned (e.g. routed to the project's admins) *)
+  | Review_task_changed of { task : Id.t; fields : string list }
+      (** what [task]'s reviewers review against changed: its description
+          or acceptance (qcx8sb59) *)
   | Review_requested of { task : Id.t; round : int }
       (** Your review of [task] is asked, round [round]: it was submitted
           (all its reviewers), or you were added as its reviewer while it is
@@ -45,6 +48,7 @@ module Name : sig
     | Message_posted
     | Mentioned
     | Asked
+    | Review_task_changed
     | Review_requested
 
   val all : t list

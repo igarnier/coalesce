@@ -302,7 +302,7 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
         | Known Owner_changed -> List.assoc_opt "owner" n.fields = Some (Handle.to_string me)
         | Known
             ( Prereq_cancelled | Prereq_reopened | Task_done | Task_cancelled | Task_edited | Replied | Closed
-            | Message_posted | Mentioned | Asked | Review_requested )
+            | Message_posted | Mentioned | Asked | Review_task_changed | Review_requested )
         | Unknown _ ->
             false
       in

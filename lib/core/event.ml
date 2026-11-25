@@ -20,6 +20,9 @@ type kind =
   | Asked of { task : Id.t; author : Handle.t }
       (** a question on [task] waits on the recipient, who neither follows
           the task nor was mentioned (e.g. routed to the project's admins) *)
+  | Review_task_changed of { task : Id.t; fields : string list }
+      (** what [task]'s reviewers review against changed: its description
+          or acceptance (qcx8sb59) *)
   | Review_requested of { task : Id.t; round : int }
       (** [task] was submitted for review, round [round]. Verdicts come with a
           message (the review route posts it), which tells the owner. *)
@@ -43,9 +46,10 @@ module Name = struct
     | Message_posted
     | Mentioned
     | Asked
+    | Review_task_changed
     | Review_requested
 
-  let all = [ Prereq_done; Prereq_cancelled; Prereq_reopened; Task_ready; Task_done; Task_cancelled; Task_edited; Replied; Closed; Owner_changed; Message_posted; Mentioned; Asked; Review_requested ]
+  let all = [ Prereq_done; Prereq_cancelled; Prereq_reopened; Task_ready; Task_done; Task_cancelled; Task_edited; Replied; Closed; Owner_changed; Message_posted; Mentioned; Asked; Review_task_changed; Review_requested ]
 
   let to_string = function
     | Prereq_done -> "prereq_done"
@@ -61,6 +65,7 @@ module Name = struct
     | Message_posted -> "message_posted"
     | Mentioned -> "mentioned"
     | Asked -> "asked"
+    | Review_task_changed -> "review_task_changed"
     | Review_requested -> "review_requested"
 
   let of_string s = List.find_opt (fun n -> to_string n = s) all
@@ -80,6 +85,7 @@ let name_of_kind : kind -> Name.t = function
   | Message_posted _ -> Message_posted
   | Mentioned _ -> Mentioned
   | Asked _ -> Asked
+  | Review_task_changed _ -> Review_task_changed
   | Review_requested _ -> Review_requested
 
 let kind_name k = Name.to_string (name_of_kind k)
@@ -114,6 +120,8 @@ let pp_kind ppf k =
   | Mentioned { target; author } -> f "%a: %a mentioned you" pp_target target Handle.pp author
   | Asked { task; author } -> f "%a: %a asked you a question" Id.pp task Handle.pp author
   | Review_requested { task; round } -> f "%a: your review is requested (round %d)" Id.pp task round
+  | Review_task_changed { task; fields } ->
+      f "%a: what you review it against changed (%s)" Id.pp task (String.concat ", " fields)
 
 let pp ppf e =
   Format.fprintf ppf "%a -> %a" pp_kind e.kind
@@ -214,6 +222,15 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
       | Some o -> (
           match edited_fields o t with [] -> () | fields -> emit (Task_edited { task = id; fields }) (interested after id))
       | None -> ());
+      (* What its reviewers review against (qcx8sb59, Ilias's yes): its
+         description or acceptance changed while in review, or once a
+         round has been submitted. The actor rule drops the editor. *)
+      (match old_task with
+      | Some o when t.status = Task.In_review || t.round > 0 -> (
+          match List.filter (fun f -> f = "description" || f = "acceptance") (edited_fields o t) with
+          | [] -> ()
+          | fields -> emit (Review_task_changed { task = id; fields }) (Task.effective_reviewers t))
+      | _ -> ());
       (* The open question (SPEC §5.1): its asker hears when the turn comes
          back (replied) and when someone else closes it (closed, with the
          choice picked, read from the entry that closed it). What the asker

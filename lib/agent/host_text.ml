@@ -79,12 +79,13 @@ let describe ~latest_entry (n : Notification.t) =
                 Shown.framed e.body;
               ]
         | None -> Shown.empty)
-    | Known Task_edited, Some task, _ -> Shown.concat Shown.empty [ Shown.literal "\n\nRe-read it with the context tool (task "; Shown.inline task; Shown.literal ")." ]
+    | Known (Task_edited | Review_task_changed), Some task, _ ->
+        Shown.concat Shown.empty [ Shown.literal "\n\nRe-read it with the context tool (task "; Shown.inline task; Shown.literal ")." ]
     (* Every kind named (rgt4g15b): the message alone for these, and for
        the above without their task or author. *)
     | ( Known
           ( Message_posted | Mentioned | Replied | Closed | Asked | Task_edited | Prereq_done | Prereq_cancelled
-          | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_requested ),
+          | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_task_changed | Review_requested ),
         _,
         _ )
     | Unknown _, _, _ ->

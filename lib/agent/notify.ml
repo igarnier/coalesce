@@ -80,7 +80,7 @@ let handle t (n : Notification.t) =
    | Known (Replied | Closed), Some id -> Delivery.note_answer t.delivery n id
    | ( Known
          ( Replied | Closed | Message_posted | Mentioned | Asked | Task_edited | Prereq_done | Prereq_cancelled
-         | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_requested ),
+         | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_task_changed | Review_requested ),
        _ ) ->
        ()
    (* A newer server's kind: said once; decide tells it to a session with

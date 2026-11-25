@@ -52,6 +52,9 @@ let decide f =
   | Known (Replied | Closed), Some _ when f.awaiting_permission -> Answer_permission
   | Known Message_posted, Some _ when f.author <> None && f.answered -> Ack_answered
   | Known Review_requested, Some _ -> Start_review
+  (* What it reviews against changed: told to a review session on it; a
+     later one reads the task afresh. *)
+  | Known Review_task_changed, Some _ -> if Lazy.force f.session_for then Tell else Ack
   | Known Owner_changed, Some _ when f.owner = Some f.me -> if f.has_session then Ack else Start_if_ready
   | Known Owner_changed, Some id ->
       if f.has_session then

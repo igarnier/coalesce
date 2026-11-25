@@ -742,6 +742,35 @@ let recipients_of kind evs =
   |> List.sort compare
 
 (* task_done, task_cancelled, task_edited (SPEC §6.2). *)
+(* What its reviewers review against (qcx8sb59): a change of a reviewed
+   task's description or acceptance, in review or once a round was
+   submitted, tells its reviewers (not the editor); its title does not;
+   before any round, nobody. *)
+let test_events_review_changed () =
+  (* a (agent-1), reviewed by bob and ilias. *)
+  let st = build [ create ~owner:agent "a" ] in
+  let st = apply st (Op.Edit { task = id "a"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list [ bob; ilias ]) } }) in
+  let edit ?(title = None) ?(description = None) ?(acceptance = None) () =
+    Op.Edit { task = id "a"; patch = { Op.empty_patch with title; description; acceptance } }
+  in
+  let _, evs = step st (edit ~description:(Some "Before any round.") ()) in
+  Alcotest.(check (list string)) "before any round: nobody" [] (recipients_of "review_task_changed" evs);
+  let st = apply ~actor:agent st (Op.Complete { task = id "a"; force = false; reason = None }) in
+  let _, evs = step st (edit ~description:(Some "In review.") ()) in
+  Alcotest.(check (list string)) "in review: its reviewers but the editor" [ "bob" ] (recipients_of "review_task_changed" evs);
+  let _, evs = step st (edit ~acceptance:(Some (Some "Tests pass.")) ()) in
+  Alcotest.(check (list string)) "its acceptance too" [ "bob" ] (recipients_of "review_task_changed" evs);
+  let _, evs = step st (edit ~title:(Some "Renamed") ()) in
+  Alcotest.(check (list string)) "its title: nobody" [] (recipients_of "review_task_changed" evs);
+  (* The same text again (but for normalized blanks) is no change. *)
+  let st = apply st (edit ~description:(Some "In review.") ()) in
+  let _, evs = step st (edit ~description:(Some "In review.  \n") ()) in
+  Alcotest.(check (list string)) "the same text again: nobody" [] (recipients_of "review_task_changed" evs);
+  (* Changes requested (back in progress, its round submitted): still. *)
+  let st = apply ~actor:bob st (Op.Review { task = id "a"; approve = false }) in
+  let _, evs = step ~actor:agent st (edit ~description:(Some "After changes requested.") ()) in
+  Alcotest.(check (list string)) "after a round: its reviewers" [ "bob"; "ilias" ] (recipients_of "review_task_changed" evs)
+
 let test_events_close_edit () =
   (* p (bob) > x (agent-1), y (agent-1) > z (bob). *)
   let st =
@@ -1145,6 +1174,7 @@ let () =
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
           Alcotest.test_case "internal transitions" `Quick test_events_internal;
           Alcotest.test_case "close and edit" `Quick test_events_close_edit;
+          Alcotest.test_case "what reviewers review against" `Quick test_events_review_changed;
           Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "mentions" `Quick test_mentions;
           Alcotest.test_case "untrusted text, shown" `Quick test_shown;

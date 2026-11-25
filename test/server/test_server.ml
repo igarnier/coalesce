@@ -643,7 +643,7 @@ let test_notification_kinds () =
       let k = V1.Notification.Known n in
       Alcotest.(check bool) (Event.Name.to_string n) true (V1.Notification.kind_of_string (V1.Notification.kind_to_string k) = k))
     Event.Name.all;
-  Alcotest.(check int) "fourteen" 14 (List.length Event.Name.all);
+  Alcotest.(check int) "fifteen (review_task_changed, qcx8sb59)" 15 (List.length Event.Name.all);
   let j =
     Yojson.Safe.from_string
       {|{"id":"c-0","project":"demo","revision":"c","at":"2026-11-24T10:00:00Z","kind":"newer_kind","message":"m"}|}
