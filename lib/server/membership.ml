@@ -32,7 +32,7 @@ let can_leave t (p : Registry.project) store ?reassign_to h =
   | [], _ -> ()
   | ids, None -> fail (store_error (Store.Holds_tasks (h, ids)))
   | _, Some k ->
-      if Handle.equal k h || not (Registry.is_member t.registry p k) then
+      if not (Registry.may_take_tasks t.registry p ~leaving:h k) then
         fail
           (Api_error.bad_request ~field:"reassign_to"
              (Printf.sprintf "%s cannot take %s's tasks in %s: not a member there, other than the one leaving"

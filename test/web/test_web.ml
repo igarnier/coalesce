@@ -1351,6 +1351,38 @@ let test_token_unkept () =
   let h = sign_in ~token_kept:true in
   Alcotest.(check int) "storage: nothing said" 0 (count (html h) "token-unkept")
 
+(* Who may take a leaving member's open tasks (frpf4jfv): one rule,
+   V1.Member.may_take_tasks, read by the server (Registry.may_take_tasks,
+   Membership.can_leave) and by the Principals tab's offer. Every
+   combination of role, disabled and leaving, against SPEC's statement (a
+   member or admin, not disabled, not the one leaving), for the rule and
+   for the offer built on it. *)
+let test_may_take_tasks () =
+  let dec f s = match J.decode f s with Ok x -> x | Error e -> failwith e in
+  let leaving = Handle.of_string_exn "leaver" in
+  List.iter
+    (fun role ->
+      List.iter
+        (fun disabled ->
+          List.iter
+            (fun is_leaving ->
+              let k = if is_leaving then leaving else Handle.of_string_exn "kay" in
+              let expected = (role = V1.Role.Member || role = V1.Role.Admin) && (not disabled) && not is_leaving in
+              let what = Printf.sprintf "%s, %s, %s" (V1.Role.to_string role) (if disabled then "disabled" else "enabled") (if is_leaving then "leaving" else "staying") in
+              Alcotest.(check bool) ("the rule: " ^ what) expected (V1.Member.may_take_tasks ~leaving k ~role ~disabled);
+              let me = dec V1.Principal.of_json {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":true}|} in
+              let pr, _ = Principals.init ~me ~origin:"http://x" ~project:None () in
+              let principal =
+                dec V1.Principal.of_json
+                  (Printf.sprintf {|{"handle":"%s","kind":"human","display_name":"K","disabled":%b,"server_admin":false}|} (Handle.to_string k) disabled)
+              in
+              let pr, _ = Principals.update pr (Principals.Got_principals (Ok [ me; principal ])) in
+              let pr, _ = Principals.update pr (Principals.Got_members ("demo", Ok [ { V1.Member.handle = k; role } ])) in
+              Alcotest.(check bool) ("the offer: " ^ what) expected (List.exists (Handle.equal k) (Principals.eligible pr "demo" leaving)))
+            [ false; true ])
+        [ false; true ])
+    [ V1.Role.Viewer; V1.Role.Member; V1.Role.Admin ]
+
 let test_live_reconnect () =
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in
   settle h;
@@ -2080,6 +2112,7 @@ let () =
           Alcotest.test_case "live: a hello naming a new project" `Quick test_live_hello_unknown;
           Alcotest.test_case "live: the inbox's race" `Quick test_live_inbox_race;
           Alcotest.test_case "a token the browser will not keep" `Quick test_token_unkept;
+          Alcotest.test_case "who may take a leaver's tasks: one rule" `Quick test_may_take_tasks;
         ] );
       ( "task page, more",
         [

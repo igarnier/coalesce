@@ -887,6 +887,8 @@ module Member = struct
 
   let to_json m = J.obj J.[ "handle" @: handle m.handle; "role" @: Role.to_json m.role ]
   let of_json j = { handle = J.req "handle" J.get_handle j; role = J.req "role" Role.of_json j }
+  let works ~role ~disabled = (not disabled) && Role.at_least role ~required:Role.Member
+  let may_take_tasks ~leaving h ~role ~disabled = (not (Handle.equal h leaving)) && works ~role ~disabled
 end
 
 module Project_info = struct

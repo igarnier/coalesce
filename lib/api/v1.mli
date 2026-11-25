@@ -327,6 +327,16 @@ module Member : sig
 
   val to_json : t -> J.t
   val of_json : J.t -> t
+
+  (** Whether a principal works on the project's tasks: a member or an
+      admin, not disabled (SPEC §2). The server's rule (Registry.is_member)
+      and the web's, one function (frpf4jfv). *)
+  val works : role:Role.t -> disabled:bool -> bool
+
+  (** Whether [handle] may take the open tasks of [leaving] when it leaves
+      the project or becomes a viewer: one who {!works} there, other than
+      the one leaving (Membership.can_leave, and the web's offer). *)
+  val may_take_tasks : leaving:Handle.t -> Handle.t -> role:Role.t -> disabled:bool -> bool
 end
 
 module Project_info : sig

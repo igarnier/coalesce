@@ -189,9 +189,9 @@ let update_membership ?reassign_to m (p, h, role) =
         ((if role = "remove" then Api.remove_member ?reassign_to p h else Api.set_role ?reassign_to p h role), done_);
     ] )
 
-(* Who may take [h]'s open tasks in [p] when it leaves: the server's rule
-   (Membership.can_leave), a member or admin of [p], not disabled, not [h]
-   itself (frpf4jfv). *)
+(* Who may take [h]'s open tasks in [p] when it leaves: the server's own
+   rule (V1.Member.may_take_tasks, which Membership.can_leave reads too),
+   over each member's role and whether it is disabled (frpf4jfv). *)
 let eligible m p h =
   let disabled k =
     match m.principals with
@@ -202,9 +202,7 @@ let eligible m p h =
   | Some members ->
       List.filter_map
         (fun (x : V1.Member.t) ->
-          match x.role with
-          | (V1.Role.Member | V1.Role.Admin) when (not (Handle.equal x.handle h)) && not (disabled x.handle) -> Some x.handle
-          | _ -> None)
+          if V1.Member.may_take_tasks ~leaving:h x.handle ~role:x.role ~disabled:(disabled x.handle) then Some x.handle else None)
         members
   | None -> []
 

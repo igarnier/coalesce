@@ -93,6 +93,11 @@ val role : t -> Principal.t -> project -> Role.t option
     and review (§1.3). *)
 val is_member : t -> project -> Handle.t -> bool
 
+(** Whether [k] may take [leaving]'s open tasks in the project, when it
+    leaves or becomes a viewer: V1.Member.may_take_tasks, over [k]'s role
+    and whether it is disabled. The rule the web's offer reads. *)
+val may_take_tasks : t -> project -> leaving:Handle.t -> Handle.t -> bool
+
 (** {1 Who answers (SPEC §5.1)} *)
 
 (** An agent's sponsor, if it is an agent and has one. *)

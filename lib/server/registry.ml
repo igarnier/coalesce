@@ -191,12 +191,17 @@ let role _r (principal : Principal.t) (p : project) =
     role [Member] or [Admin], not disabled. The one definition for owning,
     watching, reviewing, answering questions and being notified; a server
     admin who has not joined the project is not a member. *)
+(* V1.Member.works: the rule the web's offers read too (frpf4jfv). *)
 let is_member r (p : project) h =
-  match Handle.Map.find_opt h r.principals with
-  | Some { disabled = false; _ } -> (
-      match Handle.Map.find_opt h p.members with
-      | Some role -> Role.at_least role ~required:Role.Member
-      | None -> false)
+  match (Handle.Map.find_opt h r.principals, Handle.Map.find_opt h p.members) with
+  | Some (pr : Principal.t), Some role -> Member.works ~role ~disabled:pr.disabled
+  | _ -> false
+
+(* V1.Member.may_take_tasks: whether [k] may take [leaving]'s open tasks in
+   [p], the rule the web's offer reads (frpf4jfv). *)
+let may_take_tasks r (p : project) ~leaving k =
+  match (Handle.Map.find_opt k r.principals, Handle.Map.find_opt k p.members) with
+  | Some (pr : Principal.t), Some role -> Member.may_take_tasks ~leaving k ~role ~disabled:pr.disabled
   | _ -> false
 
 let find_principal r h = Handle.Map.find_opt h r.principals
