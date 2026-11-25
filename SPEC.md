@@ -1207,6 +1207,7 @@ rename it over the old one.
 ### 10.1 CLI (`coalesce`)
 - There is one binary. `coalesce serve` runs the server; `coalesce admin …` runs local administration directly on the data directory.
 - Every other command talks to a server over HTTP. Configuration comes from flags, or from `COALESCE_SERVER`, `COALESCE_TOKEN` and `COALESCE_PROJECT`, or from a config file.
+- A token is given with `--token-file FILE`, or `--token-file -` to read it from standard input. From a terminal, the read doesn't echo, and one line on stderr says the token is being read: that is not a question asked (see below). The content, less one final newline, is the token. `--token TOKEN` still works but prints a warning, since a token in a process's arguments is visible to other local users and kept in the shell's history. Giving both is a usage error. Nothing the CLI prints shows a token, except `token create`, which prints the new one once.
 - The config file (`COALESCE_CONFIG`, else `$XDG_CONFIG_HOME/coalesce/config.toml`) is TOML with `server`, `token` and `project`. `coalesce login` writes it private and whole: a new file of mode 600, renamed over the old one, through a link to its target.
 - **Never interactive.**
   - The CLI never asks a question.
@@ -1242,7 +1243,7 @@ Commands. Options such as `--project`, `--server`, `--token` and `--json`
 follow the subcommand. A log `TARGET` is a task id or prefix, or the word
 `project`, which can never be an id because ids contain no `o`.
 ```
-coalesce login --server URL --token TOKEN [--project P]   # check and save to the config file
+coalesce login --server URL --token-file FILE [--project P]   # check and save to the config file
 coalesce whoami
 coalesce project ls | create ID --name NAME | show | set (--repository URL [--branch B] | --no-repository)
 coalesce member ls | set HANDLE ROLE | rm HANDLE

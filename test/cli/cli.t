@@ -63,13 +63,42 @@ Login
 
 A wrong token is an authentication error, and nothing is saved.
 
-  $ run coalesce login --server $URL --token nope
+  $ echo nope > nope.token
+  $ run coalesce login --server $URL --token-file nope.token
   coalesce: invalid or expired token
   [6]
   $ test -e config.toml || echo "no config"
   no config
 
-  $ run coalesce login --server $URL --token $(cat alice.token)
+A token is read from a file, or from standard input with `-`, so that it
+is in no process's arguments nor the shell's history (f9zafw5z). Nothing
+printed shows it: not a login, not a usage error, not the server's
+refusal.
+
+  $ run coalesce login --server $URL --token-file - < alice.token
+  logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
+  $ run coalesce whoami --token-file alice.token --token "$(cat alice.token)"
+  coalesce: --token-file: give either --token or --token-file, not both
+  [2]
+  $ coalesce whoami --token-file alice.token --token "$(cat alice.token)" 2>&1 | grep -c "$(cat alice.token)"
+  0
+  [1]
+  $ : > empty.token
+  $ run coalesce whoami --token-file empty.token
+  coalesce: --token-file: no token in empty.token
+  [2]
+  $ run coalesce whoami --token-file missing.token
+  coalesce: --token-file: missing.token: No such file or directory
+  [2]
+  $ echo wrong-secret > wrong.token
+  $ coalesce whoami --token-file wrong.token 2>&1 | grep -c wrong-secret
+  0
+  [1]
+  $ coalesce login --server $URL --token-file alice.token 2>&1 | grep -c "$(cat alice.token)"
+  0
+  [1]
+
+  $ run coalesce login --server $URL --token-file alice.token
   logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
   $ coalesce whoami
   alice (human, server admin) Alice
@@ -82,9 +111,12 @@ A wrong token is an authentication error, and nothing is saved.
     "server_admin": true
   }
 
-A token given on the command line overrides the saved one.
+A token given on the command line overrides the saved one. `--token`
+still works, with a warning (it is visible to other local users and in
+the shell's history).
 
   $ run coalesce whoami --token bogus
+  coalesce: warning: a token on the command line is visible to other local users and kept in your shell's history; use --token-file or COALESCE_TOKEN
   coalesce: invalid or expired token
   [6]
 
@@ -121,7 +153,7 @@ Common options may precede the subcommand.
   demo (Demo project), your role: admin
   $ coalesce --json project ls
   [ { "id": "demo", "name": "Demo project", "role": "admin" } ]
-  $ run coalesce login --server $URL --token $(cat alice.token) --project demo
+  $ run coalesce login --server $URL --token-file alice.token --project demo
   logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
 
 The config file is TOML that reads back, whatever its values hold
@@ -131,7 +163,7 @@ written private (mode 600) and whole (a new file renamed over the old,
 none left behind), through a link to its target.
 
   $ odd="$URL/#q\"b\\s-é-$(printf '\001')"
-  $ COALESCE_CONFIG="$PWD/odd.toml" coalesce login --server "$odd" --token $(cat alice.token) > /dev/null
+  $ COALESCE_CONFIG="$PWD/odd.toml" coalesce login --server "$odd" --token-file alice.token > /dev/null
   $ COALESCE_CONFIG="$PWD/odd.toml" coalesce whoami
   alice (human, server admin) Alice
   $ grep '^server' odd.toml | norm
@@ -142,7 +174,7 @@ none left behind), through a link to its target.
   0
   [1]
   $ ln -s odd.toml linked.toml
-  $ COALESCE_CONFIG="$PWD/linked.toml" coalesce login --server $URL --token $(cat alice.token) > /dev/null
+  $ COALESCE_CONFIG="$PWD/linked.toml" coalesce login --server $URL --token-file alice.token > /dev/null
   $ test -L linked.toml && grep -c '^server = "http://127.0.0.1' odd.toml
   1
 
@@ -150,7 +182,7 @@ A failed save (here the config's path is a directory that is not empty, so
 the rename fails) leaves no temporary file, which would hold the token.
 
   $ mkdir -p cfgdir/inside
-  $ COALESCE_CONFIG="$PWD/cfgdir" coalesce login --server $URL --token $(cat alice.token) > /dev/null 2>&1
+  $ COALESCE_CONFIG="$PWD/cfgdir" coalesce login --server $URL --token-file alice.token > /dev/null 2>&1
   [125]
   $ ls | grep -c '^config.*tmp$'
   0
@@ -355,7 +387,7 @@ A second principal, bob, member of the project.
   $ coalesce principal add bob --kind agent --name Bob --sponsor alice
   added bob
   $ coalesce member set bob member
-  $ BOB=$(coalesce token create --for bob)
+  $ coalesce token create --for bob > bob.token
 
 Bob, an agent, cannot take the task alice has in progress: without
 --steal, as for anyone (conflict, exit code 4); with it, not as an agent
@@ -363,13 +395,13 @@ Bob, an agent, cannot take the task alice has in progress: without
 task nobody has started; permission, exit code 6). Nor can he create
 projects. Alice assigns it to him.
 
-  $ run coalesce task claim $C --token $BOB
+  $ run coalesce task claim $C --token-file bob.token
   coalesce: <C> is in progress and owned by alice; use steal to take it over
   [4]
-  $ run coalesce task claim $C --token $BOB --steal
+  $ run coalesce task claim $C --token-file bob.token --steal
   coalesce: <C> is not yours: an agent may claim only a task in a subtree it owns (ask its owner, or have it assigned to you)
   [6]
-  $ run coalesce project create other --name Other --token $BOB
+  $ run coalesce project create other --name Other --token-file bob.token
   coalesce: this requires the server admin role
   [6]
   $ run coalesce task assign $C bob
@@ -385,25 +417,25 @@ Questions open a discussion (SPEC §5.1). Bob asks his sponsor, alice;
 her follow-up question passes the turn back to him instead of answering;
 nobody else can ask meanwhile; a choice closes it.
 
-  $ coalesce post $C --kind question --choice Yes --choice No --body "Ship it?" --token $BOB > /dev/null
+  $ coalesce post $C --kind question --choice Yes --choice No --body "Ship it?" --token-file bob.token > /dev/null
   $ run coalesce waiting
   <C>  demo         question by bob        <time>  C
   $ coalesce post $C --kind question --body "Which build?" > /dev/null
   $ run coalesce waiting
-  $ run coalesce waiting --token $BOB
+  $ run coalesce waiting --token-file bob.token
   <C>  demo         question by bob        <time> (replied)  C
   $ coalesce principal add carol --kind human --name Carol > /dev/null
   $ coalesce member set carol member
-  $ CAROL=$(coalesce token create --for carol)
-  $ run coalesce post $C --kind question --body "@alice and mine?" --token $CAROL
+  $ coalesce token create --for carol > carol.token
+  $ run coalesce post $C --kind question --body "@alice and mine?" --token-file carol.token
   coalesce: a question by bob is open on this task: reply in it, or wait until it is closed
   [4]
-  $ run coalesce post $C --kind note --resolve --body "Settled." --token $CAROL
+  $ run coalesce post $C --kind note --resolve --body "Settled." --token-file carol.token
   coalesce: only the asker, those it waits on, or the task's owner can close its question
   [2]
-  $ coalesce post $C --kind message --body "The nightly one." --token $BOB > /dev/null
+  $ coalesce post $C --kind message --body "The nightly one." --token-file bob.token > /dev/null
   $ coalesce post $C --kind message --body "yes" > /dev/null
-  $ run coalesce waiting --token $BOB
+  $ run coalesce waiting --token-file bob.token
   $ coalesce task show $C | grep -c "waiting on"
   0
   [1]
@@ -411,19 +443,19 @@ nobody else can ask meanwhile; a choice closes it.
 The asker, those it waits on, or the task's owner close it otherwise.
 The asker hears whether a reply left it open or closed it.
 
-  $ coalesce post $C --kind question --body "Tag it too?" --token $BOB > /dev/null
+  $ coalesce post $C --kind question --body "Tag it too?" --token-file bob.token > /dev/null
   $ coalesce post $C --kind message --body "What tag?" > /dev/null
-  $ coalesce post $C --kind decision --resolve --body "No tag." --token $BOB > /dev/null
+  $ coalesce post $C --kind decision --resolve --body "No tag." --token-file bob.token > /dev/null
   $ coalesce task show $C | grep -c "waiting on"
   0
   [1]
-  $ coalesce inbox ack --all --token $BOB > /dev/null
-  $ coalesce post $C --kind question --choice Now --choice Later --body "Release now?" --token $BOB > /dev/null
+  $ coalesce inbox ack --all --token-file bob.token > /dev/null
+  $ coalesce post $C --kind question --choice Now --choice Later --body "Release now?" --token-file bob.token > /dev/null
   $ coalesce post $C --kind message --body "Which branch?" > /dev/null
-  $ coalesce inbox --token $BOB | grep -o 'alice replied.*'
+  $ coalesce inbox --token-file bob.token | grep -o 'alice replied.*'
   alice replied to your question (still open)
   $ coalesce post $C --kind message --resolve --body "Now for main, later for the rest." > /dev/null
-  $ coalesce inbox --token $BOB | grep -o 'alice closed.*'
+  $ coalesce inbox --token-file bob.token | grep -o 'alice closed.*'
   alice closed your question
   $ coalesce task show $C | grep -c "waiting on"
   0
@@ -433,7 +465,7 @@ A revoked token is rejected.
 
   $ TID=$(coalesce token ls --for bob --json | sed -n 's/.*"id": "\([^"]*\)".*/\1/p')
   $ coalesce token revoke --for bob $TID
-  $ run coalesce whoami --token $BOB
+  $ run coalesce whoami --token-file bob.token
   coalesce: invalid or expired token
   [6]
 
@@ -521,13 +553,13 @@ is started with --trust-profile-command.
   $ coalesce profile set local-dev --runtime local --command "$(printf 'npx my-agent\033[2J')" > /dev/null
   $ coalesce principal add dave --kind agent --name Dave --sponsor alice --profile local-dev > /dev/null
   $ coalesce member set dave member
-  $ DAVE=$(coalesce token create --for dave)
-  $ run coalesce agent host --token $DAVE
+  $ coalesce token create --for dave > dave.token
+  $ run coalesce agent host --token-file dave.token
   coalesce: the profile local-dev runs a local agent: give its command with --exec (what this machine runs is yours to say).
   The profile suggests this command, written by the server's admins: review it before using it.
     npx my-agent⟨U+001B⟩[2J
   [2]
-  $ run coalesce agent host --token $DAVE --exec true --trust-profile-command
+  $ run coalesce agent host --token-file dave.token --exec true --trust-profile-command
   coalesce: give --exec or --trust-profile-command, not both
   [2]
   $ run coalesce agent host --trust-profile-command
@@ -539,11 +571,11 @@ here, with how to repair one; --as-host, with the agent's token, writes as
 its host; from a human, the server refuses the mark.
 
   $ D=$(coalesce task new -t "Dave's" --description x --owner dave | cut -d' ' -f1)
-  $ run coalesce task edit $D --set host.export=0123456789abcdef --token $DAVE
+  $ run coalesce task edit $D --set host.export=0123456789abcdef --token-file dave.token
   coalesce: host.export: host. fields are the agent host's state (to repair one, with the agent's token: --as-host)
   [2]
-  $ run coalesce task edit $D --set host.export=0123456789abcdef --token $DAVE --as-host > /dev/null
-  $ coalesce task show $D --token $DAVE --json | grep -o '"export": *"[^"]*"'
+  $ run coalesce task edit $D --set host.export=0123456789abcdef --token-file dave.token --as-host > /dev/null
+  $ coalesce task show $D --token-file dave.token --json | grep -o '"export": *"[^"]*"'
   "export": "0123456789abcdef"
   $ run coalesce task edit $D --unset host.export --as-host
   coalesce: X-Coalesce-Via: host: only an agent principal has a host
@@ -552,7 +584,7 @@ its host; from a human, the server refuses the mark.
 The mark only on what it is for (67tkx5t5): --as-host without a host. key
 is refused before any request.
 
-  $ run coalesce task edit $D --set notes=x --token $DAVE --as-host
+  $ run coalesce task edit $D --set notes=x --token-file dave.token --as-host
   coalesce: --as-host is only to repair the host's own fields: set or unset a host. key with it
   [2]
 

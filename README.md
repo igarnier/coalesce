@@ -47,14 +47,20 @@ version on Linux.
 
 ```sh
 dune install                                          # puts coalesce in ./_opam/bin
-coalesce admin init --data ~/.local/share/coalesce --handle you --name "You"   # prints a token
+coalesce admin init --data ~/.local/share/coalesce --handle you --name "You" > you.token   # its token, in a file
+chmod 600 you.token
 coalesce serve --data ~/.local/share/coalesce --listen 127.0.0.1:7777
-coalesce login --server http://127.0.0.1:7777 --token TOKEN
+coalesce login --server http://127.0.0.1:7777 --token-file you.token
 coalesce project create myproject --name "My project"
-coalesce login --server http://127.0.0.1:7777 --token TOKEN --project myproject
+coalesce login --server http://127.0.0.1:7777 --token-file you.token --project myproject
 coalesce task new -t "First task" --description "What to do"
 coalesce ready
 ```
+
+A token is read from a file with `--token-file FILE`, or pasted on standard
+input with `--token-file -` (not echoed from a terminal): never give it with
+`--token`, where it is visible to other local users and kept in your shell's
+history. `login` saves it to the config file (mode 600).
 
 The web UI is at the server's URL: http://127.0.0.1:7777/. Sign in with your
 password, or paste an API token (e.g. one from `coalesce token create`).
@@ -131,7 +137,7 @@ agent's ready tasks in dependency order and runs the command with
 `COALESCE_TASK` set; the command is expected to complete the task:
 
 ```sh
-COALESCE_TOKEN=AGENT_TOKEN coalesce watch --exec 'claude -p "Work on coalesce task $COALESCE_TASK"'
+coalesce --token-file agent.token watch --exec 'claude -p "Work on coalesce task $COALESCE_TASK"'
 ```
 
 `--once` exits when nothing is left to do, `--jobs N` runs several tasks at

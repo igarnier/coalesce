@@ -106,22 +106,92 @@ let run f =
 
 (* ---------- Common options ---------- *)
 
-type common = { conf : Conf.t; json : bool }
+(* A token read from a file, or from standard input ("-"), so that it is
+   in no process's arguments nor the shell's history (f9zafw5z). From a
+   terminal, the echo is off while it is read, so that a pasted token is
+   not on the screen either (and on again after, an interrupt included);
+   one line on stderr says so. The content, less one final newline, is the
+   token. *)
+let read_token_file f =
+  let trim s =
+    let s = if String.ends_with ~suffix:"\n" s then String.sub s 0 (String.length s - 1) else s in
+    if String.ends_with ~suffix:"\r" s then String.sub s 0 (String.length s - 1) else s
+  in
+  let without_echo read =
+    let fd = Unix.stdin in
+    let saved = Unix.tcgetattr fd in
+    let restore () = try Unix.tcsetattr fd Unix.TCSANOW saved with Unix.Unix_error _ -> () in
+    let previous = Sys.signal Sys.sigint (Sys.Signal_handle (fun _ -> restore (); Stdlib.prerr_newline (); Stdlib.exit 130)) in
+    Unix.tcsetattr fd Unix.TCSANOW { saved with Unix.c_echo = false };
+    Fun.protect
+      ~finally:(fun () ->
+        restore ();
+        Sys.set_signal Sys.sigint previous;
+        Stdlib.prerr_newline ())
+      read
+  in
+  match
+    if f = "-" then
+      if Unix.isatty Unix.stdin then (
+        Stdlib.prerr_string "coalesce: reading the token from standard input (not shown): ";
+        Stdlib.flush Stdlib.stderr;
+        without_echo (fun () -> Option.value (In_channel.input_line Stdlib.stdin) ~default:""))
+      else In_channel.input_all Stdlib.stdin
+    else In_channel.with_open_bin f In_channel.input_all
+  with
+  | exception Sys_error m -> Error m
+  | s -> ( match trim s with "" -> Error ("no token in " ^ if f = "-" then "standard input" else f) | t -> Ok t)
+
+type common = { conf : Conf.t; json : bool; token_error : string option }
+
+(* Where a token is needed: a --token-file that gave none is a usage
+   error there (not while the options are parsed, which cmdliner would
+   report as an internal error). *)
+let need_token c = Option.iter (fun m -> usage "--token-file: %s" m) c.token_error
 
 let common =
   let docs = Manpage.s_common_options in
   let+ server =
     Arg.(value & opt (some string) None & info [ "server" ] ~docs ~docv:"URL" ~doc:"Server URL (or $(b,COALESCE_SERVER)).")
   and+ token =
-    Arg.(value & opt (some string) None & info [ "token" ] ~docs ~docv:"TOKEN" ~doc:"API token (or $(b,COALESCE_TOKEN)).")
+    Arg.(
+      value
+      & opt (some string) None
+      & info [ "token" ] ~docs ~docv:"TOKEN"
+          ~doc:
+            "API token. Prefer $(b,--token-file) or $(b,COALESCE_TOKEN): a token here is visible to other local users \
+             (in the process list) and kept in your shell's history.")
+  and+ token_file =
+    Arg.(
+      value
+      & opt (some string) None
+      & info [ "token-file" ] ~docs ~docv:"FILE"
+          ~doc:
+            "Read the API token from $(docv), or from standard input when $(docv) is $(b,-) (from a terminal, without \
+             echoing it): in no process's arguments nor your shell's history.")
   and+ project =
     Arg.(value & opt (some string) None & info [ "p"; "project" ] ~docs ~docv:"PROJECT" ~doc:"Project id (or $(b,COALESCE_PROJECT)).")
   and+ json =
     Arg.(value & flag & info [ "json" ] ~docs ~doc:"Print API v1 JSON representations (or $(b,COALESCE_OUTPUT=json)).")
   in
-  { conf = Conf.resolve ~server ~token ~project; json = json || Sys.getenv_opt "COALESCE_OUTPUT" = Some "json" }
+  let token, token_error =
+    match (token, token_file) with
+    | Some _, Some _ -> (None, Some "give either --token or --token-file, not both")
+    | Some t, None ->
+        eline
+          [
+            lit
+              "coalesce: warning: a token on the command line is visible to other local users and kept in your \
+               shell's history; use --token-file or COALESCE_TOKEN";
+          ];
+        (Some t, None)
+    | None, Some f -> ( match read_token_file f with Ok t -> (Some t, None) | Error m -> (None, Some m))
+    | None, None -> (None, None)
+  in
+  { conf = Conf.resolve ~server ~token ~project; json = json || Sys.getenv_opt "COALESCE_OUTPUT" = Some "json"; token_error }
 
 let with_client c f =
+  need_token c;
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let server =
@@ -222,7 +292,8 @@ let login =
   @@ let+ c = common in
      run @@ fun () ->
      let server = match c.conf.server with Some s -> s | None -> usage "--server is required" in
-     let token = match c.conf.token with Some t -> t | None -> usage "--token is required" in
+     need_token c;
+     let token = match c.conf.token with Some t -> t | None -> usage "--token-file (or --token) is required" in
      with_client c (fun client ->
          let versions = ok (C.versions client) in
          if not (List.mem V1.version versions) then die 1 "the server does not support API %s" V1.version;
@@ -1937,9 +2008,10 @@ let main =
    options given before the subcommand (`coalesce -p P task ls`) are moved to
    the end of the command line (before any `--`). *)
 let hoist_common argv =
-  let valued a = List.mem a [ "--server"; "--token"; "-p"; "--project" ] in
+  let valued a = List.mem a [ "--server"; "--token"; "--token-file"; "-p"; "--project" ] in
   let has_prefix p a = String.length a > String.length p && String.sub a 0 (String.length p) = p in
-  let attached a = has_prefix "--server=" a || has_prefix "--token=" a || has_prefix "--project=" a || has_prefix "-p" a && not (has_prefix "--" a) in
+  let attached a =
+    has_prefix "--server=" a || has_prefix "--token=" a || has_prefix "--token-file=" a || has_prefix "--project=" a || has_prefix "-p" a && not (has_prefix "--" a) in
   let n = Array.length argv in
   let rec lead i acc =
     if i >= n then (List.rev acc, i)
