@@ -121,12 +121,20 @@ let read_token_file f =
     let fd = Unix.stdin in
     let saved = Unix.tcgetattr fd in
     let restore () = try Unix.tcsetattr fd Unix.TCSANOW saved with Unix.Unix_error _ -> () in
-    let previous = Sys.signal Sys.sigint (Sys.Signal_handle (fun _ -> restore (); Stdlib.prerr_newline (); Stdlib.exit 130)) in
+    (* Every signal that ends the process restores the echo first: an
+       interrupt, and a kill, a closed terminal or a quit (128 + the
+       signal's number, as a shell reports it). *)
+    let ending = [ (Sys.sigint, 2); (Sys.sigterm, 15); (Sys.sighup, 1); (Sys.sigquit, 3) ] in
+    let previous =
+      List.map
+        (fun (s, n) -> (s, Sys.signal s (Sys.Signal_handle (fun _ -> restore (); Stdlib.prerr_newline (); Stdlib.exit (128 + n)))))
+        ending
+    in
     Unix.tcsetattr fd Unix.TCSANOW { saved with Unix.c_echo = false };
     Fun.protect
       ~finally:(fun () ->
         restore ();
-        Sys.set_signal Sys.sigint previous;
+        List.iter (fun (s, h) -> Sys.set_signal s h) previous;
         Stdlib.prerr_newline ())
       read
   in
