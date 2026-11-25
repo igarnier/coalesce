@@ -75,6 +75,4 @@ let random_bytes n =
 let hex s = String.concat "" (List.map (fun c -> Printf.sprintf "%02x" (Char.code c)) (List.of_seq (String.to_seq s)))
 
 (** Random identifier over the task-id alphabet. *)
-let random_id n =
-  let alphabet = "0123456789abcdefghjkmnpqrstvwxyz" in
-  String.map (fun c -> alphabet.[Char.code c mod 32]) (random_bytes n)
+let random_id n = String.map (fun c -> Coalesce_core.Id.alphabet.[Char.code c mod 32]) (random_bytes n)

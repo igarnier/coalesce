@@ -1,7 +1,9 @@
 ; Pure task model (SPEC §3, §4, §6.1). Must stay free of any IO library:
-; it is linked into the browser build (see test/js).
+; it is linked into the browser build (see test/js). ptime is pure (the
+; calendar of a time in seconds: Timestamp.of_unix_seconds).
 
 (library
  (name coalesce_core)
  (public_name coalesce.core)
+ (libraries ptime)
  (private_modules scan invariants))

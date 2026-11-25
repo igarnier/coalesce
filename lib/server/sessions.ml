@@ -25,12 +25,7 @@ type t = { dd : Datadir.t; ttl : float; mutable sessions : session list }
 let cookie_name = "coalesce_session"
 let default_ttl = 7. *. 86400.
 
-let timestamp_of_unix f =
-  let tm = Unix.gmtime f in
-  Timestamp.make ~year:(tm.tm_year + 1900) ~month:(tm.tm_mon + 1) ~day:tm.tm_mday ~hour:tm.tm_hour
-    ~minute:tm.tm_min ~second:(min tm.tm_sec 59)
-  |> Result.get_ok
-
+let timestamp_of_unix = Timestamp.of_unix_seconds
 let now () = timestamp_of_unix (Unix.gettimeofday ())
 let hash_id id = Digest.BLAKE256.to_hex (Digest.BLAKE256.string id)
 

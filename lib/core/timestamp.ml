@@ -27,6 +27,16 @@ let make ~year ~month ~day ~hour ~minute ~second =
   of_string
     (Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ" year month day hour minute second)
 
+(* The one conversion of a time in seconds since the epoch (the caller's
+   clock: Unix.gettimeofday) to a timestamp, UTC, to the second
+   (xmtg3j0s: the store and the sessions each had theirs). *)
+let of_unix_seconds f =
+  match Ptime.of_float_s f with
+  | None -> invalid_arg (Printf.sprintf "Timestamp.of_unix_seconds: %f" f)
+  | Some p ->
+      let (year, month, day), ((hour, minute, second), _) = Ptime.to_date_time p in
+      Result.get_ok (make ~year ~month ~day ~hour ~minute ~second:(min second 59))
+
 let to_string t = t
 let compare = String.compare
 let equal = String.equal

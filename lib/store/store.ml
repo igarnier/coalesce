@@ -552,11 +552,7 @@ let ref_ t = Git.branch_ref t.branch
 let snapshot t = t.snap
 let git t = t.git
 
-let now () =
-  let tm = Unix.gmtime (Unix.time ()) in
-  Timestamp.make ~year:(tm.tm_year + 1900) ~month:(tm.tm_mon + 1) ~day:tm.tm_mday ~hour:tm.tm_hour
-    ~minute:tm.tm_min ~second:(min tm.tm_sec 59)
-  |> Result.get_ok
+let now () = Timestamp.of_unix_seconds (Unix.time ())
 
 let open_ ~principals git ~branch =
   match Git.rev_parse git (Git.branch_ref branch) with

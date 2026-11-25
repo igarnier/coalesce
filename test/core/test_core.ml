@@ -497,6 +497,13 @@ let test_noop () =
   | Ok (_, c) -> Alcotest.(check bool) "noop" true (Op.is_noop c)
   | Error e -> Alcotest.failf "%a" Op.pp_error e
 
+(* A time in seconds, UTC, to the second (xmtg3j0s: the one conversion). *)
+let test_of_unix_seconds () =
+  let s f = Timestamp.to_string (Timestamp.of_unix_seconds f) in
+  Alcotest.(check string) "the epoch" "1970-01-01T00:00:00Z" (s 0.);
+  Alcotest.(check string) "a fraction, dropped" "2026-11-26T00:30:45Z" (s 1795653045.9);
+  Alcotest.(check string) "a leap year's 29 February" "2028-02-29T23:59:59Z" (s 1835481599.)
+
 (* Token buckets (Rate): full at first; a charge all or none; refilled at
    its rate; more than it ever holds refused for good. *)
 let test_rate () =
@@ -1228,7 +1235,8 @@ let () =
           Alcotest.test_case "W2 after reopen" `Quick test_w2;
           Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state;
           Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights;
-          Alcotest.test_case "token buckets" `Quick test_rate ] );
+          Alcotest.test_case "token buckets" `Quick test_rate;
+          Alcotest.test_case "a time in seconds, as a timestamp" `Quick test_of_unix_seconds ] );
       ( "events",
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
           Alcotest.test_case "internal transitions" `Quick test_events_internal;

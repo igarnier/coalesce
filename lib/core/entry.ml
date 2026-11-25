@@ -161,7 +161,7 @@ module Key = struct
      e.g. "20261111T153700Z-4k2q". *)
   type t = string
 
-  let alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+  let alphabet = Id.alphabet
   let suffix_length = 4
 
   let valid s =

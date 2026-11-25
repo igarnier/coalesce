@@ -5,6 +5,10 @@ type t
 
 val of_string : string -> (t, string) result
 val of_string_exn : string -> t
+(** A time in seconds since the epoch (the caller's clock), UTC, to the
+    second: the one conversion (xmtg3j0s). *)
+val of_unix_seconds : float -> t
+
 val to_string : t -> string
 
 val make :
