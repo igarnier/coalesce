@@ -7,7 +7,7 @@ let ilias = h "ilias"
 let bob = h "bob"
 let id = Id.of_string_exn
 let now = Timestamp.of_string_exn "2026-11-11T12:00:00Z"
-let ctx ?(actor = ilias) () = { Op.actor; now; is_member = (fun _ -> true) }
+let ctx ?(actor = ilias) () = { Op.actor; now; is_member = (fun _ -> true); host_fields = true }
 let mgr = ref None
 let get_mgr () = Option.get !mgr
 

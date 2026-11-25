@@ -271,7 +271,7 @@ let max_artifact = 1024 * 1024
     fields): its record, which its agent must not forge (the server lets
     the owner write them, and the agent acts as the owner). The names
     before the prefix too, only for sessions that still know them. *)
-let host_field k = Task.Host.is_key k || List.mem_assoc k Task.Host.legacy
+let host_field = Task.Host.reserved
 
 (* The writes a visit may make, besides every read: a review session (SPEC
    §10.4, Reviews) says and gives its verdict, nothing that changes the

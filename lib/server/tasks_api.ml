@@ -275,7 +275,7 @@ let context (req : request) store id =
 (* ---------- Handlers ---------- *)
 
 let task_action t (req : request) caller project store id action =
-  let ctx = op_ctx t (Caller.handle caller) project in
+  let ctx = op_ctx t ~host_fields:(Caller.may_write_host_fields req caller) (Caller.handle caller) project in
   let bool k j = J.default k J.get_bool false j in
   (* Every body through decode_body: a malformed one is the request's 400. *)
   let body f = decode_body req f in
@@ -371,16 +371,7 @@ let handle_log t (req : request) caller pid prefix tail =
               J.list_field "choices" J.get_string j,
               Option.value ~default:false (J.opt_field "resolve" J.get_bool j) ))
       in
-      (* Written by the agent host as itself (SPEC §5.1, §9.2): its own
-         client's writes carry X-Coalesce-Via: host; only an agent has a
-         host. *)
-      let via_host =
-        match req.header "x-coalesce-via" with
-        | None -> false
-        | Some "host" when (Caller.kind caller) = Principal.Agent -> true
-        | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
-        | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
-      in
+      let via_host = Caller.via_host req caller in
       (* With the new entry's key in its log (SPEC §9.2). *)
       (match Store.post ~choices ~resolves ~via_host store ~actor:(Caller.handle caller) ~now:(Store.now ()) target kind body with
       | Error e -> revision_response t p (Error e)
@@ -429,7 +420,7 @@ let handle_log t (req : request) caller pid prefix tail =
 let handle t (req : request) caller pid rest =
   let read () = project_for t caller pid ~required:Role.Viewer in
   let write () = project_for t caller pid ~required:Role.Member in
-  let ctx (project : Registry.project) = op_ctx t (Caller.handle caller) project in
+  let ctx (project : Registry.project) = op_ctx t ~host_fields:(Caller.may_write_host_fields req caller) (Caller.handle caller) project in
   match (req.meth, rest) with
   | `GET, [ "tasks" ] ->
       let _, _, store = read () in

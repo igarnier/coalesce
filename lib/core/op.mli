@@ -7,6 +7,10 @@ type ctx = {
   actor : Handle.t;
   now : Timestamp.t;
   is_member : Handle.t -> bool;  (** member or admin of the project *)
+  host_fields : bool;
+      (** this write may set the host's fields (vsvf20m2): its actor is a
+          human (a human has no host), or the request carries its agent
+          host's mark *)
 }
 
 type create = {
@@ -93,6 +97,8 @@ type error =
   | Already_exists of Id.t
   | Not_member of Handle.t
   | Not_owner of { task : Id.t; owner : Handle.t }
+  | Host_fields_by_host of Id.t
+      (** an agent's write of the host's fields, without its host's mark *)
   | Steal_required of { task : Id.t; owner : Handle.t }
   | Not_ready of { task : Id.t; unsatisfied : (Id.t * State.Prereq.t) list }
   | Precondition of { task : Id.t; reason : string }

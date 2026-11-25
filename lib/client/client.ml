@@ -341,6 +341,12 @@ module As_host = struct
 
   let post ?choices ?resolve h p target kind body =
     post_with ~headers:[ ("x-coalesce-via", "host") ] ?choices ?resolve h.client p target kind body posted_of_json
+
+  let edit_task ?etag h p id patch =
+    call h.client `PATCH [ "projects"; p; "tasks"; id_s id ]
+      ~headers:(("x-coalesce-via", "host") :: if_match etag)
+      ~body:(J.to_string (Request.patch_to_json patch))
+      Write_result.of_json
 end
 
 let artifacts t p target =

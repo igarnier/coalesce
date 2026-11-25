@@ -7,6 +7,10 @@ type ctx = {
   actor : Handle.t;
   now : Timestamp.t;
   is_member : Handle.t -> bool;  (** member or admin of the project *)
+  host_fields : bool;
+      (** this write may set the host's fields (vsvf20m2): its actor is a
+          human (a human has no host), or the request carries its agent
+          host's mark *)
 }
 
 type create = {
@@ -113,6 +117,8 @@ type error =
   | Already_exists of Id.t
   | Not_member of Handle.t
   | Not_owner of { task : Id.t; owner : Handle.t }
+  | Host_fields_by_host of Id.t
+      (** an agent's write of the host's fields, without its host's mark *)
   | Steal_required of { task : Id.t; owner : Handle.t }
   | Not_ready of { task : Id.t; unsatisfied : (Id.t * State.Prereq.t) list }
   | Precondition of { task : Id.t; reason : string }
@@ -126,6 +132,8 @@ let pp_error ppf e =
   | Not_member h -> f "%a is not a member of the project" Handle.pp h
   | Not_owner { task; owner } ->
       f "only the owner of %a (%a) can do this; take the task first" Id.pp task Handle.pp owner
+  | Host_fields_by_host task ->
+      f "%a: an agent's host. fields are written by its agent host only (its marked client)" Id.pp task
   | Steal_required { task; owner } ->
       f "%a is in progress and owned by %a; use steal to take it over" Id.pp task Handle.pp owner
   | Not_ready { task; unsatisfied } ->
@@ -267,10 +275,13 @@ let run ctx st op =
       let* () = if State.mem st c.id then Error (Already_exists c.id) else Ok () in
       let owner = Option.value c.owner ~default:ctx.actor in
       let* () = check_member ctx owner in
-      (* Host fields: its owner's (its host), set by no one else. *)
+      (* Host fields: its owner's (its host), set by no one else; an
+         agent's, only through its host's marked client (vsvf20m2). *)
       let* () =
         if Task.String_map.exists (fun k _ -> Task.Host.is_key k) c.fields && not (Handle.equal owner ctx.actor) then
           Error (Not_owner { task = c.id; owner })
+        else if Task.String_map.exists (fun k _ -> Task.Host.reserved k) c.fields && not ctx.host_fields then
+          Error (Host_fields_by_host c.id)
         else Ok ()
       in
       let* () = check_members ctx c.watchers in
@@ -289,11 +300,11 @@ let run ctx st op =
       Ok (put (put_opt tx parent_update) task)
   | Edit { task; patch } ->
       let* t = get st task in
-      let* () =
-        if List.exists (fun (k, _) -> Task.Host.is_key k) patch.set_fields || List.exists Task.Host.is_key patch.unset_fields
-        then check_owner ctx t
-        else Ok ()
-      in
+      let touches p = List.exists (fun (k, _) -> p k) patch.set_fields || List.exists p patch.unset_fields in
+      let* () = if touches Task.Host.is_key then check_owner ctx t else Ok () in
+      (* An agent's, only through its host's marked client (vsvf20m2): the
+         owner at the time of the write decides, whoever owned it before. *)
+      let* () = if touches Task.Host.reserved && not ctx.host_fields then Error (Host_fields_by_host task) else Ok () in
       let* () =
         match patch.watchers with
         | None -> Ok ()

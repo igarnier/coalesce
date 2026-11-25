@@ -746,7 +746,7 @@ let test_host_fields () =
   let v = (ok (C.task bob_c "demo" t)) in
   let with_ k s = { v with task = { v.task with fields = Task.String_map.add k s v.task.fields } } in
   (* Written through the API, read back. *)
-  let written (p : Op.patch) = ok (C.edit_task bob_c "demo" t p) |> ignore; ok (C.task bob_c "demo" t) in
+  let written (p : Op.patch) = ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t p) |> ignore; ok (C.task bob_c "demo" t) in
   List.iter
     (fun s -> Alcotest.(check bool) ("sandbox " ^ H.Sandbox_state.to_string s) true (H.Sandbox_state.get (written (H.Sandbox_state.patch (Some s))) = Some s))
     H.Sandbox_state.[ Running; Suspended; Refused; Conflict; Failed ];
@@ -1397,7 +1397,7 @@ let test_collect () =
   Alcotest.(check int) "four sandboxes" 4 (List.length fake.sandboxes);
   (* a done, its work exported (a head); b done, its export failed; c
      cancelled; d deleted. Their sandboxes go, their volumes kept. *)
-  let set x f v = ignore (ok (C.edit_task bob_c "demo" x { Op.empty_patch with set_fields = [ (f, v) ] })) in
+  let set x f v = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" x { Op.empty_patch with set_fields = [ (f, v) ] })) in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   set a Task.Host.export "0123456789abcdef0123";
@@ -1458,7 +1458,7 @@ let test_collect_bounds () =
   pass ();
   ignore (ok (C.claim bob_c "demo" e ~steal:false));
   ignore (ok (C.complete bob_c "demo" e ~force:false ()));
-  let set v = ignore (ok (C.edit_task bob_c "demo" e { Op.empty_patch with set_fields = [ (Task.Host.export, v) ] })) in
+  let set v = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" e { Op.empty_patch with set_fields = [ (Task.Host.export, v) ] })) in
   set "aaaaaaaaaaaa1111";
   pass ();
   pass ();
@@ -1941,11 +1941,11 @@ let test_host_merging () =
     let a = create admin title ~owner:bob in
     let ch = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string a) ~base:"main" ~title ~body:"") in
     ignore (ok (C.claim bob_c "demo" a ~steal:false));
-    ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.pr", ch.url) ] }));
+    ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.pr", ch.url) ] }));
     let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
     ignore
       (ok
-         (C.edit_task bob_c "demo" a
+         (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a
             { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round); ("host.export", ch.head) ] }));
     (a, ch.number)
   in
@@ -1961,7 +1961,7 @@ let test_host_merging () =
   (match C.edit_task admin "demo" foreign { Op.empty_patch with set_fields = [ ("host.pr", other.url) ] } with
   | Error (C.Api { status = 409; _ }) -> ()
   | _ -> Alcotest.fail "an admin wrote another's host.pr");
-  ignore (ok (C.edit_task bob_c "demo" foreign { Op.empty_patch with set_fields = [ ("host.pr", other.url) ] }));
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" foreign { Op.empty_patch with set_fields = [ ("host.pr", other.url) ] }));
   let moved, n_moved = submitted "Paint the roof" in
   (List.find (fun (p : Fake_github.pull) -> p.number = n_moved) github.pulls).head <- "unreviewed-commit";
   let base, _, _ = fake_host ~tmp () in
@@ -2050,7 +2050,7 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
   Alcotest.(check string) "in review" "in_review" (status admin a);
   (* bob's host pushed this round (as its export_round says): rev may start. *)
   ignore
-    (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+    (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, lines, has = fake_host ~tmp () in
@@ -2449,7 +2449,7 @@ let test_answering () =
   (* A task under bob's own open task with a session, not his: that
      session answers. *)
   let own = create admin "Build the shed" ~owner:bob in
-  ignore (ok (C.edit_task bob_c "demo" own { Op.empty_patch with set_fields = [ (Task.Host.acp_session, "s-1") ] }));
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" own { Op.empty_patch with set_fields = [ (Task.Host.acp_session, "s-1") ] }));
   let below = create admin "Order the wood" ~parent:own in
   ask below;
   (* Which sandbox (Sandbox_rules.root_of): a task of bob's own below his task
@@ -3003,7 +3003,7 @@ let test_host_answer_then_review () =
   let answer_key = "demo/" ^ Id.to_string a ^ "/answer/rev" and review_key = "demo/" ^ Id.to_string a ^ "/review/rev" in
   eventually "the answer visit" (fun () -> List.mem ("PUT " ^ answer_key) fake.calls && has "answering");
   (* The round pushed: a review is owed now. *)
-  ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
   eventually "reviewed, approved: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
   Alcotest.(check bool) "in a review sandbox of its own" true
     (List.mem ("PUT " ^ review_key) fake.calls && List.mem ("ATTACH " ^ id_of review_key) fake.calls);
@@ -3099,7 +3099,7 @@ let test_host_push_awaited () =
   Alcotest.(check bool) "a message (it notifies)" true (e.kind = Message);
   Alcotest.(check bool) "no review sandbox while it waits" false (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev") fake.calls);
   (* The push arrives: the review starts, with nothing said again. *)
-  ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
   eventually "reviewed once pushed" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
   Alcotest.(check int) "said once" 1 (List.length (said ()));
   Eio.Promise.resolve stopper ()

@@ -166,7 +166,7 @@ let reset ~client ~control ~project ~force ~log task =
         List.iter
           (fun (v : Task_view.t) ->
             if Host_fields.Acp_session.get v <> None then
-              match C.edit_task client project v.task.id Host_fields.Acp_session.unset with
+              match C.As_host.edit_task (C.As_host.of_client client) project v.task.id Host_fields.Acp_session.unset with
               | Ok _ -> ()
               | Error e -> note_failed ("the session field of " ^ Id.to_string v.task.id ^ " could not be cleared") e)
           members;

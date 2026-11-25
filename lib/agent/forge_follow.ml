@@ -75,7 +75,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   let module O = Host_fields.Pr_outcome in
   (* Each outcome said once: marked, and not said again while marked. *)
   let said o = O.get v = Some o in
-  let mark o = ignore (errors ctx "pr_outcome field" (C.edit_task ctx.client ctx.project id (O.patch o))) in
+  let mark o = ignore (errors ctx "pr_outcome field" (C.As_host.edit_task ctx.poster ctx.project id (O.patch o))) in
   let finish how =
     match C.complete ctx.client ctx.project id ~force:false () with
     | Ok _ ->

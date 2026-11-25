@@ -11,7 +11,7 @@ let ilias = h "ilias"
 let bob = h "bob"
 let agent = h "agent-1"
 let now = Timestamp.of_string_exn "2026-11-11T12:00:00Z"
-let ctx ?(actor = ilias) () = { Op.actor; now; is_member = (fun _ -> true) }
+let ctx ?(actor = ilias) () = { Op.actor; now; is_member = (fun _ -> true); host_fields = true }
 
 (* Readable ids: pad a short name into a valid id, e.g. "a" -> "a0000000". *)
 let id s = Id.of_string_exn (s ^ String.make (8 - String.length s) '0')

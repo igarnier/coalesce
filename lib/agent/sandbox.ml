@@ -112,10 +112,18 @@ type t = {
 (* The task fields, by name (for log lines): Host_fields's. *)
 let field = Host_fields.Sandbox_state.key
 
+(* The host's fields, through its marked client (vsvf20m2) when the
+   principal is an agent; a human's (it has no host) through the plain
+   one. *)
+let edit_fields t id patch =
+  match t.poster with
+  | Some h -> C.As_host.edit_task h t.config.project id patch
+  | None -> C.edit_task t.client t.config.project id patch
+
 let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
   (* Only its own tasks: a task it reviews is someone else's. *)
   if (not (Host_fields.Sandbox_state.is v value)) && Handle.equal v.task.owner t.me then
-    match C.edit_task t.client t.config.project v.task.id (Host_fields.Sandbox_state.patch value) with
+    match edit_fields t v.task.id (Host_fields.Sandbox_state.patch value) with
     | Ok _ -> ()
     | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e)
 
@@ -194,7 +202,7 @@ let report_problems t (v : Task_view.t) (r : record) =
       end)
     gone;
   if appeared <> [] || gone <> [] then
-    match C.edit_task t.client t.config.project v.task.id (Host_fields.Sandbox_problems.patch current) with
+    match edit_fields t v.task.id (Host_fields.Sandbox_problems.patch current) with
     | Ok _ -> ()
     | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id problems_field C.pp_error e)
 

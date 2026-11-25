@@ -94,3 +94,19 @@ let authenticate t req =
       | None -> fail (Api_error.unauthenticated "invalid or expired session"))
   | _ -> fail (Api_error.unauthenticated "missing bearer token or session cookie")
 
+(* Written by the agent host as itself (SPEC §5.1, §9.2): its own client's
+   writes carry X-Coalesce-Via: host; only an agent has a host. A request
+   may carry it only so. *)
+let via_host (req : request) caller =
+  match req.header "x-coalesce-via" with
+  | None -> false
+  | Some "host" when kind caller = Principal.Agent -> true
+  | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
+  | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
+
+(* Whether a write may set the host's fields (vsvf20m2): a human's (a human
+   has no host), or an agent's through its host's marked client. *)
+let may_write_host_fields req caller =
+  (* The mark read first: a human's request carrying it is a 400 here too. *)
+  let marked = via_host req caller in
+  kind caller = Principal.Human || marked

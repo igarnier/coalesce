@@ -72,3 +72,13 @@ val find_session : Server_state.t -> string -> (Sessions.session * Principal.t) 
     session's page token in X-Coalesce-Page-Token (jttk1nm8; compared in
     constant time, by its hash); a 403 [reason: page_token] otherwise. *)
 val check_page_token : Api_http.request -> Sessions.session -> unit
+
+(** Whether the request carries its agent host's mark (X-Coalesce-Via:
+    host; SPEC §5.1): only an agent's may (a 400 otherwise), and an
+    unknown value is a 400. *)
+val via_host : Api_http.request -> t -> bool
+
+(** Whether a write may set the host's fields (vsvf20m2): a human caller's
+    (a human has no host), or an agent's through its host's marked
+    client. *)
+val may_write_host_fields : Api_http.request -> t -> bool

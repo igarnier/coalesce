@@ -151,6 +151,12 @@ module Host = struct
       ("sandbox.problems", sandbox_problems);
     ]
 
+  (** What an agent may write only through its host's marked client
+      (vsvf20m2), and its tools never: the host's fields, and their names
+      from before the prefix. The one predicate for the server's rule and
+      the tools' refusal. *)
+  let reserved k = is_key k || List.mem_assoc k legacy
+
   (** The user's fields only. *)
   let drop fields = String_map.filter (fun k _ -> not (is_key k)) fields
 

@@ -40,7 +40,9 @@ let can_leave t (p : Registry.project) store ?reassign_to h =
 
 let leaving t (caller : Caller.t) (p : Registry.project) store ?reassign_to ?(keep_tasks = false) h =
   if not keep_tasks then can_leave t p store ?reassign_to h;
-  let ctx = op_ctx t (Caller.handle caller) p in
+  (* Leaving changes no host field by a patch (its tasks' owners change,
+     which drops them): no mark needed or given. *)
+  let ctx = op_ctx t ~host_fields:(Caller.kind caller = Principal.Human) (Caller.handle caller) p in
   (match Store.leave store ~ctx ?reassign_to ~keep_tasks h with
   | Error e -> fail (store_error e)
   | Ok (pending, own) -> Publish.process t p (pending @ Option.to_list own));

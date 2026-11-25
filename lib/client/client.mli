@@ -181,15 +181,21 @@ type posted = {
   asks : Handle.Set.t option;  (** for a question it opens: whom it asks *)
 }
 
-(** The agent host's own writes of entries (SPEC §5.1): a client of its
-    own type, whose posts the server marks [via_host]. Its type keeps it
-    apart from the plain client: the tools the host serves its agent take
-    a plain one, so whatever the agent writes is unmarked. Nothing else in
-    this interface can send the mark's header (X-Coalesce-Via). *)
+(** The agent host's own writes (SPEC §5.1): a client of its own type,
+    whose requests carry the host's mark (X-Coalesce-Via: host). Its type
+    keeps it apart from the plain client: the tools the host serves its
+    agent take a plain one, so whatever the agent writes is unmarked.
+    Nothing else in this interface can send the mark's header. Two writes:
+    posts (marked [via_host] in the log), and edits, the only way an
+    agent's [host.] fields are written (vsvf20m2); the mark changes nothing
+    else about a request (the owner check still applies). *)
 module As_host : sig
   type client := t
   type t
 
+  (** The escape hatch, by design: whoever holds the agent's token may act
+      as its host. The host does; so does a person running [coalesce agent
+      reset] for that agent. *)
   val of_client : client -> t
 
   val post :
@@ -201,6 +207,9 @@ module As_host : sig
     Entry.kind ->
     string ->
     (posted, error) result
+
+  (** A task's edit, marked: for the host's own fields. *)
+  val edit_task : ?etag:string -> t -> string -> Id.t -> Op.patch -> (Write_result.t, error) result
 end
 
 (** Artifact paths go as one segment each side of '/', encoded by the

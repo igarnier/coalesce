@@ -112,7 +112,7 @@ let open_session ~kind t (link : Sessions.link) task ~cwd =
       if match kind with Sessions.Own -> true | Review | Answer -> false then
         ignore
           (errors t "record the session"
-             (C.edit_task t.ctx.base.client t.ctx.base.project task
+             (C.As_host.edit_task t.ctx.base.poster t.ctx.base.project task
                 (Host_fields.Acp_session.patch sid)));
       Some (sid, tools)
 

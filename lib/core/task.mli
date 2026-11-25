@@ -151,6 +151,10 @@ module Host : sig
       they are ordinary field names. *)
   val legacy : (string * string) list
 
+  (** What an agent may write only through its host's marked client
+      (vsvf20m2), and its tools never: [is_key], and the [legacy] names. *)
+  val reserved : string -> bool
+
   (** The user's fields only. *)
   val drop : 'a String_map.t -> 'a String_map.t
 

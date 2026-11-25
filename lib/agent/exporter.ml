@@ -43,7 +43,7 @@ let set_review ctx (v : Task_view.t) value =
     | Ok unpushed ->
     ignore
       (errors ctx "export_round field"
-         (C.edit_task ctx.ws.client ctx.ws.project v.task.id
+         (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
             (Host_fields.Export_round.patch v.task.round)));
     if unpushed then begin
       ignore (errors ctx "withdraw from review" (C.start ctx.ws.client ctx.ws.project v.task.id));
@@ -63,7 +63,7 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
       let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
       let set_pr (ch : F.change) =
         if Host_fields.Pr.get v <> Some ch.url then
-          ignore (errors ctx "pr field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id (Host_fields.Pr.patch ch.url)))
+          ignore (errors ctx "pr field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id (Host_fields.Pr.patch ch.url)))
       in
       let rec retrying n f =
         match f () with
@@ -127,7 +127,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let id = Id.to_string v.task.id in
   let branch = Code.Task_branch.of_task v.task.id in
   let ref_ = (branch :> string) in
-  let mark value = ignore (errors ctx "export field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id (Host_fields.Export.patch value))) in
+  let mark value = ignore (errors ctx "export field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id (Host_fields.Export.patch value))) in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
@@ -187,7 +187,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
           in
           ignore
             (errors ctx "link the work"
-               (C.edit_task ctx.ws.client ctx.ws.project v.task.id
+               (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
                   {
                     Op.empty_patch with
                     links = Some (links @ [ link ]);

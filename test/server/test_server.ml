@@ -1359,6 +1359,38 @@ let login ~sw ~server ?(headers = []) who password =
     ~body:(J.to_string (J.obj J.[ "handle" @: string who; "password" @: string password ]))
     (server ^ "/api/v1/session")
 
+(* The host's fields (vsvf20m2): an agent's, written only through its
+   host's marked client; a human's own, as before; the mark grants nothing
+   past the owner's rule; set or unset, the host. names or the legacy ones,
+   on an edit or a create. *)
+let test_host_fields_rule () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let host = C.As_host.of_client bob_c in
+  let set k v = { Op.empty_patch with set_fields = [ (k, v) ] } in
+  let mine = create admin "Bob's" ~owner:bob in
+  (* The agent's plain client (its tools', or its token held by it): refused. *)
+  expect_api ~reason:"host_fields" 403 (C.edit_task bob_c "demo" mine (set "host.export" "0123456789abcdef"));
+  expect_api ~reason:"host_fields" 403 (C.edit_task bob_c "demo" mine { Op.empty_patch with unset_fields = [ "host.export" ] });
+  expect_api ~reason:"host_fields" 403 (C.edit_task bob_c "demo" mine (set "export" "0123456789abcdef"));
+  (* Its host's: written. *)
+  ignore (ok (C.As_host.edit_task host "demo" mine (set "host.export" "0123456789abcdef")));
+  ignore (ok (C.As_host.edit_task host "demo" mine { Op.empty_patch with unset_fields = [ "host.export" ] }));
+  (* Its other fields: as before. *)
+  ignore (ok (C.edit_task bob_c "demo" mine (set "notes" "fine")));
+  (* A human's own task: unmarked, as before. *)
+  let ilias_own = create admin "Ilias's" in
+  ignore (ok (C.edit_task admin "demo" ilias_own (set "host.pr" "https://example.com/1")));
+  (* The mark grants nothing past the owner's rule; a human cannot send it. *)
+  expect_api 409 (C.As_host.edit_task host "demo" ilias_own (set "host.pr" "https://example.com/2"));
+  expect_api 400 (C.As_host.edit_task (C.As_host.of_client admin) "demo" ilias_own (set "host.pr" "https://example.com/3"));
+  (* A create with host fields: the same. *)
+  let made fields =
+    C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"made" ~description:"x" ~fields ())
+  in
+  expect_api ~reason:"host_fields" 403 (made (Task.String_map.singleton "host.sandbox" "running"));
+  ignore (ok (made (Task.String_map.singleton "notes" "plain")))
+
 (* The address option (jttk1nm8, coalesce serve --allowed-host): the Host
    header's name, any port, without case; an absent one refused when the
    option is set; every path, the web's and the API's; off by default. *)
@@ -2083,6 +2115,7 @@ let () =
           Alcotest.test_case "web sessions" `Quick test_web_sessions;
           Alcotest.test_case "sessions.json, its format" `Quick test_sessions_file;
           Alcotest.test_case "the allowed hosts" `Quick test_allowed_hosts;
+          Alcotest.test_case "the host's fields, its host's only" `Quick test_host_fields_rule;
           Alcotest.test_case "password change" `Quick test_password_change;
           Alcotest.test_case "sessions survive a restart" `Quick test_session_restart;
           Alcotest.test_case "failed login limit" `Quick test_login_rate_limit;

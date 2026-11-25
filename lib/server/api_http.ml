@@ -50,6 +50,7 @@ let store_error (e : Store.error) =
   | Op_error (Op.Already_exists _) -> conflict "already_exists" msg
   | Op_error (Op.Not_member _) -> Api_error.bad_request msg
   | Op_error (Op.Not_owner { owner; _ }) -> conflict "not_owner" ~details:[ ("owner", J.handle owner) ] msg
+  | Op_error (Op.Host_fields_by_host _) -> Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "host_fields") ] msg
   | Op_error (Op.Steal_required { owner; _ }) ->
       conflict "steal_required" ~details:[ ("owner", J.handle owner) ] msg
   | Op_error (Op.Not_ready { unsatisfied; _ }) ->

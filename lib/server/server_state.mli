@@ -62,4 +62,6 @@ val create :
 
 (** The context of an operation by [caller] on [project] (Op.ctx): one
     place for its clock and its membership test. *)
-val op_ctx : t -> Handle.t -> Registry.project -> Op.ctx
+(** [host_fields]: whether the write may set the host's fields (a human
+    actor, or a request with its agent host's mark: {!Caller.may_write_host_fields}). *)
+val op_ctx : t -> host_fields:bool -> Handle.t -> Registry.project -> Op.ctx
