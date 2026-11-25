@@ -63,9 +63,13 @@ type verdict = { reviewer : Handle.t; approve : bool; at : Timestamp.t }
     outlive a review and stay the task's own fields (checked by Validate,
     I9). *)
 module Stored : sig
-  (** A forced completion: the unsatisfied prerequisites it went past (none
-      empty) and why (I8). *)
-  type forced = { over : Id.Set.t; reason : string }
+  (** A forced completion: the unsatisfied prerequisites it went past (at
+      least one) and why (I8: a reason, not blank). Private: made only by
+      {!forced}, so both hold by construction. *)
+  type forced = private { over : Id.Set.t; reason : string }
+
+  (** [None] when [over] is empty or [reason] blank. *)
+  val forced : over:Id.Set.t -> reason:string -> forced option
 
   (** Why a completion or a submission was made as it was. [Note]: a
       reason given for a completion that needed none (an older Op kept it;

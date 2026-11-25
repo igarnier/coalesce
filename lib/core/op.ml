@@ -236,10 +236,15 @@ let after_detach tx = function
 let closure ctx = { Task.at = ctx.now; by = ctx.actor }
 
 (* A completion's or a submission's reason (Task.Stored): forced over the
-   prerequisites still unsatisfied, with the reason given (checked by
-   check_force: given when there are any), or plain. *)
-let completion_reason (over, reason) : Task.Stored.reason =
-  if Id.Set.is_empty over then Plain else Forced { over; reason = Option.value reason ~default:"" }
+   prerequisites still unsatisfied, with the reason given, or plain. The
+   forced constructor holds both (Task.Stored.forced); without a reason, the
+   error check_force gives. *)
+let completion_reason task (over, reason) : (Task.Stored.reason, error) result =
+  if Id.Set.is_empty over then Ok Plain
+  else
+    match Task.Stored.forced ~over ~reason:(Option.value reason ~default:"") with
+    | Some f -> Ok (Forced f)
+    | None -> check_reason task "forced completion" "" |> Result.map (fun () -> Task.Stored.Plain)
 
 (* Its reason in review: carried to done by the last approval. *)
 let review_reason (t : Task.t) : Task.Stored.reason =
@@ -540,13 +545,15 @@ let run ctx st op =
               (* Forced when submitted: its reason stands, over what is
                  still unsatisfied now. *)
               let over = Id.Set.of_list (List.map fst unsatisfied) in
-              Ok (put tx { t with state = Done { closure = closure ctx; reason = completion_reason (over, Some f.reason) } })
+              let* reason = completion_reason task (over, Some f.reason) in
+              Ok (put tx { t with state = Done { closure = closure ctx; reason } })
           | Plain | Note _ ->
               let* () = check_force () in
-              Ok (put tx { t with state = Done { closure = closure ctx; reason = completion_reason (forced ()) } })
+              let* reason = completion_reason task (forced ()) in
+              Ok (put tx { t with state = Done { closure = closure ctx; reason } })
       else
         let* () = check_force () in
-        let reason = completion_reason (forced ()) in
+        let* reason = completion_reason task (forced ()) in
         if Handle.Set.is_empty (Task.effective_reviewers t) then
           Ok (put tx { t with state = Done { closure = closure ctx; reason } })
         else

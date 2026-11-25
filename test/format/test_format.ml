@@ -140,7 +140,7 @@ let random_task rs =
   let some_ids () = Id.Set.of_list (pick rs ids :: set (fun () -> pick rs ids)) in
   let words () = pick rs [| "why"; "Two words."; "Quoted \"x\", and \\." |] in
   let reason () : Task.Stored.reason =
-    match Random.State.int rs 3 with 0 -> Plain | 1 -> Note (words ()) | _ -> Forced { over = some_ids (); reason = words () }
+    match Random.State.int rs 3 with 0 -> Plain | 1 -> Note (words ()) | _ -> Forced (Option.get (Task.Stored.forced ~over:(some_ids ()) ~reason:(words ())))
   in
   let state : Task.Stored.t =
     match Random.State.int rs 6 with
@@ -279,6 +279,19 @@ let test_flat_records () =
         bools)
     statuses;
   Alcotest.(check int) "every record" 96 !n;
+  (* The forced constructor (Stored.forced): at least one prerequisite,
+     and a reason not blank; a record forced with a blank reason refused
+     with the I1 text check Validate gave it before. *)
+  Alcotest.(check bool) "forced over nothing: none" true (Task.Stored.forced ~over:Id.Set.empty ~reason:"why" = None);
+  Alcotest.(check bool) "forced without a reason: none" true (Task.Stored.forced ~over:(Id.Set.singleton (id "a1b2c3d4")) ~reason:" \n" = None);
+  (match
+     Task_file.parse ~id:(id "k3m9x2qa")
+       (with_flat
+          [ "status = \"done\""; "closed_at = 2026-11-12T10:00:00Z"; "closed_by = \"bob\""; "close_reason = \"  \""; "forced_over = [\"a1b2c3d4\"]" ])
+   with
+  | Error (Task_file.Refused vs) ->
+      Alcotest.(check (list string)) "forced, its reason blank" [ "malformed" ] (List.map Validate.code vs)
+  | _ -> Alcotest.fail "a forced record with a blank reason was accepted");
   Alcotest.(check bool) "some refused, some not" true (!refused > 0 && !refused < 96)
 
 (* ---------- Entries, project file, layout ---------- *)

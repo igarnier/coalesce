@@ -86,6 +86,9 @@ type verdict = { reviewer : Handle.t; approve : bool; at : Timestamp.t }
 
 module Stored = struct
   type forced = { over : Id.Set.t; reason : string }
+
+  let forced ~over ~reason = if Id.Set.is_empty over || Text.is_blank reason then None else Some { over; reason }
+
   type reason = Plain | Note of string | Forced of forced
 
   type t =
@@ -175,6 +178,11 @@ let state_of_flat ~status ~closed ~close_reason ~cancelled_via ~forced_over =
     | _ when Option.is_some close_reason ->
         [ Misplaced { field = "close_reason"; reason = "only on a task in review, done or cancelled" } ]
     | _ -> [])
+    (* A forced record's reason, blank: Validate's I1 text check before the
+       type, now the forced constructor's (Stored.forced). *)
+    @ (match close_reason with
+      | Some r when forced && Text.is_blank r -> [ Misplaced { field = "close_reason"; reason = "must not be empty when present" } ]
+      | _ -> [])
     @ (match cancelled_via with Some via when status <> Cancelled -> [ Cancelled_via_not_cancelled via ] | _ -> [])
     @ (if is_closed_status status <> Option.is_some closed then [ Closure_mismatch ] else [])
     @ if (status = Cancelled || forced) && Option.is_none close_reason then [ Missing_close_reason ] else []
@@ -183,7 +191,8 @@ let state_of_flat ~status ~closed ~close_reason ~cancelled_via ~forced_over =
   else
     let reason () : Stored.reason =
       match close_reason with
-      | Some reason when forced -> Forced { over = forced_over; reason }
+      | Some reason when forced -> (
+          match Stored.forced ~over:forced_over ~reason with Some f -> Forced f | None -> assert false (* checked above *))
       | Some s -> Note s
       | None -> Plain
     in
