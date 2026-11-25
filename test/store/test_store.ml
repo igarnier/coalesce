@@ -287,6 +287,37 @@ let contains ~sub s =
   let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
   go 0
 
+(* A task whose file is unreadable (fn442ta6): reported once, by its file.
+   Its child and its dependent, which name a task the state lacks, add no
+   dangling reports; a reference to a task that never existed still does
+   (I2). The store stays read-only all the same. *)
+let test_unreadable_neighbours () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let _ = create store "bbbbbbbb" "B, under A" ~parent:"aaaaaaaa" in
+  let _ = create store "cccccccc" "C, after A" ~deps:[ "aaaaaaaa" ] in
+  let c = State.get (Store.snapshot store).state (id "cccccccc") in
+  let orphan = { c with id = id "dddddddd"; depends_on = Id.Set.empty; parent = Some (id "zzzzzzz2") } in
+  let _ =
+    external_commit store ~author:"bob"
+      [
+        (Layout.task_file (id "aaaaaaaa"), Some "+++\ntitle = \"broken\"\n+++\n");
+        (Layout.task_file orphan.id, Some (Task_file.print orphan));
+      ]
+  in
+  let _ = Store.sync store in
+  let problems = Store.problems (Store.snapshot store) in
+  Alcotest.(check int) "two problems" 2 (List.length problems);
+  Alcotest.(check bool) "A's file, reported" true
+    (List.exists (contains ~sub:(Layout.task_file (id "aaaaaaaa"))) problems);
+  Alcotest.(check bool) "no report for A's child or dependent" false
+    (List.exists (fun p -> contains ~sub:"aaaaaaaa does not exist" p) problems);
+  Alcotest.(check bool) "a task that never existed: still I2" true
+    (List.exists (contains ~sub:"parent zzzzzzz2 does not exist") problems);
+  match Store.apply store ~ctx:(ctx ()) (Op.Start (id "bbbbbbbb")) with
+  | Error (Read_only _) -> ()
+  | _ -> Alcotest.fail "a store with an unreadable task file is read-only"
+
 let branch_head store = Option.map (fun (o : Git.oid) -> (o :> string)) (Git.rev_parse (store_git store) "refs/heads/coalesce")
 
 (* [result] is a rejected push whose output mentions each of [expect]. *)
@@ -757,6 +788,7 @@ let () =
           Alcotest.test_case "entries and artifacts" `Quick test_entries_and_artifacts;
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
+          Alcotest.test_case "an unreadable task, reported once" `Quick test_unreadable_neighbours;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
           Alcotest.test_case "unreadable entries" `Quick test_unreadable_entries;
           Alcotest.test_case "the index" `Quick test_index;

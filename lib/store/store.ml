@@ -28,10 +28,29 @@ type snapshot = {
 
 let problems snap = Lazy.force snap.problems
 
+(* The violations to report, given the files reported as unreadable: a
+   dangling parent or prerequisite naming a task whose own file is reported
+   is the same problem seen again (its children and dependents would each
+   say so, burying the cause), so it is not reported (fn442ta6). Only the
+   report: the state still lacks that task, and the store stays read-only
+   by the file's own problem. A reference to a task that does not exist at
+   all is still I2. *)
+let reported_violations parse_errors state =
+  let unreadable =
+    List.fold_left
+      (fun s (path, _) -> match Layout.classify path with Layout.Task_file id -> Id.Set.add id s | _ -> s)
+      Id.Set.empty parse_errors
+  in
+  List.filter
+    (function
+      | Validate.Dangling_parent { parent = p; _ } | Dangling_dep { prereq = p; _ } -> not (Id.Set.mem p unreadable)
+      | _ -> true)
+    (Validate.violations state)
+
 let check_problems parse_errors state =
   lazy
     (List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) parse_errors
-    @ List.map (Format.asprintf "%a" Validate.pp_violation) (Validate.violations state))
+    @ List.map (Format.asprintf "%a" Validate.pp_violation) (reported_violations parse_errors state))
 
 let rechecked snap = { snap with problems = check_problems snap.parse_errors snap.state }
 
@@ -516,7 +535,7 @@ let check_push git ~branch updates =
             @ List.map
                 (fun v ->
                   Format.asprintf "%s %s: %a" (Validate.invariant v) (Validate.code v) Validate.pp_violation v)
-                (Validate.violations snap.state))
+                (reported_violations snap.parse_errors snap.state))
     updates
 
 (* ---------- Stores ---------- *)
