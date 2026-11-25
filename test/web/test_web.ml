@@ -678,6 +678,24 @@ let test_settings_two_forms () =
   Alcotest.(check string) "the reviewers' input, kept" "bob" st.reviewers;
   Alcotest.(check string) "the repository, from the answer" "git@x:b.git" st.url
 
+(* A select the server refused (frpf4jfv): each refusal (and the members
+   page's cancel) bumps the key its selects are made with, so they are made
+   again from the stored value. (That the DOM then shows it is checked in a
+   browser.) *)
+let test_selects_after_refusal () =
+  let err : Api.error = { status = 409; code = "conflict"; message = "refused"; details = [] } in
+  let mb, _ = Members.init ~project:"demo" ~admin:true in
+  let mb, _ = Members.update mb (Members.Done (Error err)) in
+  Alcotest.(check int) "members: a refusal" 1 mb.refused;
+  let mb, _ = Members.update mb Members.Leaving_cancel in
+  Alcotest.(check int) "members: a cancel" 2 mb.refused;
+  let me = match J.decode V1.Principal.of_json {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":true}|} with Ok p -> p | Error e -> failwith e in
+  let pr, _ = Principals.init ~me ~origin:"http://x" ~project:None () in
+  let pr, _ = Principals.update pr (Principals.Membership_done ("demo", Error err)) in
+  Alcotest.(check int) "principals: a membership refused" 1 pr.refused;
+  let pr, _ = Principals.update pr (Principals.Profile_set (Error err)) in
+  Alcotest.(check int) "principals: a profile refused" 2 pr.refused
+
 (* An open edit form, its title edited; someone else changes the title
    meanwhile: said beside Save until the form closes, whatever else the
    page does meanwhile; not overwritten silently. *)
@@ -1915,6 +1933,7 @@ let () =
           Alcotest.test_case "resolution of ids" `Quick test_task_page_resolution;
           Alcotest.test_case "a failed refresh, said" `Quick test_task_page_stale;
           Alcotest.test_case "settings: two forms" `Quick test_settings_two_forms;
+          Alcotest.test_case "selects after a refusal" `Quick test_selects_after_refusal;
         ] );
       ( "task page, more",
         [

@@ -18,6 +18,9 @@ type field = Handle | Kind | Display_name | Sponsor | Token_name | Profile
 
 type t = {
   me : V1.Principal.t;
+  refused : int;
+      (** refusals so far: the key of the role and profile selects, so that
+          after one they are made again from the stored value (frpf4jfv) *)
   origin : string;  (** the server's URL, for the config file *)
   project : (string * V1.Role.t) option;  (** the current project and the caller's role there *)
   principals : V1.Principal.t list option;
@@ -95,6 +98,7 @@ let fetch_members p = Api.read (Api.members p) (fun r -> Got_members (p, r))
 let init ?(projects = []) ~me ~origin ~project () =
   ( {
       me;
+      refused = 0;
       origin;
       project;
       principals = None;
@@ -193,7 +197,8 @@ let update m = function
   | Add_to (_, "", _) -> (m, [])
   | Add_to (h, proj, role) -> update_membership { m with add_choice = List.remove_assoc h m.add_choice } (proj, h, role)
   | Membership_done (p, Ok ()) -> ({ m with busy = false }, [ fetch_members p ])
-  | Membership_done (p, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [ fetch_members p ])
+  | Membership_done (p, Error e) ->
+      ({ m with busy = false; error = Some (Api.describe e); refused = m.refused + 1 }, [ fetch_members p ])
   | Got_profiles (Error _) -> (m, [])
   | Set_profile (h, name) ->
       ( { m with busy = true; error = None; notice = None },
@@ -204,7 +209,7 @@ let update m = function
               fun r -> Profile_set (Api.decode V1.Principal.of_json r) );
         ] )
   | Profile_set (Ok _) -> ({ m with busy = false }, [ fetch ])
-  | Profile_set (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
+  | Profile_set (Error e) -> ({ m with busy = false; error = Some (Api.describe e); refused = m.refused + 1 }, [])
   | Set (f, v) ->
       let form = m.form in
       ( (match f with
@@ -402,8 +407,8 @@ let tokens_box m (p : V1.Principal.t) =
     ]
 
 (* A select of the profiles, [current] selected; "" is none. *)
-let profile_select ~cls m current msg =
-  Dom.elt "select"
+let profile_select ?key ~cls m current msg =
+  Dom.elt "select" ?key
     ~a:[ Dom.class_ cls; Dom.onchange msg; Dom.disabled m.busy ]
     (Dom.elt "option" ~a:[ Dom.value ""; Dom.bool_prop "selected" (current = "") ] [ Dom.text "(none: the host's flags)" ]
     :: List.map
@@ -420,7 +425,10 @@ let profile_of m (p : V1.Principal.t) =
     if may then
       Dom.elt "label"
         ~a:[ Dom.class_ "profile-of" ]
-        [ Dom.text " profile "; profile_select ~cls:"set-profile" m current (fun v -> Set_profile (p.handle, v)) ]
+        [ Dom.text " profile "; profile_select
+            ~key:(Printf.sprintf "profile-%s-%d" (Handle.to_string p.handle) m.refused)
+            ~cls:"set-profile" m current
+            (fun v -> Set_profile (p.handle, v)) ]
     else Dom.txt_span ~a:[ Dom.class_ "muted profile-of" ] (" profile " ^ if current = "" then "none" else current)
 
 (* The projects [p] is a member of, as a small table: one row per project
@@ -467,6 +475,7 @@ let projects_of m (p : V1.Principal.t) =
                            [
                              (if admin_of proj then
                                 Dom.elt "select"
+                                  ~key:(Printf.sprintf "membership-%s-%s-%d" proj (Handle.to_string p.handle) m.refused)
                                   ~a:[ Dom.class_ "membership-role"; Dom.disabled m.busy; Dom.onchange (fun v -> Set_membership (proj, p.handle, v)) ]
                                   (role_options role)
                               else Dom.txt_span ~a:[ Dom.class_ "muted" ] role);

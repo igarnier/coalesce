@@ -9,6 +9,11 @@ open Coalesce_api
 
 type t = {
   project : string;
+  refused : int;
+      (** refusals and cancels so far: the key of the role selects, so that
+          after one they are made again from the stored role, not left at
+          the value the server refused (frpf4jfv; the DOM keeps a select's
+          choice when its virtual value does not change) *)
   admin : bool;  (** the caller may change members *)
   members : V1.Member.t list option;
   principals : V1.Principal.t list;  (** to add from *)
@@ -49,6 +54,7 @@ let set_admin m admin = { m with admin }
 let init ~project ~admin =
   ( {
       project;
+      refused = 0;
       admin;
       members = None;
       principals = [];
@@ -81,7 +87,7 @@ let update m = function
   | Set_role (h, ("remove" | "viewer" as how)) -> ({ m with leaving = Some (h, how, ""); error = None }, [])
   | Set_role (h, role) -> ({ m with busy = true; error = None }, [ put m h role ])
   | Leaving_input k -> ({ m with leaving = Option.map (fun (h, how, _) -> (h, how, k)) m.leaving }, [])
-  | Leaving_cancel -> ({ m with leaving = None }, [ fetch m.project |> List.hd ])
+  | Leaving_cancel -> ({ m with leaving = None; refused = m.refused + 1 }, [ fetch m.project |> List.hd ])
   | Leaving_confirm when m.busy -> (m, [])
   | Leaving_confirm -> (
       match m.leaving with
@@ -95,12 +101,12 @@ let update m = function
           in
           ({ m with busy = true; error = None }, [ cmd ]))
   | Done (Ok ()) -> ({ m with busy = false; leaving = None }, fetch m.project)
-  | Done (Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, fetch m.project)
+  | Done (Error e) -> ({ m with busy = false; error = Some (Api.describe e); refused = m.refused + 1 }, fetch m.project)
 
 (* ---------- View ---------- *)
 
-let role_select ~cls ~selected ?(remove = false) msg =
-  Dom.elt "select"
+let role_select ?key ~cls ~selected ?(remove = false) msg =
+  Dom.elt "select" ?key
     ~a:[ Dom.class_ cls; Dom.onchange msg ]
     (List.map (fun r -> Dom.elt "option" ~a:[ Dom.value r; Dom.bool_prop "selected" (r = selected) ] [ Dom.text r ]) roles
     @ if remove then [ Dom.elt "option" ~a:[ Dom.value "remove" ] [ Dom.text "remove from the project" ] ] else [])
@@ -128,7 +134,11 @@ let view m =
                          Dom.elt "td" [ Dom.elt "strong" [ Dom.text (Handle.to_string x.handle) ] ];
                          Dom.elt "td"
                            [
-                             (if m.admin then role_select ~cls:"member-role" ~selected:role (fun v -> Set_role (x.handle, v))
+                             (if m.admin then
+                                role_select
+                                  ~key:(Printf.sprintf "role-%s-%d" (Handle.to_string x.handle) m.refused)
+                                  ~cls:"member-role" ~selected:role
+                                  (fun v -> Set_role (x.handle, v))
                               else Dom.txt_span ~a:[ Dom.class_ "muted" ] role);
                            ];
                          Dom.elt "td"
