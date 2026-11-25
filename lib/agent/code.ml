@@ -73,12 +73,7 @@ let process_runner ?(ceiling = Coalesce_deadline.Deadline.git_ceiling) ~process_
   let env =
     if not isolated then None
     else
-      Some
-        (Array.of_list
-           (("GIT_CONFIG_GLOBAL=/dev/null" :: "GIT_CONFIG_NOSYSTEM=1"
-            :: List.filter
-                 (fun kv -> not (String.starts_with ~prefix:"GIT_CONFIG_GLOBAL=" kv || String.starts_with ~prefix:"GIT_CONFIG_NOSYSTEM=" kv))
-                 (Array.to_list (Unix.environment ())))))
+      Some (Child_env.make [ ("GIT_CONFIG_GLOBAL", "/dev/null"); ("GIT_CONFIG_NOSYSTEM", "1") ])
   in
   (* In a process group of its own (28c7mr40): cancelled, or past the
      ceiling, git goes with its helpers (git-remote-https, ssh). *)

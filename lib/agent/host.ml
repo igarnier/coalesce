@@ -294,9 +294,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       (* The agent gets no coalesce credential (it uses the tools the host
          serves): no COALESCE_* variable from the host's environment. *)
       let env =
-        let inherited =
-          List.filter (fun kv -> not (String.starts_with ~prefix:"COALESCE_" kv)) (Array.to_list (Unix.environment ()))
-        in
         let overrides =
           (* Nor through the CLI's default configuration file, which may hold
              the token of the human running the host. *)
@@ -312,12 +309,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 ])
               [ "AUTHOR"; "COMMITTER" ]
         in
-        let keys = List.map fst overrides in
-        Array.of_list
-          (List.filter
-             (fun kv -> match String.index_opt kv '=' with Some i -> not (List.mem (String.sub kv 0 i) keys) | None -> true)
-             inherited
-          @ List.map (fun (k, v) -> k ^ "=" ^ v) overrides)
+        Child_env.make ~drop:Child_env.coalesce_credentials overrides
       in
       let conn = random_hex 16 in
       let acp, proc =

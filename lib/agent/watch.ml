@@ -44,15 +44,9 @@ let config ?(select = Mine) ?(jobs = 1) ?(once = false) ?(resume = false) ?(inte
     requested, the runner should make the work end soon. *)
 type runner = Task_view.t -> env:(string * string) list -> stop:Stop.t -> Eio.Process.exit_status
 
-let child_env overrides =
-  let keys = List.map fst overrides in
-  let inherited =
-    List.filter
-      (fun kv ->
-        match String.index_opt kv '=' with Some i -> not (List.mem (String.sub kv 0 i) keys) | None -> true)
-      (Array.to_list (Unix.environment ()))
-  in
-  Array.of_list (inherited @ List.map (fun (k, v) -> k ^ "=" ^ v) overrides)
+(* The dispatcher's environment, its COALESCE_* included: the command acts
+   as the same principal (SPEC §10.3). *)
+let child_env overrides = Child_env.make overrides
 
 (** Run [command] with [/bin/sh -c], inheriting the standard streams and
     the working directory. On a stop request the command gets SIGTERM, then
