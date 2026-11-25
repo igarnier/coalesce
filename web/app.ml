@@ -186,8 +186,13 @@ let fetch_inbox = http (Api.get [ "inbox" ]) (fun r -> Got_inbox (Api.decode (J.
 let fetch_presence_for tick = http (Api.get [ "presence" ]) (fun r -> Got_presence (tick, Api.decode (J.get_list V1.Presence.of_json) r))
 let fetch_presence = fetch_presence_for None
 
+(* The project that #/ opens next time: stored only once it is known to
+   be one of the caller's (frpf4jfv: a mistyped or foreign one was stored
+   before anything said so, and #/ then led to it). Before the projects
+   are loaded, nothing: their arrival remembers the current route's. *)
 let remember (m : model) p =
-  if m.last_project = Some p then (m, []) else ({ m with last_project = Some p }, [ Effects.Remember_project p ])
+  let known = match m.projects with Loaded ps -> List.exists (fun (x : Api.project) -> x.id = p) ps | _ -> false in
+  if (not known) || m.last_project = Some p then (m, []) else ({ m with last_project = Some p }, [ Effects.Remember_project p ])
 
 (* Whether [me] administers project [p]: a server admin, or its role there. *)
 let project_admin m (me : V1.Principal.t) p =
@@ -499,6 +504,7 @@ and update_list m = function
          count needs every project; the Principals tab shows each
          principal's memberships in them. *)
       let m = { m with projects = Loaded ps } in
+      let m, remembered = match Route.project m.route with Some p -> remember m p | None -> (m, []) in
       (* A settings page opened before the projects came (a deep link):
          whether the caller administers it is known only now (84jyqfmf §5). *)
       let m =
@@ -523,8 +529,8 @@ and update_list m = function
       let agent_tasks = if m.route = Route.Agents then List.map (fun (p : Api.project) -> fetch_agent_tasks p.id) ps else [] in
       if m.route = Route.Home then
         let m, cmds = load m in
-        (m, cmds @ waiting @ principal_cmds)
-      else (m, waiting @ principal_cmds @ agent_tasks)
+        (m, cmds @ waiting @ principal_cmds @ remembered)
+      else (m, waiting @ principal_cmds @ agent_tasks @ remembered)
   | Got_open_count (p, Ok l) ->
       let n = List.length (List.filter (fun (v : V1.Task_view.t) -> not (Eff.is_terminal v.effective_status)) l) in
       ({ m with open_counts = (p, n) :: List.remove_assoc p m.open_counts }, [])

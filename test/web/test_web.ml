@@ -494,7 +494,13 @@ let test_app_unauthenticated () =
 let test_app_navigation () =
   let h = start ~hash:"#/p/demo" server in
   settle h;
-  Alcotest.check strings "deep link" [ "GET /api/v1/whoami"; "GET /api/v1/projects"; "GET /api/v1/projects/demo/tasks"; "remember demo"; "live open" ] (log h);
+  (* Remembered once the projects say it is one of the caller's
+     (frpf4jfv), so after they came. *)
+  Alcotest.check strings "deep link" [ "GET /api/v1/whoami"; "GET /api/v1/projects"; "GET /api/v1/projects/demo/tasks"; "live open"; "remember demo" ] (log h);
+  (* A project not the caller's (mistyped, or another's): never remembered. *)
+  let h2 = start ~hash:"#/p/nosuch" server in
+  settle h2;
+  Alcotest.(check bool) "an unknown project: not remembered" false (List.exists (fun l -> String.starts_with ~prefix:"remember" l) (log h2));
   send h (App.Tree_msg (Tree.Set_filter (Owner, "claude")));
   Alcotest.(check int) "filtered" 3 (count (html h) {|<li class="row|});
   (* Another project, then back: the tree keeps its filters and is refreshed. *)
