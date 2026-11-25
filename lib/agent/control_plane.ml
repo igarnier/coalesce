@@ -10,11 +10,36 @@ open V1
 
 (* ---------- Records ---------- *)
 
+(* A problem's kind (rgt4g15b): those abscind's control raises (its
+   control.ml at 5fb469f: raise_problem), and any other, kept by name. *)
+module Problem_kind = struct
+  type t = Egress_refused | Egress_refused_more | Proxy_down | Model_credential_rejected | Model_quota | Unknown of string
+
+  let of_string = function
+    | "egress-refused" -> Egress_refused
+    | "egress-refused-more" -> Egress_refused_more
+    | "proxy-down" -> Proxy_down
+    | "model-credential-rejected" -> Model_credential_rejected
+    | "model-quota" -> Model_quota
+    | s -> Unknown s
+
+  let to_string = function
+    | Egress_refused -> "egress-refused"
+    | Egress_refused_more -> "egress-refused-more"
+    | Proxy_down -> "proxy-down"
+    | Model_credential_rejected -> "model-credential-rejected"
+    | Model_quota -> "model-quota"
+    | Unknown s -> s
+
+  (* A problem's key is its kind, then ":" and its subject, if any. *)
+  let of_key k = of_string (match String.index_opt k ':' with Some i -> String.sub k 0 i | None -> k)
+end
+
 (** What went wrong for a sandbox (abscind's [problems]): [key] is its
     kind and subject, stable while it lasts; [message] is for a person.
     [kind] is an open set: "egress-refused", "egress-refused-more",
     "proxy-down", "model-credential-rejected", "model-quota", … *)
-type problem = { pkey : string; pkind : string; message : string }
+type problem = { pkey : string; pkind : Problem_kind.t; message : string }
 
 (* A sandbox's state (rgt4g15b), as abscind's control reports it (its
    control.ml at 764a499, experiments-01): creating (Podman's created,
@@ -106,7 +131,7 @@ let record_of_json (j : Yojson.Safe.t) =
                 (fun p ->
                   match (member "key" p, member "kind" p, member "message" p) with
                   | `String k, `String kind, m ->
-                      Some { pkey = k; pkind = kind; message = (match m with `String s -> s | _ -> "") }
+                      Some { pkey = k; pkind = Problem_kind.of_string kind; message = (match m with `String s -> s | _ -> "") }
                   | _ -> None)
                 l
           | _ -> []);

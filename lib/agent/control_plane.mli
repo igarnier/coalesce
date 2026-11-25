@@ -39,9 +39,21 @@ module Egress : sig
   val confined : t -> bool
 end
 
+(** A problem's kind (rgt4g15b): those abscind's control raises (at
+    5fb469f), and any other ([Unknown], a later kind), kept by name. *)
+module Problem_kind : sig
+  type t = Egress_refused | Egress_refused_more | Proxy_down | Model_credential_rejected | Model_quota | Unknown of string
+
+  val of_string : string -> t
+  val to_string : t -> string
+
+  (** From a problem's key: its kind, then [":"] and its subject, if any. *)
+  val of_key : string -> t
+end
+
 (** What went wrong for a sandbox (abscind's [problems]): [pkey] is its
     kind and subject, stable while it lasts; [message] is for a person. *)
-type problem = { pkey : string; pkind : string; message : string }
+type problem = { pkey : string; pkind : Problem_kind.t; message : string }
 
 type record = {
   id : string;

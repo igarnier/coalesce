@@ -147,9 +147,10 @@ let problems_field = Task.Host.sandbox_problems
     the turn of an open question back to the sponsor, §5.1), with a note
     on the task. Others (a refused host, a kind not known yet) are only
     notes on the task. *)
-let blocking = [ "proxy-down"; "model-credential-rejected"; "model-quota" ]
-
-let kind_of_key k = match String.index_opt k ':' with Some i -> String.sub k 0 i | None -> k
+let blocking (k : Problem_kind.t) =
+  match k with
+  | Proxy_down | Model_credential_rejected | Model_quota -> true
+  | Egress_refused | Egress_refused_more | Unknown _ -> false
 
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task, the field updated. *)
@@ -160,7 +161,7 @@ let report_problems t (v : Task_view.t) (r : record) =
      keys can name hosts the agent tried: a flood of them is neither said
      nor recorded beyond that, so nothing is said twice. *)
   let tracked =
-    let blocking_first = List.stable_sort (fun a b -> compare (not (List.mem a.pkind blocking)) (not (List.mem b.pkind blocking))) r.problems in
+    let blocking_first = List.stable_sort (fun a b -> compare (not (blocking a.pkind)) (not (blocking b.pkind))) r.problems in
     let rec fit used = function
       | p :: rest when used + String.length p.pkey + 1 <= Sizes.max_field_value -> p :: fit (used + String.length p.pkey + 1) rest
       | _ -> []
@@ -179,7 +180,7 @@ let report_problems t (v : Task_view.t) (r : record) =
   List.iter
     (fun p ->
       let message = if p.message = "" then p.pkey else p.message in
-      if List.mem p.pkind blocking then begin
+      if blocking p.pkind then begin
         post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
         post t Entry.Project Entry.Message
           (Printf.sprintf "**Sandbox problem** for %s (`%s`): %s" (Id.to_string v.task.id) p.pkey message)
@@ -188,7 +189,7 @@ let report_problems t (v : Task_view.t) (r : record) =
     appeared;
   List.iter
     (fun k ->
-      if List.mem (kind_of_key k) blocking then begin
+      if blocking (Problem_kind.of_key k) then begin
         post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem cleared** (`%s`)." k);
         post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
       end)

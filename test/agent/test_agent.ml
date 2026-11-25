@@ -757,7 +757,16 @@ let test_host_fields () =
   List.iter
     (fun s -> Alcotest.(check bool) ("pr_outcome " ^ s) true (H.Pr_outcome.get (with_ Task.Host.pr_outcome s) = None))
     [ "moved-"; "conflict-x"; "Merged"; "moved-01" ];
-  Alcotest.(check bool) "current round" true (H.Export_round.current (with_ Task.Host.export_round (string_of_int v.task.round)))
+  Alcotest.(check bool) "current round" true (H.Export_round.current (with_ Task.Host.export_round (string_of_int v.task.round)));
+  (* A problem's kind (rgt4g15b, step 7): abscind's five by name, from a
+     kind or a key; another kept. *)
+  let module K = CP.Problem_kind in
+  List.iter
+    (fun s -> Alcotest.(check string) ("kind " ^ s) s (K.to_string (K.of_string s)))
+    [ "egress-refused"; "egress-refused-more"; "proxy-down"; "model-credential-rejected"; "model-quota"; "disk-full" ];
+  Alcotest.(check bool) "a newer kind: unknown" true (K.of_string "disk-full" = K.Unknown "disk-full");
+  Alcotest.(check bool) "from a key with a subject" true (K.of_key "egress-refused:example.com:443" = K.Egress_refused);
+  Alcotest.(check bool) "from a key without one" true (K.of_key "proxy-down" = K.Proxy_down)
 
 (* A pass's pure steps on their own (xcg7qn0k): the tasks a plan acts on,
    for each action; and whose each sandbox is, from the board's tasks, on
