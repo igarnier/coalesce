@@ -26,35 +26,11 @@ let set_tasks t project views =
 
 (* ---------- Workstreams (as the agent host computes them) ---------- *)
 
-let open_ (v : V1.Task_view.t) = not (Eff.is_terminal v.effective_status)
-
-(** [agent]'s workstreams in one project: each open root (the topmost task,
-    among a task and its ancestors, that is [agent]'s and open, reached
-    through such tasks) with the tasks below it that are [agent]'s, the root
+(** [agent]'s workstreams in one project (Workstreams.list, the host's own
+    rule): each root with the tasks below it that are [agent]'s, the root
     first. *)
 let workstreams agent (views : V1.Task_view.t list) =
-  let by_id = List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
-  let mine (v : V1.Task_view.t) = Handle.equal v.task.owner agent in
-  let rec root id =
-    match Id.Map.find_opt id by_id with
-    | Some { task = { parent = Some p; _ }; _ } -> (
-        match Id.Map.find_opt p by_id with Some pv when mine pv && open_ pv -> root p | _ -> id)
-    | _ -> id
-  in
-  let rec under r id =
-    Id.equal id r
-    || match Id.Map.find_opt id by_id with Some { task = { parent = Some p; _ }; _ } -> under r p | _ -> false
-  in
-  let roots =
-    List.sort_uniq Id.compare
-      (List.filter_map (fun (v : V1.Task_view.t) -> if mine v && open_ v then Some (root v.task.id) else None) views)
-  in
-  List.map
-    (fun r ->
-      let members = List.filter (fun (v : V1.Task_view.t) -> mine v && under r v.task.id) views in
-      let root, rest = List.partition (fun (v : V1.Task_view.t) -> Id.equal v.task.id r) members in
-      (r, root @ rest))
-    roots
+  Workstreams.list ~me:agent (List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views)
 
 (* ---------- View ---------- *)
 

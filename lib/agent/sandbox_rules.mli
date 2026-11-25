@@ -23,7 +23,8 @@ type desired = Running | Suspended | Absent
     wherever it sits. *)
 val root_of : me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> Id.t
 
-(** The open workstreams: each root with its members (the root first). *)
+(** The open workstreams: each root with its members (Workstreams.list:
+    roots in id order, members in id order with the root first). *)
 val workstreams : me:Handle.t -> Task_view.t Id.Map.t -> (Id.t * Task_view.t list) list
 
 (** The desired state of a workstream's sandbox:

@@ -17,26 +17,9 @@ let reviewing ~expects_push ~me (views : Task_view.t Id.Map.t) =
 
 (* ---------- Workstreams ---------- *)
 
-(** A workstream (SPEC §10.4): a task assigned to the principal and the
-    part of its subtree that stays the principal's. One sandbox serves it,
-    and one agent session works in it. Its root: the topmost task, among a
-    task and its ancestors, owned by [me] and open, reached through tasks
-    owned by [me] and open. *)
-let open_ (v : Task_view.t) = not (Eff.is_terminal v.effective_status)
-
-let root_of ~me (views : Task_view.t Id.Map.t) id =
-  let mine (v : Task_view.t) = Handle.equal v.task.owner me && open_ v in
-  let rec up id =
-    match Id.Map.find_opt id views with
-    | Some ({ task = { parent = Some p; _ }; _ } : Task_view.t) -> (
-        match Id.Map.find_opt p views with Some pv when mine pv -> up p | _ -> id)
-    | _ -> id
-  in
-  (* Which sandbox a task's sessions are in: one of its own climbs to its
-     workstream's root (the topmost open task of its own above it); another's
-     (a visit: a review, an answer) is its own sandbox's, wherever it sits,
-     under a task of its own too. *)
-  match Id.Map.find_opt id views with Some v when not (Handle.equal v.task.owner me) -> id | _ -> up id
+(* Workstreams: one definition with the web UI's (Coalesce_api.Workstreams). *)
+let open_ = Workstreams.open_
+let root_of = Workstreams.root_of
 
 (** Whether some done task of [me]'s at or below [root] (by the parent
     chain) has no [export]: work to export from [root]'s sandbox, kept for
@@ -62,22 +45,7 @@ let answering ~review_runs ~me (views : Task_view.t Id.Map.t) =
     views []
 
 (** The open workstreams: each root with its members (the root first). *)
-let workstreams ~me (views : Task_view.t Id.Map.t) =
-  let tbl = Hashtbl.create 8 in
-  Id.Map.iter
-    (fun id (v : Task_view.t) ->
-      if Handle.equal v.task.owner me && open_ v then begin
-        let r = root_of ~me views id in
-        let l = Option.value (Hashtbl.find_opt tbl r) ~default:[] in
-        Hashtbl.replace tbl r (if Id.equal r id then l @ [ v ] else v :: l)
-      end)
-    views;
-  Hashtbl.fold
-    (fun r members acc ->
-      (* The root first. *)
-      let root, rest = List.partition (fun (v : Task_view.t) -> Id.equal v.task.id r) members in
-      (r, root @ rest) :: acc)
-    tbl []
+let workstreams = Workstreams.list
 
 (** The desired state of a workstream's sandbox:
     - running while some member is workable (a ready leaf, in progress

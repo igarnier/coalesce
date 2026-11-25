@@ -2848,6 +2848,18 @@ let test_answering () =
   let idle = create admin "Paint the fence" ~owner:bob in
   let under_idle = create admin "Buy the paint" ~parent:idle in
   ask under_idle;
+  (* His workstreams (Coalesce_api.Workstreams, the host's and the web's
+     one rule, xmtg3j0s): roots in id order; members his open tasks under
+     each, the root first, then in id order; another's task under his is
+     no member. *)
+  let ws = Coalesce_api.Workstreams.list ~me:bob (views ()) in
+  let ids l = String.concat "," (List.map Id.to_string l) in
+  Alcotest.(check string) "roots, in id order" (ids (List.sort Id.compare [ own; idle ])) (ids (List.map fst ws));
+  Alcotest.(check string) "members: the root first" (ids [ own; own_below ])
+    (ids (List.map (fun (v : V1.Task_view.t) -> v.task.id) (List.assoc own ws)));
+  Alcotest.(check bool) "the host's rule is the same" true
+    (List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) (Coalesce_agent.Sandbox_rules.workstreams ~me:bob (views ()))
+    = List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) ws);
   (* bob's own task: his own session's. *)
   let mine = create admin "Fix the gate" ~owner:bob in
   ask mine;
