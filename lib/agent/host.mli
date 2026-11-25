@@ -74,7 +74,7 @@ val run :
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->
-  process_mgr:[> [> `Generic ] Eio.Process.mgr_ty ] Eio.Process.mgr ->
+  process_mgr:[> Eio_unix.Process.mgr_ty ] Eio.Resource.t ->
   clock:float Eio.Time.clock_ty Eio.Time.clock ->
   client:C.t ->
   server:string ->

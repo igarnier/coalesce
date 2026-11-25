@@ -4767,6 +4767,49 @@ let test_acp_after_end () =
   fails "initialize" (fun () -> ignore (Coalesce_agent.Acp.initialize t));
   fails "a later request" (fun () -> ignore (Coalesce_agent.Acp.new_session t ~cwd:"/"))
 
+(* A local agent that reads nothing of its input (28c7mr40): past [stall]
+   without progress, its whole group is killed (the agent under
+   [/bin/sh -c] too, exec'd or not) and the request is Gone; one that
+   reads slowly, but reads, is not. *)
+let test_acp_stalled () =
+  let module A = Coalesce_agent.Acp in
+  let env = env () in
+  let clock = clock () and process_mgr = Eio.Stdenv.process_mgr env in
+  let big = String.make (1024 * 1024) 'x' in
+  let group_gone pid =
+    let rec wait k =
+      match Unix.kill (-pid) 0 with
+      | () -> if k = 0 then false else (Eio.Time.sleep clock 0.1; wait (k - 1))
+      | exception Unix.Unix_error (Unix.ESRCH, _, _) -> true
+    in
+    wait 30
+  in
+  let stuck name command =
+    Eio.Switch.run @@ fun sw ->
+    let t, proc =
+      A.start ~stall:0.5 ~sw ~process_mgr ~env:(Unix.environment ()) ~on_update:(fun ~session:_ _ -> ()) ~on_permission:(fun ~session:_ _ -> None)
+        ~log:ignore [ "/bin/sh"; "-c"; command ]
+    in
+    let t0 = Eio.Time.now clock in
+    (match Eio.Time.with_timeout_exn clock 10. (fun () -> A.prompt t ~session:"s" big) with
+    | _ -> Alcotest.failf "%s: answered" name
+    | exception (A.Rpc_error _ as e) -> Alcotest.(check bool) (name ^ ": gone") true (A.is_gone e));
+    Alcotest.(check bool) (name ^ ": within a few seconds") true (Eio.Time.now clock -. t0 < 5.);
+    Alcotest.(check bool) (name ^ ": its whole group killed") true (group_gone (Eio.Process.pid proc))
+  in
+  stuck "exec'd" "exec sleep 60";
+  (* Not exec'd: the shell's child is the one not reading. *)
+  stuck "under the shell" "sleep 60; true";
+  (* Slow, but reading (64 KiB every 0.3 s, so no gap of 0.5 s): the line
+     goes through, the agent alive. *)
+  Eio.Switch.run @@ fun sw ->
+  let t, proc =
+    A.start ~stall:0.5 ~sw ~process_mgr ~env:(Unix.environment ()) ~on_update:(fun ~session:_ _ -> ()) ~on_permission:(fun ~session:_ _ -> None)
+      ~log:ignore [ "/bin/sh"; "-c"; "while true; do head -c 65536 > /dev/null; sleep 0.3; done" ]
+  in
+  Eio.Time.with_timeout_exn clock 30. (fun () -> A.cancel t ~session:big);
+  Alcotest.(check bool) "slow but reading: alive" true (match Unix.kill (Eio.Process.pid proc) 0 with () -> true | exception _ -> false)
+
 (* Calls in flight from one agent (hyvyfy85): past the limits, refused at
    once, never queued. A session's permission requests beyond four are
    answered "cancelled", as a rejection (never allowed); another session
@@ -5054,7 +5097,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

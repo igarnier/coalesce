@@ -137,15 +137,16 @@ val over :
     stdio until [sw] ends; with the process. A line from the agent is at
     most a relay message's size. *)
 val start :
+  ?stall:float ->
   sw:Eio.Switch.t ->
-  process_mgr:[> 'a Eio.Process.mgr_ty ] Eio.Resource.t ->
+  process_mgr:[> Eio_unix.Process.mgr_ty ] Eio.Resource.t ->
   env:Eio.Process.Env.t ->
   on_update:(session:string -> update -> unit) ->
   on_permission:(session:string -> permission -> string option) ->
   ?on_mcp:mcp_handler ->
   log:(string -> unit) ->
   string list ->
-  t * 'a Eio.Process.ty Eio.Resource.t
+  t * Eio_unix.Process.ty Eio.Resource.t
 
 (** {1 The methods}
 

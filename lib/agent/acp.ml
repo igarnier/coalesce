@@ -416,20 +416,40 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
 
 (** Start [argv] (with [env]) as an ACP agent and run the client over its
     stdio until [sw] ends. *)
-let start ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
+let start ?(stall = Coalesce_deadline.Deadline.file) ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
   let child_in, to_child = Eio_unix.pipe sw in
   let from_child, child_out = Eio_unix.pipe sw in
-  let proc =
-    Eio.Process.spawn ~sw process_mgr ~env ~stdin:child_in ~stdout:child_out ~executable:(List.hd argv) argv
-  in
+  (* In a process group of its own (28c7mr40): [argv] is the operator's
+     [/bin/sh -c], which may not exec the agent; the stop (this switch's
+     end) and a stalled write end the whole group, the agent with it. *)
+  let proc = Process_group.spawn ~sw ~process_mgr ~env ~stdin:child_in ~stdout:child_out ~executable:(List.hd argv) argv in
   Eio.Flow.close child_in;
   Eio.Flow.close child_out;
   let write_lock = Eio.Mutex.create () in
+  (* A line written as the agent reads it: bounded by progress, not as a
+     whole (28c7mr40). A pipe takes what its buffer holds at once; the
+     rest waits for the agent to read. An agent busy for a while (a long
+     tool call, a slow model) reads late, and goes on; one that reads
+     nothing at all for [stall] (10 minutes) is stuck: its group is
+     killed, which ends the client as for an agent that exited (its
+     requests Gone), and this write raises. *)
+  let write_line line =
+    let rec go buf =
+      if Cstruct.length buf > 0 then
+        match Coalesce_deadline.Deadline.within stall (fun () -> Eio.Flow.single_write to_child [ buf ]) with
+        | Some n -> go (Cstruct.shift buf n)
+        | None ->
+            log (Printf.sprintf "the agent has read nothing of its input for %.0f s: stopped" stall);
+            Process_group.kill proc;
+            failwith "the agent reads nothing of its input"
+    in
+    go (Cstruct.of_string line)
+  in
   let send j =
     let line = Yojson.Safe.to_string j ^ "\n" in
     (* Read-only use: a failed write (the agent gone) must not poison the
        lock for the writes after it. *)
-    Eio.Mutex.use_ro write_lock (fun () -> Eio.Flow.copy_string line to_child)
+    Eio.Mutex.use_ro write_lock (fun () -> write_line line)
   in
   (* A line at most (hyvyfy85), as a message over the relay. *)
   let r = Eio.Buf_read.of_flow from_child ~max_size:Websocket.default_max_message in
