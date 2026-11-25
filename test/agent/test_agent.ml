@@ -3894,6 +3894,30 @@ let test_websocket_known_answer () =
   Alcotest.(check string) "the accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
     (Coalesce_agent.Websocket.accept_key "dGhlIHNhbXBsZSBub25jZQ==")
 
+(* An agent's own error is never "gone" (rgt4g15b), whatever its code: one
+   answering with -32098, the number the client used to mean it, is the
+   agent's error, Agent -32098; only the channel's end is Gone. *)
+let test_acp_gone_not_faked () =
+  Eio.Switch.run @@ fun sw ->
+  let clock = clock () in
+  let asked = Eio.Stream.create 4 in
+  let t =
+    Coalesce_agent.Acp.over ~sw
+      ~send:(fun j -> Eio.Stream.add asked j)
+      ~receive:(fun () ->
+        let req = Eio.Stream.take asked in
+        let id = Yojson.Safe.Util.member "id" req in
+        Some (`Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("error", `Assoc [ ("code", `Int (-32098)); ("message", `String "I am gone, honest") ]) ]))
+      ~on_update:(fun ~session:_ _ -> ())
+      ~on_permission:(fun ~session:_ _ -> None)
+      ~log:ignore ()
+  in
+  match Eio.Time.with_timeout_exn clock 5. (fun () -> Coalesce_agent.Acp.initialize t) with
+  | _ -> Alcotest.fail "expected the agent's error"
+  | exception (Coalesce_agent.Acp.Rpc_error { code; _ } as e) ->
+      Alcotest.(check bool) "not gone" false (Coalesce_agent.Acp.is_gone e);
+      Alcotest.(check bool) "the agent's, with its code" true (code = Coalesce_agent.Acp.Agent (-32098))
+
 (* An ACP request made after the agent is gone fails at once (84jyqfmf
    §6): the channel ends right after the first message, as an agent that
    says hello and exits; initialize, then another request, both fail. *)
@@ -3913,7 +3937,7 @@ let test_acp_after_end () =
   let fails what f =
     match Eio.Time.with_timeout_exn clock 5. f with
     | _ -> Alcotest.failf "%s: expected a failure" what
-    | exception Coalesce_agent.Acp.Rpc_error _ -> ()
+    | exception (Coalesce_agent.Acp.Rpc_error _ as e) -> Alcotest.(check bool) (what ^ ": gone") true (Coalesce_agent.Acp.is_gone e)
   in
   fails "initialize" (fun () -> ignore (Coalesce_agent.Acp.initialize t));
   fails "a later request" (fun () -> ignore (Coalesce_agent.Acp.new_session t ~cwd:"/"))
@@ -4205,7 +4229,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

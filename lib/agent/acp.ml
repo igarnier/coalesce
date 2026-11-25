@@ -7,13 +7,18 @@
 
 type json = Yojson.Safe.t
 
-exception Rpc_error of { code : int; message : string }
+(* Whose a request's failure is (rgt4g15b): the agent's own error, with
+   its code; the agent gone (its channel ended, or can no longer be
+   written to), which only this client says; or an answer this client
+   cannot use. An agent's error is never [Gone], whatever its number: it
+   was an int before, -32098, which an agent could send (its turn's
+   notifications then held and its session abandoned; at the start, the
+   host waiting for an exit that does not come). *)
+type code = Agent of int | Gone | Unusable
 
-(** The code of the [Rpc_error] that says the agent is gone (its channel
-    ended, or can no longer be written to), unlike an error it answered. *)
-let gone_code = -32098
+exception Rpc_error of { code : code; message : string }
 
-let is_gone = function Rpc_error { code; _ } -> code = gone_code | _ -> false
+let is_gone = function Rpc_error { code = Gone; _ } -> true | Rpc_error { code = Agent _ | Unusable; _ } | _ -> false
 
 (** What the agent tells the client while it works. *)
 type update =
@@ -199,7 +204,7 @@ let request ?(on_id = ignore) t meth params =
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e ->
           Hashtbl.remove t.pending key;
-          raise (Rpc_error { code = gone_code; message = "sending to the agent: " ^ Printexc.to_string e }));
+          raise (Rpc_error { code = Gone; message = "sending to the agent: " ^ Printexc.to_string e }));
       match Eio.Promise.await p with Ok j -> j | Error e -> raise e)
 
 let notify t meth params =
@@ -361,7 +366,7 @@ let dispatch t ~sw (j : json) =
               Hashtbl.remove t.pending id;
               match (member "result" j, member "error" j) with
               | _, Some e ->
-                  let code = match member "code" e with Some (`Int c) -> c | _ -> 0 in
+                  let code = Agent (match member "code" e with Some (`Int c) -> c | _ -> 0) in
                   Eio.Promise.resolve r (Error (Rpc_error { code; message = str (member "message" e) }))
               | Some res, None -> Eio.Promise.resolve r (Ok res)
               | None, None -> Eio.Promise.resolve r (Ok `Null)))
@@ -402,7 +407,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
       (try loop () with
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e -> log ("reading from the agent: " ^ Printexc.to_string e));
-      let e = Rpc_error { code = gone_code; message = "the agent exited" } in
+      let e = Rpc_error { code = Gone; message = "the agent exited" } in
       t.ended <- Some e;
       Hashtbl.iter (fun _ r -> Eio.Promise.resolve r (Error e)) t.pending;
       Hashtbl.reset t.pending;
@@ -479,7 +484,7 @@ let new_session ?(mcp_servers = []) t ~cwd =
   | Some (`String s) ->
       note_config_options t ~session:s (member "configOptions" res);
       s
-  | _ -> raise (Rpc_error { code = 0; message = "session/new returned no sessionId" })
+  | _ -> raise (Rpc_error { code = Unusable; message = "session/new returned no sessionId" })
 
 (** A session's model, if the agent offers one as a config option: its
     config id and current value. *)
@@ -489,7 +494,7 @@ let model t ~session = Hashtbl.find_opt t.models session
     it from its next turn. *)
 let set_model t ~session value =
   match Hashtbl.find_opt t.models session with
-  | None -> raise (Rpc_error { code = 0; message = "the agent offers no model to choose" })
+  | None -> raise (Rpc_error { code = Unusable; message = "the agent offers no model to choose" })
   | Some (config_id, _) ->
       let res =
         request t "session/set_config_option"

@@ -18,8 +18,16 @@
 
 type json = Yojson.Safe.t
 
+(** Whose a request's failure is: the agent's own error, with its JSON-RPC
+    code ([Agent]); the agent gone ([Gone]: its channel ended, or can no
+    longer be written to); or an answer this client cannot use
+    ([Unusable]: no session id, no model to choose). [Gone] is made only by
+    this client: an agent's own error is never it, whatever number it
+    sends (rgt4g15b). *)
+type code = Agent of int | Gone | Unusable
+
 (** A request's failure: the agent's error, or the agent gone ({!is_gone}). *)
-exception Rpc_error of { code : int; message : string }
+exception Rpc_error of { code : code; message : string }
 
 (** The agent is gone (its channel ended, or can no longer be written to),
     unlike an error it answered. *)
