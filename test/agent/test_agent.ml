@@ -2550,6 +2550,19 @@ let test_guard () =
   | Error (G.Unexpected m) -> Alcotest.(check bool) "unexpected: named" true (contains m "Not_found")
   | _ -> Alcotest.fail "a bug: not unexpected");
   Alcotest.(check bool) "said as a bug" true (match !said with s :: _ -> contains s "a bug of ours" && contains s "Not_found" | [] -> false);
+  (* Code of ours inside a guarded closure: its Failure is a bug, not the
+     peer's. *)
+  said := [];
+  (match run (fun () -> G.ours (fun () -> failwith "our decoder")) with
+  | Error (G.Unexpected m) -> Alcotest.(check bool) "ours: named" true (contains m "our decoder")
+  | _ -> Alcotest.fail "our Failure read as the peer's");
+  Alcotest.(check bool) "ours: said as a bug" true (match !said with s :: _ -> contains s "a bug of ours" | [] -> false);
+  (match run (fun () -> G.ours (fun () -> G.ours (fun () -> raise Not_found))) with
+  | Error (G.Unexpected m) -> Alcotest.(check bool) "nested: the first exception" true (contains m "Not_found")
+  | _ -> Alcotest.fail "nested ours");
+  (match run (fun () -> G.ours (fun () -> raise Out_of_memory)) with
+  | _ -> Alcotest.fail "Out_of_memory caught through ours"
+  | exception Out_of_memory -> ());
   (match run (fun () -> raise Out_of_memory) with _ -> Alcotest.fail "Out_of_memory caught" | exception Out_of_memory -> ());
   Alcotest.(check bool) "a value, as it is" true (run (fun () -> 3) = Ok 3)
 

@@ -412,7 +412,9 @@ let ack t which =
    one loop of the client's live stream and the control plane's events):
    the events of each chunk in order, then the decoder's failure if any
    (past its bounds, bgpv2ctd), which ends the stream. [Error (`Event e)]:
-   [f]'s own error. Exceptions are the caller's. *)
+   [f]'s own error. Run inside a request's guard: the decoder and [f] are
+   code of ours there (Guard.ours), so that a bug in either is not read as
+   the peer's. *)
 let read_events body f =
   let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
   let rec loop (events, failed) =
@@ -422,10 +424,10 @@ let read_events body f =
         | Some why -> Error (`Stream why)
         | None -> (
             match Eio.Flow.single_read body buf with
-            | n -> loop (Sse.feed decoder (Cstruct.to_string ~len:n buf))
+            | n -> loop (Coalesce_request.Guard.ours (fun () -> Sse.feed decoder (Cstruct.to_string ~len:n buf)))
             | exception End_of_file -> Ok ()))
     | e :: rest -> (
-        match f e with
+        match Coalesce_request.Guard.ours (fun () -> f e) with
         | Error err -> Error (`Event err)
         | Ok `Stop -> Ok ()
         | Ok `Continue -> loop (rest, failed))
