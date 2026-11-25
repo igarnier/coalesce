@@ -303,7 +303,7 @@ let execute t views = function
   | Create task -> Option.iter (create t) (Id.Map.find_opt task views)
   | Recreate (task, o) ->
       let r = Owned.record o in
-      let status = match r.exit_status with Some c -> Printf.sprintf ", exit status %d" c | None -> "" in
+      let status = match r.exit_status with Some e -> ", " ^ Control_plane.Exit_status.to_string e | None -> "" in
       note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail);
       remove t ~why:"stopped, recreating" o;
       Option.iter (create t) (Id.Map.find_opt task views)

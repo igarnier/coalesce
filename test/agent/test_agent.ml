@@ -2584,6 +2584,28 @@ let test_guard () =
    the local agent), an override present, nothing else dropped; without a
    drop, the dispatcher's commands keep it (they act as the same
    principal). *)
+(* A listing with a record control may send in another form (coalesce-df):
+   an exit status by signal name read, not failing the record; a record
+   that cannot be read at all skipped, the rest kept, so that one sandbox
+   never blinds the host to every other. *)
+let test_control_records () =
+  with_control @@ fun fake control ->
+  let none = `Assoc [ ("labels", `Assoc []) ] in
+  fake.sandboxes <-
+    [
+      ("demo/signalled", (none, [ ("id", `String "s"); ("state", `String "exited"); ("exitStatus", `Assoc [ ("signal", `String "SIGKILL") ]) ]));
+      ("demo/unreadable", (none, [ ("id", `Int 5); ("state", `String "running") ]));
+      ("demo/plain", (none, [ ("id", `String "p"); ("state", `String "exited"); ("exitStatus", `Int 137) ]));
+    ];
+  match CP.list control ~labels:[] with
+  | Error e -> Alcotest.failf "the listing failed: %s" e
+  | Ok l ->
+      let ids = List.sort compare (List.map (fun (r : CP.record) -> r.id) l) in
+      Alcotest.(check (list string)) "the readable ones kept, the unreadable skipped" [ "p"; "s" ] ids;
+      let status id = Option.map CP.Exit_status.to_string (List.find (fun (r : CP.record) -> r.id = id) l).exit_status in
+      Alcotest.(check (option string)) "a signal by name" (Some "signal SIGKILL") (status "s");
+      Alcotest.(check (option string)) "an integer, as control sends it" (Some "exit status 137") (status "p")
+
 let test_child_env () =
   let module E = Coalesce_agent.Child_env in
   Unix.putenv "COALESCE_TEST_SECRET" "the-host's";
@@ -5265,7 +5287,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

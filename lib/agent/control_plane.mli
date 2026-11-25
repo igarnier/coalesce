@@ -55,12 +55,22 @@ end
     kind and subject, stable while it lasts; [message] is for a person. *)
 type problem = { pkey : string; pkind : Problem_kind.t; message : string }
 
+(** How a sandbox's agent ended (a record's [exitStatus]): an exit code
+    (control's form: 128 + n for a signal), a signal by name or number, or
+    a form not known, kept as text. Read so that no form fails the record. *)
+module Exit_status : sig
+  type t = Code of int | Signal of string | Unknown of string
+
+  val of_json : Yojson.Safe.t -> t option
+  val to_string : t -> string
+end
+
 type record = {
   id : string;
   key : string option;
   state : State.t;
   detail : string;
-  exit_status : int option;
+  exit_status : Exit_status.t option;
   egress : Egress.t;
   labels : (string * string) list;
   problems : problem list;
@@ -157,7 +167,15 @@ type control
     {!Coalesce_request.Deadline.request}); a file's transfer has
     {!Coalesce_request.Deadline.file}. *)
 val control :
-  ?deadline:float -> sw:Eio.Switch.t -> net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t -> base:string -> token:string -> unit -> control
+  ?deadline:float ->
+  ?log:(string -> unit) ->
+  sw:Eio.Switch.t ->
+  net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t ->
+  base:string ->
+  token:string ->
+  unit ->
+  control
+(** [log]: where a listing says what it skipped (default stderr). *)
 
 (** Its URL and token (for an attach to a sandbox's relay). *)
 val base : control -> string
