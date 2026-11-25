@@ -23,3 +23,6 @@ let connect uri raw =
       failwith
         (Printf.sprintf "TLS: %s is not a host name: its certificate cannot be checked"
            (Option.value (Uri.host uri) ~default:"(none)"))
+
+(* A TLS failure is the peer's (Coalesce_request.Guard's [peer]). *)
+let peer_failure = function Tls_eio.Tls_failure _ | Tls_eio.Tls_alert _ -> true | _ -> false

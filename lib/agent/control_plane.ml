@@ -271,7 +271,9 @@ let request c meth ?body path =
     (* A switch per request, which closes its connection (one on [c.sw]
        would stay open as long as the host: see Client.raw); within a
        deadline (pgp27de4): a control plane that stops answering hangs
-       neither the reconciler's pass nor an attach. *)
+       neither the reconciler's pass nor an attach. Its exceptions sorted
+       (Guard). *)
+    Coalesce_request.Guard.run ~peer:Coalesce_forge.Https.peer_failure @@ fun () ->
     Coalesce_request.Deadline.within c.deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
@@ -279,11 +281,10 @@ let request c meth ?body path =
     let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
     (Http.Status.to_int (Http.Response.status resp), text)
   with
-  | Some r -> Ok r
-  | None -> Error (Printf.sprintf "control plane: no answer within %.0f s" c.deadline)
-  | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
-  | exception (Unix.Unix_error _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
-  | exception Failure m -> Error ("control plane: " ^ m)
+  | Ok (Some r) -> Ok r
+  | Ok None -> Error (Printf.sprintf "control plane: no answer within %.0f s" c.deadline)
+  | Error (Peer m) -> Error ("control plane unreachable: " ^ m)
+  | Error (Unexpected m) -> Error ("control plane: unexpected: " ^ m)
 
 (* The most a sandbox's export may download (dysr9des): a bundle is the
    agent's to make, as large as its disk; refused past this, before git
@@ -299,7 +300,10 @@ let request_file c meth ?upload ?download ?max_download path =
   let uri = Uri.of_string (c.base ^ path) in
   match
     (* Within a file's deadline (pgp27de4): an import's upload or an
-       export's download that stalls ends. *)
+       export's download that stalls ends. Its exceptions sorted (Guard);
+       Too_large, our own, kept apart as a value. *)
+    Coalesce_request.Guard.run ~peer:Coalesce_forge.Https.peer_failure @@ fun () ->
+    try Ok (
     Coalesce_request.Deadline.within Coalesce_request.Deadline.file @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let headers, body =
@@ -333,17 +337,17 @@ let request_file c meth ?upload ?download ?max_download path =
             in
             copy 0);
         (status, "")
-    | _ -> (status, Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024))
+    | _ -> (status, Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024)))
+    with Too_large -> Error `Too_large
   with
-  | Some r -> Ok r
-  | None -> Error (Printf.sprintf "control plane: the transfer did not end within %.0f s" Coalesce_request.Deadline.file)
-  | exception Too_large ->
+  | Ok (Ok (Some r)) -> Ok r
+  | Ok (Ok None) -> Error (Printf.sprintf "control plane: the transfer did not end within %.0f s" Coalesce_request.Deadline.file)
+  | Ok (Error `Too_large) ->
       (match download with Some (_, file) -> (try Sys.remove file with Sys_error _ -> ()) | None -> ());
       Error
         (Printf.sprintf "control plane: the file is larger than %d MiB, refused" (Option.value max_download ~default:0 / (1024 * 1024)))
-  | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
-  | exception (Unix.Unix_error _ as e) -> Error ("control plane: " ^ Printexc.to_string e)
-  | exception Failure m -> Error ("control plane: " ^ m)
+  | Error (Peer m) -> Error ("control plane unreachable: " ^ m)
+  | Error (Unexpected m) -> Error ("control plane: unexpected: " ^ m)
 
 let json text = try Ok (Yojson.Safe.from_string text) with Yojson.Json_error m -> Error ("invalid JSON: " ^ m)
 let ( let* ) = Result.bind
@@ -583,6 +587,7 @@ let events c ~labels f =
   let uri = Uri.of_string (c.base ^ "/v1/events?" ^ query) in
   let headers = Http.Header.of_list [ ("authorization", "Bearer " ^ c.token); ("accept", "text/event-stream") ] in
   match
+    Coalesce_request.Guard.run ~peer:Coalesce_forge.Https.peer_failure @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let resp, body = Cohttp_eio.Client.call c.http ~sw ~headers `GET uri in
     let status = Http.Status.to_int (Http.Response.status resp) in
@@ -603,9 +608,9 @@ let events c ~labels f =
       | Error (`Stream why) -> Error ("control plane events: " ^ why)
       | Error (`Event (_ : unit)) -> Ok ()
   with
-  | r -> r
-  | exception (Eio.Io _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
-  | exception (Unix.Unix_error _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
+  | Ok r -> r
+  | Error (Peer m) -> Error ("control plane events: " ^ m)
+  | Error (Unexpected m) -> Error ("control plane events: unexpected: " ^ m)
 
 
 (* ---------- Code (abscind A3) ---------- *)

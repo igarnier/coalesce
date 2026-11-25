@@ -77,6 +77,7 @@ let rec call ?(hops = 0) ?at c meth ?body path =
   let uri = match at with Some u -> u | None -> Uri.of_string (c.api ^ path) in
   let cached = if meth = `GET then Hashtbl.find_opt c.cache path else None in
   match
+    Coalesce_request.Guard.run ~peer:Https.peer_failure @@ fun () ->
     (* Within a deadline (pgp27de4): a stalled GitHub blocks neither the
        forge's loop nor a session's steps after a turn. *)
     Coalesce_request.Deadline.within c.deadline @@ fun () ->
@@ -87,16 +88,14 @@ let rec call ?(hops = 0) ?at c meth ?body path =
     let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
     (resp, text)
   with
-  | None -> Error (Other (Printf.sprintf "GitHub: no answer within %.0f s" c.deadline))
-  | exception (Eio.Io _ as e) -> Error (Other ("GitHub unreachable: " ^ Printexc.to_string e))
-  | exception (Unix.Unix_error _ as e) -> Error (Other ("GitHub unreachable: " ^ Printexc.to_string e))
-  | exception Failure m -> Error (Other ("GitHub: " ^ m))
-  | exception (Tls_eio.Tls_failure _ as e) -> Error (Other ("GitHub: TLS: " ^ Printexc.to_string e))
-  (* Anything else (End_of_file, a TLS alert, …): an error of this call,
-     never an exception out of the host's loops (84jyqfmf §2.7, §6). *)
-  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-  | exception e -> Error (Other ("GitHub: " ^ Printexc.to_string e))
-  | Some (resp, text) -> (
+  | Ok None -> Error (Other (Printf.sprintf "GitHub: no answer within %.0f s" c.deadline))
+  (* Its exceptions sorted (Guard): the peer's (the network, TLS), the
+     call's error; anything else, a bug of ours said as one, then an error
+     of this call too, never an exception out of the host's loops
+     (84jyqfmf §2.7, §6). *)
+  | Error (Peer m) -> Error (Other ("GitHub unreachable: " ^ m))
+  | Error (Unexpected m) -> Error (Other ("GitHub: unexpected: " ^ m))
+  | Ok (Some (resp, text)) -> (
       let status = Http.Status.to_int (Http.Response.status resp) in
       let header k = Http.Header.get (Http.Response.headers resp) k in
       let json () = try Ok (Yojson.Safe.from_string text) with _ -> Error (Other ("GitHub: not JSON: " ^ cut text)) in

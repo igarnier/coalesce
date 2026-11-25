@@ -73,7 +73,9 @@ let raw t meth ?deadline ?(query = []) ?(headers = []) ?body segments =
        connection per request in long-running processes (the agent host,
        `coalesce mcp`) until the server ran out of descriptors. *)
     (* Within a deadline (pgp27de4): a server that stops answering blocks
-       no caller for ever. *)
+       no caller for ever. Its exceptions sorted (Guard): the peer's, the
+       request's error; a bug of ours, said as one. *)
+    Coalesce_request.Guard.run @@ fun () ->
     Coalesce_request.Deadline.within deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let body = Option.map Cohttp_eio.Body.of_string body in
@@ -81,11 +83,10 @@ let raw t meth ?deadline ?(query = []) ?(headers = []) ?body segments =
     let content = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(256 * 1024 * 1024) in
     (Http.Status.to_int (Http.Response.status resp), Http.Response.headers resp, content)
   with
-  | Some r -> Ok r
-  | None -> Error (Transport (Printf.sprintf "no answer within %.0f s" deadline))
-  | exception (Eio.Io _ as e) -> Error (Transport (Printexc.to_string e))
-  | exception (Unix.Unix_error _ as e) -> Error (Transport (Printexc.to_string e))
-  | exception Failure m -> Error (Transport m)
+  | Ok (Some r) -> Ok r
+  | Ok None -> Error (Transport (Printf.sprintf "no answer within %.0f s" deadline))
+  | Error (Peer m) -> Error (Transport m)
+  | Error (Unexpected m) -> Error (Transport ("unexpected: " ^ m))
 
 let api_error status body =
   match J.decode (Api_error.of_json ~status) body with
@@ -440,6 +441,7 @@ let events ?(projects = []) t (f : Live.t -> [ `Continue | `Stop ]) =
       :: (match t.token with Some tok -> [ ("authorization", "Bearer " ^ tok) ] | None -> []))
   in
   match
+    Coalesce_request.Guard.run @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let resp, body = Cohttp_eio.Client.call t.http ~sw ~headers `GET uri in
     let status = Http.Status.to_int (Http.Response.status resp) in
@@ -456,10 +458,9 @@ let events ?(projects = []) t (f : Live.t -> [ `Continue | `Stop ]) =
       | Error (`Stream why) -> Error (Decode ("the live stream: " ^ why))
       | Error (`Event e) -> Error e
   with
-  | r -> r
-  | exception (Eio.Io _ as e) -> Error (Transport (Printexc.to_string e))
-  | exception (Unix.Unix_error _ as e) -> Error (Transport (Printexc.to_string e))
-  | exception Failure m -> Error (Transport m)
+  | Ok r -> r
+  | Error (Peer m) -> Error (Transport m)
+  | Error (Unexpected m) -> Error (Transport ("unexpected: " ^ m))
 
 (* ---------- Principals and tokens ---------- *)
 

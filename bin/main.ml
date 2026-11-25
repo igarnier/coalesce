@@ -1966,6 +1966,11 @@ let hoist_common argv =
     let before, after = split [] rest in
     Array.of_list ((argv.(0) :: before) @ moved @ after)
 
+(* Backtraces recorded (xmtg3j0s): an unexpected exception a request's
+   guard catches is said with its backtrace, a bug told from a flaky
+   peer. *)
+let () = Printexc.record_backtrace true
+
 let () =
   (* Each Via names an offered operation (checked here, where every test
      running the CLI sees it). *)
