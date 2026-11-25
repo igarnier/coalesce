@@ -254,6 +254,13 @@ Claim and complete A; B becomes ready, and the epic is done once B is.
     <A>  done                 alice Write code
   <B>  done                 alice Release
 
+`--status` takes every effective status, in review included (frpf4jfv):
+none is in review here.
+
+  $ run coalesce task ls --status in_review
+  $ coalesce task ls --status nonsense 2>&1 | tr -s ' \n' ' ' | grep -o 'expected one of [^.]*cancelled'
+  expected one of todo, in_progress, in_review, done or cancelled
+
 Dependencies
 ------------
 

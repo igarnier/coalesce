@@ -835,7 +835,11 @@ let task_show =
 let list_filter_t =
   let+ under = Arg.(value & opt (some string) None & info [ "under" ] ~docv:"TASK" ~doc:"Only tasks below $(docv).")
   and+ owner = Arg.(value & opt (some string) None & info [ "owner" ] ~docv:"HANDLE" ~doc:"Only tasks owned by $(docv) ($(b,me) for yourself).")
-  and+ status = Arg.(value & opt (some (enum [ ("todo", "todo"); ("in_progress", "in_progress"); ("done", "done"); ("cancelled", "cancelled") ])) None & info [ "status" ] ~doc:"Effective status.")
+  and+ status =
+    (* Every effective status, from the type's own list (Eff.all): in
+       review included, and a new one offered by construction (frpf4jfv). *)
+    let statuses = List.map (fun s -> let v = Eff.to_string s in (v, v)) Eff.all in
+    Arg.(value & opt (some (enum statuses)) None & info [ "status" ] ~doc:"Effective status.")
   and+ label = Arg.(value & opt (some string) None & info [ "label" ] ~docv:"LABEL")
   and+ readiness =
     Arg.(value & vflag None [ (Some State.Readiness.Ready, info [ "ready" ] ~doc:"Only ready leaves."); (Some State.Readiness.Blocked, info [ "blocked" ] ~doc:"Only blocked leaves."); (Some State.Readiness.Broken, info [ "broken" ] ~doc:"Only leaves with a cancelled prerequisite.") ])
