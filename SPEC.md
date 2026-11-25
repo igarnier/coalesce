@@ -104,7 +104,7 @@ Principals belong to the server, not to a project. A principal has:
 - A principal holds one **project role**: `viewer < member < admin`.
   - `viewer`: read everything in the project, including its inbox-relevant data. Read-only: a viewer posts nothing, so no question may wait on one (§5.1).
   - `member`: every task, entry and artifact operation (§4).
-  - `admin`: member rights, plus managing project membership, project configuration, and `revert` (§8.5).
+  - `admin`: member rights, plus managing project membership, project configuration, and `revert` (§8.5, not implemented yet).
 - A **server admin** flag allows managing principals and projects.
 - **Membership is explicit, for taking part** (4j87x21y). A project's
   *members* are the principals it lists at role `member` or `admin`, not
@@ -175,7 +175,7 @@ Principals belong to the server, not to a project. A principal has:
   - a store.
 - **Authoritative store:** a bare git repository managed by the server, plus a branch (default `coalesce`). The server never checks out a working tree. It reads and writes git objects and refs directly (§8).
 - **Single source of truth:** the server's repository is the only authoritative copy. No other repository is ever merged back into it automatically; the only way in is a validated push to it (§8.4).
-- **Optional read-only mirror:** after each new revision, the server pushes the branch to a configured remote. A diverging mirror is overwritten, never merged. This supports two layouts:
+- **Optional read-only mirror** (*not implemented yet*, §13): after each new revision, the server pushes the branch to a configured remote. A diverging mirror is overwritten, never merged. This supports two layouts:
   - a separate repository dedicated to the task store;
   - an orphan branch (e.g. `coalesce`) in the project's code repository's remote.
 - **Cross-project dependencies:** not supported in v1.
@@ -351,7 +351,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both. |
 | **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Like any exit from done, it drops the agent host's export state, the task's and that of its ancestors no longer done (§9.2). Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
-| **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
+| **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5, not implemented yet: until then, not at all). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
 | **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
 | **O12 artifact_put**(target, path, content) / **artifact_rm** | Size ≤ 10 MiB (§10.4, Bounds; a push too). | Creates, replaces or removes an artifact (§5.2). |
@@ -482,7 +482,7 @@ the store.
   UI; any other reply keeps the discussion going.
 - **Fields:** `author`, `at`, `kind`, a markdown `body`, for a question its `choices`, `resolves` when it closed the task's question, and `via_host` when its author's agent host wrote it as itself.
 - **The host's mark (`via_host`):** an agent's own posts and those its agent host (§10.4) writes as itself share the agent's principal; the mark tells them apart. The host writes its own (its permission questions, its notes on visits, sandboxes, exports and forge events) with `X-Coalesce-Via: host` (§9.2); the tools it serves its agent never send it. Only an entry's post carries it: the message an operation posts with it (a verdict's, `say`, §4) is never marked. The server stores `via_host = true` in the entry and serves it; a push cannot set it (refused). The web UI shows it as an "agent host" badge, the CLI and the MCP tools as "<agent> (its agent host)".
-- **The host's fields** (vsvf20m2): the same mark is the only way an agent's `host.` fields are written (its export, its review round, its sandbox's state, its pull request, its session; and the names from before the prefix, `export`, `pr`, …). A write that sets or unsets one is accepted only from the task's owner (as before) and, when the owner is an agent, only with `X-Coalesce-Via: host`; otherwise `403 forbidden`, `reason: host_fields`. The owner at the time of the write decides. A human's own tasks need no mark (a human has no host). **Whom it stops:** the agent itself, its tools, and a plain client with its token; not a person holding that token (the mark is a header), and not the project's members: a member can take the task (O6), and as its human owner write the fields unmarked, or delete the task. The mark protects the host's fields from its own agent, not from the project's members, who are trusted with its sandboxes by more than one road (qcx8sb59).
+- **The host's fields** (vsvf20m2): the same mark is the only way an agent's `host.` fields are written (its export, its review round, its sandbox's state, its pull request, its session; and the names from before the prefix, `export`, `pr`, …). A write that sets or unsets one is accepted only from the task's owner (as before) and, when the owner is an agent, only with `X-Coalesce-Via: host`; otherwise `403 forbidden`, `reason: host_fields`. The owner at the time of the write decides. A human's own tasks need no mark (a human has no host). **Whom it stops:** the agent itself, its tools, and a plain client with its token; not a person holding that token (the mark is a header), and not the project's people: a person can take the task (O6), and as its human owner write the fields unmarked, or delete the task. Another agent cannot (§4, Rights: it changes only its own subtrees). The mark protects the host's fields from its own agent, not from the project's people, who are trusted with its sandboxes by more than one road.
   - **The host's question:** while the open question on a task is one its agent host asked (marked), the agent's own writes (unmarked) cannot replace it with another question, nor close it with `resolve`: `409` (`reason = host_question`, `details.agent`). The host's own writes can; those it asks answer it as any question; the agent may still post beside it (notes, messages), and closing the task closes it as any question. Its agent cannot, then, swap a question of its own in for the host's (a permission request, §10.4) before it is answered.
   - **Its limits:** it holds against an agent that only reaches the server through its host's tools (in a sandbox, the host holds the token). An agent that holds its principal's token (a local agent with the token in its environment, or its sponsor's own scripts) can send the header itself: the mark then says the host's client wrote it, not who drove it.
 - **Mentions:** `@handle` in a `message` or `question` body creates a mention (§6), except in code: code spans (a run of backticks closed by a run of the same length, possibly across the lines of a paragraph), fenced code blocks (```` ``` ```` or `~~~`) and indented code blocks (four spaces, not continuing a paragraph), as in CommonMark. Mentions are parsed when the entry is read and are not stored separately.
@@ -702,8 +702,9 @@ on the store branch:
   - the project stays read-only until a valid head is pushed.
 
 ### 8.5 Undo
-`revert <revision>` (admin only) creates a revert commit. The result is
-validated like any other write. This is the only way to un-cancel a task.
+*Not implemented yet (bfetkra8).* `revert <revision>` (admin only) creates
+a revert commit. The result is validated like any other write. This is the
+only way to un-cancel a task: until it exists, a cancelled task stays so.
 
 ---
 
@@ -853,9 +854,10 @@ and keeps the response open: a stream of server-sent events (the WHATWG
 - **Authentication:** the `Authorization` header or the session cookie, as
   everywhere. A token in the query string is not accepted: URLs end up in
   access logs, proxy logs and browser history. The browser's `EventSource`
-  cannot send headers but sends the cookie: the web UI uses
-  `new EventSource("/api/v1/events")` once logged in (*Web sessions*). Other
-  clients read the stream with a streaming HTTP response; the framing
+  sends the cookie but cannot send headers, so not the page token a
+  session's request needs (jttk1nm8): the web UI reads the stream with
+  `fetch()` instead, its body as it comes, sending the page token (or its
+  pasted API token). Other clients do likewise; the framing
   decoder is in `coalesce.api` (§12.2). It follows the format's
   interpretation (a single leading BOM ignored; a `data:` line with an
   empty value dispatches an event with empty data, a block without one
@@ -1340,9 +1342,12 @@ forgets the token. After signing in, the page shows the route it was opened on.
 | `#/waiting` | the open questions whose turn is the caller's, in every project (§5.1), grouped by project (each headed by its name, linking to its tree, with its count; the oldest question first), linked from the header with their count; tasks with an open question also show a "waiting on" badge (whose turn it is) in the tree and on their page. On the task page, an open question says who asked it, since when and whose turn it is; if it was asked of the caller, its choices are buttons, each posting that choice as the closing reply; its asker, those it was asked of, and the task's owner also get "Post and close" next to the composer's "Post" |
 | `#/inbox` | the caller's notifications, all projects |
 
-- **Sign-in (temporary):** until web sessions exist (§1.2), the page asks for
-  an API token, keeps it in the browser's local storage and sends it as
-  `Authorization: Bearer`. A `401` brings the token screen back.
+- **Sign-in:** a web session (§1.2, §9.2 *Web sessions*): the page asks for
+  a handle and a password, the server answers with the session cookie and
+  its page token, which the page keeps per origin and sends with every
+  request. An API token may be pasted instead (the form offers it), kept in
+  the browser's local storage and sent as `Authorization: Bearer`. A `401`
+  brings the sign-in screen back.
 - **Tree:** every task of the project, children indented under their parent
   (expand and collapse), with effective status, readiness, priority, owner
   and labels. Filters: title or id prefix, effective status (default: not
@@ -2495,8 +2500,11 @@ validation exactly like the server does.
 | `coalesce.format` | TOML store format (§7): parsing and canonical printing | none: pure | native + JS |
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
 | `coalesce.server` | HTTP API, auth (argon2id password hashes through the system libargon2), web sessions, data directory (§9.3), notifications, SSE; serves the web UI, embedded at build time | Eio, libargon2 | native |
-| `coalesce.client` | HTTP client for the API, parameterised by the transport | none in the functor; Eio and browser instances | native + JS |
-| `coalesce.agent` | Agent dispatcher (§10.3) | Eio, processes | native |
+| `coalesce.client` | Typed HTTP client for the API, over cohttp-eio (the CLI, the agent host, the tests). The web UI has its own transport over `fetch()` (`web/transport.ml`), sharing the API's types and codecs | Eio | native |
+| `coalesce.deadline` | Deadlines on waits for a peer (pgp27de4): `within`, and the bounds of §10.4 | Eio | native |
+| `coalesce.mcp` | MCP server and the coalesce toolset (§10.5), its per-session limits | Eio | native |
+| `coalesce.forge` | The forge interface for the agent host (pull requests on GitHub): HTTPS in process through tls-eio | Eio, TLS | native |
+| `coalesce.agent` | The dispatcher (§10.3) and the agent host (§10.4): sessions locally or in sandboxes, attach, code, exports, the forge loop | Eio, processes | native |
 | `bin/coalesce` | CLI and `serve` | Eio | native |
 | `web/` | Web UI | ocaml-vdom and its `Js_browser` bindings | JS |
 
