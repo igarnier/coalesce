@@ -800,7 +800,11 @@ and keeps the response open: a stream of server-sent events (the WHATWG
   cannot send headers but sends the cookie: the web UI uses
   `new EventSource("/api/v1/events")` once logged in (*Web sessions*). Other
   clients read the stream with a streaming HTTP response; the framing
-  decoder is in `coalesce.api` (§12.2).
+  decoder is in `coalesce.api` (§12.2). It follows the format's
+  interpretation (a single leading BOM ignored; a `data:` line with an
+  empty value dispatches an event with empty data, a block without one
+  nothing), and bounds what it holds: a line, and an event's data, at most
+  1 MiB, past which the stream is given up with an error (bgpv2ctd).
 - **Events.** Each has an `event:` name and one `data:` line holding a JSON
   object. Event names are *extensible*: clients ignore names they do not
   know. No `id:` is sent and `Last-Event-ID` is ignored.
@@ -1644,6 +1648,7 @@ instruction to work on it; questions and answers go through the board
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once | `Session_open.max_tool_calls` |
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB | `Websocket.default_max_message` |
+  | An event on a live stream (SSE) | clients (the CLI, the agent host, the web UI) | 1 MiB per line and per event's data; past it, the stream ends with an error (bgpv2ctd) | `Sse.max_line` |
   | One message on MCP's stdio | `coalesce mcp` | 64 MiB (one line): past it, answered `-32700` and skipped (c3cq15ma) | `Mcp.max_line` |
   | A git command of the project's mirror | host (Code) | a stalled transfer with the forge (fetch, push) ends after 60 s without progress, by git's own instruments: over http(s) its low-speed limit (below 1 KB/s for 60 s), over ssh the connection's keep-alive, unless the operator chose the ssh command (`GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand`); a slow transfer goes on. Any command at most an hour, a last resort (`agent host --git-timeout`). Each in a process group of its own, so that its end takes git's helpers (git-remote-https, ssh) with it (28c7mr40) | `Deadline.stall`, `Deadline.git_ceiling` |
   | A line to a local agent's stdin | host (ACP stdio) | bounded by progress: the agent reading nothing of it for 10 minutes is stuck, and its whole process group is killed (the client then ends as for an agent that exited); a slow agent, reading late, goes on. The agent runs in a process group of its own, so that this and the host's stop end what the operator's `/bin/sh -c` started, exec'd or not (28c7mr40) | `Acp.start ?stall` (`Deadline.file`), `Process_group` |

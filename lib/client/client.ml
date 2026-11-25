@@ -422,17 +422,23 @@ let events ?(projects = []) t (f : Live.t -> [ `Continue | `Stop ]) =
       Error (api_error status (Eio.Buf_read.(parse_exn take_all) body ~max_size:(1024 * 1024)))
     else
       let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
-      let rec loop = function
+      (* The events of a chunk, then the decoder's failure if any (past its
+         bounds, bgpv2ctd): the stream ends with it. *)
+      let rec loop (events, failed) =
+        match events with
         | [] -> (
-            match Eio.Flow.single_read body buf with
-            | n -> loop (Sse.feed decoder (Cstruct.to_string ~len:n buf))
-            | exception End_of_file -> Ok ())
+            match failed with
+            | Some why -> Error (Decode ("the live stream: " ^ why))
+            | None -> (
+                match Eio.Flow.single_read body buf with
+                | n -> loop (Sse.feed decoder (Cstruct.to_string ~len:n buf))
+                | exception End_of_file -> Ok ()))
         | e :: rest -> (
             match Live.of_sse e with
             | Error m -> Error (Decode m)
-            | Ok ev -> ( match f ev with `Stop -> Ok () | `Continue -> loop rest))
+            | Ok ev -> ( match f ev with `Stop -> Ok () | `Continue -> loop (rest, failed)))
       in
-      loop []
+      loop ([], None)
   with
   | r -> r
   | exception (Eio.Io _ as e) -> Error (Transport (Printexc.to_string e))

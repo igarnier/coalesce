@@ -187,13 +187,18 @@ let live_open ~(on_event : V1.Live.t -> unit) ~(on_closed : Api.response -> unit
                   if Ojs.bool_of_js (Ojs.get_prop_ascii r "done") then closed { status = 200; text = "the stream ended" }
                   else begin
                     let chunk = Ojs.string_of_js (Ojs.call text "decode" [| Ojs.get_prop_ascii r "value"; stream |]) in
+                    let events, failed = Sse.feed decoder chunk in
                     List.iter
                       (fun e ->
                         match V1.Live.of_sse e with
                         | Ok ev -> if current () then on_event ev
                         | Error _ -> () (* a malformed event: skip it *))
-                      (Sse.feed decoder chunk);
-                    read ()
+                      events;
+                    (* Past the decoder's bounds (bgpv2ctd): the stream
+                       is given up, as one that ended. *)
+                    match failed with
+                    | Some why -> closed { status = 0; text = "the stream: " ^ why }
+                    | None -> read ()
                   end)
               (fun e -> closed { status = 0; text = error_text e })
           in

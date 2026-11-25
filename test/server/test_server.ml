@@ -432,13 +432,61 @@ let test_concurrent_claim () =
 
 let test_sse_decoder () =
   let d = Sse.decoder () in
-  let feed s = List.map (fun (e : Sse.event) -> (e.event, e.data)) (Sse.feed d s) in
+  let pairs = List.map (fun (e : Sse.event) -> (e.event, e.data)) in
+  let feed ?(d = d) s =
+    match Sse.feed d s with
+    | events, None -> pairs events
+    | _, Some why -> Alcotest.failf "failed: %s" why
+  in
   let pair = Alcotest.(list (pair string string)) in
   Alcotest.check pair "partial" [] (feed ": keep-alive\n\nevent: a\nda");
   Alcotest.check pair "completed" [ ("a", "x\ny") ] (feed "ta: x\r\ndata:y\r\n\r\n");
   Alcotest.check pair "default name, no data" [ ("message", "z") ] (feed "data: z\n\nevent: b\n\n");
   let e = { Sse.event = "n"; data = "1\n2" } in
-  Alcotest.check pair "round trip" [ ("n", "1\n2") ] (feed (Sse.encode e))
+  Alcotest.check pair "round trip" [ ("n", "1\n2") ] (feed (Sse.encode e));
+  (* bgpv2ctd. An empty data line dispatches, with data "" (WHATWG HTML
+     §9.2.6: its buffer is a line feed, not empty); a block without a data
+     line does not. *)
+  Alcotest.check pair "data: empty, dispatched" [ ("e", "") ] (feed "event: e\ndata:\n\n");
+  Alcotest.check pair "no data line, not dispatched" [] (feed "event: x\n\n");
+  (* A single leading BOM, ignored; split across chunks too; one later is
+     the stream's. *)
+  let d1 = Sse.decoder () in
+  Alcotest.check pair "a leading BOM" [ ("message", "a") ] (feed ~d:d1 "\xEF\xBB\xBFdata: a\n\n");
+  Alcotest.check pair "a BOM later: data" [ ("message", "\xEF\xBB\xBFb") ] (feed ~d:d1 "data: \xEF\xBB\xBFb\n\n");
+  let d2 = Sse.decoder () in
+  Alcotest.check pair "split: its first byte" [] (feed ~d:d2 "\xEF");
+  Alcotest.check pair "split: the rest" [ ("message", "c") ] (feed ~d:d2 "\xBB\xBFdata: c\n\n");
+  (* Begun like a BOM but not one: its byte is the stream's, so the line's
+     field is "\xEFdata", not data (dropped, it would dispatch). *)
+  let d3 = Sse.decoder () in
+  Alcotest.check pair "begun like a BOM, not one: its byte kept" [] (feed ~d:d3 "\xEFdata: y\n\n");
+  (* Bounded (1 MiB): a line past it fails the decoder for good, the events
+     before still given, the rest ignored; an event's data likewise; one
+     under the bound is fine. *)
+  let chunks s = List.init ((String.length s + 4095) / 4096) (fun i -> String.sub s (i * 4096) (min 4096 (String.length s - (i * 4096)))) in
+  let feed_all d s =
+    List.fold_left
+      (fun (got, failed) chunk ->
+        match failed with
+        | Some _ -> (got, failed)
+        | None ->
+            let events, failed = Sse.feed d chunk in
+            (got @ pairs events, failed))
+      ([], None) (chunks s)
+  in
+  let d4 = Sse.decoder () in
+  let got, failed = feed_all d4 ("data: before\n\ndata: " ^ String.make Sse.max_line 'x' ^ "\n\ndata: after\n\n") in
+  Alcotest.check pair "past the bound: the events before" [ ("message", "before") ] got;
+  Alcotest.(check bool) "past the bound: failed, said" true (match failed with Some w -> String.length w > 0 | None -> false);
+  Alcotest.(check bool) "and for good" true (match Sse.feed d4 "data: later\n\n" with [], Some _ -> true | _ -> false);
+  let d5 = Sse.decoder () in
+  let many = String.concat "" (List.init 20 (fun _ -> "data: " ^ String.make 60000 'y' ^ "\n")) ^ "\n" in
+  let got, failed = feed_all d5 many in
+  Alcotest.(check bool) "an event's data past the bound: failed, nothing dispatched" true (got = [] && failed <> None);
+  let d6 = Sse.decoder () in
+  let got, failed = feed_all d6 ("data: " ^ String.make (Sse.max_line - 10) 'z' ^ "\n\n") in
+  Alcotest.(check bool) "under the bound: one event" true (failed = None && List.length got = 1)
 
 (* Read [c]'s live stream in another fiber while [body] runs; [body] gets a
    function returning the next event. The stream is closed when [body]

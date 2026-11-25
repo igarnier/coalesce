@@ -591,7 +591,8 @@ let events c ~labels f =
       let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
       let rec loop () =
         match Eio.Flow.single_read body buf with
-        | n ->
+        | n -> (
+            let events, failed = Sse.feed decoder (Cstruct.to_string ~len:n buf) in
             List.iter
               (fun (e : Sse.event) ->
                 let kind =
@@ -600,8 +601,9 @@ let events c ~labels f =
                   | _ -> "update"
                 in
                 f kind)
-              (Sse.feed decoder (Cstruct.to_string ~len:n buf));
-            loop ()
+              events;
+            (* Past the decoder's bounds (bgpv2ctd): the stream ends. *)
+            match failed with Some why -> Error ("control plane events: " ^ why) | None -> loop ())
         | exception End_of_file -> Ok ()
       in
       loop ()
