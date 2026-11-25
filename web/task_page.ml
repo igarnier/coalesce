@@ -203,6 +203,14 @@ let rows_of m (c : V1.Context.t) =
   in
   reuse ~equal:(fun (r1, i1) (r2, i2) -> r1 == r2 && i1 == i2) m.rows (List.map (fun i -> (refs, i)) c.timeline)
 
+(* A field value the KEY=VALUE editor cannot hold (frpf4jfv). *)
+let multi_line v = String.contains v '\n' || String.contains v '\r'
+
+(* The user's fields the editor leaves alone: shown, not edited, not in a
+   patch, so that a change by someone else is not overwritten. *)
+let untouched_fields (t : Task.t) =
+  List.filter (fun (_, v) -> multi_line v) (Task.String_map.bindings (Task.Host.drop t.fields))
+
 let form_of_task (t : Task.t) =
   {
     title = t.title;
@@ -213,8 +221,14 @@ let form_of_task (t : Task.t) =
     acceptance = Option.value t.acceptance ~default:"";
     links = String.concat "\n" (List.map (fun (l : Task.link) -> Task.link_rel_to_string l.rel ^ " " ^ l.target) t.links);
     (* The user's fields only: the agent host's (host.) are its state,
-       shown read-only, never in the form (84jyqfmf §3.1). *)
-    fields = String.concat "\n" (List.map (fun (k, v) -> k ^ "=" ^ v) (Task.String_map.bindings (Task.Host.drop t.fields)));
+       shown read-only, never in the form (84jyqfmf §3.1); nor one whose
+       value has a line break, which one KEY=VALUE line would flatten
+       (frpf4jfv): shown read-only beside, never in a patch. *)
+    fields =
+      String.concat "\n"
+        (List.filter_map
+           (fun (k, v) -> if multi_line v then None else Some (k ^ "=" ^ v))
+           (Task.String_map.bindings (Task.Host.drop t.fields)));
     watchers = String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.watchers));
     reviewers = String.concat ", " (List.map Handle.to_string (Handle.Set.elements t.reviewers));
   }
@@ -292,7 +306,9 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
   in
   let set_fields = List.filter (fun (k, v) -> Task.String_map.find_opt k t.fields <> Some v) fields in
   let unset_fields =
-    List.filter (fun k -> not (List.mem_assoc k fields)) (List.map fst (Task.String_map.bindings (Task.Host.drop t.fields)))
+    List.filter
+      (fun k -> not (List.mem_assoc k fields || List.mem_assoc k (untouched_fields t)))
+      (List.map fst (Task.String_map.bindings (Task.Host.drop t.fields)))
   in
   Ok
     {
@@ -809,7 +825,7 @@ let field_input ?(tag = "input") ~cls ~label value field =
       Dom.elt tag ~a:[ Dom.class_ cls; Dom.value value; Dom.oninput (fun s -> Set_form (field, s)) ] [];
     ]
 
-let edit_form m (f : form) =
+let edit_form ?(untouched = []) m (f : form) =
   Dom.elt "form"
     ~a:[ Dom.class_ "edit"; Dom.on ~prevent_default:() "submit" (Dom.Decoder.const (Some Save)) ]
     [
@@ -835,6 +851,17 @@ let edit_form m (f : form) =
       field_input ~tag:"textarea" ~cls:"edit-links" ~label:"Links, one per line: REL TARGET (rel: commit, pr, issue, file, url, other)"
         f.links Links;
       field_input ~tag:"textarea" ~cls:"edit-fields" ~label:"Custom fields, one per line: KEY=VALUE" f.fields Fields;
+      (match untouched with
+      | [] -> Dom.text ""
+      | l ->
+          Dom.elt "p"
+            ~a:[ Dom.class_ "muted untouched-fields" ]
+            [
+              Dom.text
+                ("Not editable here, their values having several lines (kept as they are): "
+                ^ String.concat ", " (List.map fst l)
+                ^ ". Edit them with the CLI: coalesce task edit --set KEY=VALUE.");
+            ]);
       field_input ~cls:"edit-watchers" ~label:"Watchers (handles)" f.watchers Watchers;
       field_input ~cls:"edit-reviewers" ~label:"Reviewers (handles; done once they all approve; project admins set them)"
         f.reviewers Reviewers;
@@ -1099,7 +1126,7 @@ let view ~me m =
             ];
           actions_bar ~me m v;
           Common.error_line m.error;
-          (match m.form with Some f -> edit_form m f | None -> Dom.text "");
+          (match m.form with Some f -> edit_form ~untouched:(untouched_fields t) m f | None -> Dom.text "");
           details ~offline:m.offline project v;
           section "Description" [ text_block refs "description" t.description ];
           (match t.acceptance with Some a -> section "Acceptance" [ text_block refs "acceptance" a ] | None -> Dom.text "");

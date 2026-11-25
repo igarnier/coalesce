@@ -215,6 +215,27 @@ let test_task_page_stale () =
   let m, _ = Task_page.update m (Task_page.Loaded (Ok ctx)) in
   Alcotest.(check int) "the next success: cleared" 0 (count (html m) "Could not refresh")
 
+(* A custom field whose value has a line break (frpf4jfv): not in the
+   KEY=VALUE editor, shown read-only beside it, and in no patch at all (not
+   even "the same value"), so that a change by someone else stands. *)
+let test_task_page_multi_line_field () =
+  let v = List.hd (Lazy.force sample) in
+  let fields = Task.String_map.(empty |> add "a" "1" |> add "notes" "line one\nline two") in
+  let v = { v with task = { v.task with fields } } in
+  let ctx = { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; ancestors_total = 0; ancestors_described = 0; prerequisites_total = 0; dependents_total = 0; children_total = 0; timeline = []; timeline_total = 0; timeline_earlier = None; timeline_pinned = []; artifacts = []; artifacts_total = 0 } in
+  let html m = Vdom.to_html (Task_page.view ~me:(Handle.of_string_exn "ilias") m) in
+  let m, _ = Task_page.init ~project:"demo" v.task.id in
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok ctx)) in
+  let m, _ = Task_page.update m Task_page.Edit in
+  Alcotest.(check (option string)) "the editor: the one-line field only" (Some "a=1") (Option.map (fun (f : Task_page.form) -> f.fields) m.form);
+  Alcotest.(check int) "shown read-only" 1 (count (html m) "untouched-fields");
+  let m, _ = Task_page.update m (Task_page.Set_form (Fields, "a=2")) in
+  let _, cmds = Task_page.update m Task_page.Save in
+  let bodies = List.filter_map (function Api.Http (r, _) -> (match r.Api.body with Api.Json j -> Some (J.to_string j) | _ -> None) | _ -> None) cmds in
+  Alcotest.(check int) "a patch" 1 (List.length bodies);
+  Alcotest.(check bool) "it sets a" true (count (List.hd bodies) {|"a":"2"|} = 1);
+  Alcotest.(check int) "it names notes nowhere" 0 (count (List.hd bodies) "notes")
+
 let test_tree_filters () =
   let t = tree () in
   let f field v = Tree.update t (Tree.Set_filter (field, v)) in
@@ -1997,6 +2018,7 @@ let () =
           Alcotest.test_case "selects after a refusal" `Quick test_selects_after_refusal;
           Alcotest.test_case "principals: leaving, asked" `Quick test_principals_leaving;
           Alcotest.test_case "live: a 401, told by sign-in" `Quick test_live_refused;
+          Alcotest.test_case "a multi-line field, left alone" `Quick test_task_page_multi_line_field;
         ] );
       ( "task page, more",
         [
