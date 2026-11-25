@@ -652,6 +652,32 @@ let test_settings_error_cleared () =
   let st, _ = Settings.update st (Settings.Got_info (Ok info)) in
   Alcotest.(check bool) "then loaded" true (st.load_error = None)
 
+(* The settings page's two forms (frpf4jfv): saving one keeps the other's
+   unsaved input; a refresh leaves a form being edited alone. *)
+let test_settings_two_forms () =
+  let info json = match J.decode V1.Project_info.of_json json with Ok i -> i | Error e -> failwith e in
+  let fetched =
+    info {|{"id":"demo","name":"Demo","role":"admin","problems":[],"repository":{"kind":"git","url":"git@x:a.git","branch":"main"},"reviewers":["bob"]}|}
+  in
+  let st, _ = Settings.init ~project:"demo" in
+  let st, _ = Settings.update st (Settings.Got_info (Ok fetched)) in
+  let st, _ = Settings.update st (Settings.Set_url "git@x:b.git") in
+  let st, _ = Settings.update st (Settings.Set_reviewers "bob, carol") in
+  (* The reviewers saved: the repository form keeps its typed URL. *)
+  let saved = info {|{"id":"demo","name":"Demo","role":"admin","problems":[],"repository":{"kind":"git","url":"git@x:a.git","branch":"main"},"reviewers":["bob","carol"]}|} in
+  let st, _ = Settings.update st (Settings.Saved (Settings.Reviewers, "Reviewers saved.", Ok saved)) in
+  Alcotest.(check string) "the other form's URL, kept" "git@x:b.git" st.url;
+  Alcotest.(check string) "the saved form, from the answer" "bob, carol" st.reviewers;
+  (* A refresh meanwhile: the URL being edited stays. *)
+  let st, _ = Settings.update st (Settings.Got_info (Ok saved)) in
+  Alcotest.(check string) "a refresh: the edited URL stays" "git@x:b.git" st.url;
+  (* The other way round. *)
+  let st, _ = Settings.update st (Settings.Set_reviewers "bob") in
+  let moved = info {|{"id":"demo","name":"Demo","role":"admin","problems":[],"repository":{"kind":"git","url":"git@x:b.git","branch":"main"},"reviewers":["bob","carol"]}|} in
+  let st, _ = Settings.update st (Settings.Saved (Settings.Repository, "Saved.", Ok moved)) in
+  Alcotest.(check string) "the reviewers' input, kept" "bob" st.reviewers;
+  Alcotest.(check string) "the repository, from the answer" "git@x:b.git" st.url
+
 (* An open edit form, its title edited; someone else changes the title
    meanwhile: said beside Save until the form closes, whatever else the
    page does meanwhile; not overwritten silently. *)
@@ -1888,6 +1914,7 @@ let () =
         [
           Alcotest.test_case "resolution of ids" `Quick test_task_page_resolution;
           Alcotest.test_case "a failed refresh, said" `Quick test_task_page_stale;
+          Alcotest.test_case "settings: two forms" `Quick test_settings_two_forms;
         ] );
       ( "task page, more",
         [

@@ -14,15 +14,21 @@ type t = {
   load_error : string option;
   url : string;
   branch : string;
-  dirty : bool;  (** the form differs from what was fetched *)
+  repo_dirty : bool;  (** the repository form differs from what was fetched *)
   busy : bool;
   error : string option;
   saved : string option;  (** what the last write did *)
   reviewers : string;  (** the reviewers field: handles, separated by commas or spaces *)
+  reviewers_dirty : bool;
+      (** the reviewers form differs from what was fetched: a flag of its
+          own, so that saving one form keeps the other's input (frpf4jfv) *)
   warnings : string list;
       (** the project's warnings (SPEC §3.6, W1–W4), from the last load
           (a save's answer has none) *)
 }
+
+(** The page's two forms, saved apart. *)
+type form = Repository | Reviewers
 
 type msg =
   | Got_info of (V1.Project_info.t, Api.error) result
@@ -31,7 +37,7 @@ type msg =
   | Set_branch of string
   | Save
   | Remove
-  | Saved of string * (V1.Project_info.t, Api.error) result
+  | Saved of form * string * (V1.Project_info.t, Api.error) result
   | Set_reviewers of string
   | Save_reviewers
 
@@ -45,41 +51,50 @@ let init ~project =
       load_error = None;
       url = "";
       branch = "main";
-      dirty = false;
+      repo_dirty = false;
       busy = false;
       error = None;
       saved = None;
       reviewers = "";
+      reviewers_dirty = false;
       warnings = [];
     },
     [ fetch project ] )
 
-(* The form as the fetched settings have it. *)
+(* A form as the fetched settings have it; the other one is left as it is. *)
+let reset_form m (i : V1.Project_info.t) = function
+  | Reviewers -> { m with info = Some i; reviewers = String.concat ", " (List.map Handle.to_string i.reviewers); reviewers_dirty = false }
+  | Repository -> (
+      match i.repository with
+      | Some r -> { m with info = Some i; url = r.url; branch = r.branch; repo_dirty = false }
+      | None -> { m with info = Some i; url = ""; branch = "main"; repo_dirty = false })
+
+(* Fetched settings: each form not being edited takes them. *)
 let reset m (i : V1.Project_info.t) =
-  let m = { m with reviewers = String.concat ", " (List.map Handle.to_string i.reviewers) } in
-  match i.repository with
-  | Some r -> { m with info = Some i; url = r.url; branch = r.branch; dirty = false }
-  | None -> { m with info = Some i; url = ""; branch = "main"; dirty = false }
+  let m = { m with info = Some i } in
+  let m = if m.repo_dirty then m else reset_form m i Repository in
+  if m.reviewers_dirty then m else reset_form m i Reviewers
 
 let is_admin m = match m.info with Some i -> i.role = V1.Role.Admin | None -> false
 
-let write ?(field = "repository") m ~what value =
+let write ?(field = "repository") ~form m ~what value =
   let body = Api.Json (`Assoc [ (field, value) ]) in
   ( { m with busy = true; error = None; saved = None },
     [
       Api.Http
-        (Api.request Api.PATCH [ "projects"; m.project ] ~body, fun r -> Saved (what, Api.decode V1.Project_info.of_json r));
+        ( Api.request Api.PATCH [ "projects"; m.project ] ~body,
+          fun r -> Saved (form, what, Api.decode V1.Project_info.of_json r) );
     ] )
 
 let update m = function
   (* A load that succeeds clears an earlier one's error (84jyqfmf §5). *)
   | Got_info (Ok i) ->
       let m = { m with load_error = None; warnings = i.warnings } in
-      ((if m.dirty then { m with info = Some i } else reset m i), [])
+      (reset m i, [])
   | Got_info (Error e) -> ({ m with load_error = Some (Api.describe e) }, [])
   | Refresh -> (m, [ fetch m.project ])
-  | Set_url url -> ({ m with url; dirty = true; saved = None }, [])
-  | Set_branch branch -> ({ m with branch; dirty = true; saved = None }, [])
+  | Set_url url -> ({ m with url; repo_dirty = true; saved = None }, [])
+  | Set_branch branch -> ({ m with branch; repo_dirty = true; saved = None }, [])
   | (Save | Remove) when m.busy -> (m, [])
   | Save -> (
       let url = String.trim m.url and branch = String.trim m.branch in
@@ -88,10 +103,10 @@ let update m = function
       else
         (* The server checks the url and the branch as the CLI does
            (Project_file.check_repository): its message is shown as is. *)
-        write m ~what:"Saved."
+        write ~form:Repository m ~what:"Saved."
           (V1.Project_info.repository_to_json { kind = "git"; url; branch }))
-  | Remove -> write m ~what:"Removed." `Null
-  | Set_reviewers s -> ({ m with reviewers = s; dirty = true; saved = None }, [])
+  | Remove -> write ~form:Repository m ~what:"Removed." `Null
+  | Set_reviewers s -> ({ m with reviewers = s; reviewers_dirty = true; saved = None }, [])
   | Save_reviewers when m.busy -> (m, [])
   | Save_reviewers ->
       let l =
@@ -101,9 +116,10 @@ let update m = function
         |> List.filter (( <> ) "")
       in
       (* The server checks each is a member: its message shown as is. *)
-      write ~field:"reviewers" m ~what:"Reviewers saved." (`List (List.map (fun h -> `String h) l))
-  | Saved (what, Ok i) -> ({ (reset m i) with busy = false; saved = Some what }, [])
-  | Saved (_, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
+      write ~field:"reviewers" ~form:Reviewers m ~what:"Reviewers saved." (`List (List.map (fun h -> `String h) l))
+  (* The form saved takes the answer; the other keeps its input. *)
+  | Saved (form, what, Ok i) -> ({ (reset_form m i form) with busy = false; saved = Some what }, [])
+  | Saved (_, _, Error e) -> ({ m with busy = false; error = Some (Api.describe e) }, [])
 
 (* ---------- View ---------- *)
 
