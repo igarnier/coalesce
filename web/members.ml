@@ -38,8 +38,8 @@ let roles = [ "viewer"; "member"; "admin" ]
 
 let fetch project =
   [
-    Api.Http (Api.members project, fun r -> Got_members (Api.decode (J.get_list V1.Member.of_json) r));
-    Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r));
+    Api.read (Api.members project) (fun r -> Got_members r);
+    Api.read Api.principals (fun r -> Got_principals r);
   ]
 
 (* Whether the caller may change members, once known (the project list

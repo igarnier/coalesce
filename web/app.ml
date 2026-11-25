@@ -166,7 +166,7 @@ let fetch_tasks p = http (Api.tasks p) (fun r -> Got_tasks (p, Api.decode tasks_
 let fetch_ready ~me p all =
   http (Api.tasks ~query:(Ready.query ~me ~all) p) (fun r -> Got_ready ((p, all), Api.decode tasks_decoder r))
 
-let fetch_principals = http (Api.get [ "principals" ]) (fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r))
+let fetch_principals = http Api.principals.request (fun r -> Got_principals (Api.principals.answer r))
 let fetch_agent_tasks p = http (Api.tasks p) (fun r -> Got_agent_tasks (p, Api.decode tasks_decoder r))
 let fetch_open_count p = http (Api.tasks p) (fun r -> Got_open_count (p, Api.decode tasks_decoder r))
 
@@ -349,7 +349,7 @@ let init flags =
   in
   (* A pasted token, or else the browser's session cookie, if any. *)
   let cmds =
-    if flags.has_token then [ http Api.whoami (fun r -> Got_whoami (Api.decode V1.Principal.of_json r)) ]
+    if flags.has_token then [ http Api.whoami.request (fun r -> Got_whoami (Api.whoami.answer r)) ]
     else [ session_request `Load ]
   in
   (m, batch cmds)
@@ -474,7 +474,7 @@ and update_list m = function
           ( { m with auth = Checking; via = Me.Token },
             [
               Effects.Save_token (Some (String.trim input));
-              http Api.whoami (fun r -> Got_whoami (Api.decode V1.Principal.of_json r));
+              http Api.whoami.request (fun r -> Got_whoami (Api.whoami.answer r));
             ] )
       | _ -> (m, []))
   | Sign_out ->

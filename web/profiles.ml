@@ -79,8 +79,8 @@ let form_of (p : V1.Profile.t) =
 
 let fetch =
   [
-    Api.Http (Api.get [ "profiles" ], fun r -> Got_profiles (Api.decode (J.get_list V1.Profile.entry_of_json) r));
-    Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r));
+    Api.read Api.profiles (fun r -> Got_profiles r);
+    Api.read Api.principals (fun r -> Got_principals r);
   ]
 
 let init ?(offers = []) ~me () =

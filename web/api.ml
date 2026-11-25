@@ -128,11 +128,20 @@ type project = { id : string; name : string; role : V1.Role.t }
 let project_of_json j =
   { id = J.req "id" J.get_string j; name = J.req "name" J.get_string j; role = J.req "role" V1.Role.of_json j }
 
-let whoami = get [ "whoami" ]
+(** A read: a request and the decoder of its answer, one per resource that
+    several pages read (xmtg3j0s), so that they decode it alike. *)
+type 'a read = { request : request; answer : response -> ('a, error) result }
+
+(** The command of a read, its answer given to [k]. *)
+let read r k = Http (r.request, fun resp -> k (r.answer resp))
+
+let whoami = { request = get [ "whoami" ]; answer = decode V1.Principal.of_json }
+let principals = { request = get [ "principals" ]; answer = decode (J.get_list V1.Principal.of_json) }
+let profiles = { request = get [ "profiles" ]; answer = decode (J.get_list V1.Profile.entry_of_json) }
+let members p = { request = get [ "projects"; p; "members" ]; answer = decode (J.get_list V1.Member.of_json) }
 let projects = get [ "projects" ]
 let tasks ?(query = []) p = get ~query [ "projects"; p; "tasks" ]
 let task p id = get [ "projects"; p; "tasks"; Id.to_string id ]
-let members p = get [ "projects"; p; "members" ]
 (** A task's context; [limit]: only the latest items of its timeline
     (j8kjmqq1: the page does not fetch what it does not show). *)
 let context ?limit p id =

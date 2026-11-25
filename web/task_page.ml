@@ -436,7 +436,7 @@ let update m = function
       | None -> (m, []))
   | Ask_assign ->
       ( { m with assign = Some { candidates = None; pick = "" }; reason = None; error = None },
-        [ Api.Http (Api.members m.project, fun r -> Got_members (Api.decode (J.get_list V1.Member.of_json) r)) ] )
+        [ Api.read (Api.members m.project) (fun r -> Got_members r) ] )
   | Got_members r -> (
       match m.assign with
       | None -> (m, [])

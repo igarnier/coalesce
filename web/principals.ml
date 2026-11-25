@@ -81,21 +81,16 @@ let empty_form (me : V1.Principal.t) =
 (* The profiles to choose from: the valid ones (an invalid one, stored
    before a rule it breaks, is not offered). *)
 let fetch_profiles =
-  Api.Http
-    ( Api.get [ "profiles" ],
-      fun r ->
-        Got_profiles
-          (Result.map
-             (List.filter_map (fun (e : V1.Profile.entry) -> Result.to_option e.profile))
-             (Api.decode (J.get_list V1.Profile.entry_of_json) r)) )
+  Api.read Api.profiles (fun r ->
+      Got_profiles (Result.map (List.filter_map (fun (e : V1.Profile.entry) -> Result.to_option e.profile)) r))
 
-let fetch = Api.Http (Api.get [ "principals" ], fun r -> Got_principals (Api.decode (J.get_list V1.Principal.of_json) r))
+let fetch = Api.read Api.principals (fun r -> Got_principals r)
 
 let fetch_tokens h =
   Api.Http
     (Api.get [ "principals"; Handle.to_string h; "tokens" ], fun r -> Got_tokens (h, Api.decode (J.get_list V1.Token_info.of_json) r))
 
-let fetch_members p = Api.Http (Api.members p, fun r -> Got_members (p, Api.decode (J.get_list V1.Member.of_json) r))
+let fetch_members p = Api.read (Api.members p) (fun r -> Got_members (p, r))
 
 let init ?(projects = []) ~me ~origin ~project () =
   ( {

@@ -45,7 +45,7 @@ let init ~project parent =
       error = None;
       created = None;
     },
-    Api.Http (Api.members project, fun r -> Got_members (Api.decode (J.get_list V1.Member.of_json) r))
+    Api.read (Api.members project) (fun r -> Got_members r)
     ::
     (match parent with
     | None -> []
