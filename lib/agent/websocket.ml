@@ -99,7 +99,9 @@ let receive t =
   let buf = Buffer.create 256 in
   let rec loop kind =
     match read_frame t with
-    | exception (End_of_file | Eio.Io _ | Closed) -> Error None
+    (* The buffer's own bound (sized from max_message: see connect) is an
+       end like any other, never an exception out of receive. *)
+    | exception (End_of_file | Eio.Io _ | Closed | Eio.Buf_read.Buffer_limit_exceeded) -> Error None
     | fin, opcode, payload -> (
         match opcode with
         | 0x9 ->
@@ -138,7 +140,7 @@ let read_headers r =
 
 (** Open a WebSocket on [flow] (a connection to [host]) for [resource].
     [Error (status, body)] when the server answers without upgrading. *)
-let connect ?max_message flow ~host ~resource ~headers =
+let connect ?(max_message = default_max_message) flow ~host ~resource ~headers =
   let key = Base64.encode_string (Secret.bytes 16) in
   let request =
     String.concat ""
@@ -152,7 +154,9 @@ let connect ?max_message flow ~host ~resource ~headers =
       @ [ "\r\n" ])
   in
   Eio.Flow.copy_string request flow;
-  let r = Eio.Buf_read.of_flow flow ~max_size:default_max_message in
+  (* The buffer holds a whole frame of max_message, with its header (14
+     bytes at most): a frame the limit allows never overflows it. *)
+  let r = Eio.Buf_read.of_flow flow ~max_size:(max_message + 64) in
   let status_line = Eio.Buf_read.line r in
   let status =
     match String.split_on_char ' ' status_line with _ :: code :: _ -> int_of_string_opt code | _ -> None
@@ -161,13 +165,16 @@ let connect ?max_message flow ~host ~resource ~headers =
   match status with
   | Some 101 ->
       if List.assoc_opt "sec-websocket-accept" hs = Some (accept_key key) then
-        Ok (make ?max_message Client ~reader:r ~write:(fun s -> Eio.Flow.copy_string s flow))
+        Ok (make ~max_message Client ~reader:r ~write:(fun s -> Eio.Flow.copy_string s flow))
       else Error (502, "the server's Sec-WebSocket-Accept does not match")
   | Some code ->
+      (* A refusal's body, by its length, at most 64 KiB; without one, not
+         read: a keep-alive server never ends it, and reading to the end
+         hung the attach (pgp27de4). Its status says what matters. *)
       let body =
         match Option.bind (List.assoc_opt "content-length" hs) int_of_string_opt with
-        | Some n -> ( try Eio.Buf_read.take n r with End_of_file -> "")
-        | None -> ( try Eio.Buf_read.take_all r with Eio.Cancel.Cancelled _ as e -> raise e | _ -> "")
+        | Some n when n >= 0 && n <= 65536 -> ( try Eio.Buf_read.take n r with End_of_file | Eio.Buf_read.Buffer_limit_exceeded -> "")
+        | Some _ | None -> ""
       in
       Error (code, body)
   | None -> Error (502, "not HTTP: " ^ status_line)

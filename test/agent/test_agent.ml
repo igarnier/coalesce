@@ -3893,6 +3893,50 @@ let test_code_sandbox_data () =
   Alcotest.(check string) "the operator's runner: their configuration" "from-the-operator" (get git);
   Alcotest.(check string) "isolated: none of it" "" (get isolated)
 
+(* The WebSocket client's limits (pgp27de4, va1c7n15): a refusal with no
+   Content-Length from a keep-alive server is answered at once (it was read
+   to an end that never came); a frame within a max_message larger than
+   the default is received whole, not an exception out of receive. *)
+let test_websocket_limits () =
+  let module W = Coalesce_agent.Websocket in
+  Eio.Switch.run @@ fun sw ->
+  let env = env () in
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let listen () =
+    let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    (socket, port)
+  in
+  let dial port = Eio.Net.connect ~sw net (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+  (* A refusal, no length, the connection kept open (a daemon: it waits). *)
+  let socket, port = listen () in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let flow, _ = Eio.Net.accept ~sw socket in
+      let r = Eio.Buf_read.of_flow flow ~max_size:65536 in
+      let rec headers () = if Eio.Buf_read.line r <> "" then headers () in
+      headers ();
+      Eio.Flow.copy_string "HTTP/1.1 403 Forbidden\r\nConnection: keep-alive\r\n\r\n" flow;
+      Eio.Fiber.await_cancel ());
+  (match Eio.Time.with_timeout_exn clock 5. (fun () -> W.connect (dial port) ~host:"x" ~resource:"/" ~headers:[]) with
+  | Error (403, _) -> ()
+  | Error (s, b) -> Alcotest.failf "refused, but %d %s" s b
+  | Ok _ -> Alcotest.fail "upgraded");
+  (* A 17 MiB frame, max_message 20 MiB (the default buffer is 16 MiB). *)
+  let socket, port = listen () in
+  let big = String.make (17 * 1024 * 1024) 'x' in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let flow, _ = Eio.Net.accept ~sw socket in
+      let ws = Option.get (W.For_tests.accept flow ~respond:(fun _ _ -> Ok ())) in
+      W.send_text ws big;
+      Eio.Fiber.await_cancel ());
+  match W.connect ~max_message:(20 * 1024 * 1024) (dial port) ~host:"x" ~resource:"/" ~headers:[] with
+  | Error (s, _) -> Alcotest.failf "refused: %d" s
+  | Ok ws -> (
+      match Eio.Time.with_timeout_exn clock 10. (fun () -> W.receive ws) with
+      | Ok (W.Text s) -> Alcotest.(check int) "received whole" (String.length big) (String.length s)
+      | Ok (W.Binary _) -> Alcotest.fail "binary"
+      | Error _ -> Alcotest.fail "ended")
+
 (* WebSocket's handshake against RFC 6455's own example (§1.3). *)
 let test_websocket_known_answer () =
   Alcotest.(check string) "the accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
@@ -4276,7 +4320,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
