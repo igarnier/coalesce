@@ -1037,7 +1037,7 @@ page, served from the same origin (*Web UI* below):
 | `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role, reassign_to?}` | Member |
 | `DELETE /api/v1/projects/{p}/members/{h}[?reassign_to=K]` | admin | | `{}` |
 | **Tasks** | | | |
-| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness`, `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question it has the turn in) | `[Task]`, sorted by priority then id |
+| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness` (`ready`, `blocked` or `broken`; another value is a `400`), `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question it has the turn in) | `[Task]`, sorted by priority then id |
 | `POST /api/v1/projects/{p}/tasks` | member | O1 fields: `title`, `description`, optional `owner`, `parent`, `depends_on`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields` | write result |
 | `GET /api/v1/projects/{p}/tasks/{id}` | viewer | | Task |
 | `PATCH /api/v1/projects/{p}/tasks/{id}` | member | O2 patch: any of `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers` (replace; `null` clears `due`/`acceptance`), `fields` (merge; a `null` value removes the key) | write result |

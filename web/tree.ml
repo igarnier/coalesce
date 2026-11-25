@@ -78,7 +78,7 @@ let matches f (v : V1.Task_view.t) =
      | "" -> true
      | "open" -> not (Eff.is_terminal v.effective_status)
      | s -> Eff.to_string v.effective_status = s)
-  && (f.readiness = "" || v.readiness = Some f.readiness)
+  && (f.readiness = "" || Option.map V1.Task_view.readiness_to_string v.readiness = Some f.readiness)
 
 let same_row (a : row) (b : row) =
   a.view == b.view && a.depth = b.depth && a.toggle = b.toggle && a.dim = b.dim && a.project = b.project

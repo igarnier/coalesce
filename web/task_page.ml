@@ -644,7 +644,7 @@ let actions ~me (v : V1.Task_view.t) =
       (if v.leaf && t.status = Task.Todo && mine then [ `Act Start ] else []);
       (if v.leaf && in_review && mine then [ (if Task.approved t then `Act Done else `Act Withdraw) ] else []);
       (if v.leaf && (not terminal) && (not in_review) && mine then
-         [ (if v.readiness <> Some "ready" then `Ask Force_done else if reviewed then `Act Submit else `Act Done) ]
+         [ (if not (V1.Task_view.is_ready v.readiness) then `Ask Force_done else if reviewed then `Act Submit else `Act Done) ]
        else []);
       (if v.leaf && t.status = Task.In_progress && mine then [ `Act Release ] else []);
       (if v.leaf && t.status = Task.Done then [ `Ask Reopen ] else []);

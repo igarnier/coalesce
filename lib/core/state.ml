@@ -224,6 +224,7 @@ module Readiness = struct
   type t = Ready | Blocked | Broken
 
   let to_string = function Ready -> "ready" | Blocked -> "blocked" | Broken -> "broken"
+  let of_string = function "ready" -> Some Ready | "blocked" -> Some Blocked | "broken" -> Some Broken | _ -> None
 end
 
 let readiness st id =

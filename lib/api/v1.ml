@@ -29,10 +29,21 @@ end
 (* ---------- Tasks ---------- *)
 
 module Task_view = struct
+  type readiness = Known of State.Readiness.t | Unknown of string
+
+  let readiness_to_string = function Known r -> State.Readiness.to_string r | Unknown s -> s
+  let readiness_of_string s = match State.Readiness.of_string s with Some r -> Known r | None -> Unknown s
+
+  let is_ready = function
+    | Some (Known State.Readiness.Ready) -> true
+    | Some (Known (Blocked | Broken)) | Some (Unknown _) | None -> false
+
   type t = {
     task : Task.t;
     effective_status : Eff.t;
-    readiness : string option;  (** extensible *)
+    readiness : readiness option;
+        (** extensible: [Unknown], a newer server's, is never taken for
+            ready (rgt4g15b) *)
     leaf : bool;
     prerequisites : (Id.t * string) list;  (** state is extensible *)
     children : Id.t list;
@@ -44,7 +55,7 @@ module Task_view = struct
     {
       task = State.get st id;
       effective_status = State.eff st id;
-      readiness = Option.map State.Readiness.to_string (State.readiness st id);
+      readiness = Option.map (fun r -> Known r) (State.readiness st id);
       leaf = State.is_leaf st id;
       prerequisites = List.map (fun (p, s) -> (p, State.Prereq.to_string s)) (State.prereqs st id);
       children = Id.Set.elements (State.children st id);
@@ -76,7 +87,7 @@ module Task_view = struct
           "depends_on" @: ids t.depends_on;
           "status" @: string (Task.status_to_string t.status);
           "effective_status" @: string (Eff.to_string v.effective_status);
-          opt "readiness" string v.readiness;
+          opt "readiness" (fun r -> string (readiness_to_string r)) v.readiness;
           "leaf" @: bool v.leaf;
           "prerequisites"
           @: list (fun (p, s) -> obj [ "id" @: id p; "state" @: string s ]) v.prerequisites;
@@ -201,7 +212,7 @@ module Task_view = struct
     {
       task;
       effective_status = req "effective_status" (fun v -> eff_of_string (get_string v)) j;
-      readiness = opt_field "readiness" get_string j;
+      readiness = Option.map readiness_of_string (opt_field "readiness" get_string j);
       leaf = default "leaf" get_bool true j;
       prerequisites =
         list_field "prerequisites"

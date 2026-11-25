@@ -76,9 +76,12 @@ let waiting_badge (v : V1.Task_view.t) =
   | _ -> Dom.text ""
 
 (** Readiness is extensible (SPEC §9.2): unknown values are shown verbatim. *)
+(* Shown by its text, a newer server's too. *)
 let readiness_badge = function
   | None -> Dom.text ""
-  | Some r -> Dom.txt_span ~a:[ Dom.class_ ("badge readiness-" ^ r) ] r
+  | Some r ->
+      let r = V1.Task_view.readiness_to_string r in
+      Dom.txt_span ~a:[ Dom.class_ ("badge readiness-" ^ r) ] r
 
 let priority (t : Task.t) = Task.priority_to_string t.priority
 

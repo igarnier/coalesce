@@ -222,7 +222,7 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
           (fun (v : Task_view.t) ->
             let id = v.task.id in
             v.leaf
-            && v.readiness = Some "ready"
+            && Task_view.is_ready v.readiness
             && (not (Hashtbl.mem running id))
             && (not (Id.Set.mem id !skip))
             &&

@@ -59,15 +59,23 @@ let list_tasks (req : request) (snap : Store.snapshot) =
   let under = Option.map (fun s -> Id.Set.of_list (State.descendants st (parse_id s))) (query req "under") in
   let owner = Option.map parse_handle (query req "owner") in
   let waiting_on = Option.map parse_handle (query req "waiting_on") in
+  (* A readiness this server does not know matches nothing it could give:
+     a 400 rather than silently nothing (rgt4g15b). *)
+  let readiness =
+    Option.map
+      (fun r ->
+        match State.Readiness.of_string r with
+        | Some r -> r
+        | None -> fail (Api_error.bad_request ~field:"readiness" "readiness: ready, blocked or broken"))
+      (query req "readiness")
+  in
   let keep id =
     let t = State.get st id in
     (match under with Some s -> Id.Set.mem id s | None -> true)
     && (match owner with Some h -> Handle.equal t.owner h | None -> true)
     && (match query req "status" with Some s -> Eff.to_string (State.eff st id) = s | None -> true)
     && (match query req "label" with Some l -> Task.String_set.mem l t.labels | None -> true)
-    && (match query req "readiness" with
-       | Some r -> Option.map State.Readiness.to_string (State.readiness st id) = Some r
-       | None -> true)
+    && (match readiness with Some r -> State.readiness st id = Some r | None -> true)
     && (match waiting_on with
        | Some h -> (
            (* Open questions only: a closed task waits on nobody. *)

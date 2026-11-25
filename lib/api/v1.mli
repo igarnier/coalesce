@@ -29,10 +29,24 @@ end
 
 (* ---------- Tasks ---------- *)
 module Task_view : sig
+  (** A task's readiness: one this version knows, or a newer server's,
+      kept by name. *)
+  type readiness = Known of Coalesce_core.State.Readiness.t | Unknown of string
+
+  val readiness_to_string : readiness -> string
+  val readiness_of_string : string -> readiness
+
+  (** Ready, and nothing else: a readiness not known (a newer server's) is
+      not ready, wherever being ready starts or keeps something (a
+      session, a sandbox). *)
+  val is_ready : readiness option -> bool
+
   type t = {
     task : Task.t;
     effective_status : Eff.t;
-    readiness : string option;  (** extensible *)
+    readiness : readiness option;
+        (** extensible: [Unknown], a newer server's, is never taken for
+            ready (rgt4g15b) *)
     leaf : bool;
     prerequisites : (Id.t * string) list;  (** state is extensible *)
     children : Id.t list;

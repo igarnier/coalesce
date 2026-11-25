@@ -67,6 +67,7 @@ module Readiness : sig
   type t = Ready | Blocked | Broken
 
   val to_string : t -> string
+  val of_string : string -> t option
 end
 
 val readiness : t -> Id.t -> Readiness.t option

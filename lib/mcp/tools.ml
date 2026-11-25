@@ -138,7 +138,9 @@ let task_line cfg (v : Task_view.t) =
     [
       S.literal
         (Printf.sprintf "- %s [%s" (link cfg v.task.id) (Eff.to_string v.effective_status));
-      (match v.readiness with Some r when r <> "ready" -> S.( ^ ) (S.literal ", ") (S.inline r) | _ -> S.empty);
+      (* Shown by its text unless ready (a newer server's too). *)
+      (if Task_view.is_ready v.readiness then S.empty
+       else match v.readiness with Some r -> S.( ^ ) (S.literal ", ") (S.inline (Task_view.readiness_to_string r)) | None -> S.empty);
       S.literal "] ";
       S.inline v.task.title;
       S.literal (Printf.sprintf " (owner %s)" (Handle.to_string v.task.owner));
@@ -158,7 +160,7 @@ let render_context cfg (c : Context.t) =
   let t = c.task.task in
   add (l "# "); add (i t.title); add (l (Printf.sprintf " (%s)\n\n" (link cfg t.id)));
   add (l (Printf.sprintf "- Status: %s" (Eff.to_string c.task.effective_status)));
-  (match c.task.readiness with Some r -> add (l " ("); add (i r); add (l ")") | None -> ());
+  (match c.task.readiness with Some r -> add (l " ("); add (i (Task_view.readiness_to_string r)); add (l ")") | None -> ());
   add (l (Printf.sprintf "\n- Owner: %s\n- Priority: %s\n" (Handle.to_string t.owner) (Task.priority_to_string t.priority)));
   Option.iter
     (fun (w : Task.waiting) ->

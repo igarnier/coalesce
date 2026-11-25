@@ -21,7 +21,8 @@ let pad n t = let s = S.to_string t in if String.length s >= n then t else t ^ l
 
 let short_status (v : Task_view.t) =
   let eff = Eff.to_string v.effective_status in
-  match v.readiness with Some r when r <> "ready" -> S.concat S.empty [ l eff; l "/"; i r ] | _ -> l eff
+  if V1.Task_view.is_ready v.readiness then l eff
+  else match v.readiness with Some r -> S.concat S.empty [ l eff; l "/"; i (V1.Task_view.readiness_to_string r) ] | None -> l eff
 
 let task_line (v : Task_view.t) =
   (* As "%s  %-20s %s  %-10s %s". *)
@@ -57,7 +58,7 @@ let show (v : Task_view.t) =
   p "title" (i t.title);
   p "status"
     (l (Printf.sprintf "%s (stored: %s)" (Eff.to_string v.effective_status) (Task.status_to_string t.status))
-    ^ match v.readiness with Some r -> l ", " ^ i r | None -> S.empty);
+    ^ match v.readiness with Some r -> l ", " ^ i (Task_view.readiness_to_string r) | None -> S.empty);
   p "owner" (handle t.owner);
   Option.iter (fun x -> p "parent" (id x)) t.parent;
   if v.prerequisites <> [] then
@@ -99,7 +100,7 @@ let context (c : Context.t) =
   out (l "# " ^ i t.title ^ l " (" ^ id t.id ^ l ")\n\n");
   out
     (l "- Status: " ^ l (Eff.to_string c.task.effective_status)
-    ^ (match c.task.readiness with Some r -> l " (" ^ i r ^ l ")" | None -> S.empty)
+    ^ (match c.task.readiness with Some r -> l " (" ^ i (Task_view.readiness_to_string r) ^ l ")" | None -> S.empty)
     ^ l "\n- Owner: " ^ handle t.owner ^ l "\n- Priority: " ^ l (Task.priority_to_string t.priority) ^ l "\n\n");
   out (S.framed t.description ^ nl);
   Option.iter (fun a -> out (l "\n## Acceptance criteria\n\n" ^ S.framed a ^ nl)) t.acceptance;

@@ -97,7 +97,7 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
   let in_review (v : Task_view.t) =
     v.task.status = Task.In_review && Host_fields.Export_round.current v
   in
-  let workable (v : Task_view.t) = v.leaf && v.readiness = Some "ready" && not (in_review v) in
+  let workable (v : Task_view.t) = v.leaf && Task_view.is_ready v.readiness && not (in_review v) in
   if not (List.exists workable members) then
     (* In review: set aside even with its session open (the agent comes
        back to it with the reviewers' feedback), but not mid-turn. *)

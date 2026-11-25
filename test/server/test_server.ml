@@ -603,6 +603,28 @@ let test_notification_kinds () =
   Alcotest.(check string) "and written back the same" "newer_kind"
     (match V1.Notification.to_json n with `Assoc l -> (match List.assoc "kind" l with `String s -> s | _ -> "") | _ -> "")
 
+(* A task's readiness as a type (rgt4g15b): each known one round-trips by
+   its name; a newer server's is kept, by name, and is not ready; the
+   task list's filter refuses a readiness it does not know. *)
+let test_readiness () =
+  let module T = V1.Task_view in
+  List.iter
+    (fun r -> Alcotest.(check bool) (State.Readiness.to_string r) true (T.readiness_of_string (T.readiness_to_string (T.Known r)) = T.Known r))
+    State.Readiness.[ Ready; Blocked; Broken ];
+  Alcotest.(check bool) "unknown, kept" true (T.readiness_of_string "pending" = T.Unknown "pending");
+  Alcotest.(check bool) "ready" true (T.is_ready (Some (T.Known Ready)));
+  List.iter
+    (fun r -> Alcotest.(check bool) "not ready" false (T.is_ready r))
+    [ Some (T.Known Blocked); Some (T.Known Broken); Some (T.Unknown "pending"); Some (T.Unknown "Ready"); None ];
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  let a = create admin "A" in
+  let _ = create admin "B" ~deps:[ a ] in
+  let titles r = List.map (fun (v : V1.Task_view.t) -> v.task.title) (ok (C.tasks admin "demo" { C.no_filter with readiness = Some r })) in
+  Alcotest.(check (list string)) "ready" [ "A" ] (titles "ready");
+  Alcotest.(check (list string)) "blocked" [ "B" ] (titles "blocked");
+  expect_api 400 (C.tasks admin "demo" { C.no_filter with readiness = Some "nope" })
+
 (* The timeline paged (j8kjmqq1): the latest [limit] items, the total, and
    the cursor of the page before; a cursor names an item, so an entry
    pushed since with an earlier time comes in the next page, once, and
@@ -2106,6 +2128,7 @@ let () =
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
           Alcotest.test_case "notification kinds" `Quick test_notification_kinds;
+          Alcotest.test_case "readiness" `Quick test_readiness;
           Alcotest.test_case "a damaged publication cursor" `Quick test_damaged_cursor;
           Alcotest.test_case "the bundle bounded at the source" `Quick test_bounded_context;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
