@@ -65,6 +65,11 @@ type model = {
   ready_key : (string * bool) option;  (** project, everyone's *)
   ready_all : bool;  (** the scope chosen last *)
   inbox : V1.Notification.t list;
+  inbox_live : V1.Notification.t list;
+      (** came on the live stream since the inbox was last asked for: kept
+          by its answer, which was asked before they came (frpf4jfv); those
+          that came before it was asked are the answer's to keep or not
+          (acknowledged elsewhere meanwhile) *)
   waiting : Waiting.t;  (** questions waiting on the caller, per project *)
   agents : Agents.t;  (** the agents page's data *)
   presence : V1.Presence.t list;  (** §9.2 *)
@@ -274,7 +279,7 @@ let load m =
           let key = (p, m.ready_all) in
           let m = if m.ready_key = Some key then m else { m with ready = Loading; ready_key = Some key } in
           (m, fetch_ready ~me:me.handle p m.ready_all :: r)
-      | Route.Inbox -> (m, [ fetch_inbox ])
+      | Route.Inbox -> ({ m with inbox_live = [] }, [ fetch_inbox ])
       | Route.Waiting -> (
           match m.projects with
           | Loaded ps -> (m, List.map (fun (p : Api.project) -> fetch_waiting ~me:me.handle p.id) ps)
@@ -340,6 +345,7 @@ let init flags =
       ready_key = None;
       ready_all = false;
       inbox = [];
+      inbox_live = [];
       waiting = Waiting.empty;
       agents = Agents.empty;
       presence = [];
@@ -402,14 +408,14 @@ let live_event m = function
       (* One it does not know (made, or joined, while disconnected): the
          project list again, as for a revision (frpf4jfv). *)
       let unknown = List.exists (fun (h : V1.Live.head) -> unknown_project m h.project) heads in
-      (m, (fetch_inbox :: cmds) @ if unknown then [ fetch_projects ] else [])
+      ({ m with inbox_live = [] }, (fetch_inbox :: cmds) @ if unknown then [ fetch_projects ] else [])
   | V1.Live.Revision r ->
       (* A project the page does not know yet (just created, or the caller
          just added to it): the project list again. *)
       let unknown = unknown_project m r.project in
       let m, cmds = mark_stale (set_head m (r.project, r.revision)) [ r.project ] in
       (m, (if unknown then [ fetch_projects ] else []) @ cmds)
-  | V1.Live.Notification n -> ({ m with inbox = Inbox.add m.inbox n }, [])
+  | V1.Live.Notification n -> ({ m with inbox = Inbox.add m.inbox n; inbox_live = Inbox.add m.inbox_live n }, [])
   | V1.Live.Unknown _ -> (m, [])
 
 (* ---------- Update ---------- *)
@@ -563,7 +569,7 @@ and update_list m = function
       | Ok tasks, _ -> ({ m with ready = Loaded (Ready.init ~project:p ~all tasks) }, [])
       | Error e, _ -> ({ m with ready = Failed (Api.describe e) }, []))
   | Got_ready _ -> (m, [])
-  | Got_inbox (Ok l) -> ({ m with inbox = Inbox.merge m.inbox l; inbox_error = None }, [])
+  | Got_inbox (Ok l) -> ({ m with inbox = Inbox.merge ~live:m.inbox_live m.inbox l; inbox_error = None }, [])
   | Presence_tick s -> if s = m.session && (match m.auth with Signed_in _ -> true | _ -> false) then (m, [ fetch_presence_for (Some s) ]) else (m, [])
   | Got_presence (Some s, _) when s <> m.session -> (m, [])
   | Got_presence (tick, r) ->
@@ -600,8 +606,9 @@ and update_list m = function
       (m, [ http (Inbox.request_ack (Some ids)) (fun r -> Acked (Some ids, Result.map ignore (Api.decode (fun _ -> ()) r))) ])
   | Inbox_msg Inbox.Ack_all ->
       (m, [ http (Inbox.request_ack None) (fun r -> Acked (None, Result.map ignore (Api.decode (fun _ -> ()) r))) ])
-  | Acked (Some ids, Ok ()) -> ({ m with inbox = Inbox.remove m.inbox ids; inbox_error = None }, [])
-  | Acked (None, Ok ()) -> ({ m with inbox = []; inbox_error = None }, [])
+  | Acked (Some ids, Ok ()) ->
+      ({ m with inbox = Inbox.remove m.inbox ids; inbox_live = Inbox.remove m.inbox_live ids; inbox_error = None }, [])
+  | Acked (None, Ok ()) -> ({ m with inbox = []; inbox_live = []; inbox_error = None }, [])
   | Acked (_, Error e) -> ({ m with inbox_error = Some (Api.describe e) }, [])
   | Select_project p -> (
       match m.route with

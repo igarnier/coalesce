@@ -13,12 +13,19 @@ let add (l : V1.Notification.t list) (n : V1.Notification.t) =
 
 let remove l ids = List.filter (fun (n : V1.Notification.t) -> not (List.mem n.id ids)) l
 
-(** Keep the notifications of [old] that are still in [fresh], physically. *)
-let merge (old : V1.Notification.t list) (fresh : V1.Notification.t list) =
-  List.map
-    (fun (n : V1.Notification.t) ->
-      match List.find_opt (fun (o : V1.Notification.t) -> o.id = n.id) old with Some o when o = n -> o | _ -> n)
-    fresh
+(** The inbox as [fresh] (the server's answer) has it, keeping the
+    notifications of [old] that are still in it, physically; and those that
+    came on the live stream since that answer was asked ([live]) and are
+    not in it yet (frpf4jfv: one arriving while the GET was in flight was
+    dropped until the next fetch). *)
+let merge ?(live = []) (old : V1.Notification.t list) (fresh : V1.Notification.t list) =
+  let kept =
+    List.map
+      (fun (n : V1.Notification.t) ->
+        match List.find_opt (fun (o : V1.Notification.t) -> o.id = n.id) old with Some o when o = n -> o | _ -> n)
+      fresh
+  in
+  kept @ List.filter (fun (n : V1.Notification.t) -> not (List.exists (fun (f : V1.Notification.t) -> f.id = n.id) fresh)) live
 
 let request_ack ids =
   Api.request Api.POST [ "inbox"; "ack" ]

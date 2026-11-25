@@ -1314,6 +1314,24 @@ let test_live_hello_unknown () =
   settle h;
   Alcotest.(check bool) "an unknown one: the list fetched again" true (List.mem "GET /api/v1/projects" (log h))
 
+(* A notification arriving on the stream while the inbox's GET is in
+   flight (frpf4jfv): the answer, asked before it came, lacks it; it is
+   kept, not dropped until the next fetch. *)
+let test_live_inbox_race () =
+  let inbox = ref [ notif 1 "task_ready" ] in
+  let h = start ~hash:"#/p/demo" (live_server inbox) in
+  settle h;
+  event h (hello [ ("demo", "r1") ]);
+  settle h;
+  Alcotest.(check int) "one" 1 (List.length h.model.inbox);
+  (* The inbox asked for (a reconnect's hello), then a notification on the
+     stream before the answer, which does not have it. *)
+  event h (hello [ ("demo", "r1") ]);
+  event h (V1.Live.Notification (decode_notif (notif 2 "owner_changed")));
+  settle h;
+  Alcotest.(check (list string)) "both, the late one kept" [ "c1-0"; "c2-0" ]
+    (List.map (fun (n : V1.Notification.t) -> n.id) h.model.inbox)
+
 let test_live_reconnect () =
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in
   settle h;
@@ -2041,6 +2059,7 @@ let () =
           Alcotest.test_case "live: a 401, told by sign-in" `Quick test_live_refused;
           Alcotest.test_case "a multi-line field, left alone" `Quick test_task_page_multi_line_field;
           Alcotest.test_case "live: a hello naming a new project" `Quick test_live_hello_unknown;
+          Alcotest.test_case "live: the inbox's race" `Quick test_live_inbox_race;
         ] );
       ( "task page, more",
         [
