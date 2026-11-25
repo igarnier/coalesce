@@ -2476,6 +2476,15 @@ let test_host_takes_over () =
   eventually "the agent's question" (fun () -> has "begin");
   Alcotest.(check string) "on the task's branch" branch (out (Printf.sprintf "git -C %s symbolic-ref --short HEAD" (q dir)));
   Alcotest.(check string) "as pushed" earlier (out (Printf.sprintf "git -C %s rev-parse HEAD" (q dir)));
+  (* The exporter's guard (53facf7) finds the branch's tip by exactly this
+     lookup: the sandbox's git state names branches without refs/heads/
+     (as abscind's control does: its refs "refs/heads/" stripped). *)
+  (match CP.git_status control ("abscind-demo-" ^ Id.to_string a) with
+  | Ok (Some g) ->
+      Alcotest.(check (option string)) "the guard's lookup: the branch's tip" (Some earlier)
+        (List.assoc_opt (Coalesce_agent.Code.Task_branch.of_task a :> string) g.branches)
+  | Ok None -> Alcotest.fail "git status: no repository"
+  | Error e -> Alcotest.failf "git status: %s" e);
   Alcotest.(check string) "the base branch beside it"
     (out (Printf.sprintf "git -C %s rev-parse main" (q origin)))
     (out (Printf.sprintf "git -C %s rev-parse refs/remotes/upstream/main" (q dir)));
