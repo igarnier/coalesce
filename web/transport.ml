@@ -196,28 +196,34 @@ let live_open ~(on_event : V1.Live.t -> unit) ~(on_closed : Api.response -> unit
           let decoder = Sse.decoder () in
           (* An idle timeout (frpf4jfv): no data at all, not even the
              server's keep-alive comment (every V1.Live.keepalive seconds),
-             for three of its intervals: the connection is half-open, and is
-             given up as dropped (and so reconnected) rather than shown live
-             for ever. Counted in chunks, the comments included. *)
-          let chunks = ref 0 in
-          let idle_ms = int_of_float (3. *. V1.Live.keepalive *. 1000.) in
-          let rec watch seen =
-            after idle_ms (fun () ->
+             for three of its intervals since the last chunk: the
+             connection is half-open, and is given up as dropped (and so
+             reconnected) rather than shown live for ever. Measured from the
+             last chunk (the comments included) and checked every interval,
+             so it is caught 45 to 60 s after the last one; a window counted
+             from the timer's own start caught it only 45 to 90 s after,
+             missed by a 55 s freeze in the browser check. *)
+          let now () = Ojs.float_of_js (Ojs.call (Ojs.get_prop_ascii Ojs.global "Date") "now" [||]) in
+          let last = ref (now ()) in
+          let interval_ms = int_of_float (V1.Live.keepalive *. 1000.) in
+          let idle_ms = 3. *. V1.Live.keepalive *. 1000. in
+          let rec watch () =
+            after interval_ms (fun () ->
                 if current () then
-                  if !chunks = seen then begin
+                  if now () -. !last >= idle_ms then begin
                     live_close ();
                     on_closed { status = 0; text = "the stream went silent" }
                   end
-                  else watch !chunks)
+                  else watch ())
           in
-          watch 0;
+          watch ();
           let rec read () =
             then_ (Ojs.call reader "read" [||])
               (fun r ->
                 if current () then
                   if Ojs.bool_of_js (Ojs.get_prop_ascii r "done") then closed { status = 200; text = "the stream ended" }
                   else begin
-                    incr chunks;
+                    last := now ();
                     let chunk = Ojs.string_of_js (Ojs.call text "decode" [| Ojs.get_prop_ascii r "value"; stream |]) in
                     let events, failed = Sse.feed decoder chunk in
                     List.iter
