@@ -52,6 +52,8 @@
    (>= 2.0))
   (ohex
    (>= 0.2))
+  (stringext
+   (>= 1.6))
   conf-libargon2
   (vdom
    (>= 0.4))

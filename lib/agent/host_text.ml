@@ -6,7 +6,7 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
-(* The protocol text's helpers (were Str_split, used only here). *)
+(* The protocol text's helpers. *)
 
 (** The text after the first line that is exactly "---", if any. *)
 let after_rule s =
@@ -18,16 +18,9 @@ let after_rule s =
   in
   go lines
 
-(** Replace every occurrence of [sub] (non-empty) in [s] by [by]. *)
-let replace_all s ~sub ~by =
-  let b = Buffer.create (String.length s) in
-  let n = String.length s and m = String.length sub in
-  let rec go i =
-    if i > n - m then Buffer.add_string b (String.sub s i (n - i))
-    else if String.sub s i m = sub then (Buffer.add_string b by; go (i + m))
-    else (Buffer.add_char b s.[i]; go (i + 1))
-  in
-  if m = 0 then s else (go 0; Buffer.contents b)
+(** Replace every occurrence of [sub] in [s] by [by]; [s] unchanged when
+    [sub] is empty (Stringext's would never end). *)
+let replace_all s ~sub ~by = if sub = "" then s else Stringext.replace_all s ~pattern:sub ~with_:by
 
 (** [text] with the variant [keep] of each <!-- local --> / <!-- sandbox -->
     ... <!-- end --> block kept, the other dropped (markers removed). *)

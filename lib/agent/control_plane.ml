@@ -536,9 +536,7 @@ let suspend c (s : Suspendable.t) =
   | Error e -> Error (`Failed e)
   | Ok ((200 | 204), _) -> Ok ()
   | Ok ((404 | 405), text)
-    when let sub = "no sandbox" in
-         let n = String.length sub in
-         not (let rec at i = i + n <= String.length text && (String.sub text i n = sub || at (i + 1)) in at 0) ->
+    when Option.is_none (Stringext.find_from text ~pattern:"no sandbox") ->
       (* Not "no such sandbox": no such endpoint. *)
       Error `Unsupported
   | Ok (status, text) -> Error (`Failed (error_of status text))

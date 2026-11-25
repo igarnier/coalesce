@@ -4,7 +4,7 @@
 (library
  (name coalesce_agent)
  (public_name coalesce.agent)
- (libraries coalesce.core coalesce.api coalesce.client coalesce.mcp coalesce.forge coalesce.request eio eio.unix mirage-crypto-rng.unix ohex cohttp-eio http yojson uri unix base64 digestif))
+ (libraries coalesce.core coalesce.api coalesce.client coalesce.mcp coalesce.forge coalesce.request eio eio.unix mirage-crypto-rng.unix ohex stringext cohttp-eio http yojson uri unix base64 digestif))
 
 ; The agent protocol (docs/agent-protocol.md), sent by the agent host at
 ; the start of every session.

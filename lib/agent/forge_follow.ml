@@ -16,10 +16,7 @@ let errors (ctx : Workstream.t) what = function
       None
 
 let mirrored = Printf.sprintf "<!-- forge:%s -->"
-let contains s sub =
-  let n = String.length sub in
-  let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
-  at 0
+let contains s sub = Option.is_some (Stringext.find_from s ~pattern:sub)
 
 let quoted = Coalesce_forge.Forge.quoted
 let code = Coalesce_forge.Forge.code_span

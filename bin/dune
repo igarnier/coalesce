@@ -11,4 +11,5 @@
   coalesce.mcp
   cmdliner
   eio_main
-  otoml))
+  otoml
+  stringext))

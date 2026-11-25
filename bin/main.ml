@@ -89,12 +89,7 @@ let ok = function
       let summary = Format.asprintf "coalesce: %a" C.pp_error e in
       eline [ esc summary ];
       (* Details already quoted in the summary line add nothing. *)
-      let contains line =
-        let line = String.trim line in
-        let n = String.length line and m = String.length summary in
-        let rec go i = i + n <= m && (String.sub summary i n = line || go (i + 1)) in
-        go 0
-      in
+      let contains line = Option.is_some (Stringext.find_from summary ~pattern:(String.trim line)) in
       List.iter (fun l -> if not (contains l) then eline [ esc l ]) (error_details e);
       raise (Exit_with (exit_code e))
 
