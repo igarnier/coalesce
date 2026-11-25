@@ -3629,6 +3629,124 @@ let test_attach_back_pressure () =
   Alcotest.(check bool) "ended: None" true (Eio.Time.with_timeout_exn clock 2. (fun () -> A.receive link) = None);
   Alcotest.(check bool) "and again: None" true (Eio.Time.with_timeout_exn clock 2. (fun () -> A.receive link) = None)
 
+(* Our unconfirmed frames bounded (nyr516cx): past max_unconfirmed bytes
+   sent since the last hello, the attach reattaches, and the hello prunes
+   them. Across those drops, each direction is delivered exactly once, in
+   order: the host's frames to the relay, and the relay's (each an echo of
+   one, sent as it arrives: the echo of the frame that crossed the bound
+   is in flight at the drop, and replayed by [after]). A relay that
+   confirms nothing ends the attach. *)
+let test_attach_unconfirmed () =
+  let env = env () in
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let j = Yojson.Safe.from_string and s = Yojson.Safe.to_string in
+  let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
+  (* A relay, every connection: hello (with the highest host seq it has, or
+     0 if [confirms] is false), what it sent after the host's [after], then
+     an echo of each new host frame. As a real relay, it sends an echo on
+     its current connection, whichever the frame came on; [lock] orders
+     that against a new connection's hello and replay (an echo sent both
+     ways is dropped by the host, by its seq). [replayed]: echoes sent
+     again by a replay. *)
+  let relay ~confirms =
+    let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    let highest = ref 0 and delivered = ref [] and sent = ref [] and requests = ref [] in
+    let lock = Eio.Mutex.create () and current = ref None and replayed = ref 0 in
+    let send_to ws f = try W.send_text ws f with Eio.Cancel.Cancelled _ as e -> raise e | _ -> () in
+    let rec serve () =
+      let flow, _ = Eio.Net.accept ~sw socket in
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          (try
+             let line = ref "" in
+             match W.For_tests.accept flow ~respond:(fun l _ -> line := l; Ok ()) with
+             | None -> ()
+             | Some ws ->
+                 requests := !line :: !requests;
+                 let after =
+                   match Uri.get_query_param (Uri.of_string (List.nth (String.split_on_char ' ' !line) 1)) "after" with
+                   | Some a -> int_of_string a
+                   | None -> 0
+                 in
+                 Eio.Mutex.use_rw ~protect:false lock (fun () ->
+                     current := Some ws;
+                     W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c1"); ("lastHostSeq", `Int (if confirms then !highest else 0)) ]) ]));
+                     List.iter
+                       (fun (seq, f) ->
+                         if seq > after then (
+                           incr replayed;
+                           W.send_text ws f))
+                       (List.rev !sent));
+                 let rec read () =
+                   match W.receive ws with
+                   | Ok (W.Text t) ->
+                       let f = j t in
+                       (match member "seq" f with
+                       | `Int n when n > !highest ->
+                           highest := n;
+                           delivered := n :: !delivered;
+                           if confirms then
+                             Eio.Mutex.use_rw ~protect:false lock (fun () ->
+                                 let seq = List.length !sent + 1 in
+                                 (* Kept before it is sent: replayed if the send is lost. *)
+                                 let echo = s (`Assoc [ ("seq", `Int seq); ("msg", `Assoc [ ("echo", `Int n) ]) ]) in
+                                 sent := (seq, echo) :: !sent;
+                                 Option.iter (fun c -> send_to c echo) !current)
+                       | _ -> ());
+                       read ()
+                   | Ok _ -> read ()
+                   | Error _ -> ()
+                 in
+                 read ()
+           with _ -> ());
+          `Stop_daemon);
+      serve ()
+    in
+    Eio.Fiber.fork_daemon ~sw (fun () -> serve ());
+    (port, replayed, delivered, requests)
+  in
+  let config port = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 1 } in
+  let log = ref [] in
+  let msg n = `Assoc [ ("n", `Int n); ("pad", `String (String.make 900 'x')) ] in
+  (* An honest relay: 20 frames of about 1 KiB, a bound of 4 KiB. *)
+  let port, replayed, delivered, requests = relay ~confirms:true in
+  let link =
+    match A.connect ~log:(fun l -> log := l :: !log) ~max_unconfirmed:4096 ~sw ~net ~clock (config port) with
+    | Ok l -> l
+    | Error _ -> Alcotest.fail "attach"
+  in
+  let echoes =
+    List.init 20 (fun i ->
+        A.send link (msg (i + 1));
+        match Eio.Time.with_timeout_exn clock 10. (fun () -> A.receive link) with
+        | Some m -> ( match member "echo" m with `Int n -> n | _ -> -1)
+        | None -> Alcotest.fail "the attach ended")
+  in
+  let one_to_twenty = List.init 20 (fun i -> i + 1) in
+  Alcotest.(check (list int)) "the relay's echoes, each once, in order" one_to_twenty echoes;
+  Alcotest.(check (list int)) "the host's frames, each once, in order" one_to_twenty (List.rev !delivered);
+  Alcotest.(check bool) "reattached to be confirmed" true (List.exists (fun l -> contains l "reattaching to have them confirmed") !log);
+  Alcotest.(check bool) "more than once (the bound crossed again after a hello)" true (List.length !requests >= 3);
+  Alcotest.(check bool) "each reattach after what was seen, on its channel" true
+    (List.for_all (fun l -> contains l "after=" && contains l "channel=c1") (List.tl (List.rev !requests)));
+  (* The echo of the frame that crossed the bound was in flight at the
+     drop (the host drops right after writing it, before the relay can
+     answer), and replayed: in each of ten runs, at every drop. *)
+  Alcotest.(check bool) "an echo in flight at a drop, replayed" true (!replayed >= 1);
+  A.close link;
+  (* A relay that confirms nothing: the reattach's hello confirms none, and
+     the attach ends rather than reattaching for ever. *)
+  let port, _, _, requests = relay ~confirms:false in
+  let link = match A.connect ~max_unconfirmed:4096 ~sw ~net ~clock (config port) with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  for i = 1 to 10 do A.send link (msg i) done;
+  (match Eio.Time.with_timeout_exn clock 10. (fun () -> Eio.Promise.await (A.ending link)) with
+  | A.Lost why -> Alcotest.(check bool) ("ended: " ^ why) true (contains why "confirms none")
+  | A.Exited _ -> Alcotest.fail "exited");
+  Alcotest.(check int) "after one reattach" 2 (List.length !requests)
+
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the
    relay's duplicate is not delivered twice, our unconfirmed frame is sent
@@ -4561,7 +4679,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

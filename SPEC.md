@@ -1643,6 +1643,7 @@ instruction to work on it; questions and answers go through the board
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once | `Session_open.max_tool_calls` |
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB | `Websocket.default_max_message` |
+  | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello: then a reattach, whose hello confirms them; a hello then confirming none ends the attach (nyr516cx) | `Attach.default_max_unconfirmed` |
   | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |  |
   | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB | `Sessions.Transcript.max` |
   | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question | `Visits.max_starts` |
@@ -1878,7 +1879,11 @@ and an ACP request made after the agent is gone fails at once.
   requests again on every attach, with their seq, and those already seen
   are dropped. The host keeps its own frames until a hello's
   `lastHostSeq` covers them, and sends the rest again, in order, before
-  anything new. Failures to connect are retried with backoff for two
+  anything new. Since a hello comes only on an attach, past 16 MiB of
+  frames sent since the last one (Bounds above) the host drops the
+  connection and attaches again, to have them confirmed; if that hello
+  confirms none of them, the relay keeps nothing it receives, and the
+  attach ends. Failures to connect are retried with backoff for two
   minutes; so are connections that drop soon after they open (within ten
   seconds) or whose relay says no hello within thirty, while one that
   lasted is reattached at once. A hello for another channel than the

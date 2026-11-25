@@ -12,7 +12,10 @@
     - the connection, reopened when it drops, with the same epoch and
       [after]/[channel], so that only what we have not seen is replayed;
     - our frames until a hello confirms them: those the relay already has
-      (its hello says up to which) are not sent again;
+      (its hello says up to which) are not sent again. Past
+      [max_unconfirmed] bytes sent since the last hello, it reattaches to
+      have them confirmed (nyr516cx); a hello then confirming none of
+      them ends the attach;
     - the highest seq received: a message seen once is not delivered twice
       (the relay sends the agent's unanswered requests again on every
       attach);
@@ -45,6 +48,10 @@ type t
     default: 64 MiB. *)
 val default_max_queued : int
 
+(** Bytes of our frames sent since the last hello, unconfirmed, before a
+    reattach to have them confirmed, by default: 16 MiB. *)
+val default_max_unconfirmed : int
+
 (** Attach to [config.sandbox], returning once attached: [Error] when
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds (default 120). The connection is
@@ -58,6 +65,7 @@ val connect :
   ?steady:float ->
   ?hello_timeout:float ->
   ?max_queued:int ->
+  ?max_unconfirmed:int ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t ->
   clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->

@@ -44,6 +44,12 @@ type t = {
           a close from this side does not wait on the peer *)
   mutable host_seq : int;
   unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello confirms them. *)
+  mutable unconfirmed_bytes : int;  (** of the frames in [unconfirmed] *)
+  mutable left_at_hello : int;  (** [unconfirmed_bytes] after the last hello's pruning *)
+  max_unconfirmed : int;
+  mutable confirming : bool;
+      (** the connection was dropped to have [unconfirmed] confirmed; the
+          next hello must confirm some of it *)
   mutable channel : string option;
   mutable last_seq : int;  (** The highest seq received. *)
   incoming : (json option * int) Eio.Stream.t;  (** with each message's size, in bytes *)
@@ -97,13 +103,31 @@ let write t frame =
       | _ -> t.log "attach: send failed; will resend")
   | None -> ()
 
+(* Bytes of our frames sent since the last hello, unconfirmed, at most
+   (nyr516cx): the relay acknowledges none of them but in a hello, which
+   comes only on a (re)attach. Past it, the attach reattaches to have them
+   confirmed. One frame is far below it: the largest the host sends holds
+   a file of at most 1 MiB (the tools' artifact bound) against 16 MiB;
+   raise one, look at the other. *)
+let default_max_unconfirmed = 16 * 1024 * 1024
+
 (** Send one message to the agent. *)
 let send t (msg : json) =
   Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
       t.host_seq <- t.host_seq + 1;
       let frame = Yojson.Safe.to_string (`Assoc [ ("seq", `Int t.host_seq); ("msg", msg) ]) in
       Queue.push (t.host_seq, frame) t.unconfirmed;
-      write t frame)
+      t.unconfirmed_bytes <- t.unconfirmed_bytes + String.length frame;
+      write t frame;
+      (* Past the bound since the last hello: the connection dropped on
+         purpose (once, until the next hello), so that the reattach's
+         hello confirms what the relay has. Nothing is lost: what it does
+         not confirm is sent again, and what it sent us after our last
+         read is replayed, by [after], as after any drop. *)
+      if (not t.confirming) && t.ws <> None && t.unconfirmed_bytes - t.left_at_hello > t.max_unconfirmed then (
+        t.log (Printf.sprintf "attach: %d bytes unconfirmed; reattaching to have them confirmed" t.unconfirmed_bytes);
+        t.confirming <- true;
+        t.release ()))
 
 (** The next message from the agent; [None] once the channel has ended
     (see {!ending}). *)
@@ -140,15 +164,27 @@ let handle_hello t ws hello =
   (match ch with Some (`String c) -> t.channel <- Some c | _ -> ());
   let last_host = match member "lastHostSeq" hello with Some (`Int n) -> n | _ -> 0 in
   Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
+      let confirmed = ref 0 in
       while (match Queue.peek_opt t.unconfirmed with Some (s, _) -> s <= last_host | None -> false) do
-        ignore (Queue.pop t.unconfirmed)
+        let _, frame = Queue.pop t.unconfirmed in
+        t.unconfirmed_bytes <- t.unconfirmed_bytes - String.length frame;
+        incr confirmed
       done;
-      t.ws <- Some ws;
-      Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed);
-  `Same
+      t.left_at_hello <- t.unconfirmed_bytes;
+      (* Dropped to be confirmed, and nothing was: a relay that keeps none
+         of what it receives, judged on its progress (what we sent while
+         reattaching is not its fault). *)
+      let confirms_nothing = t.confirming && !confirmed = 0 in
+      t.confirming <- false;
+      if confirms_nothing then `Confirms_nothing t.unconfirmed_bytes
+      else (
+        t.ws <- Some ws;
+        Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed;
+        `Same))
 
 (* Frames until the connection ends: [`Exit], [`Dropped] (also when no
-   hello comes within [t.hello_timeout]), or [`New_channel]. *)
+   hello comes within [t.hello_timeout]), [`New_channel], or
+   [`Confirms_nothing] (a hello after a reattach to be confirmed). *)
 let pump ?(on_hello = ignore) t ws =
   let greeted = ref false in
   let receive () =
@@ -174,6 +210,7 @@ let pump ?(on_hello = ignore) t ws =
             | Some h, _, _ -> (
                 match handle_hello t ws h with
                 | `New_channel -> `New_channel
+                | `Confirms_nothing n -> `Confirms_nothing n
                 | `Same ->
                     greeted := true;
                     on_hello ();
@@ -236,6 +273,10 @@ let run t ~first =
           release ();
           match r with
           | `Exit status -> finish t (Exited status)
+          | `Confirms_nothing n ->
+              let ending = Lost (Printf.sprintf "the relay confirms none of %d bytes sent" n) in
+              resolve_first (Error ending);
+              finish t ending
           | `New_channel ->
               (* Another agent process (restarted): this link's sessions
                  are gone; it ends, and the host starts again with it. *)
@@ -285,7 +326,7 @@ let run t ~first =
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds. The connection is kept, and
     reopened, until the channel ends or [sw] does. *)
-let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ?(max_queued = default_max_queued) ~sw ~net ~clock config =
+let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ?(max_queued = default_max_queued) ?(max_unconfirmed = default_max_unconfirmed) ~sw ~net ~clock config =
   (* The scheme says how: http, or https (TLS, its certificate checked);
      nothing else, and never the token in clear for an https URL
      (84jyqfmf §6). *)
@@ -310,6 +351,10 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       release = ignore;
       host_seq = 0;
       unconfirmed = Queue.create ();
+      unconfirmed_bytes = 0;
+      left_at_hello = 0;
+      max_unconfirmed;
+      confirming = false;
       channel = None;
       last_seq = 0;
       incoming = Eio.Stream.create max_int;
