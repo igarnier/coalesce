@@ -25,9 +25,17 @@ val create :
 (** In review, its round not pushed yet ([host.export_round]). *)
 val submitted : Task_view.t -> bool
 
+(** Whether a done task's recorded [head] ([host.export]) is behind its
+    branch's [tip] in the sandbox, so its work is exported again
+    (22he4gt9): new commits, or a rewrite (then refused). [false] when
+    either is unknown: the field stays as it is. *)
+val moved_past : head:string option -> tip:string option -> bool
+
 (** Export, push, and open or update the pull requests of the workstream
     of [root]: its principal's tasks below it that are done and not
-    exported, or submitted; when its sandbox runs. One at a time per
+    exported, or whose recorded head is not their branch's tip in the
+    sandbox ({!moved_past}), or submitted; when its sandbox runs. Safe to
+    repeat: an export of a tip already pushed pushes nothing. One at a time per
     workstream (after a turn, and from the loop: never the same work twice
     at once). *)
 val export_root : t -> Id.t -> unit

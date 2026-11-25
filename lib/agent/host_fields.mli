@@ -43,6 +43,12 @@ module Export : sig
   (** Its head, if it is one. *)
   val head : Task_view.t -> string option
 
+  (** Whether a recorded head (as {!head} gives it) is [tip]: a full id
+      (40 or 64 hex) by equality, a shorter one (an older 12-character
+      prefix) as a prefix. A value shorter than 12 hex never is one: it
+      reads as absent. *)
+  val is_tip : string -> tip:string -> bool
+
   (** The field and its value, for a patch that sets more. *)
   val set : t -> string * string
 

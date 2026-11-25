@@ -1689,7 +1689,8 @@ in sandboxes*), and then this command is not needed.
     guarantee: it is set only by its owner's host's export, and dropped by
     every exit from done and every change of owner (§9.2), which a push
     may not make (§8.4). So a task done with a recorded head had no work
-    after it while out of done. What collection costs is
+    after it while out of done; work committed while it stays done is
+    the exporter's to catch, by its tip (Code out). What collection costs is
     what the volume held beside the pushed head, the files the agent never
     committed and its own session (the conversation `host.acp.session`
     names); a task reopened later starts in a fresh sandbox from its
@@ -2025,7 +2026,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   branch, commit before `complete`, and never rewrite completed work.
 
   After each turn, the host takes every done task of the workstream (the
-  principal's, at or below its root) that has no `host.export` field yet:
+  principal's, at or below its root) that has no `host.export` field yet,
+  or whose recorded head is not its branch's tip in the running sandbox
+  (22he4gt9: work after it, whatever made the field stale; a full id
+  compared by equality, an older 12-character prefix as a prefix; no
+  such branch, or no answer, leaves it). Exporting again is safe: a tip
+  already pushed pushes nothing and is recorded again, and a rewrite is
+  refused (step 3):
   1. It exports `<upstream base>..coalesce/<task>` (abscind A3), committing
      the tracked files' changes left uncommitted when HEAD is on that
      branch (`commitDirty=tracked`: `git add -u`). The commit message is

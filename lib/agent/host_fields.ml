@@ -49,6 +49,14 @@ module Export = struct
 
   let get v = Option.bind (raw key v) of_string
   let head v = match get v with Some (Head h) -> Some h | Some (Nothing | Failed) | None -> None
+
+  (* A recorded head (12 hex at least, or it reads as absent) against a
+     tip: a full id (40 or 64) by equality, an older 12-character prefix
+     (or any shorter than a full one) as a prefix. *)
+  let is_tip h ~tip =
+    let n = String.length h in
+    if n = 40 || n = 64 then String.equal h tip else n >= 12 && String.starts_with ~prefix:h tip
+
   let set e = (key, to_string e)
   let patch e = set_patch key (to_string e)
 end

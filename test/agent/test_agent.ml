@@ -2496,6 +2496,22 @@ let test_host_takes_over () =
   Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
   Eio.Promise.resolve stopper ()
 
+(* A done task's recorded head against its branch's tip in the sandbox
+   (22he4gt9): behind it (new commits, or a rewrite), exported again;
+   the same (a full id by equality, an older 12-character prefix as a
+   prefix), not; either unknown, the field left as it is. *)
+let test_export_moved_past () =
+  let module E = Coalesce_agent.Exporter in
+  let full = "0123456789abcdef0123456789abcdef01234567" and other = "fedcba9876543210fedcba9876543210fedcba98" in
+  let check name want head tip = Alcotest.(check bool) name want (E.moved_past ~head ~tip) in
+  check "a full head, its tip" false (Some full) (Some full);
+  check "a full head, another tip (new commits or a rewrite)" true (Some full) (Some other);
+  check "a full head, a tip it prefixes (not equal)" true (Some full) (Some (full ^ "0123456789abcdef0123456789"));
+  check "an older 12-character prefix, its tip" false (Some (String.sub full 0 12)) (Some full);
+  check "an older prefix, another tip" true (Some (String.sub full 0 12)) (Some other);
+  check "no head" false None (Some full);
+  check "no tip (no such branch, or not telling)" false (Some full) None
+
 (* A task reopened after its export (22he4gt9): the reopen drops its
    export, so its new work, once done again, is exported too, as a
    fast-forward of the first: both commits in the repository, said twice. *)
@@ -4867,7 +4883,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

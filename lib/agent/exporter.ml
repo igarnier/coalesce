@@ -20,6 +20,9 @@ type ctx = {
 
 let errors ctx what r = Workstream.errors ctx.ws what r
 
+let moved_past ~head ~tip =
+  match (head, tip) with Some h, Some tip -> not (Host_fields.Export.is_tip h ~tip) | _ -> false
+
 let submitted (v : Task_view.t) =
   v.task.status = Task.In_review && not (Host_fields.Export_round.current v)
 
@@ -123,6 +126,13 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
               set_review ctx v `Failed;
               note (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e)))))
 
+(* One task's work out: exported, checked, pushed, recorded (host.export),
+   said. Idempotent, which the loop below relies on to export again
+   whenever in doubt (22he4gt9): a branch whose tip is already pushed
+   moves nothing (Code.receive: a fast-forward of itself), the push is up
+   to date, and the same head is recorded again; a tip that rewrote the
+   pushed work is refused (Failed, then not tried again). Its only cost
+   when nothing changed is a second "The work is pushed" note. *)
 let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let id = Id.to_string v.task.id in
   let branch = Code.Task_branch.of_task v.task.id in
@@ -242,13 +252,32 @@ let export_root t root =
               Id.equal id root
               || match Id.Map.find_opt id vs with Some { task = { parent = Some p; _ }; _ } -> under p | _ -> false
             in
+            (* A done task whose recorded head is not its branch's tip in
+               the sandbox has work after it (22he4gt9): committed while
+               it stayed done, or kept by a stale field, whatever made it.
+               Exported again: that is safe by the export's idempotence
+               (export_task: a tip already pushed pushes nothing and
+               records it again; a rewrite is refused, Failed, and not
+               tried again). The sandbox's tips read once a pass, only if
+               a task needs them; a sandbox without the branch, or not
+               telling, leaves the field as it is. *)
+            let tips =
+              lazy (match Control_plane.git_status ctx.control r.id with Ok (Some g) -> Some g.branches | Ok None | Error _ -> None)
+            in
+            let moved_past (v : Task_view.t) =
+              match Host_fields.Export.head v with
+              | None -> false
+              | head ->
+                  moved_past ~head
+                    ~tip:(Option.bind (Lazy.force tips) (List.assoc_opt (Code.Task_branch.of_task v.task.id :> string)))
+            in
             Id.Map.iter
               (fun id (v : Task_view.t) ->
                 if
                   Handle.equal v.task.owner ctx.ws.me
-                  && ((v.effective_status = Eff.Done && Host_fields.Export.get v = None)
-                     || (v.leaf && submitted v))
                   && under id
+                  && ((v.effective_status = Eff.Done && (Host_fields.Export.get v = None || moved_past v))
+                     || (v.leaf && submitted v))
                 then (
                   ignore (Code.fetch c);
                   export_task ctx c ~root ~sandbox:r.id v))
