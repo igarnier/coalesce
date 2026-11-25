@@ -62,8 +62,12 @@ let apply ?actor ?if_match store op = ok (Store.apply store ~ctx:(ctx ?actor ())
 let create ?parent ?(deps = []) ?owner store i title =
   apply store
     (Op.Create
-       (Op.create ~id:(id i) ~title ~description:("About " ^ title) ?owner ?parent:(Option.map id parent)
-          ~depends_on:(Id.Set.of_list (List.map id deps)) ()))
+       {
+         id = id i;
+         task =
+           Op.create ~title ~description:("About " ^ title) ?owner ?parent:(Option.map id parent)
+             ~depends_on:(Id.Set.of_list (List.map id deps)) ();
+       })
 
 let head store = (Store.snapshot store).commit
 let names (r : Store.revision option) =
@@ -360,7 +364,7 @@ let test_sizes () =
   in
   bad "a long description"
     (Store.apply store ~ctx:(ctx ())
-       (Op.Create (Op.create ~id:(id "bbbbbbbb") ~title:"B" ~description:(String.make (64 * 1024 + 1) 'x') ())));
+       (Op.Create { id = id "bbbbbbbb"; task = Op.create ~title:"B" ~description:(String.make (64 * 1024 + 1) 'x') () }));
   bad "33 labels"
     (Store.apply store ~ctx:(ctx ())
        (Op.Edit

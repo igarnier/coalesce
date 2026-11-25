@@ -15,11 +15,10 @@ let () =
   let st =
     List.fold_left apply State.empty
       [
-        Op.Create (Op.create ~id:p ~title:"Parent" ~description:"p" ());
-        Op.Create (Op.create ~id:a ~title:"A" ~description:"a" ~parent:p ());
+        Op.Create { id = p; task = Op.create ~title:"Parent" ~description:"p" () };
+        Op.Create { id = a; task = Op.create ~title:"A" ~description:"a" ~parent:p () };
         Op.Create
-          (Op.create ~id:b ~title:"B" ~description:"b" ~owner:(h "bob")
-             ~depends_on:(Id.Set.singleton p) ());
+          { id = b; task = Op.create ~title:"B" ~description:"b" ~owner:(h "bob") ~depends_on:(Id.Set.singleton p) () };
       ]
   in
   let st' = apply st (Op.Complete { task = a; force = false; reason = None }) in

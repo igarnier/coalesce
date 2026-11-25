@@ -399,8 +399,7 @@ end
 module Request : sig
   val create_to_json : Coalesce_core.Op.create -> J.t
   val priority : J.t -> Coalesce_core.Task.priority
-  val create_of_json :
-    id:Coalesce_core.Id.t -> J.t -> Coalesce_core.Op.create
+  val create_of_json : J.t -> Coalesce_core.Op.create
   val patch_to_json : Coalesce_core.Op.patch -> J.t
   val patch_of_json : J.t -> Coalesce_core.Op.patch
 end

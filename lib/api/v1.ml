@@ -1085,9 +1085,9 @@ module Request = struct
 
   let priority j = J.of_result (Task.priority_of_string (J.get_string j))
 
-  let create_of_json ~id:task_id j : Op.create =
+  let create_of_json j : Op.create =
     let open J in
-    Op.create ~id:task_id ~title:(req "title" get_string j) ~description:(req "description" get_string j)
+    Op.create ~title:(req "title" get_string j) ~description:(req "description" get_string j)
       ?owner:(opt_field "owner" get_handle j) ?parent:(opt_field "parent" get_id j)
       ~depends_on:(Id.Set.of_list (list_field "depends_on" get_id j))
       ?priority:(opt_field "priority" priority j)

@@ -442,7 +442,7 @@ let handle t (req : request) caller pid rest =
         if State.mem (Store.snapshot store).state id then fresh () else id
       in
       let id = fresh () in
-      let c = decode_body req (Request.create_of_json ~id) in
+      let c = decode_body req Request.create_of_json in
       (* Reviewers (SPEC §3.2): a subtask's parent's by default, as they
          are when it is created (splitting a task does not escape its review:
          a7fbb3f9), otherwise the project's; others only from its admins, so
@@ -462,7 +462,7 @@ let handle t (req : request) caller pid rest =
         | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
       in
       Auth.charge t caller ~tasks:1 ();
-      write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create c))
+      write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create { id; task = c }))
   | `GET, [ "tasks"; id ] ->
       let _, _, store = read () in
       let snap = Store.snapshot store in

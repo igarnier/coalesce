@@ -478,7 +478,7 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
         let parent = task_arg cfg args "parent" in
         let depends_on = Id.Set.of_list (List.map (resolve cfg) (strings args "depends_on")) in
         let c =
-          Op.create ~id:(Id.of_string_exn "00000000") ~title:(str args "title") ~description:(str args "description")
+          Op.create ~title:(str args "title") ~description:(str args "description")
             ~parent ~depends_on ?acceptance:(str_opt args "acceptance") ()
         in
         match (api "create" (C.create_task cfg.client p c)).task with
@@ -502,7 +502,7 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
         let parent = Option.map (resolve cfg) (str_opt args "parent") in
         let depends_on = Id.Set.of_list (List.map (resolve cfg) (strings args "depends_on")) in
         let c =
-          Op.create ~id:(Id.of_string_exn "00000000") ~title:(str args "title") ~description:(str args "description")
+          Op.create ~title:(str args "title") ~description:(str args "description")
             ?parent ~depends_on ?acceptance:(str_opt args "acceptance") ()
         in
         match (api "create" (C.create_task cfg.client p c)).task with

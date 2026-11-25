@@ -200,7 +200,7 @@ let create c ?parent ?owner title =
   let r =
     ok
       (C.create_task c "demo"
-         (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:("About " ^ title) ?owner ?parent ()))
+         (Op.create ~title ~description:("About " ^ title) ?owner ?parent ()))
   in
   (Option.get r.task).task.id
 

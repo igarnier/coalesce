@@ -730,7 +730,7 @@ let task_new =
          let p = project c in
          let res s = ok (C.resolve client p s) in
          let create =
-           Op.create ~id:(Id.of_string_exn "00000000") ~title ~description ?owner:(owner_of client owner)
+           Op.create ~title ~description ?owner:(owner_of client owner)
              ?parent:(Option.map res parent)
              ~depends_on:(Id.Set.of_list (List.map res deps))
              ?priority:(Option.map parse_priority priority)

@@ -197,7 +197,7 @@ let create c ?parent ?(deps = []) ?owner ?priority title =
   let r =
     ok
       (C.create_task c "demo"
-         (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:("About " ^ title) ?owner ?parent ?priority
+         (Op.create ~title ~description:("About " ^ title) ?owner ?parent ?priority
             ~depends_on:(Id.Set.of_list deps) ()))
   in
   (Option.get r.task).task.id

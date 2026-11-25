@@ -20,7 +20,6 @@ type ctx = {
 let host_fields ctx = match ctx.kind with Human -> true | Agent { via_host } -> via_host
 
 type create = {
-  id : Id.t;  (** chosen by the caller; must be fresh *)
   title : string;
   description : string;
   owner : Handle.t option;  (** defaults to the actor *)
@@ -38,11 +37,11 @@ type create = {
           top level (a7fbb3f9) *)
 }
 
-let create ~id ~title ~description ?owner ?parent ?(depends_on = Id.Set.empty) ?priority
+let create ~title ~description ?owner ?parent ?(depends_on = Id.Set.empty) ?priority
     ?(labels = Task.String_set.empty) ?due ?(links = []) ?acceptance
     ?(watchers = Handle.Set.empty) ?(fields = Task.String_map.empty) ?reviewers () =
   {
-    id; title; description; owner; parent; depends_on; priority; labels; due; links;
+    title; description; owner; parent; depends_on; priority; labels; due; links;
     acceptance; watchers; fields; reviewers;
   }
 
@@ -68,7 +67,7 @@ let empty_patch =
   }
 
 type t =
-  | Create of create
+  | Create of { id : Id.t; task : create }
   | Edit of { task : Id.t; patch : patch }
   | Move of { task : Id.t; parent : Id.t option }
   | Dep_add of { dependent : Id.t; prereq : Id.t }
@@ -317,8 +316,8 @@ let rights ctx st op =
       (* A task that does not exist is the operation's own error to say. *)
       let need id = if (not (State.mem st id)) || may_change ctx st id then Ok () else Error (Not_yours { task = id; op = name op }) in
       match op with
-      | Create { parent = None; _ } -> Ok ()
-      | Create { parent = Some p; _ } -> need p
+      | Create { task = { parent = None; _ }; _ } -> Ok ()
+      | Create { task = { parent = Some p; _ }; _ } -> need p
       | Edit { task; patch } -> (
           match State.find st task with Some t when self_watch ctx t patch -> Ok () | _ -> need task)
       | Move { task; parent } -> (
@@ -348,17 +347,17 @@ let run ctx st op =
   let* () = rights ctx st op in
   let tx = { st; change = no_change } in
   match op with
-  | Create c ->
-      let* () = if State.mem st c.id then Error (Already_exists c.id) else Ok () in
+  | Create { id; task = c } ->
+      let* () = if State.mem st id then Error (Already_exists id) else Ok () in
       let owner = Option.value c.owner ~default:ctx.actor in
       let* () = check_member ctx owner in
       (* Host fields: its owner's (its host), set by no one else; an
          agent's, only through its host's marked client (vsvf20m2). *)
       let* () =
         if Task.String_map.exists (fun k _ -> Task.Host.is_key k) c.fields && not (Handle.equal owner ctx.actor) then
-          Error (Not_owner { task = c.id; owner })
+          Error (Not_owner { task = id; owner })
         else if Task.String_map.exists (fun k _ -> Task.Host.reserved k) c.fields && not (host_fields ctx) then
-          Error (Host_fields_by_host c.id)
+          Error (Host_fields_by_host id)
         else Ok ()
       in
       let* () = check_members ctx c.watchers in
@@ -367,7 +366,7 @@ let run ctx st op =
         match c.parent with None -> Ok None | Some p -> prepare_new_parent st p
       in
       let task =
-        Task.make ~id:c.id ~title:(Text.normalize_line c.title)
+        Task.make ~id:id ~title:(Text.normalize_line c.title)
           ~description:(Text.normalize_body c.description) ~owner
           ~created_at:ctx.now ~created_by:ctx.actor ?parent:c.parent ~depends_on:c.depends_on
           ?priority:c.priority ~labels:c.labels ?due:c.due ~links:c.links
@@ -639,7 +638,7 @@ let run ctx st op =
    dependency edges, or which tasks are leaves) and thus create a cycle.
    Status changes, edits and edge removals cannot. *)
 let may_create_cycle = function
-  | Create { parent = None; depends_on; _ } -> not (Id.Set.is_empty depends_on)
+  | Create { task = { parent = None; depends_on; _ }; _ } -> not (Id.Set.is_empty depends_on)
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
   | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ -> false
 

@@ -29,8 +29,12 @@ let expect_error ?actor st op =
 
 let create ?owner ?parent ?(deps = []) name =
   Op.Create
-    (Op.create ~id:(id name) ~title:("Task " ^ name) ~description:"Do it." ?owner
-       ?parent:(Option.map id parent) ~depends_on:(Id.Set.of_list (List.map id deps)) ())
+    {
+      id = id name;
+      task =
+        Op.create ~title:("Task " ^ name) ~description:"Do it." ?owner ?parent:(Option.map id parent)
+          ~depends_on:(Id.Set.of_list (List.map id deps)) ();
+    }
 
 let build ops = List.fold_left (fun st op -> apply st op) State.empty ops
 let eff_t = Alcotest.testable Eff.pp Eff.equal
@@ -727,7 +731,7 @@ let test_validate_review () =
     (List.exists (function Validate.Reviewer_missing { task; _ } -> Id.equal task (id "c") | _ -> false) (Validate.warnings st));
   (* A move under it is no way round: the moved open leaves take its
      reviewers (a7fbb3f9). *)
-  let st = apply st (Op.Create (Op.create ~id:(id "s") ~title:"s" ~description:"d" ())) in
+  let st = apply st (Op.Create { id = id "s"; task = Op.create ~title:"s" ~description:"d" () }) in
   let st = apply st (Op.Move { task = id "s"; parent = Some (id "p") }) in
   Alcotest.(check bool) "moved: takes p's reviewers" true (Handle.Set.mem bob (State.get st (id "s")).reviewers)
 
@@ -1118,8 +1122,7 @@ let test_random_ops () =
         if Array.length ids = 0 || Random.State.int rs 4 = 0 then begin
           incr next;
           let parent = if Array.length ids > 0 && Random.State.bool rs then Some (pick ()) else None in
-          Op.Create
-            (Op.create ~id:(id (Printf.sprintf "n%04d" !next)) ~title:"t" ~description:"d" ?parent ())
+          Op.Create { id = id (Printf.sprintf "n%04d" !next); task = Op.create ~title:"t" ~description:"d" ?parent () }
         end
         else
           let x = pick () and y = pick () in

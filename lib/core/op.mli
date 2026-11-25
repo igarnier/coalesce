@@ -31,8 +31,10 @@ val may_change : ctx -> State.t -> Id.t -> bool
     kind and handle. *)
 val may_change_as : actor_kind -> Handle.t -> State.t -> Id.t -> bool
 
+(** A task to create, as its creator asks for it. Its id is not the
+    creator's to choose: the server gives one ({!Create}), so a client has
+    none to fake (fn442ta6). *)
 type create = {
-  id : Id.t;  (** chosen by the caller; must be fresh *)
   title : string;
   description : string;
   owner : Handle.t option;  (** defaults to the actor *)
@@ -51,7 +53,6 @@ type create = {
 }
 
 val create :
-  id:Id.t ->
   title:string ->
   description:string ->
   ?owner:Handle.t ->
@@ -85,7 +86,7 @@ type patch = {
 val empty_patch : patch
 
 type t =
-  | Create of create
+  | Create of { id : Id.t; task : create }  (** [id]: given by the server, fresh *)
   | Edit of { task : Id.t; patch : patch }
   | Move of { task : Id.t; parent : Id.t option }
   | Dep_add of { dependent : Id.t; prereq : Id.t }

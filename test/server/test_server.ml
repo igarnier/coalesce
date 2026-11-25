@@ -81,7 +81,7 @@ let create_in c project ?parent ?(deps = []) ?owner title =
   let r =
     ok
       (C.create_task c project
-         (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:("About " ^ title) ?owner ?parent
+         (Op.create ~title ~description:("About " ^ title) ?owner ?parent
             ~depends_on:(Id.Set.of_list deps) ()))
   in
   (Option.get r.task).task.id
@@ -296,10 +296,10 @@ let test_reviewers () =
   (* On tasks (§3.2): a new task takes the project's; only admins choose
      others or change them; a verdict comes with its message. *)
   ignore (ok (C.set_reviewers admin "demo" [ h "ilias" ]));
-  let mk c title = (Option.get (ok (C.create_task c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:"x" ()))).task).task in
+  let mk c title = (Option.get (ok (C.create_task c "demo" (Op.create ~title ~description:"x" ()))).task).task in
   let t = mk bob_c "Shed" in
   Alcotest.(check (list string)) "the project's" [ "ilias" ] (List.map Handle.to_string (Handle.Set.elements t.reviewers));
-  (match C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"x" ~reviewers:Handle.Set.empty ()) with
+  (match C.create_task bob_c "demo" (Op.create ~title:"x" ~description:"x" ~reviewers:Handle.Set.empty ()) with
   | Error (C.Api { status = 403; _ }) -> ()
   | _ -> Alcotest.fail "a member chose reviewers");
   expect_api 403 (C.edit_task bob_c "demo" t.id { Op.empty_patch with reviewers = Some Handle.Set.empty });
@@ -309,7 +309,7 @@ let test_reviewers () =
   ignore (ok (C.edit_task admin "demo" sensitive.id { Op.empty_patch with reviewers = Some (Handle.Set.of_list [ h "ilias"; h "bob" ]) }));
   let sub =
     (Option.get
-       (ok (C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"Half" ~description:"x" ~parent:sensitive.id ())))
+       (ok (C.create_task bob_c "demo" (Op.create ~title:"Half" ~description:"x" ~parent:sensitive.id ())))
          .task)
       .task
   in
@@ -1010,7 +1010,7 @@ let test_leaving () =
   let carol_c = client ~sw ~server (snd (ok (C.create_token admin carol ~name:"t" ()))) in
   let dave_c = client ~sw ~server (snd (ok (C.create_token admin dave ~name:"t" ()))) in
   let mk ?owner c title =
-    (Option.get (ok (C.create_task c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title ~description:"x" ?owner ()))).task).task.id
+    (Option.get (ok (C.create_task c "demo" (Op.create ~title ~description:"x" ?owner ()))).task).task.id
   in
   let owned = mk carol_c "Carol's" in
   ignore (ok (C.claim carol_c "demo" owned ~steal:false));
@@ -1253,7 +1253,7 @@ let test_restricted_routes () =
 let test_malformed_bodies () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, _ = setup ~sw ~server ~token in
-  let t = (Option.get (ok (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"x" ()))).task).task.id in
+  let t = (Option.get (ok (C.create_task admin "demo" (Op.create ~title:"x" ~description:"x" ()))).task).task.id in
   let ts = Id.to_string t in
   List.iter
     (fun (what, meth, segs, body) ->
@@ -1291,14 +1291,14 @@ let test_roles () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
   ignore (ok (C.set_member admin "demo" bob V1.Role.Viewer));
-  expect_api 403 (C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"y" ()));
+  expect_api 403 (C.create_task bob_c "demo" (Op.create ~title:"x" ~description:"y" ()));
   Alcotest.(check int) "viewer can read" 0 (List.length (ok (C.tasks bob_c "demo" C.no_filter)));
   (* A viewer cannot own tasks. *)
-  expect_api 400 (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"x" ~description:"y" ~owner:bob ()));
+  expect_api 400 (C.create_task admin "demo" (Op.create ~title:"x" ~description:"y" ~owner:bob ()));
   (* Nor answer questions (grmfycdf): a question asked of a viewer, or of a
      handle that is nobody, is refused; a viewer cannot post at all. *)
   let t =
-    match (ok (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"q" ~description:"q" ()))).task with
+    match (ok (C.create_task admin "demo" (Op.create ~title:"q" ~description:"q" ()))).task with
     | Some v -> v.task.id
     | None -> Alcotest.fail "no task"
   in
@@ -1344,7 +1344,7 @@ let test_web_ui () =
   (* An artifact's bytes (anyone with post rights chose them): an
      attachment, sniffed by nothing, sandboxed; nosniff on API answers. *)
   let admin, _ = setup ~sw ~server ~token in
-  let a = Option.get (ok (C.create_task admin "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"T" ~description:"d" ()))).task in
+  let a = Option.get (ok (C.create_task admin "demo" (Op.create ~title:"T" ~description:"d" ()))).task in
   ignore (ok (C.put_artifact admin "demo" (Entry.Task a.task.id) "x.html" "<script>alert(1)</script>"));
   let _, ah, _ =
     http ~sw ~headers:[ ("authorization", "Bearer " ^ Option.get token) ]
@@ -1476,7 +1476,7 @@ let test_host_fields_rule () =
   expect_api 400 (C.As_host.edit_task (C.As_host.of_client admin) "demo" ilias_own (set "host.pr" "https://example.com/3"));
   (* A create with host fields: the same. *)
   let made fields =
-    C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:"made" ~description:"x" ~fields ())
+    C.create_task bob_c "demo" (Op.create ~title:"made" ~description:"x" ~fields ())
   in
   expect_api ~reason:"host_fields" 403 (made (Task.String_map.singleton "host.sandbox" "running"));
   ignore (ok (made (Task.String_map.singleton "notes" "plain")))
@@ -1501,7 +1501,7 @@ let test_write_limits () =
   ignore (ok (C.edit_task bob_c "demo" mine (rename "R5")));
   (* Tasks created, their own bucket (each also a write). *)
   clock := !clock +. 120.;
-  let made n = C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:n ~description:"d" ()) in
+  let made n = C.create_task bob_c "demo" (Op.create ~title:n ~description:"d" ()) in
   ignore (ok (made "T1"));
   ignore (ok (made "T2"));
   expect_api 429 (made "T3");
@@ -1527,7 +1527,7 @@ let test_membership () =
   let carol_c = client ~sw ~server carol_token in
   ignore (ok (C.set_member admin "other" carol V1.Role.Admin));
   ignore (ok (C.remove_member admin "other" ilias));
-  let t = ok (C.create_task carol_c "other" (Op.create ~id:(Id.of_string_exn "aaaaaaaa") ~title:"T" ~description:"d" ())) in
+  let t = ok (C.create_task carol_c "other" (Op.create ~title:"T" ~description:"d" ())) in
   let t = (Option.get t.task).task.id in
   (* Not a member: not someone to ask, nor a reviewer; still its
      administrator. *)
