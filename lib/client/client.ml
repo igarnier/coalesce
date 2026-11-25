@@ -406,6 +406,31 @@ let ack t which =
     [f] on each event, in order, until it returns [`Stop] (the connection is
     then closed) or the server ends the stream. [projects] restricts the
     stream to these projects. *)
+
+(* An SSE body read to its end, or until [f] says [`Stop] (xmtg3j0s: the
+   one loop of the client's live stream and the control plane's events):
+   the events of each chunk in order, then the decoder's failure if any
+   (past its bounds, bgpv2ctd), which ends the stream. [Error (`Event e)]:
+   [f]'s own error. Exceptions are the caller's. *)
+let read_events body f =
+  let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
+  let rec loop (events, failed) =
+    match events with
+    | [] -> (
+        match failed with
+        | Some why -> Error (`Stream why)
+        | None -> (
+            match Eio.Flow.single_read body buf with
+            | n -> loop (Sse.feed decoder (Cstruct.to_string ~len:n buf))
+            | exception End_of_file -> Ok ()))
+    | e :: rest -> (
+        match f e with
+        | Error err -> Error (`Event err)
+        | Ok `Stop -> Ok ()
+        | Ok `Continue -> loop (rest, failed))
+  in
+  loop ([], None)
+
 let events ?(projects = []) t (f : Live.t -> [ `Continue | `Stop ]) =
   let query = if projects = [] then [] else [ ("project", String.concat "," projects) ] in
   let uri = Uri.with_query' (Uri.with_path t.base (V1.prefix ^ "/events")) query in
@@ -421,24 +446,15 @@ let events ?(projects = []) t (f : Live.t -> [ `Continue | `Stop ]) =
     if status <> 200 then
       Error (api_error status (Eio.Buf_read.(parse_exn take_all) body ~max_size:(1024 * 1024)))
     else
-      let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
-      (* The events of a chunk, then the decoder's failure if any (past its
-         bounds, bgpv2ctd): the stream ends with it. *)
-      let rec loop (events, failed) =
-        match events with
-        | [] -> (
-            match failed with
-            | Some why -> Error (Decode ("the live stream: " ^ why))
-            | None -> (
-                match Eio.Flow.single_read body buf with
-                | n -> loop (Sse.feed decoder (Cstruct.to_string ~len:n buf))
-                | exception End_of_file -> Ok ()))
-        | e :: rest -> (
+      match
+        read_events body (fun e ->
             match Live.of_sse e with
             | Error m -> Error (Decode m)
-            | Ok ev -> ( match f ev with `Stop -> Ok () | `Continue -> loop (rest, failed)))
-      in
-      loop ([], None)
+            | Ok ev -> Ok (f ev))
+      with
+      | Ok () -> Ok ()
+      | Error (`Stream why) -> Error (Decode ("the live stream: " ^ why))
+      | Error (`Event e) -> Error e
   with
   | r -> r
   | exception (Eio.Io _ as e) -> Error (Transport (Printexc.to_string e))

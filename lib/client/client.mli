@@ -238,6 +238,16 @@ val ack : t -> [ `All | `Ids of string list ] -> (int, error) result
     stream to these projects. *)
 val events : ?projects:string list -> t -> (Live.t -> [ `Continue | `Stop ]) -> (unit, error) result
 
+(** An SSE body read to its end, or until [f] says [`Stop]: the one loop
+    of the live stream and of the control plane's events (xmtg3j0s). The
+    events of each chunk in order, then the decoder's failure if any (past
+    its bounds, bgpv2ctd), which ends the stream: [`Stream why]. [`Event e]:
+    [f]'s own error. Exceptions are the caller's. *)
+val read_events :
+  _ Eio.Flow.source ->
+  (Sse.event -> ([ `Continue | `Stop ], 'e) result) ->
+  (unit, [ `Stream of string | `Event of 'e ]) result
+
 (** {1 Principals, profiles and tokens} *)
 
 val principals : t -> (Principal.t list, error) result

@@ -588,25 +588,20 @@ let events c ~labels f =
     let status = Http.Status.to_int (Http.Response.status resp) in
     if status <> 200 then Error (error_of status (Eio.Buf_read.(parse_exn take_all) body ~max_size:(1024 * 1024)))
     else
-      let decoder = Sse.decoder () and buf = Cstruct.create 4096 in
-      let rec loop () =
-        match Eio.Flow.single_read body buf with
-        | n -> (
-            let events, failed = Sse.feed decoder (Cstruct.to_string ~len:n buf) in
-            List.iter
-              (fun (e : Sse.event) ->
-                let kind =
-                  match json e.data with
-                  | Ok (`Assoc l) -> ( match List.assoc_opt "event" l with Some (`String k) -> k | _ -> "update")
-                  | _ -> "update"
-                in
-                f kind)
-              events;
-            (* Past the decoder's bounds (bgpv2ctd): the stream ends. *)
-            match failed with Some why -> Error ("control plane events: " ^ why) | None -> loop ())
-        | exception End_of_file -> Ok ()
-      in
-      loop ()
+      match
+        Coalesce_client.Client.read_events body (fun (e : Sse.event) ->
+            let kind =
+              match json e.data with
+              | Ok (`Assoc l) -> ( match List.assoc_opt "event" l with Some (`String k) -> k | _ -> "update")
+              | _ -> "update"
+            in
+            f kind;
+            Ok `Continue)
+      with
+      | Ok () -> Ok ()
+      (* Past the decoder's bounds (bgpv2ctd): the stream ends. *)
+      | Error (`Stream why) -> Error ("control plane events: " ^ why)
+      | Error (`Event (_ : unit)) -> Ok ()
   with
   | r -> r
   | exception (Eio.Io _ as e) -> Error ("control plane events: " ^ Printexc.to_string e)
