@@ -967,6 +967,20 @@ page, served from the same origin (*Web UI* below):
    with a `Set-Cookie` that clears the cookie (`Max-Age=0`). The session's
    event streams end (*Live updates*).
 
+- **Reached by its own name** (jttk1nm8): `coalesce serve --allowed-host
+  NAME` (repeatable) answers only requests whose `Host` header names one of
+  them (the name, any port, without case); any other, or none, gets `421`,
+  on every path (the web UI's and the API's). Off by default: a server
+  behind a reverse proxy is reached under the proxy's name. For one on
+  loopback reached directly, it is the guard against DNS rebinding (a page
+  of another site whose name was made to resolve to 127.0.0.1), and makes
+  "open the board by its own name" the server's rule.
+- **Beside other local web servers:** give each its own host name, so that
+  each one's cookies stay its own: the board on `coalesce.localhost` (any
+  `*.localhost` resolves to the machine, with no setup) or `localhost`, and
+  abscind's control on `127.0.0.1` (it accepts only `127.0.0.1`,
+  `localhost` and `::1`). The names stop accidents; the page token is what
+  holds against a server that wants the cookie.
 - **Lifetime:** 7 days from login, not extended by use.
 - **`Secure`:** the cookie is `Secure` when the login request has
   `X-Forwarded-Proto: https` or `Forwarded: proto=https` (set by a
@@ -1185,7 +1199,7 @@ coalesce post TARGET [--kind note|decision|handoff|message|question] [--choice A
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
 coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3
-coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies]  # port 0 picks a free port
+coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies] [--allowed-host NAME]...  # port 0 picks a free port
 coalesce admin init --data DIR --handle H [--name N] [--password-file F|-]  # prints the first admin's token
 coalesce admin password --data DIR --handle H --password-file F|-  # server stopped; ends H's sessions
 coalesce admin new-identity --data DIR                    # server stopped; a copy of a data directory: a new identity (§9.2)

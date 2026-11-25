@@ -47,7 +47,7 @@ let app_ref = ref None
 
 (* Run [f] with a fresh data directory, a server on an ephemeral port, and a
    client for its admin. [f] gets the server's base URL and admin token. *)
-let with_server ?data f =
+let with_server ?data ?allowed_hosts f =
   let env = env () in
   let data, cleanup =
     match data with
@@ -69,7 +69,7 @@ let with_server ?data f =
   let server = Printf.sprintf "http://127.0.0.1:%d" port in
   let result =
     Eio.Switch.run @@ fun inner ->
-    Eio.Fiber.fork_daemon ~sw:inner (fun () -> Http_server.serve ~keepalive:0.2 env ~sw:inner app socket);
+    Eio.Fiber.fork_daemon ~sw:inner (fun () -> Http_server.serve ~keepalive:0.2 ?allowed_hosts env ~sw:inner app socket);
     f ~sw:inner ~server ~token ~data
   in
   Datadir.unlock dd;
@@ -1359,6 +1359,35 @@ let login ~sw ~server ?(headers = []) who password =
     ~body:(J.to_string (J.obj J.[ "handle" @: string who; "password" @: string password ]))
     (server ^ "/api/v1/session")
 
+(* The address option (jttk1nm8, coalesce serve --allowed-host): the Host
+   header's name, any port, without case; an absent one refused when the
+   option is set; every path, the web's and the API's; off by default. *)
+let test_allowed_hosts () =
+  let ok = Http_server.host_allowed in
+  let l = [ "coalesce.localhost"; "localhost"; "[::1]" ] in
+  List.iter
+    (fun (h, want) -> Alcotest.(check bool) ("host " ^ Option.value h ~default:"(none)") want (ok ~allowed:l h))
+    [
+      (Some "coalesce.localhost:7777", true);
+      (Some "Coalesce.LocalHost", true);
+      (Some "localhost:9", true);
+      (Some "[::1]:7777", true);
+      (Some "127.0.0.1:7777", false);
+      (Some "abscind.localhost:8100", false);
+      (Some "evil.example", false);
+      (Some "localhost.evil.example:7777", false);
+      (None, false);
+    ];
+  Alcotest.(check bool) "off: any" true (ok ~allowed:[] (Some "evil.example"));
+  Alcotest.(check bool) "off: none" true (ok ~allowed:[] None);
+  with_server ~allowed_hosts:[ "localhost" ] @@ fun ~sw ~server ~token:_ ~data:_ ->
+  let port = List.nth (String.split_on_char ':' server) 2 in
+  let as_ name path = request ~sw ~headers:[ ("host", name ^ ":" ^ port) ] (server ^ path) in
+  status_is "the API, by its name" 200 (as_ "localhost" "/api");
+  status_is "the web, by its name" 200 (as_ "localhost" "/");
+  status_is "the API, by another" 421 (as_ "127.0.0.1" "/api");
+  status_is "the web, by another" 421 (as_ "rebound.example" "/")
+
 (* sessions.json's format (jttk1nm8): version 2, each session with its
    page token's hash; a file of version 1 (from before page tokens) gives
    no session, so that everyone signs in again once; a version 2 one
@@ -2053,6 +2082,7 @@ let () =
           Alcotest.test_case "live events" `Quick test_live_events;
           Alcotest.test_case "web sessions" `Quick test_web_sessions;
           Alcotest.test_case "sessions.json, its format" `Quick test_sessions_file;
+          Alcotest.test_case "the allowed hosts" `Quick test_allowed_hosts;
           Alcotest.test_case "password change" `Quick test_password_change;
           Alcotest.test_case "sessions survive a restart" `Quick test_session_restart;
           Alcotest.test_case "failed login limit" `Quick test_login_rate_limit;

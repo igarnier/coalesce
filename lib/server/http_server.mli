@@ -16,9 +16,17 @@ val make_app :
   hook_exe:string ->
   App.t
 
-(** Serve [app] on [socket] until cancelled. *)
+(** Whether a request's [Host] header is one of [allowed] (its name, without
+    the port, compared without case; an absent one is not); any is, with no
+    [allowed] (jttk1nm8, coalesce serve --allowed-host). *)
+val host_allowed : allowed:string list -> string option -> bool
+
+(** Serve [app] on [socket] until cancelled; with [allowed_hosts], a
+    request reaching it by another name is refused ([421]), on every
+    path. *)
 val serve :
   ?keepalive:float ->
+  ?allowed_hosts:string list ->
   < clock : [> float Eio.Time.clock_ty ] Eio.Time.clock ; .. > ->
   sw:Eio.Switch.t ->
   App.t ->
@@ -35,6 +43,7 @@ val listen :
 (** coalesce serve: lock [data], make the app, serve it on [host:port]. *)
 val run :
   ?secure_cookies:bool ->
+  ?allowed_hosts:string list ->
   < clock : [> float Eio.Time.clock_ty ] Eio.Time.clock
   ; net : [> [> `Generic ] Eio.Net.ty ] Eio.Net.t
   ; process_mgr : [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Process.mgr

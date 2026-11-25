@@ -1621,6 +1621,15 @@ let serve =
              ~doc:
                "Always mark the session cookie $(b,Secure), for a server reached over https (by default, only \
                 when the request says $(b,X-Forwarded-Proto: https)).")
+     and+ allowed_hosts =
+       Arg.(
+         value & opt_all string []
+         & info [ "allowed-host" ] ~docv:"NAME"
+             ~doc:
+               "Answer only requests addressed to $(docv) (the $(b,Host) header's name, any port, without case; \
+                repeatable): any other gets $(b,421). Off by default. For a server on loopback reached without a \
+                proxy, e.g. $(b,--allowed-host coalesce.localhost --allowed-host localhost): the guard against DNS \
+                rebinding, and the board opened only by its own name.")
      in
      run @@ fun () ->
      let host, port =
@@ -1632,7 +1641,7 @@ let serve =
              | None -> usage "invalid port in %s" listen ))
        | None -> usage "expected HOST:PORT"
      in
-     try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies env ~data ~host ~port)
+     try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies ~allowed_hosts env ~data ~host ~port)
      with Coalesce_server.Datadir.Locked m -> die 1 "%s" m
 
 let admin_cmds =

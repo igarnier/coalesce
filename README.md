@@ -67,6 +67,20 @@ data, or opening the board under another address, means signing in again;
 so does the upgrade that brought page tokens (sessions from before it are
 dropped).
 
+**Beside other local web servers** (abscind's control, a dev server): give
+each its own host name, so that each one's cookies stay its own. Open the
+board as `http://coalesce.localhost:7777/` (any `*.localhost` name reaches
+your machine, with no setup), keep abscind's control on `127.0.0.1`, and
+have the server answer only by its names:
+
+```sh
+coalesce serve --data ~/.local/share/coalesce --allowed-host coalesce.localhost --allowed-host localhost
+```
+
+A request under any other name then gets `421` (the usual guard against DNS
+rebinding). Leave the option off behind a reverse proxy, whose name the
+server is reached by.
+
 Give yourself a password (read from a file or stdin, never from an
 argument), or pass `--password-file` to `admin init`:
 

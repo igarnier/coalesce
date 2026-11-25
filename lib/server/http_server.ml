@@ -22,7 +22,34 @@ let to_request (req : Http.Request.t) body : Api_http.request =
   let headers = Http.Request.headers req in
   { meth = Http.Request.meth req; path; query; header = (fun k -> Http.Header.get headers k); body }
 
-let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body =
+(* The address option (jttk1nm8): with [allowed] names, a request whose
+   Host is none of them (its name, without the port, compared without
+   case) is refused; an absent Host too. The guard against DNS rebinding,
+   and what makes "open the board by its own name" enforced. *)
+let host_allowed ~allowed (host : string option) =
+  match allowed with
+  | [] -> true
+  | l -> (
+      match host with
+      | None -> false
+      | Some h ->
+          let h = String.lowercase_ascii (String.trim h) in
+          let name =
+            if String.starts_with ~prefix:"[" h then
+              (* [v6]:port *)
+              match String.index_opt h ']' with Some i -> String.sub h 0 (i + 1) | None -> h
+            else match String.rindex_opt h ':' with Some i -> String.sub h 0 i | None -> h
+          in
+          List.exists (fun a -> String.lowercase_ascii a = name) l)
+
+let misdirected =
+  {
+    Api_http.status = 421;
+    headers = [ ("content-type", "application/json") ];
+    body = {|{"error":{"code":"misdirected","message":"this server is not reached by that name (coalesce serve --allowed-host)"}}|};
+  }
+
+let callback ~clock ?keepalive ?(allowed_hosts = []) app ((conn_sw, _), _) (req : Http.Request.t) body =
   (* A request without Content-Length or Transfer-Encoding has no body
      (RFC 9112, 6.3): not read, since reading it would wait for the
      connection to close. Browsers send a DELETE without a body that way,
@@ -52,6 +79,8 @@ let callback ~clock ?keepalive app ((conn_sw, _), _) (req : Http.Request.t) body
     Cohttp_eio.Server.respond_string ~headers:(Http.Header.of_list headers)
       ~status:(Http.Status.of_int r.status) ~body:r.body ()
   in
+  if not (host_allowed ~allowed:allowed_hosts (Http.Header.get headers "host")) then respond misdirected
+  else
   match body with
   | Error () ->
       (* The rest of the body may still be on the socket: this answer is
@@ -104,7 +133,7 @@ let poll_interval = 2.0
 (** Serve [app] on an already listening socket until cancelled. Commits
     pushed directly to the stores are picked up every [poll_interval]. SSE
     streams send a keep-alive after [keepalive] seconds without data. *)
-let serve ?keepalive env ~sw app socket =
+let serve ?keepalive ?allowed_hosts env ~sw app socket =
   let clock = Eio.Stdenv.clock env in
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec loop () =
@@ -113,7 +142,7 @@ let serve ?keepalive env ~sw app socket =
         loop ()
       in
       loop ());
-  let server = Cohttp_eio.Server.make ~callback:(callback ~clock ?keepalive app) () in
+  let server = Cohttp_eio.Server.make ~callback:(callback ~clock ?keepalive ?allowed_hosts app) () in
   Cohttp_eio.Server.run socket server ~on_error:(function
     | Close_connection -> ()
     | e -> log "connection error: %s" (Printexc.to_string e))
@@ -127,7 +156,7 @@ let listen env ~sw ~host ~port =
   let addr = `Tcp (Eio_unix.Net.Ipaddr.of_unix ip, port) in
   Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env) addr
 
-let run ?secure_cookies env ~data ~host ~port =
+let run ?secure_cookies ?allowed_hosts env ~data ~host ~port =
   let dd = Datadir.v data in
   Datadir.lock dd;
   (* The hooks run this very executable (an absolute path on Linux). *)
@@ -135,8 +164,9 @@ let run ?secure_cookies env ~data ~host ~port =
   Eio.Switch.run @@ fun sw ->
   let socket = listen env ~sw ~host ~port in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> port in
-  log "serving %s on http://%s:%d (API %s)" data host port V1.prefix;
-  serve env ~sw app socket
+  log "serving %s on http://%s:%d (API %s)%s" data host port V1.prefix
+    (match allowed_hosts with Some (_ :: _ as l) -> ", reached only as " ^ String.concat ", " l | _ -> "");
+  serve ?allowed_hosts env ~sw app socket
 
 (** Create a data directory with its first principal, a server admin, and
     return an API token for it (SPEC §1.2 bootstrap). *)
