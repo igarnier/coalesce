@@ -89,7 +89,16 @@ ok() { echo "ok      $*"; }
 missing() { echo "MISSING $*"; failures=$((failures + 1)); }
 expect() { if eval "$2"; then ok "$1"; else missing "$1"; fi; }
 co() { COALESCE_CONFIG=$W/ilias.toml "$COALESCE_BIN" "$@"; }
-ctl() { curl -sf -H "Authorization: Bearer $(cat "$W/control/token")" "$@"; }
+# The control plane's token in a header file (0600), never in curl's
+# arguments, which every local user can read (f9zafw5z; abscind's B5, whose
+# control writes the same file itself at start). printf is a builtin: no
+# process sees the token in its arguments.
+ctl_header() {
+  h="$W/control/token-header"
+  if [ ! -s "$h" ]; then (umask 077 && printf 'authorization: Bearer %s\n' "$(cat "$W/control/token")" >"$h"); fi
+  printf '%s' "$h"
+}
+ctl() { curl -sf -H @"$(ctl_header)" "$@"; }
 
 pids=()
 cleanup() {
@@ -101,7 +110,7 @@ cleanup() {
     echo "volumes kept; to remove them, with a control plane on this state dir:"
     echo "  $CONTROL_BIN --port $PORT_CONTROL --state-dir $W/control &"
     for id in $(ctl "http://127.0.0.1:$PORT_CONTROL/v1/volumes?label=coalesce.project=shed" | jq -r '.volumes[].id' | sort -u); do
-      echo "  curl -s -X DELETE -H \"Authorization: Bearer \$(cat $W/control/token)\" http://127.0.0.1:$PORT_CONTROL/v1/sandboxes/$id"
+      echo "  curl -s -X DELETE -H @$(ctl_header) http://127.0.0.1:$PORT_CONTROL/v1/sandboxes/$id"
     done
   elif [ -s "$W/control/token" ]; then
     # Sandboxes and their kept volumes (a DELETE without keepVolume removes both).
