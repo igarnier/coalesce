@@ -78,7 +78,7 @@ val check_page_token : Api_http.request -> Sessions.session -> unit
     unknown value is a 400. *)
 val via_host : Api_http.request -> t -> bool
 
-(** Whether a write may set the host's fields (vsvf20m2): a human caller's
-    (a human has no host), or an agent's through its host's marked
-    client. *)
-val may_write_host_fields : Api_http.request -> t -> bool
+(** Who acts, for the operations: a person, or an agent through its host's
+    marked client or not ({!via_host}; a person's request carrying the
+    mark is a 400). *)
+val actor_kind : Api_http.request -> t -> Coalesce_core.Op.actor_kind

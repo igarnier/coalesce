@@ -104,9 +104,8 @@ let via_host (req : request) caller =
   | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
   | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
 
-(* Whether a write may set the host's fields (vsvf20m2): a human's (a human
-   has no host), or an agent's through its host's marked client. *)
-let may_write_host_fields req caller =
-  (* The mark read first: a human's request carrying it is a 400 here too. *)
+(* Who acts, for the operations (Op.actor_kind): the mark read first, so
+   that a person's request carrying it is a 400 here too. *)
+let actor_kind req caller : Coalesce_core.Op.actor_kind =
   let marked = via_host req caller in
-  kind caller = Principal.Human || marked
+  match kind caller with Principal.Human -> Human | Principal.Agent -> Agent { via_host = marked }

@@ -3,7 +3,7 @@ open Coalesce_core
 let h = Handle.of_string_exn
 let id = Id.of_string_exn
 let now = Timestamp.of_string_exn "2026-11-11T12:00:00Z"
-let ctx = { Op.actor = h "ilias"; now; is_member = (fun _ -> true); host_fields = true }
+let ctx = { Op.actor = h "ilias"; now; is_member = (fun _ -> true); kind = Human }
 
 let apply st op =
   match Op.apply ctx st op with

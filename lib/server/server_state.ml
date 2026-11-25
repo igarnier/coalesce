@@ -48,5 +48,5 @@ let create ?session_ttl ?(secure_cookies = false) ~dd ~registry ~init_store ~ope
 
 (* The context of an operation by [caller] on [project] (Op.ctx): one
    place for its clock and its membership test. *)
-let op_ctx t ~host_fields (actor : Handle.t) (project : Registry.project) =
-  { Op.actor; now = Store.now (); is_member = Registry.is_member t.registry project; host_fields }
+let op_ctx t ~kind (actor : Handle.t) (project : Registry.project) =
+  { Op.actor; now = Store.now (); is_member = Registry.is_member t.registry project; kind }

@@ -283,7 +283,7 @@ let context (req : request) store id =
 (* ---------- Handlers ---------- *)
 
 let task_action t (req : request) caller project store id action =
-  let ctx = op_ctx t ~host_fields:(Caller.may_write_host_fields req caller) (Caller.handle caller) project in
+  let ctx = op_ctx t ~kind:(Caller.actor_kind req caller) (Caller.handle caller) project in
   let bool k j = J.default k J.get_bool false j in
   (* Every body through decode_body: a malformed one is the request's 400. *)
   let body f = decode_body req f in
@@ -428,7 +428,7 @@ let handle_log t (req : request) caller pid prefix tail =
 let handle t (req : request) caller pid rest =
   let read () = project_for t caller pid ~required:Role.Viewer in
   let write () = project_for t caller pid ~required:Role.Member in
-  let ctx (project : Registry.project) = op_ctx t ~host_fields:(Caller.may_write_host_fields req caller) (Caller.handle caller) project in
+  let ctx (project : Registry.project) = op_ctx t ~kind:(Caller.actor_kind req caller) (Caller.handle caller) project in
   match (req.meth, rest) with
   | `GET, [ "tasks" ] ->
       let _, _, store = read () in

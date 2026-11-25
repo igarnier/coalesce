@@ -3,15 +3,21 @@
     always checked against the invariants; an operation that would break one
     is rejected. *)
 
+(** Who acts: a person, or an agent, through its agent host's marked
+    client or not ([via_host]). A person marked as a host cannot be said
+    (the server refuses such a request, 400). *)
+type actor_kind = Human | Agent of { via_host : bool }
+
 type ctx = {
   actor : Handle.t;
   now : Timestamp.t;
   is_member : Handle.t -> bool;  (** member or admin of the project *)
-  host_fields : bool;
-      (** this write may set the host's fields (vsvf20m2): its actor is a
-          human (a human has no host), or the request carries its agent
-          host's mark *)
+  kind : actor_kind;
 }
+
+(* This write may set the host's fields (vsvf20m2): a person's (a person
+   has no host), or an agent's through its host's marked client. *)
+let host_fields ctx = match ctx.kind with Human -> true | Agent { via_host } -> via_host
 
 type create = {
   id : Id.t;  (** chosen by the caller; must be fresh *)
@@ -280,7 +286,7 @@ let run ctx st op =
       let* () =
         if Task.String_map.exists (fun k _ -> Task.Host.is_key k) c.fields && not (Handle.equal owner ctx.actor) then
           Error (Not_owner { task = c.id; owner })
-        else if Task.String_map.exists (fun k _ -> Task.Host.reserved k) c.fields && not ctx.host_fields then
+        else if Task.String_map.exists (fun k _ -> Task.Host.reserved k) c.fields && not (host_fields ctx) then
           Error (Host_fields_by_host c.id)
         else Ok ()
       in
@@ -304,7 +310,7 @@ let run ctx st op =
       let* () = if touches Task.Host.is_key then check_owner ctx t else Ok () in
       (* An agent's, only through its host's marked client (vsvf20m2): the
          owner at the time of the write decides, whoever owned it before. *)
-      let* () = if touches Task.Host.reserved && not ctx.host_fields then Error (Host_fields_by_host task) else Ok () in
+      let* () = if touches Task.Host.reserved && not (host_fields ctx) then Error (Host_fields_by_host task) else Ok () in
       let* () =
         match patch.watchers with
         | None -> Ok ()

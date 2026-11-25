@@ -3,15 +3,21 @@
     The result is always checked against the invariants; an operation that
     would break one is rejected. *)
 
+(** Who acts: a person, or an agent, through its agent host's marked
+    client or not ([via_host]). A person marked as a host cannot be said
+    (the server refuses such a request, 400). *)
+type actor_kind = Human | Agent of { via_host : bool }
+
 type ctx = {
   actor : Handle.t;
   now : Timestamp.t;
   is_member : Handle.t -> bool;  (** member or admin of the project *)
-  host_fields : bool;
-      (** this write may set the host's fields (vsvf20m2): its actor is a
-          human (a human has no host), or the request carries its agent
-          host's mark *)
+  kind : actor_kind;
 }
+
+(** Whether this write may set the host's fields (vsvf20m2): a person's (a
+    person has no host), or an agent's through its host's marked client. *)
+val host_fields : ctx -> bool
 
 type create = {
   id : Id.t;  (** chosen by the caller; must be fresh *)
