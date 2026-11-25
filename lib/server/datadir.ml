@@ -65,14 +65,13 @@ let unlock t =
       t.lock_fd <- None
   | None -> ()
 
-(** Random bytes from the kernel. *)
-let random_bytes n =
-  In_channel.with_open_bin "/dev/urandom" (fun ic ->
-      match In_channel.really_input_string ic n with
-      | Some s -> s
-      | None -> failwith "short read from /dev/urandom")
+(* Random bytes from the kernel: getrandom(2), through mirage-crypto-rng's
+   stub (xwsxs2c6), which loops until it has all [n] (a short return
+   continues, EINTR retries) and raises Unix_error otherwise; no
+   descriptor per call, no generator to seed. The server's one source. *)
+let random_bytes n = Mirage_crypto_rng_unix.getrandom n
 
-let hex s = String.concat "" (List.map (fun c -> Printf.sprintf "%02x" (Char.code c)) (List.of_seq (String.to_seq s)))
+let hex = Ohex.encode
 
 (** Random identifier over the task-id alphabet. *)
 let random_id n = String.map (fun c -> Coalesce_core.Id.alphabet.[Char.code c mod 32]) (random_bytes n)

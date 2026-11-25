@@ -97,6 +97,14 @@ let setup ~sw ~server ~token =
   ignore (ok (C.set_member admin "demo" bob V1.Role.Member));
   (admin, client ~sw ~server bob_token)
 
+(* The server's random bytes and hex (xwsxs2c6: getrandom and Ohex): all
+   [n] bytes, hex in lowercase pairs, a known answer. *)
+let test_random () =
+  List.iter (fun n -> Alcotest.(check int) (Printf.sprintf "%d bytes" n) n (String.length (Datadir.random_bytes n))) [ 0; 1; 16; 32; 300 ];
+  Alcotest.(check bool) "two draws differ" true (Datadir.random_bytes 32 <> Datadir.random_bytes 32);
+  Alcotest.(check string) "hex, a known answer" "00017f80ff" (Datadir.hex "\x00\x01\x7f\x80\xff");
+  Alcotest.(check int) "a random id's length" 12 (String.length (Datadir.random_id 12))
+
 let test_basics () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let anon = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server () in
@@ -2242,6 +2250,7 @@ let () =
       ( "server",
         [
           Alcotest.test_case "basics and auth" `Quick test_basics;
+          Alcotest.test_case "random bytes and hex" `Quick test_random;
           Alcotest.test_case "the registry's integrity rules" `Quick test_registry_rules;
           Alcotest.test_case "a sponsor manages its agent's tokens" `Quick test_sponsor_tokens;
           Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;

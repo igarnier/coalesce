@@ -26,6 +26,7 @@ depends: [
   "ca-certs" {>= "1.0"}
   "domain-name" {>= "0.4"}
   "mirage-crypto-rng" {>= "2.0"}
+  "ohex" {>= "0.2"}
   "conf-libargon2"
   "vdom" {>= "0.4"}
   "alcotest" {with-test}

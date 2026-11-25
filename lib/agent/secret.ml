@@ -1,10 +1,12 @@
 (* Random bytes for ids and secrets (lease holders, connection ids in
-   idempotency keys, local MCP URL secrets, WebSocket keys), from the
-   kernel: unpredictable, and different in every process. OCaml's Random is
-   neither unless seeded, and nothing in the CLI seeds it. *)
+   idempotency keys, local MCP URL secrets, WebSocket keys and masks), from
+   the kernel: getrandom(2), through mirage-crypto-rng's stub (xwsxs2c6),
+   which loops until it has all [n] (a short return continues, EINTR
+   retries) and raises Unix_error otherwise; no descriptor per call, no
+   generator to seed. Unpredictable, and different in every process:
+   OCaml's Random is neither unless seeded, and nothing in the CLI seeds
+   it. The agent's one source. *)
 
-let bytes n = In_channel.with_open_bin "/dev/urandom" (fun ic -> really_input_string ic n)
+let bytes n = Mirage_crypto_rng_unix.getrandom n
 
-let hex n =
-  let b = bytes ((n + 1) / 2) in
-  String.sub (String.concat "" (List.init (String.length b) (fun i -> Printf.sprintf "%02x" (Char.code b.[i])))) 0 n
+let hex n = String.sub (Ohex.encode (bytes ((n + 1) / 2))) 0 n

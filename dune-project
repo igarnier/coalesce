@@ -50,6 +50,8 @@
    (>= 0.4))
   (mirage-crypto-rng
    (>= 2.0))
+  (ohex
+   (>= 0.2))
   conf-libargon2
   (vdom
    (>= 0.4))

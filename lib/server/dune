@@ -11,6 +11,8 @@
   coalesce.api
   eio
   eio.unix
+  mirage-crypto-rng.unix
+  ohex
   cohttp
   cohttp-eio
   http
