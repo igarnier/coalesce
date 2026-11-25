@@ -124,6 +124,11 @@ let set_offline m offline = if Handle.Set.equal offline m.offline then m else { 
 (* The timeline's items shown at first: the latest; the rest on demand. *)
 let shown_at_first = 300
 
+(* The project's ids, for resolving a prefix and linking ids in texts:
+   fetched with the page, and again at each refresh (a revision of the
+   project), so that a task made since resolves (frpf4jfv). *)
+let fetch_ids project = Api.Http (Api.tasks project, fun r -> Got_ids (Api.decode (J.get_list V1.Task_view.of_json) r))
+
 let init ~project id =
   ( {
       project;
@@ -152,7 +157,7 @@ let init ~project id =
     },
     [
       Api.Http (Api.context ~limit:shown_at_first project id, fun r -> Loaded (Api.decode V1.Context.of_json r));
-      Api.Http (Api.tasks project, fun r -> Got_ids (Api.decode (J.get_list V1.Task_view.of_json) r));
+      fetch_ids project;
     ] )
 
 let refetch m =
@@ -370,7 +375,16 @@ let conflicts ~base ~fresh (f : form) =
 
 (* A task of the project named by its id or a prefix (Id.resolve_prefix,
    the server's and the CLI's resolution). *)
-let resolve ids s = Id.resolve_prefix ~mem:(fun id -> Id.Set.mem id ids) (Id.Set.to_seq ids) s
+(* A task of the project named by its id or a prefix (Id.resolve_prefix,
+   the server's and the CLI's resolution) over the ids last fetched. A full
+   id passes straight through, known or not: the server checks it, and a
+   task made since the last fetch is still found (frpf4jfv). *)
+let resolve ids s =
+  match Id.of_string s with Ok id -> Ok id | Error _ -> Id.resolve_prefix ~mem:(fun id -> Id.Set.mem id ids) (Id.Set.to_seq ids) s
+
+(* An unresolved prefix: the ids are as of the page's last refresh, and a
+   full id works for a task made since. *)
+let not_found s = "No task of this project starts with " ^ s ^ " (as of the page's last refresh); its full id works for a task made since."
 
 let update m = function
   | Loaded (Ok c) ->
@@ -393,7 +407,7 @@ let update m = function
       let m = { m with project_ids = Id.Set.of_list (List.map (fun (v : V1.Task_view.t) -> v.task.id) l) } in
       ((match m.ctx with Some c -> { m with rows = rows_of m c } | None -> m), [])
   | Got_ids (Error _) -> (m, [])  (* ids without a digit then stay plain text *)
-  | Refresh -> (m, [ refetch m ])
+  | Refresh -> (m, [ refetch m; fetch_ids m.project ])
   | Edit -> (
       match m.ctx with
       | Some c ->
@@ -510,7 +524,7 @@ let update m = function
               match resolve m.project_ids s with
               | Ok p when Id.equal p m.id -> Error "A task cannot be its own parent."
               | Ok p -> Ok (Some p)
-              | Error `Not_found -> Error ("No task of this project starts with " ^ s ^ ".")
+              | Error `Not_found -> Error (not_found s)
               | Error (`Ambiguous _) -> Error ("Several tasks start with " ^ s ^ ": type more of the id.")
           in
           match target with
@@ -566,7 +580,7 @@ let update m = function
                 Api.request Api.PUT [ "projects"; m.project; "tasks"; Id.to_string m.id; "deps"; Id.to_string p ] )
           in
           ({ m with prereq_input = "" }, cmds)
-      | Error `Not_found -> ({ m with error = Some ("No task of this project starts with " ^ s ^ ".") }, [])
+      | Error `Not_found -> ({ m with error = Some (not_found s) }, [])
       | Error (`Ambiguous _) -> ({ m with error = Some ("Several tasks start with " ^ s ^ ": type more of the id.") }, []))
   | Remove_prereq _ when m.busy -> (m, [])
   | Remove_prereq p ->

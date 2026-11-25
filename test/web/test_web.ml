@@ -173,6 +173,33 @@ let test_long_timeline () =
   let m, _ = Task_page.update m (Task_page.Loaded (Ok (ctx 20))) in
   Alcotest.(check bool) "a short timeline: no button" true (shown m = 20 && count (html m) "earlier" = 0)
 
+(* Prerequisite and move resolution (frpf4jfv): from the ids last fetched,
+   refetched at each refresh; a full id passes straight to the server, so
+   a task made since the last fetch is found; an unknown prefix says the
+   full id works. *)
+let test_task_page_resolution () =
+  let v = List.hd (Lazy.force sample) in
+  let ctx = { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; ancestors_total = 0; ancestors_described = 0; prerequisites_total = 0; dependents_total = 0; children_total = 0; timeline = []; timeline_total = 0; timeline_earlier = None; timeline_pinned = []; artifacts = []; artifacts_total = 0 } in
+  let paths cmds = List.filter_map (function Api.Http (r, _) -> Some (String.concat "/" r.Api.path) | _ -> None) cmds in
+  let m, _ = Task_page.init ~project:"demo" v.task.id in
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok ctx)) in
+  let m, _ = Task_page.update m (Task_page.Got_ids (Ok (Lazy.force sample))) in
+  (* A task made since the ids were fetched, by its full id: sent. *)
+  let m, _ = Task_page.update m (Task_page.Prereq_input "zzzz9999") in
+  let m', cmds = Task_page.update m Task_page.Add_prereq in
+  Alcotest.(check bool) "a full id, unknown here: sent to the server" true
+    (List.exists (fun p -> p = "projects/demo/tasks/" ^ Id.to_string v.task.id ^ "/deps/zzzz9999") (paths cmds));
+  Alcotest.(check (option string)) "no error" None m'.error;
+  (* An unknown prefix: the message says the full id works. *)
+  let m, _ = Task_page.update m (Task_page.Prereq_input "zzz") in
+  let m, cmds = Task_page.update m Task_page.Add_prereq in
+  Alcotest.(check int) "an unknown prefix: nothing sent" 0 (List.length cmds);
+  Alcotest.(check bool) "its message: the full id works" true
+    (match m.error with Some e -> count e "its full id works" = 1 | None -> false);
+  (* A refresh (a revision of the project) refetches the ids. *)
+  let _, cmds = Task_page.update m Task_page.Refresh in
+  Alcotest.(check bool) "a refresh refetches the ids" true (List.mem "projects/demo/tasks" (paths cmds))
+
 let test_tree_filters () =
   let t = tree () in
   let f field v = Tree.update t (Tree.Set_filter (field, v)) in
@@ -511,7 +538,10 @@ let test_task_view () =
   Alcotest.(check int) "no start" 0 (count html ">Start<");
   (* Coming back to the same task refreshes it. *)
   send h (App.Route_changed (Route.Task ("demo", a)));
-  Alcotest.check strings "refresh" [ "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ] (log h)
+  (* The ids too, so that a task made since resolves (frpf4jfv). *)
+  Alcotest.check strings "refresh"
+    [ "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300"; "GET /api/v1/projects/demo/tasks" ]
+    (log h)
 
 (* A late answer reaches only the page that asked for it (84jyqfmf §5):
    a's context, asked first and answered last, does not replace b's page,
@@ -770,7 +800,7 @@ let test_task_prereqs () =
     Alcotest.(check (option string)) input (Some expected) (page h).error
   in
   refused "aaaa0001" "A task cannot wait for itself.";
-  refused "zz" "No task of this project starts with zz."
+  refused "zz" "No task of this project starts with zz (as of the page's last refresh); its full id works for a task made since."
 
 (* Every operation the web UI offers (Surface, over Operations: 24k5vpe0)
    works: its page opened and its steps replayed, the request it names goes
@@ -1122,7 +1152,9 @@ let test_live_refetch () =
   h.log <- [];
   event h (revision "r4");
   fire_timers h;
-  Alcotest.check strings "task page" [ "after 200"; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ] (log h)
+  Alcotest.check strings "task page"
+    [ "after 200"; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300"; "GET /api/v1/projects/demo/tasks" ]
+    (log h)
 
 let test_live_reconnect () =
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in
@@ -1838,6 +1870,10 @@ let () =
           Alcotest.test_case "navigation" `Quick test_app_navigation;
         ] );
       ( "task page",
+        [
+          Alcotest.test_case "resolution of ids" `Quick test_task_page_resolution;
+        ] );
+      ( "task page, more",
         [
           Alcotest.test_case "view" `Quick test_task_view;
           Alcotest.test_case "a late answer reaches only its page" `Quick test_late_answer;
