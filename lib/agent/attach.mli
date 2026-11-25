@@ -15,7 +15,10 @@
       (its hello says up to which) are not sent again. Past
       [max_unconfirmed] bytes sent since the last hello, it reattaches to
       have them confirmed (nyr516cx); a hello then confirming none of
-      them ends the attach;
+      them ends the attach. A frame's write that fails or takes longer
+      than [write_deadline] (default 60 s: a relay that stops reading)
+      drops the connection, which reattaches (3ezk3hn1); no send is
+      protected from cancellation, so a stop always ends one;
     - the highest seq received: a message seen once is not delivered twice
       (the relay sends the agent's unanswered requests again on every
       attach);
@@ -66,6 +69,7 @@ val connect :
   ?hello_timeout:float ->
   ?max_queued:int ->
   ?max_unconfirmed:int ->
+  ?write_deadline:float ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t ->
   clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->

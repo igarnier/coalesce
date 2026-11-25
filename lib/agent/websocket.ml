@@ -23,7 +23,11 @@ type t = {
   reader : Eio.Buf_read.t;
   write_lock : Eio.Mutex.t;
   max_message : int;
+  write_deadline : float;
   mutable close_sent : bool;
+  mutable broken : bool;
+      (** a write raised (failed, cancelled or past its deadline): it may have
+          left half a frame, so nothing is written any more *)
 }
 
 type message = Text of string | Binary of string
@@ -40,14 +44,16 @@ exception Protocol of int
    most 1 MiB; the agent's own messages are far smaller. *)
 let default_max_message = 16 * 1024 * 1024
 
-let make ?(max_message = default_max_message) role ~reader ~write =
+let make ?(max_message = default_max_message) ?(write_deadline = Coalesce_deadline.Deadline.request) role ~reader ~write =
   {
     role;
     write;
     reader;
     write_lock = Eio.Mutex.create ();
     max_message;
+    write_deadline;
     close_sent = false;
+    broken = false;
   }
 
 let write_frame t ~opcode payload =
@@ -70,10 +76,26 @@ let write_frame t ~opcode payload =
       String.mapi (fun i c -> Char.chr (Char.code c lxor Char.code key.[i land 3])) payload)
     else payload
   in
-  Eio.Mutex.use_rw ~protect:true t.write_lock (fun () ->
-      t.write (Buffer.contents header ^ body))
+  (* A socket is whole (every frame written completely) or broken (never
+     written to again), and this is the one place that breaks it
+     (3ezk3hn1). No protected section: a write waits on a peer, which may
+     have gone (cohttp's writer then cancels the flush) or stopped reading,
+     and a protected wait on it was one nothing could end (19d5msdz).
+     Each frame's write is bounded by [write_deadline]. [use_ro]: it
+     unlocks on an exception without poisoning the lock; [broken] is what
+     records the damage. *)
+  Eio.Mutex.use_ro t.write_lock (fun () ->
+      if t.broken then raise Closed;
+      match Coalesce_deadline.Deadline.within t.write_deadline (fun () -> t.write (Buffer.contents header ^ body)) with
+      | Some () -> ()
+      | None ->
+          t.broken <- true;
+          raise Closed
+      | exception e ->
+          t.broken <- true;
+          raise e)
 
-let send_text t s = if t.close_sent then raise Closed else write_frame t ~opcode:1 s
+let send_text t s = if t.close_sent || t.broken then raise Closed else write_frame t ~opcode:1 s
 
 let close ?(code = 1000) t =
   if not t.close_sent then (
@@ -190,7 +212,7 @@ let read_headers r =
 
 (** Open a WebSocket on [flow] (a connection to [host]) for [resource].
     [Error (status, body)] when the server answers without upgrading. *)
-let connect ?(max_message = default_max_message) flow ~host ~resource ~headers =
+let connect ?(max_message = default_max_message) ?write_deadline flow ~host ~resource ~headers =
   let key = Base64.encode_string (Secret.bytes 16) in
   let request =
     String.concat ""
@@ -224,7 +246,7 @@ let connect ?(max_message = default_max_message) flow ~host ~resource ~headers =
       if not (has_token "upgrade" "websocket") then Error (502, "the server's 101 lacks Upgrade: websocket")
       else if not (has_token "connection" "upgrade") then Error (502, "the server's 101 lacks Connection: Upgrade")
       else if List.assoc_opt "sec-websocket-accept" hs = Some (accept_key key) then
-        Ok (make ~max_message Client ~reader:r ~write:(fun s -> Eio.Flow.copy_string s flow))
+        Ok (make ~max_message ?write_deadline Client ~reader:r ~write:(fun s -> Eio.Flow.copy_string s flow))
       else Error (502, "the server's Sec-WebSocket-Accept does not match")
   | Some code ->
       (* A refusal's body, by its length, at most 64 KiB; without one, not

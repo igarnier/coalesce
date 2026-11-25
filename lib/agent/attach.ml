@@ -94,14 +94,28 @@ let finish t e =
 let close t = finish t (Lost "closed by this host")
 
 (* Send [frame] if connected; it stays in [unconfirmed] either way when it
-   is one of ours ([seq]). *)
+   is one of ours ([seq]). A write that fails, or passes its deadline (a
+   relay that stops reading), leaves the socket broken (Websocket): the
+   connection is dropped, the pump's read ends, and the attach reattaches
+   and sends again what the hello does not confirm (3ezk3hn1). *)
 let write t frame =
   match t.ws with
   | Some ws -> (
       try Websocket.send_text ws frame with
       | Eio.Cancel.Cancelled _ as e -> raise e
-      | _ -> t.log "attach: send failed; will resend")
+      | _ ->
+          t.log "attach: send failed; dropping the connection to attach again";
+          t.ws <- None;
+          let release = t.release in
+          t.release <- ignore;
+          release ())
   | None -> ()
+
+(* The lock of our frames' order: unprotected ([use_ro], which unlocks on
+   an exception without poisoning), so that a stop ends a send blocked on
+   the relay (3ezk3hn1); a cancelled send leaves its socket broken, and
+   [unconfirmed] keeps the frame for the reattach. *)
+let sending t f = Eio.Mutex.use_ro t.send_lock f
 
 (* Bytes of our frames sent since the last hello, unconfirmed, at most
    (nyr516cx): the relay acknowledges none of them but in a hello, which
@@ -113,7 +127,7 @@ let default_max_unconfirmed = 16 * 1024 * 1024
 
 (** Send one message to the agent. *)
 let send t (msg : json) =
-  Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
+  sending t (fun () ->
       t.host_seq <- t.host_seq + 1;
       let frame = Yojson.Safe.to_string (`Assoc [ ("seq", `Int t.host_seq); ("msg", msg) ]) in
       Queue.push (t.host_seq, frame) t.unconfirmed;
@@ -163,7 +177,7 @@ let handle_hello t ws hello =
   | ch ->
   (match ch with Some (`String c) -> t.channel <- Some c | _ -> ());
   let last_host = match member "lastHostSeq" hello with Some (`Int n) -> n | _ -> 0 in
-  Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
+  sending t (fun () ->
       let confirmed = ref 0 in
       while (match Queue.peek_opt t.unconfirmed with Some (s, _) -> s <= last_host | None -> false) do
         let _, frame = Queue.pop t.unconfirmed in
@@ -222,7 +236,7 @@ let pump ?(on_hello = ignore) t ws =
                      relay keeps it (no keep-alive to miss: the relay sends
                      no pings). *)
                   Option.iter (fun m -> enqueue t m (String.length text)) (member "msg" frame);
-                  Eio.Mutex.use_rw ~protect:true t.send_lock (fun () ->
+                  sending t (fun () ->
                       write t (Yojson.Safe.to_string (`Assoc [ ("ack", `Int seq) ]))));
                 loop ()
             | None, None, Some e -> `Exit (Option.value (member "status" e) ~default:`Null)
@@ -326,7 +340,7 @@ let run t ~first =
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds. The connection is kept, and
     reopened, until the channel ends or [sw] does. *)
-let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ?(max_queued = default_max_queued) ?(max_unconfirmed = default_max_unconfirmed) ~sw ~net ~clock config =
+let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ?(max_queued = default_max_queued) ?(max_unconfirmed = default_max_unconfirmed) ?write_deadline ~sw ~net ~clock config =
   (* The scheme says how: http, or https (TLS, its certificate checked);
      nothing else, and never the token in clear for an https URL
      (84jyqfmf §6). *)
@@ -383,7 +397,7 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
             | Some w -> (w config.base raw :> [ `Flow | `R | `W ] Eio.Resource.t)
             | None -> (raw :> [ `Flow | `R | `W ] Eio.Resource.t)
           in
-          Websocket.connect flow ~host:(Printf.sprintf "%s:%d" host port) ~resource:(resource t)
+          Websocket.connect ?write_deadline flow ~host:(Printf.sprintf "%s:%d" host port) ~resource:(resource t)
             ~headers:[ ("Authorization", "Bearer " ^ config.token) ]
         with
         | exception (Eio.Cancel.Cancelled _ as e) ->

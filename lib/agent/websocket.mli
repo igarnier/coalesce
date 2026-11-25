@@ -7,7 +7,11 @@
     what it sends), one writer at a time, whether its close was sent
     (after it, {!send_text} raises {!Closed}), and the size a message may
     reach: past [max_message] bytes, the connection is given up
-    (hyvyfy85). A frame that breaks RFC 6455 ends it (va1c7n15); a Text
+    (hyvyfy85). A socket is whole or broken (3ezk3hn1): a write that fails,
+    is cancelled, or takes longer than [write_deadline] (default 60 s)
+    leaves it broken, and nothing is written to it again ({!send_text}
+    raises {!Closed}). No write is protected from cancellation: stopping
+    always ends one, whatever the peer does. A frame that breaks RFC 6455 ends it (va1c7n15); a Text
     message's UTF-8 is not checked (its reader parses it as JSON). *)
 
 (** The handshake's accept key for a client's key (RFC 6455 §4.2.2). *)
@@ -16,7 +20,8 @@ val accept_key : string -> string
 type t
 type message = Text of string | Binary of string
 
-(** Sending on a socket whose close was sent. *)
+(** Sending on a socket whose close was sent, or that is broken (a write
+    failed, was cancelled, or passed its deadline). *)
 exception Closed
 
 (** A message's size at most, by default: 16 MiB (the tools take an
@@ -30,6 +35,7 @@ val default_max_message : int
     [Sec-WebSocket-Accept] (502). *)
 val connect :
   ?max_message:int ->
+  ?write_deadline:float ->
   [> `Flow | `R | `W ] Eio.Resource.t ->
   host:string ->
   resource:string ->

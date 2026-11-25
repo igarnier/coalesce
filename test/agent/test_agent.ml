@@ -3926,6 +3926,72 @@ let test_attach_unconfirmed () =
   | A.Exited _ -> Alcotest.fail "exited");
   Alcotest.(check int) "after one reattach" 2 (List.length !requests)
 
+(* A relay that stops reading (3ezk3hn1): on its first connection it says
+   hello and never reads again. The host's sends past its write deadline
+   drop the connection; the attach reattaches, and the frames reach the
+   relay's second connection, each once, in order. *)
+let test_attach_stalled_relay () =
+  let env = env () in
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let connections = ref 0 and highest = ref 0 and delivered = ref [] in
+  let hello ws = W.send_text ws (Printf.sprintf {|{"hello":{"channel":"c1","lastHostSeq":%d}}|} !highest) in
+  let rec serve () =
+    let flow, _ = Eio.Net.accept ~sw socket in
+    incr connections;
+    let n = !connections in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        (match W.For_tests.accept flow ~respond:(fun _ _ -> Ok ()) with
+        | None -> ()
+        | Some ws when n = 1 ->
+            hello ws;
+            Eio.Fiber.await_cancel ()
+        | Some ws ->
+            hello ws;
+            let rec read () =
+              match W.receive ws with
+              | Ok (W.Text t) ->
+                  (match Yojson.Safe.from_string t with
+                  | `Assoc l -> (
+                      match List.assoc_opt "seq" l with
+                      | Some (`Int s) when s > !highest ->
+                          highest := s;
+                          delivered := s :: !delivered
+                      | _ -> ())
+                  | _ -> ());
+                  read ()
+              | Ok _ -> read ()
+              | Error _ -> ()
+            in
+            read ());
+        `Stop_daemon);
+    serve ()
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () -> serve ());
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 1 } in
+  let log = ref [] in
+  let link =
+    match A.connect ~log:(fun l -> log := l :: !log) ~write_deadline:0.5 ~max_unconfirmed:(1 lsl 30) ~sw ~net ~clock config with
+    | Ok l -> l
+    | Error _ -> Alcotest.fail "attach"
+  in
+  (* About 19 MiB: more than the socket's buffers hold. *)
+  let n = 300 and pad = String.make 65536 'x' in
+  for i = 1 to n do
+    A.send link (`Assoc [ ("n", `Int i); ("pad", `String pad) ])
+  done;
+  let all = List.init n (fun i -> i + 1) in
+  let rec wait k = if List.rev !delivered = all || k = 0 then () else (Eio.Time.sleep clock 0.2; wait (k - 1)) in
+  wait 150;
+  Alcotest.(check bool) "dropped past the write deadline" true (List.exists (fun l -> contains l "send failed; dropping the connection") !log);
+  Alcotest.(check bool) "attached again" true (!connections >= 2);
+  Alcotest.(check (list int)) "every frame, once, in order, after the reattach" all (List.rev !delivered);
+  A.close link
+
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the
    relay's duplicate is not delivered twice, our unconfirmed frame is sent
@@ -4504,6 +4570,102 @@ let test_websocket_protocol () =
   | Ok _, _ -> ()
   | Error (s, b), _ -> Alcotest.failf "tokens without case, in a list: refused, %d %s" s b
 
+(* No write is protected from cancellation (3ezk3hn1, 19d5msdz): a
+   server's send through cohttp's writer after its client closed raises,
+   and its switch ends; a send to a peer that never reads gives Closed past
+   its deadline, the socket broken after; a cancel during a blocked send
+   returns at once. *)
+let test_websocket_writes () =
+  let module W = Coalesce_agent.Websocket in
+  let env = env () in
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let now () = Eio.Time.now clock in
+  (* 1. After the client closed (the stall's own shape). *)
+  let outcome = ref "nothing" in
+  (match
+     Eio.Time.with_timeout clock 5. (fun () ->
+         Eio.Switch.run (fun sw ->
+             let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+             let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+             let closed, set_closed = Eio.Promise.create () and done_, set_done = Eio.Promise.create () in
+             let callback _conn req _body : Cohttp_eio.Server.response_action =
+               match Http.Header.get (Http.Request.headers req) "sec-websocket-key" with
+               | None -> `Response (Cohttp_eio.Server.respond_string ~status:`Bad_request ~body:"" ())
+               | Some key ->
+                   `Expert
+                     ( Http.Response.make ~status:`Switching_protocols
+                         ~headers:(Http.Header.of_list [ ("upgrade", "websocket"); ("connection", "Upgrade"); ("sec-websocket-accept", W.accept_key key) ])
+                         (),
+                       fun ic oc ->
+                         let ws = W.For_tests.server ~reader:ic ~write:(fun s -> Eio.Buf_write.string oc s; Eio.Buf_write.flush oc) in
+                         Eio.Promise.await closed;
+                         Eio.Time.sleep clock 0.3;
+                         (try
+                            for _ = 1 to 100 do
+                              W.send_text ws (String.make 65536 'x')
+                            done;
+                            outcome := "all sent"
+                          with
+                          | W.Closed -> outcome := "closed"
+                          | Eio.Cancel.Cancelled _ -> outcome := "raised"
+                          | Eio.Io _ -> outcome := "raised");
+                         Eio.Promise.resolve set_done () )
+             in
+             Eio.Fiber.fork_daemon ~sw (fun () ->
+                 Cohttp_eio.Server.run socket (Cohttp_eio.Server.make_response_action ~callback ()) ~on_error:(fun _ -> ()));
+             let flow = Eio.Net.connect ~sw net (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+             (match W.connect flow ~host:"x" ~resource:"/" ~headers:[] with Ok _ -> () | Error (s, _) -> Alcotest.failf "refused %d" s);
+             Eio.Flow.close flow;
+             Eio.Promise.resolve set_closed ();
+             Eio.Promise.await done_);
+         Ok ())
+   with
+  | Ok () -> ()
+  | Error `Timeout -> Alcotest.fail "a send after the peer closed held the switch");
+  Alcotest.(check bool) ("after the peer closed: " ^ !outcome) true (!outcome = "raised" || !outcome = "closed");
+  (* A peer that accepts the upgrade and never reads again. *)
+  let silent sw =
+    let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        let flow, _ = Eio.Net.accept ~sw socket in
+        ignore (W.For_tests.accept flow ~respond:(fun _ _ -> Ok ()));
+        Eio.Fiber.await_cancel ());
+    port
+  in
+  let flood ws = while true do W.send_text ws (String.make 65536 'x') done in
+  (* 2. Past its deadline: Closed, and broken after. *)
+  Eio.Switch.run (fun sw ->
+      let port = silent sw in
+      let flow = Eio.Net.connect ~sw net (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+      let ws = match W.connect ~write_deadline:0.5 flow ~host:"x" ~resource:"/" ~headers:[] with Ok w -> w | Error (s, _) -> Alcotest.failf "refused %d" s in
+      (match Eio.Time.with_timeout clock 20. (fun () -> match flood ws with () -> Ok "returned" | exception W.Closed -> Ok "closed") with
+      | Ok r -> Alcotest.(check string) "a peer that never reads: past the deadline" "closed" r
+      | Error `Timeout -> Alcotest.fail "a peer that never reads: no deadline");
+      let t0 = now () in
+      (match W.send_text ws "y" with () -> Alcotest.fail "broken, yet written" | exception W.Closed -> ());
+      Alcotest.(check bool) "broken: refused at once" true (now () -. t0 < 0.1);
+      Eio.Flow.close flow);
+  (* 3. A cancel during a blocked send (a deadline far away): returns at
+     once, and the socket is broken after. *)
+  Eio.Switch.run (fun sw ->
+      let port = silent sw in
+      let flow = Eio.Net.connect ~sw net (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+      let ws = match W.connect flow ~host:"x" ~resource:"/" ~headers:[] with Ok w -> w | Error (s, _) -> Alcotest.failf "refused %d" s in
+      let blocked = ref false in
+      let t0 = ref 0. in
+      Eio.Fiber.first
+        (fun () -> flood ws)
+        (fun () ->
+          (* Blocked once a send has not returned for a while. *)
+          Eio.Time.sleep clock 2.;
+          blocked := true;
+          t0 := now ());
+      Alcotest.(check bool) "blocked, then cancelled" true !blocked;
+      Alcotest.(check bool) "the cancel ended the send within a second" true (now () -. !t0 < 1.);
+      (match W.send_text ws "y" with () -> Alcotest.fail "cancelled mid-write, yet written" | exception W.Closed -> ());
+      Eio.Flow.close flow)
+
 (* WebSocket's handshake against RFC 6455's own example (§1.3). *)
 let test_websocket_known_answer () =
   Alcotest.(check string) "the accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
@@ -4892,7 +5054,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

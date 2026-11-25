@@ -1645,6 +1645,7 @@ instruction to work on it; questions and answers go through the board
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB | `Websocket.default_max_message` |
   | One message on MCP's stdio | `coalesce mcp` | 64 MiB (one line): past it, answered `-32700` and skipped (c3cq15ma) | `Mcp.max_line` |
+  | One frame's write to the relay | host | 60 s; past it, or on any failed write, the socket is broken (never written to again), the connection dropped, and the attach reattaches, sending again what is unconfirmed. No write is protected from cancellation: a stop always ends one (3ezk3hn1; a protected write on a closed peer was the agent tests' stall, 19d5msdz). A sender waits behind a blocked one for up to that long | `Deadline.request` (`Websocket.connect ?write_deadline`) |
   | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello: then a reattach, whose hello confirms them; a hello then confirming none ends the attach (nyr516cx) | `Attach.default_max_unconfirmed` |
   | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |  |
   | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB | `Sessions.Transcript.max` |
@@ -1886,7 +1887,9 @@ and an ACP request made after the agent is gone fails at once.
   requests again on every attach, with their seq, and those already seen
   are dropped. The host keeps its own frames until a hello's
   `lastHostSeq` covers them, and sends the rest again, in order, before
-  anything new. Since a hello comes only on an attach, past 16 MiB of
+  anything new. A frame whose write fails, or takes longer than 60 s (a
+  relay that stops reading), drops the connection, and the host attaches
+  again (3ezk3hn1). Since a hello comes only on an attach, past 16 MiB of
   frames sent since the last one (Bounds above) the host drops the
   connection and attaches again, to have them confirmed; if that hello
   confirms none of them, the relay keeps nothing it receives, and the
