@@ -151,7 +151,8 @@ let reset ~client ~control ~project ~force ~log task =
       let members =
         match List.assoc_opt root (Sandbox_rules.workstreams ~me views) with Some l -> l | None -> Option.to_list (Id.Map.find_opt root views)
       in
-      let pushed = List.filter_map (fun (v : Task_view.t) -> Task.String_map.find_opt Task.Host.export v.task.fields) members in
+      (* The heads pushed: never "none" or "failed". *)
+      let pushed = List.filter_map Host_fields.Export.head members in
       let risk = at_risk control r ~pushed in
       if (not (nothing_at_risk risk)) && not force then
         Error ("would lose: " ^ at_risk_to_string risk ^ ". Push it first, or give --force to reset anyway")
@@ -164,8 +165,8 @@ let reset ~client ~control ~project ~force ~log task =
         (* The sessions it recorded are in the deleted volumes. *)
         List.iter
           (fun (v : Task_view.t) ->
-            if Task.String_map.mem Task.Host.acp_session v.task.fields then
-              match C.edit_task client project v.task.id { Op.empty_patch with unset_fields = [ Task.Host.acp_session ] } with
+            if Host_fields.Acp_session.get v <> None then
+              match C.edit_task client project v.task.id Host_fields.Acp_session.unset with
               | Ok _ -> ()
               | Error e -> note_failed ("the session field of " ^ Id.to_string v.task.id ^ " could not be cleared") e)
           members;

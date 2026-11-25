@@ -112,16 +112,10 @@ type t = {
 (** The task field showing the state of its sandbox. *)
 let field = Task.Host.sandbox
 
-let set_field t (v : Task_view.t) value =
-  let current = Task.String_map.find_opt field v.task.fields in
+let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
   (* Only its own tasks: a task it reviews is someone else's. *)
-  if current <> value && Handle.equal v.task.owner t.me then
-    let patch =
-      match value with
-      | Some x -> { Op.empty_patch with set_fields = [ (field, x) ] }
-      | None -> { Op.empty_patch with unset_fields = [ field ] }
-    in
-    match C.edit_task t.client t.config.project v.task.id patch with
+  if (not (Host_fields.Sandbox_state.is v value)) && Handle.equal v.task.owner t.me then
+    match C.edit_task t.client t.config.project v.task.id (Host_fields.Sandbox_state.patch value) with
     | Ok _ -> ()
     | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e)
 
@@ -160,11 +154,7 @@ let kind_of_key k = match String.index_opt k ':' with Some i -> String.sub k 0 i
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task, the field updated. *)
 let report_problems t (v : Task_view.t) (r : record) =
-  let reported =
-    match Task.String_map.find_opt problems_field v.task.fields with
-    | Some s -> List.filter (( <> ) "") (String.split_on_char ' ' s)
-    | None -> []
-  in
+  let reported = Host_fields.Sandbox_problems.get v in
   (* Those tracked: as many as their keys fit in a field's value (a task
      field holds at most 4 KiB, hyvyfy85), the blocking ones first. The
      keys can name hosts the agent tried: a flood of them is neither said
@@ -204,11 +194,7 @@ let report_problems t (v : Task_view.t) (r : record) =
       end)
     gone;
   if appeared <> [] || gone <> [] then
-    let patch =
-      if current = [] then { Op.empty_patch with unset_fields = [ problems_field ] }
-      else { Op.empty_patch with set_fields = [ (problems_field, String.concat " " current) ] }
-    in
-    match C.edit_task t.client t.config.project v.task.id patch with
+    match C.edit_task t.client t.config.project v.task.id (Host_fields.Sandbox_problems.patch current) with
     | Ok _ -> ()
     | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id problems_field C.pp_error e)
 
@@ -227,9 +213,9 @@ let refusal e =
 
 (* A task that should have a sandbox but will not get one: said once. *)
 let refuse t (v : Task_view.t) why =
-  if Task.String_map.find_opt field v.task.fields <> Some "refused" then begin
+  if Host_fields.Sandbox_state.get v <> Some Refused then begin
     note t v.task.id ("**Sandbox refused:** " ^ why ^ ".");
-    set_field t v (Some "refused")
+    set_field t v (Some Refused)
   end
 
 let create t (v : Task_view.t) =
@@ -261,14 +247,14 @@ let create t (v : Task_view.t) =
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
       (* Said on the task, once (not at each retry): e.g. an agent kind or
          image the control plane does not know. *)
-      if Task.String_map.find_opt field v.task.fields <> Some "failed" then
+      if Host_fields.Sandbox_state.get v <> Some Failed then
         note t v.task.id ("**Sandbox creation failed:** " ^ e ^ ". The host retries; check the agent's profile.");
-      set_field t v (Some "failed")
+      set_field t v (Some Failed)
   | Ok (Conflict e) ->
       (* A sandbox of this key with another spec: ours from an earlier
          configuration, or someone else's. Left to a person. *)
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
-      set_field t v (Some "conflict")
+      set_field t v (Some Conflict)
   | Ok (Egress_refused why) ->
       t.log (Format.asprintf "%a: no allow-list for its sandbox: %s" Id.pp v.task.id why);
       refuse t v ("the control plane would not limit this sandbox's egress to an allow-list: " ^ why
@@ -293,10 +279,10 @@ let create t (v : Task_view.t) =
   | Ok (Created o) ->
       let r = Owned.record o in
       t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id (Control_plane.State.to_string r.state));
-      set_field t v (Some "running")
+      set_field t v (Some Running)
   | Ok (Existing r) ->
       t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id (Control_plane.State.to_string r.state));
-      set_field t v (Some "running")
+      set_field t v (Some Running)
 
 let remove t ?(why = "removed") (o : Owned.t) =
   let r = Owned.record o in
@@ -321,12 +307,12 @@ let execute t views = function
       | Ok () -> t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id)
       | Error `Unsupported -> remove t ~why:"suspended (volumes kept)" o
       | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e));
-      Option.iter (fun v -> set_field t v (Some "suspended")) (Id.Map.find_opt task views)
+      Option.iter (fun v -> set_field t v (Some Suspended)) (Id.Map.find_opt task views)
   | Resume (task, r) -> (
       match resume t.control r.id with
       | Ok () ->
           t.log (Printf.sprintf "%s: resumed" r.id);
-          Option.iter (fun v -> set_field t v (Some "running")) (Id.Map.find_opt task views)
+          Option.iter (fun v -> set_field t v (Some Running)) (Id.Map.find_opt task views)
       | Error e -> t.log (Printf.sprintf "%s: resume: %s" r.id e))
   | Remove o ->
       remove t o;
@@ -349,8 +335,6 @@ let new_collecting () : collecting = Hashtbl.create 8
 let collecting = new_collecting
 let max_destroyed = 3
 
-(* An export's head (40 or 12+ hex digits), not "none" or "failed". *)
-let is_head s = String.length s >= 12 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
 
 (* What the collector decides for one of our kept volumes: collected, for
    a reason (once it has held), or kept, and why. *)
@@ -384,9 +368,8 @@ let verdict j (views : Task_view.t Id.Map.t) ~acted (r : record) : (verdict, uni
       match Id.Map.find_opt task views with
       | Some v ->
           Ok
-            (match Task.String_map.find_opt Task.Host.export v.task.fields with
-            | Some head
-              when v.effective_status = Eff.Done && is_head head && not (unexported_under ~me:j.j_me views task) ->
+            (match Host_fields.Export.head v with
+            | Some head when v.effective_status = Eff.Done && not (unexported_under ~me:j.j_me views task) ->
                 Collect (Exported { task; head })
             | _ when v.effective_status = Eff.Cancelled ->
                 Keep "a cancelled workstream's: its unpushed work is only there (until a reset or the task's deletion)"
@@ -693,7 +676,7 @@ let after t views ~refused ~tasks records =
   Id.Map.iter
     (fun id (v : Task_view.t) ->
       if
-        Task.String_map.mem field v.task.fields
+        (not (Host_fields.Sandbox_state.is v None))
         && Option.value (List.assoc_opt id tasks) ~default:Absent = Absent
         && Handle.equal v.task.owner t.me
         && not (List.exists (fun r -> task_of r = Some id) records)

@@ -571,7 +571,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                       Handle.equal v.task.owner me.handle
                       && Id.equal (Sandbox_rules.root_of ~me:me.handle vs id) root
                       && ((v.leaf && submitted v)
-                         || (v.effective_status = Eff.Done && not (Task.String_map.mem Task.Host.export v.task.fields))))
+                         || (v.effective_status = Eff.Done && Host_fields.Export.get v = None)))
                     vs
                 in
                 let in_turn =
@@ -589,7 +589,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 (fun _ (v : Task_view.t) ->
                   Handle.equal v.task.owner me.handle
                   && v.effective_status = Eff.Done
-                  && not (Task.String_map.mem Task.Host.export v.task.fields))
+                  && Host_fields.Export.get v = None)
                 vs
             in
             if any_unexported && Option.is_some (get_code ()) then (
@@ -763,7 +763,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   | Ok l ->
       List.iter
         (fun (v : Task_view.t) ->
-          if Task.String_map.mem Task.Host.acp_session v.task.fields && not (Sessions.mem t.sessions v.task.id) then
+          if Host_fields.Acp_session.get v <> None && not (Sessions.mem t.sessions v.task.id) then
             ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[]))
         l);
   (* Held notifications, handled again from time to time. *)

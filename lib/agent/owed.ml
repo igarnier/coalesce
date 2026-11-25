@@ -17,7 +17,7 @@ let asked ~me (v : Task_view.t) =
 
 let awaiting_verdict ~me (v : Task_view.t) = (not (mine ~me v)) && Handle.Set.mem me (Task.awaiting_review v.task)
 
-let pushed (v : Task_view.t) = Task.String_map.find_opt Task.Host.export_round v.task.fields = Some (string_of_int v.task.round)
+let pushed (v : Task_view.t) = Host_fields.Export_round.current v
 
 let reviews ~expects_push ~me (v : Task_view.t) =
   (* Once the round's work is pushed (its host's [export_round]): an agent
@@ -29,7 +29,7 @@ let rec recorded_session ~me (lookup : lookup) id =
   match lookup id with
   | None -> None
   | Some v ->
-      if mine ~me v && open_ v && Task.String_map.mem Task.Host.acp_session v.task.fields then Some v
+      if mine ~me v && open_ v && Host_fields.Acp_session.get v <> None then Some v
       else match v.task.parent with Some p -> recorded_session ~me lookup p | None -> None
 
 let owes_answer ~review_runs ~me lookup (v : Task_view.t) =

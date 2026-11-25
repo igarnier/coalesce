@@ -21,8 +21,7 @@ type ctx = {
 let errors ctx what r = Workstream.errors ctx.ws what r
 
 let submitted (v : Task_view.t) =
-  v.task.status = Task.In_review
-  && Task.String_map.find_opt Task.Host.export_round v.task.fields <> Some (string_of_int v.task.round)
+  v.task.status = Task.In_review && not (Host_fields.Export_round.current v)
 
 (* This round pushed ([open]), or not ([failed]): then the task is
    withdrawn from review, back to its agent, which is told. *)
@@ -34,7 +33,7 @@ let set_review ctx (v : Task_view.t) value =
     (* A failure that can't be checked marks nothing: the round stays
        unpushed, and the loop tries again. *)
     match
-      if value <> "failed" then Ok false
+      if value <> `Failed then Ok false
       else
         Result.map
           (fun (v' : Task_view.t) -> v'.task.status = Task.In_review && v'.task.round = v.task.round && submitted v')
@@ -45,7 +44,7 @@ let set_review ctx (v : Task_view.t) value =
     ignore
       (errors ctx "export_round field"
          (C.edit_task ctx.ws.client ctx.ws.project v.task.id
-            { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
+            (Host_fields.Export_round.patch v.task.round)));
     if unpushed then begin
       ignore (errors ctx "withdraw from review" (C.start ctx.ws.client ctx.ws.project v.task.id));
       ctx.ws.feedback v
@@ -63,10 +62,8 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
       let id = Id.to_string v.task.id in
       let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
       let set_pr (ch : F.change) =
-        if Task.String_map.find_opt Task.Host.pr v.task.fields <> Some ch.url then
-          ignore
-            (errors ctx "pr field"
-               (C.edit_task ctx.ws.client ctx.ws.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.pr, ch.url) ] }))
+        if Host_fields.Pr.get v <> Some ch.url then
+          ignore (errors ctx "pr field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id (Host_fields.Pr.patch ch.url)))
       in
       let rec retrying n f =
         match f () with
@@ -97,13 +94,13 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
       | Error why ->
           ctx.ws.log (Printf.sprintf "%s: no pull request: %s" id why);
           if submitted v then (
-            set_review ctx v "failed";
+            set_review ctx v `Failed;
             note (Printf.sprintf "**Not submitted for review:** no pull request can be opened (%s)." why))
       | Ok f -> (
           match retrying 2 (fun () -> f.find_change ~branch) with
           | Ok (Some ch) ->
               set_pr ch;
-              set_review ctx v "open";
+              set_review ctx v `Pushed;
               ask_reviewers f ch;
               ctx.ws.log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
           | Ok None -> (
@@ -115,21 +112,21 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
               match retrying 2 (fun () -> f.open_change ~branch ~base:(Code.branch c) ~title:v.task.title ~body) with
               | Ok ch ->
                   set_pr ch;
-                  set_review ctx v "open";
+                  set_review ctx v `Pushed;
                   ask_reviewers f ch;
                   note (Printf.sprintf "**Pull request** #%d opened on %s: %s" ch.number f.repository ch.url);
                   ctx.ws.log (Printf.sprintf "%s: pull request %s opened" id ch.url)
               | Error e ->
-                  set_review ctx v "failed";
+                  set_review ctx v `Failed;
                   note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e)))
           | Error e ->
-              set_review ctx v "failed";
+              set_review ctx v `Failed;
               note (Printf.sprintf "**Pull request failed** for branch %s: %s" branch (F.error_to_string e))))
 
 let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let id = Id.to_string v.task.id in
   let ref_ = "coalesce/" ^ id in
-  let mark value = ignore (errors ctx "export field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export, value) ] })) in
+  let mark value = ignore (errors ctx "export field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id (Host_fields.Export.patch value))) in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
@@ -165,19 +162,19 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   match exported with
   | Error ("turn_in_progress", _) -> () (* after the turn running in the workstream *)
   | Error ("nothing_to_export", _) ->
-      mark "none";
-      set_review ctx v "failed";
+      mark Nothing;
+      set_review ctx v `Failed;
       note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ (Code.branch c) left_out)
   | Error (("not_running" | "unreachable"), e) -> ctx.ws.log (Printf.sprintf "%s: export: %s" id e)
   | Error (_, e) ->
-      mark "failed";
-      set_review ctx v "failed";
+      mark Failed;
+      set_review ctx v `Failed;
       note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ e)
   | Ok () -> (
       match Code.receive c ~ref_ file with
       | Error e ->
-          mark "failed";
-          set_review ctx v "failed";
+          mark Failed;
+          set_review ctx v `Failed;
           note (Printf.sprintf "**Push failed** for branch %s: %s" ref_ e)
       | Ok (sha, n) ->
           let short = String.sub sha 0 (min 12 (String.length sha)) in
@@ -196,9 +193,8 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
                     (* For a task in review, the round now pushed
                        (with or without a pull request). *)
                     set_fields =
-                      [ (Task.Host.export, sha) ]
-                      @
-                      if v.task.status = Task.In_review then [ (Task.Host.export_round, string_of_int v.task.round) ] else [];
+                      [ Host_fields.Export.set (Head sha) ]
+                      @ if v.task.status = Task.In_review then [ Host_fields.Export_round.set v.task.round ] else [];
                   }));
           note
             (Printf.sprintf
@@ -249,7 +245,7 @@ let export_root t root =
               (fun id (v : Task_view.t) ->
                 if
                   Handle.equal v.task.owner ctx.ws.me
-                  && ((v.effective_status = Eff.Done && not (Task.String_map.mem Task.Host.export v.task.fields))
+                  && ((v.effective_status = Eff.Done && Host_fields.Export.get v = None)
                      || (v.leaf && submitted v))
                   && under id
                 then (

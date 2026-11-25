@@ -51,7 +51,7 @@ let unexported_under ~me (views : Task_view.t Id.Map.t) root =
     (fun id (v : Task_view.t) ->
       Handle.equal v.task.owner me
       && v.effective_status = Eff.Done
-      && (not (Task.String_map.mem Task.Host.export v.task.fields))
+      && Host_fields.Export.get v = None
       && under id)
     views
 
@@ -95,8 +95,7 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
   in
   (* In review, and its round's work pushed: nothing to do but wait. *)
   let in_review (v : Task_view.t) =
-    v.task.status = Task.In_review
-    && Task.String_map.find_opt Task.Host.export_round v.task.fields = Some (string_of_int v.task.round)
+    v.task.status = Task.In_review && Host_fields.Export_round.current v
   in
   let workable (v : Task_view.t) = v.leaf && v.readiness = Some "ready" && not (in_review v) in
   if not (List.exists workable members) then

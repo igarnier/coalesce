@@ -71,13 +71,11 @@ let pr_number url =
 let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) (ch : Coalesce_forge.Forge.change) =
   let module F = Coalesce_forge.Forge in
   let id = v.task.id and ids = Id.to_string v.task.id in
-  let field k = Task.String_map.find_opt k v.task.fields in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.poster ctx.project (Entry.Task id) Note body)) in
-  let mark value =
-    ignore
-      (errors ctx "pr_outcome field"
-         (C.edit_task ctx.client ctx.project id { Op.empty_patch with set_fields = [ (Task.Host.pr_outcome, value) ] }))
-  in
+  let module O = Host_fields.Pr_outcome in
+  (* Each outcome said once: marked, and not said again while marked. *)
+  let said o = O.get v = Some o in
+  let mark o = ignore (errors ctx "pr_outcome field" (C.edit_task ctx.client ctx.project id (O.patch o))) in
   let finish how =
     match C.complete ctx.client ctx.project id ~force:false () with
     | Ok _ ->
@@ -90,37 +88,36 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   (* Only the task's own pull request, at the head this host pushed
      (field [export]): the [pr] field is no proof (84jyqfmf §2.1). *)
   let own_branch = ch.branch = "coalesce/" ^ ids in
-  let hex s = String.length s >= 7 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s in
   (* The head this host pushed for the current round (a full sha now;
      a 12-character prefix from before). *)
   let reviewed_head =
     (not (Exporter.submitted v))
-    && match field Task.Host.export with Some h when hex h -> String.starts_with ~prefix:h ch.head | _ -> false
+    && match Host_fields.Export.head v with Some h -> String.starts_with ~prefix:h ch.head | None -> false
   in
-  let back_to_agent key text why =
-    if field Task.Host.pr_outcome <> Some key && Option.is_some (errors ctx "withdraw from review" (C.start ctx.client ctx.project id))
+  let back_to_agent o text why =
+    if (not (said o)) && Option.is_some (errors ctx "withdraw from review" (C.start ctx.client ctx.project id))
     then begin
-      mark key;
+      mark o;
       note (Printf.sprintf "**Not merged:** %s (%s). Back to its agent." why ch.url);
       ctx.feedback v text
     end
   in
-  let refuse key why =
-    if field Task.Host.pr_outcome <> Some key then begin
-      mark key;
+  let refuse o why =
+    if not (said o) then begin
+      mark o;
       note (Printf.sprintf "**Not merged:** %s (%s)." why ch.url);
       ctx.log (Printf.sprintf "%s: not merged: %s" ids why)
     end
   in
   if not own_branch then
-    refuse "wrong-branch"
+    refuse Wrong_branch
       (Printf.sprintf "the pull request in the field `pr` is for branch %s, not this task's coalesce/%s" ch.branch ids)
   else
   match ch.state with
   (* Approved before this round's work was pushed: wait for the push. *)
   | F.Open when approved && Exporter.submitted v -> ()
   | F.Open when approved && not reviewed_head ->
-      back_to_agent ("moved-" ^ string_of_int v.task.round)
+      back_to_agent (Moved v.task.round)
         (Shown.concat Shown.empty
            [
              Shown.literal "Your pull request ";
@@ -140,8 +137,8 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
           (* Not mergeable as reviewed: back to its agent, to bring the
              base branch in (new commits: never rewritten), then a new
              round of review. *)
-          if field Task.Host.pr_outcome <> Some ("conflict-" ^ string_of_int v.task.round) then begin
-            mark ("conflict-" ^ string_of_int v.task.round);
+          if not (said (Conflict v.task.round)) then begin
+            mark (Conflict v.task.round);
             note (Printf.sprintf "**Cannot merge** %s: %s. Back to its agent." ch.url why);
             ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
             (* The forge's words (its reason) are outside text: framed. *)
@@ -161,8 +158,8 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
       | Error e -> ctx.log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
   | F.Merged when approved -> finish "by hand, on GitHub"
   | F.Merged ->
-      if field Task.Host.pr_outcome <> Some "merged" then begin
-        mark "merged";
+      if not (said Merged) then begin
+        mark Merged;
         note
           (Printf.sprintf
              "**Merged by hand** on GitHub (%s), before every reviewer approved: the task is done once they do (or \
@@ -170,8 +167,8 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
              ch.url)
       end
   | F.Closed ->
-      if field Task.Host.pr_outcome <> Some "closed" then begin
-        mark "closed";
+      if not (said Closed) then begin
+        mark Closed;
         if v.task.status = Task.In_review then ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
         ignore (errors ctx "give back" (C.release ctx.client ctx.project id));
         ignore
@@ -194,8 +191,7 @@ let follow_reviews t =
       | Ok f ->
           Id.Map.iter
             (fun id (v : Task_view.t) ->
-              let field k = Task.String_map.find_opt k v.task.fields in
-              match (v.task.status, Option.bind (field Task.Host.pr) pr_number) with
+              match (v.task.status, Option.bind (Host_fields.Pr.get v) pr_number) with
               | (Task.In_review | Task.In_progress), Some n when Handle.equal v.task.owner ctx.me && v.leaf -> (
                   let events =
                     Result.bind (f.get_change n) (fun ch ->
@@ -234,7 +230,7 @@ let follow_reviews t =
                           Shown.concat Shown.empty
                             [
                               Shown.literal "Feedback on your pull request ";
-                              Shown.inline (Option.value (field Task.Host.pr) ~default:"");
+                              Shown.inline (Option.value (Host_fields.Pr.get v) ~default:"");
                               Shown.literal ":\n\n";
                               Shown.concat (Shown.literal "\n\n") (List.map (fun e -> Shown.framed (render e)) todo);
                               Shown.literal
@@ -258,7 +254,7 @@ let verdict t task ~approve body =
     | Some make, Some c -> (
         match C.task ctx.client ctx.project task with
         | Ok v -> (
-            let pr = Task.String_map.find_opt Task.Host.pr v.task.fields in
+            let pr = Host_fields.Pr.get v in
             let n =
               Option.bind pr (fun u ->
                   match String.rindex_opt u '/' with

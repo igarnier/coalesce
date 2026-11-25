@@ -113,7 +113,7 @@ let open_session ~kind t (link : Sessions.link) task ~cwd =
         ignore
           (errors t "record the session"
              (C.edit_task t.ctx.base.client t.ctx.base.project task
-                { Op.empty_patch with set_fields = [ (Task.Host.acp_session, sid) ] }));
+                (Host_fields.Acp_session.patch sid)));
       Some (sid, tools)
 
 let find t key = Host_tools.find t.servers key

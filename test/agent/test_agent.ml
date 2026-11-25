@@ -719,6 +719,46 @@ let test_plan () =
     (fun (e, want) -> Alcotest.(check bool) ("confined " ^ e) want (CP.Egress.confined (CP.Egress.of_string e)))
     [ ("allowlist", true); ("open", false); ("Allowlist", false); ("", false); ("hosts", false) ]
 
+(* The host's own fields by type (rgt4g15b, Host_fields): each value
+   written is read back the same; a value it does not know (a hand edit)
+   reads as absent; a head is hex of 12 digits or more, so "none" and
+   "failed" are never taken for a pushed head. *)
+let test_host_fields () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let module H = Coalesce_agent.Host_fields in
+  let t = create admin ~owner:bob "fields" in
+  let v = (ok (C.task bob_c "demo" t)) in
+  let with_ k s = { v with task = { v.task with fields = Task.String_map.add k s v.task.fields } } in
+  (* Written through the API, read back. *)
+  let written (p : Op.patch) = ok (C.edit_task bob_c "demo" t p) |> ignore; ok (C.task bob_c "demo" t) in
+  List.iter
+    (fun s -> Alcotest.(check bool) ("sandbox " ^ H.Sandbox_state.to_string s) true (H.Sandbox_state.get (written (H.Sandbox_state.patch (Some s))) = Some s))
+    H.Sandbox_state.[ Running; Suspended; Refused; Conflict; Failed ];
+  Alcotest.(check bool) "sandbox unset" true (H.Sandbox_state.get (written (H.Sandbox_state.patch None)) = None);
+  List.iter
+    (fun e -> Alcotest.(check bool) "export" true (H.Export.get (written (H.Export.patch e)) = Some e))
+    H.Export.[ Head "0123456789abcdef0123456789abcdef01234567"; Head "0123456789ab"; Nothing; Failed ];
+  List.iter
+    (fun o -> Alcotest.(check bool) ("pr_outcome " ^ H.Pr_outcome.to_string o) true (H.Pr_outcome.get (written (H.Pr_outcome.patch o)) = Some o))
+    H.Pr_outcome.[ Merged; Closed; Wrong_branch; Moved 3; Conflict 0 ];
+  Alcotest.(check (option int)) "export_round" (Some 2) (H.Export_round.get (written (H.Export_round.patch 2)));
+  Alcotest.(check (list string)) "problems" [ "proxy-down"; "egress-refused:x" ] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [ "proxy-down"; "egress-refused:x" ])));
+  Alcotest.(check (list string)) "problems: none, unset" [] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [])));
+  (* Hand edits it does not know: absent. *)
+  Alcotest.(check bool) "sandbox: unknown" true (H.Sandbox_state.get (with_ Task.Host.sandbox "Running") = None);
+  Alcotest.(check bool) "sandbox: unknown, still replaced" false (H.Sandbox_state.is (with_ Task.Host.sandbox "Running") None);
+  List.iter
+    (fun s -> Alcotest.(check bool) ("export not a head: " ^ s) true (H.Export.head (with_ Task.Host.export s) = None))
+    [ "none"; "failed"; "abc"; "0123456789a"; "0123456789ABCDEF"; "" ];
+  Alcotest.(check bool) "export: unknown, absent" true (H.Export.get (with_ Task.Host.export "pushed") = None);
+  List.iter
+    (fun s -> Alcotest.(check (option int)) ("export_round " ^ s) None (H.Export_round.get (with_ Task.Host.export_round s)))
+    [ "07"; "-1"; "x"; "" ];
+  List.iter
+    (fun s -> Alcotest.(check bool) ("pr_outcome " ^ s) true (H.Pr_outcome.get (with_ Task.Host.pr_outcome s) = None))
+    [ "moved-"; "conflict-x"; "Merged"; "moved-01" ];
+  Alcotest.(check bool) "current round" true (H.Export_round.current (with_ Task.Host.export_round (string_of_int v.task.round)))
+
 (* A pass's pure steps on their own (xcg7qn0k): the tasks a plan acts on,
    for each action; and whose each sandbox is, from the board's tasks, on
    a mixed listing. *)
@@ -3941,6 +3981,7 @@ let () =
         [
           Alcotest.test_case "plan" `Quick test_plan;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
+          Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "volumes, listed" `Quick test_volumes;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
