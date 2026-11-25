@@ -1072,6 +1072,15 @@ let view ~me m =
       Dom.div
         ~a:[ Dom.class_ "task-page" ]
         [
+          (* A refresh that failed, the page already loaded (frpf4jfv): said,
+             not hidden behind what was shown before (a deletion elsewhere,
+             the network). Cleared by the next one that succeeds. *)
+          (match m.load_error with
+          | Some e ->
+              Dom.elt "p"
+                ~a:[ Dom.class_ "error stale" ]
+                [ Dom.text ("Could not refresh this page: " ^ e ^ ". What is shown was loaded before, and may be out of date.") ]
+          | None -> Dom.text "");
           Dom.elt "nav"
             ~a:[ Dom.class_ "breadcrumb" ]
             (Common.link (Route.to_hash (Route.Tree project)) [ Dom.text "Tasks" ]

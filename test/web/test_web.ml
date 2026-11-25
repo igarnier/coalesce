@@ -200,6 +200,21 @@ let test_task_page_resolution () =
   let _, cmds = Task_page.update m Task_page.Refresh in
   Alcotest.(check bool) "a refresh refetches the ids" true (List.mem "projects/demo/tasks" (paths cmds))
 
+(* A refresh that fails once the page is loaded (frpf4jfv): said above
+   what was shown, which stays; cleared by the next success. *)
+let test_task_page_stale () =
+  let v = List.hd (Lazy.force sample) in
+  let ctx = { V1.Context.task = v; ancestors = []; prerequisites = []; dependents = []; children = []; ancestors_total = 0; ancestors_described = 0; prerequisites_total = 0; dependents_total = 0; children_total = 0; timeline = []; timeline_total = 0; timeline_earlier = None; timeline_pinned = []; artifacts = []; artifacts_total = 0 } in
+  let html m = Vdom.to_html (Task_page.view ~me:(Handle.of_string_exn "ilias") m) in
+  let m, _ = Task_page.init ~project:"demo" v.task.id in
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok ctx)) in
+  Alcotest.(check int) "loaded: no warning" 0 (count (html m) "Could not refresh");
+  let m, _ = Task_page.update m (Task_page.Loaded (Error (V1.Api_error.make 404 "not_found" "no such task"))) in
+  Alcotest.(check int) "a failed refresh: said" 1 (count (html m) "Could not refresh this page: no such task");
+  Alcotest.(check bool) "what was shown: still there" true (count (html m) v.task.title > 0);
+  let m, _ = Task_page.update m (Task_page.Loaded (Ok ctx)) in
+  Alcotest.(check int) "the next success: cleared" 0 (count (html m) "Could not refresh")
+
 let test_tree_filters () =
   let t = tree () in
   let f field v = Tree.update t (Tree.Set_filter (field, v)) in
@@ -1872,6 +1887,7 @@ let () =
       ( "task page",
         [
           Alcotest.test_case "resolution of ids" `Quick test_task_page_resolution;
+          Alcotest.test_case "a failed refresh, said" `Quick test_task_page_stale;
         ] );
       ( "task page, more",
         [
