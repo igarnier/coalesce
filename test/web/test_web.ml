@@ -1256,6 +1256,22 @@ let test_live_refetch () =
     [ "after 200"; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300"; "GET /api/v1/projects/demo/tasks" ]
     (log h)
 
+(* A 401 on the live stream (frpf4jfv): told by how the page signed in,
+   as for any response; a session user is not told to paste a token. *)
+let test_live_refused () =
+  let session = {|{"principal":|} ^ whoami ^ {|,"page_token":"page-1","expires_at":"2026-11-28T00:00:00Z"}|} in
+  let error h = match h.model.auth with App.No_token { error; _ } -> error | _ -> None in
+  let h = start ~token:None (fun (r : Api.request) -> match (r.meth, r.path) with Api.GET, [ "session" ] -> json 200 session | _ -> server r) in
+  settle h;
+  closed h 401;
+  Alcotest.(check (option string)) "a session: its end, said"
+    (Some "Your session has ended (it expired, or you signed out elsewhere). Sign in again.") (error h);
+  let h = start server in
+  settle h;
+  closed h 401;
+  Alcotest.(check (option string)) "a token: rejected, said"
+    (Some "The server rejected the token (unknown, expired or revoked). Sign in again.") (error h)
+
 let test_live_reconnect () =
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in
   settle h;
@@ -1980,6 +1996,7 @@ let () =
           Alcotest.test_case "settings: two forms" `Quick test_settings_two_forms;
           Alcotest.test_case "selects after a refusal" `Quick test_selects_after_refusal;
           Alcotest.test_case "principals: leaving, asked" `Quick test_principals_leaving;
+          Alcotest.test_case "live: a 401, told by sign-in" `Quick test_live_refused;
         ] );
       ( "task page, more",
         [

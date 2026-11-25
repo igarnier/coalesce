@@ -405,6 +405,14 @@ let rec update m msg =
   let m, cmds = update_list m msg in
   (m, batch cmds)
 
+(* Why the server no longer takes this page's credentials, by how it
+   signed in: the same words for a response and for the live stream
+   (frpf4jfv: the stream's told a session user to paste a token). *)
+and refused_why m =
+  match m.via with
+  | Me.Session -> "Your session has ended (it expired, or you signed out elsewhere). Sign in again."
+  | Me.Token -> "The server rejected the token (unknown, expired or revoked). Sign in again."
+
 (* The server no longer takes this page's credentials: a 401, or a 403 for
    a missing or wrong page token (jttk1nm8: its storage cleared, or the
    session from before page tokens). Either way, sign in again. *)
@@ -416,12 +424,7 @@ and update_list m = function
   (* A 401 signs out a signed-in page (or one checking its credentials);
      those still in flight after a sign-out are nothing more. *)
   | Response (r, _) when refused r && (match m.auth with No_token _ -> true | _ -> false) -> (m, [])
-  | Response (r, _) when refused r ->
-      sign_out m
-        ~error:
-          (match m.via with
-          | Me.Session -> "Your session has ended (it expired, or you signed out elsewhere). Sign in again."
-          | Me.Token -> "The server rejected the token (unknown, expired or revoked). Sign in again.")
+  | Response (r, _) when refused r -> sign_out m ~error:(refused_why m)
   | Response (r, k) -> update_list m (k r)
   | Stamped (slot, id, msg) -> if id = page_id m slot then update_list m msg else (m, [])
   | Route_changed route -> load { m with route }
@@ -676,8 +679,7 @@ and update_list m = function
       | None -> (m, []))
   | Live_event e -> if m.live = Off then (m, []) else live_event m e
   | Live_closed _ when m.live = Off -> (m, [])
-  | Live_closed r when refused r ->
-      sign_out { m with live = Off } ~error:"The server rejected the token (unknown, expired or revoked). Paste a valid one."
+  | Live_closed r when refused r -> sign_out { m with live = Off } ~error:(refused_why m)
   | Live_closed _ ->
       (* A stream that had connected starts over at 1 s. *)
       let failures = if m.live = Connected then 1 else m.live_failures + 1 in
