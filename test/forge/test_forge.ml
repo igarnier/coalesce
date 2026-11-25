@@ -15,12 +15,18 @@ let repository_of_url () =
   check "/srv/git/r.git" None;
   check "https://github.com/o" None
 
+(* Another client of the same fake GitHub, made by the test (a repository
+   by another name, another cache bound). *)
+let another : (?max_cached:int -> string -> Forge.t) ref = ref (fun ?max_cached:_ _ -> assert false)
+
 let with_client ?token f =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let net = Eio.Stdenv.net env in
   Fake_github.with_github ~sw ~net ~owner:"o" ~repo:"r" @@ fun fake api ->
-  let forge = Github.make ~api ~insecure_http_for_tests:true ~net ~clock:(Eio.Stdenv.clock env) ~token:(Option.value token ~default:"gh-token") "o/r" in
+  let token = Option.value token ~default:"gh-token" in
+  let forge = Github.make ~api ~insecure_http_for_tests:true ~net ~clock:(Eio.Stdenv.clock env) ~token "o/r" in
+  (another := fun ?max_cached r -> Github.make ~api ~insecure_http_for_tests:true ?max_cached ~net ~clock:(Eio.Stdenv.clock env) ~token r);
   f fake forge
 
 let ok = function Ok x -> x | Error e -> Alcotest.fail (Forge.error_to_string e)
@@ -80,6 +86,26 @@ let changes () =
       let m = Forge.error_to_string e in
       Alcotest.(check bool) (Printf.sprintf "cut (%d bytes)" (String.length m)) true (String.length m < 1200 && String.ends_with ~suffix:"(cut)" m));
   fake.error_page <- false;
+  (* A renamed repository (pgp27de4): a read follows the redirect; a write
+     does not, and says where it points. *)
+  fake.renamed_from <- Some "o/old";
+  let old = !another "o/old" in
+  Alcotest.(check bool) "a read, followed" true (Result.is_ok (old.find_change ~branch:"coalesce/none"));
+  (match old.open_change ~branch:"coalesce/t9" ~base:"main" ~title:"x" ~body:"" with
+  | Error (Forge.Other m) -> Alcotest.(check bool) ("a write, not followed: " ^ m) true (String.length m > 0)
+  | Ok _ -> Alcotest.fail "a write followed a redirect"
+  | Error e -> Alcotest.fail (Forge.error_to_string e));
+  fake.renamed_from <- None;
+  (* The ETag cache, bounded (pgp27de4): at one entry, a second path drops
+     the first, which is then asked whole again (a 200, not a 304). *)
+  let small = !another ~max_cached:1 "o/r" in
+  ignore (ok (small.find_change ~branch:"coalesce/a"));
+  let before = fake.not_modified in
+  ignore (ok (small.find_change ~branch:"coalesce/a"));
+  Alcotest.(check int) "cached: a 304" (before + 1) fake.not_modified;
+  ignore (ok (small.find_change ~branch:"coalesce/b"));
+  ignore (ok (small.find_change ~branch:"coalesce/a"));
+  Alcotest.(check int) "dropped: asked whole" (before + 1) fake.not_modified;
   (* What the host quotes from GitHub: every line in a blockquote; a code
      span that a backtick in it cannot close. *)
   Alcotest.(check string) "quoted" "> one\n> **two**" (Forge.quoted "one\n**two**");

@@ -16,6 +16,7 @@ val make :
   ?api:string ->
   ?insecure_http_for_tests:bool ->
   ?deadline:float ->
+  ?max_cached:int ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t ->
   clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->
   token:string ->

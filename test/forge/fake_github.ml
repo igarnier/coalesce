@@ -23,6 +23,9 @@ type t = {
   mutable deleted : string list;  (** branches deleted *)
   mutable protected : string list;  (** branches GitHub refuses to delete *)
   mutable error_page : bool;  (** answer every request with a large HTML page (a 502) *)
+  mutable renamed_from : string option;
+      (** the repository's old name ("owner/old"): its requests answered 301
+          to the same path under the current name *)
   mutable mergeable : bool;
   mutable rate_limited : bool;  (** answer 403 with a spent rate limit *)
   mutable reviews : (int * Yojson.Safe.t) list;  (** pull number, review (GitHub's JSON) *)
@@ -204,6 +207,7 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
       deleted = [];
       protected = [];
       error_page = false;
+      renamed_from = None;
       mergeable = true;
       rate_limited = false;
       reviews = [];
@@ -224,6 +228,16 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
     let text = try Eio.Buf_read.(parse_exn take_all) body ~max_size:1_000_000 with _ -> "" in
     let json = try Yojson.Safe.from_string text with _ -> `Null in
     let headers = Http.Request.headers req in
+    let path_s = Uri.path uri in
+    let old_prefix = match t.renamed_from with Some o -> Some ("/repos/" ^ o ^ "/") | None -> None in
+    match old_prefix with
+    | Some pre when String.starts_with ~prefix:pre path_s ->
+        let rest = String.sub path_s (String.length pre) (String.length path_s - String.length pre) in
+        `Response
+          (Cohttp_eio.Server.respond_string ~status:(Http.Status.of_int 301)
+             ~headers:(Http.Header.of_list [ ("location", "/repos/" ^ t.owner ^ "/" ^ t.repo ^ "/" ^ rest) ])
+             ~body:"" ())
+    | _ ->
     if t.error_page then
       `Response
         (Cohttp_eio.Server.respond_string ~status:(Http.Status.of_int 502)

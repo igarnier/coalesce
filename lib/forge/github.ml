@@ -21,8 +21,18 @@ type client = {
   deadline : float;  (** a request's, in seconds *)
   cache : (string, string * Yojson.Safe.t) Hashtbl.t;
       (** GET path -> its ETag and answer: asked again with If-None-Match,
-          a 304 costs no rate limit *)
+          a 304 costs no rate limit; at most [max_cached], the oldest
+          entry dropped first (pgp27de4) *)
+  cached_order : string Queue.t;  (** the cache's paths, oldest first *)
+  max_cached : int;
 }
+
+let remember c path entry =
+  if not (Hashtbl.mem c.cache path) then begin
+    Queue.add path c.cached_order;
+    if Queue.length c.cached_order > c.max_cached then Hashtbl.remove c.cache (Queue.pop c.cached_order)
+  end;
+  Hashtbl.replace c.cache path entry
 
 let headers ?etag c ~body =
   Http.Header.of_list
@@ -62,9 +72,12 @@ let message_of text =
   | _ -> String.trim text
   | exception _ -> String.trim text
 
-(* [path] is already encoded. *)
-let call c meth ?body path =
-  let uri = Uri.of_string (c.api ^ path) in
+(* [path] is already encoded. A redirect (pgp27de4) is followed for a read
+   only, to the same host and scheme, at most 3 times; a write's is an
+   error naming where it points, so that nothing is done twice or
+   elsewhere (a renamed repository: one clear note). *)
+let rec call ?(hops = 0) ?at c meth ?body path =
+  let uri = match at with Some u -> u | None -> Uri.of_string (c.api ^ path) in
   let cached = if meth = `GET then Hashtbl.find_opt c.cache path else None in
   match
     (* Within a deadline (pgp27de4): a stalled GitHub blocks neither the
@@ -105,7 +118,7 @@ let call c meth ?body path =
       | 200 when meth = `GET -> (
           match json () with
           | Ok j as r ->
-              Option.iter (fun e -> Hashtbl.replace c.cache path (e, j)) (header "etag");
+              Option.iter (fun e -> remember c path (e, j)) (header "etag");
               r
           | e -> e)
       | s when s >= 200 && s < 300 -> json ()
@@ -113,6 +126,22 @@ let call c meth ?body path =
       | 401 | 403 -> Error (Unauthorized (message_of text))
       | 404 -> Error (Not_found (message_of text))
       | 405 | 409 | 422 -> Error (Conflict (message_of text))
+      | 301 | 302 | 303 | 307 | 308 -> (
+          let api = Uri.of_string c.api in
+          match header "location" with
+          | None -> Error (Other (Printf.sprintf "GitHub answered %d without a location" status))
+          | Some loc ->
+              let target = Uri.resolve "" uri (Uri.of_string loc) in
+              if meth <> `GET then
+                Error
+                  (Other
+                     (Printf.sprintf
+                        "GitHub: this has moved (to %s), not followed for a write: the repository may have been renamed (update the project's repository URL)"
+                        (cut loc)))
+              else if hops >= 3 then Error (Other "GitHub: more than 3 redirects, not followed")
+              else if Uri.host target <> Uri.host api || Uri.scheme target <> Uri.scheme api then
+                Error (Other (Printf.sprintf "GitHub: redirected to another host (%s), not followed" (cut loc)))
+              else call ~hops:(hops + 1) ~at:target c meth path)
       | s -> Error (Other (Printf.sprintf "GitHub answered %d: %s" s (message_of text))))
 
 (* ---------- Decoding ---------- *)
@@ -141,7 +170,7 @@ let enc = Uri.pct_encode ~component:`Path
 
 (** A client for [repository] ("owner/repo") on GitHub, or on GitHub
     Enterprise with its [api] (e.g. https://ghe.example.com/api/v3). *)
-let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Coalesce_deadline.Deadline.request) ~net ~clock ~token repository =
+let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Coalesce_deadline.Deadline.request) ?(max_cached = 256) ~net ~clock ~token repository =
   let api = if String.ends_with ~suffix:"/" api then String.sub api 0 (String.length api - 1) else api in
   (* The token goes over https only (pgp27de4): an http API, which would
      send it in clear, only for the tests' fake, said so. *)
@@ -156,6 +185,8 @@ let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Co
       clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
       deadline;
       cache = Hashtbl.create 16;
+      cached_order = Queue.create ();
+      max_cached;
     }
   in
   let owner = List.hd (String.split_on_char '/' repository) in
