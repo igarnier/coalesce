@@ -497,6 +497,27 @@ let test_noop () =
   | Ok (_, c) -> Alcotest.(check bool) "noop" true (Op.is_noop c)
   | Error e -> Alcotest.failf "%a" Op.pp_error e
 
+(* Token buckets (Rate): full at first; a charge all or none; refilled at
+   its rate; more than it ever holds refused for good. *)
+let test_rate () =
+  let a = Rate.bucket ~now:0. ~capacity:2 ~seconds:10. and b = Rate.bucket ~now:0. ~capacity:5 ~seconds:10. in
+  let ask ?(na = 1) ?(nb = 1) () =
+    [ { Rate.from = a; n = na; what = "a"; limit = 2; per = "10 s" }; { Rate.from = b; n = nb; what = "b"; limit = 5; per = "10 s" } ]
+  in
+  let ok name r = Alcotest.(check bool) name true (Result.is_ok r) in
+  ok "first" (Rate.charge ~now:0. (ask ()));
+  ok "second" (Rate.charge ~now:0. (ask ()));
+  (match Rate.charge ~now:0. (ask ()) with
+  | Error (Rate.Wait { what = "a"; seconds; _ }) -> Alcotest.(check (float 0.01)) "a's wait: 5 s for one" 5. seconds
+  | _ -> Alcotest.fail "a, empty: not a wait");
+  (* All or none: b was not taken by the refused charge (3 left, then 3
+     more refused by a, b intact). *)
+  ok "b alone, its 3 left" (Rate.charge ~now:0. (ask ~na:0 ~nb:3 ()));
+  ok "refilled after 5 s" (Rate.charge ~now:5. (ask ~nb:0 ()));
+  (match Rate.charge ~now:100. (ask ~na:3 ~nb:0 ()) with
+  | Error (Rate.Over { what = "a"; _ }) -> ()
+  | _ -> Alcotest.fail "more than its capacity: not over")
+
 (* An agent's rights (qcx8sb59, rule set 2): it changes only the tasks of
    a subtree it owns (a person's task inside one included), with two
    exceptions: watching itself anywhere, and claiming another's task
@@ -1206,7 +1227,8 @@ let () =
         [ Alcotest.test_case "malformed" `Quick test_validate_malformed; Alcotest.test_case "review state, cancelled_via" `Quick test_validate_review;
           Alcotest.test_case "W2 after reopen" `Quick test_w2;
           Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state;
-          Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights ] );
+          Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights;
+          Alcotest.test_case "token buckets" `Quick test_rate ] );
       ( "events",
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
           Alcotest.test_case "internal transitions" `Quick test_events_internal;
