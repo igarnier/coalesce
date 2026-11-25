@@ -1338,6 +1338,15 @@ let agent_cmds =
                  "Shell command starting the ACP agent, e.g. $(b,npx -y @agentclientprotocol/claude-agent-acp). It \
                   gets $(b,COALESCE_SERVER), $(b,COALESCE_TOKEN) and $(b,COALESCE_PROJECT), so that its \
                   $(b,coalesce) commands act as you.")
+       and+ trust_profile_command =
+         Arg.(
+           value & flag
+           & info [ "trust-profile-command" ]
+               ~doc:
+                 "Run the command the principal's profile names for a local agent, instead of one given with \
+                  $(b,--exec) (csdm1w1t). A profile is written by the server's admins: with this option, they \
+                  decide what runs on this machine, as this user, and any later command they set runs at the \
+                  host's next restart (a supervisor restarting it included), with no one here looking.")
        and+ repo =
          Arg.(
            value
@@ -1374,7 +1383,9 @@ let agent_cmds =
        Eio.Switch.run @@ fun sw ->
        let client = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
        (* How the agent runs: its principal's profile, if it names one (SPEC
-          §9.2, Profiles), which then decides alone; otherwise the flags. *)
+          §9.2, Profiles), which then decides, but for what this machine
+          executes: a local agent's command is the operator's, its --exec
+          (csdm1w1t), unless --trust-profile-command; otherwise the flags. *)
        let profile =
          match (ok (C.whoami client)).profile with
          | Some name -> Some (ok (C.profile client name))
@@ -1383,10 +1394,12 @@ let agent_cmds =
        let sandboxes, exec, permissions, sandbox_spec =
          match profile with
          | Some (prof : Profile.t) ->
+             let local = prof.runtime = Profile.Local in
              let given =
                profile_decided
                @ (if sandboxes then [ "--sandboxes" ] else [])
-               @ (if exec <> None then [ "--exec" ] else [])
+               @ (if exec <> None && not local then [ "--exec" ] else [])
+               @ (if trust_profile_command && not local then [ "--trust-profile-command" ] else [])
                @ if permissions <> None then [ "--permissions" ] else []
              in
              if given <> [] then
@@ -1403,11 +1416,40 @@ let agent_cmds =
                  model = prof.model;
                }
              in
-             ( prof.runtime = Profile.Sandbox,
-               (if prof.runtime = Profile.Local then prof.command else None),
-               prof.permissions,
-               spec )
+             (* A local agent's command: the operator's. *)
+             let exec =
+               if not local then None
+               else
+                 match Coalesce_agent.Local_command.choose ~exec ~trust_profile:trust_profile_command ~profile_command:prof.command with
+                 | Both -> usage "give --exec or --trust-profile-command, not both"
+                 | Run { command; from_profile = false } -> Some command
+                 | Run { command = c; from_profile = true } ->
+                     (* Said, with the command, before it runs. *)
+                     eline
+                       [ lit "coalesce agent host: running the profile "; esc prof.name; lit "'s command (--trust-profile-command):" ];
+                     eline [ lit "  "; esc c ];
+                     Some c
+                 | No_command -> usage "the profile %s names no command for a local agent: give it with --exec" prof.name
+                 | Refused { suggestion } ->
+                     (* The profile's command is an admin's text: shown,
+                        escaped and on its own line, as a suggestion to
+                        review, never run. *)
+                     eline
+                       [
+                         lit "coalesce: the profile ";
+                         esc prof.name;
+                         lit " runs a local agent: give its command with --exec (what this machine runs is yours to say).";
+                       ];
+                     Option.iter
+                       (fun c ->
+                         eline [ lit "The profile suggests this command, written by the server's admins: review it before using it." ];
+                         eline [ lit "  "; esc c ])
+                       suggestion;
+                     raise (Exit_with 2)
+             in
+             (prof.runtime = Profile.Sandbox, exec, prof.permissions, spec)
          | None ->
+             if trust_profile_command then usage "--trust-profile-command: the principal has no profile";
              if (not sandboxes) && exec = None then usage "give the agent with --exec, or run sessions in --sandboxes";
              (sandboxes, exec, Option.value permissions ~default:`Auto, sandbox_options)
        in

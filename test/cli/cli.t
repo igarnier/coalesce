@@ -476,6 +476,26 @@ both commands' help.
   $ coalesce agent host --help=plain | grep -c 'a courtesy, not a boundary'
   1
 
+A local agent's command is its operator's (csdm1w1t): a profile's is a
+suggestion, shown escaped on its own line and never run, unless the host
+is started with --trust-profile-command.
+
+  $ coalesce profile set local-dev --runtime local --command "$(printf 'npx my-agent\033[2J')" > /dev/null
+  $ coalesce principal add dave --kind agent --name Dave --sponsor alice --profile local-dev > /dev/null
+  $ coalesce member set dave member
+  $ DAVE=$(coalesce token create --for dave)
+  $ run coalesce agent host --token $DAVE
+  coalesce: the profile local-dev runs a local agent: give its command with --exec (what this machine runs is yours to say).
+  The profile suggests this command, written by the server's admins: review it before using it.
+    npx my-agent⟨U+001B⟩[2J
+  [2]
+  $ run coalesce agent host --token $DAVE --exec true --trust-profile-command
+  coalesce: give --exec or --trust-profile-command, not both
+  [2]
+  $ run coalesce agent host --trust-profile-command
+  coalesce: --trust-profile-command: the principal has no profile
+  [2]
+
 Shutdown
 --------
 

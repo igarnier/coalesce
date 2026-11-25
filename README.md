@@ -150,3 +150,11 @@ TASK`, SPEC §10.4). What holds is the sandbox (its
 egress, its volumes). A local agent runs as the host's user, with nothing
 but these questions in its way: prefer `auto` in a sandbox to `ask` on a
 local host.
+
+What a local host runs is yours, not the server's: give the agent's command
+with `--exec`, even when the agent's profile names one (the host then shows
+the profile's as a suggestion, and refuses to start without `--exec`). A
+profile still decides the permissions and the model. `--trust-profile-command`
+runs the profile's command instead: only for a server whose admins you trust
+to choose what runs on your machine, since any command they set later runs
+at the host's next restart.

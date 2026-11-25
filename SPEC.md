@@ -867,8 +867,9 @@ like principals, and stored in the registry (§9.3).
 - **Fields:** `name` (1 to 40 lowercase letters, digits and dashes),
   `runtime` (`sandbox`, the default, or `local`), `agent` (the agent kind
   in a sandbox, default `claude`), `image` (the sandbox image; default the
-  control plane's), `command` (a local agent's ACP command, required with
-  `local`), `permissions` (`auto`, the default, `ask`, `allow` or `deny`,
+  control plane's), `command` (with `local`, required: the ACP command it
+  suggests to a local host's operator, which a host runs only when started
+  with `--trust-profile-command`, §10.4), `permissions` (`auto`, the default, `ask`, `allow` or `deny`,
   §10.4), `egress_allow` (hosts its sandboxes may reach besides the model
   API: `host[:port]` or `*.domain[:port]`), `open_egress` (accept
   sandboxes whose egress is not an allow-list; default false), `model`
@@ -1462,12 +1463,21 @@ instruction to work on it; questions and answers go through the board
 - **Transcript:** the agent's messages are kept as the task artifact
   `transcripts/<session>.md` (the last 256 KiB), updated after each turn.
 - **Profile:** when the host's principal names a profile (§9.2,
-  *Profiles*), the profile alone decides how the agent runs: runtime
-  (`sandbox` is `--sandboxes`, `local` runs its `command` as `--exec`),
-  agent kind, image, permission policy, extra egress hosts (the sandbox
-  spec's `egress.allow`) and open egress; giving `--sandboxes`, `--exec`,
-  `--agent`, `--image`, `--permissions` or `--allow-open-egress` too is a
-  usage error. The host keeps only where it runs (server, token, control
+  *Profiles*), the profile decides how the agent runs: runtime (`sandbox`
+  is `--sandboxes`), agent kind, image, permission policy, extra egress
+  hosts (the sandbox spec's `egress.allow`) and open egress; giving
+  `--sandboxes`, `--agent`, `--image`, `--permissions` or
+  `--allow-open-egress` too is a usage error, as is `--exec` with a sandbox
+  profile. **What a local host's machine executes is its operator's**
+  (csdm1w1t, Ilias's choice): with a `local` profile, the host runs the
+  command given with `--exec`, and the profile's `command` is only shown
+  (escaped, on its own line) as a suggestion to review, when `--exec` is
+  missing and the host refuses to start. `--trust-profile-command` runs the
+  profile's command instead, said at start with the command: a profile is
+  written by the server's admins, so with it they decide what runs on that
+  machine as that user, and any command they set later runs at the host's
+  next restart (a supervisor's included), with no one looking. A change of
+  a profile's command while the host runs is only logged. The host keeps only where it runs (server, token, control
   plane, credentials). The profile's `model`: new sandboxes start on it
   (the spec's `model`), and each session the host opens or reopens whose
   agent offers a model option (ACP Session Config Options, category

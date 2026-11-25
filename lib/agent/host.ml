@@ -715,8 +715,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                              (Option.value n.model ~default:"(the agent's default)"));
                       Sessions.iter t.sessions (fun s -> if s.link.alive then Runner.apply_model t.runner s)
                     end;
-                    if n.runtime <> o.runtime || n.command <> o.command then
+                    if n.runtime <> o.runtime then
                       log (Printf.sprintf "profile %s: its runtime changed: restart the host to apply it" name);
+                    (* A local command is the operator's (csdm1w1t): it
+                       changes nothing, unless the host trusts the
+                       profile's, and then at its next restart. *)
+                    if n.command <> o.command then
+                      log
+                        (Printf.sprintf
+                           "profile %s: its command changed: a host started with --trust-profile-command runs the new \
+                            one at its next restart; otherwise this host's --exec is unchanged"
+                           name);
                     if n.image <> o.image || n.agent <> o.agent || n.egress_allow <> o.egress_allow || n.open_egress <> o.open_egress
                     then begin
                       t.sandbox_spec <-

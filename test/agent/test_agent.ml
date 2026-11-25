@@ -719,6 +719,22 @@ let test_plan () =
     (fun (e, want) -> Alcotest.(check bool) ("confined " ^ e) want (CP.Egress.confined (CP.Egress.of_string e)))
     [ ("allowlist", true); ("open", false); ("Allowlist", false); ("", false); ("hosts", false) ]
 
+(* What a local host runs (csdm1w1t): the operator's --exec; the profile's
+   command only with --trust-profile-command; otherwise a suggestion, never
+   run. *)
+let test_local_command () =
+  let module L = Coalesce_agent.Local_command in
+  let choose ?exec ?(trust = false) ?profile () = L.choose ~exec ~trust_profile:trust ~profile_command:profile in
+  Alcotest.(check bool) "--exec: the operator's, not the profile's" true
+    (choose ~exec:"mine" ~profile:"theirs" () = L.Run { command = "mine"; from_profile = false });
+  Alcotest.(check bool) "--trust-profile-command: the profile's" true
+    (choose ~trust:true ~profile:"theirs" () = L.Run { command = "theirs"; from_profile = true });
+  Alcotest.(check bool) "neither: refused, the profile's shown as a suggestion" true
+    (choose ~profile:"theirs" () = L.Refused { suggestion = Some "theirs" });
+  Alcotest.(check bool) "neither, no suggestion" true (choose () = L.Refused { suggestion = None });
+  Alcotest.(check bool) "both: refused" true (choose ~exec:"mine" ~trust:true ~profile:"theirs" () = L.Both);
+  Alcotest.(check bool) "trusting a profile with no command" true (choose ~trust:true () = L.No_command)
+
 (* The host's own fields by type (rgt4g15b, Host_fields): each value
    written is read back the same; a value it does not know (a hand edit)
    reads as absent; a head is hex of 12 digits or more, so "none" and
@@ -3991,6 +4007,7 @@ let () =
           Alcotest.test_case "plan" `Quick test_plan;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
+          Alcotest.test_case "a local host's command" `Quick test_local_command;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "volumes, listed" `Quick test_volumes;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
