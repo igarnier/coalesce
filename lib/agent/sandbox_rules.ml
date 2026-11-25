@@ -133,7 +133,12 @@ let pp_action ppf = function
    outside control, or a resume in progress: never broken, experiments-01)
    and a state the host does not know. Left alone means: present (no
    second sandbox for its task), never recreated nor suspended, removed
-   only when its task is absent; the reconciler says it once. *)
+   only when its task is absent; the reconciler says it once. The one
+   place a left-alone sandbox is acted on: when the principal is cut off
+   from the project, it is suspended with the rest (Sandbox, the cut-off
+   path). [Gone] (a kept volume's record) never reaches the plan, whose
+   records come from the control plane's listing of sandboxes; were it to,
+   Stopped is its reading: no sandbox there, one made on its volumes. *)
 let condition r =
   match r.state with
   | State.Creating | Running -> `Live

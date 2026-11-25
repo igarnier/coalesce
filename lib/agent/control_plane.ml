@@ -26,7 +26,11 @@ type problem = { pkey : string; pkind : string; message : string }
    Podman gives no state), or a later state: [Unknown], which the host
    leaves alone. Paused without [suspended] is never "broken": paused
    outside control (podman pause), or a resume in progress (control clears
-   [suspended], then unpauses). [Gone] is ours: a kept volume's sandbox. *)
+   [suspended], then unpauses). [Gone] is ours, never sent by control:
+   the record made from a kept volume with no sandbox behind it
+   ([record_of_volume]); so of_string never gives it, and "gone" from
+   control would be [Unknown "gone"] (to_string and of_string do not
+   round-trip on it, on purpose). *)
 module State = struct
   type t = Creating | Running | Paused | Exited | Deleting | Gone | Unknown of string
 

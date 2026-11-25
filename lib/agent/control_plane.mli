@@ -14,8 +14,10 @@ open Coalesce_core
     764a499): creating, running, paused, exited, deleting; anything else
     passes through ([Unknown]: Podman's "unknown", or a later state), which
     the host leaves alone. Paused without [suspended] is never broken:
-    paused outside control, or a resume in progress. [Gone] is ours: a kept
-    volume's sandbox ({!record_of_volume}). *)
+    paused outside control, or a resume in progress. [Gone] is ours, never
+    sent by control: a kept volume's record, with no sandbox behind it
+    ({!record_of_volume}); [of_string] never gives it ("gone" from control
+    would be [Unknown "gone"]). *)
 module State : sig
   type t = Creating | Running | Paused | Exited | Deleting | Gone | Unknown of string
 
