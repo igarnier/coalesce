@@ -1473,6 +1473,30 @@ let test_host_fields_rule () =
   expect_api ~reason:"host_fields" 403 (made (Task.String_map.singleton "host.sandbox" "running"));
   ignore (ok (made (Task.String_map.singleton "notes" "plain")))
 
+(* One notion of membership (4j87x21y): a server admin who has not joined a
+   project may still administer it, but takes no part in it: not asked, not
+   a reviewer; joining makes him one. *)
+let test_membership () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  ignore (ok (C.create_project admin ~id:"other" ~name:"Other"));
+  let carol = h "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ~display_name:"Carol" ()));
+  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
+  let carol_c = client ~sw ~server carol_token in
+  ignore (ok (C.set_member admin "other" carol V1.Role.Admin));
+  ignore (ok (C.remove_member admin "other" ilias));
+  let t = ok (C.create_task carol_c "other" (Op.create ~id:(Id.of_string_exn "aaaaaaaa") ~title:"T" ~description:"d" ())) in
+  let t = (Option.get t.task).task.id in
+  (* Not a member: not someone to ask, nor a reviewer; still its
+     administrator. *)
+  expect_api 400 (C.post carol_c "other" (Entry.Task t) Question "@ilias is it right?");
+  expect_api 400 (C.set_reviewers admin "other" [ ilias ]);
+  ignore (ok (C.set_reviewers admin "other" [ carol ]));
+  (* Joined: asked. *)
+  ignore (ok (C.set_member admin "other" ilias V1.Role.Member));
+  ignore (ok (C.post carol_c "other" (Entry.Task t) Question "@ilias is it right?"))
+
 (* An agent's rights through the API (qcx8sb59): 403 not_yours on another's
    task, artifacts included (on the project, allowed); its own, and a
    person's, as before; an agent that is a project admin, bound too. *)
@@ -2227,6 +2251,7 @@ let () =
           Alcotest.test_case "the allowed hosts" `Quick test_allowed_hosts;
           Alcotest.test_case "the host's fields, its host's only" `Quick test_host_fields_rule;
           Alcotest.test_case "an agent's rights, through the API" `Quick test_rights_api;
+          Alcotest.test_case "one notion of membership" `Quick test_membership;
           Alcotest.test_case "password change" `Quick test_password_change;
           Alcotest.test_case "sessions survive a restart" `Quick test_session_restart;
           Alcotest.test_case "failed login limit" `Quick test_login_rate_limit;

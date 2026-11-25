@@ -180,11 +180,17 @@ let add_project r (p : project) =
   r.projects <- r.projects @ [ p ];
   save r
 
-(** The caller's role in a project. Server admins are admins everywhere. *)
+(** The caller's role in a project, for access and administration only (what
+    it may read, write, administer): server admins are admins everywhere.
+    Taking part (owning, watching, reviewing, being asked, being notified)
+    is {!is_member}, explicit membership (4j87x21y). *)
 let role _r (principal : Principal.t) (p : project) =
   if principal.server_admin then Some Role.Admin else Handle.Map.find_opt principal.handle p.members
 
-(** Members (role at least [Member]) may own and watch tasks (§1.3). *)
+(** Taking part in a project (§1.3; 4j87x21y): an explicit membership at
+    role [Member] or [Admin], not disabled. The one definition for owning,
+    watching, reviewing, answering questions and being notified; a server
+    admin who has not joined the project is not a member. *)
 let is_member r (p : project) h =
   match Handle.Map.find_opt h r.principals with
   | Some { disabled = false; _ } -> (
@@ -205,14 +211,7 @@ let sponsor r h =
    viewer, a disabled principal, or a handle that is nobody. *)
 let can_answer r pid h =
   match List.find_opt (fun (p : project) -> p.id = pid) r.projects with
-  | Some p -> (
-      (* Server admins too: they act as admins of every project. *)
-      match Handle.Map.find_opt h r.principals with
-      | Some ({ disabled = false; _ } as principal) -> (
-          match role r principal p with
-          | Some role -> V1.Role.at_least role ~required:V1.Role.Member
-          | None -> false)
-      | _ -> false)
+  | Some p -> is_member r p h
   | None -> false
 
 (* Whom an agent's questions go to by default in project [pid] (SPEC

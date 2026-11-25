@@ -78,10 +78,8 @@ let handle t (req : request) caller pid rest =
                        | Ok h -> (
                            match Handle.Map.find_opt h t.registry.principals with
                            | None -> fail (Api_error.bad_request ~field:"reviewers" ("no such principal " ^ s))
-                           | Some pr -> (
-                               match Registry.role t.registry pr p with
-                               | Some (Role.Member | Role.Admin) -> h
-                               | _ -> fail (Api_error.bad_request ~field:"reviewers" (s ^ " is not a member of the project")))))
+                           | Some _ when Registry.is_member t.registry p h -> h
+                           | Some _ -> fail (Api_error.bad_request ~field:"reviewers" (s ^ " is not a member of the project"))))
                    | _ -> fail (Api_error.bad_request ~field:"reviewers" "handles expected"))
                  l)
         | Some _ -> fail (Api_error.bad_request ~field:"reviewers" "a list of handles")

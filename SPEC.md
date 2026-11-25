@@ -106,6 +106,15 @@ Principals belong to the server, not to a project. A principal has:
   - `member`: every task, entry and artifact operation (§4).
   - `admin`: member rights, plus managing project membership, project configuration, and `revert` (§8.5).
 - A **server admin** flag allows managing principals and projects.
+- **Membership is explicit, for taking part** (4j87x21y). A project's
+  *members* are the principals it lists at role `member` or `admin`, not
+  disabled. Only they own, watch or review its tasks, are asked its
+  questions, and are notified of it. A server admin not listed may still
+  read, write and administer the project (its members, its settings), with
+  an admin's access, but takes no part in it: nobody can ask him a question
+  there, nor make him a reviewer, and he is not notified. To take part, he
+  adds himself as a member. The one definition is `Registry.is_member`;
+  the role decides access and administration only.
 - Every principal named in a task (`owner`, `watchers`, `reviewers`) must be a member or admin of the project when the write happens.
 - **Leaving** (bsterhc5). When a principal H may no longer work on a project
   (removed from it, made a viewer, or disabled), the same request cleans
