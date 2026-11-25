@@ -875,12 +875,17 @@ let task_edit =
      run @@ fun () ->
      (* The agent host's fields are its own (SPEC §10.4): said here, rather
         than a patch the server refuses; repaired only with --as-host. *)
+     let keys = List.map (fun s -> fst (parse_kv s)) set @ unset in
      if not as_host then
        List.iter
          (fun k ->
            if Task.Host.is_key k then
              usage "%s: host. fields are the agent host's state (to repair one, with the agent's token: --as-host)" k)
-         (List.map (fun s -> fst (parse_kv s)) set @ unset);
+         keys
+     (* The mark only on what it is for (67tkx5t5): a repair of the host's
+        own fields, nothing else. *)
+     else if not (List.exists Task.Host.is_key keys) then
+       usage "--as-host is only to repair the host's own fields: set or unset a host. key with it";
      let patch =
        {
          Op.title;

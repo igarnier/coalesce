@@ -517,6 +517,13 @@ its host; from a human, the server refuses the mark.
   coalesce: X-Coalesce-Via: host: only an agent principal has a host
   [2]
 
+The mark only on what it is for (67tkx5t5): --as-host without a host. key
+is refused before any request.
+
+  $ run coalesce task edit $D --set notes=x --token $DAVE --as-host
+  coalesce: --as-host is only to repair the host's own fields: set or unset a host. key with it
+  [2]
+
 Shutdown
 --------
 
