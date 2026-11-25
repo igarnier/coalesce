@@ -112,14 +112,14 @@ let callback ~clock ?keepalive ?(allowed_hosts = []) app ((conn_sw, _), _) (req 
     it is opened, which upgrades older stores and follows the executable if
     it moves. Web sessions last [session_ttl] seconds; [secure_cookies] marks
     their cookie [Secure] even without [X-Forwarded-Proto: https]. *)
-let make_app ?session_ttl ?secure_cookies env dd ~hook_exe =
+let make_app ?session_ttl ?secure_cookies ?write_limits env dd ~hook_exe =
   let registry =
     match Registry.load dd with
     | Some r -> r
     | None -> failwith (dd.Datadir.root ^ " is not initialized; run: coalesce admin init")
   in
   let mgr = Eio.Stdenv.process_mgr env and clock = Eio.Stdenv.clock env in
-  App.create ?session_ttl ?secure_cookies ~dd ~registry
+  App.create ?session_ttl ?secure_cookies ?write_limits ~dd ~registry
     ~init_store:(fun ~principals ~git_dir project ~actor -> Store.init ~hook_exe ~principals mgr ~git_dir ~branch:"coalesce" project ~actor)
     ~open_store:(fun ~principals ~git_dir ~branch ->
       let git = Git.v mgr ~git_dir in
@@ -156,16 +156,18 @@ let listen env ~sw ~host ~port =
   let addr = `Tcp (Eio_unix.Net.Ipaddr.of_unix ip, port) in
   Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env) addr
 
-let run ?secure_cookies ?allowed_hosts env ~data ~host ~port =
+let run ?secure_cookies ?allowed_hosts ?(limits = Write_limits.default) env ~data ~host ~port =
   let dd = Datadir.v data in
   Datadir.lock dd;
   (* The hooks run this very executable (an absolute path on Linux). *)
-  let app = make_app ?secure_cookies env dd ~hook_exe:Sys.executable_name in
+  let app = make_app ?secure_cookies ~write_limits:(Write_limits.create limits) env dd ~hook_exe:Sys.executable_name in
   Eio.Switch.run @@ fun sw ->
   let socket = listen env ~sw ~host ~port in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> port in
   log "serving %s on http://%s:%d (API %s)%s" data host port V1.prefix
     (match allowed_hosts with Some (_ :: _ as l) -> ", reached only as " ^ String.concat ", " l | _ -> "");
+  log "an agent principal writes at most %d times a minute, creates %d tasks and %d bytes of artifacts an hour (drpj9vnv)"
+    limits.writes_per_minute limits.tasks_per_hour limits.artifact_bytes_per_hour;
   serve ?allowed_hosts env ~sw app socket
 
 (** Create a data directory with its first principal, a server admin, and

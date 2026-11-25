@@ -20,8 +20,24 @@ let find_session = Caller.find_session
 let check_page_token = Caller.check_page_token
 let authenticate = Caller.authenticate
 
+(* An agent's write, charged against its principal's limits (drpj9vnv):
+   past one, 429 rate_limited with Retry-After. People are not limited. *)
+let charge t (caller : Caller.t) ?writes ?tasks ?bytes () =
+  if Caller.kind caller = Principal.Agent then
+    match Write_limits.charge t.write_limits (Caller.handle caller) ?writes ?tasks ?bytes () with
+    | Ok () -> ()
+    | Error (Rate.Wait { what; limit; per; seconds }) ->
+        fail
+          (Api_error.make 429 "rate_limited"
+             ~details:[ ("retry_after", J.int (int_of_float seconds)) ]
+             (Printf.sprintf "rate limited: an agent writes at most %d %s %s; retry in %.0f s" limit what per seconds))
+    | Error (Rate.Over { what; limit; per }) ->
+        fail (Api_error.make 413 "too_large" (Printf.sprintf "more than an agent's limit in one write: at most %d %s %s" limit what per))
+
 (* A project as [caller] sees it: absent outside a restricted token's
-   projects, at the role it has there (capped). *)
+   projects, at the role it has there (capped). A write's access (member
+   or admin) is where every write to a project passes: an agent's is
+   charged there, once (drpj9vnv). *)
 let project_for t (caller : Caller.t) pid ~required =
   match Registry.find_project t.registry pid with
   | None -> fail (Api_error.not_found ~what:Project ("no such project " ^ pid))
@@ -30,6 +46,7 @@ let project_for t (caller : Caller.t) pid ~required =
       | None -> fail (Api_error.not_found ~what:Project ("no such project " ^ pid))
       | Some role when not (Role.at_least role ~required) -> fail (Api_error.forbidden (Role.to_string required))
       | Some role ->
+          if Role.at_least required ~required:Role.Member then charge t caller ~writes:1 ();
           let store =
             match Stores.find t.stores pid with Some s -> s | None -> fail (Api_error.not_found ~what:Project ("no such project " ^ pid))
           in

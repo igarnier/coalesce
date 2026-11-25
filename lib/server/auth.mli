@@ -26,9 +26,17 @@ val authenticate : Server_state.t -> Api_http.request -> Caller.t
 (** The project [pid] for [caller] at least at [required], its role and
     its store, synced with what was pushed (Publish): 404 when it does not
     exist, the caller is not in it, or a restricted token is not for it;
-    403 when the role (capped) is too low. *)
+    403 when the role (capped) is too low. At a write's access (member or
+    admin), an agent's request is charged one write ({!charge}): every
+    write to a project passes here (drpj9vnv). *)
 val project_for :
   Server_state.t -> Caller.t -> string -> required:Role.t -> Registry.project * Role.t * Store.t
+
+(** An agent caller's write, against its principal's limits, server-wide
+    (drpj9vnv): past one, 429 [rate_limited] with [details.retry_after]
+    (and Retry-After); more than a limit in one write, 413. A person's
+    passes. *)
+val charge : Server_state.t -> Caller.t -> ?writes:int -> ?tasks:int -> ?bytes:int -> unit -> unit
 
 val require_server_admin : Caller.t -> unit
 val require_self_or_admin : Caller.t -> Handle.t -> unit

@@ -415,6 +415,7 @@ let handle_log t (req : request) caller pid prefix tail =
   | (`PUT | `DELETE), "artifacts" :: (_ :: _ as path) ->
       let p, _, store = write () in
       let target = log_target store pid prefix in
+      if req.meth = `PUT then Auth.charge t caller ~bytes:(String.length req.body) ();
       revision_response t p
         (let kind = Caller.actor_kind req caller in
          if req.meth = `PUT then Store.put_artifact ~kind store ~actor:(Caller.handle caller) target (fresh_path path) req.body
@@ -460,6 +461,7 @@ let handle t (req : request) caller pid rest =
         | Some _ when role = Role.Admin || (Caller.server_admin caller) -> c
         | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
       in
+      Auth.charge t caller ~tasks:1 ();
       write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create c))
   | `GET, [ "tasks"; id ] ->
       let _, _, store = read () in

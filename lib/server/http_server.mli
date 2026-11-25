@@ -11,6 +11,7 @@ val max_body : int
 val make_app :
   ?session_ttl:float ->
   ?secure_cookies:bool ->
+  ?write_limits:Write_limits.t ->
   < clock : [> float Eio.Time.clock_ty ] Eio.Time.clock ; process_mgr : [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Process.mgr ; .. > ->
   Datadir.t ->
   hook_exe:string ->
@@ -44,6 +45,7 @@ val listen :
 val run :
   ?secure_cookies:bool ->
   ?allowed_hosts:string list ->
+  ?limits:Write_limits.config ->
   < clock : [> float Eio.Time.clock_ty ] Eio.Time.clock
   ; net : [> [> `Generic ] Eio.Net.ty ] Eio.Net.t
   ; process_mgr : [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Process.mgr

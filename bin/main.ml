@@ -1702,8 +1702,26 @@ let serve =
                 repeatable): any other gets $(b,421). Off by default. For a server on loopback reached without a \
                 proxy, e.g. $(b,--allowed-host coalesce.localhost --allowed-host localhost): the guard against DNS \
                 rebinding, and the board opened only by its own name.")
+     and+ writes_per_minute =
+       Arg.(
+         value
+         & opt int Coalesce_server.Write_limits.default.writes_per_minute
+         & info [ "agent-writes-per-minute" ] ~docv:"N"
+             ~doc:"The writes an agent principal may make a minute, all its projects together (drpj9vnv); past it, 429 with Retry-After. People are not limited.")
+     and+ tasks_per_hour =
+       Arg.(
+         value
+         & opt int Coalesce_server.Write_limits.default.tasks_per_hour
+         & info [ "agent-tasks-per-hour" ] ~docv:"N" ~doc:"The tasks an agent principal may create an hour.")
+     and+ artifact_bytes_per_hour =
+       Arg.(
+         value
+         & opt int Coalesce_server.Write_limits.default.artifact_bytes_per_hour
+         & info [ "agent-artifact-bytes-per-hour" ] ~docv:"BYTES" ~doc:"The bytes of artifacts an agent principal may write an hour.")
      in
      run @@ fun () ->
+     let limits = { Coalesce_server.Write_limits.writes_per_minute; tasks_per_hour; artifact_bytes_per_hour } in
+     if writes_per_minute < 1 || tasks_per_hour < 1 || artifact_bytes_per_hour < 1 then usage "the agents' limits must be at least 1";
      let host, port =
        match String.rindex_opt listen ':' with
        | Some i -> (
@@ -1713,7 +1731,7 @@ let serve =
              | None -> usage "invalid port in %s" listen ))
        | None -> usage "expected HOST:PORT"
      in
-     try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies ~allowed_hosts env ~data ~host ~port)
+     try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies ~allowed_hosts ~limits env ~data ~host ~port)
      with Coalesce_server.Datadir.Locked m -> die 1 "%s" m
 
 let admin_cmds =

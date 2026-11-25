@@ -15,6 +15,7 @@ val server_version : string
 val create :
   ?session_ttl:float ->
   ?secure_cookies:bool ->
+  ?write_limits:Write_limits.t ->
   dd:Datadir.t ->
   registry:Registry.t ->
   init_store:(principals:Store.principals -> git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t) ->

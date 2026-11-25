@@ -47,7 +47,7 @@ let app_ref = ref None
 
 (* Run [f] with a fresh data directory, a server on an ephemeral port, and a
    client for its admin. [f] gets the server's base URL and admin token. *)
-let with_server ?data ?allowed_hosts f =
+let with_server ?data ?allowed_hosts ?write_limits f =
   let env = env () in
   let data, cleanup =
     match data with
@@ -62,7 +62,7 @@ let with_server ?data ?allowed_hosts f =
   Eio.Switch.run @@ fun sw ->
   let dd = Datadir.v data in
   Datadir.lock dd;
-  let app = Http_server.make_app env dd ~hook_exe:(coalesce_exe ()) in
+  let app = Http_server.make_app ?write_limits env dd ~hook_exe:(coalesce_exe ()) in
   app_ref := Some app;
   let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
@@ -1473,6 +1473,39 @@ let test_host_fields_rule () =
   expect_api ~reason:"host_fields" 403 (made (Task.String_map.singleton "host.sandbox" "running"));
   ignore (ok (made (Task.String_map.singleton "notes" "plain")))
 
+(* An agent principal's writes, limited at the server (drpj9vnv): past a
+   bucket, 429 rate_limited until it refills; tasks created and artifact
+   bytes have their own; more than a limit in one write, 413; a person is
+   not limited. A test clock drives the refill. *)
+let test_write_limits () =
+  let clock = ref 1000. in
+  let limits = Write_limits.create ~now:(fun () -> !clock) { writes_per_minute = 3; tasks_per_hour = 2; artifact_bytes_per_hour = 100 } in
+  with_server ~write_limits:limits @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let mine = create admin "Bob's" ~owner:bob in
+  let rename s = { Op.empty_patch with title = Some s } in
+  for i = 1 to 3 do ignore (ok (C.edit_task bob_c "demo" mine (rename (Printf.sprintf "R%d" i)))) done;
+  expect_api 429 (C.edit_task bob_c "demo" mine (rename "R4"));
+  (* A person: not limited. *)
+  for i = 1 to 5 do ignore (ok (C.edit_task admin "demo" mine (rename (Printf.sprintf "H%d" i)))) done;
+  (* Refilled: one write every 20 s at 3 a minute. *)
+  clock := !clock +. 20.;
+  ignore (ok (C.edit_task bob_c "demo" mine (rename "R5")));
+  (* Tasks created, their own bucket (each also a write). *)
+  clock := !clock +. 120.;
+  let made n = C.create_task bob_c "demo" (Op.create ~id:(Id.of_string_exn "00000000") ~title:n ~description:"d" ()) in
+  ignore (ok (made "T1"));
+  ignore (ok (made "T2"));
+  expect_api 429 (made "T3");
+  (* Artifact bytes: 60 then 60 past 100; more than 100 at once, 413. *)
+  clock := !clock +. 120.;
+  ignore (ok (C.put_artifact bob_c "demo" (Entry.Task mine) "a.md" (String.make 60 'x')));
+  expect_api 429 (C.put_artifact bob_c "demo" (Entry.Task mine) "b.md" (String.make 60 'x'));
+  clock := !clock +. 3600.;
+  expect_api 413 (C.put_artifact bob_c "demo" (Entry.Task mine) "c.md" (String.make 200 'x'));
+  (* Reads are not charged. *)
+  for _ = 1 to 10 do ignore (ok (C.task bob_c "demo" mine)) done
+
 (* One notion of membership (4j87x21y): a server admin who has not joined a
    project may still administer it, but takes no part in it: not asked, not
    a reviewer; joining makes him one. *)
@@ -2252,6 +2285,7 @@ let () =
           Alcotest.test_case "the host's fields, its host's only" `Quick test_host_fields_rule;
           Alcotest.test_case "an agent's rights, through the API" `Quick test_rights_api;
           Alcotest.test_case "one notion of membership" `Quick test_membership;
+          Alcotest.test_case "an agent's writes, limited at the server" `Quick test_write_limits;
           Alcotest.test_case "password change" `Quick test_password_change;
           Alcotest.test_case "sessions survive a restart" `Quick test_session_restart;
           Alcotest.test_case "failed login limit" `Quick test_login_rate_limit;
