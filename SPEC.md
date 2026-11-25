@@ -1846,7 +1846,11 @@ The transport by which the agent host drives the agent of a sandbox
 created in relay mode (`"mode": "relay"` in its spec): ACP's JSON-RPC
 messages over the control plane's WebSocket
 `GET /v1/sandboxes/<id>/attach?epoch=N[&after=S&channel=C]` (bearer
-token), one frame per text message.
+token), one frame per text message. A frame that breaks RFC 6455 (an RSV
+bit, a masked frame from the relay, a control frame over 125 bytes or
+fragmented, a continuation out of place, a reserved opcode or close code)
+ends the connection with a close 1002, a message over its bound (Bounds above)
+with 1009, and the attach reconnects as after any drop (va1c7n15).
 The control plane's URL is `http` or `https` (TLS, the certificate
 checked against the system's CA certificates and the host's name; a host
 that is not a name is refused): for its API and for Attach alike. No

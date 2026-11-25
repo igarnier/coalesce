@@ -7,7 +7,8 @@
     what it sends), one writer at a time, whether its close was sent
     (after it, {!send_text} raises {!Closed}), and the size a message may
     reach: past [max_message] bytes, the connection is given up
-    (hyvyfy85). *)
+    (hyvyfy85). A frame that breaks RFC 6455 ends it (va1c7n15); a Text
+    message's UTF-8 is not checked (its reader parses it as JSON). *)
 
 (** The handshake's accept key for a client's key (RFC 6455 §4.2.2). *)
 val accept_key : string -> string
@@ -24,7 +25,9 @@ val default_max_message : int
 
 (** Open a WebSocket on [flow] (a connection to [host]) for [resource],
     with [headers] on the upgrade request. [Error (status, body)] when the
-    server answers without upgrading. *)
+    server answers without upgrading, or with a 101 lacking
+    [Upgrade: websocket], [Connection: Upgrade] or the right
+    [Sec-WebSocket-Accept] (502). *)
 val connect :
   ?max_message:int ->
   [> `Flow | `R | `W ] Eio.Resource.t ->
@@ -35,9 +38,11 @@ val connect :
 
 val send_text : t -> string -> unit
 
-(** The next message, answering pings on the way. [Error code] once the
-    connection is closed (the peer's close code, if it sent one), or a
-    message is too large. *)
+(** The next message, answering pings on the way (between a message's
+    fragments too). [Error code] once the connection is closed: [Some]
+    the peer's close code, when it closed with a valid one; [None]
+    otherwise, including when a frame broke RFC 6455 (closed then with
+    1002) or a message passed [max_message] (1009) (va1c7n15). *)
 val receive : t -> (message, int option) result
 
 (** Send a close frame (once; [code] default 1000). *)

@@ -4057,6 +4057,122 @@ let test_websocket_limits () =
       | Ok (W.Binary _) -> Alcotest.fail "binary"
       | Error _ -> Alcotest.fail "ended")
 
+(* A WebSocket server that breaks RFC 6455 (va1c7n15): each violation ends
+   receive, and the client closes with the code it calls for; a 101
+   without its Upgrade and Connection headers is refused. *)
+let test_websocket_protocol () =
+  let module W = Coalesce_agent.Websocket in
+  Eio.Switch.run @@ fun sw ->
+  let env = env () in
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let mask_with k s = String.mapi (fun i c -> Char.chr (Char.code c lxor Char.code k.[i land 3])) s in
+  (* A frame as a misbehaving server writes it. *)
+  let frame ?(rsv = 0) ?(fin = true) ?mask opcode payload =
+    let b = Buffer.create 16 in
+    Buffer.add_char b (Char.chr ((if fin then 0x80 else 0) lor rsv lor opcode));
+    let m = if mask = None then 0 else 0x80 and len = String.length payload in
+    if len < 126 then Buffer.add_char b (Char.chr (m lor len))
+    else (
+      Buffer.add_char b (Char.chr (m lor 126));
+      Buffer.add_uint16_be b len);
+    (match mask with
+    | Some k ->
+        Buffer.add_string b k;
+        Buffer.add_string b (mask_with k payload)
+    | None -> Buffer.add_string b payload);
+    Buffer.contents b
+  in
+  (* A server that answers the upgrade with a 101 carrying [response]'s
+     header lines, sends [bytes], then gives the client's next frame
+     (opcode, payload unmasked); [None] if it sends none. *)
+  let serve ?max_message ?(response = "Upgrade: websocket\r\nConnection: Upgrade\r\n") bytes =
+    let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    let got, got_r = Eio.Promise.create () in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        let flow, _ = Eio.Net.accept ~sw socket in
+        let r = Eio.Buf_read.of_flow flow ~max_size:65536 in
+        let rec key k =
+          match Eio.Buf_read.line r with
+          | "" -> k
+          | l -> (
+              match String.index_opt l ':' with
+              | Some i when String.lowercase_ascii (String.sub l 0 i) = "sec-websocket-key" ->
+                  key (Some (String.trim (String.sub l (i + 1) (String.length l - i - 1))))
+              | _ -> key k)
+        in
+        let k = Option.get (key None) in
+        Eio.Flow.copy_string
+          (Printf.sprintf "HTTP/1.1 101 Switching Protocols\r\n%sSec-WebSocket-Accept: %s\r\n\r\n" response (W.accept_key k))
+          flow;
+        Eio.Flow.copy_string bytes flow;
+        let next =
+          try
+            let b0 = Char.code (Eio.Buf_read.any_char r) and b1 = Char.code (Eio.Buf_read.any_char r) in
+            let len = match b1 land 0x7f with 126 -> Eio.Buf_read.BE.uint16 r | n -> n in
+            let k = Eio.Buf_read.take 4 r in
+            Some (b0 land 0x0f, mask_with k (Eio.Buf_read.take len r))
+          with _ -> None
+        in
+        Eio.Promise.resolve got_r next;
+        Eio.Fiber.await_cancel ());
+    let flow = Eio.Net.connect ~sw net (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+    (W.connect ?max_message flow ~host:"x" ~resource:"/" ~headers:[], got)
+  in
+  let next_frame got = Eio.Time.with_timeout_exn clock 5. (fun () -> Eio.Promise.await got) in
+  let violation ?max_message name bytes code =
+    match serve ?max_message bytes with
+    | Error (s, b), _ -> Alcotest.failf "%s: refused, %d %s" name s b
+    | Ok ws, got -> (
+        (match Eio.Time.with_timeout_exn clock 5. (fun () -> W.receive ws) with
+        | Error None -> ()
+        | Error (Some c) -> Alcotest.failf "%s: ended as by the peer's %d" name c
+        | Ok _ -> Alcotest.failf "%s: a message" name);
+        match next_frame got with
+        | Some (8, p) when String.length p = 2 -> Alcotest.(check int) (name ^ ": the client's close code") code (String.get_uint16_be p 0)
+        | Some (op, _) -> Alcotest.failf "%s: the client sent opcode %d, not a close with a code" name op
+        | None -> Alcotest.failf "%s: the client sent nothing" name)
+  in
+  violation "an RSV bit" (frame ~rsv:0x40 1 "x") 1002;
+  violation "a masked frame from the server" (frame ~mask:"abcd" 1 "x") 1002;
+  violation "a control frame over 125 bytes" (frame 9 (String.make 126 'p')) 1002;
+  violation "a fragmented control frame" (frame ~fin:false 9 "p") 1002;
+  violation "a continuation with no message" (frame 0 "x") 1002;
+  violation "a new message inside a fragmented one" (frame ~fin:false 1 "a" ^ frame 1 "b") 1002;
+  violation "a reserved opcode" (frame 3 "x") 1002;
+  violation "a 64-bit length's top bit" "\x81\x7f\x80\x00\x00\x00\x00\x00\x00\x01" 1002;
+  violation "a close of 1 byte" (frame 8 "\x03") 1002;
+  violation "a close code no peer sends (1005)" (frame 8 "\x03\xed") 1002;
+  violation ~max_message:100 "a frame past max_message" (frame 1 (String.make 200 'x')) 1009;
+  violation ~max_message:100 "a message past max_message" (frame ~fin:false 1 (String.make 60 'x') ^ frame 0 (String.make 60 'x')) 1009;
+  (* Still allowed: a ping between two fragments, answered, the message
+     assembled; a valid close, passed on and echoed. *)
+  (match serve (frame ~fin:false 1 "ab" ^ frame 9 "pi" ^ frame 0 "cd") with
+  | Error (s, _), _ -> Alcotest.failf "refused: %d" s
+  | Ok ws, got ->
+      (match Eio.Time.with_timeout_exn clock 5. (fun () -> W.receive ws) with
+      | Ok (W.Text s) -> Alcotest.(check string) "fragments around a ping, assembled" "abcd" s
+      | _ -> Alcotest.fail "fragments around a ping: not a text message");
+      Alcotest.(check (option (pair int string))) "the ping answered" (Some (0xA, "pi")) (next_frame got));
+  (match serve (frame 8 "\x03\xe8") with
+  | Error (s, _), _ -> Alcotest.failf "refused: %d" s
+  | Ok ws, got ->
+      Alcotest.(check (option (option int))) "a valid close, passed on" (Some (Some 1000))
+        (match Eio.Time.with_timeout_exn clock 5. (fun () -> W.receive ws) with Error c -> Some c | Ok _ -> None);
+      Alcotest.(check (option (pair int string))) "and echoed" (Some (8, "\x03\xe8")) (next_frame got));
+  (* The handshake. *)
+  let refused name response header =
+    match serve ~response "" with
+    | Error (502, b), _ -> Alcotest.(check bool) (name ^ ": names " ^ header) true (contains b header)
+    | Error (s, b), _ -> Alcotest.failf "%s: %d %s" name s b
+    | Ok _, _ -> Alcotest.failf "%s: upgraded" name
+  in
+  refused "a 101 without Upgrade" "Connection: Upgrade\r\n" "Upgrade: websocket";
+  refused "a 101 whose Connection is keep-alive" "Upgrade: websocket\r\nConnection: keep-alive\r\n" "Connection: Upgrade";
+  match serve ~response:"upgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\n" "" with
+  | Ok _, _ -> ()
+  | Error (s, b), _ -> Alcotest.failf "tokens without case, in a list: refused, %d %s" s b
+
 (* WebSocket's handshake against RFC 6455's own example (§1.3). *)
 let test_websocket_known_answer () =
   Alcotest.(check string) "the accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
@@ -4445,7 +4561,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
