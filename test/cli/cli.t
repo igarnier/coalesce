@@ -496,6 +496,21 @@ is started with --trust-profile-command.
   coalesce: --trust-profile-command: the principal has no profile
   [2]
 
+An agent's host. fields are its host's (vsvf20m2): a plain edit is refused
+here, with how to repair one; --as-host, with the agent's token, writes as
+its host; from a human, the server refuses the mark.
+
+  $ D=$(coalesce task new -t "Dave's" --description x --owner dave | cut -d' ' -f1)
+  $ run coalesce task edit $D --set host.export=0123456789abcdef --token $DAVE
+  coalesce: host.export: host. fields are the agent host's state (to repair one, with the agent's token: --as-host)
+  [2]
+  $ run coalesce task edit $D --set host.export=0123456789abcdef --token $DAVE --as-host > /dev/null
+  $ coalesce task show $D --token $DAVE --json | grep -o '"export": *"[^"]*"'
+  "export": "0123456789abcdef"
+  $ run coalesce task edit $D --unset host.export --as-host
+  coalesce: X-Coalesce-Via: host: only an agent principal has a host
+  [2]
+
 Shutdown
 --------
 

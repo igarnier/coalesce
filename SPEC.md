@@ -679,7 +679,11 @@ validated like any other write. This is the only way to un-cancel a task.
   a `host` object of their own (§10.4). They are read there, keys without
   the `host.` prefix, and written by the task's owner as ordinary fields
   with the prefix (`PATCH …/tasks/{id} {"fields": {"host.pr": "…"}}`,
-  `null` to remove one); an agent's, only with its host's mark (§5.1). A client that
+  `null` to remove one); an agent's, only with its host's mark (§5.1). By
+  hand, to repair one (a person holding the agent's token, e.g. one its
+  sponsor makes): `coalesce task edit TASK --unset host.export --as-host`
+  (Ilias's choice, vsvf20m2); without `--as-host`, the CLI refuses the
+  write, saying how. A client that
   sends back the `fields` it read leaves them untouched.
 - **Clients must ignore unknown response fields** and handle unknown values
   of extensible enumerations (e.g. show them verbatim).

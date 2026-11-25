@@ -862,13 +862,25 @@ let task_edit =
      and+ links = Arg.(value & opt_all string [] & info [ "link" ] ~docv:"REL=TARGET" ~doc:"Replace the links (repeatable).")
      and+ no_links = Arg.(value & flag & info [ "no-links" ])
      and+ set = Arg.(value & opt_all string [] & info [ "set" ] ~docv:"KEY=VALUE")
-     and+ unset = Arg.(value & opt_all string [] & info [ "unset" ] ~docv:"KEY") in
+     and+ unset = Arg.(value & opt_all string [] & info [ "unset" ] ~docv:"KEY")
+     and+ as_host =
+       Arg.(
+         value & flag
+         & info [ "as-host" ]
+             ~doc:
+               "Write as the agent's host (vsvf20m2): only to repair the host's own fields (host.*), e.g. \
+                $(b,--unset host.export) to have the work exported again. With the agent's token (one its \
+                sponsor makes): the server takes an agent's host. fields from its host only.")
+     in
      run @@ fun () ->
      (* The agent host's fields are its own (SPEC §10.4): said here, rather
-        than a patch the server refuses. *)
-     List.iter
-       (fun k -> if Task.Host.is_key k then usage "%s: host. fields are the agent host's state, not editable" k)
-       (List.map (fun s -> fst (parse_kv s)) set @ unset);
+        than a patch the server refuses; repaired only with --as-host. *)
+     if not as_host then
+       List.iter
+         (fun k ->
+           if Task.Host.is_key k then
+             usage "%s: host. fields are the agent host's state (to repair one, with the agent's token: --as-host)" k)
+         (List.map (fun s -> fst (parse_kv s)) set @ unset);
      let patch =
        {
          Op.title;
@@ -886,7 +898,9 @@ let task_edit =
      in
      with_client c (fun client ->
          let p = project c in
-         print_write c (ok (C.edit_task ?etag client p (ok (C.resolve client p t)) patch)))
+         let id = ok (C.resolve client p t) in
+         let edit = if as_host then C.As_host.edit_task ?etag (C.As_host.of_client client) else C.edit_task ?etag client in
+         print_write c (ok (edit p id patch)))
 
 (* Commands of the form [coalesce task VERB TASK ...] producing a write. *)
 let task_write name ~doc extra f =
