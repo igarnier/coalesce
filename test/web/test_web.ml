@@ -1299,6 +1299,21 @@ let test_live_refused () =
   Alcotest.(check (option string)) "a token: rejected, said"
     (Some "The server rejected the token (unknown, expired or revoked). Sign in again.") (error h)
 
+(* A hello after a reconnect naming a project the page does not know (made,
+   or joined, while disconnected): the project list again (frpf4jfv); one it
+   knows, not. *)
+let test_live_hello_unknown () =
+  let h = start ~hash:"#/p/demo" (live_server (ref [])) in
+  settle h;
+  h.log <- [];
+  event h (hello [ ("demo", "r1") ]);
+  settle h;
+  Alcotest.(check bool) "known projects: the list not fetched" false (List.mem "GET /api/v1/projects" (log h));
+  h.log <- [];
+  event h (hello [ ("demo", "r1"); ("newer", "n1") ]);
+  settle h;
+  Alcotest.(check bool) "an unknown one: the list fetched again" true (List.mem "GET /api/v1/projects" (log h))
+
 let test_live_reconnect () =
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in
   settle h;
@@ -2025,6 +2040,7 @@ let () =
           Alcotest.test_case "principals: leaving, asked" `Quick test_principals_leaving;
           Alcotest.test_case "live: a 401, told by sign-in" `Quick test_live_refused;
           Alcotest.test_case "a multi-line field, left alone" `Quick test_task_page_multi_line_field;
+          Alcotest.test_case "live: a hello naming a new project" `Quick test_live_hello_unknown;
         ] );
       ( "task page, more",
         [

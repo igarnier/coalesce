@@ -383,6 +383,11 @@ let mark_stale m projects =
 
 let set_head m (project, revision) = { m with heads = (project, revision) :: List.remove_assoc project m.heads }
 
+(* A project the page's list lacks (just created, or the caller just added
+   to it): the project list is fetched again. *)
+let unknown_project m p = match m.projects with Loaded ps -> not (List.exists (fun (x : Api.project) -> x.id = p) ps) | _ -> false
+let fetch_projects = http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r))
+
 let live_event m = function
   | V1.Live.Hello heads ->
       (* After a reconnection: refetch what changed while disconnected. *)
@@ -394,13 +399,16 @@ let live_event m = function
       in
       let m = List.fold_left (fun m (h : V1.Live.head) -> set_head m (h.project, h.revision)) m heads in
       let m, cmds = mark_stale { m with live = Connected; live_failures = 0 } changed in
-      (m, fetch_inbox :: cmds)
+      (* One it does not know (made, or joined, while disconnected): the
+         project list again, as for a revision (frpf4jfv). *)
+      let unknown = List.exists (fun (h : V1.Live.head) -> unknown_project m h.project) heads in
+      (m, (fetch_inbox :: cmds) @ if unknown then [ fetch_projects ] else [])
   | V1.Live.Revision r ->
       (* A project the page does not know yet (just created, or the caller
          just added to it): the project list again. *)
-      let unknown = match m.projects with Loaded ps -> not (List.exists (fun (p : Api.project) -> p.id = r.project) ps) | _ -> false in
+      let unknown = unknown_project m r.project in
       let m, cmds = mark_stale (set_head m (r.project, r.revision)) [ r.project ] in
-      (m, (if unknown then [ http Api.projects (fun r -> Got_projects (Api.decode (J.get_list Api.project_of_json) r)) ] else []) @ cmds)
+      (m, (if unknown then [ fetch_projects ] else []) @ cmds)
   | V1.Live.Notification n -> ({ m with inbox = Inbox.add m.inbox n }, [])
   | V1.Live.Unknown _ -> (m, [])
 
