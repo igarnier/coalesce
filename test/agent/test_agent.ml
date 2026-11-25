@@ -2542,13 +2542,14 @@ let test_child_env () =
   Unix.putenv "COALESCE_TEST_SECRET" "the-host's";
   Unix.putenv "SOME_OTHER" "kept";
   let has env kv = Array.mem kv env and named env n = Array.exists (fun kv -> String.starts_with ~prefix:(n ^ "=") kv) env in
-  let env = E.make ~drop:E.coalesce_credentials [ ("COALESCE_CONFIG", "/dev/null"); ("SOME_OTHER", "replaced") ] in
-  Alcotest.(check bool) "the host's token, dropped" false (named env "COALESCE_TEST_SECRET");
+  (* By default, the safe answer (saying nothing drops them). *)
+  let env = E.make [ ("COALESCE_CONFIG", "/dev/null"); ("SOME_OTHER", "replaced") ] in
+  Alcotest.(check bool) "by default, the host's credentials dropped" false (named env "COALESCE_TEST_SECRET");
   Alcotest.(check bool) "an override, present" true (has env "COALESCE_CONFIG=/dev/null");
   Alcotest.(check bool) "an override replaces" true (has env "SOME_OTHER=replaced" && not (has env "SOME_OTHER=kept"));
   Alcotest.(check bool) "nothing else dropped" true (named env "PATH");
-  let kept = E.make [] in
-  Alcotest.(check bool) "without a drop, kept" true (has kept "COALESCE_TEST_SECRET=the-host's")
+  let kept = E.make ~keep_credentials:true [] in
+  Alcotest.(check bool) "kept only when asked (the dispatcher's command)" true (has kept "COALESCE_TEST_SECRET=the-host's")
 
 (* A done task's recorded head against its branch's tip in the sandbox
    (22he4gt9): behind it (new commits, or a rewrite), exported again;
@@ -4902,7 +4903,7 @@ let test_acp_stalled () =
      may be another's. *)
   (Eio.Switch.run @@ fun sw ->
    let r, w = Eio_unix.pipe sw in
-   let p = Coalesce_agent.Process_group.spawn ~sw ~process_mgr ~stdin:r ~stdout:w [ "/bin/sh"; "-c"; "sleep 30 & exit 0" ] in
+   let p = Coalesce_agent.Process_group.spawn ~sw ~process_mgr ~env:(Unix.environment ()) ~stdin:r ~stdout:w [ "/bin/sh"; "-c"; "sleep 30 & exit 0" ] in
    ignore (Coalesce_agent.Process_group.await p);
    Alcotest.(check bool) "a helper outliving its leader: gone at its exit" true (group_gone (Coalesce_agent.Process_group.pid p)));
   stuck "exec'd" "exec sleep 60";

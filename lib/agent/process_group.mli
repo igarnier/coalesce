@@ -8,13 +8,15 @@
 
 type t
 
-(** Start [argv] in a new process group, its standard streams as given
+(** Start [argv] in a new process group, its environment [env] as given
+    (required: built by {!Child_env}, never inherited whole), its standard
+    streams as given
     ([stderr]: the host's own by default; [executable]: [argv]'s first,
     looked up in [PATH], by default). *)
 val spawn :
   sw:Eio.Switch.t ->
   process_mgr:[> Eio_unix.Process.mgr_ty ] Eio.Resource.t ->
-  ?env:string array ->
+  env:string array ->
   stdin:_ Eio.Resource.t ->
   stdout:_ Eio.Resource.t ->
   ?stderr:_ Eio.Resource.t ->
@@ -35,6 +37,6 @@ val pid : t -> int
     status, stdout and stderr. Cancelled, the whole group is killed. *)
 val run :
   process_mgr:[> Eio_unix.Process.mgr_ty ] Eio.Resource.t ->
-  ?env:string array ->
+  env:string array ->
   string list ->
   Eio.Process.exit_status * string * string

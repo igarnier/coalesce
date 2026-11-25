@@ -30,7 +30,7 @@ let fd flow =
   | Some fd -> fd
   | None -> invalid_arg "Process_group.spawn: not a Unix file descriptor"
 
-let spawn ~sw ~process_mgr ?env ~stdin ~stdout ?stderr ?executable argv =
+let spawn ~sw ~process_mgr ~env ~stdin ~stdout ?stderr ?executable argv =
   let stderr =
     match stderr with
     | Some e -> fd e
@@ -39,19 +39,19 @@ let spawn ~sw ~process_mgr ?env ~stdin ~stdout ?stderr ?executable argv =
   let proc =
     Eio_unix.Process.spawn_unix ~sw process_mgr ~pgid:0
       ~fds:[ (0, fd stdin, `Blocking); (1, fd stdout, `Blocking); (2, stderr, `Blocking) ]
-      ?env ?executable argv
+      ~env ?executable argv
   in
   let t = { proc; pid = Eio.Process.pid proc; finished = false } in
   Eio.Switch.on_release sw (fun () -> signal_group t);
   t
 
-let run ~process_mgr ?env args =
+let run ~process_mgr ~env args =
   Eio.Switch.run @@ fun sw ->
   (* Its stdin at its end at once; its outputs read whole. *)
   let in_r, in_w = Eio_unix.pipe sw in
   Eio.Flow.close in_w;
   let out_r, out_w = Eio_unix.pipe sw and err_r, err_w = Eio_unix.pipe sw in
-  let p = spawn ~sw ~process_mgr ?env ~stdin:in_r ~stdout:out_w ~stderr:err_w args in
+  let p = spawn ~sw ~process_mgr ~env ~stdin:in_r ~stdout:out_w ~stderr:err_w args in
   Eio.Flow.close in_r;
   Eio.Flow.close out_w;
   Eio.Flow.close err_w;

@@ -309,7 +309,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 ])
               [ "AUTHOR"; "COMMITTER" ]
         in
-        Child_env.make ~drop:Child_env.coalesce_credentials overrides
+        Child_env.make overrides
       in
       let conn = random_hex 16 in
       let acp, proc =

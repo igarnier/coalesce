@@ -70,15 +70,15 @@ let network_options ~git ~dir ~stall =
 (** A process runner for git, with the environment as it is, or
     [isolated]: no global or system configuration. *)
 let process_runner ?(ceiling = Coalesce_deadline.Deadline.git_ceiling) ~process_mgr ~isolated args =
-  let env =
-    if not isolated then None
-    else
-      Some (Child_env.make [ ("GIT_CONFIG_GLOBAL", "/dev/null"); ("GIT_CONFIG_NOSYSTEM", "1") ])
-  in
+  (* The operator's environment (its ssh agent, its credential helper),
+     without coalesce's credentials, which git has no use for; isolated
+     (a bundle an agent made), without the operator's git configuration
+     either. *)
+  let env = if not isolated then Child_env.make [] else Child_env.make [ ("GIT_CONFIG_GLOBAL", "/dev/null"); ("GIT_CONFIG_NOSYSTEM", "1") ] in
   (* In a process group of its own (28c7mr40): cancelled, or past the
      ceiling, git goes with its helpers (git-remote-https, ssh). *)
   let command = String.concat " " ("git" :: args) in
-  match Coalesce_deadline.Deadline.within ceiling (fun () -> Process_group.run ~process_mgr ?env ("git" :: args)) with
+  match Coalesce_deadline.Deadline.within ceiling (fun () -> Process_group.run ~process_mgr ~env ("git" :: args)) with
   | None -> Error (Printf.sprintf "no end within %.0f s, running command: %s" ceiling command)
   | Some (`Exited 0, out, _) -> Ok out
   | Some (`Exited n, _, err) -> Error (Printf.sprintf "exited (code %d), running command: %s\n%s" n command err)

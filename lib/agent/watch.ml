@@ -46,7 +46,7 @@ type runner = Task_view.t -> env:(string * string) list -> stop:Stop.t -> Eio.Pr
 
 (* The dispatcher's environment, its COALESCE_* included: the command acts
    as the same principal (SPEC §10.3). *)
-let child_env overrides = Child_env.make overrides
+let child_env overrides = Child_env.make ~keep_credentials:true overrides
 
 (** Run [command] with [/bin/sh -c], inheriting the standard streams and
     the working directory. On a stop request the command gets SIGTERM, then
