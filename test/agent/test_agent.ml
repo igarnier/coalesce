@@ -719,6 +719,42 @@ let test_plan () =
     (fun (e, want) -> Alcotest.(check bool) ("confined " ^ e) want (CP.Egress.confined (CP.Egress.of_string e)))
     [ ("allowlist", true); ("open", false); ("Allowlist", false); ("", false); ("hosts", false) ]
 
+(* A pass's pure steps on their own (xcg7qn0k): the tasks a plan acts on,
+   for each action; and whose each sandbox is, from the board's tasks, on
+   a mixed listing. *)
+let test_pass_steps () =
+  let i = Id.of_string_exn in
+  let a = i "aaaaaaa1" and b = i "bbbbbbb2" and c = i "ccccccc3" and d = i "ddddddd4" and e = i "eeeeeee5" in
+  let ra = rec_ ~task:"aaaaaaa1" "sa" and no_task = rec_ "sn" and re = rec_ ~task:"eeeeeee5" "se" in
+  Alcotest.(check (list string)) "acted: each action's task, none for a sandbox without one"
+    (List.map Id.to_string [ a; b; c; d; e ])
+    (List.map Id.to_string
+       (Id.Set.elements
+          (S.For_tests.acted
+             [ R.Create a; R.Recreate (b, own ra); R.Suspend (c, own ra); R.Resume (d, ra); R.Remove (own re); R.Remove (own no_task) ])));
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let t = create admin ~owner:bob "mine" in
+  let views = ok (C.tasks bob_c "demo" C.no_filter) in
+  let k = Id.to_string t in
+  let unlabelled key = rec_ ~server:None ~key ~task:k key in
+  let records =
+    [
+      rec_ ~key:("demo/" ^ k) ~task:k "ours";
+      unlabelled ("demo/" ^ k);
+      unlabelled (CP.review_key ~project:"demo" ~me:bob t);
+      unlabelled (CP.answer_key ~project:"demo" ~me:bob t);
+      rec_ ~server:None ~key:"demo/zzzzzzz9" ~task:"zzzzzzz9" "not-our-key";
+      rec_ ~server:(Some "srv-b") ~key:("demo/" ^ k) ~task:k "theirs";
+    ]
+  in
+  let classified, kept = S.For_tests.classify ~server:(Some "srv-a") ~project:"demo" ~me:bob views records in
+  Alcotest.(check (list string)) "classified"
+    [ "ours"; "adoptable"; "adoptable"; "adoptable"; "not ours"; "not ours" ]
+    (List.map (function `Ours _ -> "ours" | `Adoptable _ -> "adoptable" | `Not_ours _ -> "not ours") classified);
+  Alcotest.(check (list string)) "kept: ours and adoptable, another server's not seen"
+    [ "ours"; "demo/" ^ k; CP.review_key ~project:"demo" ~me:bob t; CP.answer_key ~project:"demo" ~me:bob t ]
+    (List.map (fun (r : CP.record) -> r.id) kept)
+
 (* A control plane in memory, as abscind's API v1 describes it (sandbox
    README): records by key, created running with egress [egress]. *)
 type fake = {
@@ -3904,6 +3940,7 @@ let () =
       ( "sandboxes",
         [
           Alcotest.test_case "plan" `Quick test_plan;
+          Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "volumes, listed" `Quick test_volumes;
           Alcotest.test_case "volumes, collected" `Quick test_collect;

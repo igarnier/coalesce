@@ -477,170 +477,248 @@ let collect ~mode t views ~acted =
 
 (** One pass: read both states, compare, act. With [dry_run], only says
     what it would do. *)
-let pass ?(dry_run = false) t =
-  Push_expected.refresh t.push;
+(* ---------- A pass, in its steps (xcg7qn0k) ----------
+
+   What a pass decides is pure (classify, desired, plan, acted: values in,
+   values out, testable without a control plane); what it does is the
+   functions that take [t] (read and refused read; cut_off, execute,
+   say_left_alone, after and collect write). Only [pass] changes the
+   reconciler's state ([t.reviews], [t.answers]). *)
+
+(* Read: the tasks and the listing of this principal's sandboxes. *)
+let read t =
   match
     ( C.tasks t.client t.config.project C.no_filter,
       list t.control ~labels:(labels ~project:t.config.project ~me:t.me ()) )
   with
-  (* Cut off from the project (SPEC §1.3: removed, made a viewer, disabled,
-     its token revoked): nothing it runs there may go on, a turn in
-     progress included. Its sandboxes are suspended (kept: someone else
-     may take the work over). *)
-  | Error (C.Api { status = 401 | 403 | 404; _ } as e), Ok records ->
-      (* Every state but one being deleted, a state not known included:
-         the one exception to leaving it alone, since it may be running
-         the agent of a principal cut off (a suspension keeps its volumes). *)
-      let running =
-        List.filter
-          (fun r ->
-            r.suspended = None
-            && match r.state with Creating | Running | Paused | Exited | Gone | Unknown _ -> true | Deleting -> false)
-          records
-      in
-      if running <> [] then begin
-        t.log
-          (Format.asprintf "cut off from project %s (%a): suspending its %d sandbox(es)" t.config.project C.pp_error e
-             (List.length running));
-        (* Ours suspended (or removed, volumes kept, by a control plane
-           without suspend). Unlabelled ones under this project's keys are
-           suspended too, without being checkable against tasks (the board
-           refuses us): this can suspend another server's sandbox made
-           before the label, of a project with the same id. Deliberately:
-           a principal cut off must have its agents stopped, a suspension
-           keeps everything, and it lasts only while unlabelled sandboxes
-           of the project remain. Never deleted for that
-           (Suspendable.cut_off; SPEC §10.4). Another server's (its
-           label) left alone. *)
-        if not dry_run then
-          List.iter
-            (fun r ->
-              match Suspendable.cut_off ~server:t.server ~project:t.config.project r with
-              | None -> ()
-              | Some s -> (
-                  let ours = match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None in
-                  match (suspend t.control s, ours) with
-                  | Ok (), _ -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
-                  | Error `Unsupported, Some o -> remove t ~why:"cut off (volumes kept)" o
-                  | Error `Unsupported, None -> t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id)
-                  | Error (`Failed e), _ -> t.log (Printf.sprintf "%s: suspend: %s" r.id e)))
-            running
-      end
-  | Error e, _ -> t.log (Format.asprintf "tasks: %a" C.pp_error e)
-  | _, Error e -> t.log e
-  | Ok views, Ok records ->
-      (* Whose each sandbox is, once, here: a key ours when it is one of
-         our tasks' (a workstream's, or this principal's visit to it). *)
-      let own_key k =
-        List.exists
-          (fun (v : Task_view.t) ->
-            let id = v.task.id and project = t.config.project in
-            k = key ~project id || k = review_key ~project ~me:t.me id || k = answer_key ~project ~me:t.me id)
-          views
-      in
-      let classified = List.map (Owned.classify ~server:t.server ~own_key) records in
-      (* Another server's are not seen at all from here on. *)
-      let records = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) classified in
-      (* Refused before creating anything when the control plane says its
-         egress is open; checked on every pass, as it may change. "hosts"
-         is only the least any sandbox gets: each is then created with
-         egress.require, which the control plane checks for it. *)
-      let refused =
-        match t.refused with
-        | Some _ as r -> r
-        | None -> (
-            match egress t.control with
-            (* The control plane's policy (GET /v1/info): "hosts" too limits it. *)
-            | Ok (Some e) when not (egress_ok t (Control_plane.Egress.of_string e) || e = "hosts") ->
-                Some (refusal (Control_plane.Egress.of_string e))
-            | Ok _ -> None
-            | Error e ->
-                t.log e;
-                Some e)
-      in
-      let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
-      (* One sandbox per workstream, keyed by its root; a sandbox whose
-         root's session is still open stays, even with nothing open left. *)
-      let wanted =
-        List.map
-          (fun (r, members) -> (r, desired_ws ~busy:(t.busy r) ~attached:(t.attached r) ~me:t.me members))
-          (workstreams ~me:t.me views)
-      in
-      (* The visits (SPEC §10.4, Reviews; Questions on others' tasks): a
-         sandbox each, while it owes the verdict or the answer (or a turn
-         runs there), unless the host gave that visit up. *)
-      let live id = match Id.Map.find_opt id views with Some v -> not (t.ended v) | None -> false in
-      (* One visit sandbox per task at a time, never standing in for the
-         other kind: a review is not wanted while the task's answer
-         sandbox is there, nor an answer while its review sandbox is (no
-         longer wanted itself, that one goes once its session ends; then
-         the other is made, and seeded for what it is). *)
-      let with_record kind = List.filter_map (fun r -> if kind r then task_of r else None) records in
-      let answer_recs = with_record is_answer and review_recs = with_record is_review in
-      let none_of l id = not (List.exists (Id.equal id) l) in
-      let reviews = List.filter (fun id -> live id && none_of answer_recs id) (reviewing ~expects_push:(Push_expected.expects t.push) ~me:t.me views) in
-      (* A review it does covers the question; one given up is [ended]
-         above, and its question turned back with no visit. *)
-      let answers =
-        List.filter (fun id -> live id && none_of review_recs id) (answering ~review_runs:(Owed.reviews ~expects_push:(Push_expected.expects t.push) ~me:t.me) ~me:t.me views)
-      in
-      t.reviews <-
-        Id.Set.of_list (reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
-      t.answers <-
-        Id.Set.of_list (answers @ List.filter_map (fun r -> if is_answer r then task_of r else None) records);
-      let wanted = wanted @ List.map (fun id -> (id, Running)) (reviews @ answers) in
-      (* A done task of its, at the root of a sandbox it still has, whose
-         work is not exported yet (the host stopped, or the sandbox was not
-         running, when its last turn ended): that sandbox runs until the
-         export is tried (every outcome but a transient one sets [export]),
-         never created for it (0s9a39pm). *)
-      let wanted =
-        let candidates =
-          List.filter_map
-            (fun rec_ ->
-              match task_of rec_ with
-              | Some r when (not (is_visit rec_)) && (not (List.mem_assoc r wanted)) && unexported_under ~me:t.me views r ->
-                  Some (r, Running)
-              | _ -> None)
-            records
-        in
-        (* Whether the project has code: asked only when it matters. *)
-        if candidates <> [] && t.code () then wanted @ candidates else wanted
-      in
-      let tasks =
-        wanted
-        @ List.filter_map
-            (fun rec_ ->
-              match task_of rec_ with
-              | Some r when t.attached r && not (List.mem_assoc r wanted) -> Some (r, Running)
-              | _ -> None)
-            records
-      in
-      (* Left alone by the plan (paused outside control, a state not known):
-         said once per sandbox and state. *)
+  | Error (C.Api { status = 401 | 403 | 404; _ } as e), Ok records -> `Cut_off (e, records)
+  | Error e, _ ->
+      t.log (Format.asprintf "tasks: %a" C.pp_error e);
+      `Failed
+  | _, Error e ->
+      t.log e;
+      `Failed
+  | Ok views, Ok records -> `Read (views, records)
+
+(* Cut off from the project (SPEC §1.3: removed, made a viewer, disabled,
+   its token revoked): nothing it runs there may go on, a turn in
+   progress included. Its sandboxes are suspended (kept: someone else
+   may take the work over). *)
+let cut_off ~dry_run t e records =
+  (* Every state but one being deleted, a state not known included:
+     the one exception to leaving it alone, since it may be running
+     the agent of a principal cut off (a suspension keeps its volumes). *)
+  let running =
+    List.filter
+      (fun r ->
+        r.suspended = None
+        && match r.state with Creating | Running | Paused | Exited | Gone | Unknown _ -> true | Deleting -> false)
+      records
+  in
+  if running <> [] then begin
+    t.log
+      (Format.asprintf "cut off from project %s (%a): suspending its %d sandbox(es)" t.config.project C.pp_error e
+         (List.length running));
+    (* Ours suspended (or removed, volumes kept, by a control plane
+       without suspend). Unlabelled ones under this project's keys are
+       suspended too, without being checkable against tasks (the board
+       refuses us): this can suspend another server's sandbox made
+       before the label, of a project with the same id. Deliberately:
+       a principal cut off must have its agents stopped, a suspension
+       keeps everything, and it lasts only while unlabelled sandboxes
+       of the project remain. Never deleted for that
+       (Suspendable.cut_off; SPEC §10.4). Another server's (its
+       label) left alone. *)
+    if not dry_run then
       List.iter
-        (fun (r : Control_plane.record) ->
-          if Sandbox_rules.condition r = `Left_alone then begin
-            let k = r.id ^ "\000" ^ Control_plane.State.to_string r.state in
-            if not (Hashtbl.mem left_alone_said k) then begin
-              Hashtbl.replace left_alone_said k ();
-              t.log
-                (Printf.sprintf "%s: %s%s: left alone (not recreated, not suspended; removed only when its task is gone)" r.id
-                   (Control_plane.State.to_string r.state)
-                   (if r.suspended = None then "" else ", suspended"))
-            end
-          end)
-        records;
-      let actions = plan ~can_create:(refused = None) ~tasks classified in
-      (* The tasks this pass acts on: no volume of theirs is collected now. *)
-      let acted =
-        Id.Set.of_list
-          (List.filter_map
-             (function
-               | Create t | Recreate (t, _) | Suspend (t, _) | Resume (t, _) -> Some t
-               | Remove o -> task_of (Owned.record o))
-             actions)
+        (fun r ->
+          match Suspendable.cut_off ~server:t.server ~project:t.config.project r with
+          | None -> ()
+          | Some s -> (
+              let ours = match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None in
+              match (suspend t.control s, ours) with
+              | Ok (), _ -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
+              | Error `Unsupported, Some o -> remove t ~why:"cut off (volumes kept)" o
+              | Error `Unsupported, None -> t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id)
+              | Error (`Failed e), _ -> t.log (Printf.sprintf "%s: suspend: %s" r.id e)))
+        running
+  end
+
+(* Classify (pure): whose each sandbox is, once, here: a key ours when it
+   is one of our tasks' (a workstream's, or this principal's visit to it).
+   With the records ours or adoptable: another server's are not seen at all
+   from here on. *)
+let classify ~server ~project ~me (views : Task_view.t list) records =
+  let own_key k =
+    List.exists
+      (fun (v : Task_view.t) ->
+        let id = v.task.id in
+        k = key ~project id || k = review_key ~project ~me id || k = answer_key ~project ~me id)
+      views
+  in
+  let classified = List.map (Owned.classify ~server ~own_key) records in
+  let records = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) classified in
+  (classified, records)
+
+(* Refused before creating anything when the control plane says its
+   egress is open; checked on every pass, as it may change. "hosts"
+   is only the least any sandbox gets: each is then created with
+   egress.require, which the control plane checks for it. *)
+let refused t =
+  match t.refused with
+  | Some _ as r -> r
+  | None -> (
+      match egress t.control with
+      (* The control plane's policy (GET /v1/info): "hosts" too limits it. *)
+      | Ok (Some e) when not (egress_ok t (Control_plane.Egress.of_string e) || e = "hosts") ->
+          Some (refusal (Control_plane.Egress.of_string e))
+      | Ok _ -> None
+      | Error e ->
+          t.log e;
+          Some e)
+
+type desired_state = {
+  tasks : (Id.t * desired) list;  (** what the plan makes the sandboxes match *)
+  reviews : Id.t list;  (** the review visits wanted *)
+  answers : Id.t list;  (** the answer visits wanted *)
+}
+
+(* Desired (pure, given its predicates): the tasks wanted, and how. [code]
+   is asked only when a done task's unexported work would keep a
+   sandbox. *)
+let desired ~me ~busy ~attached ~ended ~expects_push ~code views records =
+  (* One sandbox per workstream, keyed by its root; a sandbox whose
+     root's session is still open stays, even with nothing open left. *)
+  let wanted =
+    List.map
+      (fun (r, members) -> (r, desired_ws ~busy:(busy r) ~attached:(attached r) ~me members))
+      (workstreams ~me views)
+  in
+  (* The visits (SPEC §10.4, Reviews; Questions on others' tasks): a
+     sandbox each, while it owes the verdict or the answer (or a turn
+     runs there), unless the host gave that visit up. *)
+  let live id = match Id.Map.find_opt id views with Some v -> not (ended v) | None -> false in
+  (* One visit sandbox per task at a time, never standing in for the
+     other kind: a review is not wanted while the task's answer
+     sandbox is there, nor an answer while its review sandbox is (no
+     longer wanted itself, that one goes once its session ends; then
+     the other is made, and seeded for what it is). *)
+  let with_record kind = List.filter_map (fun r -> if kind r then task_of r else None) records in
+  let answer_recs = with_record is_answer and review_recs = with_record is_review in
+  let none_of l id = not (List.exists (Id.equal id) l) in
+  let reviews = List.filter (fun id -> live id && none_of answer_recs id) (reviewing ~expects_push ~me views) in
+  (* A review it does covers the question; one given up is [ended]
+     above, and its question turned back with no visit. *)
+  let answers =
+    List.filter (fun id -> live id && none_of review_recs id) (answering ~review_runs:(Owed.reviews ~expects_push ~me) ~me views)
+  in
+  let wanted = wanted @ List.map (fun id -> (id, Running)) (reviews @ answers) in
+  (* A done task of its, at the root of a sandbox it still has, whose
+     work is not exported yet (the host stopped, or the sandbox was not
+     running, when its last turn ended): that sandbox runs until the
+     export is tried (every outcome but a transient one sets [export]),
+     never created for it (0s9a39pm). *)
+  let wanted =
+    let candidates =
+      List.filter_map
+        (fun rec_ ->
+          match task_of rec_ with
+          | Some r when (not (is_visit rec_)) && (not (List.mem_assoc r wanted)) && unexported_under ~me views r ->
+              Some (r, Running)
+          | _ -> None)
+        records
+    in
+    (* Whether the project has code: asked only when it matters. *)
+    if candidates <> [] && code () then wanted @ candidates else wanted
+  in
+  let tasks =
+    wanted
+    @ List.filter_map
+        (fun rec_ ->
+          match task_of rec_ with
+          | Some r when attached r && not (List.mem_assoc r wanted) -> Some (r, Running)
+          | _ -> None)
+        records
+  in
+  { tasks; reviews; answers }
+
+(* Left alone by the plan (paused outside control, a state not known):
+   said once per sandbox and state. *)
+let say_left_alone t records =
+  List.iter
+    (fun (r : Control_plane.record) ->
+      if Sandbox_rules.condition r = `Left_alone then begin
+        let k = r.id ^ "\000" ^ Control_plane.State.to_string r.state in
+        if not (Hashtbl.mem left_alone_said k) then begin
+          Hashtbl.replace left_alone_said k ();
+          t.log
+            (Printf.sprintf "%s: %s%s: left alone (not recreated, not suspended; removed only when its task is gone)" r.id
+               (Control_plane.State.to_string r.state)
+               (if r.suspended = None then "" else ", suspended"))
+        end
+      end)
+    records
+
+(* Acted (pure): the tasks the plan acts on: no volume of theirs is
+   collected in the same pass. *)
+let acted actions =
+  Id.Set.of_list
+    (List.filter_map
+       (function
+         | Create t | Recreate (t, _) | Suspend (t, _) | Resume (t, _) -> Some t
+         | Remove o -> task_of (Owned.record o))
+       actions)
+
+(* After the actions: what the pass still says or clears. *)
+let after t views ~refused ~tasks records =
+  (match refused with
+  | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
+      (* Workstreams that should run and have no sandbox. *)
+      List.iter
+        (fun (r, d) ->
+          if d = Running && not (List.exists (fun rec_ -> task_of rec_ = Some r) records) then
+            Option.iter (fun v -> refuse t v why) (Id.Map.find_opt r views))
+        tasks
+  | _ -> ());
+  (* The sandboxes' problems, on their workstreams' roots. *)
+  List.iter
+    (fun rec_ ->
+      match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
+      | Some v when Handle.equal v.task.owner t.me -> report_problems t v rec_
+      | _ -> ())
+    records;
+  (* A task whose sandbox went away for a reason no action covers
+     (its task was reassigned and the record is gone) keeps no stale
+     state. *)
+  Id.Map.iter
+    (fun id (v : Task_view.t) ->
+      if
+        Task.String_map.mem field v.task.fields
+        && Option.value (List.assoc_opt id tasks) ~default:Absent = Absent
+        && Handle.equal v.task.owner t.me
+        && not (List.exists (fun r -> task_of r = Some id) records)
+      then set_field t v None)
+    views
+
+let pass ?(dry_run = false) t =
+  Push_expected.refresh t.push;
+  match read t with
+  | `Cut_off (e, records) -> cut_off ~dry_run t e records
+  | `Failed -> ()
+  | `Read (views, records) ->
+      let classified, records = classify ~server:t.server ~project:t.config.project ~me:t.me views records in
+      let refused = refused t in
+      let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
+      let d =
+        desired ~me:t.me ~busy:t.busy ~attached:t.attached ~ended:t.ended ~expects_push:(Push_expected.expects t.push)
+          ~code:t.code views records
       in
+      (* The reconciler's state, set here only. *)
+      t.reviews <- Id.Set.of_list (d.reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
+      t.answers <- Id.Set.of_list (d.answers @ List.filter_map (fun r -> if is_answer r then task_of r else None) records);
+      say_left_alone t records;
+      let actions = plan ~can_create:(refused = None) ~tasks:d.tasks classified in
+      let acted = acted actions in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
         List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions;
@@ -648,34 +726,7 @@ let pass ?(dry_run = false) t =
       end
       else begin
         List.iter (execute t views) actions;
-        (match refused with
-        | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
-            (* Workstreams that should run and have no sandbox. *)
-            List.iter
-              (fun (r, d) ->
-                if d = Running && not (List.exists (fun rec_ -> task_of rec_ = Some r) records) then
-                  Option.iter (fun v -> refuse t v why) (Id.Map.find_opt r views))
-              tasks
-        | _ -> ());
-        (* The sandboxes' problems, on their workstreams' roots. *)
-        List.iter
-          (fun rec_ ->
-            match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
-            | Some v when Handle.equal v.task.owner t.me -> report_problems t v rec_
-            | _ -> ())
-          records;
-        (* A task whose sandbox went away for a reason no action covers
-           (its task was reassigned and the record is gone) keeps no stale
-           state. *)
-        Id.Map.iter
-          (fun id (v : Task_view.t) ->
-            if
-              Task.String_map.mem field v.task.fields
-              && Option.value (List.assoc_opt id tasks) ~default:Absent = Absent
-              && Handle.equal v.task.owner t.me
-              && not (List.exists (fun r -> task_of r = Some id) records)
-            then set_field t v None)
-          views;
+        after t views ~refused ~tasks:d.tasks records;
         (* Kept volumes, after the plan, on a fresh listing. *)
         collect ~mode:t.collect_mode t views ~acted
       end
@@ -772,3 +823,8 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?(log = default_log
     in
     loop ()
   end
+
+module For_tests = struct
+  let classify = classify
+  let acted = acted
+end

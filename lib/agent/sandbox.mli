@@ -96,3 +96,20 @@ val run :
   control:control ->
   config ->
   unit
+
+(** For tests only: a pass's pure steps (xcg7qn0k). *)
+module For_tests : sig
+  (** Whose each sandbox is, a key ours when it is one of [views]' tasks'
+      (a workstream's, a review's or an answer's of this principal); with
+      the records ours or adoptable. *)
+  val classify :
+    server:string option ->
+    project:string ->
+    me:Handle.t ->
+    Task_view.t list ->
+    record list ->
+    [ `Ours of Owned.t | `Adoptable of Owned.Adoptable.t | `Not_ours of record ] list * record list
+
+  (** The tasks a plan acts on. *)
+  val acted : Sandbox_rules.action list -> Id.Set.t
+end
