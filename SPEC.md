@@ -357,7 +357,47 @@ is the safe way for agents to pick up work: with `take` then `start`, another
 principal can take the task between the two operations. Taking a task that someone else has in progress requires
 `steal`, which notifies the previous owner (`owner_changed`). This is how a task
 held by an agent that died is recovered. Every other operation is open to any
-member.
+member, within the rights below.
+
+**Rights** (qcx8sb59, Ilias's rule set 2). A person may do any operation, as
+above. An agent changes only its own work: the tasks of a subtree it owns
+(the task, or one of its ancestors, is its own). The rule is on the task an
+operation names; refused, `403 forbidden`, `reason: not_yours`.
+
+| Operation | An agent may |
+|---|---|
+| O1 create | under a task of its own, or at the root (the new task's owner may be anyone) |
+| O2 edit | edit a task of its own; on any task, add or remove itself as a watcher (any other change to watchers or reviewers is an edit) |
+| O3 move | move a task of its own, under one of its own or to the root |
+| O4 dep_add, dep_rm | make a task of its own depend on any task, or stop |
+| O5 start, O5c release, O7 complete | as before: the owner's only |
+| O5b claim | claim a task of its own; another's only when nobody has started it (`todo`, ready, without `steal`). Another's started task gets `steal_required` without `steal`, as for anyone (of concurrent claims, the losers get it, §8.2); with `steal`, `not_yours` |
+| O6 assign, take | give a task of its own to someone |
+| O8 reopen, O9 cancel, O10 delete | a task of its own |
+| O11 post | anywhere, as before; a question's closing, as before (its asker, those it waits on, the task's owner) |
+| O12 artifact_put, artifact_rm | on a task of its own, anything; on another's, add a new artifact (as posting: a review visit's transcript) but neither replace nor remove one; on the project, anything |
+| O13 review | as before: a reviewer's |
+
+What an operation on its own task changes on others' is allowed: a
+parent's derived status, the export state dropped from an ancestor no
+longer done (§9.2), notifications, a dependent's readiness. Three
+properties, said so that they are known:
+- **Claiming makes a task one's own.** An agent can make any ready `todo`
+  task its own by claiming it (the dispatcher's `--any-owner` needs it),
+  and then has an owner's rights over it. What the rule protects is work
+  somebody has started, and every task that is not ready.
+- **A subtree includes others' tasks.** An agent that owns a task may edit,
+  cancel or delete a subtask a person owns inside it: whoever owns a parent
+  runs its breakdown.
+- **Roles grant nothing here.** An agent that is a project's admin is
+  bound all the same: an admin's powers are over membership and settings.
+
+The rule composes with the others by narrowing only: a restricted token
+(§9.2) narrows what its holder may do further, an agent session's tools
+keep to its task's subtree (§10.5), inside its principal's own, and the
+agent host's mark (§5.1) grants nothing past the rule. A push (§8.4) is not
+an agent's: the store takes pushes only through its files, never with a
+token.
 
 ---
 
@@ -418,8 +458,8 @@ the store.
     decision, recorded as theirs;
   - the task is done or cancelled: a closed task's question is no longer
     open (a new question may be asked).
-  The asker gets `closed` when someone else closes it. Who else may
-  close questions is left to a later rights model.
+  The asker gets `closed` when someone else closes it. The rights (§4,
+  qcx8sb59) leave this as it is, for agents too.
 - **Choices:** a question may suggest answers (`choices`: up to 10
   distinct one-line strings, at most 100 bytes each; only questions have
   them). They are stored in the entry (`choices = [...]` in its front

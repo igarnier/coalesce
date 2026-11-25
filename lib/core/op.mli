@@ -19,6 +19,18 @@ type ctx = {
     person has no host), or an agent's through its host's marked client. *)
 val host_fields : ctx -> bool
 
+(** Whether the actor may change task [id] (SPEC §4, Rights; qcx8sb59): a
+    person always; an agent when it owns [id] or one of its ancestors.
+    Each operation applies it to the task it names ({!apply} refuses with
+    [Not_yours]), with two exceptions for an agent: adding or removing
+    itself as a watcher, on any task; claiming another's task nobody has
+    started (todo, ready, without steal). *)
+val may_change : ctx -> State.t -> Id.t -> bool
+
+(** The same, outside an operation (an artifact's write): by the actor's
+    kind and handle. *)
+val may_change_as : actor_kind -> Handle.t -> State.t -> Id.t -> bool
+
 type create = {
   id : Id.t;  (** chosen by the caller; must be fresh *)
   title : string;
@@ -104,6 +116,9 @@ type error =
   | Not_member of Handle.t
   | Not_owner of { task : Id.t; owner : Handle.t }
   | Host_fields_by_host of Id.t
+  | Not_yours of { task : Id.t; op : string }
+      (** an agent's operation on a task outside the subtrees it owns
+          (qcx8sb59) *)
       (** an agent's write of the host's fields, without its host's mark *)
   | Steal_required of { task : Id.t; owner : Handle.t }
   | Not_ready of { task : Id.t; unsatisfied : (Id.t * State.Prereq.t) list }

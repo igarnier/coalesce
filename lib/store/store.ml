@@ -1001,10 +1001,23 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
 
 (* An artifact written or (with [None]) removed (SPEC §5.2): a written one's
    path is Fresh (the strict rule), a removed one's what is stored. *)
-let write_artifact t ~actor target path content =
+let artifact_exists t (snap : snapshot) target path =
+  let dir = Layout.artifacts_dir target in
+  List.exists (fun (e : Git.entry) -> e.path = dir ^ "/" ^ path) (Git.ls_tree ~dir t.git snap.commit)
+
+let write_artifact ?(kind = Op.Human) t ~actor target path content =
   let prepare snap =
     if not (target_exists snap target) then Error (Bad_request (target_name target ^ ": no such task"))
     else
+      match target with
+      | Entry.Task id when not (Op.may_change_as kind actor snap.state id) && (content = None || artifact_exists t snap target path) ->
+          (* An agent's, on a task outside the subtrees it owns
+             (qcx8sb59): replacing or removing one is an edit, refused;
+             adding a new one is as posting, allowed (a visit's
+             transcript, on the task it reviewed). On the project, all
+             allowed, as posting to it is. *)
+          Error (Op_error (Op.Not_yours { task = id; op = (if content = None then "remove an artifact of" else "replace an artifact of") }))
+      | _ ->
       let dir = Layout.artifacts_dir target in
       let full = dir ^ "/" ^ path in
       let existing =
@@ -1031,8 +1044,8 @@ let write_artifact t ~actor target path content =
   in
   write t ~actor ~prepare
 
-let put_artifact t ~actor target (p : Artifact_path.Fresh.t) content = write_artifact t ~actor target (Artifact_path.Fresh.to_string p) (Some content)
-let remove_artifact t ~actor target (p : Artifact_path.t) = write_artifact t ~actor target (Artifact_path.to_string p) None
+let put_artifact ?kind t ~actor target (p : Artifact_path.Fresh.t) content = write_artifact ?kind t ~actor target (Artifact_path.Fresh.to_string p) (Some content)
+let remove_artifact ?kind t ~actor target (p : Artifact_path.t) = write_artifact ?kind t ~actor target (Artifact_path.to_string p) None
 
 (** Edit the project's own settings (coalesce.toml: its name, its
     repository). [f] gets the current ones; returning them unchanged is a

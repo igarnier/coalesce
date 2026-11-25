@@ -416,8 +416,9 @@ let handle_log t (req : request) caller pid prefix tail =
       let p, _, store = write () in
       let target = log_target store pid prefix in
       revision_response t p
-        (if req.meth = `PUT then Store.put_artifact store ~actor:(Caller.handle caller) target (fresh_path path) req.body
-         else Store.remove_artifact store ~actor:(Caller.handle caller) target (stored_path path))
+        (let kind = Caller.actor_kind req caller in
+         if req.meth = `PUT then Store.put_artifact ~kind store ~actor:(Caller.handle caller) target (fresh_path path) req.body
+         else Store.remove_artifact ~kind store ~actor:(Caller.handle caller) target (stored_path path))
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
 (* Writes with an Idempotency-Key header (§9.2): a repeat of the same

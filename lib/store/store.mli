@@ -166,13 +166,18 @@ val leave :
 
 (** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
 (** Create or replace an artifact: its path Fresh (the strict rule); a
-    file and a directory of one name cannot both be (409). *)
+    file and a directory of one name cannot both be (409). [kind]: an
+    agent's, on a task outside the subtrees it owns, may add a new one (as
+    posting) but not replace one ([Op.Not_yours], qcx8sb59); on the
+    project, both. *)
 val put_artifact :
+  ?kind:Op.actor_kind ->
   t -> actor:Handle.t -> Entry.target -> Artifact_path.Fresh.t -> string -> (revision list * revision option, error) result
 
-(** Remove an artifact, whatever its stored path. *)
+(** Remove an artifact, whatever its stored path ([kind]: an agent's, on a
+    task outside the subtrees it owns, refused). *)
 val remove_artifact :
-  t -> actor:Handle.t -> Entry.target -> Artifact_path.t -> (revision list * revision option, error) result
+  ?kind:Op.actor_kind -> t -> actor:Handle.t -> Entry.target -> Artifact_path.t -> (revision list * revision option, error) result
 
 (** Edit the project's own settings (coalesce.toml: its name, its
     repository, its reviewers). [f] gets the current ones; returning them

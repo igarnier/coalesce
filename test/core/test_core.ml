@@ -497,6 +497,83 @@ let test_noop () =
   | Ok (_, c) -> Alcotest.(check bool) "noop" true (Op.is_noop c)
   | Error e -> Alcotest.failf "%a" Op.pp_error e
 
+(* An agent's rights (qcx8sb59, rule set 2): it changes only the tasks of
+   a subtree it owns (a person's task inside one included), with two
+   exceptions: watching itself anywhere, and claiming another's task
+   nobody has started (todo and ready). A person is unchanged. *)
+let test_rights () =
+  let as_agent = { (ctx ~actor:agent ()) with kind = Agent { via_host = false } } in
+  let run_as c st op = Op.apply c st op in
+  let allowed name st op =
+    match run_as as_agent st op with
+    | Ok (st', _) -> st'
+    | Error e -> Alcotest.failf "%s: refused: %a" name Op.pp_error e
+  in
+  let refused name st op =
+    match run_as as_agent st op with
+    | Error (Op.Not_yours _) -> ()
+    | Error e -> Alcotest.failf "%s: refused, but not as not yours: %a" name Op.pp_error e
+    | Ok _ -> Alcotest.failf "%s: allowed" name
+  in
+  (* ilias's p, with c; the agent's m, with k, which ilias owns; ilias's t
+     (todo, ready), b (blocked on x), x; d, ilias's, done. *)
+  let st =
+    build
+      [
+        create "p";
+        create ~parent:"p" "c";
+        create ~owner:agent "m";
+        create ~parent:"m" "k";
+        create "t";
+        create "x";
+        create ~deps:[ "x" ] "b";
+        create "d";
+      ]
+  in
+  let st = apply st (Op.Complete { task = id "d"; force = false; reason = None }) in
+  let edit ?(patch = { Op.empty_patch with title = Some "Renamed" }) name = Op.Edit { task = id name; patch } in
+  (* Creating: under its own, or at the root; not under another's. *)
+  refused "create under ilias's" st (create ~parent:"c" "n1");
+  ignore (allowed "create under its own" st (create ~parent:"m" "n2"));
+  ignore (allowed "create at the root" st (create "n3"));
+  (* Editing: not another's; a person's task inside its own subtree, yes. *)
+  refused "edit ilias's" st (edit "c");
+  ignore (allowed "edit ilias's k, inside its own m" st (edit "k"));
+  (* Watching itself, on any task; anyone else's watching is an edit. *)
+  let watch who = { Op.empty_patch with watchers = Some (Handle.Set.of_list who) } in
+  let st' = allowed "watch itself on ilias's" st (edit ~patch:(watch [ agent ]) "c") in
+  ignore (allowed "and stop" st' (edit ~patch:(watch []) "c"));
+  refused "add another as a watcher" st (edit ~patch:(watch [ agent; bob ]) "c");
+  (* Moving: its own, to its own or the root; never into another's. *)
+  refused "move ilias's" st (Op.Move { task = id "c"; parent = None });
+  refused "move its own under ilias's" st (Op.Move { task = id "k"; parent = Some (id "p") });
+  ignore (allowed "move its own to the root" st (Op.Move { task = id "k"; parent = None }));
+  (* Prerequisites: from its own task, to any. *)
+  refused "a prerequisite on ilias's" st (Op.Dep_add { dependent = id "c"; prereq = id "t" });
+  ignore (allowed "a prerequisite from its own, on ilias's" st (Op.Dep_add { dependent = id "k"; prereq = id "c" }));
+  (* Assigning, reopening, cancelling, deleting: not another's. *)
+  refused "assign ilias's" st (Op.Assign { task = id "c"; owner = agent; steal = false });
+  refused "reopen ilias's" st (Op.Reopen { task = id "d"; reason = "again" });
+  refused "cancel ilias's" st (Op.Cancel { task = id "c"; reason = "no" });
+  refused "delete ilias's" st (Op.Delete (id "c"));
+  ignore (allowed "cancel ilias's k, inside its own" st (Op.Cancel { task = id "k"; reason = "no" }));
+  (* Claiming: another's task nobody has started, ready, yes; then it has
+     an owner's rights. Blocked: no. Started by another: steal_required
+     without --steal, as for anyone; with it, not yours. *)
+  let st' = allowed "claim ilias's t, todo and ready" st (Op.Claim { task = id "t"; steal = false }) in
+  ignore (allowed "then edit it, its own" st' (edit "t"));
+  refused "claim ilias's b, blocked" st (Op.Claim { task = id "b"; steal = false });
+  let started = apply st (Op.Claim { task = id "x"; steal = false }) in
+  (match run_as as_agent started (Op.Claim { task = id "x"; steal = false }) with
+  | Error (Op.Steal_required _) -> ()
+  | _ -> Alcotest.fail "claim of a started task: not steal_required");
+  refused "steal ilias's started x" started (Op.Claim { task = id "x"; steal = true });
+  (* A missing task: not found, not "not yours". *)
+  (match run_as as_agent st (edit "zz") with Error (Op.Not_found _) -> () | _ -> Alcotest.fail "a missing task: not not-found");
+  (* A person: as before, on the agent's tasks too. *)
+  ignore (apply st (edit "m"));
+  ignore (apply st (Op.Cancel { task = id "k"; reason = "no" }))
+
 (* No exit from done keeps the host's export state (22he4gt9): a reopen,
    below too, a new child, a move in; the sandbox's own state stays; an
    owner change drops all; staying done keeps it. W5 reports one left. *)
@@ -1062,7 +1139,8 @@ let () =
       ( "validation",
         [ Alcotest.test_case "malformed" `Quick test_validate_malformed; Alcotest.test_case "review state, cancelled_via" `Quick test_validate_review;
           Alcotest.test_case "W2 after reopen" `Quick test_w2;
-          Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state ] );
+          Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state;
+          Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights ] );
       ( "events",
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
           Alcotest.test_case "internal transitions" `Quick test_events_internal;

@@ -419,14 +419,16 @@ let test_concurrent_claim () =
     Alcotest.(check (list string)) "one claim commit" [ "create"; "claim" ] ops
   done;
   (* The previous owner is notified; claiming one's own in-progress task is a
-     no-op; stealing works. *)
+     no-op; stealing works for a person, and is refused to an agent
+     (qcx8sb59: another's started work is not its to take). *)
   let kinds = List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox admin)) in
   Alcotest.(check bool) "ilias told of owner changes" true (List.mem "owner_changed" kinds);
   let a = create admin "Mine" in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   Alcotest.(check bool) "no-op" true ((ok (C.claim bob_c "demo" a ~steal:false)).revision = None);
-  let r = ok (C.claim carol_c "demo" a ~steal:true) in
-  Alcotest.(check string) "stolen" "carol" (Handle.to_string (Option.get r.task).task.owner)
+  expect_api ~reason:"not_yours" 403 (C.claim carol_c "demo" a ~steal:true);
+  let r = ok (C.claim admin "demo" a ~steal:true) in
+  Alcotest.(check string) "stolen, by a person" "ilias" (Handle.to_string (Option.get r.task).task.owner)
 
 (* ---------- Live updates (SPEC §6.3) ---------- *)
 
@@ -1451,8 +1453,10 @@ let test_host_fields_rule () =
   (* A human's own task: unmarked, as before. *)
   let ilias_own = create admin "Ilias's" in
   ignore (ok (C.edit_task admin "demo" ilias_own (set "host.pr" "https://example.com/1")));
-  (* The mark grants nothing past the owner's rule; a human cannot send it. *)
-  expect_api 409 (C.As_host.edit_task host "demo" ilias_own (set "host.pr" "https://example.com/2"));
+  (* The mark grants nothing past the rules: an agent's host edits only its
+     agent's subtrees (qcx8sb59, refused before the owner's rule); a
+     human cannot send it. *)
+  expect_api ~reason:"not_yours" 403 (C.As_host.edit_task host "demo" ilias_own (set "host.pr" "https://example.com/2"));
   expect_api 400 (C.As_host.edit_task (C.As_host.of_client admin) "demo" ilias_own (set "host.pr" "https://example.com/3"));
   (* A create with host fields: the same. *)
   let made fields =
@@ -1460,6 +1464,33 @@ let test_host_fields_rule () =
   in
   expect_api ~reason:"host_fields" 403 (made (Task.String_map.singleton "host.sandbox" "running"));
   ignore (ok (made (Task.String_map.singleton "notes" "plain")))
+
+(* An agent's rights through the API (qcx8sb59): 403 not_yours on another's
+   task, artifacts included (on the project, allowed); its own, and a
+   person's, as before; an agent that is a project admin, bound too. *)
+let test_rights_api () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let theirs = create admin "Ilias's" and mine = create admin "Bob's" ~owner:bob in
+  let rename = { Op.empty_patch with title = Some "Renamed" } in
+  expect_api ~reason:"not_yours" 403 (C.edit_task bob_c "demo" theirs rename);
+  ignore (ok (C.edit_task bob_c "demo" mine rename));
+  (* Artifacts on another's task: adding a new one is as posting (a
+     visit's transcript); replacing or removing one is an edit. *)
+  ignore (ok (C.put_artifact bob_c "demo" (Entry.Task theirs) "transcript.md" "x"));
+  ignore (ok (C.put_artifact admin "demo" (Entry.Task theirs) "notes.md" "x"));
+  expect_api ~reason:"not_yours" 403 (C.put_artifact bob_c "demo" (Entry.Task theirs) "notes.md" "y");
+  expect_api ~reason:"not_yours" 403 (C.remove_artifact bob_c "demo" (Entry.Task theirs) "notes.md");
+  ignore (ok (C.put_artifact bob_c "demo" (Entry.Task mine) "notes.md" "x"));
+  ignore (ok (C.put_artifact bob_c "demo" (Entry.Task mine) "notes.md" "y"));
+  ignore (ok (C.put_artifact bob_c "demo" Entry.Project "notes.md" "x"));
+  (* Posting stays allowed anywhere. *)
+  ignore (ok (C.post bob_c "demo" (Entry.Task theirs) Note "Seen."));
+  (* A person, on the agent's task: as before. *)
+  ignore (ok (C.edit_task admin "demo" mine rename));
+  (* The project's admin role grants an agent nothing over others' tasks. *)
+  ignore (ok (C.set_member admin "demo" bob V1.Role.Admin));
+  expect_api ~reason:"not_yours" 403 (C.edit_task bob_c "demo" theirs rename)
 
 (* The address option (jttk1nm8, coalesce serve --allowed-host): the Host
    header's name, any port, without case; an absent one refused when the
@@ -2187,6 +2218,7 @@ let () =
           Alcotest.test_case "sessions.json, its format" `Quick test_sessions_file;
           Alcotest.test_case "the allowed hosts" `Quick test_allowed_hosts;
           Alcotest.test_case "the host's fields, its host's only" `Quick test_host_fields_rule;
+          Alcotest.test_case "an agent's rights, through the API" `Quick test_rights_api;
           Alcotest.test_case "password change" `Quick test_password_change;
           Alcotest.test_case "sessions survive a restart" `Quick test_session_restart;
           Alcotest.test_case "failed login limit" `Quick test_login_rate_limit;

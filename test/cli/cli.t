@@ -325,16 +325,22 @@ A second principal, bob, member of the project.
   $ coalesce member set bob member
   $ BOB=$(coalesce token create --for bob)
 
-Bob cannot claim the task alice has in progress without --steal (conflict,
-exit code 4), and cannot create projects (permission, exit code 6).
+Bob, an agent, cannot take the task alice has in progress: without
+--steal, as for anyone (conflict, exit code 4); with it, not as an agent
+(qcx8sb59: an agent changes only the subtrees it owns, and claims only a
+task nobody has started; permission, exit code 6). Nor can he create
+projects. Alice assigns it to him.
 
   $ run coalesce task claim $C --token $BOB
   coalesce: <C> is in progress and owned by alice; use steal to take it over
   [4]
+  $ run coalesce task claim $C --token $BOB --steal
+  coalesce: <C> is not yours: an agent may claim only a task in a subtree it owns (ask its owner, or have it assigned to you)
+  [6]
   $ run coalesce project create other --name Other --token $BOB
   coalesce: this requires the server admin role
   [6]
-  $ run coalesce task claim $C --token $BOB --steal
+  $ run coalesce task assign $C bob
   <rev> <C>  in_progress          p0  bob        C
 
 Alice no longer owns C, so she cannot complete it.

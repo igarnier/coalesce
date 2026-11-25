@@ -124,6 +124,9 @@ type error =
   | Not_member of Handle.t
   | Not_owner of { task : Id.t; owner : Handle.t }
   | Host_fields_by_host of Id.t
+  | Not_yours of { task : Id.t; op : string }
+      (** an agent's operation on a task outside the subtrees it owns
+          (qcx8sb59) *)
       (** an agent's write of the host's fields, without its host's mark *)
   | Steal_required of { task : Id.t; owner : Handle.t }
   | Not_ready of { task : Id.t; unsatisfied : (Id.t * State.Prereq.t) list }
@@ -140,6 +143,9 @@ let pp_error ppf e =
       f "only the owner of %a (%a) can do this; take the task first" Id.pp task Handle.pp owner
   | Host_fields_by_host task ->
       f "%a: an agent's host. fields are written by its agent host only (its marked client)" Id.pp task
+  | Not_yours { task; op } ->
+      f "%a is not yours: an agent may %s only a task in a subtree it owns (ask its owner, or have it assigned to you)"
+        Id.pp task op
   | Steal_required { task; owner } ->
       f "%a is in progress and owned by %a; use steal to take it over" Id.pp task Handle.pp owner
   | Not_ready { task; unsatisfied } ->
@@ -274,7 +280,72 @@ let apply_patch (t : Task.t) (p : patch) : Task.t =
     reviewers = Option.value p.reviewers ~default:t.reviewers;
   }
 
+(* An agent's rights (SPEC §4, Rights; qcx8sb59, rule set 2): it changes
+   only the tasks of a subtree it owns. A person's are as before. *)
+let owns_subtree st actor id =
+  let rec go id =
+    match State.find st id with
+    | Some (t : Task.t) -> Handle.equal t.owner actor || (match t.parent with Some p -> go p | None -> false)
+    | None -> false
+  in
+  go id
+
+let may_change_as kind actor st id = match kind with Human -> true | Agent _ -> owns_subtree st actor id
+let may_change ctx st id = may_change_as ctx.kind ctx.actor st id
+
+(* An edit that only adds or removes its actor as a watcher: an agent may
+   make it on any task (how it follows a prerequisite); it destroys
+   nothing. *)
+let self_watch ctx (t : Task.t) (p : patch) =
+  p.title = None && p.description = None && p.priority = None && p.labels = None && p.due = None && p.links = None
+  && p.acceptance = None && p.set_fields = [] && p.unset_fields = [] && p.reviewers = None
+  &&
+  match p.watchers with
+  | Some w ->
+      let changed = Handle.Set.union (Handle.Set.diff w t.watchers) (Handle.Set.diff t.watchers w) in
+      Handle.Set.subset changed (Handle.Set.singleton ctx.actor)
+  | None -> false
+
+(* The rule, per operation, on the task it names (and a move's or a
+   creation's destination); what it changes on others indirectly (a
+   parent's derived status, the export state leaving_done drops,
+   notifications, a dependent's readiness) is allowed. *)
+let rights ctx st op =
+  match ctx.kind with
+  | Human -> Ok ()
+  | Agent _ -> (
+      (* A task that does not exist is the operation's own error to say. *)
+      let need id = if (not (State.mem st id)) || may_change ctx st id then Ok () else Error (Not_yours { task = id; op = name op }) in
+      match op with
+      | Create { parent = None; _ } -> Ok ()
+      | Create { parent = Some p; _ } -> need p
+      | Edit { task; patch } -> (
+          match State.find st task with Some t when self_watch ctx t patch -> Ok () | _ -> need task)
+      | Move { task; parent } -> (
+          let* () = need task in
+          match parent with Some p -> need p | None -> Ok ())
+      | Dep_add { dependent; _ } | Dep_rm { dependent; _ } -> need dependent
+      | Assign { task; _ } | Reopen { task; _ } | Cancel { task; _ } | Delete task -> need task
+      (* Another's task nobody has started (todo, ready, no steal): an
+         agent may make it its own (the dispatcher's claim); then it has
+         an owner's rights over it. *)
+      | Claim { task; steal } -> (
+          if may_change ctx st task then Ok ()
+          else
+            match State.find st task with
+            | Some t when t.status = Todo && (not steal) && State.readiness st task = Some State.Readiness.Ready -> Ok ()
+            (* Started by another, without steal: the claim's own answer,
+               steal_required (409), as for anyone: of concurrent claims the
+               losers get it, which a dispatcher reads as "taken" (§8.2).
+               Only the steal itself is refused as not yours. *)
+            | Some t when t.status = In_progress && not steal -> Ok ()
+            | _ -> need task)
+      (* Owner-only already (start, release, complete), or a reviewer's
+         (review). *)
+      | Start _ | Release _ | Complete _ | Review _ -> Ok ())
+
 let run ctx st op =
+  let* () = rights ctx st op in
   let tx = { st; change = no_change } in
   match op with
   | Create c ->
