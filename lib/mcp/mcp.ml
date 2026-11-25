@@ -160,14 +160,29 @@ let is_modern params =
   | Some meta -> member "io.modelcontextprotocol/protocolVersion" meta <> None
   | None -> false
 
+(* A request's id: a string, a number or null (JSON-RPC 2.0 §4). *)
+let valid_id = function `String _ | `Int _ | `Intlit _ | `Float _ | `Null -> true | _ -> false
+
+let invalid ?(id = `Null) () = Some (error_response id (-32600) "invalid request")
+
 (** Handle one message: [Some response] for a request, [None] for a
     notification. [era] (default [Dual]) says which revisions to serve.
-    Exceptions raised by a tool become tool errors. *)
+    Exceptions raised by a tool become tool errors. What is neither
+    (c3cq15ma) is answered -32600, its id null when it has no valid one:
+    not an object, an id of another type, an object with neither a method
+    nor a result or error. A client's response (result or error, no
+    method) is ignored: this server sends no requests. ["jsonrpc"] is not
+    checked: a client omitting it is answered all the same. *)
 let handle ?(era = Dual) t (msg : json) : json option =
+  match msg with
+  | `Assoc _ -> (
   let id = member "id" msg in
   let params = match member "params" msg with Some (`Assoc _ as p) -> p | _ -> `Assoc [] in
   match (id, member "method" msg) with
-  | None, _ -> None (* notifications: initialized, cancelled, ... *)
+  | Some id, _ when not (valid_id id) -> invalid ()
+  | None, Some (`String _) -> None (* notifications: initialized, cancelled, ... *)
+  | _, None when member "result" msg <> None || member "error" msg <> None -> None
+  | None, _ -> invalid ()
   | Some id, Some (`String _) when Option.fold ~none:false ~some:(fun m -> !(t.in_flight) >= m) t.max_in_flight ->
       Some (error_response id (-32000) "too many calls in flight on this server: wait for one to finish")
   | Some id, Some (`String meth) -> (
@@ -177,27 +192,58 @@ let handle ?(era = Dual) t (msg : json) : json option =
       | Legacy -> Some (handle_legacy t id meth params)
       | Modern -> Some (handle_modern t ~era id meth params)
       | Dual -> Some (if is_modern params then handle_modern t ~era id meth params else handle_legacy t id meth params))
-  | Some id, _ -> Some (error_response id (-32600) "invalid request")
+  | Some id, _ -> invalid ~id ())
+  | _ -> invalid ()
 
 (** Handle one JSON-RPC message given as text (or a batch); the reply as
     text, if any. Malformed input gets a parse error. *)
 let handle_string ?era t (s : string) : string option =
   match Yojson.Safe.from_string s with
   | exception Yojson.Json_error e -> Some (Yojson.Safe.to_string (error_response `Null (-32700) ("parse error: " ^ e)))
+  (* An empty batch: one -32600, not a list (JSON-RPC 2.0 §6). *)
+  | `List [] -> Option.map Yojson.Safe.to_string (invalid ())
   | `List msgs -> (
       match List.filter_map (handle ?era t) msgs with [] -> None | l -> Some (Yojson.Safe.to_string (`List l)))
   | msg -> Option.map Yojson.Safe.to_string (handle ?era t msg)
 
-(** Serve over stdio: one message per line, until end of input. *)
-let serve_stdio t ~(stdin : _ Eio.Flow.source) ~(stdout : _ Eio.Flow.sink) =
-  let r = Eio.Buf_read.of_flow stdin ~max_size:(64 * 1024 * 1024) in
-  try
-    while true do
-      let line = Eio.Buf_read.line r in
-      if String.trim line <> "" then
-        match handle_string t line with Some reply -> Eio.Flow.copy_string (reply ^ "\n") stdout | None -> ()
-    done
-  with End_of_file -> ()
+(* A message on stdio, at most (one line). *)
+let max_line = 64 * 1024 * 1024
+
+(* The rest of a line too long for the buffer, discarded buffer by buffer
+   (never more held than the buffer); [false] at the end of input. *)
+let skip_line r =
+  let rec go () =
+    let buf = Eio.Buf_read.peek r in
+    let n = Cstruct.length buf in
+    let rec newline i = if i >= n then None else if Cstruct.get_char buf i = '\n' then Some i else newline (i + 1) in
+    match newline 0 with
+    | Some i ->
+        Eio.Buf_read.consume r (i + 1);
+        true
+    | None -> (
+        Eio.Buf_read.consume r n;
+        match Eio.Buf_read.ensure r 1 with () -> go () | exception End_of_file -> false)
+  in
+  go ()
+
+(** Serve over stdio: one message per line, until end of input; serially
+    (one message at a time, each answered before the next is read). A line
+    over [max_line] is answered -32700 and skipped. *)
+let serve_stdio ?(max_line = max_line) t ~(stdin : _ Eio.Flow.source) ~(stdout : _ Eio.Flow.sink) =
+  let r = Eio.Buf_read.of_flow stdin ~max_size:max_line in
+  let reply s = Eio.Flow.copy_string (s ^ "\n") stdout in
+  let too_long () = reply (Yojson.Safe.to_string (error_response `Null (-32700) (Printf.sprintf "parse error: a message over %d bytes" max_line))) in
+  let rec loop () =
+    match Eio.Buf_read.line r with
+    | line ->
+        (if String.trim line <> "" then match handle_string t line with Some s -> reply s | None -> ());
+        loop ()
+    | exception Eio.Buf_read.Buffer_limit_exceeded ->
+        too_long ();
+        if skip_line r then loop ()
+    | exception End_of_file -> ()
+  in
+  loop ()
 
 (** Streamable HTTP, minimal: a POSTed message (or batch) is answered in
     the response body as JSON; a notification gets 202 Accepted. The HTTP

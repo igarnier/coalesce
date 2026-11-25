@@ -1644,6 +1644,7 @@ instruction to work on it; questions and answers go through the board
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once | `Session_open.max_tool_calls` |
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB | `Websocket.default_max_message` |
+  | One message on MCP's stdio | `coalesce mcp` | 64 MiB (one line): past it, answered `-32700` and skipped (c3cq15ma) | `Mcp.max_line` |
   | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello: then a reattach, whose hello confirms them; a hello then confirming none ends the attach (nyr516cx) | `Attach.default_max_unconfirmed` |
   | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |  |
   | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB | `Sessions.Transcript.max` |
@@ -2323,10 +2324,22 @@ clicked. Tool results give tasks as such links. It serves two eras of MCP:
   `server/discover` carry `ttlMs` and `cacheScope: "private"`, since the
   tools depend on the caller's scope.
 
+In both, a message that is neither a request nor a notification (not an
+object; an `id` other than a string, a number or null; an object with
+neither a `method` nor a `result` or `error`) is answered `-32600`, its id
+null when it has no valid one, and so is an empty batch (one error, not a
+list); a batch's elements are answered each on its own. A client's response
+(a `result` or `error`, no `method`) is ignored: the server sends no
+requests. `"jsonrpc"` is not checked (c3cq15ma).
+
 Which era a transport serves:
 
 - **stdio** (one message per line) serves both, chosen per request: a
-  request with the modern `_meta` is served statelessly.
+  request with the modern `_meta` is served statelessly. Serially: one
+  message at a time, each answered before the next line is read, so a long
+  tool call delays the next request (concurrency is HTTP's, each POST on
+  its own). A line over 64 MiB (Bounds, §10.4) is answered `-32700`, id
+  null, and skipped without being held whole; serving goes on.
 - **HTTP** (a POSTed message answered in the body) serves legacy only. The
   modern HTTP binding's required headers are not implemented.
 - **MCP over ACP** (§10.4) serves modern only.

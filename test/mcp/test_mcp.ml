@@ -107,7 +107,55 @@ let test_protocol () =
     ~stdout:(Eio.Flow.buffer_sink out);
   let lines = List.filter (( <> ) "") (String.split_on_char '\n' (Buffer.contents out)) in
   Alcotest.(check int) "two replies" 2 (List.length lines);
-  Alcotest.(check bool) "tools listed" true (contains (List.nth lines 1) {|"name":"echo"|})
+  Alcotest.(check bool) "tools listed" true (contains (List.nth lines 1) {|"name":"echo"|});
+  (* What is neither a request nor a notification (c3cq15ma): -32600, its
+     id null when it has no valid one. *)
+  let invalid name ?(id = `Null) s =
+    match rpc server s with
+    | Some j ->
+        Alcotest.(check (option int)) (name ^ ": -32600") (Some (-32600)) (Option.map Yojson.Safe.Util.to_int (field [ "error"; "code" ] j));
+        Alcotest.(check (option string)) (name ^ ": its id") (Some (Yojson.Safe.to_string id)) (Option.map Yojson.Safe.to_string (field [ "id" ] j))
+    | None -> Alcotest.failf "%s: no reply" name
+  in
+  invalid "a number" "42";
+  invalid "a string" {|"x"|};
+  invalid "null" "null";
+  invalid "an id of another type" {|{"jsonrpc":"2.0","id":{},"method":"ping"}|};
+  invalid "no method, no id" {|{"jsonrpc":"2.0"}|};
+  invalid "no method, an id" ~id:(`Int 8) {|{"jsonrpc":"2.0","id":8}|};
+  Alcotest.(check bool) "a client's response: ignored" true (rpc server {|{"jsonrpc":"2.0","id":9,"result":{}}|} = None);
+  Alcotest.(check bool) "a client's error: ignored" true (rpc server {|{"jsonrpc":"2.0","id":9,"error":{"code":1,"message":"m"}}|} = None);
+  Alcotest.(check bool) "still, a notification: no reply" true (rpc server {|{"jsonrpc":"2.0","method":"notifications/cancelled"}|} = None);
+  Alcotest.(check bool) "jsonrpc not checked: answered" true
+    (match rpc server {|{"id":10,"method":"ping"}|} with Some j -> field [ "result" ] j <> None | None -> false);
+  (* Batches: an empty one, one -32600 (not a list); non-objects, each
+     their own. *)
+  (match rpc server "[]" with
+  | Some (`Assoc _ as j) -> Alcotest.(check (option int)) "an empty batch" (Some (-32600)) (Option.map Yojson.Safe.Util.to_int (field [ "error"; "code" ] j))
+  | _ -> Alcotest.fail "an empty batch: not one error");
+  (match rpc server "[1,2]" with
+  | Some (`List l) -> Alcotest.(check int) "[1,2]: two errors" 2 (List.length l)
+  | _ -> Alcotest.fail "[1,2]: not a list");
+  (* HTTP: a non-object is answered, no longer accepted as a notification. *)
+  let status, _, body = Mcp.http_post server ~body:"42" in
+  Alcotest.(check int) "http: a number, answered" 200 status;
+  Alcotest.(check bool) "http: -32600" true (contains body "-32600");
+  (* stdio: a line over the bound (1 KiB here), answered -32700 and
+     skipped, between two pings answered; then one over it with no newline
+     before the end. *)
+  let out = Buffer.create 64 in
+  let long = String.make 4096 'x' in
+  Mcp.serve_stdio ~max_line:1024 server
+    ~stdin:
+      (Eio.Flow.string_source
+         ("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n" ^ long ^ "\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n" ^ long))
+    ~stdout:(Eio.Flow.buffer_sink out);
+  let lines = List.filter (( <> ) "") (String.split_on_char '\n' (Buffer.contents out)) in
+  let code l = Option.map Yojson.Safe.Util.to_int (field [ "error"; "code" ] (Yojson.Safe.from_string l)) in
+  let id l = Option.map Yojson.Safe.to_string (field [ "id" ] (Yojson.Safe.from_string l)) in
+  Alcotest.(check (list (pair (option string) (option int)))) "stdio: ping, too long, ping, too long"
+    [ (Some "1", None); (Some "null", Some (-32700)); (Some "2", None); (Some "null", Some (-32700)) ]
+    (List.map (fun l -> (id l, code l)) lines)
 
 (* The modern, stateless revision (2026-07-28): per-request _meta, no
    handshake, server/discover, resultType; dual-era by default, modern only

@@ -48,16 +48,31 @@ val versions : string list
 type era = Modern | Dual | Legacy
 
 (** Handle one message: [Some response] for a request, [None] for a
-    notification. [era] (default [Dual]) says which revisions to serve. *)
+    notification or a client's response (this server sends no requests).
+    [era] (default [Dual]) says which revisions to serve. Anything else is
+    answered -32600 (c3cq15ma), its id null when it has no valid one (a
+    string, a number or null): not an object, or an object with neither a
+    method nor a result or error. ["jsonrpc"] is not checked (lenient: a
+    client omitting it is answered all the same). *)
 val handle : ?era:era -> t -> json -> json option
 
 (** Handle one JSON-RPC message given as text (or a batch); the reply as
-    text, if any. Malformed input gets a parse error. *)
+    text, if any. Malformed input gets a parse error (-32700); an empty
+    batch one -32600 (not a list); a batch's elements each as by
+    {!handle}. *)
 val handle_string : ?era:era -> t -> string -> string option
 
-(** Serve over stdio: one message per line (64 MiB at most), until end of
-    input. *)
-val serve_stdio : t -> stdin:[> Eio.Flow.source_ty ] Eio.Resource.t -> stdout:[> Eio.Flow.sink_ty ] Eio.Resource.t -> unit
+(** A message on stdio, at most: 64 MiB (one line). *)
+val max_line : int
+
+(** Serve over stdio: one message per line, until end of input. Serially:
+    one message at a time, each answered before the next line is read, so
+    a long tool call delays the next request (the in-flight bound does not
+    apply; concurrency is the HTTP transport's, each POST on its own). A
+    line over [max_line] (default {!max_line}) is answered -32700, id null,
+    and skipped (never held whole), and serving goes on. *)
+val serve_stdio :
+  ?max_line:int -> t -> stdin:[> Eio.Flow.source_ty ] Eio.Resource.t -> stdout:[> Eio.Flow.sink_ty ] Eio.Resource.t -> unit
 
 (** Streamable HTTP, minimal and legacy only: a POSTed message (or batch)
     is answered in the response body as JSON; a notification gets 202
