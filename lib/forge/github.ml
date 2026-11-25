@@ -79,7 +79,7 @@ let rec call ?(hops = 0) ?at c meth ?body path =
   match
     (* Within a deadline (pgp27de4): a stalled GitHub blocks neither the
        forge's loop nor a session's steps after a turn. *)
-    Coalesce_deadline.Deadline.within c.deadline @@ fun () ->
+    Coalesce_request.Deadline.within c.deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let headers = headers ?etag:(Option.map fst cached) c ~body:(body <> None) in
     let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
@@ -167,7 +167,7 @@ let enc = Uri.pct_encode ~component:`Path
 
 (** A client for [repository] ("owner/repo") on GitHub, or on GitHub
     Enterprise with its [api] (e.g. https://ghe.example.com/api/v3). *)
-let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Coalesce_deadline.Deadline.request) ?(max_cached = 256) ~net ~clock ~token repository =
+let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Coalesce_request.Deadline.request) ?(max_cached = 256) ~net ~clock ~token repository =
   let api = if String.ends_with ~suffix:"/" api then String.sub api 0 (String.length api - 1) else api in
   (* The token goes over https only (pgp27de4): an http API, which would
      send it in clear, only for the tests' fake, said so. *)

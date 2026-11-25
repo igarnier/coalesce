@@ -24,7 +24,7 @@ type t = {
   deadline : float;  (** an ordinary request's, in seconds *)
 }
 
-let make ?(deadline = Coalesce_deadline.Deadline.request) ~sw ~net ~server ?token () =
+let make ?(deadline = Coalesce_request.Deadline.request) ~sw ~net ~server ?token () =
   { http = Cohttp_eio.Client.make ~https:None net; sw; base = Uri.of_string server; token; deadline }
 
 let server t = Uri.to_string t.base
@@ -74,7 +74,7 @@ let raw t meth ?deadline ?(query = []) ?(headers = []) ?body segments =
        `coalesce mcp`) until the server ran out of descriptors. *)
     (* Within a deadline (pgp27de4): a server that stops answering blocks
        no caller for ever. *)
-    Coalesce_deadline.Deadline.within deadline @@ fun () ->
+    Coalesce_request.Deadline.within deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let body = Option.map Cohttp_eio.Body.of_string body in
     let resp, rbody = Cohttp_eio.Client.call t.http ~sw ~headers ?body meth uri in
@@ -389,7 +389,7 @@ let inbox ?project ?wait t =
       ]
   in
   (* A long poll: its own wait, then the deadline's margin. *)
-  let deadline = Option.map (fun w -> float_of_int w +. Coalesce_deadline.Deadline.long_poll_margin) wait in
+  let deadline = Option.map (fun w -> float_of_int w +. Coalesce_request.Deadline.long_poll_margin) wait in
   call t `GET [ "inbox" ] ?deadline ~query (J.get_list Notification.of_json)
 
 let ack t which =

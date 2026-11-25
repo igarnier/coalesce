@@ -69,7 +69,7 @@ let network_options ~git ~dir ~stall =
 
 (** A process runner for git, with the environment as it is, or
     [isolated]: no global or system configuration. *)
-let process_runner ?(ceiling = Coalesce_deadline.Deadline.git_ceiling) ~process_mgr ~isolated args =
+let process_runner ?(ceiling = Coalesce_request.Deadline.git_ceiling) ~process_mgr ~isolated args =
   (* The operator's environment (its ssh agent, its credential helper),
      without coalesce's credentials, which git has no use for; isolated
      (a bundle an agent made), without the operator's git configuration
@@ -78,14 +78,14 @@ let process_runner ?(ceiling = Coalesce_deadline.Deadline.git_ceiling) ~process_
   (* In a process group of its own (28c7mr40): cancelled, or past the
      ceiling, git goes with its helpers (git-remote-https, ssh). *)
   let command = String.concat " " ("git" :: args) in
-  match Coalesce_deadline.Deadline.within ceiling (fun () -> Process_group.run ~process_mgr ~env ("git" :: args)) with
+  match Coalesce_request.Deadline.within ceiling (fun () -> Process_group.run ~process_mgr ~env ("git" :: args)) with
   | None -> Error (Printf.sprintf "no end within %.0f s, running command: %s" ceiling command)
   | Some (`Exited 0, out, _) -> Ok out
   | Some (`Exited n, _, err) -> Error (Printf.sprintf "exited (code %d), running command: %s\n%s" n command err)
   | Some (`Signaled n, _, err) -> Error (Printf.sprintf "killed (signal %d), running command: %s\n%s" n command err)
 
 (** The mirror in [dir], created if needed, its remote set to [url]. *)
-let mirror ?isolated ?(stall = Coalesce_deadline.Deadline.stall) ~git ~dir ~url ~branch () =
+let mirror ?isolated ?(stall = Coalesce_request.Deadline.stall) ~git ~dir ~url ~branch () =
   let isolated = Option.value isolated ~default:git in
   let network = lazy (network_options ~git ~dir ~stall) in
   let t = { git; isolated; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create (); network } in

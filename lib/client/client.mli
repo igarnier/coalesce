@@ -24,7 +24,7 @@ type t
 (** A client of [server] (e.g. [http://127.0.0.1:7777]), with [token] as
     its bearer token, if any. *)
 (** [deadline]: an ordinary request's, in seconds (default
-    {!Coalesce_deadline.Deadline.request}); a long poll's is its wait and a
+    {!Coalesce_request.Deadline.request}); a long poll's is its wait and a
     margin. *)
 val make :
   ?deadline:float -> sw:Eio.Switch.t -> net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t -> server:string -> ?token:string -> unit -> t

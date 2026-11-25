@@ -44,7 +44,7 @@ exception Protocol of int
    most 1 MiB; the agent's own messages are far smaller. *)
 let default_max_message = 16 * 1024 * 1024
 
-let make ?(max_message = default_max_message) ?(write_deadline = Coalesce_deadline.Deadline.request) role ~reader ~write =
+let make ?(max_message = default_max_message) ?(write_deadline = Coalesce_request.Deadline.request) role ~reader ~write =
   {
     role;
     write;
@@ -86,7 +86,7 @@ let write_frame t ~opcode payload =
      records the damage. *)
   Eio.Mutex.use_ro t.write_lock (fun () ->
       if t.broken then raise Closed;
-      match Coalesce_deadline.Deadline.within t.write_deadline (fun () -> t.write (Buffer.contents header ^ body)) with
+      match Coalesce_request.Deadline.within t.write_deadline (fun () -> t.write (Buffer.contents header ^ body)) with
       | Some () -> ()
       | None ->
           t.broken <- true;

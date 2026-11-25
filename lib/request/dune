@@ -1,0 +1,8 @@
+; The shared request layer of the host's clients (the coalesce client, the
+; control plane's, GitHub's): deadlines on waits for a peer (pgp27de4,
+; Deadline).
+
+(library
+ (name coalesce_request)
+ (public_name coalesce.request)
+ (libraries eio eio.unix))

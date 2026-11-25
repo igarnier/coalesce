@@ -416,7 +416,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
 
 (** Start [argv] (with [env]) as an ACP agent and run the client over its
     stdio until [sw] ends. *)
-let start ?(stall = Coalesce_deadline.Deadline.file) ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
+let start ?(stall = Coalesce_request.Deadline.file) ~sw ~process_mgr ~env ~on_update ~on_permission ?on_mcp ~log argv =
   let child_in, to_child = Eio_unix.pipe sw in
   let from_child, child_out = Eio_unix.pipe sw in
   (* In a process group of its own (28c7mr40): [argv] is the operator's
@@ -436,7 +436,7 @@ let start ?(stall = Coalesce_deadline.Deadline.file) ~sw ~process_mgr ~env ~on_u
   let write_line line =
     let rec go buf =
       if Cstruct.length buf > 0 then
-        match Coalesce_deadline.Deadline.within stall (fun () -> Eio.Flow.single_write to_child [ buf ]) with
+        match Coalesce_request.Deadline.within stall (fun () -> Eio.Flow.single_write to_child [ buf ]) with
         | Some n -> go (Cstruct.shift buf n)
         | None ->
             log (Printf.sprintf "the agent has read nothing of its input for %.0f s: stopped" stall);

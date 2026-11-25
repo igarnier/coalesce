@@ -11,7 +11,7 @@ val default_api : string
 (** [api] must be https: the token would go in clear otherwise
     ([Invalid_argument]); [insecure_http_for_tests] allows an http one, for
     the tests' fake GitHub only. Every request has a deadline
-    ({!Coalesce_deadline.Deadline.request}). *)
+    ({!Coalesce_request.Deadline.request}). *)
 val make :
   ?api:string ->
   ?insecure_http_for_tests:bool ->

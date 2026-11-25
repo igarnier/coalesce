@@ -172,7 +172,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
      is prompt whatever the server; the lease lapses by itself otherwise. *)
   Eio.Switch.on_release sw (fun () ->
       Eio.Cancel.protect (fun () ->
-          try ignore (C.release_lease ~deadline:Coalesce_deadline.Deadline.release_at_stop client me.handle ~holder) with _ -> ()));
+          try ignore (C.release_lease ~deadline:Coalesce_request.Deadline.release_at_stop client me.handle ~holder) with _ -> ()));
   (* What the control plane offers (agent kinds, models, images), reported
      with each renewal: the server's profile editor lists them (§9.2). *)
   let offers () =

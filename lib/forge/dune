@@ -8,7 +8,7 @@
   eio
   eio.unix
   coalesce.core
-  coalesce.deadline
+  coalesce.request
   cohttp-eio
   http
   yojson

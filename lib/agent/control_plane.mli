@@ -154,8 +154,8 @@ val usable : server:string option -> own_key:(string -> bool) -> record list -> 
 type control
 
 (** [deadline]: a request's, in seconds (default
-    {!Coalesce_deadline.Deadline.request}); a file's transfer has
-    {!Coalesce_deadline.Deadline.file}. *)
+    {!Coalesce_request.Deadline.request}); a file's transfer has
+    {!Coalesce_request.Deadline.file}. *)
 val control :
   ?deadline:float -> sw:Eio.Switch.t -> net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t -> base:string -> token:string -> unit -> control
 

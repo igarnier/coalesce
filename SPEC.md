@@ -1729,7 +1729,7 @@ instruction to work on it; questions and answers go through the board
   | A task's links | board | 64, each at most 2 KiB | `Sizes.max_links`, `Sizes.max_link` |
   | A task's dependencies | board | 256 | `Sizes.max_dependencies` |
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
-  | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_deadline.Deadline` |
+  | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
   | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
@@ -2502,7 +2502,7 @@ validation exactly like the server does.
 | `coalesce.store` | Git object/ref access, index cache | Eio | native |
 | `coalesce.server` | HTTP API, auth (argon2id password hashes through the system libargon2), web sessions, data directory (§9.3), notifications, SSE; serves the web UI, embedded at build time | Eio, libargon2 | native |
 | `coalesce.client` | Typed HTTP client for the API, over cohttp-eio (the CLI, the agent host, the tests). The web UI has its own transport over `fetch()` (`web/transport.ml`), sharing the API's types and codecs | Eio | native |
-| `coalesce.deadline` | Deadlines on waits for a peer (pgp27de4): `within`, and the bounds of §10.4 | Eio | native |
+| `coalesce.request` | The shared request layer of the host's clients (the coalesce client, the control plane's, GitHub's): `Deadline`, deadlines on waits for a peer (pgp27de4) and the bounds of §10.4 | Eio | native |
 | `coalesce.mcp` | MCP server and the coalesce toolset (§10.5), its per-session limits | Eio | native |
 | `coalesce.forge` | The forge interface for the agent host (pull requests on GitHub): HTTPS in process through tls-eio | Eio, TLS | native |
 | `coalesce.agent` | The dispatcher (§10.3) and the agent host (§10.4): sessions locally or in sandboxes, attach, code, exports, the forge loop | Eio, processes | native |
