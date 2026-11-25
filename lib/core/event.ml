@@ -226,7 +226,7 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
          description or acceptance changed while in review, or once a
          round has been submitted. The actor rule drops the editor. *)
       (match old_task with
-      | Some o when t.status = Task.In_review || t.round > 0 -> (
+      | Some o when (Task.status t) = Task.In_review || t.round > 0 -> (
           match List.filter (fun f -> f = "description" || f = "acceptance") (edited_fields o t) with
           | [] -> ()
           | fields -> emit (Review_task_changed { task = id; fields }) (Task.effective_reviewers t))
@@ -252,11 +252,11 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
       | _ -> ());
       (* Review (SPEC §3.2): a submission asks its reviewers. *)
       (match old_task with
-      | Some o when t.status = Task.In_review && (o.status <> Task.In_review || o.round <> t.round) ->
+      | Some o when (Task.status t) = Task.In_review && ((Task.status o) <> Task.In_review || o.round <> t.round) ->
           emit (Review_requested { task = id; round = t.round }) (Task.effective_reviewers t)
       (* Reviewers added while it is in review (an admin's edit, a move under
          a reviewed task): asked too, the others already were. *)
-      | Some o when t.status = Task.In_review ->
+      | Some o when (Task.status t) = Task.In_review ->
           let added = Handle.Set.diff (Task.effective_reviewers t) (Task.effective_reviewers o) in
           if not (Handle.Set.is_empty added) then emit (Review_requested { task = id; round = t.round }) added
       | _ -> ());

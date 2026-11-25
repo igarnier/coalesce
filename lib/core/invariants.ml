@@ -146,7 +146,7 @@ let check_fields (t : Task.t) =
       | None -> None);
       (* A forced submission's or a closure's state: only on a task in
          review, done or cancelled. *)
-      (match t.status with
+      (match (Task.status t) with
       | In_review | Done | Cancelled -> None
       | _ when not (Id.Set.is_empty t.forced_over) -> bad "forced_over" "only on a task in review, done or cancelled"
       | _ when Option.is_some t.close_reason -> bad "close_reason" "only on a task in review, done or cancelled"
@@ -162,11 +162,11 @@ let check_review (t : Task.t) =
   List.filter_map Fun.id
     [
       (if t.round < 0 then bad "negative round" else None);
-      (if t.status = In_review && Handle.Set.is_empty (Task.effective_reviewers t) then
+      (if (Task.status t) = In_review && Handle.Set.is_empty (Task.effective_reviewers t) then
          bad "in review without reviewers other than its owner"
        else None);
-      (if t.status = In_review && t.round < 1 then bad "in review, never submitted (round 0)" else None);
-      (if t.status = In_review && List.exists (fun h -> not (Handle.Set.mem h t.reviewers)) by then
+      (if (Task.status t) = In_review && t.round < 1 then bad "in review, never submitted (round 0)" else None);
+      (if (Task.status t) = In_review && List.exists (fun h -> not (Handle.Set.mem h t.reviewers)) by then
          bad "a verdict by someone not among its reviewers"
        else None);
       (if List.length (List.sort_uniq Handle.compare by) <> List.length by then bad "two verdicts by one reviewer" else None);
@@ -213,7 +213,7 @@ let cancelled_ancestors st =
         let r =
           match State.parent st id with
           | None -> None
-          | Some p -> if (State.get st p).status = Cancelled then Some p else go p
+          | Some p -> if (Task.status (State.get st p)) = Cancelled then Some p else go p
         in
         Hashtbl.replace memo id r;
         r
@@ -237,7 +237,7 @@ let violations ?(cycles = true) st =
          ancestor whose cancellation cascaded, as it was then: the task may
          have moved since, or that ancestor been deleted.) *)
       (match t.cancelled_via with
-      | Some via when t.status <> Cancelled -> v (Bad_cancelled_via { task = id; via })
+      | Some via when (Task.status t) <> Cancelled -> v (Bad_cancelled_via { task = id; via })
       | _ -> ());
       (match t.parent with
       | Some p when not (State.mem st p) -> v (Dangling_parent { task = id; parent = p })
@@ -248,12 +248,12 @@ let violations ?(cycles = true) st =
           else if not (State.mem st p) then v (Dangling_dep { task = id; prereq = p }))
         t.depends_on;
       let leaf = State.is_leaf st id in
-      (match (leaf, t.status) with
+      (match (leaf, (Task.status t)) with
       | true, (Todo | In_progress | In_review | Done | Cancelled) | false, (Open | Cancelled) -> ()
-      | _ -> v (Status_kind { task = id; status = t.status; leaf }));
-      if Task.is_closed_status t.status <> Option.is_some t.closed then v (Closure_mismatch id);
+      | _ -> v (Status_kind { task = id; status = (Task.status t); leaf }));
+      if Task.is_closed_status (Task.status t) <> Option.is_some t.closed then v (Closure_mismatch id);
       if
-        (t.status = Cancelled || not (Id.Set.is_empty t.forced_over))
+        ((Task.status t) = Cancelled || not (Id.Set.is_empty t.forced_over))
         && Option.is_none t.close_reason
       then v (Missing_close_reason id))
     tasks;
@@ -328,7 +328,7 @@ let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st 
             List.iter
               (fun l ->
                 let lt = State.get st l in
-                if lt.status = Done && State.is_leaf st l && not (Id.Set.mem y lt.forced_over)
+                if (Task.status lt) = Done && State.is_leaf st l && not (Id.Set.mem y lt.forced_over)
                 then
                   Hashtbl.replace w2 l
                     (Id.Set.add y (Option.value ~default:Id.Set.empty (Hashtbl.find_opt w2 l))))

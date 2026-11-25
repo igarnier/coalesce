@@ -57,7 +57,7 @@ let show (v : Task_view.t) =
   p "id" (id t.id);
   p "title" (i t.title);
   p "status"
-    (l (Printf.sprintf "%s (stored: %s)" (Eff.to_string v.effective_status) (Task.status_to_string t.status))
+    (l (Printf.sprintf "%s (stored: %s)" (Eff.to_string v.effective_status) (Task.status_to_string (Task.status t)))
     ^ match v.readiness with Some r -> l ", " ^ i (Task_view.readiness_to_string r) | None -> S.empty);
   p "owner" (handle t.owner);
   Option.iter (fun x -> p "parent" (id x)) t.parent;

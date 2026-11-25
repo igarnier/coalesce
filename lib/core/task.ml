@@ -120,6 +120,7 @@ type t = {
     does not review its own work, even when listed (e.g. the project's
     reviewers, copied to a task one of them owns). *)
 let effective_reviewers t = Handle.Set.remove t.owner t.reviewers
+let status t = t.status
 let closed t = t.closed
 let close_reason t = t.close_reason
 let cancelled_via t = t.cancelled_via

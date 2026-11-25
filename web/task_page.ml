@@ -306,7 +306,7 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
 
 (* Reassigning an in-progress leaf takes it from whoever works on it: the
    prompt says so, and the request sets [steal] (SPEC §4, O6). *)
-let in_progress_leaf (v : V1.Task_view.t) = v.leaf && v.task.status = Task.In_progress
+let in_progress_leaf (v : V1.Task_view.t) = v.leaf && (Task.status v.task) = Task.In_progress
 
 let action_request m (a : action) =
   let p = m.project and id = m.id in
@@ -635,22 +635,22 @@ let actions ~me (v : V1.Task_view.t) =
   let mine = Handle.equal t.owner me in
   let terminal = Eff.is_terminal v.effective_status in
   let reviewed = not (Handle.Set.is_empty t.reviewers) in
-  let in_review = t.status = Task.In_review in
+  let in_review = (Task.status t) = Task.In_review in
   List.concat
     [
       (* Review (SPEC §3.2): a reviewer's verdict. *)
       (if v.leaf && in_review && Handle.Set.mem me t.reviewers then [ `Act Approve; `Ask Request_changes ] else []);
-      (if v.leaf && t.status = Task.Todo && not mine then [ `Act Claim ] else []);
-      (if v.leaf && t.status = Task.In_progress && not mine then [ `Act Steal ] else []);
-      (if (not terminal) && (not mine) && not (v.leaf && (t.status = Task.In_progress || in_review)) then [ `Act Take ]
+      (if v.leaf && (Task.status t) = Task.Todo && not mine then [ `Act Claim ] else []);
+      (if v.leaf && (Task.status t) = Task.In_progress && not mine then [ `Act Steal ] else []);
+      (if (not terminal) && (not mine) && not (v.leaf && ((Task.status t) = Task.In_progress || in_review)) then [ `Act Take ]
        else []);
-      (if v.leaf && t.status = Task.Todo && mine then [ `Act Start ] else []);
+      (if v.leaf && (Task.status t) = Task.Todo && mine then [ `Act Start ] else []);
       (if v.leaf && in_review && mine then [ (if Task.approved t then `Act Done else `Act Withdraw) ] else []);
       (if v.leaf && (not terminal) && (not in_review) && mine then
          [ (if not (V1.Task_view.is_ready v.readiness) then `Ask Force_done else if reviewed then `Act Submit else `Act Done) ]
        else []);
-      (if v.leaf && t.status = Task.In_progress && mine then [ `Act Release ] else []);
-      (if v.leaf && t.status = Task.Done then [ `Ask Reopen ] else []);
+      (if v.leaf && (Task.status t) = Task.In_progress && mine then [ `Act Release ] else []);
+      (if v.leaf && (Task.status t) = Task.Done then [ `Ask Reopen ] else []);
       (if not terminal then [ `Assign ] else []);
       (if not terminal then [ `Ask Cancel ] else []);
     ]
@@ -887,7 +887,7 @@ let rec actions_bar ~me m (v : V1.Task_view.t) =
        else [])
     @
     (* O1: the parent is not effectively cancelled and not a done leaf. *)
-    if v.effective_status = Eff.Cancelled || (v.leaf && v.task.status = Task.Done) then []
+    if v.effective_status = Eff.Cancelled || (v.leaf && (Task.status v.task) = Task.Done) then []
     else
       [
         Common.link ~cls:"button add-subtask"
@@ -995,14 +995,14 @@ let details ?(offline = Handle.Set.empty) project (v : V1.Task_view.t) =
        [
          [
            ( "Owner",
-             if t.status = Task.In_progress && Handle.Set.mem t.owner offline then
+             if (Task.status t) = Task.In_progress && Handle.Set.mem t.owner offline then
                txt (Handle.to_string t.owner ^ " (offline: its agent host is not running)")
              else txt (Handle.to_string t.owner) );
            ("Priority", txt (Task.priority_to_string t.priority));
          ];
          (if Task.String_set.is_empty t.labels then [] else [ ("Labels", Common.labels t) ]);
          opt "Due" (fun d -> txt (Date.to_string d)) t.due;
-         (if v.leaf then [] else [ ("Stored status", txt (Task.status_to_string t.status)) ]);
+         (if v.leaf then [] else [ ("Stored status", txt (Task.status_to_string (Task.status t))) ]);
          [ ("Created", txt (Common.time t.created_at ^ " by " ^ Handle.to_string t.created_by)) ];
          opt "Closed" (fun (c : Task.closure) -> txt (Common.time c.at ^ " by " ^ Handle.to_string c.by)) (Task.closed t);
          opt "Reason" txt (Task.close_reason t);

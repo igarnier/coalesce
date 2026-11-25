@@ -316,10 +316,10 @@ let test_reviewers () =
   Alcotest.(check (list string)) "the parent's" [ "bob"; "ilias" ] (List.map Handle.to_string (Handle.Set.elements sub.reviewers));
   ignore (ok (C.claim bob_c "demo" t.id ~steal:false));
   let v = Option.get (ok (C.complete bob_c "demo" t.id ~force:false ())).task in
-  Alcotest.(check string) "submitted" "in_review" (Task.status_to_string v.task.status);
+  Alcotest.(check string) "submitted" "in_review" (Task.status_to_string (Task.status v.task));
   ignore (ok (C.review admin "demo" t.id ~approve:false ~body:"Paint it first." ()));
   let v = ok (C.task admin "demo" t.id) in
-  Alcotest.(check string) "back" "in_progress" (Task.status_to_string v.task.status);
+  Alcotest.(check string) "back" "in_progress" (Task.status_to_string (Task.status v.task));
   Alcotest.(check bool) "the verdict's message" true
     (List.exists
        (fun (e : Entry.t) -> e.kind = Entry.Message && e.body = "**Changes requested.**\n\nPaint it first.")
@@ -419,7 +419,7 @@ let test_concurrent_claim () =
     Alcotest.(check bool) "winner made a revision" true (w.revision <> None);
     expect_api 409 ~reason:"steal_required" loser;
     let v = ok (C.task admin "demo" a) in
-    Alcotest.(check string) "in progress" "in_progress" (Task.status_to_string v.task.status);
+    Alcotest.(check string) "in progress" "in_progress" (Task.status_to_string (Task.status v.task));
     Alcotest.(check string) "single owner: the winner" name (Handle.to_string v.task.owner);
     let ops =
       List.filter_map (function V1.Timeline.Revision r -> r.op | Entry _ -> None) (ok (C.timeline admin "demo" a))
@@ -1033,7 +1033,7 @@ let test_leaving () =
   Alcotest.(check string) "its task, reassigned" "ilias" (Handle.to_string (view owned).owner);
   Alcotest.(check bool) "no longer a watcher" false (Handle.Set.mem carol (view watched).watchers);
   Alcotest.(check bool) "no longer a reviewer" false (Handle.Set.mem carol (view reviewed).reviewers);
-  Alcotest.(check string) "the others approved: done" "done" (Task.status_to_string (view reviewed).status);
+  Alcotest.(check string) "the others approved: done" "done" (Task.status_to_string (Task.status (view reviewed)));
   Alcotest.(check (list string)) "out of the project's reviewers" [ "ilias" ]
     (List.map Handle.to_string (ok (C.project admin "demo")).reviewers);
   (match (view asked).waiting with

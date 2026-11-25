@@ -50,7 +50,7 @@ let readiness_t =
 let check_ready st name expected =
   Alcotest.check readiness_t ("readiness " ^ name) expected (State.readiness st (id name))
 
-let status st name = (State.get st (id name)).status
+let status st name = (Task.status (State.get st (id name)))
 let status_t = Alcotest.testable (fun ppf s -> Format.pp_print_string ppf (Task.status_to_string s)) ( = )
 let check_status st name expected = Alcotest.check status_t ("status " ^ name) expected (status st name)
 

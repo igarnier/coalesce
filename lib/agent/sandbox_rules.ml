@@ -63,7 +63,7 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
   in
   (* In review, and its round's work pushed: nothing to do but wait. *)
   let in_review (v : Task_view.t) =
-    v.task.status = Task.In_review && Host_fields.Export_round.current v
+    (Task.status v.task) = Task.In_review && Host_fields.Export_round.current v
   in
   let workable (v : Task_view.t) = v.leaf && Task_view.is_ready v.readiness && not (in_review v) in
   if not (List.exists workable members) then

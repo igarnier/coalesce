@@ -220,7 +220,7 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
             && (not (Hashtbl.mem running id))
             && (not (Id.Set.mem id !skip))
             &&
-            match v.task.status with
+            match (Task.status v.task) with
             | Todo -> not (config.once && Id.Set.mem id !tried)
             | In_progress -> config.resume && Handle.equal v.task.owner me && not (Id.Set.mem id !tried)
             | In_review | Done | Cancelled | Open -> false)
@@ -235,7 +235,7 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
         | _ when Hashtbl.length running >= config.jobs || Stop.requested stop -> Ok started
         | (v : Task_view.t) :: rest -> (
             let ids = Id.to_string v.task.id in
-            if v.task.status = In_progress then begin
+            if (Task.status v.task) = In_progress then begin
               logf "%s: resuming" ids;
               execute ~sw v;
               start_some ~sw (started + 1) rest

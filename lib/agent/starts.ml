@@ -50,7 +50,7 @@ let start_session t task ~acks =
   | Some v when not (Handle.equal v.task.owner t.base.me) -> Runner.ack t.runner acks
   | Some v -> (
       let claimed =
-        match v.task.status with
+        match (Task.status v.task) with
         | Task.Todo when v.leaf -> Option.is_some (Host_ctx.errors t.base "claim" (C.claim t.base.client p task ~steal:false))
         | _ -> true
       in

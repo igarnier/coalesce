@@ -119,6 +119,11 @@ val make :
     copied to a task one of them owns). *)
 val effective_reviewers : t -> Handle.Set.t
 
+(** Its stored status. Read through this, not the record's field
+    (fn442ta6): the field becomes a typed state, of which this is the
+    plain status. *)
+val status : t -> status
+
 (** {2 Its closed state}
 
     Read through these, not the record's fields (fn442ta6): the fields

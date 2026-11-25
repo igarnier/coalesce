@@ -644,10 +644,10 @@ let test_leave_reassignment () =
   let _ = apply store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
   let _ = apply ~actor:bob store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with set_fields = [ (Task.Host.pr, "u") ] } }) in
   let _ = apply ~actor:bob store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
-  Alcotest.(check bool) "in review" true ((State.get (Store.snapshot store).state (id "aaaaaaaa")).status = In_review);
+  Alcotest.(check bool) "in review" true ((Task.status (State.get (Store.snapshot store).state (id "aaaaaaaa"))) = In_review);
   ignore (ok (Store.leave store ~ctx:(ctx ()) ~reassign_to:ilias bob));
   let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
-  Alcotest.(check bool) "withdrawn" true (a.status = In_progress);
+  Alcotest.(check bool) "withdrawn" true ((Task.status a) = In_progress);
   Alcotest.(check bool) "no gate" false (Task.awaits_merge a);
   Alcotest.(check string) "its new owner" "ilias" (Handle.to_string a.owner)
 
@@ -736,7 +736,7 @@ let test_concurrent_claims () =
       Alcotest.(check bool) ("exactly one winner for " ^ i) true (ra <> rb);
       let _ = Store.sync a in
       let t = State.get (Store.snapshot a).state (id i) in
-      Alcotest.(check bool) "in progress" true (t.status = In_progress);
+      Alcotest.(check bool) "in progress" true ((Task.status t) = In_progress);
       Alcotest.(check string) "owned by the winner"
         (if ra = `Won then "bob" else "agent-1")
         (Handle.to_string t.owner))

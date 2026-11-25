@@ -188,7 +188,7 @@ let compute_rows m =
       let toggle =
         if kids = [] then No_children else if Id.Set.mem v.task.id m.collapsed then Collapsed else Expanded
       in
-      let offline = v.task.status = Task.In_progress && Handle.Set.mem v.task.owner m.offline in
+      let offline = (Task.status v.task) = Task.In_progress && Handle.Set.mem v.task.owner m.offline in
       let r = { project = m.project; view = v; depth; toggle; dim; offline } in
       let r = match Id.Map.find_opt v.task.id m.cache with Some o when same_row o r -> o | _ -> r in
       rows := r :: !rows;

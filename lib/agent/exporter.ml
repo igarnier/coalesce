@@ -24,7 +24,7 @@ let moved_past ~head ~tip =
   match (head, tip) with Some h, Some tip -> not (Host_fields.Export.is_tip h ~tip) | _ -> false
 
 let submitted (v : Task_view.t) =
-  v.task.status = Task.In_review && not (Host_fields.Export_round.current v)
+  (Task.status v.task) = Task.In_review && not (Host_fields.Export_round.current v)
 
 (* This round pushed ([open]), or not ([failed]): then the task is
    withdrawn from review, back to its agent, which is told. *)
@@ -39,7 +39,7 @@ let set_review ctx (v : Task_view.t) value =
       if value <> `Failed then Ok false
       else
         Result.map
-          (fun (v' : Task_view.t) -> v'.task.status = Task.In_review && v'.task.round = v.task.round && submitted v')
+          (fun (v' : Task_view.t) -> (Task.status v'.task) = Task.In_review && v'.task.round = v.task.round && submitted v')
           (C.task ctx.ws.client ctx.ws.project v.task.id)
     with
     | Error _ -> ()
@@ -79,7 +79,7 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
       (* A round's reviewers who review on GitHub (humans with a login:
          agents give their verdicts in coalesce), asked there. *)
       let ask_reviewers (f : F.t) (ch : F.change) =
-        if v.task.status = Task.In_review && not (Handle.Set.is_empty v.task.reviewers) then
+        if (Task.status v.task) = Task.In_review && not (Handle.Set.is_empty v.task.reviewers) then
           match C.principals ctx.ws.client with
           | Error _ -> ()
           | Ok ps ->
@@ -205,7 +205,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
                        (with or without a pull request). *)
                     set_fields =
                       [ Host_fields.Export.set (Head sha) ]
-                      @ if v.task.status = Task.In_review then [ Host_fields.Export_round.set v.task.round ] else [];
+                      @ if (Task.status v.task) = Task.In_review then [ Host_fields.Export_round.set v.task.round ] else [];
                   }));
           note
             (Printf.sprintf

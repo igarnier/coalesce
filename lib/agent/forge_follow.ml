@@ -84,7 +84,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
         ctx.log (Printf.sprintf "%s: merged (%s), done" ids how)
     | Error e -> ctx.log (Format.asprintf "%s: completing after the merge: %a" ids C.pp_error e)
   in
-  let approved = v.task.status = Task.In_review && Task.approved v.task in
+  let approved = (Task.status v.task) = Task.In_review && Task.approved v.task in
   (* Only the task's own pull request, at the head this host pushed
      (field [export]): the [pr] field is no proof (84jyqfmf §2.1). *)
   let own_branch = ch.branch = (Code.Task_branch.of_task id :> string) in
@@ -169,7 +169,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   | F.Closed ->
       if not (said Closed) then begin
         mark Closed;
-        if v.task.status = Task.In_review then ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
+        if (Task.status v.task) = Task.In_review then ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
         ignore (errors ctx "give back" (C.release ctx.client ctx.project id));
         ignore
           (errors ctx "ask"
@@ -191,7 +191,7 @@ let follow_reviews t =
       | Ok f ->
           Id.Map.iter
             (fun id (v : Task_view.t) ->
-              match (v.task.status, Option.bind (Host_fields.Pr.get v) pr_number) with
+              match ((Task.status v.task), Option.bind (Host_fields.Pr.get v) pr_number) with
               | (Task.In_review | Task.In_progress), Some n when Handle.equal v.task.owner ctx.me && v.leaf -> (
                   let events =
                     Result.bind (f.get_change n) (fun ch ->
@@ -222,7 +222,7 @@ let follow_reviews t =
                       let todo = List.filter actionable fresh in
                       if todo <> [] then (
                         (* Back to its agent: withdrawn from review. *)
-                        if v.task.status = Task.In_review then
+                        if (Task.status v.task) = Task.In_review then
                           ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
                         (* Written outside coalesce altogether (the least
                            trusted text there is): each comment framed. *)

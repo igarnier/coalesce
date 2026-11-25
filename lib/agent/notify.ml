@@ -128,7 +128,7 @@ let handle t (n : Notification.t) =
       | Start_review -> Starts.start_review_session t.starts id ~acks
       | Start_if_ready -> (
           match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project id) with
-          | Some v when Task_view.is_ready v.readiness || v.task.status = Task.In_progress -> Starts.start_session t.starts id ~acks
+          | Some v when Task_view.is_ready v.readiness || (Task.status v.task) = Task.In_progress -> Starts.start_session t.starts id ~acks
           | _ ->
               (* Blocked (or not a leaf): task_ready will start it. *)
               Runner.ack t.runner acks)

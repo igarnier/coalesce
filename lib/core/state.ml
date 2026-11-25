@@ -114,10 +114,10 @@ let compute_eff st =
             let t = get st id in
             let kids = children st id in
             let e =
-              match t.status with
+              match (Task.status t) with
               | Cancelled -> Eff.Cancelled
               | _ when Id.Set.is_empty kids -> (
-                  match t.status with
+                  match (Task.status t) with
                   | Todo | Open -> Eff.Todo
                   | In_progress -> Eff.In_progress
                   | In_review -> Eff.In_review

@@ -527,7 +527,7 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
       (fun args ->
         let t = task_arg cfg args "task" in
         let v = api "task" (C.task cfg.client p t) in
-        if v.leaf && v.task.status = Task.In_review && Handle.equal v.task.owner (api "whoami" (C.whoami cfg.client)).handle then begin
+        if v.leaf && (Task.status v.task) = Task.In_review && Handle.equal v.task.owner (api "whoami" (C.whoami cfg.client)).handle then begin
           (* Withdrawn from review (O5): to change it, then submit again. *)
           ignore (api "withdraw" (C.start cfg.client p t));
           (ok_program "%s is withdrawn from review, in progress again: change it, then call complete to submit it again."
@@ -554,7 +554,7 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
         let t = task_arg cfg args "task" in
         let force = Option.value (bool_opt args "force") ~default:false in
         (match C.task cfg.client p t with
-        | Ok v when v.task.status = Task.In_review && not (Task.approved v.task) ->
+        | Ok v when (Task.status v.task) = Task.In_review && not (Task.approved v.task) ->
             refuse
               "%s is already in review: to change it, call claim on it to withdraw it from review (its verdicts are \
                dropped), commit your changes, then call complete to submit it again"
@@ -564,7 +564,7 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
         cfg.on_event (Completed t);
         (* With reviewers, completing submits it (SPEC §3.2). *)
         match r.task with
-        | Some v when v.task.status = Task.In_review ->
+        | Some v when (Task.status v.task) = Task.In_review ->
             (ok_program
                  "%s is submitted for review (%s): it is done once they all approve. Your work is pushed (with a pull \
                   request, where the project has one) once this turn ends. The task stays yours meanwhile; requests \
