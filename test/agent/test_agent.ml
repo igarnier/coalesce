@@ -3904,10 +3904,12 @@ let test_deadlines () =
   let clock = clock () in
   let socket = Eio.Net.listen ~sw ~backlog:8 ~reuse_addr:true (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
-  (* Accepts, reads, never answers. *)
+  (* Accepts, reads, never answers. Each connection's fibre a daemon: it
+     waits for ever, so the test's switch must not wait for it. *)
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec loop () =
-        Eio.Net.accept_fork ~sw socket ~on_error:ignore (fun flow _ ->
+        let flow, _ = Eio.Net.accept ~sw socket in
+        Eio.Fiber.fork_daemon ~sw (fun () ->
             (try ignore (Eio.Flow.read_exact flow (Cstruct.create 1)) with _ -> ());
             Eio.Fiber.await_cancel ());
         loop ()
