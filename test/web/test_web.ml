@@ -93,7 +93,18 @@ let test_tree_default () =
   Alcotest.check strings "owners" [ "agent-1"; "claude"; "ilias" ] t.owners;
   Alcotest.check strings "labels" [ "ui"; "web" ] t.labels;
   let all = Tree.update t (Tree.Set_filter (Status, "")) in
-  Alcotest.(check int) "any status" 7 (List.length all.rows)
+  Alcotest.(check int) "any status" 7 (List.length all.rows);
+  (* In review (frpf4jfv): a status of its own in the filter. *)
+  let reviewed =
+    List.map
+      (fun (v : V1.Task_view.t) -> if Id.to_string v.task.id = "aaaa0001" then { v with effective_status = Eff.In_review } else v)
+      (Lazy.force sample)
+  in
+  let t = Tree.update (Tree.init ~project:"demo" reviewed) (Tree.Set_filter (Status, "in_review")) in
+  Alcotest.(check bool) "in review: its task shown" true
+    (List.exists (fun (r : Tree.row) -> Id.to_string r.view.task.id = "aaaa0001" && not r.dim) t.rows);
+  Alcotest.(check bool) "in review: no other match" true
+    (List.for_all (fun (r : Tree.row) -> Id.to_string r.view.task.id = "aaaa0001" || r.dim) t.rows)
 
 (* Presence (§9.2): a task in progress by an agent whose host is not
    running says so; the others do not. *)

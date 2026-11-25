@@ -324,7 +324,10 @@ let filters m =
           ]
         [];
       select ~cls:"filter-status" ~label:"Status " f.status
-        [ ("open", "open"); ("", "any"); ("todo", "todo"); ("in_progress", "in progress"); ("done", "done"); ("cancelled", "cancelled") ]
+        (* Every effective status, from the type's own list (Eff.all), so
+           that a new one is offered by construction (frpf4jfv). *)
+        ([ ("open", "open"); ("", "any") ]
+        @ List.map (fun s -> let v = Eff.to_string s in (v, String.map (function '_' -> ' ' | c -> c) v)) Eff.all)
         (fun s -> Set_filter (Status, s));
       select ~cls:"filter-readiness" ~label:"Readiness " f.readiness
         [ any; ("ready", "ready"); ("blocked", "blocked"); ("broken", "broken") ]

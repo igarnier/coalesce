@@ -82,6 +82,13 @@ let test_resolve_prefix () =
   check "empty" "" "not found";
   check "an id not among them" "qqqq2345" "not found"
 
+(* Eff.all: each effective status once, in index order (a new one, placed
+   by Eff.index's exhaustive match, must be listed too). *)
+let test_eff_all () =
+  Alcotest.(check (list int)) "all, in index order" (List.init (List.length Eff.all) Fun.id) (List.map Eff.index Eff.all);
+  Alcotest.(check int) "each once" (List.length Eff.all)
+    (List.length (List.sort_uniq compare (List.map Eff.to_string Eff.all)))
+
 let test_ids () =
   Alcotest.(check bool) "valid" true (Result.is_ok (Id.of_string "k3m9x2qa"));
   Alcotest.(check bool) "too short" true (Result.is_error (Id.of_string "k3m9x2q"));
@@ -1237,7 +1244,7 @@ let () =
   Alcotest.run "coalesce.core"
     [
       ( "scalars",
-        [ Alcotest.test_case "ids" `Quick test_ids; Alcotest.test_case "id prefixes" `Quick test_resolve_prefix; Alcotest.test_case "handles" `Quick test_handles;
+        [ Alcotest.test_case "ids" `Quick test_ids; Alcotest.test_case "every effective status" `Quick test_eff_all; Alcotest.test_case "id prefixes" `Quick test_resolve_prefix; Alcotest.test_case "handles" `Quick test_handles;
           Alcotest.test_case "timestamps" `Quick test_timestamps ] );
       ( "derived",
         [ Alcotest.test_case "effective status" `Quick test_eff;
