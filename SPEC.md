@@ -456,8 +456,14 @@ the store.
     else gets `400`, and so does `resolve` with no open question). For one
     of those asked, this is answering in their own words: the entry is the
     decision, recorded as theirs;
-  - the task is done or cancelled: a closed task's question is no longer
-    open (a new question may be asked).
+  - the task becomes done or cancelled (itself, or by an ancestor's
+    cancel): its question is closed, `waiting` cleared (1berpftx), and its
+    asker gets `closed`; those it waited on no longer find it in their
+    waiting lists, without a notice: "a question you had not answered was
+    closed" is noise more often than news. A question may still be asked
+    on a done task, and is open until answered. A reopen clears a question
+    asked before the task was closed (kept by stores from before), not one
+    asked since; one asked in the close's own second counts as before.
   The asker gets `closed` when someone else closes it. The rights (§4,
   qcx8sb59) leave this as it is, for agents too.
 - **Choices:** a question may suggest answers (`choices`: up to 10

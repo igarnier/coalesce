@@ -773,6 +773,41 @@ let test_events_review_changed () =
   let _, evs = step ~actor:agent st (edit ~description:(Some "After changes requested.") ()) in
   Alcotest.(check (list string)) "after a round: its reviewers" [ "bob"; "ilias" ] (recipients_of "review_task_changed" evs)
 
+(* Ending closes the question (1berpftx): a task done, or cancelled (an
+   ancestor's cancel too), has its open question closed, its asker told
+   (not the actor); one asked on a task already done stays open; a reopen
+   clears a question a store from before kept (asked before the close),
+   not one asked since. *)
+let test_ending_closes_question () =
+  let ask ?(at = now) ?(by = bob) ?(on = [ ilias ]) name st =
+    let t = State.get st (id name) in
+    State.add st { t with waiting = Some { Task.on = Handle.Set.of_list on; by; since = at; entry = test_key 0; turn = Task.On; choices = [] } }
+  in
+  let waiting st name = (State.get st (id name)).waiting <> None in
+  let st = build [ create "p"; create ~parent:"p" "a"; create "b" ] in
+  (* Done: closed, the asker told, not the actor. *)
+  let st1, evs = step (ask "b" st) (Op.Complete { task = id "b"; force = false; reason = None }) in
+  Alcotest.(check bool) "done: no question" false (waiting st1 "b");
+  Alcotest.(check (list string)) "done: its asker told" [ "bob" ] (recipients_of "closed" evs);
+  (* Asked by its own completer: nobody (the actor rule). *)
+  let _, evs = step (ask ~by:ilias ~on:[ bob ] "b" st) (Op.Complete { task = id "b"; force = false; reason = None }) in
+  Alcotest.(check (list string)) "done by its asker: nobody" [] (recipients_of "closed" evs);
+  (* Cancelled through an ancestor. *)
+  let st2 = apply (ask "a" st) (Op.Cancel { task = id "p"; reason = "no" }) in
+  Alcotest.(check bool) "an ancestor cancelled: no question" false (waiting st2 "a");
+  (* A question asked on a task already done stays, whatever else happens. *)
+  let st3 = ask ~at:(Timestamp.of_string_exn "2026-11-12T12:00:00Z") "b" st1 in
+  let st3 = apply st3 (create "c") in
+  Alcotest.(check bool) "asked on a done task: still open" true (waiting st3 "b");
+  (* Reopened: a question asked after the close stays; one from before it
+     (a store from before 1berpftx) is cleared. *)
+  Alcotest.(check bool) "reopened: asked since the close, kept" true (waiting (apply st3 (Op.Reopen { task = id "b"; reason = "again" })) "b");
+  let stale = ask ~at:(Timestamp.of_string_exn "2026-11-10T12:00:00Z") "b" st1 in
+  Alcotest.(check bool) "reopened: asked before the close, cleared" false (waiting (apply stale (Op.Reopen { task = id "b"; reason = "again" })) "b");
+  (* The same second as the close: taken as before it, cleared. *)
+  let same = ask ~at:now "b" st1 in
+  Alcotest.(check bool) "reopened: asked in the close's second, cleared" false (waiting (apply same (Op.Reopen { task = id "b"; reason = "again" })) "b")
+
 let test_events_close_edit () =
   (* p (bob) > x (agent-1), y (agent-1) > z (bob). *)
   let st =
@@ -1177,6 +1212,7 @@ let () =
           Alcotest.test_case "internal transitions" `Quick test_events_internal;
           Alcotest.test_case "close and edit" `Quick test_events_close_edit;
           Alcotest.test_case "what reviewers review against" `Quick test_events_review_changed;
+          Alcotest.test_case "ending closes the question" `Quick test_ending_closes_question;
           Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "mentions" `Quick test_mentions;
           Alcotest.test_case "untrusted text, shown" `Quick test_shown;

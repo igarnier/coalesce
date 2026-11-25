@@ -585,9 +585,20 @@ let run ctx st op =
         if t.status = Done then Ok () else precondition task "only done tasks can be reopened"
       in
       let* () = check_reason task "reopen" reason in
+      (* A question asked before it was closed, kept by a store from
+         before 1berpftx (ending now closes it): stale, cleared. One asked
+         since, on the done task, is still open. The same second (a
+         question asked and the task completed within it, by a script) is
+         taken as before the close, and cleared: the safe side, as a
+         question on a done task is rare and can be asked again. *)
+      let waiting =
+        match (t.waiting, t.closed) with
+        | Some w, Some c when Timestamp.compare w.since c.at <= 0 -> None
+        | w, _ -> w
+      in
       Ok
         (put tx
-           { t with status = Todo; closed = None; close_reason = None; forced_over = Id.Set.empty })
+           { t with status = Todo; closed = None; close_reason = None; forced_over = Id.Set.empty; waiting })
   | Cancel { task; reason } ->
       let* t = get st task in
       let* () = check_not_terminal st task "cancel" in
@@ -632,12 +643,16 @@ let may_create_cycle = function
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
   | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ -> false
 
-(* No exit from done keeps the export (22he4gt9): every task whose
-   effective status was done before the operation and is not after loses
-   its export state (Task.Host.No_longer_done), whatever the operation: a
-   reopen, a reopen below it, a new child, a move in or out, a deletion.
-   Looked at: every task carrying that state (few), so there is no set of
-   candidates to get wrong. *)
+(* The properties every operation's result keeps, whatever the operation:
+   each a sentence, applied in one place ([keep]) to every task carrying
+   the state it concerns (few), comparing the effective status before and
+   after, so that there is no set of candidates to get wrong and a new
+   operation cannot forget one. *)
+
+(* No exit from done keeps the export (22he4gt9): a task whose effective
+   status was done and is not loses its export state
+   (Task.Host.No_longer_done): a reopen, a reopen below it, a new child, a
+   move in or out, a deletion. *)
 let leaving_done before tx =
   Id.Map.fold
     (fun id (t : Task.t) tx ->
@@ -650,9 +665,28 @@ let leaving_done before tx =
       else tx)
     (State.tasks tx.st) tx
 
+(* Ending closes the question (1berpftx): a task whose effective status
+   becomes terminal (done, or cancelled, itself or by an ancestor) has its
+   open question closed. Its asker is told (closed); those it waited on no
+   longer find it in their waiting lists. A question asked on a task
+   already done is not touched: it is asked of what is done. *)
+let ending_closes_its_question before tx =
+  Id.Map.fold
+    (fun id (t : Task.t) tx ->
+      if
+        t.waiting <> None
+        && State.mem before id
+        && (not (Eff.is_terminal (State.eff before id)))
+        && Eff.is_terminal (State.eff tx.st id)
+      then put tx { t with waiting = None }
+      else tx)
+    (State.tasks tx.st) tx
+
+let keep before tx = List.fold_left (fun tx property -> property before tx) tx [ leaving_done; ending_closes_its_question ]
+
 let apply ctx st op =
   let* tx = run ctx st op in
-  let tx = if is_noop tx.change then tx else leaving_done st tx in
+  let tx = if is_noop tx.change then tx else keep st tx in
   if is_noop tx.change then Ok (st, no_change)
   else
     match (* [cycles:false] skips the constraint-graph check (I4), only needed
