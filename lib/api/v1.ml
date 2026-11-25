@@ -478,6 +478,8 @@ end
 (* ---------- Live updates (GET /api/v1/events, SPEC §6.3) ---------- *)
 
 module Live = struct
+  let keepalive = 15.0
+
   type head = { project : string; revision : string }
 
   type revision = {

@@ -147,6 +147,8 @@ let fetch (r : Api.request) (k : Api.response -> unit) =
 let live_gen = ref 0
 let live_abort = ref Ojs.null
 
+let after ms f = ignore (Ojs.call (window ()) "setTimeout" [| Ojs.fun_to_js 1 (fun _ -> f ()); Ojs.int_to_js ms |])
+
 let live_close () =
   incr live_gen;
   if not (Ojs.is_null !live_abort) then (try ignore (Ojs.call !live_abort "abort" [||]) with _ -> ());
@@ -180,12 +182,30 @@ let live_open ~(on_event : V1.Live.t -> unit) ~(on_closed : Api.response -> unit
           let text = Ojs.new_obj (Ojs.get_prop_ascii Ojs.global "TextDecoder") [||] in
           let stream = Ojs.obj [| ("stream", Ojs.bool_to_js true) |] in
           let decoder = Sse.decoder () in
+          (* An idle timeout (frpf4jfv): no data at all, not even the
+             server's keep-alive comment (every V1.Live.keepalive seconds),
+             for three of its intervals: the connection is half-open, and is
+             given up as dropped (and so reconnected) rather than shown live
+             for ever. Counted in chunks, the comments included. *)
+          let chunks = ref 0 in
+          let idle_ms = int_of_float (3. *. V1.Live.keepalive *. 1000.) in
+          let rec watch seen =
+            after idle_ms (fun () ->
+                if current () then
+                  if !chunks = seen then begin
+                    live_close ();
+                    on_closed { status = 0; text = "the stream went silent" }
+                  end
+                  else watch !chunks)
+          in
+          watch 0;
           let rec read () =
             then_ (Ojs.call reader "read" [||])
               (fun r ->
                 if current () then
                   if Ojs.bool_of_js (Ojs.get_prop_ascii r "done") then closed { status = 200; text = "the stream ended" }
                   else begin
+                    incr chunks;
                     let chunk = Ojs.string_of_js (Ojs.call text "decode" [| Ojs.get_prop_ascii r "value"; stream |]) in
                     let events, failed = Sse.feed decoder chunk in
                     List.iter
@@ -204,7 +224,6 @@ let live_open ~(on_event : V1.Live.t -> unit) ~(on_closed : Api.response -> unit
           in
           read ())
 
-let after ms f = ignore (Ojs.call (window ()) "setTimeout" [| Ojs.fun_to_js 1 (fun _ -> f ()); Ojs.int_to_js ms |])
 
 (** Fetch an artifact with the credentials and hand it to the user as a
     file: an object URL, clicked through a temporary download link. *)

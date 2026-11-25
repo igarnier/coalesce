@@ -144,6 +144,11 @@ end
 
 (* ---------- Live updates (GET /api/v1/events, SPEC §6.3) ---------- *)
 module Live : sig
+  (** Seconds without data after which the server sends a keep-alive
+      comment on the stream (SPEC §9.2). One constant for the server's
+      default and the web's idle timeout, so that they cannot drift. *)
+  val keepalive : float
+
   type head = { project : string; revision : string }
 
   type revision = {

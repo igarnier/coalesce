@@ -12,7 +12,7 @@ open Coalesce_api
 open V1
 
 let path = [ "api"; "v1"; "events" ]
-let default_keepalive = 15.0
+let default_keepalive = Coalesce_api.V1.Live.keepalive
 
 (* A source whose [next] blocks and returns a non-empty string, or raises
    End_of_file to end the body. *)
