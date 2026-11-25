@@ -3804,9 +3804,18 @@ let test_code_refs () =
   sh (Printf.sprintf "cd %s && git update-ref 'refs/heads/--upload-pack=x' HEAD" (q work));
   let f = Filename.concat tmp "opt.bundle" in
   sh (Printf.sprintf "cd %s && git bundle create -q %s 'refs/heads/--upload-pack=x'" (q work) (q f));
-  match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) f with
+  (match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) f with
   | Ok _ -> Alcotest.fail "an option-looking head: accepted"
-  | Error _ -> ()
+  | Error _ -> ());
+  (* A mirror left half-made (step 4): initialized, no remote yet. Made
+     whole by the next start, then fetched. *)
+  let half = Filename.concat tmp "half.git" in
+  sh (Printf.sprintf "git init -q --bare %s" (q half));
+  match Code.mirror ~git ~dir:half ~url:origin ~branch:"main" () with
+  | Error e -> Alcotest.failf "a half-made mirror: %s" e
+  | Ok h -> (
+      Alcotest.(check string) "its remote added" origin (out (Printf.sprintf "git -C %s remote get-url origin" (q half)));
+      match Code.fetch h with Ok () -> () | Error e -> Alcotest.failf "then fetched: %s" e)
 
 (* What a sandbox sends is checked (dysr9des, step 2): an export past its
    bound is refused before git sees it, declared or streamed, and the file

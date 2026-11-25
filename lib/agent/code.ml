@@ -66,11 +66,18 @@ let process_runner ~process_mgr ~isolated args =
 let mirror ?isolated ~git ~dir ~url ~branch () =
   let isolated = Option.value isolated ~default:git in
   let t = { git; isolated; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create () } in
+  let add () = Result.map ignore (git [ "-C"; dir; "remote"; "add"; "--end-of-options"; "origin"; url ]) in
   let* () =
-    if Sys.file_exists dir then Result.map ignore (git [ "-C"; dir; "remote"; "set-url"; "--end-of-options"; "origin"; url ])
-    else
+    if not (Sys.file_exists dir) then
       let* _ = git [ "init"; "--quiet"; "--bare"; "--end-of-options"; dir ] in
-      Result.map ignore (git [ "-C"; dir; "remote"; "add"; "--end-of-options"; "origin"; url ])
+      add ()
+    else
+      (* A mirror left half-made (initialized, its remote not added yet:
+         the host stopped in between) gets its remote now, instead of
+         set-url failing for ever (dysr9des). *)
+      match git [ "-C"; dir; "remote"; "get-url"; "--end-of-options"; "origin" ] with
+      | Ok _ -> Result.map ignore (git [ "-C"; dir; "remote"; "set-url"; "--end-of-options"; "origin"; url ])
+      | Error _ -> add ()
   in
   Ok t
 
