@@ -12,3 +12,8 @@ val request : float
 
 val file : float
 val long_poll_margin : float
+
+(** A request a stopping process makes on its way out (an agent host's
+    lease release): short, so that a stop is prompt whatever the server;
+    what it releases lapses by itself if the request fails. *)
+val release_at_stop : float

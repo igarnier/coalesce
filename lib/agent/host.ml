@@ -168,8 +168,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       | Error e -> failwith (Format.asprintf "taking %s's lease: %a" (Handle.to_string me.handle) C.pp_error e))
   | Error (C.Api { status = 409; message; _ }) -> failwith message
   | Error e -> failwith (Format.asprintf "taking %s's lease: %a" (Handle.to_string me.handle) C.pp_error e));
+  (* Released on the way out, within a short deadline (pgp27de4): a stop
+     is prompt whatever the server; the lease lapses by itself otherwise. *)
   Eio.Switch.on_release sw (fun () ->
-      Eio.Cancel.protect (fun () -> try ignore (C.release_lease client me.handle ~holder) with _ -> ()));
+      Eio.Cancel.protect (fun () ->
+          try ignore (C.release_lease ~deadline:Coalesce_deadline.Deadline.release_at_stop client me.handle ~holder) with _ -> ()));
   (* What the control plane offers (agent kinds, models, images), reported
      with each renewal: the server's profile editor lists them (§9.2). *)
   let offers () =

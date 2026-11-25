@@ -247,7 +247,9 @@ val principals : t -> (Principal.t list, error) result
 val lease :
   ?force:bool -> ?offers:Offers.t -> t -> Handle.t -> holder:string -> host:string -> ttl:int -> (unit, error) result
 
-val release_lease : t -> Handle.t -> holder:string -> (unit, error) result
+(** [deadline]: this request's, in seconds (default the client's); a host
+    stopping gives a short one (the lease lapses by itself anyway). *)
+val release_lease : ?deadline:float -> t -> Handle.t -> holder:string -> (unit, error) result
 
 (** Who is online: the principals whose agent host holds their lease. *)
 val presence : t -> (Presence.t list, error) result

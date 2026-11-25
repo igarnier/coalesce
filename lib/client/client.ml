@@ -451,8 +451,8 @@ let lease ?(force = false) ?offers t h ~holder ~host ~ttl =
   in
   call t `POST [ "principals"; Handle.to_string h; "lease" ] ~body:(J.to_string body) ignore_body
 
-let release_lease t h ~holder =
-  call t `DELETE [ "principals"; Handle.to_string h; "lease" ] ~body:(J.to_string (J.obj J.[ "holder" @: string holder ])) ignore_body
+let release_lease ?deadline t h ~holder =
+  call t `DELETE [ "principals"; Handle.to_string h; "lease" ] ?deadline ~body:(J.to_string (J.obj J.[ "holder" @: string holder ])) ignore_body
 
 (** Who is online: the principals whose agent host holds their lease. *)
 let presence t = call t `GET [ "presence" ] (J.get_list Presence.of_json)

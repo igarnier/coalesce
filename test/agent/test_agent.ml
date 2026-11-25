@@ -3973,6 +3973,11 @@ let test_deadlines () =
   in
   let c = C.make ~deadline:0.5 ~sw ~net:(Eio.Stdenv.net env) ~server:base ~token:"t" () in
   within "the coalesce client" (fun () -> Result.map_error (Format.asprintf "%a" C.pp_error) (C.whoami c));
+  (* A request's own deadline, shorter than the client's: the lease's
+     release at a host's stop (5 s in the host). *)
+  let slow = C.make ~deadline:100. ~sw ~net:(Eio.Stdenv.net env) ~server:base ~token:"t" () in
+  within "the lease's release, its own deadline" (fun () ->
+      Result.map_error (Format.asprintf "%a" C.pp_error) (C.release_lease ~deadline:0.5 slow bob ~holder:"h"));
   let control = CP.control ~deadline:0.5 ~sw ~net:(Eio.Stdenv.net env) ~base ~token:"t" () in
   within "the control plane" (fun () -> CP.list control ~labels:[]);
   let gh =
