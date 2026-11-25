@@ -2496,6 +2496,96 @@ let test_host_takes_over () =
   Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
   Eio.Promise.resolve stopper ()
 
+(* A task reopened after its export (22he4gt9): the reopen drops its
+   export, so its new work, once done again, is exported too, as a
+   fast-forward of the first: both commits in the repository, said twice. *)
+let test_host_reopened () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, lines, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _ control ->
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let begins () = List.length (List.filter (fun l -> contains l "begin") (lines ())) in
+  let branch = "coalesce/" ^ Id.to_string a in
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
+  let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
+  let questions () = List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ())) in
+  let pushed_notes () = List.length (entries_with admin a ~sub:"The work is pushed") in
+  (* One round of the fake agent's turn: its question, a message, the
+     permission, allowed; [work] commits meanwhile. *)
+  let round ~turn ~work =
+    eventually "the agent's question" (fun () -> begins () >= turn);
+    work ();
+    let before = questions () in
+    ignore (ok (C.post admin "demo" (Entry.Task a) Message "Blue."));
+    eventually "the permission question" (fun () -> questions () > before);
+    ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"))
+  in
+  let commit msg file colour () =
+    sh (Printf.sprintf "cd %s && echo %s > %s && git add %s && git -c user.name=bob -c user.email=bob@coalesce commit -q -m %s" (q dir) colour file file msg)
+  in
+  round ~turn:1 ~work:(commit "Paint" "colour" "blue");
+  eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
+  eventually "said so" (fun () -> pushed_notes () = 1);
+  let first = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
+  (* The collector's verdict on the workstream's kept volume (with
+     collection on, what decides it), on views as read, or as given. *)
+  let module CP = Coalesce_agent.Control_plane in
+  let views () = List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)) in
+  let volume =
+    {
+      CP.id = "kept"; key = Some ("demo/" ^ Id.to_string a); state = CP.State.Gone; detail = ""; exit_status = None;
+      egress = CP.Egress.Allowlist; labels = [ (CP.label_task, Id.to_string a) ]; problems = []; suspended = None;
+    }
+  in
+  let collected views =
+    match Coalesce_agent.Sandbox.listing_verdict ~client:bob_c ~project:"demo" ~me:bob ~reviews:Id.Set.empty ~answers:Id.Set.empty views volume with
+    | Ok (Coalesce_agent.Sandbox.Collect _) -> true
+    | Ok (Keep _) -> false
+    | Error () -> Alcotest.fail "the verdict: a read failed"
+  in
+  Alcotest.(check bool) "exported: collectable" true (collected (views ()));
+  (* Reopened: its export dropped at once, by the server. *)
+  ignore (ok (C.reopen admin "demo" a ~reason:"the door too"));
+  Alcotest.(check bool) "reopened: its export dropped" false (Task.String_map.mem "host.export" (task admin a).task.fields);
+  Alcotest.(check bool) "reopened: not collected" false (collected (views ()));
+  (* Done again, not exported yet (the window before its export, made by
+     hand on the views): not collected, its new work only there. *)
+  let done_again = Id.Map.update a (Option.map (fun (v : V1.Task_view.t) -> { v with effective_status = Eff.Done })) (views ()) in
+  Alcotest.(check bool) "done again, not exported: not collected" false (collected done_again);
+  (* The agent again, in its sandbox on the branch as pushed (d9v64j5b):
+     a commit on top, done again. *)
+  round ~turn:2 ~work:(commit "Door" "door" "red");
+  eventually "done again, exported again" (fun () -> status admin a = "done" && pushed_notes () = 2);
+  let second = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
+  Alcotest.(check bool) "moved" true (second <> first);
+  Alcotest.(check string) "both commits, in order" "Door\nPaint" (out (Printf.sprintf "git -C %s log --format=%%s main..refs/heads/%s" (q origin) branch));
+  Alcotest.(check (option string)) "the new head recorded" (Some second) (Coalesce_agent.Host_fields.Export.head (task admin a));
+  Eio.Promise.resolve stopper ()
+
 (* The agent completes its task, and the host stops while the turn still
    runs (849eb0c): the next host finds that turn awaited, for a task no
    longer in progress (no session for it, nothing attaching), and must
@@ -4787,6 +4877,7 @@ let () =
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
+          Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
           Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);

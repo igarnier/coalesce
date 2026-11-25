@@ -1,4 +1,4 @@
-(** Store invariants I1–I10 and warnings W1–W4 (SPEC §3.6): private to
+(** Store invariants I1–I10 and warnings W1–W5 (SPEC §3.6): private to
     the library; the rest of the code sees them through {!Validate}, whose
     [violations] is always complete (only {!Op} skips the constraint
     graph's check, with [~cycles:false], when an operation cannot have
@@ -24,6 +24,7 @@ type warning =
   | Done_with_unsatisfied of { task : Id.t; prereqs : Id.t list }  (** W2 *)
   | Not_member of { task : Id.t; field : string; handle : Handle.t }  (** W3 *)
   | Reviewer_missing of { task : Id.t; ancestor : Id.t; reviewers : Handle.t list }  (** W4 *)
+  | Stale_export of Id.t  (** W5 *)
 
 (** ["I1"] … ["I10"]. *)
 val invariant : violation -> string
@@ -38,7 +39,7 @@ val pp_warning : Format.formatter -> warning -> unit
     graph's cycle check (I4), the costly one. *)
 val violations : ?cycles:bool -> State.t -> violation list
 
-(** Warnings W1–W4. [known_principal] (W1): the server's principals;
+(** Warnings W1–W5. [known_principal] (W1): the server's principals;
     [is_member] (W3): the project's members. Absent, those are not
     checked. *)
 val warnings : ?known_principal:(Handle.t -> bool) -> ?is_member:(Handle.t -> bool) -> State.t -> warning list

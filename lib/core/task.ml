@@ -123,8 +123,8 @@ let effective_reviewers t = Handle.Set.remove t.owner t.reviewers
 
 (** The agent host's state between its runs (SPEC §10.4, 84jyqfmf §3.1):
     fields under the reserved prefix [host.], written only by the task's
-    owner (its host acts as it), dropped when the owner changes, never by
-    a push. *)
+    owner (its host acts as it), dropped when the owner changes or the task
+    leaves done ({!dropped_by}), never by a push. *)
 module Host = struct
   let prefix = "host."
   let is_key k = String.starts_with ~prefix k
@@ -161,6 +161,20 @@ module Host = struct
   let drop fields = String_map.filter (fun k _ -> not (is_key k)) fields
 
   let only fields = String_map.filter (fun k _ -> is_key k) fields
+
+  (* What says the task's work was pushed, and what became of its pull
+     request: true of the work as it was when done, so not after it leaves
+     done (22he4gt9). *)
+  let export_state = [ export; export_round; pr; pr_outcome ]
+
+  let has_export_state fields = List.exists (fun k -> String_map.mem k fields) export_state
+
+  type transition = Owner_change | No_longer_done
+
+  let dropped_by transition fields =
+    match transition with
+    | Owner_change -> drop fields
+    | No_longer_done -> String_map.filter (fun k _ -> not (List.mem k export_state)) fields
 end
 
 (** Waits for its pull request's merge to be done (SPEC §3.2). *)

@@ -284,7 +284,7 @@ let project_cmds =
     cmd "show" ~doc:"Show the current project."
     @@ let+ c = common
        and+ warnings =
-         Arg.(value & flag & info [ "warnings" ] ~doc:"Also its warnings (SPEC §3.6, W1–W4): allowed, but worth a look.")
+         Arg.(value & flag & info [ "warnings" ] ~doc:"Also its warnings (SPEC §3.6, W1–W5): allowed, but worth a look.")
        in
        run @@ fun () ->
        with_client c (fun client ->

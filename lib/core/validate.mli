@@ -1,4 +1,4 @@
-(** Store invariants I1–I10 and warnings W1–W4 (SPEC §3.6). *)
+(** Store invariants I1–I10 and warnings W1–W5 (SPEC §3.6). *)
 
 type violation = Invariants.violation =
   | Malformed of { task : Id.t; field : string; reason : string }  (** I1 *)
@@ -20,6 +20,7 @@ type warning = Invariants.warning =
   | Done_with_unsatisfied of { task : Id.t; prereqs : Id.t list }  (** W2 *)
   | Not_member of { task : Id.t; field : string; handle : Handle.t }  (** W3 *)
   | Reviewer_missing of { task : Id.t; ancestor : Id.t; reviewers : Handle.t list }  (** W4 *)
+  | Stale_export of Id.t  (** W5 *)
 
 (** ["I1"] … ["I10"]. *)
 val invariant : violation -> string
@@ -33,7 +34,7 @@ val pp_warning : Format.formatter -> warning -> unit
 (** Invariant violations, all of them. *)
 val violations : State.t -> violation list
 
-(** Warnings W1–W4. [known_principal] (W1): the server's principals;
+(** Warnings W1–W5. [known_principal] (W1): the server's principals;
     [is_member] (W3): membership of the project as the operations see it.
     Both default to true. *)
 val warnings : ?known_principal:(Handle.t -> bool) -> ?is_member:(Handle.t -> bool) -> State.t -> warning list

@@ -368,6 +368,21 @@ let check_push git ~branch updates =
                        through the API only (84jyqfmf §3.1). *)
                     | Some b when not (Task.String_map.equal String.equal (Task.Host.only b.fields) (Task.Host.only t.fields)) ->
                         Printf.sprintf "%s: host.* fields change through the API only" (Id.to_string id) :: acc
+                    (* Nor the two ways their state would go stale, which
+                       the API's operations drop it on (22he4gt9): a change
+                       of owner, and an exit from done. *)
+                    | Some b when (not (Handle.equal b.owner t.owner)) && not (Task.String_map.is_empty (Task.Host.only b.fields)) ->
+                        Printf.sprintf "%s: its owner changes through the API only while it has host.* fields (assign drops them)"
+                          (Id.to_string id)
+                        :: acc
+                    | Some b
+                      when Task.Host.has_export_state b.fields
+                           && State.eff before.state id = Eff.Done
+                           && State.eff snap.state id <> Eff.Done ->
+                        Printf.sprintf
+                          "%s: done with its work exported (host.export): taken back to work through the API only (reopen drops the export)"
+                          (Id.to_string id)
+                        :: acc
                     | Some _ -> acc
                     (* Nor a subtask that would escape its parent's review:
                        created by a push, it has no reviewers (a7fbb3f9). *)

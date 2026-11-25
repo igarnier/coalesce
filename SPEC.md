@@ -314,6 +314,7 @@ These conditions are allowed but reported as **warnings**:
 - **W2** — A `done` leaf has a prerequisite that is not satisfied and not listed in `forced_over`. This can happen after a prerequisite is reopened (§4, O8).
 - **W3** — The owner, a watcher, a reviewer, or someone a question waits on, of a task that is not terminal, is not a member of the project. This can happen through a push, or when the store is imported.
 - **W4** — An open leaf lacks a reviewer of one of its ancestors (other than its own owner): its completion, and so its ancestor's, escapes that reviewer. This can happen after a move, or for subtasks created before they took their parent's reviewers.
+- **W5** — A task not effectively done, without reviewers and never submitted (`round` 0), carries the agent host's export state (`host.export`, `host.export_round`, `host.pr` or `host.pr_outcome`, §9.2): every operation that leaves done drops it, and a push may not, so it comes from a road not foreseen (or from before 22he4gt9). New work there would be taken for exported. The warning says how to remove it.
 
 The warnings are listed in the project's representation (`warnings`, beside `problems`) when asked for (`GET /api/v1/projects/{p}?warnings=true`; at most 50, then their count). W3's membership is the operations' (a role of member or admin, not disabled).
 
@@ -340,7 +341,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both. |
 | **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
-| **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
+| **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Like any exit from done, it drops the agent host's export state, the task's and that of its ancestors no longer done (§9.2). Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
 | **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
@@ -633,7 +634,7 @@ on the store branch:
 ### 8.4 External changes
 - Principals may push commits directly to the authoritative repository. Examples: bulk edits, or merging a branch of the store.
 - Pushes must be fast-forward.
-- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too, or the file is unreadable before the push (a repair, §7); an entry it adds, or puts in place of an unreadable one, is checked as any added entry (valid UTF-8, as through the API). A push that repairs one entry and touches a readable one is rejected whole. What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round, the agent host's `host.` fields, and the project's `max_artifacts` (a task created by a push has none of these). Nor may a push create a subtask of a task with reviewers: through the API it takes them. Nor may it move a task with reviewers into or out of review, or to done: the review is not bypassed by a push. The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W4) do not reject a push.
+- A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too, or the file is unreadable before the push (a repair, §7); an entry it adds, or puts in place of an unreadable one, is checked as any added entry (valid UTF-8, as through the API). A push that repairs one entry and touches a readable one is rejected whole. What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round, the agent host's `host.` fields, and the project's `max_artifacts` (a task created by a push has none of these). Nor the two ways the host's fields would go stale, which the API's operations drop them on (§9.2, 22he4gt9): a push that changes the owner of a task with `host.` fields is refused ("X: its owner changes through the API only while it has host.* fields (assign drops them)"), and so is one that takes a task with the export state out of done, itself or through its descendants ("X: done with its work exported (host.export): taken back to work through the API only (reopen drops the export)"). Nor may a push create a subtask of a task with reviewers: through the API it takes them. Nor may it move a task with reviewers into or out of review, or to done: the review is not bypassed by a push. The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W4) do not reject a push.
 - **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
 - **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
 - **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.
@@ -1684,7 +1685,11 @@ in sandboxes*), and then this command is not needed.
   - only this server's (its label), not in use, and of no task the pass
     acted on or with a session or a turn;
   - when its workstream is done and all its work exported (`host.export`
-    a pushed head, nothing under it unexported): what collection costs is
+    a pushed head, nothing under it unexported). The field is that
+    guarantee: it is set only by its owner's host's export, and dropped by
+    every exit from done and every change of owner (§9.2), which a push
+    may not make (§8.4). So a task done with a recorded head had no work
+    after it while out of done. What collection costs is
     what the volume held beside the pushed head, the files the agent never
     committed and its own session (the conversation `host.acp.session`
     names); a task reopened later starts in a fresh sandbox from its
@@ -2216,6 +2221,25 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     reassignment on leaving), and a task in review is then withdrawn from
     review in the same operation (its verdicts and force cleared): the new
     owner submits again, its host records its own push and pull request;
+  - the export state (`host.export`, `host.export_round`, `host.pr`,
+    `host.pr_outcome`), true of the work as it was when done, is dropped
+    whenever a task's effective status was done before an operation and
+    is not after it, whatever the operation (22he4gt9): a reopen (O8), a
+    reopen below it, a new child (O1), a move in or out (O3), a deletion
+    (O10). The sandbox's own state (`host.sandbox`,
+    `host.sandbox.problems`, `host.acp.session`) stays. Dropping `host.pr`
+    matters too: kept, a merged pull request's merge would close the
+    reopened task again. The host's next push finds the branch's open
+    pull request, or opens one. The other ways a task moves:
+
+    | From | To | The host's fields |
+    |---|---|---|
+    | done | not done (any operation) | the export state dropped |
+    | any | another owner | all dropped |
+    | in review | in progress (changes requested, withdrawn) | kept: the round says what was pushed (`host.export_round` is the round's), and a resubmission starts a new round, pushed again |
+    | cancelled | any | only by `revert` (§8.5), validated as a push |
+    | under one root | under another (O3) | kept: the work stays in the old root's sandbox (a gap: twfe5hap) |
+
   - a push may not change them, nor create a task with any (§8.4);
   - the JSON shows them apart from the user's fields, as `host`, keys
     without the prefix; the web form shows them read-only and the CLI

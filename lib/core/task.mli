@@ -160,6 +160,24 @@ module Host : sig
 
   (** The host's fields only. *)
   val only : 'a String_map.t -> 'a String_map.t
+
+  (** The fields that say the task's work was pushed and what became of its
+      pull request: [export], [export_round], [pr], [pr_outcome]. True of
+      the work as it was when done (22he4gt9). *)
+  val export_state : string list
+
+  val has_export_state : 'a String_map.t -> bool
+
+  (** A transition that drops host fields, each with the fields it drops:
+      - [Owner_change] (assign, a steal, a reassignment): all of them, the
+        previous owner's host's state;
+      - [No_longer_done] (the task's effective status was done and is not:
+        a reopen, or a descendant's reopen, a new child, a move in or out):
+        {!export_state}. The sandbox's own state ([sandbox],
+        [sandbox.problems], [acp.session]) stays. *)
+  type transition = Owner_change | No_longer_done
+
+  val dropped_by : transition -> 'a String_map.t -> 'a String_map.t
 end
 
 (** {1 Well-formedness (SPEC §3.1)} *)

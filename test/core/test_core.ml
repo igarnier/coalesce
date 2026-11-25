@@ -497,6 +497,63 @@ let test_noop () =
   | Ok (_, c) -> Alcotest.(check bool) "noop" true (Op.is_noop c)
   | Error e -> Alcotest.failf "%a" Op.pp_error e
 
+(* No exit from done keeps the host's export state (22he4gt9): a reopen,
+   below too, a new child, a move in; the sandbox's own state stays; an
+   owner change drops all; staying done keeps it. W5 reports one left. *)
+let test_export_state () =
+  let host =
+    [
+      ("host.export", "0123456789abcdef0123456789abcdef01234567");
+      ("host.export_round", "1");
+      ("host.pr", "https://github.com/o/r/pull/1");
+      ("host.pr_outcome", "merged");
+      ("host.sandbox", "running");
+      ("host.acp.session", "s1");
+    ]
+  in
+  let set name st = apply st (Op.Edit { task = id name; patch = { Op.empty_patch with set_fields = host } }) in
+  let finish name st = apply st (Op.Complete { task = id name; force = false; reason = None }) in
+  (* r, internal, with leaves a and b: all done, all exported. *)
+  let st = build [ create "r"; create ~parent:"r" "a"; create ~parent:"r" "b"; create "x" ] in
+  let st = set "r" (set "a" (set "b" (finish "a" (finish "b" st)))) in
+  check_eff st "r" Eff.Done;
+  let fields st name = (State.get st (id name)).fields in
+  let export_state st name = List.filter (fun k -> Task.String_map.mem k (fields st name)) Task.Host.export_state in
+  let kept st name = List.filter (fun k -> Task.String_map.mem k (fields st name)) [ "host.sandbox"; "host.acp.session" ] in
+  let all = Task.Host.export_state and sandbox = [ "host.sandbox"; "host.acp.session" ] in
+  let l = Alcotest.(list string) in
+  (* Staying done: kept. *)
+  let st' = apply st (Op.Edit { task = id "a"; patch = { Op.empty_patch with title = Some "Renamed" } }) in
+  Alcotest.check l "done, edited: kept" all (export_state st' "a");
+  (* A reopen: the task's and its parent's export state dropped, their
+     sandbox state kept; the sibling still done keeps its own. *)
+  let st' = apply st (Op.Reopen { task = id "a"; reason = "again" }) in
+  Alcotest.check l "reopened: dropped" [] (export_state st' "a");
+  Alcotest.check l "reopened: its sandbox's kept" sandbox (kept st' "a");
+  Alcotest.check l "its parent, no longer done: dropped" [] (export_state st' "r");
+  Alcotest.check l "its parent's sandbox's kept" sandbox (kept st' "r");
+  Alcotest.check l "the sibling, still done: kept" all (export_state st' "b");
+  (* A new child under the done parent. *)
+  let st' = apply st (create ~parent:"r" "c") in
+  Alcotest.check l "a new child: the parent's dropped" [] (export_state st' "r");
+  Alcotest.check l "its done children's kept" all (export_state st' "a");
+  (* A move in. *)
+  let st' = apply st (Op.Move { task = id "x"; parent = Some (id "r") }) in
+  Alcotest.check l "a move in: the parent's dropped" [] (export_state st' "r");
+  (* An owner change (of a task not done: a done one is not assigned): all
+     of them, its sandbox's state too. *)
+  let reopened = apply st (Op.Reopen { task = id "a"; reason = "again" }) in
+  let st' = apply reopened (Op.Assign { task = id "a"; owner = bob; steal = false }) in
+  Alcotest.check l "another owner: all dropped" [] (export_state st' "a" @ kept st' "a");
+  (* W5: one left on a task not done (a store from before, or a road not
+     foreseen); not in review, nor done. *)
+  let t = State.get st (id "a") in
+  let w5 t = List.exists (function Validate.Stale_export _ -> true | _ -> false) (Validate.warnings (State.of_tasks [ t ])) in
+  Alcotest.(check bool) "W5: not done, exported" true (w5 { t with status = Todo; closed = None; parent = None });
+  Alcotest.(check bool) "no W5: done" false (w5 { t with parent = None });
+  Alcotest.(check bool) "no W5: a review round's" false
+    (w5 { t with status = In_progress; closed = None; parent = None; reviewers = Handle.Set.singleton bob; round = 1 })
+
 let test_validate_malformed () =
   let t =
     Task.make ~id:(id "a") ~title:"two\nlines" ~description:" " ~owner:ilias ~created_at:now
@@ -1004,7 +1061,8 @@ let () =
           Alcotest.test_case "no-op" `Quick test_noop ] );
       ( "validation",
         [ Alcotest.test_case "malformed" `Quick test_validate_malformed; Alcotest.test_case "review state, cancelled_via" `Quick test_validate_review;
-          Alcotest.test_case "W2 after reopen" `Quick test_w2 ] );
+          Alcotest.test_case "W2 after reopen" `Quick test_w2;
+          Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state ] );
       ( "events",
         [ Alcotest.test_case "leaf transitions" `Quick test_events;
           Alcotest.test_case "internal transitions" `Quick test_events_internal;

@@ -245,7 +245,7 @@ let review_settled ctx (t : Task.t) =
 let change_owner ctx (t : Task.t) owner =
   if Handle.equal t.owner owner then t
   else
-    let t = { t with owner; fields = Task.Host.drop t.fields } in
+    let t = { t with owner; fields = Task.Host.dropped_by Owner_change t.fields } in
     if t.status = In_review then
       { t with status = In_progress; verdicts = []; forced_over = Id.Set.empty; close_reason = None }
     else review_settled ctx t
@@ -555,8 +555,27 @@ let may_create_cycle = function
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
   | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ -> false
 
+(* No exit from done keeps the export (22he4gt9): every task whose
+   effective status was done before the operation and is not after loses
+   its export state (Task.Host.No_longer_done), whatever the operation: a
+   reopen, a reopen below it, a new child, a move in or out, a deletion.
+   Looked at: every task carrying that state (few), so there is no set of
+   candidates to get wrong. *)
+let leaving_done before tx =
+  Id.Map.fold
+    (fun id (t : Task.t) tx ->
+      if
+        Task.Host.has_export_state t.fields
+        && State.mem before id
+        && State.eff before id = Eff.Done
+        && State.eff tx.st id <> Eff.Done
+      then put tx { t with fields = Task.Host.dropped_by No_longer_done t.fields }
+      else tx)
+    (State.tasks tx.st) tx
+
 let apply ctx st op =
   let* tx = run ctx st op in
+  let tx = if is_noop tx.change then tx else leaving_done st tx in
   if is_noop tx.change then Ok (st, no_change)
   else
     match (* [cycles:false] skips the constraint-graph check (I4), only needed
