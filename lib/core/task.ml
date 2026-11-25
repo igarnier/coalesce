@@ -84,6 +84,27 @@ let waiting_for w = match w.turn with On -> w.on | By -> Handle.Set.singleton w.
 (** A reviewer's verdict in the current round (SPEC §3.2, review). *)
 type verdict = { reviewer : Handle.t; approve : bool; at : Timestamp.t }
 
+module Stored = struct
+  type forced = { over : Id.Set.t; reason : string }
+  type reason = Plain | Note of string | Forced of forced
+
+  type t =
+    | Todo
+    | In_progress
+    | Open
+    | In_review of { reason : reason }
+    | Done of { closure : closure; reason : reason }
+    | Cancelled of { closure : closure; reason : string; via : Id.t option; over : Id.Set.t }
+
+  let status : t -> status = function
+    | Todo -> Todo
+    | In_progress -> In_progress
+    | Open -> Open
+    | In_review _ -> In_review
+    | Done _ -> Done
+    | Cancelled _ -> Cancelled
+end
+
 let equal_verdict a b = Handle.equal a.reviewer b.reviewer && a.approve = b.approve && Timestamp.equal a.at b.at
 
 let turn_to_string = function On -> "on" | By -> "by"
@@ -96,7 +117,7 @@ type t = {
   owner : Handle.t;
   parent : Id.t option;
   depends_on : Id.Set.t;
-  status : status;
+  state : Stored.t;  (** its status, and what the status carries (fn442ta6) *)
   priority : priority;
   labels : String_set.t;
   due : Date.t option;
@@ -106,10 +127,6 @@ type t = {
   fields : string String_map.t;
   created_at : Timestamp.t;
   created_by : Handle.t;
-  closed : closure option;  (** [closed_at] / [closed_by] *)
-  close_reason : string option;
-  cancelled_via : Id.t option;
-  forced_over : Id.Set.t;
   waiting : waiting option;
   reviewers : Handle.Set.t;  (** with reviewers, done once they all approve *)
   verdicts : verdict list;  (** of the current round: one per reviewer at most *)
@@ -120,11 +137,65 @@ type t = {
     does not review its own work, even when listed (e.g. the project's
     reviewers, copied to a task one of them owns). *)
 let effective_reviewers t = Handle.Set.remove t.owner t.reviewers
-let status t = t.status
-let closed t = t.closed
-let close_reason t = t.close_reason
-let cancelled_via t = t.cancelled_via
-let forced_over t = t.forced_over
+let status t = Stored.status t.state
+
+let closed t = match t.state with Stored.Done { closure; _ } | Cancelled { closure; _ } -> Some closure | _ -> None
+
+let close_reason t =
+  match t.state with
+  | Stored.In_review { reason; _ } | Done { reason; _ } -> (
+      match reason with Plain -> None | Note s -> Some s | Forced f -> Some f.reason)
+  | Cancelled { reason; _ } -> Some reason
+  | Todo | In_progress | Open -> None
+
+let cancelled_via t = match t.state with Stored.Cancelled { via; _ } -> via | _ -> None
+
+let forced_over t =
+  match t.state with
+  | Stored.In_review { reason = Forced f } | Done { reason = Forced f; _ } -> f.over
+  | Cancelled { over; _ } -> over
+  | _ -> Id.Set.empty
+
+type flat_error =
+  | Misplaced of { field : string; reason : string }
+  | Closure_mismatch
+  | Missing_close_reason
+  | Cancelled_via_not_cancelled of Id.t
+
+(* Exactly Validate's per-task rules on these fields as they were before
+   the type (I1's two, I7, I8, I10), all of those that apply: so a flat
+   record Validate accepted decodes, and one it refused is refused for the
+   same reasons. *)
+let state_of_flat ~status ~closed ~close_reason ~cancelled_via ~forced_over =
+  let forced = not (Id.Set.is_empty forced_over) in
+  let errors =
+    (match status with
+    | In_review | Done | Cancelled -> []
+    | _ when forced -> [ Misplaced { field = "forced_over"; reason = "only on a task in review, done or cancelled" } ]
+    | _ when Option.is_some close_reason ->
+        [ Misplaced { field = "close_reason"; reason = "only on a task in review, done or cancelled" } ]
+    | _ -> [])
+    @ (match cancelled_via with Some via when status <> Cancelled -> [ Cancelled_via_not_cancelled via ] | _ -> [])
+    @ (if is_closed_status status <> Option.is_some closed then [ Closure_mismatch ] else [])
+    @ if (status = Cancelled || forced) && Option.is_none close_reason then [ Missing_close_reason ] else []
+  in
+  if errors <> [] then Error errors
+  else
+    let reason () : Stored.reason =
+      match close_reason with
+      | Some reason when forced -> Forced { over = forced_over; reason }
+      | Some s -> Note s
+      | None -> Plain
+    in
+    Ok
+      (match (status, closed, close_reason) with
+      | Todo, _, _ -> Stored.Todo
+      | In_progress, _, _ -> In_progress
+      | Open, _, _ -> Open
+      | In_review, _, _ -> In_review { reason = reason () }
+      | Done, Some closure, _ -> Done { closure; reason = reason () }
+      | Cancelled, Some closure, Some reason -> Cancelled { closure; reason; via = cancelled_via; over = forced_over }
+      | (Done | Cancelled), _, _ -> assert false (* I7 and I8 checked above *))
 
 (** The agent host's state between its runs (SPEC §10.4, 84jyqfmf §3.1):
     fields under the reserved prefix [host.], written only by the task's
@@ -193,19 +264,18 @@ let approved t =
 
 (** The reviewers who have no verdict in the current round. *)
 let awaiting_review t =
-  if t.status <> In_review then Handle.Set.empty
+  if status t <> In_review then Handle.Set.empty
   else Handle.Set.filter (fun h -> not (List.exists (fun v -> Handle.equal v.reviewer h) t.verdicts)) (effective_reviewers t)
 
 let make ~id ~title ~description ~owner ~created_at ~created_by ?parent
-    ?(depends_on = Id.Set.empty) ?(status = Todo) ?(priority = default_priority)
+    ?(depends_on = Id.Set.empty) ?(state = Stored.Todo) ?(priority = default_priority)
     ?(labels = String_set.empty) ?due ?(links = []) ?acceptance
-    ?(watchers = Handle.Set.empty) ?(fields = String_map.empty) ?closed
-    ?close_reason ?cancelled_via ?(forced_over = Id.Set.empty) ?waiting
+    ?(watchers = Handle.Set.empty) ?(fields = String_map.empty) ?waiting
     ?(reviewers = Handle.Set.empty) ?(verdicts = []) ?(round = 0) () =
   {
-    id; title; description; owner; parent; depends_on; status; priority; labels;
-    due; links; acceptance; watchers; fields; created_at; created_by; closed;
-    close_reason; cancelled_via; forced_over; waiting; reviewers; verdicts; round;
+    id; title; description; owner; parent; depends_on; state; priority; labels;
+    due; links; acceptance; watchers; fields; created_at; created_by; waiting;
+    reviewers; verdicts; round;
   }
 
 let is_label_char = function
@@ -243,7 +313,7 @@ let equal (a : t) (b : t) =
   && Handle.equal a.owner b.owner
   && Option.equal Id.equal a.parent b.parent
   && Id.Set.equal a.depends_on b.depends_on
-  && a.status = b.status && a.priority = b.priority
+  && status a = status b && a.priority = b.priority
   && String_set.equal a.labels b.labels
   && Option.equal Date.equal a.due b.due
   && List.equal equal_link a.links b.links
@@ -252,10 +322,10 @@ let equal (a : t) (b : t) =
   && String_map.equal String.equal a.fields b.fields
   && Timestamp.equal a.created_at b.created_at
   && Handle.equal a.created_by b.created_by
-  && equal_closure a.closed b.closed
-  && Option.equal String.equal a.close_reason b.close_reason
-  && Option.equal Id.equal a.cancelled_via b.cancelled_via
-  && Id.Set.equal a.forced_over b.forced_over
+  && equal_closure (closed a) (closed b)
+  && Option.equal String.equal (close_reason a) (close_reason b)
+  && Option.equal Id.equal (cancelled_via a) (cancelled_via b)
+  && Id.Set.equal (forced_over a) (forced_over b)
   && equal_waiting a.waiting b.waiting
   && Handle.Set.equal a.reviewers b.reviewers
   && List.equal equal_verdict a.verdicts b.verdicts

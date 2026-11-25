@@ -679,43 +679,46 @@ let test_export_state () =
      foreseen); not in review, nor done. *)
   let t = State.get st (id "a") in
   let w5 t = List.exists (function Validate.Stale_export _ -> true | _ -> false) (Validate.warnings (State.of_tasks [ t ])) in
-  Alcotest.(check bool) "W5: not done, exported" true (w5 { t with status = Todo; closed = None; parent = None });
+  Alcotest.(check bool) "W5: not done, exported" true (w5 { t with state = Todo; parent = None });
   Alcotest.(check bool) "no W5: done" false (w5 { t with parent = None });
   Alcotest.(check bool) "no W5: a review round's" false
-    (w5 { t with status = In_progress; closed = None; parent = None; reviewers = Handle.Set.singleton bob; round = 1 })
+    (w5 { t with state = In_progress; parent = None; reviewers = Handle.Set.singleton bob; round = 1 })
 
 let test_validate_malformed () =
   let t =
     Task.make ~id:(id "a") ~title:"two\nlines" ~description:" " ~owner:ilias ~created_at:now
-      ~created_by:ilias ~status:Done ()
+      ~created_by:ilias ()
   in
   let vs, _ = Validate.check (State.of_tasks [ t ]) in
   let codes = List.map Validate.code vs in
-  Alcotest.(check (list string)) "violations" [ "malformed"; "malformed"; "closure_mismatch" ] codes
+  (* A closure mismatch (I7) is no longer a state to check but a record
+     the decoder refuses (fn442ta6; test_format's flat records). *)
+  Alcotest.(check (list string)) "violations" [ "malformed"; "malformed" ] codes
 
 (* I9, I10 (84jyqfmf §3.2): review state and cancelled_via. *)
 let test_validate_review () =
-  let mk ?(status = Task.In_progress) ?(reviewers = []) ?(verdicts = []) ?(round = 0) ?cancelled_via i =
-    Task.make ~id:(id i) ~title:"t" ~description:"d" ~owner:ilias ~created_at:now ~created_by:ilias ~status
-      ~reviewers:(Handle.Set.of_list reviewers) ~verdicts ~round ?cancelled_via ()
+  let mk ?(state = Task.Stored.In_progress) ?(reviewers = []) ?(verdicts = []) ?(round = 0) i =
+    Task.make ~id:(id i) ~title:"t" ~description:"d" ~owner:ilias ~created_at:now ~created_by:ilias ~state
+      ~reviewers:(Handle.Set.of_list reviewers) ~verdicts ~round ()
   in
+  let in_review = Task.Stored.In_review { reason = Plain } in
   let codes t = List.map Validate.code (fst (Validate.check (State.of_tasks [ t ]))) in
   let verdict h = { Task.reviewer = h; approve = true; at = now } in
-  Alcotest.(check (list string)) "in review without reviewers" [ "review_state" ] (codes (mk "a" ~status:In_review ~round:1));
+  Alcotest.(check (list string)) "in review without reviewers" [ "review_state" ] (codes (mk "a" ~state:in_review ~round:1));
   Alcotest.(check (list string)) "only its owner reviews" [ "review_state" ]
-    (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ ilias ]));
-  Alcotest.(check (list string)) "never submitted" [ "review_state" ] (codes (mk "a" ~status:In_review ~reviewers:[ bob ]));
+    (codes (mk "a" ~state:in_review ~round:1 ~reviewers:[ ilias ]));
+  Alcotest.(check (list string)) "never submitted" [ "review_state" ] (codes (mk "a" ~state:in_review ~reviewers:[ bob ]));
   Alcotest.(check (list string)) "a verdict by a stranger" [ "review_state" ]
-    (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict ilias ]));
+    (codes (mk "a" ~state:in_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict ilias ]));
   Alcotest.(check (list string)) "two verdicts by one" [ "review_state" ]
-    (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob; verdict bob ]));
-  Alcotest.(check (list string)) "a sound review" [] (codes (mk "a" ~status:In_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob ]));
-  Alcotest.(check (list string)) "cancelled_via, not cancelled" [ "bad_cancelled_via" ] (codes (mk "a" ~cancelled_via:(id "b")));
-  (* forced_over, close_reason: only on a task in review, done or
-     cancelled; waiting: on someone, not its asker. *)
+    (codes (mk "a" ~state:in_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob; verdict bob ]));
+  Alcotest.(check (list string)) "a sound review" [] (codes (mk "a" ~state:in_review ~round:1 ~reviewers:[ bob ] ~verdicts:[ verdict bob ]));
+  (* cancelled_via on a task not cancelled (I10), forced_over or
+     close_reason on one not in review, done or cancelled (I1): no longer
+     states to check but records the decoder refuses (fn442ta6;
+     test_format's flat records). Waiting: on someone, not its asker. *)
   let t = mk "a" in
   let codes' t = List.map Validate.code (fst (Validate.check (State.of_tasks [ t ]))) in
-  Alcotest.(check (list string)) "close_reason in progress" [ "malformed" ] (codes' { t with close_reason = Some "why" });
   let w on = Some { Task.on = Handle.Set.of_list on; by = ilias; since = now; entry = test_key 0; turn = Task.On; choices = [] } in
   Alcotest.(check (list string)) "waiting on no one" [ "malformed" ] (codes' { t with waiting = w [] });
   Alcotest.(check (list string)) "waiting on its asker" [ "malformed" ] (codes' { t with waiting = w [ ilias ] });
@@ -1190,7 +1193,7 @@ let test_sizes () =
   check "over before, changed: refused" [ "labels: more than 32" ]
     (Sizes.task_changes ~before:(Some old) { old with labels = Task.String_set.of_list (many 41) });
   check "a long close reason" [ "the reason: longer than 64 KiB" ]
-    (Sizes.task_changes ~before:None { (mk "a") with close_reason = Some (String.make (64 * 1024 + 1) 'x') });
+    (Sizes.task_changes ~before:None { (mk "a") with state = Cancelled { closure = { at = now; by = ilias }; reason = String.make (64 * 1024 + 1) 'x'; via = None; over = Id.Set.empty } });
   Alcotest.(check bool) "an artifact of 10 MiB" true (Sizes.artifact (String.make (10 * 1024 * 1024) 'x') = Ok ());
   Alcotest.(check bool) "one byte more" true (Result.is_error (Sizes.artifact (String.make (10 * 1024 * 1024 + 1) 'x')));
   Alcotest.(check bool) "an entry over 64 KiB" true

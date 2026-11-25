@@ -33,6 +33,10 @@ val invariant : violation -> string
 val code : violation -> string
 
 val pp_violation : Format.formatter -> violation -> unit
+
+(** A record read whose flat fields make no state (Task.state_of_flat):
+    the violation Validate gave it before the type (fn442ta6). *)
+val of_flat_error : Id.t -> Task.flat_error -> violation
 val pp_warning : Format.formatter -> warning -> unit
 
 (** Invariant violations; [cycles] (default true): with the constraint

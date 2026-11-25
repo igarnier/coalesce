@@ -7,12 +7,12 @@ let ts = Timestamp.of_string_exn
 let task_t = Alcotest.testable (fun ppf (t : Task.t) -> Format.pp_print_string ppf (Task_file.print t)) Task.equal
 
 let parse_ok ?(id = id "k3m9x2qa") src =
-  match Task_file.parse ~id src with Ok t -> t | Error e -> Alcotest.failf "parse error: %s" e
+  match Task_file.parse ~id src with Ok t -> t | Error e -> Alcotest.failf "parse error: %s" (Task_file.error_to_string e)
 
 let parse_err src =
   match Task_file.parse ~id:(id "k3m9x2qa") src with
   | Ok _ -> Alcotest.fail "expected a parse error"
-  | Error e -> e
+  | Error e -> Task_file.error_to_string e
 
 (* ---------- The example from SPEC §7 ---------- *)
 
@@ -135,14 +135,36 @@ let stamps = [| ts "2026-11-11T15:37:00Z"; ts "2024-02-29T23:59:60Z"; ts "0001-0
 let random_task rs =
   let opt f = if Random.State.bool rs then Some (f ()) else None in
   let set f = List.init (Random.State.int rs 4) (fun _ -> f ()) in
-  let closed = opt (fun () -> { Task.at = pick rs stamps; by = pick rs handles }) in
+  (* A state of every kind (fn442ta6), its reasons non-blank. *)
+  let closure () = { Task.at = pick rs stamps; by = pick rs handles } in
+  let some_ids () = Id.Set.of_list (pick rs ids :: set (fun () -> pick rs ids)) in
+  let words () = pick rs [| "why"; "Two words."; "Quoted \"x\", and \\." |] in
+  let reason () : Task.Stored.reason =
+    match Random.State.int rs 3 with 0 -> Plain | 1 -> Note (words ()) | _ -> Forced { over = some_ids (); reason = words () }
+  in
+  let state : Task.Stored.t =
+    match Random.State.int rs 6 with
+    | 0 -> Todo
+    | 1 -> In_progress
+    | 2 -> Open
+    | 3 -> In_review { reason = reason () }
+    | 4 -> Done { closure = closure (); reason = reason () }
+    | _ ->
+        Cancelled
+          {
+            closure = closure ();
+            reason = words ();
+            via = opt (fun () -> pick rs ids);
+            over = (if Random.State.bool rs then some_ids () else Id.Set.empty);
+          }
+  in
   Task.make ~id:(id "k3m9x2qa")
     ~title:(random_string rs pieces_line 12)
     ~description:(Text.normalize_body (random_string rs pieces_multi 30))
     ~owner:(pick rs handles) ~created_at:(pick rs stamps) ~created_by:(pick rs handles)
     ?parent:(opt (fun () -> pick rs ids))
     ~depends_on:(Id.Set.of_list (set (fun () -> pick rs ids)))
-    ~status:(pick rs [| Task.Todo; In_progress; In_review; Done; Cancelled; Open |])
+    ~state
     ~priority:(pick rs [| Task.P0; P1; P2; P3 |])
     ~labels:(Task.String_set.of_list (set (fun () -> pick rs [| "core"; "a:b/c.d_e-f"; "x" |])))
     ?due:(opt (fun () -> Date.of_string_exn "2026-12-31"))
@@ -155,10 +177,6 @@ let random_task rs =
       (Task.String_map.of_seq
          (List.to_seq
             (set (fun () -> (pick rs [| "k"; "a.b"; "0-x_y"; "with.many.dots" |], random_string rs pieces_multi 10)))))
-    ?closed
-    ?close_reason:(opt (fun () -> random_string rs pieces_multi 15))
-    ?cancelled_via:(opt (fun () -> pick rs ids))
-    ~forced_over:(Id.Set.of_list (set (fun () -> pick rs ids)))
     ?waiting:
       (opt (fun () ->
            {
@@ -180,11 +198,88 @@ let test_roundtrip () =
     let t = random_task rs in
     let printed = Task_file.print t in
     match Task_file.parse ~id:t.id printed with
-    | Error e -> Alcotest.failf "cannot re-parse (%s):\n%s" e printed
+    | Error e -> Alcotest.failf "cannot re-parse (%s):\n%s" (Task_file.error_to_string e) printed
     | Ok t' ->
         Alcotest.check task_t "round trip" t t';
         Alcotest.(check string) "canonical is a fixpoint" printed (Task_file.print t')
   done
+
+(* Every flat record of the five state fields (fn442ta6): the six
+   statuses, each with and without a closure, a reason, cancelled_via and
+   forced_over (96 records). The oracle is SPEC's rules on them as Validate
+   checked them before the type, written here from SPEC §3.6: I1 (forced_over,
+   else close_reason, only in review, done or cancelled), I10
+   (cancelled_via only when cancelled), I7 (a closure exactly when done or
+   cancelled), I8 (a reason when cancelled or forced). A record that
+   breaks none decodes, its state's flat fields are the record's, and it
+   prints canonically (a fixpoint); one that breaks some is refused with
+   exactly those codes. *)
+let test_flat_records () =
+  let base = Task_file.print (Task.make ~id:(id "k3m9x2qa") ~title:"t" ~description:"d" ~owner:(h "ilias")
+    ~created_at:(ts "2026-11-11T15:37:00Z") ~created_by:(h "ilias") ()) in
+  let drop k l = not (String.starts_with ~prefix:(k ^ " =") l) in
+  let lines = String.split_on_char '\n' base in
+  let lines = List.filter (fun l -> List.for_all (fun k -> drop k l) [ "status"; "closed_at"; "closed_by"; "close_reason"; "cancelled_via"; "forced_over" ]) lines in
+  let with_flat flat =
+    match lines with
+    | "+++" :: rest -> String.concat "\n" ("+++" :: flat @ rest)
+    | _ -> Alcotest.fail "front matter"
+  in
+  let statuses = [ Task.Todo; In_progress; In_review; Done; Cancelled; Open ] in
+  let bools = [ false; true ] in
+  let n = ref 0 and refused = ref 0 in
+  List.iter
+    (fun status ->
+      List.iter
+        (fun closed ->
+          List.iter
+            (fun reason ->
+              List.iter
+                (fun via ->
+                  List.iter
+                    (fun forced ->
+                      incr n;
+                      let s = Task.status_to_string status in
+                      let flat =
+                        [ Printf.sprintf "status = \"%s\"" s ]
+                        @ (if closed then [ "closed_at = 2026-11-12T10:00:00Z"; "closed_by = \"bob\"" ] else [])
+                        @ (if reason then [ "close_reason = \"why\"" ] else [])
+                        @ (if via then [ "cancelled_via = \"p7d1zz0c\"" ] else [])
+                        @ if forced then [ "forced_over = [\"a1b2c3d4\"]" ] else []
+                      in
+                      let terminal = status = Done || status = Cancelled in
+                      let carrier = terminal || status = In_review in
+                      let expected =
+                        List.sort compare
+                          ((if carrier then [] else if forced || reason then [ "malformed" ] else [])
+                          @ (if via && status <> Cancelled then [ "bad_cancelled_via" ] else [])
+                          @ (if terminal <> closed then [ "closure_mismatch" ] else [])
+                          @ if (status = Cancelled || forced) && not reason then [ "missing_close_reason" ] else [])
+                      in
+                      let what = String.concat ", " flat in
+                      match (Task_file.parse ~id:(id "k3m9x2qa") (with_flat flat), expected) with
+                      | Ok t, [] ->
+                          Alcotest.(check string) ("status: " ^ what) s (Task.status_to_string (Task.status t));
+                          Alcotest.(check bool) ("closed: " ^ what) closed (Option.is_some (Task.closed t));
+                          Alcotest.(check (option string)) ("reason: " ^ what) (if reason then Some "why" else None) (Task.close_reason t);
+                          Alcotest.(check (option string)) ("via: " ^ what) (if via then Some "p7d1zz0c" else None)
+                            (Option.map Id.to_string (Task.cancelled_via t));
+                          Alcotest.(check (list string)) ("over: " ^ what) (if forced then [ "a1b2c3d4" ] else [])
+                            (List.map Id.to_string (Id.Set.elements (Task.forced_over t)));
+                          let printed = Task_file.print t in
+                          Alcotest.(check string) ("a fixpoint: " ^ what) printed (Task_file.print (parse_ok printed))
+                      | Ok _, e -> Alcotest.failf "accepted, expected %s: %s" (String.concat " " e) what
+                      | Error (Task_file.Refused vs), (_ :: _ as e) ->
+                          incr refused;
+                          Alcotest.(check (list string)) ("codes: " ^ what) e (List.sort compare (List.map Validate.code vs))
+                      | Error e, _ -> Alcotest.failf "%s, for %s" (Task_file.error_to_string e) what)
+                    bools)
+                bools)
+            bools)
+        bools)
+    statuses;
+  Alcotest.(check int) "every record" 96 !n;
+  Alcotest.(check bool) "some refused, some not" true (!refused > 0 && !refused < 96)
 
 (* ---------- Entries, project file, layout ---------- *)
 
@@ -320,7 +415,8 @@ let () =
         [ Alcotest.test_case "SPEC example" `Quick test_spec_example;
           Alcotest.test_case "lenient inputs" `Quick test_lenient;
           Alcotest.test_case "errors" `Quick test_errors;
-          Alcotest.test_case "round trip" `Quick test_roundtrip ] );
+          Alcotest.test_case "round trip" `Quick test_roundtrip;
+          Alcotest.test_case "every flat record of the state" `Quick test_flat_records ] );
       ( "other files",
         [ Alcotest.test_case "entry" `Quick test_entry;
           Alcotest.test_case "project file" `Quick test_project_file;

@@ -20,6 +20,9 @@ type snapshot = {
   state : State.t;
   etags : Git.oid Id.Map.t;  (** blob of each task.md (SPEC §8.3) *)
   parse_errors : (string * string) list;  (** path, message *)
+  refused : (string * Validate.violation list) list;
+      (** path, and why its task's fields make no state (fn442ta6): the
+          violations Validate gave such a record before the type *)
   problems : string list Lazy.t;
 }
 

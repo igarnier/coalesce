@@ -215,8 +215,8 @@ let check_not_terminal st id what =
 let prepare_new_parent st pid =
   let* p = get st pid in
   if State.is_leaf st pid then
-    match p.status with
-    | Todo | In_progress -> Ok (Some { p with status = Open })
+    match (Task.status p) with
+    | Todo | In_progress -> Ok (Some { p with state = Open })
     | In_review -> precondition pid "cannot add a child to a task in review"
     | Open -> Ok None
     | Done -> precondition pid "cannot add a child to a done leaf; reopen it first"
@@ -230,24 +230,35 @@ let after_detach tx = function
   | None -> tx
   | Some pid -> (
       match State.find tx.st pid with
-      | Some p when State.is_leaf tx.st pid && p.status = Open -> put tx { p with status = Todo }
+      | Some p when State.is_leaf tx.st pid && (Task.status p) = Open -> put tx { p with state = Todo }
       | _ -> tx)
 
-let close ctx = Some { Task.at = ctx.now; by = ctx.actor }
+let closure ctx = { Task.at = ctx.now; by = ctx.actor }
+
+(* A completion's or a submission's reason (Task.Stored): forced over the
+   prerequisites still unsatisfied, with the reason given (checked by
+   check_force: given when there are any), or plain. *)
+let completion_reason (over, reason) : Task.Stored.reason =
+  if Id.Set.is_empty over then Plain else Forced { over; reason = Option.value reason ~default:"" }
+
+(* Its reason in review: carried to done by the last approval. *)
+let review_reason (t : Task.t) : Task.Stored.reason =
+  match t.state with In_review { reason } -> reason | _ -> Plain
 
 (** A task in review whose reviewers changed (SPEC §3.2): verdicts of
     former reviewers dropped; with no reviewer left, back to its owner;
     every one left approving (and no pull request to merge), done. *)
 let review_settled ctx (t : Task.t) =
-  if t.status <> In_review then t
+  if (Task.status t) <> In_review then t
   else if Handle.Set.is_empty (Task.effective_reviewers t) then
-    { t with status = In_progress; verdicts = []; forced_over = Id.Set.empty; close_reason = None }
+    { t with state = In_progress; verdicts = [] }
   else
     let t =
       { t with verdicts = List.filter (fun (v : Task.verdict) -> Handle.Set.mem v.reviewer t.reviewers) t.verdicts }
     in
     (* Its close reason, if any, is the forced submission's. *)
-    if Task.approved t && not (Task.awaits_merge t) then { t with status = Done; closed = close ctx }
+    if Task.approved t && not (Task.awaits_merge t) then
+      { t with state = Done { closure = closure ctx; reason = review_reason t } }
     else t
 
 (* A task's owner changes (assign, a steal, a reassignment when its owner
@@ -257,8 +268,8 @@ let change_owner ctx (t : Task.t) owner =
   if Handle.equal t.owner owner then t
   else
     let t = { t with owner; fields = Task.Host.dropped_by Owner_change t.fields } in
-    if t.status = In_review then
-      { t with status = In_progress; verdicts = []; forced_over = Id.Set.empty; close_reason = None }
+    if (Task.status t) = In_review then
+      { t with state = In_progress; verdicts = [] }
     else review_settled ctx t
 
 let apply_patch (t : Task.t) (p : patch) : Task.t =
@@ -332,12 +343,12 @@ let rights ctx st op =
           if may_change ctx st task then Ok ()
           else
             match State.find st task with
-            | Some t when t.status = Todo && (not steal) && State.readiness st task = Some State.Readiness.Ready -> Ok ()
+            | Some t when (Task.status t) = Todo && (not steal) && State.readiness st task = Some State.Readiness.Ready -> Ok ()
             (* Started by another, without steal: the claim's own answer,
                steal_required (409), as for anyone: of concurrent claims the
                losers get it, which a dispatcher reads as "taken" (§8.2).
                Only the steal itself is refused as not yours. *)
-            | Some t when t.status = In_progress && not steal -> Ok ()
+            | Some t when (Task.status t) = In_progress && not steal -> Ok ()
             | _ -> need task)
       (* Owner-only already (start, release, complete), or a reviewer's
          (review). *)
@@ -455,22 +466,22 @@ let run ctx st op =
       (* From todo; or, its owner withdrawing it from review (the round
          ends: its verdicts, and its forced submission, with it). *)
       let* () =
-        if t.status = Todo || t.status = In_review then Ok ()
-        else precondition id ("cannot start a task that is " ^ Task.status_to_string t.status)
+        if (Task.status t) = Todo || (Task.status t) = In_review then Ok ()
+        else precondition id ("cannot start a task that is " ^ Task.status_to_string (Task.status t))
       in
       let* () = check_owner ctx t in
-      if t.status = In_review then
-        Ok (put tx { t with status = In_progress; verdicts = []; forced_over = Id.Set.empty; close_reason = None })
-      else Ok (put tx { t with status = In_progress })
+      if (Task.status t) = In_review then
+        Ok (put tx { t with state = In_progress; verdicts = [] })
+      else Ok (put tx { t with state = In_progress })
   | Release id ->
       let* t = get st id in
       let* () = check_leaf st t in
       let* () =
-        if t.status = In_progress then Ok ()
-        else precondition id ("cannot give back a task that is " ^ Task.status_to_string t.status)
+        if (Task.status t) = In_progress then Ok ()
+        else precondition id ("cannot give back a task that is " ^ Task.status_to_string (Task.status t))
       in
       let* () = check_owner ctx t in
-      Ok (put tx { t with status = Todo })
+      Ok (put tx { t with state = Todo })
   | Assign { task; owner; steal } ->
       let* t = get st task in
       let* () = check_not_terminal st task "assign" in
@@ -479,7 +490,7 @@ let run ctx st op =
       else
         let* () =
           if
-            State.is_leaf st task && t.status = In_progress
+            State.is_leaf st task && (Task.status t) = In_progress
             && (not (Handle.equal t.owner ctx.actor))
             && not steal
           then Error (Steal_required { task; owner = t.owner })
@@ -493,14 +504,14 @@ let run ctx st op =
       let* t = get st task in
       let* () = check_leaf st t in
       let* () = check_member ctx ctx.actor in
-      (match t.status with
-      | Todo -> Ok (put tx { (change_owner ctx t ctx.actor) with status = In_progress })
+      (match (Task.status t) with
+      | Todo -> Ok (put tx { (change_owner ctx t ctx.actor) with state = In_progress })
       | In_progress when Handle.equal t.owner ctx.actor -> Ok tx
       | In_progress when steal -> Ok (put tx (change_owner ctx t ctx.actor))
       | In_progress -> Error (Steal_required { task; owner = t.owner })
       | In_review when Handle.equal t.owner ctx.actor -> Ok tx
       | In_review | Open | Done | Cancelled ->
-          precondition task ("cannot claim a task that is " ^ Task.status_to_string t.status))
+          precondition task ("cannot claim a task that is " ^ Task.status_to_string (Task.status t)))
   | Complete { task; force; reason } ->
       let* t = get st task in
       let* () = check_leaf st t in
@@ -520,41 +531,34 @@ let run ctx st op =
         let over = Id.Set.of_list (List.map fst unsatisfied) in
         (over, if Id.Set.is_empty over then None else Option.map Text.normalize_body reason)
       in
-      if t.status = In_review then
+      if (Task.status t) = In_review then
         if not (Task.approved t) then
           precondition task "already in review: withdraw it (start) to change it and submit it again"
-        else if not (Id.Set.is_empty t.forced_over) then
-          (* Forced when submitted: its reason stands, over what is still
-             unsatisfied now. *)
-          let over = Id.Set.of_list (List.map fst unsatisfied) in
-          Ok
-            (put tx
-               {
-                 t with
-                 status = Done;
-                 closed = close ctx;
-                 forced_over = over;
-                 close_reason = (if Id.Set.is_empty over then None else t.close_reason);
-               })
         else
-          let* () = check_force () in
-          let forced_over, close_reason = forced () in
-          Ok (put tx { t with status = Done; closed = close ctx; forced_over; close_reason })
+          match review_reason t with
+          | Forced f ->
+              (* Forced when submitted: its reason stands, over what is
+                 still unsatisfied now. *)
+              let over = Id.Set.of_list (List.map fst unsatisfied) in
+              Ok (put tx { t with state = Done { closure = closure ctx; reason = completion_reason (over, Some f.reason) } })
+          | Plain | Note _ ->
+              let* () = check_force () in
+              Ok (put tx { t with state = Done { closure = closure ctx; reason = completion_reason (forced ()) } })
       else
         let* () = check_force () in
-        let forced_over, close_reason = forced () in
+        let reason = completion_reason (forced ()) in
         if Handle.Set.is_empty (Task.effective_reviewers t) then
-          Ok (put tx { t with status = Done; closed = close ctx; close_reason; forced_over })
+          Ok (put tx { t with state = Done { closure = closure ctx; reason } })
         else
           (* Submitted for review: a new round, earlier verdicts cleared; a
              forced submission keeps its force and reason to the end. *)
-          Ok (put tx { t with status = In_review; verdicts = []; round = t.round + 1; forced_over; close_reason })
+          Ok (put tx { t with state = In_review { reason }; verdicts = []; round = t.round + 1 })
   | Review { task; approve } ->
       let* t = get st task in
       let* () = check_leaf st t in
       let* () =
-        if t.status = In_review then Ok ()
-        else precondition task ("cannot review a task that is " ^ Task.status_to_string t.status)
+        if (Task.status t) = In_review then Ok ()
+        else precondition task ("cannot review a task that is " ^ Task.status_to_string (Task.status t))
       in
       let* () =
         if Handle.Set.mem ctx.actor t.reviewers then Ok ()
@@ -570,18 +574,18 @@ let run ctx st op =
       let t = { t with verdicts } in
       (* Changes requested: back to its owner, the round's force with it
          (the verdicts kept, for the record). *)
-      if not approve then Ok (put tx { t with status = In_progress; forced_over = Id.Set.empty; close_reason = None })
+      if not approve then Ok (put tx { t with state = In_progress })
       else if Task.approved t && not (Task.awaits_merge t) then
         (* The last approval completes it, unless a pull request is still to
            be merged (its host completes it then); its close reason, if any,
            is its forced submission's. *)
-        Ok (put tx { t with status = Done; closed = close ctx })
+        Ok (put tx { t with state = Done { closure = closure ctx; reason = review_reason t } })
       else Ok (put tx t)
   | Reopen { task; reason } ->
       let* t = get st task in
       let* () = check_leaf st t in
       let* () =
-        if t.status = Done then Ok () else precondition task "only done tasks can be reopened"
+        if (Task.status t) = Done then Ok () else precondition task "only done tasks can be reopened"
       in
       let* () = check_reason task "reopen" reason in
       (* A question asked before it was closed, kept by a store from
@@ -591,13 +595,13 @@ let run ctx st op =
          taken as before the close, and cleared: the safe side, as a
          question on a done task is rare and can be asked again. *)
       let waiting =
-        match (t.waiting, t.closed) with
+        match (t.waiting, Task.closed t) with
         | Some w, Some c when Timestamp.compare w.since c.at <= 0 -> None
         | w, _ -> w
       in
       Ok
         (put tx
-           { t with status = Todo; closed = None; close_reason = None; forced_over = Id.Set.empty; waiting })
+           { t with state = Todo; waiting })
   | Cancel { task; reason } ->
       let* t = get st task in
       let* () = check_not_terminal st task "cancel" in
@@ -605,10 +609,16 @@ let run ctx st op =
       let cancel (t : Task.t) via =
         {
           t with
-          status = Cancelled;
-          closed = close ctx;
-          close_reason = Some (Text.normalize_body reason);
-          cancelled_via = via;
+          state =
+            Cancelled
+              {
+                closure = closure ctx;
+                reason = Text.normalize_body reason;
+                via;
+                (* A forced submission's prerequisites, kept as a record;
+                   its reason is the cancellation's now. *)
+                over = Task.forced_over t;
+              };
         }
       in
       let tx = put tx (cancel t None) in
@@ -729,7 +739,7 @@ let leave ctx st ?reassign_to ~keep_tasks h =
                 | Some k when List.exists (Id.equal x.id) open_owned ->
                     say (Printf.sprintf "it is now %s's" (Handle.to_string k));
                     let x'' = change_owner ctx x' k in
-                    if x''.status <> x'.status then say ("the task is now " ^ Task.status_to_string x''.status);
+                    if (Task.status x'') <> (Task.status x') then say ("the task is now " ^ Task.status_to_string (Task.status x''));
                     x''
                 | _ -> x'
               in
@@ -743,8 +753,8 @@ let leave ctx st ?reassign_to ~keep_tasks h =
                 if Handle.Set.mem h x'.reviewers then (
                   say "no longer a reviewer";
                   let x'' = review_settled ctx { x' with reviewers = Handle.Set.remove h x'.reviewers } in
-                  if x''.status <> x'.status then
-                    say ("the task is now " ^ Task.status_to_string x''.status);
+                  if (Task.status x'') <> (Task.status x') then
+                    say ("the task is now " ^ Task.status_to_string (Task.status x''));
                   x'')
                 else x'
               in

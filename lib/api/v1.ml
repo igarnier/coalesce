@@ -85,7 +85,7 @@ module Task_view = struct
           "owner" @: handle t.owner;
           opt "parent" id t.parent;
           "depends_on" @: ids t.depends_on;
-          "status" @: string (Task.status_to_string t.status);
+          "status" @: string (Task.status_to_string (Task.status t));
           "effective_status" @: string (Eff.to_string v.effective_status);
           opt "readiness" (fun r -> string (readiness_to_string r)) v.readiness;
           "leaf" @: bool v.leaf;
@@ -109,11 +109,11 @@ module Task_view = struct
                   (Task.String_map.bindings (Task.Host.only t.fields)));
           "created_at" @: timestamp t.created_at;
           "created_by" @: handle t.created_by;
-          opt "closed_at" timestamp (Option.map (fun (c : Task.closure) -> c.at) t.closed);
-          opt "closed_by" handle (Option.map (fun (c : Task.closure) -> c.by) t.closed);
-          opt "close_reason" string t.close_reason;
-          opt "cancelled_via" id t.cancelled_via;
-          "forced_over" @: ids t.forced_over;
+          opt "closed_at" timestamp (Option.map (fun (c : Task.closure) -> c.at) (Task.closed t));
+          opt "closed_by" handle (Option.map (fun (c : Task.closure) -> c.by) (Task.closed t));
+          opt "close_reason" string (Task.close_reason t);
+          opt "cancelled_via" id (Task.cancelled_via t);
+          "forced_over" @: ids (Task.forced_over t);
           opt "waiting"
             (fun (w : Task.waiting) ->
               obj
@@ -169,12 +169,27 @@ module Task_view = struct
             (fun m (k, v) -> Task.String_map.add (Task.Host.prefix ^ k) (in_field k get_string v) m)
             fields (assoc "host" h)
     in
+    (* The flat fields into a state (fn442ta6); a server never sends one
+       that makes none, which would be a decoding error, with the
+       violations Validate gave it before the type. *)
+    let id_ = req "id" get_id j in
+    let state =
+      match
+        Task.state_of_flat ~status:(enum "status" Task.status_of_string) ~closed
+          ~close_reason:(opt_field "close_reason" get_string j)
+          ~cancelled_via:(opt_field "cancelled_via" get_id j)
+          ~forced_over:(Id.Set.of_list (list_field "forced_over" get_id j))
+      with
+      | Ok s -> s
+      | Error es ->
+          fail "%s" (String.concat "; " (List.map (fun e -> Format.asprintf "%a" Invariants.pp_violation (Invariants.of_flat_error id_ e)) es))
+    in
     let task =
-      Task.make ~id:(req "id" get_id j) ~title:(req "title" get_string j)
+      Task.make ~id:id_ ~title:(req "title" get_string j)
         ~description:(req "description" get_string j) ~owner:(req "owner" get_handle j)
         ?parent:(opt_field "parent" get_id j)
         ~depends_on:(Id.Set.of_list (list_field "depends_on" get_id j))
-        ~status:(enum "status" Task.status_of_string)
+        ~state
         ~priority:(enum "priority" Task.priority_of_string)
         ~labels:(Task.String_set.of_list (list_field "labels" get_string j))
         ?due:(opt_field "due" get_date j)
@@ -182,10 +197,7 @@ module Task_view = struct
         ?acceptance:(opt_field "acceptance" get_string j)
         ~watchers:(Handle.Set.of_list (list_field "watchers" get_handle j))
         ~fields ~created_at:(req "created_at" get_timestamp j)
-        ~created_by:(req "created_by" get_handle j) ?closed
-        ?close_reason:(opt_field "close_reason" get_string j)
-        ?cancelled_via:(opt_field "cancelled_via" get_id j)
-        ~forced_over:(Id.Set.of_list (list_field "forced_over" get_id j))
+        ~created_by:(req "created_by" get_handle j)
         ~reviewers:(Handle.Set.of_list (list_field "reviewers" get_handle j))
         ~verdicts:
           (list_field "verdicts"

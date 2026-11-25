@@ -20,6 +20,9 @@ type snapshot = {
   state : State.t;
   etags : Git.oid Id.Map.t;  (** blob of each task.md (SPEC §8.3) *)
   parse_errors : (string * string) list;  (** path, message *)
+  refused : (string * Validate.violation list) list;
+      (** path, and why its task's fields make no state (fn442ta6): the
+          violations Validate gave such a record before the type *)
   problems : string list Lazy.t;
       (** Every problem that makes the store invalid: unparseable files and
           invariant violations. A store with problems is read-only (§8.4).
@@ -35,11 +38,12 @@ let problems snap = Lazy.force snap.problems
    report: the state still lacks that task, and the store stays read-only
    by the file's own problem. A reference to a task that does not exist at
    all is still I2. *)
-let reported_violations parse_errors state =
+let reported_violations parse_errors refused state =
   let unreadable =
     List.fold_left
-      (fun s (path, _) -> match Layout.classify path with Layout.Task_file id -> Id.Set.add id s | _ -> s)
-      Id.Set.empty parse_errors
+      (fun s path -> match Layout.classify path with Layout.Task_file id -> Id.Set.add id s | _ -> s)
+      Id.Set.empty
+      (List.map fst parse_errors @ List.map fst refused)
   in
   List.filter
     (function
@@ -47,12 +51,17 @@ let reported_violations parse_errors state =
       | _ -> true)
     (Validate.violations state)
 
-let check_problems parse_errors state =
+(* A refused task's violations, first, by the printer Validate's use: the
+   same words as before the type (fn442ta6). *)
+let refused_violations refused = List.concat_map snd refused
+
+let check_problems parse_errors refused state =
   lazy
     (List.map (fun (path, msg) -> Printf.sprintf "%s: %s" path msg) parse_errors
-    @ List.map (Format.asprintf "%a" Validate.pp_violation) (reported_violations parse_errors state))
+    @ List.map (Format.asprintf "%a" Validate.pp_violation)
+        (refused_violations refused @ reported_violations parse_errors refused state))
 
-let rechecked snap = { snap with problems = check_problems snap.parse_errors snap.state }
+let rechecked snap = { snap with problems = check_problems snap.parse_errors snap.refused snap.state }
 
 (* The question a task's waiting is on, in its log at [commit]: the one
    its file names ([given]), which must be a question of that task by its
@@ -97,6 +106,12 @@ let parse_task git commit path id content =
   | Ok t -> Ok t
   | Error e -> Error (path, e)
 
+(* A task file's failure, kept where it is reported. *)
+let file_error (snap_errors, snap_refused) (path, (e : Task_file.error)) =
+  match e with
+  | Syntax msg -> (snap_errors @ [ (path, msg) ], snap_refused)
+  | Refused vs -> (snap_errors, snap_refused @ [ (path, vs) ])
+
 (* The load check of an entry file (xqx4jqjp): whether the store can read
    it, that is, show it in its log, by its key. Only that: its content
    parses, and its name is a key named after its time. FROZEN: this is also
@@ -132,7 +147,7 @@ let load_snapshot git commit =
       files
   in
   let contents = Git.cat_blobs git (List.map (fun ((e : Git.entry), _) -> e.oid) wanted) in
-  let project = ref None and tasks = ref [] and etags = ref Id.Map.empty and errors = ref [] in
+  let project = ref None and tasks = ref [] and etags = ref Id.Map.empty and errors = ref [] and refused = ref [] in
   List.iter2
     (fun ((e : Git.entry), kind) content ->
       match kind with
@@ -144,12 +159,13 @@ let load_snapshot git commit =
           etags := Id.Map.add id e.oid !etags;
           match parse_task git commit e.path id content with
           | Ok t -> tasks := t :: !tasks
-          | Error err -> errors := err :: !errors))
+          | Error (path, Task_file.Syntax msg) -> errors := (path, msg) :: !errors
+          | Error (path, Task_file.Refused vs) -> refused := (path, vs) :: !refused))
     wanted contents;
   match !project with
   | None -> Error (Printf.sprintf "%s: missing or invalid %s" (commit :> string) Layout.project_file)
   | Some project ->
-      let state = State.of_tasks !tasks and parse_errors = List.rev !errors in
+      let state = State.of_tasks !tasks and parse_errors = List.rev !errors and refused = List.rev !refused in
       Ok
         {
           commit;
@@ -157,7 +173,8 @@ let load_snapshot git commit =
           state;
           etags = !etags;
           parse_errors;
-          problems = check_problems parse_errors state;
+          refused;
+          problems = check_problems parse_errors refused state;
         }
 
 (* Entries added by a diff, with their parsed contents. *)
@@ -184,7 +201,9 @@ let advance git snap commit =
   let snap, added =
     List.fold_left
       (fun (snap, added) (d : Git.diff_entry) ->
-        let snap = { snap with parse_errors = without_error d.path snap.parse_errors } in
+        let snap =
+          { snap with parse_errors = without_error d.path snap.parse_errors; refused = without_error d.path snap.refused }
+        in
         match (Layout.classify d.path, d.change) with
         | Task_file id, Deleted ->
             ({ snap with state = State.remove snap.state id; etags = Id.Map.remove id snap.etags }, added)
@@ -193,13 +212,8 @@ let advance git snap commit =
             match parse_task git commit d.path id (Hashtbl.find contents d.new_oid) with
             | Ok t -> ({ snap with state = State.add snap.state t; etags }, added)
             | Error err ->
-                ( {
-                    snap with
-                    state = State.remove snap.state id;
-                    etags;
-                    parse_errors = snap.parse_errors @ [ err ];
-                  },
-                  added ))
+                let parse_errors, refused = file_error (snap.parse_errors, snap.refused) err in
+                ({ snap with state = State.remove snap.state id; etags; parse_errors; refused }, added))
         | Project_file, Deleted ->
             ({ snap with parse_errors = snap.parse_errors @ [ (d.path, "deleted") ] }, added)
         | Project_file, _ -> (
@@ -535,7 +549,7 @@ let check_push git ~branch updates =
             @ List.map
                 (fun v ->
                   Format.asprintf "%s %s: %a" (Validate.invariant v) (Validate.code v) Validate.pp_violation v)
-                (reported_violations snap.parse_errors snap.state))
+                (refused_violations snap.refused @ reported_violations snap.parse_errors snap.refused snap.state))
     updates
 
 (* ---------- Stores ---------- *)

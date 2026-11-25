@@ -219,7 +219,7 @@ let test_external_changes () =
   let _ = create store "bbbbbbbb" "B" ~deps:[ "aaaaaaaa" ] in
   (* bob completes A by editing the file and pushing. *)
   let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
-  let done_a = { a with status = Done; closed = Some { at = now; by = bob } } in
+  let done_a = { a with state = Done { closure = { at = now; by = bob }; reason = Plain } } in
   let c = external_commit store ~author:"bob" [ (Layout.task_file a.id, Some (Task_file.print done_a)) ] in
   let revs = Store.sync store in
   Alcotest.(check int) "one revision" 1 (List.length revs);
@@ -317,6 +317,48 @@ let test_unreadable_neighbours () =
   match Store.apply store ~ctx:(ctx ()) (Op.Start (id "bbbbbbbb")) with
   | Error (Read_only _) -> ()
   | _ -> Alcotest.fail "a store with an unreadable task file is read-only"
+
+(* A task file whose fields make no state (fn442ta6): refused when read,
+   reported once with the violation Validate gave it before the type (I7
+   here, its code and text), its child and dependent adding nothing; the
+   store read-only; a push of it refused with the invariant and code. The
+   server's load and admin validate both open the store and list its
+   problems, as here. *)
+let test_refused_task () =
+  with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let _ = create store "bbbbbbbb" "B, under A" ~parent:"aaaaaaaa" in
+  let _ = create store "cccccccc" "C, after A" ~deps:[ "aaaaaaaa" ] in
+  let path = Layout.task_file (id "aaaaaaaa") in
+  let good = Option.get (Git.show (store_git store) (head store) path) in
+  let i7 =
+    (* A is open (it has a child): a closure on it breaks I7 alone. *)
+    let sub = "status = \"open\"" in
+    let n = String.length sub in
+    let rec at i = if String.sub good i n = sub then i else at (i + 1) in
+    let i = at 0 in
+    String.sub good 0 (i + n) ^ "\nclosed_at = 2026-11-12T10:00:00Z\nclosed_by = \"bob\""
+    ^ String.sub good (i + n) (String.length good - i - n)
+  in
+  (* Pushed: refused, with the invariant and its code. *)
+  let repo = clone store in
+  let c = commit_on repo ~parent:(head store) [ (path, Some i7) ] in
+  (match push repo store (c :> string) with
+  | Ok () -> Alcotest.fail "a push breaking I7 was accepted"
+  | Error err ->
+      Alcotest.(check bool) ("the push's refusal: " ^ err) true
+        (contains ~sub:"I7 closure_mismatch: aaaaaaaa: closed_at/closed_by must be set exactly when closed" err);
+      Alcotest.(check bool) "nothing about its child or dependent" false (contains ~sub:"does not exist" err));
+  (* Written behind the hook's back, then read. *)
+  let _ = external_commit store ~author:"bob" [ (path, Some i7) ] in
+  let opened = reopen store in
+  Alcotest.(check (list string)) "one problem, in Validate's words"
+    [ "aaaaaaaa: closed_at/closed_by must be set exactly when closed" ]
+    (Store.problems (Store.snapshot opened));
+  Alcotest.(check bool) "left out of the state" false (State.mem (Store.snapshot opened).state (id "aaaaaaaa"));
+  match Store.apply opened ~ctx:(ctx ()) (Op.Start (id "bbbbbbbb")) with
+  | Error (Read_only _) -> ()
+  | _ -> Alcotest.fail "a store with a refused task is read-only"
 
 let branch_head store = Option.map (fun (o : Git.oid) -> (o :> string)) (Git.rev_parse (store_git store) "refs/heads/coalesce")
 
@@ -542,7 +584,7 @@ let test_push_hook () =
   let c = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print cyclic)) ] in
   rejected store "cycle" ~expect:[ "I4 dep_cycle"; "dependency cycle" ] (push repo store (c :> string));
   (* Only the store branch can be pushed. *)
-  let done_a = { a with status = Done; closed = Some { at = now; by = bob } } in
+  let done_a = { a with state = Done { closure = { at = now; by = bob }; reason = Plain } } in
   let valid = commit_on repo ~parent:base [ (file "aaaaaaaa", Some (Task_file.print done_a)) ] in
   rejected store "other branch" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/heads/wip" (valid :> string));
   rejected store "tag" ~expect:[ "only refs/heads/coalesce" ] (push repo store ~ref_:"refs/tags/v1" (valid :> string));
@@ -595,7 +637,7 @@ let test_push_hook () =
   rejected store "entry named for another time" ~expect:[ "named after the entry's time" ] (push repo store (c :> string));
   (* I9: in review without reviewers. *)
   let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
-  let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with status = In_review; round = 1 })) ] in
+  let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with state = In_review { reason = Plain }; round = 1 })) ] in
   rejected store "in review without reviewers" ~expect:[ "I9 review_state" ] (push repo store (c :> string));
   (* Reviewers have an operation of their own (admins): not by a push. *)
   let c = commit_on repo ~parent:base [ (file "bbbbbbbb", Some (Task_file.print { b with reviewers = Handle.Set.singleton ilias })) ] in
@@ -616,12 +658,12 @@ let test_push_hook () =
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let cc = State.get (Store.snapshot store).state (id "cccccccc") in
-  let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with status = Done; closed = Some { at = now; by = bob } })) ] in
+  let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with state = Done { closure = { at = now; by = bob }; reason = Plain } })) ] in
   rejected store "done by a push, past its reviewers" ~expect:[ "through the API only" ] (push repo store (c :> string));
   (* Nor by making its reviewer its owner in the same push. *)
   let c =
     commit_on repo ~parent:base
-      [ (file "cccccccc", Some (Task_file.print { cc with owner = ilias; status = Done; closed = Some { at = now; by = bob } })) ]
+      [ (file "cccccccc", Some (Task_file.print { cc with owner = ilias; state = Done { closure = { at = now; by = bob }; reason = Plain } })) ]
   in
   rejected store "done, its reviewer made owner" ~expect:[ "through the API only" ] (push repo store (c :> string));
   (* The host's fields: not by a push (84jyqfmf §3.1). *)
@@ -630,7 +672,7 @@ let test_push_hook () =
   (* A subtask of a task with reviewers, created by a push (without them):
      its review would be escaped (a7fbb3f9). *)
   let sub = Task.make ~id:(id "dddddddd") ~title:"Half" ~description:"d" ~owner:bob ~created_at:now ~created_by:bob ~parent:(id "cccccccc") () in
-  let c = commit_on repo ~parent:base [ (file "dddddddd", Some (Task_file.print sub)); (file "cccccccc", Some (Task_file.print { cc with status = Open })) ] in
+  let c = commit_on repo ~parent:base [ (file "dddddddd", Some (Task_file.print sub)); (file "cccccccc", Some (Task_file.print { cc with state = Open })) ] in
   rejected store "a subtask by a push" ~expect:[ "a subtask of a task with reviewers" ] (push repo store (c :> string));
   (* The host's fields kept true (22he4gt9): a push may not take a task
      exported out of done (the API's reopen drops its export), nor give a
@@ -642,7 +684,7 @@ let test_push_hook () =
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let ee = State.get (Store.snapshot store).state (id "eeeeeeee") in
-  let c = commit_on repo ~parent:(head store) [ (file "eeeeeeee", Some (Task_file.print { ee with status = Todo; closed = None })) ] in
+  let c = commit_on repo ~parent:(head store) [ (file "eeeeeeee", Some (Task_file.print { ee with state = Todo })) ] in
   rejected store "exported, reopened by a push" ~expect:[ "eeeeeeee: done with its work exported (host.export): taken back to work through the API only (reopen drops the export)" ]
     (push repo store (c :> string));
   let c = commit_on repo ~parent:(head store) [ (file "eeeeeeee", Some (Task_file.print { ee with owner = ilias })) ] in
@@ -789,6 +831,7 @@ let () =
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "an unreadable task, reported once" `Quick test_unreadable_neighbours;
+          Alcotest.test_case "a refused task: one problem, its old words" `Quick test_refused_task;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
           Alcotest.test_case "unreadable entries" `Quick test_unreadable_entries;
           Alcotest.test_case "the index" `Quick test_index;

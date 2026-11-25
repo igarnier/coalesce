@@ -123,7 +123,7 @@ let check_fields (t : Task.t) =
            t.links
        then bad "links" "targets must be non-empty single lines"
        else None);
-      (match t.close_reason with
+      (match Task.close_reason t with
       | Some r when Text.is_blank r -> bad "close_reason" "must not be empty when present"
       | Some r when not (Text.is_valid_utf8 r) -> bad "close_reason" "invalid UTF-8"
       | _ -> None);
@@ -144,13 +144,9 @@ let check_fields (t : Task.t) =
             | Error e -> bad "waiting" ("choices: " ^ e)
             | Ok () -> None)
       | None -> None);
-      (* A forced submission's or a closure's state: only on a task in
-         review, done or cancelled. *)
-      (match (Task.status t) with
-      | In_review | Done | Cancelled -> None
-      | _ when not (Id.Set.is_empty t.forced_over) -> bad "forced_over" "only on a task in review, done or cancelled"
-      | _ when Option.is_some t.close_reason -> bad "close_reason" "only on a task in review, done or cancelled"
-      | _ -> None);
+      (* A forced submission's or a closure's state only on a task in
+         review, done or cancelled: the state's type (Task.Stored), and
+         Task.state_of_flat for a record read (fn442ta6). *)
     ]
 
 (* I9: a task in review has reviewers other than its owner and has been
@@ -233,12 +229,10 @@ let violations ?(cycles = true) st =
     (fun id (t : Task.t) ->
       List.iter v (check_fields t);
       List.iter v (check_review t);
-      (* I10: [cancelled_via] only on a cancelled task. (It names the
-         ancestor whose cancellation cascaded, as it was then: the task may
-         have moved since, or that ancestor been deleted.) *)
-      (match t.cancelled_via with
-      | Some via when (Task.status t) <> Cancelled -> v (Bad_cancelled_via { task = id; via })
-      | _ -> ());
+      (* I10: [cancelled_via] only on a cancelled task: the state's type
+         (fn442ta6). (It names the ancestor whose cancellation cascaded, as
+         it was then: the task may have moved since, or that ancestor been
+         deleted.) *)
       (match t.parent with
       | Some p when not (State.mem st p) -> v (Dangling_parent { task = id; parent = p })
       | _ -> ());
@@ -251,11 +245,8 @@ let violations ?(cycles = true) st =
       (match (leaf, (Task.status t)) with
       | true, (Todo | In_progress | In_review | Done | Cancelled) | false, (Open | Cancelled) -> ()
       | _ -> v (Status_kind { task = id; status = (Task.status t); leaf }));
-      if Task.is_closed_status (Task.status t) <> Option.is_some t.closed then v (Closure_mismatch id);
-      if
-        ((Task.status t) = Cancelled || not (Id.Set.is_empty t.forced_over))
-        && Option.is_none t.close_reason
-      then v (Missing_close_reason id))
+      (* I7 and I8: the state's type (fn442ta6). *)
+      ())
     tasks;
   let pcycles = parent_cycles st in
   List.iter (fun c -> v (Parent_cycle c)) pcycles;
@@ -328,7 +319,7 @@ let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st 
             List.iter
               (fun l ->
                 let lt = State.get st l in
-                if (Task.status lt) = Done && State.is_leaf st l && not (Id.Set.mem y lt.forced_over)
+                if (Task.status lt) = Done && State.is_leaf st l && not (Id.Set.mem y (Task.forced_over lt))
                 then
                   Hashtbl.replace w2 l
                     (Id.Set.add y (Option.value ~default:Id.Set.empty (Hashtbl.find_opt w2 l))))
@@ -370,3 +361,12 @@ let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st 
   List.rev !warnings
 
 let check ?known_principal ?is_member st = (violations st, warnings ?known_principal ?is_member st)
+
+(* A record read whose flat fields make no state (Task.state_of_flat): the
+   violations Validate gave it before the type, with their codes and
+   texts (fn442ta6). *)
+let of_flat_error id : Task.flat_error -> violation = function
+  | Misplaced { field; reason } -> Malformed { task = id; field; reason }
+  | Closure_mismatch -> Closure_mismatch id
+  | Missing_close_reason -> Missing_close_reason id
+  | Cancelled_via_not_cancelled via -> Bad_cancelled_via { task = id; via }

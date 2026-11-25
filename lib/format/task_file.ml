@@ -11,7 +11,7 @@ let print (t : Task.t) =
   str b "owner" (Handle.to_string t.owner);
   str_opt b "parent" (Option.map Id.to_string t.parent);
   str_list b "depends_on" (ids t.depends_on);
-  str b "status" (Task.status_to_string t.status);
+  str b "status" (Task.status_to_string (Task.status t));
   str b "priority" (Task.priority_to_string t.priority);
   str_list b "labels" (Task.String_set.elements t.labels);
   Option.iter (fun d -> raw b "due" (Date.to_string d)) t.due;
@@ -25,10 +25,10 @@ let print (t : Task.t) =
     (fun (c : Task.closure) ->
       raw b "closed_at" (Timestamp.to_string c.at);
       str b "closed_by" (Handle.to_string c.by))
-    t.closed;
-  str_opt b "close_reason" t.close_reason;
-  str_opt b "cancelled_via" (Option.map Id.to_string t.cancelled_via);
-  str_list b "forced_over" (ids t.forced_over);
+    (Task.closed t);
+  str_opt b "close_reason" (Task.close_reason t);
+  str_opt b "cancelled_via" (Option.map Id.to_string (Task.cancelled_via t));
+  str_list b "forced_over" (ids (Task.forced_over t));
   Option.iter
     (fun (w : Task.waiting) ->
       str_list b "waiting_on" (List.map Handle.to_string (Handle.Set.elements w.on));
@@ -56,6 +56,10 @@ let print (t : Task.t) =
     Task.String_map.iter (fun k v -> str b k v) t.fields
   end;
   Front_matter.join ~toml:(contents b) ~body:t.description
+
+(* Flat fields that make no state (fn442ta6): refused with the violations
+   Validate gave them before the type. *)
+exception Refused of Invariants.violation list
 
 let decode ~resolve_waiting ~id toml body : Task.t =
   let open Toml_in in
@@ -133,15 +137,29 @@ let decode ~resolve_waiting ~id toml body : Task.t =
           Task.String_map.empty (sub_table "fields" v)
   in
   finish t;
+  let state =
+    match Task.state_of_flat ~status ~closed ~close_reason ~cancelled_via ~forced_over with
+    | Ok s -> s
+    | Error es -> raise (Refused (List.map (Invariants.of_flat_error id) es))
+  in
   Task.make ~id ~title ~description:(Text.normalize_body body) ~owner ~created_at ~created_by
-    ?parent ~depends_on ~status ~priority ~labels ?due ~links ?acceptance ~watchers ~fields
-    ?closed ?close_reason ?cancelled_via ~forced_over ?waiting ~reviewers ~verdicts ~round ()
+    ?parent ~depends_on ~state ~priority ~labels ?due ~links ?acceptance ~watchers ~fields
+    ?waiting ~reviewers ~verdicts ~round ()
 
 (* By default a waiting must name its question's entry. *)
 let named ~by:_ ~since:_ = function Some k -> Ok k | None -> Error "missing (the question's entry)"
 
+type error = Syntax of string | Refused of Invariants.violation list
+
+let error_to_string = function
+  | Syntax e -> e
+  | Refused vs -> String.concat "; " (List.map (Format.asprintf "%a" Invariants.pp_violation) vs)
+
 let parse ?(resolve_waiting = named) ~id src =
   match Front_matter.split src with
-  | Error e -> Error e
+  | Error e -> Error (Syntax e)
   | Ok (toml, body) -> (
-      match decode ~resolve_waiting ~id toml body with t -> Ok t | exception Toml_in.Error e -> Error e)
+      match decode ~resolve_waiting ~id toml body with
+      | t -> Ok t
+      | exception Toml_in.Error e -> Error (Syntax e)
+      | exception Refused vs -> Error (Refused vs))

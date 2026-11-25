@@ -55,6 +55,44 @@ val waiting_for : waiting -> Handle.Set.t
 (** A reviewer's verdict in the current round (SPEC §3.2, review). *)
 type verdict = { reviewer : Handle.t; approve : bool; at : Timestamp.t }
 
+(** A task's status with what it carries (fn442ta6): a closure exactly when
+    done or cancelled (I7), a reason where SPEC requires one (I8), a forced
+    completion's prerequisites only on a task in review, done or cancelled
+    (I1), a cascade's ancestor only on a cancelled task (I10). These four
+    rules are the type's, not checks. Verdicts, the round and the reviewers
+    outlive a review and stay the task's own fields (checked by Validate,
+    I9). *)
+module Stored : sig
+  (** A forced completion: the unsatisfied prerequisites it went past (none
+      empty) and why (I8). *)
+  type forced = { over : Id.Set.t; reason : string }
+
+  (** Why a completion or a submission was made as it was. [Note]: a
+      reason given for a completion that needed none (an older Op kept it;
+      ba0yx3ht may keep it again). On the wire ([close_reason],
+      [forced_over]) the force's reason or the note, never both: a
+      non-empty [forced_over] makes [Forced], an empty one with a reason
+      [Note], neither [Plain]. *)
+  type reason = Plain | Note of string | Forced of forced
+
+  (** What each transition drops (op.ml): leaving review for its owner
+      (changes requested, a withdrawal, a new owner, no reviewer left)
+      drops its [reason]; the last approval carries it to [Done]; a reopen
+      drops the closure and the reason; a cancellation records its own
+      reason, and keeps the prerequisites a forced submission had gone
+      past ([over], a record of what happened, not a second force: that
+      submission's reason is lost to the cancellation's). *)
+  type t =
+    | Todo
+    | In_progress
+    | Open
+    | In_review of { reason : reason }
+    | Done of { closure : closure; reason : reason }
+    | Cancelled of { closure : closure; reason : string; via : Id.t option; over : Id.Set.t }
+
+  val status : t -> status
+end
+
 (** {1 Tasks} *)
 
 type t = {
@@ -64,7 +102,7 @@ type t = {
   owner : Handle.t;
   parent : Id.t option;
   depends_on : Id.Set.t;
-  status : status;
+  state : Stored.t;  (** its status, and what the status carries (fn442ta6) *)
   priority : priority;
   labels : String_set.t;
   due : Date.t option;
@@ -74,10 +112,6 @@ type t = {
   fields : string String_map.t;  (** the user's, and the agent host's ({!Host}) *)
   created_at : Timestamp.t;
   created_by : Handle.t;
-  closed : closure option;  (** [closed_at] / [closed_by] *)
-  close_reason : string option;
-  cancelled_via : Id.t option;  (** the ancestor whose cancellation cascaded to it, as it was then (I10) *)
-  forced_over : Id.Set.t;
   waiting : waiting option;
   reviewers : Handle.Set.t;  (** with reviewers, done once they all approve *)
   verdicts : verdict list;  (** of the current round: one per reviewer at most *)
@@ -93,7 +127,7 @@ val make :
   created_by:Handle.t ->
   ?parent:Id.t ->
   ?depends_on:Id.Set.t ->
-  ?status:status ->
+  ?state:Stored.t ->
   ?priority:priority ->
   ?labels:String_set.t ->
   ?due:Date.t ->
@@ -101,10 +135,6 @@ val make :
   ?acceptance:string ->
   ?watchers:Handle.Set.t ->
   ?fields:string String_map.t ->
-  ?closed:closure ->
-  ?close_reason:string ->
-  ?cancelled_via:Id.t ->
-  ?forced_over:Id.Set.t ->
   ?waiting:waiting ->
   ?reviewers:Handle.Set.t ->
   ?verdicts:verdict list ->
@@ -142,6 +172,24 @@ val cancelled_via : t -> Id.t option
 (** The prerequisites a forced completion went past (done, or in review
     submitted forced); empty otherwise. *)
 val forced_over : t -> Id.Set.t
+
+(** Why a record's flat fields (as the task file and the API carry them)
+    make no state: Validate's per-task rules on them before the type,
+    mapped to its violations by {!Invariants.of_flat_error}. *)
+type flat_error =
+  | Misplaced of { field : string; reason : string }  (** I1 *)
+  | Closure_mismatch  (** I7 *)
+  | Missing_close_reason  (** I8 *)
+  | Cancelled_via_not_cancelled of Id.t  (** I10 *)
+
+(** The state the flat fields describe, or every rule they break. *)
+val state_of_flat :
+  status:status ->
+  closed:closure option ->
+  close_reason:string option ->
+  cancelled_via:Id.t option ->
+  forced_over:Id.Set.t ->
+  (Stored.t, flat_error list) result
 
 (** Every reviewer approves in the current round. *)
 val approved : t -> bool

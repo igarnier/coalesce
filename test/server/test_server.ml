@@ -380,7 +380,7 @@ let test_restart_catch_up () =
       let parent = (Store.snapshot store).commit in
       let tree =
         Git.write_tree git ~base:(Some parent)
-          [ (Layout.task_file !a, Some (Task_file.print { t with status = Done; closed = Some { at = t.created_at; by = bob } })) ]
+          [ (Layout.task_file !a, Some (Task_file.print { t with state = Done { closure = { at = t.created_at; by = bob }; reason = Plain } })) ]
       in
       let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
       let c = Git.commit_tree git ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"done\n" in
@@ -630,7 +630,7 @@ let test_push () =
   | Error err -> Alcotest.(check bool) ("violation listed in " ^ err) true (contains ~sub:"I4 dep_cycle" err));
   Alcotest.(check (list string)) "still valid" [] (ok (C.project admin "demo")).problems;
   (* A valid push is accepted, and its events are delivered. *)
-  let done_a = { ta with status = Done; closed = Some { at = ta.created_at; by = bob } } in
+  let done_a = { ta with state = Done { closure = { at = ta.created_at; by = bob }; reason = Plain } } in
   let c =
     match push_as_bob ~data [ (Layout.task_file a, Some (Task_file.print done_a)) ] with
     | Ok c -> c
