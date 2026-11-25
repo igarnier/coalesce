@@ -37,6 +37,117 @@ let coalesce_exe () =
    agent host, which passes them to its agent. *)
 let last_server = ref ("", "")
 
+(* A watchdog on the tests' teardowns (19d5msdz): the host's stop, the
+   fake control plane's switch, the test server's. Each is armed when it
+   begins and disarmed when it ends; one open past [bound] is a fault, not
+   a slow stop (a host's stop makes one request, within 5 s). Since a stuck
+   teardown may be one that cancelling cannot end (a protected section),
+   the watchdog runs in a domain of its own, outside Eio: past the bound it
+   prints which teardowns are open, the hosts' last log lines, and the
+   process's children and descriptors, then exits the process (3), rather
+   than let the suite hang without a word. *)
+module Watchdog = struct
+  let bound = 30.
+  let lock = Mutex.create ()
+  let next = ref 0
+  let armed : (int * (string * float)) list ref = ref []
+  let log : string Queue.t = Queue.create ()
+  let protect f = Mutex.lock lock; Fun.protect ~finally:(fun () -> Mutex.unlock lock) f
+
+  (* The hosts' log, its last lines kept for a dump. *)
+  let host_log line =
+    if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline line;
+    protect (fun () ->
+        Queue.push line log;
+        if Queue.length log > 40 then ignore (Queue.pop log))
+
+  let read_file f = try In_channel.with_open_bin f In_channel.input_all with _ -> ""
+
+  (* The process's stderr before Alcotest sends it to each case's file: a
+     dump goes to both, since the process exits before Alcotest prints. *)
+  let stderr = Unix.dup Unix.stderr
+
+  let dump () =
+    let b = Buffer.create 4096 in
+    let p fmt = Printf.bprintf b fmt in
+    p "\nWATCHDOG: a teardown still open after %.0f s (19d5msdz):\n" bound;
+    let now = Unix.gettimeofday () in
+    List.iter (fun (_, (what, t)) -> p "  open: %s, for %.0f s\n" what (now -. t)) (List.rev !armed);
+    p "the hosts' last log lines:\n";
+    Queue.iter (fun l -> p "  | %s\n" l) log;
+    (* The children of every thread of the process, not only the main
+       one's: a child is forked by whichever thread spawned it. *)
+    let children =
+      (try Array.to_list (Sys.readdir "/proc/self/task") with _ -> [])
+      |> List.concat_map (fun t -> String.split_on_char ' ' (String.trim (read_file ("/proc/self/task/" ^ t ^ "/children"))))
+      |> List.filter (( <> ) "")
+      |> List.sort_uniq compare
+    in
+    (* Each child's state (Z: a zombie not reaped) and age, from its stat:
+       the fields after the command's closing parenthesis; the start time
+       the 20th of them, in USER_HZ (100) ticks since boot. *)
+    let uptime = match String.split_on_char ' ' (read_file "/proc/uptime") with u :: _ -> float_of_string_opt u | [] -> None in
+    let state_and_age c =
+      let stat = read_file ("/proc/" ^ c ^ "/stat") in
+      match String.rindex_opt stat ')' with
+      | None -> "gone"
+      | Some i -> (
+          let fields = String.split_on_char ' ' (String.trim (String.sub stat (i + 1) (String.length stat - i - 1))) in
+          let state = match fields with s :: _ -> s | [] -> "?" in
+          match (uptime, Option.bind (List.nth_opt fields 19) float_of_string_opt) with
+          | Some up, Some start -> Printf.sprintf "state %s, for %.0f s" state (up -. (start /. 100.))
+          | _ -> "state " ^ state)
+    in
+    p "children:\n";
+    List.iter
+      (fun c ->
+        let cmd = String.map (function '\000' -> ' ' | ch -> ch) (read_file ("/proc/" ^ c ^ "/cmdline")) in
+        p "  %s (%s): %s\n" c (state_and_age c) cmd)
+      children;
+    let kinds = Hashtbl.create 8 in
+    (try
+       Array.iter
+         (fun fd ->
+           let target = try Unix.readlink ("/proc/self/fd/" ^ fd) with _ -> "?" in
+           let kind = match String.index_opt target ':' with Some i when i > 0 && target.[0] <> '/' -> String.sub target 0 i | _ -> "file" in
+           Hashtbl.replace kinds kind (1 + Option.value (Hashtbl.find_opt kinds kind) ~default:0);
+           if int_of_string_opt fd |> Option.fold ~none:false ~some:(fun n -> n <= 2) then p "  fd %s: %s\n" fd target)
+         (Sys.readdir "/proc/self/fd")
+     with _ -> ());
+    p "descriptors by kind:";
+    Hashtbl.iter (fun k n -> p " %s %d;" k n) kinds;
+    p "\n";
+    let s = Buffer.to_bytes b in
+    List.iter (fun fd -> try ignore (Unix.write fd s 0 (Bytes.length s)) with _ -> ()) [ Unix.stderr; stderr ]
+
+  let started = ref false
+
+  let start () =
+    if not !started then begin
+      started := true;
+      ignore
+        (Domain.spawn (fun () ->
+             while true do
+               Unix.sleepf 1.;
+               let late = protect (fun () -> List.exists (fun (_, (_, t)) -> Unix.gettimeofday () -. t > bound) !armed) in
+               if late then begin
+                 protect dump;
+                 Unix._exit 3
+               end
+             done))
+    end
+
+  (* The teardown [what] begins: watched until [disarm] of what this gives. *)
+  let arm what =
+    start ();
+    protect (fun () ->
+        incr next;
+        armed := (!next, (what, Unix.gettimeofday ())) :: !armed;
+        !next)
+
+  let disarm id = protect (fun () -> armed := List.remove_assoc id !armed)
+end
+
 let with_server f =
   let env = env () in
   let tmp = Filename.temp_dir "coalesce-agent" "" in
@@ -51,7 +162,9 @@ let with_server f =
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
   let server = Printf.sprintf "http://127.0.0.1:%d" port in
   let client token = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token () in
+  let teardown = ref None in
   let result =
+    Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
     Eio.Switch.run @@ fun inner ->
     Eio.Fiber.fork_daemon ~sw:inner (fun () -> Http_server.serve env ~sw:inner app socket);
     let admin = client token in
@@ -60,6 +173,7 @@ let with_server f =
     let _, bob_token = ok (C.create_token admin bob ~name:"test" ()) in
     last_server := (server, bob_token);
     ignore (ok (C.set_member admin "demo" bob V1.Role.Member));
+    Fun.protect ~finally:(fun () -> teardown := Some (Watchdog.arm "the test server's switch")) @@ fun () ->
     f ~tmp ~admin ~bob:(client bob_token)
   in
   Datadir.unlock dd;
@@ -309,12 +423,16 @@ let run_host ?profile_interval ?stale_timeout ?push_wait ~sw ~client config stop
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
   Eio.Fiber.fork ~sw (fun () ->
+      let teardown = ref None in
+      Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
-        (fun () -> Eio.Promise.await stop))
+        (fun () ->
+          Eio.Promise.await stop;
+          teardown := Some (Watchdog.arm "a host's stop")))
 
 (* Wait until [h]'s agent host has released its lease (a stopped host). *)
 let released admin h =
@@ -861,6 +979,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
   let fake = { sandboxes = []; calls = []; starting = []; kept = [] } in
+  let teardown = ref None in
+  Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
   (* Each sandbox's workspace, a real git repository (abscind's A3 import,
      simplified): in [workspaces]/<id>. *)
@@ -1262,7 +1382,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   let control =
     CP.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"control-token" ()
   in
-  f fake control
+  Fun.protect ~finally:(fun () -> teardown := Some (Watchdog.arm "the fake control plane's switch")) @@ fun () -> f fake control
 
 let sandbox_config =
   { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; model = None; interval = 30.; relay = false; collect_volumes = false }
