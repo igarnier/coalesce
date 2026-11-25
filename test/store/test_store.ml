@@ -229,7 +229,7 @@ let test_external_changes () =
   (* An external commit is also picked up by the next write. *)
   let _ =
     external_commit store ~author:"bob"
-      [ (Layout.entries_dir (Entry.Task a.id) ^ "/20261112T100000Z-abcd.md",
+      [ (Layout.entries_dir (Entry.Task a.id) ^ "/20261111T120000Z-abcd.md",
          Some (Entry_file.print (Entry.stored ~author:bob ~at:now ~kind:Message ~choices:[] ~resolves:false "@ilias done"))) ]
   in
   let pending, own = apply store (Op.Start (id "bbbbbbbb")) in
@@ -391,6 +391,56 @@ let test_index () =
   Alcotest.(check (list string)) "one entry, exactly" [ odd ] (List.map (fun (e : Git.entry) -> e.path) (Git.ls_tree git c));
   Alcotest.(check bool) "a newline: refused before git" true
     (match Git.write_tree git ~base:None [ ("a\nb", Some "x") ] with _ -> false | exception Invalid_argument _ -> true)
+
+(* Entries the store cannot read (xqx4jqjp): reported as problems when the
+   store is opened, and as one an external commit adds; a push may repair
+   one (delete it, or replace it with a readable entry), never touch a
+   readable one, and a push doing both is refused whole. *)
+let test_unreadable_entries () =
+  with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let target = Entry.Task (id "aaaaaaaa") in
+  let _ = ok (Store.post store ~actor:bob ~now target Note "Readable.") in
+  let dir = Layout.entries_dir target in
+  let good = List.find (fun p -> Filename.basename p <> "") (List.map (fun (e : Git.entry) -> e.path) (Git.ls_tree ~dir (store_git store) (head store))) in
+  let at = Timestamp.of_string_exn "2026-11-12T10:00:00Z" in
+  let entry body = Entry_file.print (Entry.stored ~author:bob ~at ~kind:Note ~choices:[] ~resolves:false body) in
+  (* Written behind the hook's back: a file that does not parse, and one
+     not named after its time. *)
+  let unparsable = dir ^ "/20261112T100000Z-a1b2.md" and misnamed = dir ^ "/20261112T110000Z-c3d4.md" in
+  let _ = external_commit store ~author:"bob" [ (unparsable, Some "not an entry\n"); (misnamed, Some (entry "Misnamed.")) ] in
+  let opened = reopen store in
+  let problems = Store.problems (Store.snapshot opened) in
+  List.iter
+    (fun p -> Alcotest.(check bool) ("reported: " ^ p) true (List.exists (contains ~sub:p) problems))
+    [ unparsable; misnamed ];
+  (match Store.post opened ~actor:bob ~now target Note "Now?" with
+  | Error (Read_only _) -> ()
+  | _ -> Alcotest.fail "a store with unreadable entries is read-only");
+  let repo = clone opened in
+  let base = head opened in
+  (* A repair with a readable entry touched: refused whole. *)
+  let c = commit_on repo ~parent:base [ (unparsable, None); (good, None) ] in
+  rejected store "a repair and a readable entry deleted" ~expect:[ "append-only"; good ] (push repo store (c :> string));
+  let c = commit_on repo ~parent:base [ (good, Some (entry "Rewritten.")) ] in
+  rejected store "a readable entry modified" ~expect:[ "append-only" ] (push repo store (c :> string));
+  (* The repairs: one deleted, one replaced with a readable entry of its
+     name's time. *)
+  let replaced =
+    Entry_file.print (Entry.stored ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T11:00:00Z") ~kind:Note ~choices:[] ~resolves:false "Misnamed, fixed.")
+  in
+  let c = commit_on repo ~parent:base [ (unparsable, None); (misnamed, Some replaced) ] in
+  (match push repo store (c :> string) with Ok () -> () | Error e -> Alcotest.failf "repair refused: %s" e);
+  ignore (Store.sync opened);
+  Alcotest.(check (list string)) "repaired: no problems" [] (Store.problems (Store.snapshot opened));
+  Alcotest.(check (list string)) "and readable" [ "Readable."; "Misnamed, fixed." ]
+    (List.map (fun (l : Entry.logged) -> l.entry.body) (Store.entries opened target));
+  (* An external commit adding a misnamed entry: a problem when the store
+     moves to it (advance). *)
+  let late = dir ^ "/20261112T120000Z-e5f6.md" in
+  let _ = external_commit opened ~author:"bob" [ (late, Some (entry "Late.")) ] in
+  ignore (Store.sync opened);
+  Alcotest.(check bool) "advance: reported" true (List.exists (contains ~sub:late) (Store.problems (Store.snapshot opened)))
 
 let test_push_hook () =
   with_store ~hook_exe:(coalesce_exe ()) @@ fun store ->
@@ -684,6 +734,7 @@ let () =
           Alcotest.test_case "external changes" `Quick test_external_changes;
           Alcotest.test_case "invalid push" `Quick test_invalid_push;
           Alcotest.test_case "pre-receive hook" `Quick test_push_hook;
+          Alcotest.test_case "unreadable entries" `Quick test_unreadable_entries;
           Alcotest.test_case "the index" `Quick test_index;
           Alcotest.test_case "a question's identity" `Quick test_waiting_entry;
           Alcotest.test_case "sizes" `Quick test_sizes;

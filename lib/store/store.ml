@@ -78,6 +78,29 @@ let parse_task git commit path id content =
   | Ok t -> Ok t
   | Error e -> Error (path, e)
 
+(* The load check of an entry file (xqx4jqjp): whether the store can read
+   it, that is, show it in its log, by its key. Only that: its content
+   parses, and its name is a key named after its time. FROZEN: this is also
+   the definition of what a push may repair (delete, or replace with a
+   readable entry), so a rule added here would make entries that were
+   valid deletable. New rules for entries go in the push check, never
+   here. *)
+let entry_problem ~path content =
+  match Entry_file.parse content with
+  | Error msg -> Some msg
+  | Ok e -> (
+      match Entry.Key.of_filename (Filename.basename path) with
+      | Some key when Entry.Key.at_matches key e.at -> None
+      | _ -> Some "its file name is not named after the entry's time (at)")
+
+(* Every entry file of [commit] the store cannot read, with why: a pass of
+   its own (the whole log of every task), made when a store is opened, not
+   by every load (a push's check loads snapshots too). *)
+let entry_errors git commit =
+  let files = List.filter (fun (e : Git.entry) -> match Layout.classify e.path with Entry _ -> true | _ -> false) (Git.ls_tree git commit) in
+  List.combine files (Git.cat_blobs git (List.map (fun (e : Git.entry) -> e.oid) files))
+  |> List.filter_map (fun ((e : Git.entry), content) -> Option.map (fun m -> (e.path, m)) (entry_problem ~path:e.path content))
+
 let load_snapshot git commit =
   let files = Git.ls_tree git commit in
   let wanted =
@@ -165,9 +188,10 @@ let advance git snap commit =
             | Ok project -> ({ snap with project }, added)
             | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
         | Entry (target, _), Added -> (
-            match Entry_file.parse (Hashtbl.find contents d.new_oid) with
-            | Ok entry -> (snap, { target; entry } :: added)
-            | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
+            let content = Hashtbl.find contents d.new_oid in
+            match (entry_problem ~path:d.path content, Entry_file.parse content) with
+            | None, Ok entry -> (snap, { target; entry } :: added)
+            | Some msg, _ | None, Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
         | _ -> (snap, added))
       ({ snap with commit }, [])
       diff
@@ -249,8 +273,8 @@ let check_push git ~branch updates =
           else Option.bind (Git.show git old_ Layout.project_file) (fun c -> Result.to_option (Project_file.parse c))
         in
         (* As the server will take it (84jyqfmf §1.8): the whole snapshot,
-           and the entries the push adds, parsed as [advance] parses them
-           (a first push: all of them). *)
+           and the entries the push adds or replaces (a repair, below),
+           parsed as [advance] parses them (a first push: all of them). *)
         let entry_errors () =
           let entries =
             if is_zero_oid old_ then
@@ -260,7 +284,9 @@ let check_push git ~branch updates =
             else
               List.filter_map
                 (fun (d : Git.diff_entry) ->
-                  match (Layout.classify d.path, d.change) with Entry _, Added -> Some (d.path, d.new_oid) | _ -> None)
+                  match (Layout.classify d.path, d.change) with
+                  | Entry _, (Added | Modified) -> Some (d.path, d.new_oid)
+                  | _ -> None)
                 (Git.diff_tree git old_ new_)
           in
           List.filter_map
@@ -286,13 +312,21 @@ let check_push git ~branch updates =
         in
         (* Entries are append-only (SPEC §7): a push adds entry files, and
            never modifies or deletes one, except with its task (a task
-           deleted by the push goes with its entries). *)
+           deleted by the push goes with its entries), or one that is
+           unreadable before the push (xqx4jqjp, Ilias's choice): a repair,
+           its file deleted or replaced with a readable entry (checked as an
+           added one, above). Unreadable is the load check's, as the file
+           stands before the push; every readable entry stays as it is. *)
+        let unreadable_before path =
+          match Git.show git old_ path with Some content -> entry_problem ~path content <> None | None -> false
+        in
         let rewritten (snap : snapshot) =
           if is_zero_oid old_ then []
           else
             List.filter_map
               (fun (d : Git.diff_entry) ->
                 match (Layout.classify d.path, d.change) with
+                | Entry _, (Modified | Deleted) when unreadable_before d.path -> None
                 | Entry _, Modified -> Some (Printf.sprintf "%s: entries are append-only: it cannot be modified" d.path)
                 | Entry (Entry.Task id, _), Deleted when not (State.mem snap.state id) -> None
                 | Entry _, Deleted -> Some (Printf.sprintf "%s: entries are append-only: it cannot be deleted" d.path)
@@ -515,6 +549,8 @@ let open_ ~principals git ~branch =
   | Some head -> (
       match load_snapshot git head with
       | Ok snap ->
+          (* Opened: the entries the store cannot read, said (xqx4jqjp). *)
+          let snap = rechecked { snap with parse_errors = snap.parse_errors @ entry_errors git head } in
           { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; principals; carried = [] }
       | Error e -> raise (Invalid_store e))
 
