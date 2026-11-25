@@ -140,6 +140,17 @@ let principals = { request = get [ "principals" ]; answer = decode (J.get_list V
 let profiles = { request = get [ "profiles" ]; answer = decode (J.get_list V1.Profile.entry_of_json) }
 let members p = { request = get [ "projects"; p; "members" ]; answer = decode (J.get_list V1.Member.of_json) }
 let projects = get [ "projects" ]
+
+(** A membership's changes (PUT and DELETE /projects/{p}/members/{h}),
+    written once for the pages that make them (xmtg3j0s). [reassign_to]:
+    who takes over the open tasks the member leaves (SPEC §9.2). *)
+let set_role ?(reassign_to = "") p h role =
+  let fields = [ ("role", `String role) ] @ if reassign_to = "" then [] else [ ("reassign_to", `String reassign_to) ] in
+  request PUT [ "projects"; p; "members"; Handle.to_string h ] ~body:(Json (`Assoc fields))
+
+let remove_member ?(reassign_to = "") p h =
+  request DELETE [ "projects"; p; "members"; Handle.to_string h ]
+    ~query:(if reassign_to = "" then [] else [ ("reassign_to", reassign_to) ])
 let tasks ?(query = []) p = get ~query [ "projects"; p; "tasks" ]
 let task p id = get [ "projects"; p; "tasks"; Id.to_string id ]
 (** A task's context; [limit]: only the latest items of its timeline

@@ -172,10 +172,7 @@ let update_membership m (p, h, role) =
   let done_ r = Membership_done (p, if Api.ok r then Ok () else Error (Api.error_of_response r)) in
   ( { m with busy = true; error = None; notice = None },
     [
-      (if role = "remove" then Api.Http (Api.request Api.DELETE [ "projects"; p; "members"; Handle.to_string h ], done_)
-       else
-         Api.Http
-           (Api.request Api.PUT [ "projects"; p; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc [ ("role", `String role) ])), done_));
+      Api.Http ((if role = "remove" then Api.remove_member p h else Api.set_role p h role), done_);
     ] )
 
 let update m = function

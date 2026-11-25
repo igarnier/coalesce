@@ -62,11 +62,7 @@ let init ~project ~admin =
 
 let status_only (r : Api.response) = if Api.ok r then Ok () else Error (Api.error_of_response r)
 
-let put ?(reassign_to = "") m h role =
-  let fields = [ ("role", `String role) ] @ if reassign_to = "" then [] else [ ("reassign_to", `String reassign_to) ] in
-  Api.Http
-    ( Api.request Api.PUT [ "projects"; m.project; "members"; Handle.to_string h ] ~body:(Api.Json (`Assoc fields)),
-      fun r -> Done (status_only r) )
+let put ?reassign_to m h role = Api.Http (Api.set_role ?reassign_to m.project h role, fun r -> Done (status_only r))
 
 let update m = function
   | Got_members (Ok l) -> ({ m with members = Some l }, [])
@@ -95,11 +91,7 @@ let update m = function
           let cmd =
             if how = "viewer" then put ~reassign_to:k m h "viewer"
             else
-              Api.Http
-                ( Api.request Api.DELETE
-                    [ "projects"; m.project; "members"; Handle.to_string h ]
-                    ~query:(if k = "" then [] else [ ("reassign_to", k) ]),
-                  fun r -> Done (status_only r) )
+              Api.Http (Api.remove_member ~reassign_to:k m.project h, fun r -> Done (status_only r))
           in
           ({ m with busy = true; error = None }, [ cmd ]))
   | Done (Ok ()) -> ({ m with busy = false; leaving = None }, fetch m.project)
