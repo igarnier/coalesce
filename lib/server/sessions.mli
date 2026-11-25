@@ -5,21 +5,28 @@
 
 open Coalesce_core
 
-type session = private { hash : string; principal : Handle.t; created_at : Timestamp.t; expires_at : Timestamp.t }
+type session = private {
+  hash : string;
+  page_hash : string;  (** its page token's hash (jttk1nm8) *)
+  principal : Handle.t;
+  created_at : Timestamp.t;
+  expires_at : Timestamp.t;
+}
 
 type t
 
 val cookie_name : string
 
-(** The CSRF token of a session id (derived from it). *)
-val csrf_token : string -> string
+(** Whether [token] is this session's page token (jttk1nm8): compared in
+    constant time, by its hash. *)
+val page_token_ok : session -> string -> bool
 
 (** The sessions saved in the data directory, those still live. *)
 val load : ?ttl:float -> Datadir.t -> t
 
-(** A new session for the principal, saved: it and its id (the cookie's
-    value, not stored). *)
-val create : t -> Handle.t -> session * string
+(** A new session for the principal, saved: it, its id (the cookie's
+    value) and its page token, neither stored. *)
+val create : t -> Handle.t -> session * string * string
 
 (** How long a session lasts, in seconds. *)
 val ttl : t -> float

@@ -1359,19 +1359,47 @@ let login ~sw ~server ?(headers = []) who password =
     ~body:(J.to_string (J.obj J.[ "handle" @: string who; "password" @: string password ]))
     (server ^ "/api/v1/session")
 
-(* A logged-in browser: its cookie (name=value) and CSRF token. *)
-type browser = { cookie : string; csrf : string }
+(* sessions.json's format (jttk1nm8): version 2, each session with its
+   page token's hash; a file of version 1 (from before page tokens) gives
+   no session, so that everyone signs in again once; a version 2 one
+   without a page hash is refused. *)
+let test_sessions_file () =
+  let module S = Coalesce_server.Sessions in
+  let dir = Filename.temp_dir "coalesce-sessions" "" in
+  Fun.protect ~finally:(fun () -> rm_rf dir) @@ fun () ->
+  let dd = Coalesce_server.Datadir.v dir in
+  let file = Filename.concat dir "sessions.json" in
+  let write s = Out_channel.with_open_bin file (fun oc -> output_string oc s) in
+  let hash s = Digest.BLAKE256.to_hex (Digest.BLAKE256.string s) in
+  let session ?page () =
+    Printf.sprintf {|{"hash":%S,%s"principal":"ilias","created_at":"2026-11-24T00:00:00Z","expires_at":"2099-01-01T00:00:00Z"}|}
+      (hash "cos_x") (match page with Some p -> Printf.sprintf {|"page_hash":%S,|} (hash p) | None -> "")
+  in
+  write (Printf.sprintf {|{"version":1,"sessions":[%s]}|} (session ()));
+  Alcotest.(check bool) "version 1: dropped" true (S.find (S.load dd) "cos_x" = None);
+  write (Printf.sprintf {|{"version":2,"sessions":[%s]}|} (session ()));
+  (match S.load dd with _ -> Alcotest.fail "version 2 without a page hash: accepted" | exception Failure _ -> ());
+  write (Printf.sprintf {|{"version":2,"sessions":[%s]}|} (session ~page:"cop_y" ()));
+  match S.find (S.load dd) "cos_x" with
+  | Some s ->
+      Alcotest.(check bool) "its page token" true (S.page_token_ok s "cop_y");
+      Alcotest.(check bool) "another" false (S.page_token_ok s "cop_z")
+  | None -> Alcotest.fail "version 2: not loaded"
+
+(* A logged-in browser: its cookie (name=value) and its page token
+   (jttk1nm8). *)
+type browser = { cookie : string; page : string }
 
 let web_login ~sw ~server ?headers handle password =
   let ((_, header, body) as r) = login ~sw ~server ?headers handle password in
   status_is "login" 201 r;
   let set_cookie = Option.get (header "set-cookie") in
   let session = Result.get_ok (J.decode V1.Session.of_json body) in
-  ({ cookie = List.hd (String.split_on_char ';' set_cookie); csrf = session.csrf_token }, session, set_cookie)
+  ({ cookie = List.hd (String.split_on_char ';' set_cookie); page = Option.get session.page_token }, session, set_cookie)
 
-let web ~sw ~server ?(csrf = true) ?meth ?body b path =
+let web ~sw ~server ?(page = true) ?meth ?body b path =
   let headers =
-    (("cookie", b.cookie) :: (if csrf then [ ("x-csrf-token", b.csrf) ] else []))
+    (("cookie", b.cookie) :: (if page then [ ("x-coalesce-page-token", b.page) ] else []))
     @ match body with Some _ -> [ ("content-type", "application/json") ] | None -> []
   in
   request ~sw ?meth ~headers ?body (server ^ "/api/v1/" ^ path)
@@ -1697,35 +1725,49 @@ let test_web_sessions () =
   (* Behind a TLS proxy, the cookie is Secure. *)
   let _, _, secure = web_login ~sw ~server ~headers:[ ("x-forwarded-proto", "https") ] "ilias" pw in
   Alcotest.(check bool) "Secure behind https" true (contains secure "; Secure");
-  (* The cookie authenticates reads, with no CSRF token needed. *)
-  let ((_, _, me) as r) = web ~sw ~server ~csrf:false b "whoami" in
-  status_is "whoami by cookie" 200 r;
+  (* The page token (jttk1nm8): given once, at sign-in, stored nowhere
+     but hashed; the cookie alone opens nothing, reads included. *)
+  Alcotest.(check bool) "page token not stored" false (contains (read_file (Filename.concat data "sessions.json")) b.page);
+  let ((_, _, body) as r) = web ~sw ~server ~page:false b "whoami" in
+  status_is "a read by the cookie alone" 403 r;
+  Alcotest.(check bool) "reason page_token" true (contains body {|"reason":"page_token"|});
+  let ((_, _, me) as r) = web ~sw ~server b "whoami" in
+  status_is "whoami by cookie and page token" 200 r;
   Alcotest.(check bool) "whoami is ilias" true (contains me {|"handle":"ilias"|});
-  let ((_, _, current) as r) = web ~sw ~server ~csrf:false b "session" in
+  status_is "GET session by the cookie alone" 403 (web ~sw ~server ~page:false b "session");
+  let ((_, header, current) as r) = web ~sw ~server b "session" in
   status_is "GET session" 200 r;
-  Alcotest.(check string) "same CSRF token" b.csrf (Result.get_ok (J.decode V1.Session.of_json current)).csrf_token;
+  Alcotest.(check (option string)) "GET session: no page token in it" None (Result.get_ok (J.decode V1.Session.of_json current)).page_token;
+  Alcotest.(check (option string)) "not cached" (Some "no-store") (header "cache-control");
+  (* Another session's page token, with this cookie: refused. *)
+  let other, _, _ = web_login ~sw ~server "ilias" pw in
+  status_is "another session's page token" 403 (web ~sw ~server { b with page = other.page } "whoami");
   status_is "GET session without cookie" 401 (request ~sw (server ^ "/api/v1/session"));
   status_is "no credentials" 401 (request ~sw (server ^ "/api/v1/whoami"));
   status_is "unknown session" 401
     (request ~sw ~headers:[ ("cookie", "coalesce_session=cos_forged") ] (server ^ "/api/v1/whoami"));
-  (* Writes need the CSRF token. *)
-  let ((_, _, body) as r) = web ~sw ~server ~csrf:false ~meth:`POST ~body:new_task_body b "projects/demo/tasks" in
-  status_is "write without CSRF token" 403 r;
-  Alcotest.(check bool) "reason csrf" true (contains body {|"reason":"csrf"|});
-  status_is "write with a wrong CSRF token" 403
+  (* Writes too. The old header opens nothing either. *)
+  let ((_, _, body) as r) = web ~sw ~server ~page:false ~meth:`POST ~body:new_task_body b "projects/demo/tasks" in
+  status_is "write without the page token" 403 r;
+  Alcotest.(check bool) "reason page_token" true (contains body {|"reason":"page_token"|});
+  status_is "write with a wrong page token" 403
     (request ~sw ~meth:`POST ~body:new_task_body
-       ~headers:[ ("cookie", b.cookie); ("x-csrf-token", String.make 64 '0'); ("content-type", "application/json") ]
+       ~headers:[ ("cookie", b.cookie); ("x-coalesce-page-token", "cop_" ^ String.make 64 '0'); ("content-type", "application/json") ]
+       (server ^ "/api/v1/projects/demo/tasks"));
+  status_is "write with the old CSRF header" 403
+    (request ~sw ~meth:`POST ~body:new_task_body
+       ~headers:[ ("cookie", b.cookie); ("x-csrf-token", b.page); ("content-type", "application/json") ]
        (server ^ "/api/v1/projects/demo/tasks"));
   let ((_, _, created) as r) = web ~sw ~server ~meth:`POST ~body:new_task_body b "projects/demo/tasks" in
-  status_is "write with the CSRF token" 200 r;
+  status_is "write with the page token" 200 r;
   Alcotest.(check bool) "created by ilias" true (contains created {|"created_by":"ilias"|});
-  (* The live stream, with the cookie only (as EventSource does). Logging out
-     ends it. *)
+  (* The live stream: the cookie alone opens nothing; with the page token
+     (the page reads it with fetch). Logging out ends it. *)
   Eio.Switch.run (fun sw ->
       let http = Cohttp_eio.Client.make ~https:None (Eio.Stdenv.net (env ())) in
       let resp, stream =
         Cohttp_eio.Client.call http ~sw
-          ~headers:(Http.Header.of_list [ ("cookie", b.cookie); ("accept", "text/event-stream") ])
+          ~headers:(Http.Header.of_list [ ("cookie", b.cookie); ("x-coalesce-page-token", b.page); ("accept", "text/event-stream") ])
           `GET
           (Uri.of_string (server ^ "/api/v1/events"))
       in
@@ -1748,13 +1790,14 @@ let test_web_sessions () =
             ()
           done);
       Alcotest.(check bool) "hello received" true (contains (Buffer.contents buf) "event: hello");
-      status_is "logout without CSRF token" 403 (web ~sw ~server ~csrf:false ~meth:`DELETE b "session");
+      status_is "logout without the page token" 403 (web ~sw ~server ~page:false ~meth:`DELETE b "session");
       let ((_, header, _) as r) = web ~sw ~server ~meth:`DELETE b "session" in
       status_is "logout" 200 r;
       Alcotest.(check bool) "cookie cleared" true (contains (Option.get (header "set-cookie")) "Max-Age=0");
       within "end of stream" (fun () -> while read () do () done));
-  status_is "after logout" 401 (web ~sw ~server ~csrf:false b "whoami");
-  status_is "events after logout" 401 (web ~sw ~server ~csrf:false b "events");
+  status_is "events by the cookie alone" 403 (web ~sw ~server ~page:false other "events");
+  status_is "after logout" 401 (web ~sw ~server b "whoami");
+  status_is "events after logout" 401 (web ~sw ~server b "events");
   (* Expiry. *)
   let b, _, _ = web_login ~sw ~server "ilias" pw in
   status_is "fresh session" 200 (web ~sw ~server b "whoami");
@@ -2009,6 +2052,7 @@ let () =
           Alcotest.test_case "SSE decoder" `Quick test_sse_decoder;
           Alcotest.test_case "live events" `Quick test_live_events;
           Alcotest.test_case "web sessions" `Quick test_web_sessions;
+          Alcotest.test_case "sessions.json, its format" `Quick test_sessions_file;
           Alcotest.test_case "password change" `Quick test_password_change;
           Alcotest.test_case "sessions survive a restart" `Quick test_session_restart;
           Alcotest.test_case "failed login limit" `Quick test_login_rate_limit;

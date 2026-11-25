@@ -17,7 +17,7 @@ open Server_state
 let session_cookie = Caller.session_cookie
 let active_principal = Caller.active_principal
 let find_session = Caller.find_session
-let check_csrf = Caller.check_csrf
+let check_page_token = Caller.check_page_token
 let authenticate = Caller.authenticate
 
 (* A project as [caller] sees it: absent outside a restricted token's

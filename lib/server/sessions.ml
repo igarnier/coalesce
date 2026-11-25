@@ -2,15 +2,19 @@
    (§9.3), and the limit on failed password logins.
 
    A session id is 256 random bits, sent to the browser in the session
-   cookie and stored only hashed (BLAKE2b-256), like API tokens. The CSRF
-   token of a session is derived from its id, so it is not stored either:
-   whoever reads sessions.json can compute neither. *)
+   cookie and stored only hashed (BLAKE2b-256), like API tokens. Its page
+   token (jttk1nm8) is 256 random bits more, given to the page once at
+   sign-in and kept in its storage (per origin, port included), also stored
+   only hashed: not derivable from the id, so the cookie alone, which the
+   browser sends to every server on the host name whatever its port, opens
+   nothing. Whoever reads sessions.json can compute neither. *)
 
 open Coalesce_core
 open Coalesce_api
 
 type session = {
   hash : string;  (** BLAKE2b-256 of the session id, hex *)
+  page_hash : string;  (** BLAKE2b-256 of its page token, hex *)
   principal : Handle.t;
   created_at : Timestamp.t;
   expires_at : Timestamp.t;
@@ -29,7 +33,15 @@ let timestamp_of_unix f =
 
 let now () = timestamp_of_unix (Unix.gettimeofday ())
 let hash_id id = Digest.BLAKE256.to_hex (Digest.BLAKE256.string id)
-let csrf_token id = Digest.BLAKE256.to_hex (Digest.BLAKE256.string ("coalesce-csrf\000" ^ id))
+
+let equal_constant_time a b =
+  String.length a = String.length b
+  &&
+  let d = ref 0 in
+  String.iteri (fun i c -> d := !d lor (Char.code c lxor Char.code b.[i])) a;
+  !d = 0
+
+let page_token_ok s token = equal_constant_time (hash_id token) s.page_hash
 let live ~now s = Timestamp.compare s.expires_at now > 0
 
 (* ---------- sessions.json ---------- *)
@@ -40,13 +52,14 @@ let to_json sessions =
   J.obj
     J.
       [
-        "version" @: int 1;
+        "version" @: int 2;
         "sessions"
         @: list
              (fun s ->
                obj
                  [
                    "hash" @: string s.hash;
+                   "page_hash" @: string s.page_hash;
                    "principal" @: handle s.principal;
                    "created_at" @: timestamp s.created_at;
                    "expires_at" @: timestamp s.expires_at;
@@ -54,16 +67,25 @@ let to_json sessions =
              sessions;
       ]
 
+(* The file's format: version 2, each session with its page token's hash
+   (refused without it: a file of version 2 that lacks one is damaged).
+   Version 1 is from before page tokens (jttk1nm8): its sessions are
+   dropped, so that everyone signs in again, once. *)
 let of_json j =
+  match J.req "version" J.get_int j with
+  | 1 -> []
+  | 2 ->
   J.list_field "sessions"
     (fun j ->
       {
         hash = J.req "hash" J.get_string j;
+        page_hash = J.req "page_hash" J.get_string j;
         principal = J.req "principal" J.get_handle j;
         created_at = J.req "created_at" J.get_timestamp j;
         expires_at = J.req "expires_at" J.get_timestamp j;
       })
     j
+  | v -> raise (J.Error (Printf.sprintf "version %d: not one this server reads" v))
 
 let save t =
   (* Expired sessions are dropped whenever the file is written. *)
@@ -84,17 +106,24 @@ let load ?(ttl = default_ttl) dd =
 
 (* ---------- Operations ---------- *)
 
-(** Start a session for [principal]; returns it and its id (the cookie
-    value), which is not stored. *)
+(** Start a session for [principal]; returns it, its id (the cookie
+    value) and its page token, neither stored. *)
 let create t principal =
   let id = "cos_" ^ Datadir.hex (Datadir.random_bytes 32) in
+  let page = "cop_" ^ Datadir.hex (Datadir.random_bytes 32) in
   let at = Unix.gettimeofday () in
   let s =
-    { hash = hash_id id; principal; created_at = timestamp_of_unix at; expires_at = timestamp_of_unix (at +. t.ttl) }
+    {
+      hash = hash_id id;
+      page_hash = hash_id page;
+      principal;
+      created_at = timestamp_of_unix at;
+      expires_at = timestamp_of_unix (at +. t.ttl);
+    }
   in
   t.sessions <- s :: t.sessions;
   save t;
-  (s, id)
+  (s, id, page)
 
 (** The live session with this id, if any. *)
 let find t id =

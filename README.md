@@ -56,13 +56,19 @@ coalesce task new -t "First task" --description "What to do"
 coalesce ready
 ```
 
-The web UI is at the server's URL: http://127.0.0.1:7777/. For now, sign in by
-pasting an API token (e.g. one from `coalesce token create`); the web login
-page using passwords is a separate task.
+The web UI is at the server's URL: http://127.0.0.1:7777/. Sign in with your
+password, or paste an API token (e.g. one from `coalesce token create`).
 
-The server already supports password login and web sessions. Give yourself a
-password (read from a file or stdin, never from an argument), or pass
-`--password-file` to `admin init`:
+A web session is a cookie plus a page token the page keeps in the browser's
+storage for that address, and sends with every request (SPEC §9.2, *Web
+sessions*): browsers send cookies to every server on the same host name,
+whatever its port, so the cookie alone opens nothing. Clearing the site's
+data, or opening the board under another address, means signing in again;
+so does the upgrade that brought page tokens (sessions from before it are
+dropped).
+
+Give yourself a password (read from a file or stdin, never from an
+argument), or pass `--password-file` to `admin init`:
 
 ```sh
 coalesce password set --password-file -       # type it, then Ctrl-D

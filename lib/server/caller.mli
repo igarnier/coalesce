@@ -68,6 +68,7 @@ val active_principal : Server_state.t -> Handle.t -> Principal.t option
 (** The live session [id] and its principal, if still enabled. *)
 val find_session : Server_state.t -> string -> (Sessions.session * Principal.t) option
 
-(** A write with a session cookie carries the session's CSRF token in
-    X-CSRF-Token (compared in constant time); a 403 otherwise. *)
-val check_csrf : Api_http.request -> string -> unit
+(** A request with a session cookie, whatever its method, carries the
+    session's page token in X-Coalesce-Page-Token (jttk1nm8; compared in
+    constant time, by its hash); a 403 [reason: page_token] otherwise. *)
+val check_page_token : Api_http.request -> Sessions.session -> unit

@@ -41,10 +41,12 @@ let role_in t registry (p : Registry.project) =
 
 (* A request authenticates with an API token (Authorization: Bearer) or,
    failing that, with a web session cookie (§9.2, "Web sessions"). A
-   cookie-authenticated request that is not GET or HEAD must also carry the
-   session's CSRF token in X-CSRF-Token. *)
+   cookie-authenticated request, whatever its method, must also carry the
+   session's page token in X-Coalesce-Page-Token (jttk1nm8): the browser
+   sends the cookie to any server on the host name, any port; the token is
+   only in the page's own storage, per origin. *)
 
-let csrf_header = "x-csrf-token"
+let page_header = "x-coalesce-page-token"
 
 let session_cookie (req : request) =
   match req.header "cookie" with
@@ -69,23 +71,13 @@ let find_session t id =
   | Some s -> Option.map (fun p -> (s, p)) (active_principal t s.principal)
   | None -> None
 
-let equal_constant_time a b =
-  String.length a = String.length b
-  &&
-  let d = ref 0 in
-  String.iteri (fun i c -> d := !d lor (Char.code c lxor Char.code b.[i])) a;
-  !d = 0
-
-let check_csrf (req : request) id =
-  match req.meth with
-  | `GET | `HEAD -> ()
-  | _ -> (
-      match req.header csrf_header with
-      | Some tok when equal_constant_time (String.trim tok) (Sessions.csrf_token id) -> ()
-      | _ ->
-          fail
-            (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "csrf") ]
-               "missing or wrong X-CSRF-Token header (required with a session cookie)"))
+let check_page_token (req : request) (s : Sessions.session) =
+  match req.header page_header with
+  | Some tok when Sessions.page_token_ok s (String.trim tok) -> ()
+  | _ ->
+      fail
+        (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "page_token") ]
+           "missing or wrong X-Coalesce-Page-Token header (required with a session cookie: sign in again)")
 
 let authenticate t req =
   match (req.header "authorization", session_cookie req) with
@@ -96,8 +88,8 @@ let authenticate t req =
       | None -> fail (Api_error.unauthenticated "invalid or expired token"))
   | _, Some id -> (
       match find_session t id with
-      | Some (_, p) ->
-          check_csrf req id;
+      | Some (s, p) ->
+          check_page_token req s;
           of_session p id
       | None -> fail (Api_error.unauthenticated "invalid or expired session"))
   | _ -> fail (Api_error.unauthenticated "missing bearer token or session cookie")

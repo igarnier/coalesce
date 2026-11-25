@@ -32,8 +32,13 @@ let session_cookie_header t req ~value ~max_age =
     Printf.sprintf "%s=%s; Path=/api; Max-Age=%d; HttpOnly; SameSite=Strict%s" Sessions.cookie_name value max_age
       (if t.secure_cookies || forwarded_https req then "; Secure" else "") )
 
-let session_body (s : Sessions.session) id principal =
-  Session.to_json { principal; csrf_token = Sessions.csrf_token id; expires_at = s.expires_at }
+(* The page token only in the sign-in's answer: never again. *)
+let session_body ?page_token (s : Sessions.session) principal =
+  Session.to_json { principal; page_token; expires_at = s.expires_at }
+
+(* Neither cached nor stored on the way (the sign-in's answer carries the
+   page token). *)
+let no_store = ("cache-control", "no-store")
 
 (* Check [password] against [p]'s hash, within the failed-attempt limit for
    [key]. An unknown handle, or one without a password, costs a verification
@@ -53,12 +58,16 @@ let check_password t ~key (p : Principal.t option) password =
   if ok then Sessions.Limiter.succeeded t.login_limiter key else Sessions.Limiter.failed t.login_limiter key;
   ok
 
+(* The session, with its page token checked as for every cookie request
+   (jttk1nm8): reading it, or ending it, needs the page's token too. *)
 let current_session t req =
   match session_cookie req with
   | None -> fail (Api_error.unauthenticated "no session cookie")
   | Some id -> (
       match find_session t id with
-      | Some (s, p) -> (id, s, p)
+      | Some (s, p) ->
+          check_page_token req s;
+          (id, s, p)
       | None -> fail (Api_error.unauthenticated "invalid or expired session"))
 
 let handle t (req : request) =
@@ -78,18 +87,17 @@ let handle t (req : request) =
       let p = Option.get principal in
       (* A new id at every login; the browser's previous session ends. *)
       Option.iter (Sessions.remove t.sessions) (session_cookie req);
-      let s, id = Sessions.create t.sessions p.handle in
+      let s, id, page_token = Sessions.create t.sessions p.handle in
       json ~status:201
-        ~headers:[ session_cookie_header t req ~value:id ~max_age:(int_of_float (Sessions.ttl t.sessions)) ]
-        (session_body s id p)
+        ~headers:[ session_cookie_header t req ~value:id ~max_age:(int_of_float (Sessions.ttl t.sessions)); no_store ]
+        (session_body ~page_token s p)
   | `GET ->
-      let id, s, p = current_session t req in
-      json (session_body s id p)
+      let _, s, p = current_session t req in
+      json ~headers:[ no_store ] (session_body s p)
   | `DELETE ->
       let id, _, _ = current_session t req in
-      check_csrf req id;
       Sessions.remove t.sessions id;
-      json ~headers:[ session_cookie_header t req ~value:"" ~max_age:0 ] (`Assoc [])
+      json ~headers:[ session_cookie_header t req ~value:"" ~max_age:0; no_store ] (`Assoc [])
   | _ -> fail (Api_error.not_found "no such endpoint")
 
 let set_password t (req : request) (caller : Caller.t) h =

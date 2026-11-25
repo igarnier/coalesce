@@ -358,7 +358,7 @@ let sign_out ?error ?(keep_token = false) (m : model) =
   let m0, _ = init { has_token = false; last_project = m.last_project; hash = Route.to_hash m.route; origin = m.origin } in
   ( { m0 with auth = signed_out ?error (); pages = m.pages; session = m.session + 1 },
     (if keep_token then [] else [ Effects.Save_token None ])
-    @ [ Effects.Set_csrf None ]
+    @ [ Effects.Set_page_token None ]
     @ if m.live = Off then [] else [ Effects.Live_close ] )
 
 (* ---------- Live updates ---------- *)
@@ -405,11 +405,18 @@ let rec update m msg =
   let m, cmds = update_list m msg in
   (m, batch cmds)
 
+(* The server no longer takes this page's credentials: a 401, or a 403 for
+   a missing or wrong page token (jttk1nm8: its storage cleared, or the
+   session from before page tokens). Either way, sign in again. *)
+and refused (r : Api.response) =
+  r.status = 401
+  || (r.status = 403 && List.assoc_opt "reason" (Api.error_of_response r).details = Some (`String "page_token"))
+
 and update_list m = function
   (* A 401 signs out a signed-in page (or one checking its credentials);
      those still in flight after a sign-out are nothing more. *)
-  | Response (r, _) when r.status = 401 && (match m.auth with No_token _ -> true | _ -> false) -> (m, [])
-  | Response (r, _) when r.status = 401 ->
+  | Response (r, _) when refused r && (match m.auth with No_token _ -> true | _ -> false) -> (m, [])
+  | Response (r, _) when refused r ->
       sign_out m
         ~error:
           (match m.via with
@@ -440,7 +447,12 @@ and update_list m = function
       (* Signed in with a password: a token still stored (kept after a
          failed load) would be sent in preference to the session, acting
          as its principal while the page shows this one: dropped. *)
-      (m, (if how = `Login then [ Effects.Save_token None ] else []) @ (Effects.Set_csrf (Some s.csrf_token) :: cmds))
+      (* The page token comes with the sign-in only; a reload finds it in
+         storage (it was sent with GET /session). *)
+      ( m,
+        (if how = `Login then [ Effects.Save_token None ] else [])
+        @ (match s.page_token with Some p -> [ Effects.Set_page_token (Some p) ] | None -> [])
+        @ cmds )
   | Got_session (`Load, Error _) -> ({ m with auth = signed_out () }, [])
   | Got_session (`Login, Error e) ->
       let error =
@@ -664,7 +676,7 @@ and update_list m = function
       | None -> (m, []))
   | Live_event e -> if m.live = Off then (m, []) else live_event m e
   | Live_closed _ when m.live = Off -> (m, [])
-  | Live_closed r when r.status = 401 ->
+  | Live_closed r when refused r ->
       sign_out { m with live = Off } ~error:"The server rejected the token (unknown, expired or revoked). Paste a valid one."
   | Live_closed _ ->
       (* A stream that had connected starts over at 1 s. *)

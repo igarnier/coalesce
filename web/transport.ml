@@ -79,20 +79,27 @@ let error_text e =
 
 (* ---------- Requests ---------- *)
 
-(* The web session's CSRF token (SPEC §9.2, Web sessions), in memory only:
-   after a reload, GET /api/v1/session gives it again. *)
-let csrf = ref None
-let set_csrf c = csrf := c
+(* The web session's page token (SPEC §9.2, Web sessions; jttk1nm8): given
+   once at sign-in, kept in this origin's storage (port included: no other
+   local server's page can read it), sent with every request. Without it,
+   the session cookie opens nothing. *)
+let page_key = "coalesce.page"
+let page = lazy (ref (get_item page_key))
+
+let set_page_token p =
+  Lazy.force page := p;
+  set_item page_key p
 
 (** The headers and options common to every request: the credentials. A
     pasted token goes in [Authorization]; otherwise the browser sends the
-    session cookie by itself, and writes carry the CSRF token. *)
+    session cookie by itself, and every request carries the page token. *)
 let init ~meth ~headers ?body ?signal () =
+  ignore meth;
   let headers =
-    (match (token (), !csrf) with
+    (match (token (), !(Lazy.force page)) with
     | Some t, _ -> [ ("Authorization", "Bearer " ^ t) ]
-    | None, Some c when meth <> "GET" && meth <> "HEAD" -> [ ("X-CSRF-Token", c) ]
-    | None, _ -> [])
+    | None, Some p -> [ ("X-Coalesce-Page-Token", p) ]
+    | None, None -> [])
     @ headers
   in
   Ojs.obj

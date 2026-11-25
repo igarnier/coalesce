@@ -47,7 +47,7 @@ Principals belong to the server, not to a project. A principal has:
 - `disabled`: boolean.
 
 ### 1.2 Credentials
-- **Humans:** password, hashed with argon2id. A login creates a web session: a cookie that is HttpOnly and SameSite=Strict, with CSRF protection on mutating requests (§9.2, *Web sessions*). Humans may also use API tokens, for the CLI. OIDC/SSO is planned for later; see §11.
+- **Humans:** password, hashed with argon2id. A login creates a web session: a cookie that is HttpOnly and SameSite=Strict, and a page token the page sends with every request: the cookie alone, which the browser sends to every server on the host name whatever its port, opens nothing (§9.2, *Web sessions*). Humans may also use API tokens, for the CLI. OIDC/SSO is planned for later; see §11.
 - **API tokens:**
   - 256 random bits, shown once at creation and stored hashed.
   - Each token belongs to one principal.
@@ -694,8 +694,8 @@ validated like any other write. This is the only way to un-cancel a task.
   `GET /api` and `POST /api/v1/session`. Missing or unknown token:
   `401 unauthenticated`. Tokens are never accepted in the URL, not even for
   the event stream (*Live updates*). A web session cookie is accepted
-  instead of the token, with a CSRF token on mutating requests (*Web
-  sessions*).
+  instead of the token, with the session's page token on every request
+  (*Web sessions*).
 - **Absent vs null:** optional fields are omitted when absent in responses;
   requests accept either omission or `null`.
 - `{p}` is a project id, `{id}` a full task id, `{h}` a handle.
@@ -730,7 +730,7 @@ is extensible.
 |---|---|---|---|
 | 400 | `bad_request` | Malformed request, invalid field, not a member (§1.3) | `field` |
 | 401 | `unauthenticated` | Missing, unknown, expired or disabled token | |
-| 403 | `forbidden` | Role too low (§1.3); CSRF token missing or wrong; wrong current password (*Web sessions*) | `required_role`; `reason`: `csrf`, `current_password` |
+| 403 | `forbidden` | Role too low (§1.3); a session cookie without its page token, or with a wrong one; wrong current password (*Web sessions*) | `required_role`; `reason`: `page_token`, `current_password` |
 | 404 | `not_found` | Unknown project, task, entry target, artifact, principal | `what`: `task` (no such task in a project the caller can read), `project` (no such project, or not the caller's) |
 | 409 | `conflict` | Operation precondition failed (§4); a question open (§5.1) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`, `question_open`, `host_question`; `owner`, `unsatisfied: [{id, state}]`, `asker`, `agent` |
 | 412 | `precondition_failed` | `If-Match` does not match | `etag` (current) |
@@ -777,8 +777,8 @@ chronological order.
 **Principal**: `{"handle", "kind", "display_name", "sponsor", "disabled",
 "server_admin"}`. **Member**: `{"handle", "role"}`.
 
-**Session**: `{"principal": Principal, "csrf_token", "expires_at"}` (*Web
-sessions*).
+**Session**: `{"principal": Principal, "page_token"?, "expires_at"}` (*Web
+sessions*; `page_token` in the login's answer only).
 
 #### Live updates (SSE)
 `GET /api/v1/events` answers `200` with `Content-Type: text/event-stream`
@@ -923,30 +923,47 @@ Humans use the web UI with a password (§1.2) and a session cookie instead of
 an API token. The CLI and agents keep using tokens. The contract for the
 page, served from the same origin (*Web UI* below):
 
-1. **At load,** `GET /api/v1/session`: `200` with a Session if the browser
-   holds a live session cookie, otherwise `401` (show the login form).
+1. **At load,** `GET /api/v1/session`, with the page token the page kept:
+   `200` with a Session (without its page token) if the browser holds a
+   live session cookie and the page its token; `401` without a live
+   session, `403` (`reason: page_token`) without the token (show the login
+   form either way).
 2. **Login:** `POST /api/v1/session` with `{"handle", "password"}` (no
-   authentication). On success: `201`, a Session, and
+   authentication). On success: `201`, a Session with its **page token**,
+   and
    `Set-Cookie: coalesce_session=<id>; Path=/api; Max-Age=<lifetime>; HttpOnly; SameSite=Strict`
    (plus `; Secure`, see below). Every failure (unknown handle, agent,
    disabled principal, no password set, wrong password) is the same
    `401 unauthenticated`. A login that carries a session cookie ends that
    older session.
 3. **Requests:** the browser sends the cookie by itself on same-origin
-   requests under `/api` (`fetch()`'s default `credentials: "same-origin"`,
-   and `new EventSource("/api/v1/events")`). Every endpoint accepts it in
-   place of the bearer token. If a request has an `Authorization: Bearer`
-   header, the cookie is ignored. An unknown or expired session:
+   requests under `/api` (`fetch()`'s default `credentials: "same-origin"`;
+   the event stream too is read with `fetch()`). Every endpoint accepts it
+   in place of the bearer token. If a request has an `Authorization:
+   Bearer` header, the cookie is ignored. An unknown or expired session:
    `401 unauthenticated`, after which the page shows the login form again.
-4. **CSRF:** a cookie-authenticated request whose method is not `GET` or
-   `HEAD` must carry `X-CSRF-Token: <csrf_token>`, the `csrf_token` of the
-   Session; otherwise `403 forbidden` with `reason: csrf`. The token is
-   fixed for the session's lifetime: the page keeps it in memory and, after
-   a reload, gets it again with `GET /api/v1/session`. Bearer-authenticated
-   requests need none. With SameSite=Strict and no CORS headers (another
-   origin cannot send a custom header without a preflight, which fails),
-   this is the whole defence: the `Origin` header is not checked.
-5. **Logout:** `DELETE /api/v1/session` (cookie and CSRF token): `200 {}`,
+4. **The page token** (jttk1nm8): every cookie-authenticated request,
+   whatever its method (reads, the event stream, downloads, `GET` and
+   `DELETE` of the session), must carry `X-Coalesce-Page-Token: <page_token>`;
+   otherwise `403 forbidden` with `reason: page_token`, and the page shows
+   the login form again. The token is 256 random bits, made at login with
+   the session and bound to it (another session's token is refused), given
+   only in the login's answer (`Cache-Control: no-store` on the session
+   routes), stored by the server only as its hash, and never derived from
+   the cookie. The page keeps it in its origin's local storage (per origin,
+   port included), so that a reload or another tab has it. **Why:**
+   browsers do not separate cookies by port; the cookie is sent to every
+   server on the same host name, whatever its port, for any path under
+   `/api` (abscind's control on 127.0.0.1, or any local web server). Such
+   a server, or a link on the board to `http://<our name>:<another
+   port>/api/…`, gets the cookie, and the cookie alone opens nothing.
+   **What still holds:** a script running on our own origin can read the
+   token from storage, as it could already act through the page; the
+   content security policy and the rendering through `Shown` and `Dom`
+   (no raw HTML from the board) are what stand against that. Bearer
+   requests need none. SameSite=Strict and no CORS headers remain: another
+   origin cannot send the header without a preflight, which fails.
+5. **Logout:** `DELETE /api/v1/session` (cookie and page token): `200 {}`,
    with a `Set-Cookie` that clears the cookie (`Max-Age=0`). The session's
    event streams end (*Live updates*).
 
@@ -977,11 +994,13 @@ page, served from the same origin (*Web UI* below):
   password login for 15 minutes (its tokens still work). An unknown handle
   costs a hash verification too, so timing does not reveal which handles
   exist. At most 4 hash computations run at once.
-- **At rest:** a session id is 256 random bits. `sessions.json` (§9.3)
-  holds, per session, the BLAKE2b-256 hash of its id (as for tokens), the
-  principal, `created_at` and `expires_at`; expired sessions are dropped
-  whenever the file is written. The CSRF token is a hash of the session id,
-  so it is not stored either.
+- **At rest:** a session id is 256 random bits, its page token 256 more.
+  `sessions.json` (§9.3, version 2) holds, per session, the BLAKE2b-256
+  hashes of its id and of its page token (as for tokens), the principal,
+  `created_at` and `expires_at`; expired sessions are dropped whenever the
+  file is written. A file of version 1 (from before page tokens) gives no
+  session: everyone signs in again once; a version 2 session without its
+  page hash makes the file refused.
 
 #### Endpoints
 
@@ -1218,9 +1237,11 @@ Signing in: at load the page asks for the browser's session (§9.2, *Web
 sessions*); without one it shows a login form (handle, password), with one
 message for every failure ("Wrong handle or password", or how long to wait
 when rate limited), and, behind a link, a form to paste an API token
-instead (kept in the browser's local storage). The session's CSRF token is
-kept in memory and sent on every write. Signing out ends the session on the
-server. After signing in, the page shows the route it was opened on.
+instead (kept in the browser's local storage). The session's page token is
+kept in the browser's local storage too (per origin) and sent with every
+request; a refusal for it (`403`, `reason: page_token`) shows the login form
+again, as a `401` does. Signing out ends the session on the server and
+forgets the token. After signing in, the page shows the route it was opened on.
 
 | Fragment | View |
 |---|---|

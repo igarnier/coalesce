@@ -291,7 +291,13 @@ module Presence : sig
 end
 
 module Session : sig
-  type t = { principal : Principal.t; csrf_token : string; expires_at : Timestamp.t }
+  type t = {
+    principal : Principal.t;
+    page_token : string option;
+        (** the session's page token (jttk1nm8), in the sign-in's answer
+            only: the page keeps it, and sends it with every request *)
+    expires_at : Timestamp.t;
+  }
 
   val to_json : t -> J.t
   val of_json : J.t -> t

@@ -248,9 +248,9 @@ let rec perform h cmd =
           h.log <- "live close" :: h.log;
           h.live <- None
       | Effects.Copy text -> h.log <- ("copy " ^ text) :: h.log
-      | Effects.Set_csrf c ->
+      | Effects.Set_page_token c ->
           h.session <- c <> None;
-          h.log <- (match c with Some c -> "csrf " ^ c | None -> "csrf cleared") :: h.log
+          h.log <- (match c with Some c -> "page token " ^ c | None -> "page token cleared") :: h.log
       | Effects.After (ms, msg) ->
           h.log <- Printf.sprintf "after %d" ms :: h.log;
           h.timers <- h.timers @ [ (ms, msg) ]
@@ -353,7 +353,7 @@ let test_app_sign_in () =
    out ends the session on the server. A live session at load signs in
    without the form. *)
 let test_app_login () =
-  let session = {|{"principal":|} ^ whoami ^ {|,"csrf_token":"csrf-1","expires_at":"2026-11-28T00:00:00Z"}|} in
+  let session = {|{"principal":|} ^ whoami ^ {|,"page_token":"page-1","expires_at":"2026-11-28T00:00:00Z"}|} in
   let attempts = ref 0 in
   let srv (r : Api.request) =
     match (r.meth, r.path, r.body) with
@@ -383,12 +383,12 @@ let test_app_login () =
   Alcotest.(check bool) "signed in" true (match h.model.auth with App.Signed_in _ -> true | _ -> false);
   (* Any token stored is dropped: the session is who the page acts as. *)
   Alcotest.check strings "login, then as with a token"
-    [ {|POST /api/v1/session {"handle":"ilias","password":"right"}|}; "save token"; "csrf csrf-1"; "GET /api/v1/projects"; "live open" ]
+    [ {|POST /api/v1/session {"handle":"ilias","password":"right"}|}; "save token"; "page token page-1"; "GET /api/v1/projects"; "live open" ]
     (List.filteri (fun i _ -> i < 5) (log h));
   Alcotest.(check (option string)) "no token stored" None h.token;
   h.log <- [];
   send h App.Sign_out;
-  Alcotest.check strings "signed out on the server" [ "DELETE /api/v1/session"; "save token"; "csrf cleared"; "live close" ] (log h);
+  Alcotest.check strings "signed out on the server" [ "DELETE /api/v1/session"; "save token"; "page token cleared"; "live close" ] (log h);
   (* The rate limit. *)
   send h (App.Login_handle "ilias");
   send h (App.Login_password "again");
@@ -1143,12 +1143,30 @@ let test_live_reconnect () =
   closed h 401;
   Alcotest.(check bool) "signed out" true (match h.model.auth with App.No_token _ -> true | _ -> false);
   Alcotest.(check (option string)) "token forgotten" None h.token;
+  (* A 403 for the page token (jttk1nm8: missing or wrong) means the same:
+     sign in again; another 403 does not. *)
+  let h = start ~hash:"#/p/demo" (live_server (ref [])) in
+  settle h;
+  (match h.live with
+  | Some (_, on_closed) ->
+      h.live <- None;
+      send h (on_closed { status = 403; text = {|{"error":{"code":"forbidden","message":"x","details":{"reason":"role"}}}|} })
+  | None -> Alcotest.fail "no live stream open");
+  Alcotest.(check bool) "another 403: still signed in" true (match h.model.auth with App.No_token _ -> false | _ -> true);
+  let h = start ~hash:"#/p/demo" (live_server (ref [])) in
+  settle h;
+  (match h.live with
+  | Some (_, on_closed) ->
+      h.live <- None;
+      send h (on_closed { status = 403; text = {|{"error":{"code":"forbidden","message":"x","details":{"reason":"page_token"}}}|} })
+  | None -> Alcotest.fail "no live stream open");
+  Alcotest.(check bool) "page token refused: signed out" true (match h.model.auth with App.No_token _ -> true | _ -> false);
   (* Sign-out closes the stream. *)
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in
   settle h;
   h.log <- [];
   send h App.Sign_out;
-  Alcotest.check strings "close" [ "save token"; "csrf cleared"; "live close" ] (log h)
+  Alcotest.check strings "close" [ "save token"; "page token cleared"; "live close" ] (log h)
 
 let test_inbox () =
   let inbox = ref [ notif 1 "task_ready"; notif ~task:"bbbb0002" 2 "mentioned" ] in
