@@ -123,14 +123,14 @@ let seed ctx ~root id =
            another error leaves it unseeded, tried again by the attach. *)
         | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v ->
             if Result.is_ok (Code.tip ~branch c) then Code.seed_review c ~upstream ~import ~branch ~start:("review/" ^ id)
-            else Code.seed c ~upstream ~start:(Code.branch c) ~import
+            else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import
         (* An answer on someone's task: its pushed branch if it has one,
            else the base branch, checked out to read. *)
         | Some v when not (Handle.equal v.task.owner ctx.me) -> (
             match Code.seed_review c ~upstream ~import ~branch ~start:("answer/" ^ id) with
             | Ok _ as r -> r
-            | Error _ -> Code.seed c ~upstream ~start:("answer/" ^ id) ~import)
-        | _ -> Code.seed c ~upstream ~start:branch ~import
+            | Error _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:("answer/" ^ id) ~import)
+        | _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:branch ~import
       in
       match result with
       | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))

@@ -38,6 +38,7 @@ val temp : t -> string
     upstream refs ([None]: no repository yet, which the first import creates
     on branch [start]); [import] sends a bundle to the sandbox. *)
 val seed :
+  ?log:(string -> unit) ->
   t ->
   import:(branch:string -> ?start:string -> string -> (unit, string) result) ->
   upstream:(string * string) list option ->

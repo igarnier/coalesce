@@ -3709,6 +3709,66 @@ let test_code_receive_refusals () =
   | Ok (_, n) -> Alcotest.(check int) "one commit over main" 1 n
   | Error e -> Alcotest.fail e
 
+(* The sandbox's reported tip of the base branch (dysr9des): its own word,
+   so the agent's. Not an object id (an option such as --all, which would
+   put every branch of the mirror in the bundle it is sent; or anything
+   else): no since, a complete bundle of the base branch only, said. A
+   name is only compared: an option-looking one is not the base branch. *)
+let test_code_seed_since () =
+  Eio.Switch.run @@ fun _ ->
+  let env = env () in
+  let tmp = Filename.temp_dir "coalesce-code" "" in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd = let ic = Unix.open_process_in cmd in let s = In_channel.input_all ic in ignore (Unix.close_process_in ic); s in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git init -q -b main %s" (q origin) (q work));
+  let commit msg = sh (Printf.sprintf "cd %s && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m %s" (q work) (q msg)) in
+  commit "init";
+  (* Another task's unmerged branch, in the repository and so the mirror. *)
+  sh (Printf.sprintf "cd %s && git checkout -q -b coalesce/secret && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m secret && git checkout -q main" (q work));
+  commit "second";
+  sh (Printf.sprintf "cd %s && git push -q %s main coalesce/secret" (q work) (q origin));
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let module Code = Coalesce_agent.Code in
+  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  (* What the sandbox is sent: the bundle's heads and prerequisites. *)
+  let sent upstream =
+    let said = ref [] and heads = ref "" in
+    let import ~branch:_ ?start:_ file =
+      heads := out (Printf.sprintf "git bundle list-heads %s" (q file)) ^ out (Printf.sprintf "git -C %s bundle verify %s 2>&1" (q (Filename.concat tmp "mirror.git")) (q file));
+      Ok ()
+    in
+    (match Code.seed ~log:(fun m -> said := m :: !said) c ~import ~upstream:(Some upstream) ~start:"main" with
+    | Ok _ -> ()
+    | Error e -> Alcotest.failf "seed: %s" e);
+    (!heads, !said)
+  in
+  let contains s sub = let n = String.length sub in let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in go 0 in
+  List.iter
+    (fun tip ->
+      let heads, said = sent [ ("main", tip) ] in
+      Alcotest.(check bool) (tip ^ ": not another task's branch") false (contains heads "secret");
+      Alcotest.(check bool) (tip ^ ": the base branch") true (contains heads "refs/heads/main");
+      Alcotest.(check bool) (tip ^ ": complete (no prerequisite)") true (contains heads "records a complete history");
+      Alcotest.(check bool) (tip ^ ": said") true (said <> []))
+    [ "--all"; "--branches"; "abc"; "main" ];
+  (* A name is only compared: an option-looking one is not the base branch. *)
+  let heads, said = sent [ ("--all", "--all") ] in
+  Alcotest.(check bool) "an option as a name: only main" true (contains heads "refs/heads/main" && not (contains heads "secret"));
+  Alcotest.(check (list string)) "nothing said (no tip of main reported)" [] said;
+  (* A real tip: an update since it. *)
+  let first = String.trim (out (Printf.sprintf "git -C %s rev-parse main~1" (q work))) in
+  let heads, said = sent [ ("main", first) ] in
+  Alcotest.(check bool) "a tip: since it" true (contains heads "requires this ref" || contains heads "requires these");
+  Alcotest.(check (list string)) "a tip: nothing said" [] said
+
 (* WebSocket's handshake against RFC 6455's own example (§1.3). *)
 let test_websocket_known_answer () =
   Alcotest.(check string) "the accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
@@ -4025,7 +4085,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

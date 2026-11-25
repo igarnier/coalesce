@@ -57,7 +57,11 @@ let bundle t ?since () =
   | Some s when s = tip -> Ok None
   | _ ->
       let file = temp t in
-      let range = match since with Some s when has t s -> s ^ ".." ^ t.branch | _ -> t.branch in
+      (* Only an object id is a range's start (the caller's [since] is the
+         sandbox's word). *)
+      let range =
+        match since with Some s when Coalesce_core.Object_id.is_valid s && has t s -> s ^ ".." ^ t.branch | _ -> t.branch
+      in
       match git t [ "bundle"; "create"; "--quiet"; file; range ] with
       | Ok _ -> Ok (Some file)
       | Error e ->
@@ -66,9 +70,21 @@ let bundle t ?since () =
 
 (** Bring [sandbox]'s copy of the base branch up to date, given its
     upstream refs ([None]: no repository yet, which the first import creates
-    on branch [start]). *)
-let seed t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~start =
-  let since = Option.bind upstream (List.assoc_opt t.branch) in
+    on branch [start]). The refs are the sandbox's own report, so the
+    agent's choice: a name is only compared with the base branch's; a tip
+    that is not an object id (dysr9des: it would reach [cat-file] and
+    [bundle create] as an option, [--all] putting every branch of the
+    mirror in the bundle) is no [since], a complete bundle, said in
+    [log]. *)
+let seed ?(log = ignore) t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~start =
+  let since =
+    match Option.bind upstream (List.assoc_opt t.branch) with
+    | Some s when Coalesce_core.Object_id.is_valid s -> Some s
+    | Some s ->
+        log (Printf.sprintf "its reported tip of %s is not an object id (%S): a complete bundle" t.branch s);
+        None
+    | None -> None
+  in
   (* The mirror locked while the bundle is made (its own file), not while
      it is uploaded. *)
   let* file = locked t (fun () -> bundle t ?since ()) in

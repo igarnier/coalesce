@@ -7,9 +7,7 @@
 
 type oid = string
 
-let is_oid s =
-  (String.length s = 40 || String.length s = 64)
-  && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
+let is_oid = Coalesce_core.Object_id.is_valid
 
 let oid s = if is_oid s then Some s else None
 
