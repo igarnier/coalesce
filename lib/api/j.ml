@@ -42,6 +42,7 @@ let presence k (j : t) =
   | Some v -> `Value v
 
 let member k j = match presence k j with `Value v -> Some v | `Absent | `Null -> None
+let field k = function `Assoc l -> List.assoc_opt k l | _ -> None
 
 let in_field k f v = try f v with Error e -> fail "%s: %s" k e
 

@@ -44,7 +44,7 @@ let api what = function Ok x -> x | Error e -> refuse "%s: %s" what (Format.aspr
 
 (* ---------- Arguments ---------- *)
 
-let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
+let member = Coalesce_api.J.field
 
 let str_opt args k =
   match member k args with

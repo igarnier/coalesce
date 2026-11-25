@@ -49,6 +49,12 @@ val presence : string -> t -> [ `Absent | `Null | `Value of t ]
 (** A field's value, absent or null: [None]. *)
 val member : string -> t -> t option
 
+(** A field as it is: a [null] is [Some `Null] (JSON-RPC: an id of null is a
+    request, an absent one a notification); [None] when absent, or when
+    the value is not an object. The one definition of what the agent's
+    protocols read (xmtg3j0s). *)
+val field : string -> t -> t option
+
 (** Run a decoder on a field's value, its errors prefixed with the field. *)
 val in_field : string -> (t -> 'a) -> t -> 'a
 

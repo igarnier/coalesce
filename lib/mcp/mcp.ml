@@ -55,7 +55,7 @@ let modern = "2026-07-28"
     selects legacy), or [Legacy] only. *)
 type era = Modern | Dual | Legacy
 
-let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
+let member = Coalesce_api.J.field
 
 let response id result : json = `Assoc [ ("jsonrpc", `String "2.0"); ("id", id); ("result", result) ]
 

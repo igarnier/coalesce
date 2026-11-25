@@ -374,7 +374,7 @@ let volumes c ~labels =
   if status <> 200 then Error (error_of status text)
   else
     let* j = json text in
-    let member k = function `Assoc l -> List.assoc_opt k l | _ -> None in
+    let member = Coalesce_api.J.field in
     let str k j = match member k j with Some (`String s) -> Some s | _ -> None in
     match member "volumes" j with
     | Some (`List vs) ->
@@ -458,7 +458,7 @@ let offers c : (Coalesce_api.V1.Offers.t, string) result =
   if status <> 200 then Error (error_of status text)
   else
     let* info = json text in
-    let member k = function `Assoc l -> List.assoc_opt k l | _ -> None in
+    let member = Coalesce_api.J.field in
     let str k j = match member k j with Some (`String s) -> Some s | _ -> None in
     let strings k j = match member k j with Some (`List l) -> List.filter_map (function `String s -> Some s | _ -> None) l | _ -> [] in
     let agents =

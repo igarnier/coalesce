@@ -59,7 +59,7 @@ type t = {
   ending : ending Eio.Promise.t * ending Eio.Promise.u;
 }
 
-let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
+let member = Coalesce_api.J.field
 
 let resource t =
   (* A key holds "/": one path segment, as %2F. *)

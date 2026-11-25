@@ -163,7 +163,7 @@ type t = {
           last said (session results, config_option_update) *)
 }
 
-let member k = function `Assoc l -> List.assoc_opt k l | _ -> None
+let member = Coalesce_api.J.field
 let str = function Some (`String s) -> s | _ -> ""
 
 (* An answer or a notification to the agent: once it is gone there is
