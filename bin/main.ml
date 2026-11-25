@@ -764,7 +764,7 @@ let list_filter_t =
   and+ status = Arg.(value & opt (some (enum [ ("todo", "todo"); ("in_progress", "in_progress"); ("done", "done"); ("cancelled", "cancelled") ])) None & info [ "status" ] ~doc:"Effective status.")
   and+ label = Arg.(value & opt (some string) None & info [ "label" ] ~docv:"LABEL")
   and+ readiness =
-    Arg.(value & vflag None [ (Some "ready", info [ "ready" ] ~doc:"Only ready leaves."); (Some "blocked", info [ "blocked" ] ~doc:"Only blocked leaves."); (Some "broken", info [ "broken" ] ~doc:"Only leaves with a cancelled prerequisite.") ])
+    Arg.(value & vflag None [ (Some State.Readiness.Ready, info [ "ready" ] ~doc:"Only ready leaves."); (Some State.Readiness.Blocked, info [ "blocked" ] ~doc:"Only blocked leaves."); (Some State.Readiness.Broken, info [ "broken" ] ~doc:"Only leaves with a cancelled prerequisite.") ])
   and+ leaf = Arg.(value & flag & info [ "leaves" ] ~doc:"Only leaf tasks.")
   and+ open_ = Arg.(value & flag & info [ "open" ] ~doc:"Hide done and cancelled tasks.") in
   fun client p ->
@@ -799,7 +799,7 @@ let ready =
      run @@ fun () ->
      with_client c (fun client ->
          let owner = if all then None else match owner_of client owner with Some h -> Some h | None -> Some (me client) in
-         let l = ok (C.tasks client (project c) { C.no_filter with readiness = Some "ready"; owner }) in
+         let l = ok (C.tasks client (project c) { C.no_filter with readiness = Some State.Readiness.Ready; owner }) in
          if c.json then print_json (J.list Task_view.to_json l) else Render.tasks l)
 
 let waiting =

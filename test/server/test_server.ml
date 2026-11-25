@@ -145,7 +145,7 @@ let test_tasks_and_notifications () =
         (String.starts_with ~prefix:(Option.get result.revision ^ "-") n.id))
     notes;
   (* Ready list and filters. *)
-  let ready = ok (C.tasks admin "demo" { C.no_filter with readiness = Some "ready"; owner = Some ilias }) in
+  let ready = ok (C.tasks admin "demo" { C.no_filter with readiness = Some State.Readiness.Ready; owner = Some ilias }) in
   Alcotest.(check (list string)) "ready" [ Id.to_string b ]
     (List.map (fun (v : V1.Task_view.t) -> Id.to_string v.task.id) ready);
   (* Etags. *)
@@ -671,9 +671,17 @@ let test_readiness () =
   let a = create admin "A" in
   let _ = create admin "B" ~deps:[ a ] in
   let titles r = List.map (fun (v : V1.Task_view.t) -> v.task.title) (ok (C.tasks admin "demo" { C.no_filter with readiness = Some r })) in
-  Alcotest.(check (list string)) "ready" [ "A" ] (titles "ready");
-  Alcotest.(check (list string)) "blocked" [ "B" ] (titles "blocked");
-  expect_api 400 (C.tasks admin "demo" { C.no_filter with readiness = Some "nope" })
+  Alcotest.(check (list string)) "ready" [ "A" ] (titles State.Readiness.Ready);
+  Alcotest.(check (list string)) "blocked" [ "B" ] (titles State.Readiness.Blocked);
+  (* The client sends only a known value (a type); the server still
+     refuses another, asked by hand. *)
+  let http = Cohttp_eio.Client.make ~https:None (Eio.Stdenv.net (env ())) in
+  let resp, _ =
+    Cohttp_eio.Client.call http ~sw
+      ~headers:(Http.Header.of_list [ ("authorization", "Bearer " ^ Option.get token) ])
+      `GET (Uri.of_string (server ^ "/api/v1/projects/demo/tasks?readiness=nope"))
+  in
+  Alcotest.(check int) "an unknown readiness: 400" 400 (Http.Status.to_int (Http.Response.status resp))
 
 (* The timeline paged (j8kjmqq1): the latest [limit] items, the total, and
    the cursor of the page before; a cursor names an item, so an entry

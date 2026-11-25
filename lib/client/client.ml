@@ -178,7 +178,7 @@ type filter = {
   owner : Handle.t option;
   status : string option;
   label : string option;
-  readiness : string option;
+  readiness : State.Readiness.t option;
   leaf : bool option;
   prefix : string option;
   waiting_on : Handle.t option;  (** open questions waiting on this principal *)
@@ -196,7 +196,7 @@ let tasks t p f =
         q "owner" (Option.map h_s f.owner);
         q "status" f.status;
         q "label" f.label;
-        q "readiness" f.readiness;
+        q "readiness" (Option.map State.Readiness.to_string f.readiness);
         q "waiting_on" (Option.map h_s f.waiting_on);
         q "leaf" (Option.map string_of_bool f.leaf);
         q "prefix" f.prefix;

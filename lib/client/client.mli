@@ -102,7 +102,7 @@ type filter = {
   owner : Handle.t option;
   status : string option;
   label : string option;
-  readiness : string option;
+  readiness : State.Readiness.t option;
   leaf : bool option;
   prefix : string option;
   waiting_on : Handle.t option;  (** open questions waiting on this principal *)

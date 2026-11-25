@@ -276,7 +276,7 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
           kicked := false;
           match
             retrying "listing ready tasks" (fun () ->
-                C.tasks client p { C.no_filter with readiness = Some "ready"; leaf = Some true; owner })
+                C.tasks client p { C.no_filter with readiness = Some State.Readiness.Ready; leaf = Some true; owner })
           with
           | Error e -> Error e
           | Ok tasks -> (
