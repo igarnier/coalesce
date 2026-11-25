@@ -21,7 +21,7 @@ type ctx = {
 
 let errors ctx what = function Ok x -> Some x | Error e -> ctx.log (Format.asprintf "%s: %a" what C.pp_error e); None
 let worktree ctx task = Filename.concat ctx.worktrees (Id.to_string task)
-let branch task = "coalesce/" ^ Id.to_string task
+let branch task = (Code.Task_branch.of_task task :> string)
 
 (* The session's working directory: a worktree of the code repository on
    branch coalesce/<task>, reused if it exists. *)

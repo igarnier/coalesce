@@ -111,7 +111,7 @@ let seed ctx ~root id =
         let* state = Control_plane.git_status ctx.control id in
         let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
         let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
-        let id = Id.to_string root and branch = "coalesce/" ^ Id.to_string root in
+        let id = Id.to_string root and branch = Code.Task_branch.of_task root in
         match Id.Map.find_opt root (ctx.views ()) with
         (* A review: the reviewed branch, checked out to read. *)
         | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v && Owed.pushed v ->
@@ -130,7 +130,7 @@ let seed ctx ~root id =
             match Code.seed_review c ~upstream ~import ~branch ~start:("answer/" ^ id) with
             | Ok _ as r -> r
             | Error _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:("answer/" ^ id) ~import)
-        | _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:branch ~import
+        | _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(branch :> string) ~import
       in
       match result with
       | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))

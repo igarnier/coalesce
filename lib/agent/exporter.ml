@@ -125,7 +125,8 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
 
 let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let id = Id.to_string v.task.id in
-  let ref_ = "coalesce/" ^ id in
+  let branch = Code.Task_branch.of_task v.task.id in
+  let ref_ = (branch :> string) in
   let mark value = ignore (errors ctx "export field" (C.edit_task ctx.ws.client ctx.ws.project v.task.id (Host_fields.Export.patch value))) in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
   let file = Code.temp c in
@@ -171,7 +172,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
       set_review ctx v `Failed;
       note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ e)
   | Ok () -> (
-      match Code.receive c ~ref_ file with
+      match Code.receive c ~ref_:branch file with
       | Error e ->
           mark Failed;
           set_review ctx v `Failed;

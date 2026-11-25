@@ -87,7 +87,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   let approved = v.task.status = Task.In_review && Task.approved v.task in
   (* Only the task's own pull request, at the head this host pushed
      (field [export]): the [pr] field is no proof (84jyqfmf §2.1). *)
-  let own_branch = ch.branch = "coalesce/" ^ ids in
+  let own_branch = ch.branch = (Code.Task_branch.of_task id :> string) in
   (* The head this host pushed for the current round (a full sha now;
      a 12-character prefix from before). *)
   let reviewed_head =
@@ -198,7 +198,7 @@ let follow_reviews t =
                         outcome ctx f v ch;
                         (* Another branch's pull request: none of its
                            feedback is this task's (84jyqfmf §2.1). *)
-                        if ch.branch <> "coalesce/" ^ Id.to_string id then Ok [] else f.events ch)
+                        if ch.branch <> (Code.Task_branch.of_task id :> string) then Ok [] else f.events ch)
                   in
                   match events with
                   | Error e -> ctx.log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Coalesce_forge.Forge.error_to_string e))
@@ -271,7 +271,7 @@ let verdict t task ~approve body =
                 in
                 match
                   Result.bind (f.get_change n) (fun ch ->
-                      if ch.branch = "coalesce/" ^ Id.to_string task then f.comment ch text else Ok ())
+                      if ch.branch = (Code.Task_branch.of_task task :> string) then f.comment ch text else Ok ())
                 with
                 | Ok () -> ctx.log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) (Option.get pr))
                 | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))

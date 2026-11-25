@@ -3696,7 +3696,7 @@ let test_code_receive_refusals () =
   commit "work";
   sh (Printf.sprintf "cd %s && git branch -q other" (q work));
   let refused what file =
-    match Code.receive c ~ref_:"coalesce/aaaa0001" file with
+    match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) file with
     | Ok _ -> Alcotest.failf "%s: accepted" what
     | Error _ -> ()
   in
@@ -3705,7 +3705,7 @@ let test_code_receive_refusals () =
   Alcotest.(check bool) "nothing pushed" false
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/aaaa0001 >/dev/null 2>&1" (q origin)) = 0);
   (* Its own branch only: pushed. *)
-  match Code.receive c ~ref_:"coalesce/aaaa0001" (bundle "own" "main..coalesce/aaaa0001") with
+  match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) (bundle "own" "main..coalesce/aaaa0001") with
   | Ok (_, n) -> Alcotest.(check int) "one commit over main" 1 n
   | Error e -> Alcotest.fail e
 
@@ -3769,6 +3769,45 @@ let test_code_seed_since () =
   Alcotest.(check bool) "a tip: since it" true (contains heads "requires this ref" || contains heads "requires these");
   Alcotest.(check (list string)) "a tip: nothing said" [] said
 
+(* The mirror's refs (dysr9des, step 3): the base branch qualified, so that
+   a tag of its name (which git prefers in a bare name) is not taken for
+   it; a bundle whose head is an option-looking name is refused, as any
+   other head. *)
+let test_code_refs () =
+  Eio.Switch.run @@ fun _ ->
+  let env = env () in
+  let tmp = Filename.temp_dir "coalesce-code" "" in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd = let ic = Unix.open_process_in cmd in let s = In_channel.input_all ic in ignore (Unix.close_process_in ic); String.trim s in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git init -q -b main %s" (q origin) (q work));
+  let commit msg = sh (Printf.sprintf "cd %s && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m %s" (q work) (q msg)) in
+  commit "first";
+  (* A tag named main, at the first commit; the branch moves on. *)
+  sh (Printf.sprintf "cd %s && git tag main" (q work));
+  commit "second";
+  sh (Printf.sprintf "cd %s && git push -q %s refs/heads/main:refs/heads/main refs/tags/main:refs/tags/main" (q work) (q origin));
+  let process_mgr = Eio.Stdenv.process_mgr env in
+  let module Code = Coalesce_agent.Code in
+  let git = Code.process_runner ~process_mgr ~isolated:false in
+  let mirror = Filename.concat tmp "mirror.git" in
+  let c = match Code.mirror ~git ~dir:mirror ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  sh (Printf.sprintf "git -C %s fetch -q origin refs/tags/main:refs/tags/main" (q mirror));
+  let tip = out (Printf.sprintf "git -C %s rev-parse refs/heads/main" (q work)) in
+  let got = ref "" in
+  let import ~branch:_ ?start:_ file = got := out (Printf.sprintf "git -C %s bundle list-heads %s" (q tmp) (q file)); Ok () in
+  (match Code.seed c ~import ~upstream:(Some []) ~start:"main" with Ok _ -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check string) "the branch, not the tag" (tip ^ " refs/heads/main") !got;
+  (* An option-looking head in a bundle: refused. *)
+  sh (Printf.sprintf "cd %s && git update-ref 'refs/heads/--upload-pack=x' HEAD" (q work));
+  let f = Filename.concat tmp "opt.bundle" in
+  sh (Printf.sprintf "cd %s && git bundle create -q %s 'refs/heads/--upload-pack=x'" (q work) (q f));
+  match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) f with
+  | Ok _ -> Alcotest.fail "an option-looking head: accepted"
+  | Error _ -> ()
+
 (* What a sandbox sends is checked (dysr9des, step 2): an export past its
    bound is refused before git sees it, declared or streamed, and the file
    removed; a bundle with a malformed object is refused at receive
@@ -3825,7 +3864,7 @@ let test_code_sandbox_data () =
     (Printf.sprintf
        "cd %s && blob=$(git hash-object -w /dev/null) && printf \"100644 a\\0$(echo $blob | xxd -r -p)100644 a\\0$(echo $blob | xxd -r -p)\" > ../tree.bin && tree=$(git hash-object -t tree --literally -w ../tree.bin) && c=$(git -c user.name=t -c user.email=t@t commit-tree -p main -m bad $tree) && git update-ref refs/heads/coalesce/aaaa0001 $c && git bundle create -q %s main..coalesce/aaaa0001"
        (q work) (q bad));
-  (match Code.receive c ~ref_:"coalesce/aaaa0001" bad with
+  (match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) bad with
   | Ok _ -> Alcotest.fail "a malformed object: accepted"
   | Error e -> Alcotest.(check bool) ("refused: " ^ e) true (String.length e > 0));
   Alcotest.(check bool) "not pushed" false
@@ -4157,7 +4196,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

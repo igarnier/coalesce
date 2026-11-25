@@ -12,6 +12,13 @@
 
 type t
 
+(** A task's branch, [coalesce/<task>]: made from a task id only. *)
+module Task_branch : sig
+  type t = private string
+
+  val of_task : Coalesce_core.Id.t -> t
+end
+
 (** The mirror in [dir], created if needed, its remote set to [url];
     [git] runs git and gives its output, with the operator's environment
     (the forge's commands, the mirror's own); [isolated] (default [git])
@@ -43,7 +50,7 @@ val fetch : t -> (unit, string) result
 
 (** The tip of [branch] (default: the base branch) in the mirror; [Error]
     when it has no such branch. *)
-val tip : ?branch:string -> t -> (string, string) result
+val tip : ?branch:Task_branch.t -> t -> (string, string) result
 
 (** A new file name where a bundle may be written (the caller removes it). *)
 val temp : t -> string
@@ -67,7 +74,7 @@ val seed_review :
   t ->
   import:(branch:string -> ?start:string -> string -> (unit, string) result) ->
   upstream:(string * string) list option ->
-  branch:string ->
+  branch:Task_branch.t ->
   start:string ->
   ([ `Created | `Up_to_date | `Updated ], string) result
 
@@ -78,4 +85,4 @@ val seed_review :
     agent never rewrites what it exported) and a push to the repository
     (not forced either). The branch's new tip, and how many commits it has
     over the base branch. *)
-val receive : t -> ref_:string -> string -> (string * int, string) result
+val receive : t -> ref_:Task_branch.t -> string -> (string * int, string) result
