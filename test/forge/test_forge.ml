@@ -96,6 +96,20 @@ let changes () =
   | Ok _ -> Alcotest.fail "a write followed a redirect"
   | Error e -> Alcotest.fail (Forge.error_to_string e));
   fake.renamed_from <- None;
+  (* A redirect to the same host on another port: not followed; where it
+     points, GitHub's text, in a code span it cannot close. *)
+  let contains s sub =
+    let n = String.length sub in
+    let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+    go 0
+  in
+  fake.redirect_to <- Some "http://127.0.0.1:1/repos/o/r/pulls?`x`";
+  (match forge.find_change ~branch:"coalesce/none" with
+  | Error (Forge.Other m) ->
+      Alcotest.(check bool) ("another port, not followed: " ^ m) true (contains m "not followed" && contains m "`http://127.0.0.1:1/repos/o/r/pulls?x`")
+  | Ok _ -> Alcotest.fail "a redirect to another port: followed"
+  | Error e -> Alcotest.fail (Forge.error_to_string e));
+  fake.redirect_to <- None;
   (* The ETag cache, bounded (pgp27de4): at one entry, a second path drops
      the first, which is then asked whole again (a 200, not a 304). *)
   let small = !another ~max_cached:1 "o/r" in

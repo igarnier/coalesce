@@ -68,9 +68,11 @@ let message_of text =
   | exception _ -> String.trim text
 
 (* [path] is already encoded. A redirect (pgp27de4) is followed for a read
-   only, to the same host and scheme, at most 3 times; a write's is an
-   error naming where it points, so that nothing is done twice or
-   elsewhere (a renamed repository: one clear note). *)
+   only, to the same host, scheme and port, at most 3 times; a write's is
+   an error naming where it points, so that nothing is done twice or
+   elsewhere (a renamed repository: one clear note). Where it points is
+   GitHub's text, in the host's note: a code span it cannot close. *)
+let port_of u = match (Uri.port u, Uri.scheme u) with Some p, _ -> Some p | None, Some "https" -> Some 443 | None, Some "http" -> Some 80 | None, _ -> None
 let rec call ?(hops = 0) ?at c meth ?body path =
   let uri = match at with Some u -> u | None -> Uri.of_string (c.api ^ path) in
   let cached = if meth = `GET then Hashtbl.find_opt c.cache path else None in
@@ -132,10 +134,10 @@ let rec call ?(hops = 0) ?at c meth ?body path =
                   (Other
                      (Printf.sprintf
                         "GitHub: this has moved (to %s), not followed for a write: the repository may have been renamed (update the project's repository URL)"
-                        (cut loc)))
+                        (code_span (cut loc))))
               else if hops >= 3 then Error (Other "GitHub: more than 3 redirects, not followed")
-              else if Uri.host target <> Uri.host api || Uri.scheme target <> Uri.scheme api then
-                Error (Other (Printf.sprintf "GitHub: redirected to another host (%s), not followed" (cut loc)))
+              else if Uri.host target <> Uri.host api || Uri.scheme target <> Uri.scheme api || port_of target <> port_of api then
+                Error (Other (Printf.sprintf "GitHub: redirected elsewhere (%s), not followed" (code_span (cut loc))))
               else call ~hops:(hops + 1) ~at:target c meth path)
       | s -> Error (Other (Printf.sprintf "GitHub answered %d: %s" s (message_of text))))
 

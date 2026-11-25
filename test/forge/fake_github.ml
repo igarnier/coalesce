@@ -24,6 +24,7 @@ type t = {
   mutable protected : string list;  (** branches GitHub refuses to delete *)
   mutable error_page : bool;  (** answer every request with a large HTML page (a 502) *)
   mutable renamed_from : string option;
+  mutable redirect_to : string option;  (** every request answered 301 there (a Location as given) *)
       (** the repository's old name ("owner/old"): its requests answered 301
           to the same path under the current name *)
   mutable mergeable : bool;
@@ -208,6 +209,7 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
       protected = [];
       error_page = false;
       renamed_from = None;
+      redirect_to = None;
       mergeable = true;
       rate_limited = false;
       reviews = [];
@@ -231,6 +233,11 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
     let path_s = Uri.path uri in
     let old_prefix = match t.renamed_from with Some o -> Some ("/repos/" ^ o ^ "/") | None -> None in
     match old_prefix with
+    | _ when t.redirect_to <> None ->
+        `Response
+          (Cohttp_eio.Server.respond_string ~status:(Http.Status.of_int 301)
+             ~headers:(Http.Header.of_list [ ("location", Option.get t.redirect_to) ])
+             ~body:"" ())
     | Some pre when String.starts_with ~prefix:pre path_s ->
         let rest = String.sub path_s (String.length pre) (String.length path_s - String.length pre) in
         `Response
