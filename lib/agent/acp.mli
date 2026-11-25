@@ -146,7 +146,7 @@ val start :
   ?on_mcp:mcp_handler ->
   log:(string -> unit) ->
   string list ->
-  t * Eio_unix.Process.ty Eio.Resource.t
+  t * Process_group.t
 
 (** {1 The methods}
 

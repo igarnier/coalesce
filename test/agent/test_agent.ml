@@ -4850,8 +4850,16 @@ let test_acp_stalled () =
     | _ -> Alcotest.failf "%s: answered" name
     | exception (A.Rpc_error _ as e) -> Alcotest.(check bool) (name ^ ": gone") true (A.is_gone e));
     Alcotest.(check bool) (name ^ ": within a few seconds") true (Eio.Time.now clock -. t0 < 5.);
-    Alcotest.(check bool) (name ^ ": its whole group killed") true (group_gone (Eio.Process.pid proc))
+    Alcotest.(check bool) (name ^ ": its whole group killed") true (group_gone (Coalesce_agent.Process_group.pid proc))
   in
+  (* A helper that outlives its leader goes when the leader's exit is
+     observed (Process_group.await), not later: after that the group's id
+     may be another's. *)
+  (Eio.Switch.run @@ fun sw ->
+   let r, w = Eio_unix.pipe sw in
+   let p = Coalesce_agent.Process_group.spawn ~sw ~process_mgr ~stdin:r ~stdout:w [ "/bin/sh"; "-c"; "sleep 30 & exit 0" ] in
+   ignore (Coalesce_agent.Process_group.await p);
+   Alcotest.(check bool) "a helper outliving its leader: gone at its exit" true (group_gone (Coalesce_agent.Process_group.pid p)));
   stuck "exec'd" "exec sleep 60";
   (* Not exec'd: the shell's child is the one not reading. *)
   stuck "under the shell" "sleep 60; true";
@@ -4863,7 +4871,7 @@ let test_acp_stalled () =
       ~log:ignore [ "/bin/sh"; "-c"; "while true; do head -c 65536 > /dev/null; sleep 0.3; done" ]
   in
   Eio.Time.with_timeout_exn clock 30. (fun () -> A.cancel t ~session:big);
-  Alcotest.(check bool) "slow but reading: alive" true (match Unix.kill (Eio.Process.pid proc) 0 with () -> true | exception _ -> false)
+  Alcotest.(check bool) "slow but reading: alive" true (match Unix.kill (Coalesce_agent.Process_group.pid proc) 0 with () -> true | exception _ -> false)
 
 (* Calls in flight from one agent (hyvyfy85): past the limits, refused at
    once, never queued. A session's permission requests beyond four are

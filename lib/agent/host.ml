@@ -326,7 +326,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           let why =
-            match Eio.Process.await proc with
+            match Process_group.await proc with
             | `Exited n -> Printf.sprintf "exit code %d" n
             | `Signaled n -> Printf.sprintf "signal %d" n
           in
@@ -338,7 +338,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         try Acp.initialize acp
         with e when Acp.is_gone e ->
           let why =
-            match Eio.Process.await proc with
+            match Process_group.await proc with
             | `Exited n -> Printf.sprintf "exit code %d" n
             | `Signaled n -> Printf.sprintf "signal %d" n
           in
