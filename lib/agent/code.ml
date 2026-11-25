@@ -7,6 +7,9 @@
 
 type t = {
   git : string list -> (string, string) result;  (** run git: its output *)
+  isolated : string list -> (string, string) result;
+      (** git without the operator's global and system configuration: for
+          the commands on what a sandbox sent (dysr9des) *)
   dir : string;  (** the bare mirror *)
   url : string;
   branch : string;  (** the project's base branch *)
@@ -23,11 +26,37 @@ let locked t f = Eio.Mutex.use_ro t.lock f
 let url t = t.url
 let branch t = t.branch
 let ( let* ) = Result.bind
+(* Which commands run how. With the operator's git environment (their ssh
+   agent, credential helper, configuration): those that talk to the forge
+   (fetch from origin, push) and those on the mirror's own data. Without
+   the operator's global and system configuration ([isolated]): those that
+   read what a sandbox sent, a bundle (verify, list-heads, the fetch from
+   it), which need nothing of theirs. *)
 let git t args = t.git ("-C" :: t.dir :: args)
+let isolated t args = t.isolated ("-C" :: t.dir :: args)
+
+(** A process runner for git, with the environment as it is, or
+    [isolated]: no global or system configuration. *)
+let process_runner ~process_mgr ~isolated args =
+  let out = Buffer.create 64 and err = Buffer.create 64 in
+  let env =
+    if not isolated then None
+    else
+      Some
+        (Array.of_list
+           (("GIT_CONFIG_GLOBAL=/dev/null" :: "GIT_CONFIG_NOSYSTEM=1"
+            :: List.filter
+                 (fun kv -> not (String.starts_with ~prefix:"GIT_CONFIG_GLOBAL=" kv || String.starts_with ~prefix:"GIT_CONFIG_NOSYSTEM=" kv))
+                 (Array.to_list (Unix.environment ())))))
+  in
+  match Eio.Process.run process_mgr ?env ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink err) ("git" :: args) with
+  | () -> Ok (Buffer.contents out)
+  | exception e -> Error (Printexc.to_string e ^ "\n" ^ Buffer.contents err)
 
 (** The mirror in [dir], created if needed, its remote set to [url]. *)
-let mirror ~git ~dir ~url ~branch =
-  let t = { git; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create () } in
+let mirror ?isolated ~git ~dir ~url ~branch () =
+  let isolated = Option.value isolated ~default:git in
+  let t = { git; isolated; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create () } in
   let* () =
     if Sys.file_exists dir then Result.map ignore (git [ "-C"; dir; "remote"; "set-url"; "origin"; url ])
     else
@@ -139,8 +168,8 @@ let seed_review t ~(import : branch:string -> ?start:string -> string -> (unit, 
 let receive t ~ref_ file =
   locked t @@ fun () ->
   let full = "refs/heads/" ^ ref_ in
-  let* _ = Result.map_error (fun e -> "the bundle does not check out: " ^ e) (git t [ "bundle"; "verify"; "--quiet"; file ]) in
-  let* heads = git t [ "bundle"; "list-heads"; file ] in
+  let* _ = Result.map_error (fun e -> "the bundle does not check out: " ^ e) (isolated t [ "bundle"; "verify"; "--quiet"; file ]) in
+  let* heads = isolated t [ "bundle"; "list-heads"; file ] in
   let heads =
     String.split_on_char '\n' heads
     |> List.filter_map (fun l -> match String.split_on_char ' ' (String.trim l) with [ _; r ] -> Some r | _ -> None)
@@ -149,7 +178,12 @@ let receive t ~ref_ file =
     if heads = [ full ] then Ok ()
     else Error (Printf.sprintf "the bundle carries %s, not only %s" (String.concat ", " heads) full)
   in
-  let* _ = Result.map_error (fun e -> "fetching it: " ^ e) (git t [ "fetch"; "--quiet"; file; full ^ ":" ^ full ]) in
+  (* Its objects checked as they come (fetch.fsckObjects): a malformed one
+     never reaches the mirror, nor the forge. *)
+  let* _ =
+    Result.map_error (fun e -> "fetching it: " ^ e)
+      (isolated t [ "-c"; "fetch.fsckObjects=true"; "fetch"; "--quiet"; file; full ^ ":" ^ full ])
+  in
   let* _ = Result.map_error (fun e -> "pushing it: " ^ e) (git t [ "push"; "--quiet"; "origin"; full ^ ":" ^ full ]) in
   let* sha = tip ~branch:ref_ t in
   let* count = git t [ "rev-list"; "--count"; t.branch ^ ".." ^ full ] in

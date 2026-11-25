@@ -83,6 +83,8 @@ type t = {
   model : string option ref;  (** the model sessions should run on now, likewise *)
   sw : Eio.Switch.t;
   git : string list -> (string, string) result;  (** run git with these arguments: its output *)
+  git_isolated : string list -> (string, string) result;
+      (** the same without the operator's configuration (Code: what a sandbox sent) *)
   opening : Session_open.t;  (** opening sessions: the tools' servers (Session_open) *)
   log : string -> unit;
 }
@@ -275,14 +277,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
       model;
       opening;
       sw;
-      git =
-        (fun args ->
-          let out = Buffer.create 64 and err = Buffer.create 64 in
-          match
-            Eio.Process.run process_mgr ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink err) ("git" :: args)
-          with
-          | () -> Ok (Buffer.contents out)
-          | exception e -> Error (Printexc.to_string e ^ "\n" ^ Buffer.contents err));
+      git = Code.process_runner ~process_mgr ~isolated:false;
+      git_isolated = Code.process_runner ~process_mgr ~isolated:true;
       log;
     }
   in
@@ -449,7 +445,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
                 let dir =
                   Filename.concat mirrors (Filename.remove_extension (Filename.basename sb.state_file) ^ ".git")
                 in
-                match Code.mirror ~git:t.git ~dir ~url:r.url ~branch:r.branch with
+                match Code.mirror ~isolated:t.git_isolated ~git:t.git ~dir ~url:r.url ~branch:r.branch () with
                 | Ok c ->
                     code := Some c;
                     !code

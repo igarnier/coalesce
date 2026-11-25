@@ -275,9 +275,17 @@ let request c meth ?body path =
   | exception (Unix.Unix_error _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
   | exception Failure m -> Error ("control plane: " ^ m)
 
+(* The most a sandbox's export may download (dysr9des): a bundle is the
+   agent's to make, as large as its disk; refused past this, before git
+   sees the file. *)
+let max_export_bundle = 256 * 1024 * 1024
+
+exception Too_large
+
 (* A request whose body is the file [upload] (a git bundle), or whose
-   successful answer goes to the file [download]: bundles can be large. *)
-let request_file c meth ?upload ?download path =
+   successful answer goes to the file [download], at most [max_download]
+   bytes (refused past it, the file removed): bundles can be large. *)
+let request_file c meth ?upload ?download ?max_download path =
   let uri = Uri.of_string (c.base ^ path) in
   match
     Eio.Switch.run @@ fun sw ->
@@ -295,11 +303,30 @@ let request_file c meth ?upload ?download path =
     let status = Http.Status.to_int (Http.Response.status resp) in
     match download with
     | Some (fs, file) when status = 200 ->
-        Eio.Path.with_open_out ~create:(`Or_truncate 0o600) Eio.Path.(fs / file) (fun out -> Eio.Flow.copy rbody out);
+        let limit = Option.value max_download ~default:max_int in
+        (* Declared too large: refused before reading any of it. *)
+        (match Option.bind (Http.Header.get (Http.Response.headers resp) "content-length") int_of_string_opt with
+        | Some n when n > limit -> raise Too_large
+        | _ -> ());
+        Eio.Path.with_open_out ~create:(`Or_truncate 0o600) Eio.Path.(fs / file) (fun out ->
+            let buf = Cstruct.create 65536 in
+            let rec copy total =
+              match Eio.Flow.single_read rbody buf with
+              | n ->
+                  if total + n > limit then raise Too_large;
+                  Eio.Flow.write out [ Cstruct.sub buf 0 n ];
+                  copy (total + n)
+              | exception End_of_file -> ()
+            in
+            copy 0);
         (status, "")
     | _ -> (status, Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024))
   with
   | r -> Ok r
+  | exception Too_large ->
+      (match download with Some (_, file) -> (try Sys.remove file with Sys_error _ -> ()) | None -> ());
+      Error
+        (Printf.sprintf "control plane: the file is larger than %d MiB, refused" (Option.value max_download ~default:0 / (1024 * 1024)))
   | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
   | exception (Unix.Unix_error _ as e) -> Error ("control plane: " ^ Printexc.to_string e)
   | exception Failure m -> Error ("control plane: " ^ m)
@@ -627,7 +654,7 @@ let import c ~fs id ~branch ?start bundle =
     [ref_]: [`Tracked] the tracked files' changes only, [`All] untracked
     files too. [Error (reason, message)]: reason "turn_in_progress",
     "not_on_ref", "nothing_to_export", "not_running", … *)
-let export c ~fs id ~ref_ ?base ?(commit_dirty = `No) ?(message = "") file =
+let export ?(max_bytes = max_export_bundle) c ~fs id ~ref_ ?base ?(commit_dirty = `No) ?(message = "") file =
   let q k v = k ^ "=" ^ Uri.pct_encode ~component:`Query_value v in
   let query =
     String.concat "&"
@@ -639,7 +666,8 @@ let export c ~fs id ~ref_ ?base ?(commit_dirty = `No) ?(message = "") file =
       | `Tracked -> [ "commitDirty=tracked"; q "message" message ]
       | `All -> [ "commitDirty=all"; q "message" message ])
   in
-  match request_file c `GET ~download:(fs, file) ("/v1/sandboxes/" ^ enc id ^ "/export?" ^ query) with
+  match request_file c `GET ~download:(fs, file) ~max_download:max_bytes ("/v1/sandboxes/" ^ enc id ^ "/export?" ^ query) with
+  | Error e when String.ends_with ~suffix:", refused" e -> Error ("too_large", e)
   | Error e -> Error ("unreachable", e)
   | Ok (200, _) -> Ok ()
   | Ok (status, text) -> Error (Option.value (reason_of text) ~default:(string_of_int status), error_of status text)

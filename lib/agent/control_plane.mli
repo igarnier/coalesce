@@ -240,9 +240,16 @@ val git_status : control -> string -> (git_state option, string) result
 (** Import a bundle into the sandbox's workspace, on [branch]. *)
 val import : control -> fs:[> Eio.Fs.dir_ty ] Eio.Path.t -> string -> branch:string -> ?start:string -> string -> (unit, string) result
 
-(** Export [ref_] (over [base]) as a bundle into [file]; [Error (reason,
+(** The most an export downloads (256 MiB; SPEC's Bounds table): a bundle
+    is the agent's to make (dysr9des). *)
+val max_export_bundle : int
+
+(** Export [ref_] (over [base]) as a bundle into [file], at most
+    [max_bytes] (default {!max_export_bundle}): past it, refused before
+    git sees it, the file removed, reason ["too_large"]; [Error (reason,
     message)]. *)
 val export :
+  ?max_bytes:int ->
   control ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->
   string ->

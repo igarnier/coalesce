@@ -1651,6 +1651,7 @@ instruction to work on it; questions and answers go through the board
   | A task's links | board | 64, each at most 2 KiB | `Sizes.max_links`, `Sizes.max_link` |
   | A task's dependencies | board | 256 | `Sizes.max_dependencies` |
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
+  | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
   | A request's body | server, before anything is parsed | 16 MiB (an artifact of 10 MiB, sent as raw bytes, with margin): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Http_server.max_body` |
@@ -2009,11 +2010,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      host cannot tell. Their names, from the sandbox's git state read
      just before (`untracked`, at most 20 shown), are listed in the note
      of step 4, or in the "no work to push" note.
-  2. In the mirror, it checks the bundle: `git bundle verify` (its
-     prerequisites are commits the host gave), and its only head must be
-     `refs/heads/coalesce/<task>`.
-  3. It fetches the bundle into the mirror and pushes the branch to the
-     repository, neither forced.
+  2. In the mirror, it checks the bundle: at most 256 MiB, refused past it
+     before git sees it (the download stops there, the file removed;
+     dysr9des); `git bundle verify` (its prerequisites are commits the host
+     gave), and its only head must be `refs/heads/coalesce/<task>`.
+  3. It fetches the bundle into the mirror, its objects checked as they
+     come (`fetch.fsckObjects`: a malformed one is refused), and pushes the
+     branch to the repository, neither forced. The commands on the bundle
+     (verify, list its heads, the fetch from it) run without the
+     operator's global and system git configuration: only those that talk
+     to the repository (fetch from it, push) use the operator's git
+     environment (ssh agent, credential helper). The base branch's tip a
+     sandbox reports, the start of an update's bundle, is used only if it
+     is an object id: otherwise the bundle is complete.
   4. It links `coalesce/<task>@<sha>` from the task (`commit`), sets the
      field `host.export` to that head, and posts a note on how to review it.
   5. With a forge (below), it opens the branch's pull request, or finds

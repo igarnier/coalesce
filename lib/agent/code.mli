@@ -13,10 +13,24 @@
 type t
 
 (** The mirror in [dir], created if needed, its remote set to [url];
-    [git] runs git and gives its output. Bundles are written beside
+    [git] runs git and gives its output, with the operator's environment
+    (the forge's commands, the mirror's own); [isolated] (default [git])
+    runs the commands on what a sandbox sent, without the operator's
+    global and system configuration (dysr9des). Bundles are written beside
     [dir]. *)
 val mirror :
-  git:(string list -> (string, string) result) -> dir:string -> url:string -> branch:string -> (t, string) result
+  ?isolated:(string list -> (string, string) result) ->
+  git:(string list -> (string, string) result) ->
+  dir:string ->
+  url:string ->
+  branch:string ->
+  unit ->
+  (t, string) result
+
+(** A git runner over [process_mgr]: the environment as it is, or
+    [isolated] (no global or system configuration). *)
+val process_runner :
+  process_mgr:[> [> `Generic ] Eio.Process.mgr_ty ] Eio.Resource.t -> isolated:bool -> string list -> (string, string) result
 
 (** The repository's URL. *)
 val url : t -> string

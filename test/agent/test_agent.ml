@@ -2764,7 +2764,7 @@ let test_exporter () =
     else Error (In_channel.with_open_bin out In_channel.input_all)
   in
   let code =
-    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" with
+    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with
     | Ok c -> c
     | Error e -> Alcotest.failf "mirror: %s" e
   in
@@ -3685,7 +3685,7 @@ let test_code_receive_refusals () =
     | exception e -> Error (Printexc.to_string e)
   in
   let module Code = Coalesce_agent.Code in
-  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" with Ok c -> c | Error e -> Alcotest.fail e in
+  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
   let bundle name refs =
     let f = Filename.concat tmp (name ^ ".bundle") in
@@ -3736,7 +3736,7 @@ let test_code_seed_since () =
     | exception e -> Error (Printexc.to_string e)
   in
   let module Code = Coalesce_agent.Code in
-  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" with Ok c -> c | Error e -> Alcotest.fail e in
+  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
   (* What the sandbox is sent: the bundle's heads and prerequisites. *)
   let sent upstream =
@@ -3768,6 +3768,78 @@ let test_code_seed_since () =
   let heads, said = sent [ ("main", first) ] in
   Alcotest.(check bool) "a tip: since it" true (contains heads "requires this ref" || contains heads "requires these");
   Alcotest.(check (list string)) "a tip: nothing said" [] said
+
+(* What a sandbox sends is checked (dysr9des, step 2): an export past its
+   bound is refused before git sees it, declared or streamed, and the file
+   removed; a bundle with a malformed object is refused at receive
+   (fetch.fsckObjects); the commands on it run without the operator's git
+   configuration. *)
+let test_code_sandbox_data () =
+  Eio.Switch.run @@ fun sw ->
+  let env = env () in
+  let tmp = Filename.temp_dir "coalesce-code" "" in
+  let q = Filename.quote in
+  (* The bound, against a server sending 4 KiB, with and without a length. *)
+  let serve body =
+    let socket = Eio.Net.listen ~sw ~backlog:8 ~reuse_addr:true (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    let callback _ _ _ = `Response (body ()) in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        Cohttp_eio.Server.run socket (Cohttp_eio.Server.make_response_action ~callback ()) ~on_error:(fun _ -> ()));
+    CP.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"t"
+  in
+  let big = String.make 4096 'x' in
+  let file = Filename.concat tmp "export.bundle" in
+  let fs = Eio.Stdenv.fs env in
+  List.iter
+    (fun (what, body) ->
+      let control = serve body in
+      (match CP.export ~max_bytes:1024 control ~fs "sb" ~ref_:"coalesce/aaaa0001" file with
+      | Error ("too_large", _) -> ()
+      | Error (r, e) -> Alcotest.failf "%s: %s %s" what r e
+      | Ok () -> Alcotest.failf "%s: accepted" what);
+      Alcotest.(check bool) (what ^ ": file removed") false (Sys.file_exists file);
+      match CP.export ~max_bytes:8192 control ~fs "sb" ~ref_:"coalesce/aaaa0001" file with
+      | Ok () -> Alcotest.(check int) (what ^ ": within: kept whole") 4096 (Unix.stat file).Unix.st_size
+      | Error (r, e) -> Alcotest.failf "%s within: %s %s" what r e)
+    [
+      ("declared", fun () -> Cohttp_eio.Server.respond_string ~status:`OK ~body:big ());
+      ( "streamed",
+        fun () ->
+          Cohttp_eio.Server.respond ~status:`OK
+            ~headers:(Http.Header.of_list [ ("transfer-encoding", "chunked") ])
+            ~body:(Eio.Flow.string_source big) () );
+    ];
+  (* A malformed object: refused at receive. *)
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git init -q -b main %s" (q origin) (q work));
+  sh (Printf.sprintf "cd %s && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m base && git push -q %s main" (q work) (q origin));
+  let process_mgr = Eio.Stdenv.process_mgr env in
+  let module Code = Coalesce_agent.Code in
+  let git = Code.process_runner ~process_mgr ~isolated:false and isolated = Code.process_runner ~process_mgr ~isolated:true in
+  let c = match Code.mirror ~isolated ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  let bad = Filename.concat tmp "bad.bundle" in
+  sh
+    (Printf.sprintf
+       "cd %s && blob=$(git hash-object -w /dev/null) && printf \"100644 a\\0$(echo $blob | xxd -r -p)100644 a\\0$(echo $blob | xxd -r -p)\" > ../tree.bin && tree=$(git hash-object -t tree --literally -w ../tree.bin) && c=$(git -c user.name=t -c user.email=t@t commit-tree -p main -m bad $tree) && git update-ref refs/heads/coalesce/aaaa0001 $c && git bundle create -q %s main..coalesce/aaaa0001"
+       (q work) (q bad));
+  (match Code.receive c ~ref_:"coalesce/aaaa0001" bad with
+  | Ok _ -> Alcotest.fail "a malformed object: accepted"
+  | Error e -> Alcotest.(check bool) ("refused: " ^ e) true (String.length e > 0));
+  Alcotest.(check bool) "not pushed" false
+    (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/aaaa0001 >/dev/null 2>&1" (q origin)) = 0);
+  (* The isolated runner reads no global configuration. *)
+  let global = Filename.concat tmp "gitconfig" in
+  Out_channel.with_open_bin global (fun oc -> output_string oc "[user]\n\tname = from-the-operator\n");
+  let before = Sys.getenv_opt "GIT_CONFIG_GLOBAL" in
+  Unix.putenv "GIT_CONFIG_GLOBAL" global;
+  Fun.protect ~finally:(fun () -> Unix.putenv "GIT_CONFIG_GLOBAL" (Option.value before ~default:"")) @@ fun () ->
+  (* Outside any repository (the test's own directory is in dune's). *)
+  let get r = match r [ "-C"; tmp; "config"; "--get"; "user.name" ] with Ok s -> String.trim s | Error _ -> "" in
+  Alcotest.(check string) "the operator's runner: their configuration" "from-the-operator" (get git);
+  Alcotest.(check string) "isolated: none of it" "" (get isolated)
 
 (* WebSocket's handshake against RFC 6455's own example (§1.3). *)
 let test_websocket_known_answer () =
@@ -4085,7 +4157,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
