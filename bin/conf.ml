@@ -49,13 +49,15 @@ let save c =
      existing file's wider mode is not kept), never left truncated by a
      crash mid-write. *)
   let tmp = Filename.temp_file ~temp_dir:dir "config" ".tmp" in
+  (* Removed on any failure, the rename's included: it holds the token. *)
   match
     Out_channel.with_open_gen [ Open_wronly; Open_binary ] 0o600 tmp (fun oc ->
         Out_channel.output_string oc contents;
         Out_channel.flush oc;
-        Unix.fsync (Unix.descr_of_out_channel oc))
+        Unix.fsync (Unix.descr_of_out_channel oc));
+    Unix.rename tmp p
   with
-  | () -> Unix.rename tmp p
+  | () -> ()
   | exception e ->
       (try Sys.remove tmp with Sys_error _ -> ());
       raise e

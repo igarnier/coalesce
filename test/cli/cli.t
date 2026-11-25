@@ -145,6 +145,16 @@ none left behind), through a link to its target.
   $ COALESCE_CONFIG="$PWD/linked.toml" coalesce login --server $URL --token $(cat alice.token) > /dev/null
   $ test -L linked.toml && grep -c '^server = "http://127.0.0.1' odd.toml
   1
+
+A failed save (here the config's path is a directory that is not empty, so
+the rename fails) leaves no temporary file, which would hold the token.
+
+  $ mkdir -p cfgdir/inside
+  $ COALESCE_CONFIG="$PWD/cfgdir" coalesce login --server $URL --token $(cat alice.token) > /dev/null 2>&1
+  [125]
+  $ ls | grep -c '^config.*tmp$'
+  0
+  [1]
   $ coalesce project ls --json
   [ { "id": "demo", "name": "Demo project", "role": "admin" } ]
 
