@@ -123,6 +123,28 @@ Common options may precede the subcommand.
   [ { "id": "demo", "name": "Demo project", "role": "admin" } ]
   $ run coalesce login --server $URL --token $(cat alice.token) --project demo
   logged in to http://127.0.0.1:PORT as alice; saved to $PWD/config.toml
+
+The config file is TOML that reads back, whatever its values hold
+(xwsxs2c6): here a quote, a backslash, a UTF-8 character and a control
+character, in the server URL's fragment, which requests do not send. It is
+written private (mode 600) and whole (a new file renamed over the old,
+none left behind), through a link to its target.
+
+  $ odd="$URL/#q\"b\\s-é-$(printf '\001')"
+  $ COALESCE_CONFIG="$PWD/odd.toml" coalesce login --server "$odd" --token $(cat alice.token) > /dev/null
+  $ COALESCE_CONFIG="$PWD/odd.toml" coalesce whoami
+  alice (human, server admin) Alice
+  $ grep '^server' odd.toml | norm
+  server = "http://127.0.0.1:PORT/#q\"b\\s-é-\u0001"
+  $ stat -c %a odd.toml
+  600
+  $ ls | grep -c '^config.*tmp$'
+  0
+  [1]
+  $ ln -s odd.toml linked.toml
+  $ COALESCE_CONFIG="$PWD/linked.toml" coalesce login --server $URL --token $(cat alice.token) > /dev/null
+  $ test -L linked.toml && grep -c '^server = "http://127.0.0.1' odd.toml
+  1
   $ coalesce project ls --json
   [ { "id": "demo", "name": "Demo project", "role": "admin" } ]
 

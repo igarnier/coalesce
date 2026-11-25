@@ -3,6 +3,7 @@
  (name main)
  (libraries
   coalesce.core
+  coalesce.format
   coalesce.api
   coalesce.store
   coalesce.server

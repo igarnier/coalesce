@@ -25,21 +25,40 @@ let load_file () =
       | Error e -> failwith (Printf.sprintf "%s: %s" (path ()) e))
 
 let save c =
-  let p = path () in
+  (* A link (a dotfiles manager's) is written through, as before: its
+     target is replaced, not the link. *)
+  let p = match Unix.realpath (path ()) with r -> r | exception Unix.Unix_error _ -> path () in
   let rec mkdir d =
     if not (Sys.file_exists d) then begin
       mkdir (Filename.dirname d);
       Sys.mkdir d 0o700
     end
   in
-  mkdir (Filename.dirname p);
+  let dir = Filename.dirname p in
+  mkdir dir;
+  (* TOML strings (xwsxs2c6): OCaml's %S wrote a non-ASCII byte as \ddd,
+     which TOML cannot read, so the CLI could not read its own file back. *)
   let line k = function
-    | Some v -> Printf.sprintf "%s = %S\n" k v
+    | Some v -> Printf.sprintf "%s = %s\n" k (Coalesce_format.Toml_out.string v)
     | None -> ""
   in
   let contents = line "server" c.server ^ line "token" c.token ^ line "project" c.project in
-  Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o600 p (fun oc ->
-      Out_channel.output_string oc contents)
+  (* It holds the token: written private and whole. A new file of the
+     directory's, created exclusively with mode 600 (temp_file), written and
+     synced, then renamed over the old one: never readable by others (an
+     existing file's wider mode is not kept), never left truncated by a
+     crash mid-write. *)
+  let tmp = Filename.temp_file ~temp_dir:dir "config" ".tmp" in
+  match
+    Out_channel.with_open_gen [ Open_wronly; Open_binary ] 0o600 tmp (fun oc ->
+        Out_channel.output_string oc contents;
+        Out_channel.flush oc;
+        Unix.fsync (Unix.descr_of_out_channel oc))
+  with
+  | () -> Unix.rename tmp p
+  | exception e ->
+      (try Sys.remove tmp with Sys_error _ -> ());
+      raise e
 
 let resolve ~server ~token ~project =
   let file = lazy (load_file ()) in

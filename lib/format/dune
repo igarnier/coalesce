@@ -5,4 +5,4 @@
  (name coalesce_format)
  (public_name coalesce.format)
  (libraries coalesce.core otoml)
- (private_modules front_matter toml_in toml_out))
+ (private_modules front_matter toml_in))

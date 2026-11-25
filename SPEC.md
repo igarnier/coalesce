@@ -1205,6 +1205,7 @@ rename it over the old one.
 ### 10.1 CLI (`coalesce`)
 - There is one binary. `coalesce serve` runs the server; `coalesce admin …` runs local administration directly on the data directory.
 - Every other command talks to a server over HTTP. Configuration comes from flags, or from `COALESCE_SERVER`, `COALESCE_TOKEN` and `COALESCE_PROJECT`, or from a config file.
+- The config file (`COALESCE_CONFIG`, else `$XDG_CONFIG_HOME/coalesce/config.toml`) is TOML with `server`, `token` and `project`. `coalesce login` writes it private and whole: a new file of mode 600, renamed over the old one, through a link to its target.
 - **Never interactive.**
   - The CLI never asks a question.
   - Long text comes from `--description <s>`, `--description-file <path>`, or `-` for stdin.
