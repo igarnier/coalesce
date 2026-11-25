@@ -31,6 +31,18 @@ let set_item k = function
   | Some v -> ( match storage () with Some s -> ( try ignore (Ojs.call s "setItem" [| str k; str v |]) with _ -> ()) | None -> ())
   | None -> ( match storage () with Some s -> ( try ignore (Ojs.call s "removeItem" [| str k |]) with _ -> ()) | None -> ())
 
+(* Whether this page may keep anything in the browser's storage: a write
+   tried and taken back (blocked storage throws, or is missing). *)
+let storage_writable () =
+  match storage () with
+  | None -> false
+  | Some s -> (
+      try
+        ignore (Ojs.call s "setItem" [| str "coalesce.probe"; str "1" |]);
+        ignore (Ojs.call s "removeItem" [| str "coalesce.probe" |]);
+        true
+      with _ -> false)
+
 let token_key = "coalesce.token"
 let project_key = "coalesce.project"
 (* The token this page acts with: read from storage once, at load, then

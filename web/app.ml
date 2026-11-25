@@ -59,6 +59,11 @@ type model = {
   new_project : (string * string * string option) option;  (** the form: id, name, error *)
   me_page : Me.t option;
   origin : string;  (** the server's URL *)
+  token_kept : bool;  (** the browser lets the page keep a token *)
+  token_unkept : bool;
+      (** signed in with a pasted token this browser will not keep (its
+          storage blocked): said, not left to a reload to show
+          (frpf4jfv) *)
   via : Me.via;  (** how the caller signed in *)
   open_counts : (string * int) list;  (** open tasks per project, for the project list *)
   ready : Ready.t remote;
@@ -130,6 +135,7 @@ type msg =
 
 type flags = {
   has_token : bool;  (** a token is stored in the browser *)
+  token_kept : bool;  (** the browser lets the page keep a token (its storage is writable) *)
   last_project : string option;
   hash : string;  (** the URL fragment at startup *)
   origin : string;  (** the page's origin: the server's URL *)
@@ -339,6 +345,8 @@ let init flags =
       new_project = None;
       me_page = None;
       origin = flags.origin;
+      token_kept = flags.token_kept;
+      token_unkept = false;
       via = (if flags.has_token then Me.Token else Me.Session);
       open_counts = [];
       ready = Loading;
@@ -366,7 +374,9 @@ let init flags =
   (m, batch cmds)
 
 let sign_out ?error ?(keep_token = false) (m : model) =
-  let m0, _ = init { has_token = false; last_project = m.last_project; hash = Route.to_hash m.route; origin = m.origin } in
+  let m0, _ =
+    init { has_token = false; token_kept = m.token_kept; last_project = m.last_project; hash = Route.to_hash m.route; origin = m.origin }
+  in
   ( { m0 with auth = signed_out ?error (); pages = m.pages; session = m.session + 1 },
     (if keep_token then [] else [ Effects.Save_token None ])
     @ [ Effects.Set_page_token None ]
@@ -493,7 +503,7 @@ and update_list m = function
   | Token_submit -> (
       match m.auth with
       | No_token { input; _ } when String.trim input <> "" ->
-          ( { m with auth = Checking; via = Me.Token },
+          ( { m with auth = Checking; via = Me.Token; token_unkept = not m.token_kept },
             [
               Effects.Save_token (Some (String.trim input));
               http Api.whoami.request (fun r -> Got_whoami (Api.whoami.answer r));
@@ -870,6 +880,10 @@ let header m (p : V1.Principal.t) =
   Dom.elt "header"
     [
       Common.link ~cls:"brand" "#/" [ Dom.text "coalesce" ];
+      (if m.token_unkept then
+         Dom.txt_span ~a:[ Dom.class_ "warning token-unkept" ]
+           "This browser does not let the page keep your token (its storage is blocked): you will paste it again after a reload."
+       else Dom.text "");
       (match m.projects with
       | Loaded ps ->
           Dom.elt "select"

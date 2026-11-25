@@ -52,6 +52,7 @@ let () =
   let flags =
     {
       App.has_token = Transport.token () <> None;
+      token_kept = Transport.storage_writable ();
       last_project = Transport.get_item Transport.project_key;
       hash = Transport.hash ();
       origin = Transport.origin ();

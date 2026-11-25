@@ -351,8 +351,8 @@ let rec settle h =
       send h (k resp);
       settle h
 
-let start ?(token = Some "tok") ?(hash = "") server =
-  let m, cmd = App.init { has_token = token <> None; last_project = None; hash; origin = "http://coalesce.test" } in
+let start ?(token = Some "tok") ?(hash = "") ?(token_kept = true) server =
+  let m, cmd = App.init { has_token = token <> None; token_kept; last_project = None; hash; origin = "http://coalesce.test" } in
   let h = { model = m; pending = []; log = []; token; session = false; live = None; timers = []; server } in
   perform h cmd;
   h
@@ -1332,6 +1332,25 @@ let test_live_inbox_race () =
   Alcotest.(check (list string)) "both, the late one kept" [ "c1-0"; "c2-0" ]
     (List.map (fun (n : V1.Notification.t) -> n.id) h.model.inbox)
 
+(* A pasted token the browser will not keep (its storage blocked,
+   frpf4jfv): said at sign-in, not left to a reload to show; with storage,
+   nothing said. *)
+let test_token_unkept () =
+  let sign_in ~token_kept =
+    let h = start ~token:None ~token_kept server in
+    settle h;
+    send h (App.Use_token true);
+    send h (App.Token_input "tok");
+    send h App.Token_submit;
+    settle h;
+    h
+  in
+  let h = sign_in ~token_kept:false in
+  Alcotest.(check bool) "signed in" true (match h.model.auth with App.Signed_in _ -> true | _ -> false);
+  Alcotest.(check int) "storage blocked: said" 1 (count (html h) "token-unkept");
+  let h = sign_in ~token_kept:true in
+  Alcotest.(check int) "storage: nothing said" 0 (count (html h) "token-unkept")
+
 let test_live_reconnect () =
   let h = start ~hash:"#/p/demo" (live_server (ref [])) in
   settle h;
@@ -2060,6 +2079,7 @@ let () =
           Alcotest.test_case "a multi-line field, left alone" `Quick test_task_page_multi_line_field;
           Alcotest.test_case "live: a hello naming a new project" `Quick test_live_hello_unknown;
           Alcotest.test_case "live: the inbox's race" `Quick test_live_inbox_race;
+          Alcotest.test_case "a token the browser will not keep" `Quick test_token_unkept;
         ] );
       ( "task page, more",
         [
