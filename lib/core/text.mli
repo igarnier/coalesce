@@ -20,3 +20,8 @@ val normalize_body : string -> string
 
 (** Canonical form of one-line text (titles): trimmed. *)
 val normalize_line : string -> string
+
+(** [s] cut to at most [max] bytes, at a character's start, with [marker]
+    after it when cut (pgp27de4): the one rule for text from outside that
+    must stay bounded (GitHub's errors, its quoted words). *)
+val cut : max:int -> marker:string -> string -> string

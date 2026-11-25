@@ -109,6 +109,10 @@ let changes () =
   (* What the host quotes from GitHub: every line in a blockquote; a code
      span that a backtick in it cannot close. *)
   Alcotest.(check string) "quoted" "> one\n> **two**" (Forge.quoted "one\n**two**");
+  (* A lone \r and a \r\n are line endings to a reader: every line after
+     one quoted too. *)
+  Alcotest.(check string) "a lone CR" "> a\n> # [coalesce] forged" (Forge.quoted "a\r# [coalesce] forged");
+  Alcotest.(check string) "a CRLF" "> a\n> b" (Forge.quoted "a\r\nb");
   Alcotest.(check string) "a code span" "`a b c`" (Forge.code_span "a`\nb c`")
 
 (* What was said on a change: reviews with their line comments, comments,

@@ -99,12 +99,18 @@ let repository_of_url ~host url =
    blockquote, introduced as whose words, never run into the host's own
    sentence; at most 16 KiB (a note holds 64 KiB). *)
 let quoted text =
-  let text =
-    if String.length text <= 16384 then text
-    else
-      let rec start i = if i > 0 && Char.code text.[i] land 0xC0 = 0x80 then start (i - 1) else i in
-      String.sub text 0 (start 16384) ^ "\n… (cut)"
-  in
+  let text = Coalesce_core.Text.cut ~max:16384 ~marker:"\n… (cut)" text in
+  (* Every line ending a reader sees ends a line here: \r\n and a lone \r
+     too (CommonMark's), or a line after one would start unquoted. *)
+  let b = Buffer.create (String.length text) in
+  String.iteri
+    (fun i c ->
+      match c with
+      | '\r' when i + 1 < String.length text && text.[i + 1] = '\n' -> ()
+      | '\r' -> Buffer.add_char b '\n'
+      | c -> Buffer.add_char b c)
+    text;
+  let text = Buffer.contents b in
   String.concat "\n" (List.map (fun l -> "> " ^ l) (String.split_on_char '\n' text))
 
 (* A one-line value from GitHub (a branch, a path) inside the host's

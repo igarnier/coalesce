@@ -50,12 +50,7 @@ let headers ?etag c ~body =
    start, said. *)
 let max_said = 1024
 
-let cut s =
-  let s = String.trim s in
-  if String.length s <= max_said then s
-  else
-    let rec start i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then start (i - 1) else i in
-    String.sub s 0 (start max_said) ^ " … (cut)"
+let cut s = Coalesce_core.Text.cut ~max:max_said ~marker:" … (cut)" (String.trim s)
 
 let message_of text =
   cut @@

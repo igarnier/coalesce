@@ -34,3 +34,9 @@ let normalize_body s =
 
 (** Canonical form of one-line text (titles). *)
 let normalize_line s = String.trim s
+
+let cut ~max ~marker s =
+  if String.length s <= max then s
+  else
+    let rec start i = if i > 0 && Char.code s.[i] land 0xC0 = 0x80 then start (i - 1) else i in
+    String.sub s 0 (start max) ^ marker
