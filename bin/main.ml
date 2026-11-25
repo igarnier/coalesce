@@ -1263,9 +1263,11 @@ let forge_options =
                 match Hashtbl.find_opt clients r with
                 | Some f -> Ok f
                 | None ->
-                    let f = Coalesce_forge.Github.make ~api ~net ~clock ~token r in
-                    Hashtbl.replace clients r f;
-                    Ok f))
+                    match Coalesce_forge.Github.make ~api ~net ~clock ~token r with
+                    | f ->
+                        Hashtbl.replace clients r f;
+                        Ok f
+                    | exception Invalid_argument m -> Error m))
 
 (* What goes into each sandbox: the agent kind, image, credentials, and
    whether open egress is accepted. *)
@@ -1471,7 +1473,7 @@ let agent_cmds =
              (if sandboxes then
                 Some
                   {
-                    control = Coalesce_agent.Control_plane.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ());
+                    control = Coalesce_agent.Control_plane.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ()) ();
                     forge = forge_options ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env);
                     spec = sandbox_spec ~project:p ~relay:true;
                     follow = 120.;
@@ -1518,7 +1520,7 @@ let agent_cmds =
        Eio.Switch.run @@ fun sw ->
        let net = Eio.Stdenv.net env in
        let client = C.make ~sw ~net ~server ~token () in
-       let control = Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token in
+       let control = Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token () in
        Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
          (sandbox_options ~project:p ~relay)
   in
@@ -1600,7 +1602,7 @@ let agent_cmds =
     Eio.Switch.run @@ fun sw ->
     let net = Eio.Stdenv.net env in
     let client = C.make ~sw ~net ~server ~token () in
-    f ~project:p ~client ~control:(Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token)
+    f ~project:p ~client ~control:(Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token ())
   in
   let volumes =
     cmd "volumes"

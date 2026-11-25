@@ -1,0 +1,7 @@
+; A request with a deadline (pgp27de4): one helper for the host's HTTP
+; clients (the coalesce client, the control plane's, GitHub's).
+
+(library
+ (name coalesce_deadline)
+ (public_name coalesce.deadline)
+ (libraries eio eio.unix))

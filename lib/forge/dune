@@ -7,6 +7,7 @@
  (libraries
   eio
   eio.unix
+  coalesce.deadline
   cohttp-eio
   http
   yojson

@@ -1260,7 +1260,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   Eio.Fiber.fork_daemon ~sw (fun () ->
       Cohttp_eio.Server.run socket (Cohttp_eio.Server.make_response_action ~callback ()) ~on_error:(fun _ -> ()));
   let control =
-    CP.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"control-token"
+    CP.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"control-token" ()
   in
   f fake control
 
@@ -1934,7 +1934,7 @@ let test_host_merging () =
   let env = env () in
   Eio.Switch.run @@ fun gsw ->
   Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
-  let forge = Coalesce_forge.Github.make ~api ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed" in
+  let forge = Coalesce_forge.Github.make ~api ~insecure_http_for_tests:true ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed" in
   (* Three tasks of bob's in review, each with its pull request (its round
      marked pushed: no sandbox needed). *)
   let submitted title =
@@ -2161,7 +2161,7 @@ let host_code ~forge ?(reviewers = true) () =
     else
       Some
         (fun ~url ->
-          if url = origin then Ok (Coalesce_forge.Github.make ~api ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed")
+          if url = origin then Ok (Coalesce_forge.Github.make ~api ~insecure_http_for_tests:true ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed")
           else Error "not the project's repository")
   in
   let config =
@@ -3834,7 +3834,7 @@ let test_code_sandbox_data () =
     let callback _ _ _ = `Response (body ()) in
     Eio.Fiber.fork_daemon ~sw (fun () ->
         Cohttp_eio.Server.run socket (Cohttp_eio.Server.make_response_action ~callback ()) ~on_error:(fun _ -> ()));
-    CP.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"t"
+    CP.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"t" ()
   in
   let big = String.make 4096 'x' in
   let file = Filename.concat tmp "export.bundle" in
@@ -3893,6 +3893,47 @@ let test_code_sandbox_data () =
 let test_websocket_known_answer () =
   Alcotest.(check string) "the accept key" "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
     (Coalesce_agent.Websocket.accept_key "dGhlIHNhbXBsZSBub25jZQ==")
+
+(* Every request has a deadline (pgp27de4): against a server that accepts
+   and never answers, the coalesce client, the control plane's and GitHub's
+   each give an error within their deadline instead of blocking for ever.
+   And GitHub's API is https only, the token never in clear. *)
+let test_deadlines () =
+  Eio.Switch.run @@ fun sw ->
+  let env = env () in
+  let clock = clock () in
+  let socket = Eio.Net.listen ~sw ~backlog:8 ~reuse_addr:true (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  (* Accepts, reads, never answers. *)
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let rec loop () =
+        Eio.Net.accept_fork ~sw socket ~on_error:ignore (fun flow _ ->
+            (try ignore (Eio.Flow.read_exact flow (Cstruct.create 1)) with _ -> ());
+            Eio.Fiber.await_cancel ());
+        loop ()
+      in
+      loop ());
+  let base = Printf.sprintf "http://127.0.0.1:%d" port in
+  let within what f =
+    let t0 = Eio.Time.now clock in
+    (match Eio.Time.with_timeout_exn clock 10. f with
+    | Ok _ -> Alcotest.failf "%s: answered" what
+    | Error e -> Alcotest.(check bool) (what ^ ": " ^ e) true (String.length e > 0));
+    Alcotest.(check bool) (what ^ ": within its deadline") true (Eio.Time.now clock -. t0 < 5.)
+  in
+  let c = C.make ~deadline:0.5 ~sw ~net:(Eio.Stdenv.net env) ~server:base ~token:"t" () in
+  within "the coalesce client" (fun () -> Result.map_error (Format.asprintf "%a" C.pp_error) (C.whoami c));
+  let control = CP.control ~deadline:0.5 ~sw ~net:(Eio.Stdenv.net env) ~base ~token:"t" () in
+  within "the control plane" (fun () -> CP.list control ~labels:[]);
+  let gh =
+    Coalesce_forge.Github.make ~api:base ~insecure_http_for_tests:true ~deadline:0.5 ~net:(Eio.Stdenv.net env) ~clock
+      ~token:"gh" "o/r"
+  in
+  within "GitHub" (fun () -> Result.map_error Coalesce_forge.Forge.error_to_string (gh.whoami ()));
+  (* https only, outside the tests. *)
+  match Coalesce_forge.Github.make ~api:base ~net:(Eio.Stdenv.net env) ~clock ~token:"gh" "o/r" with
+  | _ -> Alcotest.fail "an http API accepted"
+  | exception Invalid_argument _ -> ()
 
 (* An agent's own error is never "gone" (rgt4g15b), whatever its code: one
    answering with -32098, the number the client used to mean it, is the
@@ -4229,7 +4270,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

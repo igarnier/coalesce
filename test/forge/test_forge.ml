@@ -20,7 +20,7 @@ let with_client ?token f =
   Eio.Switch.run @@ fun sw ->
   let net = Eio.Stdenv.net env in
   Fake_github.with_github ~sw ~net ~owner:"o" ~repo:"r" @@ fun fake api ->
-  let forge = Github.make ~api ~net ~clock:(Eio.Stdenv.clock env) ~token:(Option.value token ~default:"gh-token") "o/r" in
+  let forge = Github.make ~api ~insecure_http_for_tests:true ~net ~clock:(Eio.Stdenv.clock env) ~token:(Option.value token ~default:"gh-token") "o/r" in
   f fake forge
 
 let ok = function Ok x -> x | Error e -> Alcotest.fail (Forge.error_to_string e)

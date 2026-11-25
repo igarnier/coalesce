@@ -4,4 +4,4 @@
 (library
  (name coalesce_client)
  (public_name coalesce.client)
- (libraries coalesce.core coalesce.api eio cohttp cohttp-eio http uri yojson unix))
+ (libraries coalesce.core coalesce.api coalesce.deadline eio cohttp cohttp-eio http uri yojson unix))

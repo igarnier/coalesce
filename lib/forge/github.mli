@@ -8,8 +8,14 @@ val default_api : string
 
 (** The forge of [repository] ([owner/name]), through [api] (default
     {!default_api}) with [token]. *)
+(** [api] must be https: the token would go in clear otherwise
+    ([Invalid_argument]); [insecure_http_for_tests] allows an http one, for
+    the tests' fake GitHub only. Every request has a deadline
+    ({!Coalesce_deadline.Deadline.request}). *)
 val make :
   ?api:string ->
+  ?insecure_http_for_tests:bool ->
+  ?deadline:float ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t ->
   clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->
   token:string ->

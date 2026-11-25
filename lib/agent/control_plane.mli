@@ -153,7 +153,11 @@ val usable : server:string option -> own_key:(string -> bool) -> record list -> 
 
 type control
 
-val control : sw:Eio.Switch.t -> net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t -> base:string -> token:string -> control
+(** [deadline]: a request's, in seconds (default
+    {!Coalesce_deadline.Deadline.request}); a file's transfer has
+    {!Coalesce_deadline.Deadline.file}. *)
+val control :
+  ?deadline:float -> sw:Eio.Switch.t -> net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t -> base:string -> token:string -> unit -> control
 
 (** Its URL and token (for an attach to a sandbox's relay). *)
 val base : control -> string

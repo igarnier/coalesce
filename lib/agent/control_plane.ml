@@ -242,16 +242,22 @@ end
 
 (* ---------- Control plane client ---------- *)
 
-type control = { http : Cohttp_eio.Client.t; sw : Eio.Switch.t; base : string; token : string }
+type control = {
+  http : Cohttp_eio.Client.t;
+  sw : Eio.Switch.t;
+  base : string;
+  token : string;
+  deadline : float;  (** a request's; a file's transfer has [Deadline.file] *)
+}
 
 let base c = c.base
 let token c = c.token
 
-let control ~sw ~net ~base ~token =
+let control ?(deadline = Coalesce_deadline.Deadline.request) ~sw ~net ~base ~token () =
   let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
   (* https as the forge does it (the system's CA certificates, read at the
      first https connection only). *)
-  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token }
+  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token; deadline }
 
 (* [path] is already encoded. *)
 let request c meth ?body path =
@@ -263,14 +269,18 @@ let request c meth ?body path =
   in
   match
     (* A switch per request, which closes its connection (one on [c.sw]
-       would stay open as long as the host: see Client.raw). *)
+       would stay open as long as the host: see Client.raw); within a
+       deadline (pgp27de4): a control plane that stops answering hangs
+       neither the reconciler's pass nor an attach. *)
+    Coalesce_deadline.Deadline.within c.deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
     let resp, rbody = Cohttp_eio.Client.call c.http ~sw ~headers ?body meth uri in
     let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
     (Http.Status.to_int (Http.Response.status resp), text)
   with
-  | r -> Ok r
+  | Some r -> Ok r
+  | None -> Error (Printf.sprintf "control plane: no answer within %.0f s" c.deadline)
   | exception (Eio.Io _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
   | exception (Unix.Unix_error _ as e) -> Error ("control plane unreachable: " ^ Printexc.to_string e)
   | exception Failure m -> Error ("control plane: " ^ m)
@@ -288,6 +298,9 @@ exception Too_large
 let request_file c meth ?upload ?download ?max_download path =
   let uri = Uri.of_string (c.base ^ path) in
   match
+    (* Within a file's deadline (pgp27de4): an import's upload or an
+       export's download that stalls ends. *)
+    Coalesce_deadline.Deadline.within Coalesce_deadline.Deadline.file @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let headers, body =
       match upload with
@@ -322,7 +335,8 @@ let request_file c meth ?upload ?download ?max_download path =
         (status, "")
     | _ -> (status, Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024))
   with
-  | r -> Ok r
+  | Some r -> Ok r
+  | None -> Error (Printf.sprintf "control plane: the transfer did not end within %.0f s" Coalesce_deadline.Deadline.file)
   | exception Too_large ->
       (match download with Some (_, file) -> (try Sys.remove file with Sys_error _ -> ()) | None -> ());
       Error

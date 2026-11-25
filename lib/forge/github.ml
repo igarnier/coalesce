@@ -18,6 +18,7 @@ type client = {
   api : string;
   token : string;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
+  deadline : float;  (** a request's, in seconds *)
   cache : (string, string * Yojson.Safe.t) Hashtbl.t;
       (** GET path -> its ETag and answer: asked again with If-None-Match,
           a 304 costs no rate limit *)
@@ -53,6 +54,9 @@ let call c meth ?body path =
   let uri = Uri.of_string (c.api ^ path) in
   let cached = if meth = `GET then Hashtbl.find_opt c.cache path else None in
   match
+    (* Within a deadline (pgp27de4): a stalled GitHub blocks neither the
+       forge's loop nor a session's steps after a turn. *)
+    Coalesce_deadline.Deadline.within c.deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let headers = headers ?etag:(Option.map fst cached) c ~body:(body <> None) in
     let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
@@ -60,6 +64,7 @@ let call c meth ?body path =
     let text = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(16 * 1024 * 1024) in
     (resp, text)
   with
+  | None -> Error (Other (Printf.sprintf "GitHub: no answer within %.0f s" c.deadline))
   | exception (Eio.Io _ as e) -> Error (Other ("GitHub unreachable: " ^ Printexc.to_string e))
   | exception (Unix.Unix_error _ as e) -> Error (Other ("GitHub unreachable: " ^ Printexc.to_string e))
   | exception Failure m -> Error (Other ("GitHub: " ^ m))
@@ -68,7 +73,7 @@ let call c meth ?body path =
      never an exception out of the host's loops (84jyqfmf §2.7, §6). *)
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception e -> Error (Other ("GitHub: " ^ Printexc.to_string e))
-  | resp, text -> (
+  | Some (resp, text) -> (
       let status = Http.Status.to_int (Http.Response.status resp) in
       let header k = Http.Header.get (Http.Response.headers resp) k in
       let json () = try Ok (Yojson.Safe.from_string text) with _ -> Error (Other ("GitHub: not JSON: " ^ text)) in
@@ -123,8 +128,12 @@ let enc = Uri.pct_encode ~component:`Path
 
 (** A client for [repository] ("owner/repo") on GitHub, or on GitHub
     Enterprise with its [api] (e.g. https://ghe.example.com/api/v3). *)
-let make ?(api = default_api) ~net ~clock ~token repository =
+let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Coalesce_deadline.Deadline.request) ~net ~clock ~token repository =
   let api = if String.ends_with ~suffix:"/" api then String.sub api 0 (String.length api - 1) else api in
+  (* The token goes over https only (pgp27de4): an http API, which would
+     send it in clear, only for the tests' fake, said so. *)
+  if (not (String.starts_with ~prefix:"https://" api)) && not insecure_http_for_tests then
+    invalid_arg ("GitHub's API must be https (the token would go in clear): " ^ api);
   let https = if String.starts_with ~prefix:"https:" api then Some Https.connect else None in
   let c =
     {
@@ -132,6 +141,7 @@ let make ?(api = default_api) ~net ~clock ~token repository =
       api;
       token;
       clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
+      deadline;
       cache = Hashtbl.create 16;
     }
   in

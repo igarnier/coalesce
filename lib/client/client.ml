@@ -21,10 +21,11 @@ type t = {
   sw : Eio.Switch.t;
   base : Uri.t;  (** e.g. http://127.0.0.1:7777 *)
   token : string option;
+  deadline : float;  (** an ordinary request's, in seconds *)
 }
 
-let make ~sw ~net ~server ?token () =
-  { http = Cohttp_eio.Client.make ~https:None net; sw; base = Uri.of_string server; token }
+let make ?(deadline = Coalesce_deadline.Deadline.request) ~sw ~net ~server ?token () =
+  { http = Cohttp_eio.Client.make ~https:None net; sw; base = Uri.of_string server; token; deadline }
 
 let server t = Uri.to_string t.base
 let token_for_child t = t.token
@@ -55,7 +56,8 @@ let idempotency_header meth =
 
 (** Raw request. [path] segments are joined with '/'; each may itself
     contain '/' (artifact paths). *)
-let raw t meth ?(query = []) ?(headers = []) ?body segments =
+let raw t meth ?deadline ?(query = []) ?(headers = []) ?body segments =
+  let deadline = Option.value deadline ~default:t.deadline in
   let headers = idempotency_header meth @ headers in
   let path = "/" ^ String.concat "/" segments in
   let uri = Uri.with_query' (Uri.with_path t.base path) query in
@@ -70,13 +72,17 @@ let raw t meth ?(query = []) ?(headers = []) ?body segments =
        switch ends, so one on [t.sw] (as long as the client) leaked a
        connection per request in long-running processes (the agent host,
        `coalesce mcp`) until the server ran out of descriptors. *)
+    (* Within a deadline (pgp27de4): a server that stops answering blocks
+       no caller for ever. *)
+    Coalesce_deadline.Deadline.within deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let body = Option.map Cohttp_eio.Body.of_string body in
     let resp, rbody = Cohttp_eio.Client.call t.http ~sw ~headers ?body meth uri in
     let content = Eio.Buf_read.(parse_exn take_all) rbody ~max_size:(256 * 1024 * 1024) in
     (Http.Status.to_int (Http.Response.status resp), Http.Response.headers resp, content)
   with
-  | r -> Ok r
+  | Some r -> Ok r
+  | None -> Error (Transport (Printf.sprintf "no answer within %.0f s" deadline))
   | exception (Eio.Io _ as e) -> Error (Transport (Printexc.to_string e))
   | exception (Unix.Unix_error _ as e) -> Error (Transport (Printexc.to_string e))
   | exception Failure m -> Error (Transport m)
@@ -87,8 +93,8 @@ let api_error status body =
   | Error _ -> Decode (Printf.sprintf "HTTP %d: %s" status (String.trim body))
 
 (** A JSON call under /api/v1 with a decoder for the success body. *)
-let call t meth ?query ?headers ?body segments decode =
-  let* status, _, content = raw t meth ?query ?headers ?body ("api" :: "v1" :: segments) in
+let call t meth ?deadline ?query ?headers ?body segments decode =
+  let* status, _, content = raw t meth ?deadline ?query ?headers ?body ("api" :: "v1" :: segments) in
   if status >= 200 && status < 300 then
     match J.decode decode content with Ok x -> Ok x | Error e -> Error (Decode e)
   else Error (api_error status content)
@@ -382,7 +388,9 @@ let inbox ?project ?wait t =
         Option.map (fun w -> ("wait", string_of_int w)) wait;
       ]
   in
-  call t `GET [ "inbox" ] ~query (J.get_list Notification.of_json)
+  (* A long poll: its own wait, then the deadline's margin. *)
+  let deadline = Option.map (fun w -> float_of_int w +. Coalesce_deadline.Deadline.long_poll_margin) wait in
+  call t `GET [ "inbox" ] ?deadline ~query (J.get_list Notification.of_json)
 
 let ack t which =
   let body =
