@@ -696,6 +696,47 @@ let test_selects_after_refusal () =
   let pr, _ = Principals.update pr (Principals.Profile_set (Error err)) in
   Alcotest.(check int) "principals: a profile refused" 2 pr.refused
 
+(* The Principals tab, a member becoming a viewer or leaving (frpf4jfv):
+   asked who takes the open tasks, offered only those the server accepts
+   (a member or admin of that project, not disabled, not the one
+   leaving); the choice sent as reassign_to; a refusal kept beside it. *)
+let test_principals_leaving () =
+  let dec f s = match J.decode f s with Ok x -> x | Error e -> failwith e in
+  let principal s = dec V1.Principal.of_json s in
+  let me = principal {|{"handle":"ilias","kind":"human","display_name":"Ilias","disabled":false,"server_admin":true}|} in
+  let pr, _ = Principals.init ~me ~origin:"http://x" ~project:None () in
+  let pr, _ =
+    Principals.update pr
+      (Principals.Got_principals
+         (Ok
+            [
+              me;
+              principal {|{"handle":"bob","kind":"human","display_name":"Bob","disabled":false,"server_admin":false}|};
+              principal {|{"handle":"carol","kind":"human","display_name":"Carol","disabled":false,"server_admin":false}|};
+              principal {|{"handle":"dave","kind":"human","display_name":"Dave","disabled":true,"server_admin":false}|};
+              principal {|{"handle":"erin","kind":"human","display_name":"Erin","disabled":false,"server_admin":false}|};
+            ]))
+  in
+  let member h r = dec V1.Member.of_json (Printf.sprintf {|{"handle":"%s","role":"%s"}|} h r) in
+  let pr, _ =
+    Principals.update pr
+      (Principals.Got_members ("demo", Ok [ member "ilias" "admin"; member "bob" "member"; member "carol" "member"; member "dave" "member"; member "erin" "viewer" ]))
+  in
+  let bob = Handle.of_string_exn "bob" in
+  let pr, cmds = Principals.update pr (Principals.Set_membership ("demo", bob, "viewer")) in
+  Alcotest.(check int) "asked first, nothing sent" 0 (List.length cmds);
+  Alcotest.(check (list string)) "offered: members and admins, not disabled, not bob" [ "ilias"; "carol" ]
+    (List.map Handle.to_string (Principals.eligible pr "demo" bob));
+  let pr, _ = Principals.update pr (Principals.Leaving_choose "carol") in
+  let pr, cmds = Principals.update pr Principals.Leaving_confirm in
+  let bodies = List.filter_map (function Api.Http (r, _) -> (match r.Api.body with Api.Json j -> Some (J.to_string j) | _ -> None) | _ -> None) cmds in
+  Alcotest.(check (list string)) "sent with reassign_to" [ {|{"role":"viewer","reassign_to":"carol"}|} ] bodies;
+  let err : Api.error = { status = 400; code = "bad_request"; message = "carol cannot take bob's tasks"; details = [] } in
+  let pr, _ = Principals.update pr (Principals.Membership_done ("demo", Error err)) in
+  Alcotest.(check bool) "refused: the prompt stays, the error beside it" true (pr.leaving <> None && pr.error <> None);
+  let pr, _ = Principals.update pr Principals.Leaving_cancel in
+  Alcotest.(check bool) "cancelled: closed" true (pr.leaving = None)
+
 (* An open edit form, its title edited; someone else changes the title
    meanwhile: said beside Save until the form closes, whatever else the
    page does meanwhile; not overwritten silently. *)
@@ -1882,6 +1923,10 @@ let test_members () =
   h.log <- [];
   send h (App.Principals_msg (Principals.Set_membership ("demo", carol, "remove")));
   settle h;
+  (* Asked first who takes the open tasks (frpf4jfv), then sent. *)
+  Alcotest.(check bool) "removing: asked first" false (List.mem "DELETE /api/v1/projects/demo/members/carol" (log h));
+  send h (App.Principals_msg Principals.Leaving_confirm);
+  settle h;
   Alcotest.(check bool) "removed from its row" true (List.mem "DELETE /api/v1/projects/demo/members/carol" (log h));
   (* Opened directly (a reload): the projects arrive after the tab opened,
      and their memberships are fetched then. *)
@@ -1934,6 +1979,7 @@ let () =
           Alcotest.test_case "a failed refresh, said" `Quick test_task_page_stale;
           Alcotest.test_case "settings: two forms" `Quick test_settings_two_forms;
           Alcotest.test_case "selects after a refusal" `Quick test_selects_after_refusal;
+          Alcotest.test_case "principals: leaving, asked" `Quick test_principals_leaving;
         ] );
       ( "task page, more",
         [
