@@ -237,18 +237,4 @@ let readiness st id =
        else if is Prereq.Pending then Readiness.Blocked
        else Readiness.Ready)
 
-let resolve_prefix st prefix =
-  match Id.of_string prefix with
-  | Ok id when mem st id -> Ok id
-  | _ -> (
-      if not (Id.is_valid_prefix prefix) then Error `Not_found
-      else
-        let matches =
-          Id.Map.fold
-            (fun id _ acc -> if Id.has_prefix ~prefix id then id :: acc else acc)
-            st.tasks []
-        in
-        match matches with
-        | [] -> Error `Not_found
-        | [ id ] -> Ok id
-        | l -> Error (`Ambiguous (List.rev l)))
+let resolve_prefix st prefix = Id.resolve_prefix ~mem:(mem st) (Seq.map fst (Id.Map.to_seq st.tasks)) prefix

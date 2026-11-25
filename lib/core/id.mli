@@ -27,3 +27,10 @@ val pp : Format.formatter -> t -> unit
 
 module Set : Set.S with type elt = t
 module Map : Map.S with type key = t
+
+(** The one task among [ids] that [prefix] names (xmtg3j0s: one resolution
+    for the server, the CLI's and the web's): an id among them ([mem]), or
+    a prefix of exactly one of them. [`Ambiguous]: the ids it prefixes, in
+    [ids]' order. *)
+val resolve_prefix :
+  mem:(t -> bool) -> t Seq.t -> string -> (t, [ `Not_found | `Ambiguous of t list ]) result

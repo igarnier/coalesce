@@ -368,6 +368,10 @@ let conflicts ~base ~fresh (f : form) =
       c "reviewers" base.reviewers fresh.reviewers f.reviewers;
     ]
 
+(* A task of the project named by its id or a prefix (Id.resolve_prefix,
+   the server's and the CLI's resolution). *)
+let resolve ids s = Id.resolve_prefix ~mem:(fun id -> Id.Set.mem id ids) (Id.Set.to_seq ids) s
+
 let update m = function
   | Loaded (Ok c) ->
       let c = merge_context m.ctx c in
@@ -503,11 +507,11 @@ let update m = function
           let target =
             if s = "" then Ok None
             else
-              match Id.Set.elements (Id.Set.filter (fun id -> String.starts_with ~prefix:s (Id.to_string id)) m.project_ids) with
-              | [ p ] when Id.equal p m.id -> Error "A task cannot be its own parent."
-              | [ p ] -> Ok (Some p)
-              | [] -> Error ("No task of this project starts with " ^ s ^ ".")
-              | _ -> Error ("Several tasks start with " ^ s ^ ": type more of the id.")
+              match resolve m.project_ids s with
+              | Ok p when Id.equal p m.id -> Error "A task cannot be its own parent."
+              | Ok p -> Ok (Some p)
+              | Error `Not_found -> Error ("No task of this project starts with " ^ s ^ ".")
+              | Error (`Ambiguous _) -> Error ("Several tasks start with " ^ s ^ ": type more of the id.")
           in
           match target with
           | Error e -> ({ m with error = Some e }, [])
@@ -552,19 +556,18 @@ let update m = function
   | Add_prereq -> (
       (* An id, or a prefix of exactly one of the project's tasks. *)
       let s = String.lowercase_ascii (String.trim m.prereq_input) in
-      let matches = Id.Set.filter (fun id -> String.starts_with ~prefix:s (Id.to_string id)) m.project_ids in
-      match Id.Set.elements matches with
+      match resolve m.project_ids s with
       | _ when s = "" -> (m, [])
-      | [ p ] when Id.equal p m.id -> ({ m with error = Some "A task cannot wait for itself." }, [])
-      | [ p ] ->
+      | Ok p when Id.equal p m.id -> ({ m with error = Some "A task cannot wait for itself." }, [])
+      | Ok p ->
           let m, cmds =
             write m
               ( "add the prerequisite",
                 Api.request Api.PUT [ "projects"; m.project; "tasks"; Id.to_string m.id; "deps"; Id.to_string p ] )
           in
           ({ m with prereq_input = "" }, cmds)
-      | [] -> ({ m with error = Some ("No task of this project starts with " ^ s ^ ".") }, [])
-      | _ -> ({ m with error = Some ("Several tasks start with " ^ s ^ ": type more of the id.") }, []))
+      | Error `Not_found -> ({ m with error = Some ("No task of this project starts with " ^ s ^ ".") }, [])
+      | Error (`Ambiguous _) -> ({ m with error = Some ("Several tasks start with " ^ s ^ ": type more of the id.") }, []))
   | Remove_prereq _ when m.busy -> (m, [])
   | Remove_prereq p ->
       write m

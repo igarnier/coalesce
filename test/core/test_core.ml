@@ -59,6 +59,25 @@ let assert_valid st =
 
 (* ---------- Scalars ---------- *)
 
+(* The one prefix resolution (xmtg3j0s): an id among them, a prefix of one,
+   of several, of none; not a prefix at all. *)
+let test_resolve_prefix () =
+  let ids = List.map (fun s -> Result.get_ok (Id.of_string s)) [ "abcd2345"; "abce6789"; "zzzz2345" ] in
+  let resolve = Id.resolve_prefix ~mem:(fun i -> List.exists (Id.equal i) ids) (List.to_seq ids) in
+  let show = function
+    | Ok i -> "ok " ^ Id.to_string i
+    | Error `Not_found -> "not found"
+    | Error (`Ambiguous l) -> "ambiguous " ^ String.concat "," (List.map Id.to_string l)
+  in
+  let check what input expected = Alcotest.(check string) what expected (show (resolve input)) in
+  check "an id" "abcd2345" "ok abcd2345";
+  check "a prefix of one" "z" "ok zzzz2345";
+  check "a prefix of several, in order" "abc" "ambiguous abcd2345,abce6789";
+  check "a prefix of none" "q" "not found";
+  check "not a prefix (a character no id has)" "ab!" "not found";
+  check "empty" "" "not found";
+  check "an id not among them" "qqqq2345" "not found"
+
 let test_ids () =
   Alcotest.(check bool) "valid" true (Result.is_ok (Id.of_string "k3m9x2qa"));
   Alcotest.(check bool) "too short" true (Result.is_error (Id.of_string "k3m9x2q"));
@@ -1212,7 +1231,7 @@ let () =
   Alcotest.run "coalesce.core"
     [
       ( "scalars",
-        [ Alcotest.test_case "ids" `Quick test_ids; Alcotest.test_case "handles" `Quick test_handles;
+        [ Alcotest.test_case "ids" `Quick test_ids; Alcotest.test_case "id prefixes" `Quick test_resolve_prefix; Alcotest.test_case "handles" `Quick test_handles;
           Alcotest.test_case "timestamps" `Quick test_timestamps ] );
       ( "derived",
         [ Alcotest.test_case "effective status" `Quick test_eff;

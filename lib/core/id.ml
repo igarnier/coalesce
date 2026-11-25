@@ -32,3 +32,14 @@ let pp = Format.pp_print_string
 
 module Set = Set.Make (String)
 module Map = Map.Make (String)
+
+let resolve_prefix ~mem ids prefix =
+  match of_string prefix with
+  | Ok id when mem id -> Ok id
+  | _ -> (
+      if not (is_valid_prefix prefix) then Error `Not_found
+      else
+        match List.of_seq (Seq.filter (has_prefix ~prefix) ids) with
+        | [] -> Error `Not_found
+        | [ id ] -> Ok id
+        | l -> Error (`Ambiguous l))
