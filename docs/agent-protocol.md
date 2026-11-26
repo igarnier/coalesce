@@ -91,7 +91,9 @@ made again for others' work beside it), start from that:
 `git switch -c coalesce/<id> upstream/coalesce/<id>`. Before
 working on a subtask, create its branch from the base branch
 (`git switch -c coalesce/<id> upstream/<base>`), or from the branch of a
-task it depends on. Commit your work on the task's branch, then use
+task it depends on: `upstream/coalesce/<dep>` when that task's work was
+pushed (`git switch -c coalesce/<id> upstream/coalesce/<dep>`); if there
+is no such ref, it was not pushed. Commit your work on the task's branch, then use
 `complete` (for a subtask, with its id) when the acceptance criteria hold.
 The host then exports that branch, checks it and pushes it for review.
 Changes to tracked files left uncommitted on the checked-out branch are

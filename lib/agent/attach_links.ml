@@ -204,22 +204,59 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                     Code.seed_branch c ~upstream ~import ~branch:start ~start:(start :> string))
                   else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(start :> string) ~import
             in
-            let has_up b = List.mem_assoc b (Option.value upstream ~default:[]) in
+            (* Every branch the seed owes the sandbox beside its checkout
+               (twfe5hap, esvbg7a3): a member's pushed work, and the pushed
+               branch of a task a member depends on (the instructions say
+               to start a subtask from it). Under upstream/, which is the
+               host's to move: imported when missing, and brought to the
+               mirror's head when it differs (pushed again since: reopened,
+               fixed), so that an upstream/coalesce/<t> absent means "not
+               pushed", never "not brought in yet". Never when the sandbox
+               has a local branch of that name, or has it checked out: the
+               sandbox is then its source. By the sandbox's own refs, so a
+               failed import is tried again at the next attach; and any
+               failure holds the link (member_failed), for a dep as for a
+               member: an agent finding no ref would take it for "not
+               pushed" and start from elsewhere. *)
+            let up_head b = List.assoc_opt b (Option.value upstream ~default:[]) in
             let has_local b = match state with Some g -> List.mem_assoc b g.branches | None -> false in
+            let bring_in what (b : Code.Task_branch.t) =
+              let name = (b :> string) in
+              if Some b = start || has_local name then Ok ()
+              else
+                let* pushed = Result.map_error (fun e -> name ^ ": " ^ e) (Code.has_branch c b) in
+                if not pushed then Ok ()
+                else
+                  let* tip = Result.map_error (fun e -> name ^ ": " ^ e) (Code.tip ~branch:b c) in
+                  match up_head name with
+                  | Some h when h = tip -> Ok ()
+                  | had ->
+                      let* () = Result.map_error (fun e -> name ^ ": " ^ e) (Code.import_branch c ~import ~branch:b) in
+                      ctx.log
+                        (Printf.sprintf "%s: %s, %s, %s its sandbox" (Id.to_string root) name what
+                           (if had = None then "in" else "brought up to date in"));
+                      Ok ()
+            in
+            (* The members' prerequisites, not themselves members (those are
+               brought in as members), whatever their owner and status: a
+               member with an open prerequisite is not ready, so no session
+               starts from it yet, and by the time one does, the ref has
+               been brought up to date (above). *)
+            let member_ids = Id.Set.of_list (root :: List.map fst members) in
+            let deps =
+              List.fold_left
+                (fun acc (m : Task_view.t) -> Id.Set.union acc m.task.depends_on)
+                Id.Set.empty (Workstreams.members idx root)
+              |> fun s -> Id.Set.diff s member_ids |> Id.Set.elements
+            in
             let* () =
               List.fold_left
-                (fun acc (_, (b : Code.Task_branch.t)) ->
+                (fun acc b ->
                   let* () = acc in
-                  let name = (b :> string) in
-                  if Some b = start || has_up name || has_local name then Ok ()
-                  else
-                    let* pushed = Result.map_error (fun e -> name ^ ": " ^ e) (Code.has_branch c b) in
-                    if not pushed then Ok ()
-                    else
-                      let* () = Result.map_error (fun e -> name ^ ": " ^ e) (Code.import_branch c ~import ~branch:b) in
-                      ctx.log (Printf.sprintf "%s: %s, its pushed work, in its sandbox" (Id.to_string root) name);
-                      Ok ())
-                (Ok ()) members
+                  b ())
+                (Ok ())
+                (List.map (fun (_, b) () -> bring_in "its pushed work" b) members
+                @ List.map (fun d () -> bring_in "a prerequisite's pushed work" (Code.Task_branch.of_task d)) deps)
               |> Result.map_error (fun e -> member_failed := true; e)
             in
             Ok made)
@@ -320,7 +357,7 @@ let attach t ((kind, task) : slot) =
                   Attach.close a;
                   raise e
               | false ->
-                  ctx.log (Printf.sprintf "%s: not handed out: a member's pushed work is not in its sandbox yet" (Id.to_string task));
+                  ctx.log (Printf.sprintf "%s: not handed out: a branch owed to its sandbox (a member's or a prerequisite's pushed work) is not in it yet" (Id.to_string task));
                   Attach.close a;
                   None
               | true ->

@@ -3224,6 +3224,99 @@ let test_earlier_work () =
   | Some (_, m) -> Alcotest.(check bool) ("a merge commit: merged: " ^ m) true (contains m "was merged into main;" && not (contains m "pull request #"))
   | None -> Alcotest.fail "a merge commit: nothing said"
 
+(* The branches a workstream's sandbox is owed beside its checkout
+   (esvbg7a3): a member's pushed work, by the members' rule, and the
+   pushed branch of a task a member depends on, another's; an import
+   refused holds the link until it is in; a prerequisite pushed again is
+   brought up to date at the next attach; one the sandbox has a branch of
+   itself is left alone. *)
+let test_host_prerequisite () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  (* A branch pushed to origin, one commit on main. *)
+  let push branch msg =
+    sh (Printf.sprintf "%s checkout -q main && (%s checkout -q %s 2>/dev/null || %s checkout -q -b %s) && %s commit -q --allow-empty -m %s && git -C %s push -q origin %s"
+          git_c git_c branch git_c branch git_c (q msg) (q work) branch);
+    out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch)
+  in
+  (* d: ilias's, done, pushed. r, bob's, with m (open, pushed before, as
+     by an earlier owner) and t, which depends on d and on m. *)
+  let d = create admin "d" in
+  let bd = "coalesce/" ^ Id.to_string d in
+  let head1 = push bd "Dep one" in
+  ignore (ok (C.claim admin "demo" d ~steal:false));
+  ignore (ok (C.complete admin "demo" d ~force:false ()));
+  let r = create admin ~owner:bob "r" in
+  let m = create admin ~owner:bob ~parent:r "m" in
+  let bm = "coalesce/" ^ Id.to_string m in
+  let mhead = push bm "Member's work" in
+  ignore (create admin ~owner:bob ~parent:r ~deps:[ d; m ] "t");
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _lines, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config n =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp (Printf.sprintf "host-state-%d.json" n); follow = 1. }; repo = None }
+  in
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string r) in
+  let up b = out (Printf.sprintf "git -C %s rev-parse refs/remotes/upstream/%s" (q dir) b) in
+  let has_up b = Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/remotes/upstream/%s >/dev/null 2>&1" (q dir) b) = 0 in
+  Eio.Switch.run @@ fun sw ->
+  (* 1. A new sandbox; the prerequisite's import refused once: the link
+     held (tried again in place), then handed out with it there. *)
+  fake.refuse_import <- [ bd ];
+  let m0 = Watchdog.mark () in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c (config 1) stop;
+  eventually "a session prompted" (fun () -> has "prompt ");
+  Alcotest.(check bool) "refused once" true (fake.refuse_import = [] && Watchdog.said_since m0 "control plane: 500 refused by the test");
+  Alcotest.(check bool) "the prerequisite there" true (has_up bd);
+  Alcotest.(check string) "at its pushed head" head1 (up bd);
+  Alcotest.(check string) "the member's too" mhead (up bm);
+  Alcotest.(check bool) "the member's by the members' rule" true (Watchdog.said_since m0 (bm ^ ", its pushed work, in its sandbox"));
+  Alcotest.(check bool) "not as a prerequisite" false (Watchdog.said_since m0 (bm ^ ", a prerequisite's"));
+  Alcotest.(check bool) "the prerequisite's, said" true (Watchdog.said_since m0 (bd ^ ", a prerequisite's pushed work, in its sandbox"));
+  (* 2. The prerequisite pushed again: the next attach brings it up to
+     date. m's question set the sandbox aside (it waits on ilias); the
+     answer brings it back, and attaches again. *)
+  eventually "set aside for m's question" (fun () -> field admin r = Some "suspended");
+  let head2 = push bd "Dep two" in
+  let m1 = Watchdog.mark () in
+  answer admin m "Go on.";
+  eventually "brought up to date" (fun () -> has_up bd && up bd = head2);
+  Alcotest.(check bool) "said" true (Watchdog.said_since m1 (bd ^ ", a prerequisite's pushed work, brought up to date in its sandbox"));
+  (* m's permission allowed: m done, t's turn; its question sets the
+     sandbox aside again. *)
+  eventually "the permission question" (fun () ->
+      List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task m))));
+  ignore (ok (C.post admin "demo" (Entry.Task m) Message "Allow once"));
+  let t = (List.find (fun (v : V1.Task_view.t) -> v.task.title = "t") (ok (C.tasks admin "demo" C.no_filter))).task.id in
+  eventually "t's question" (fun () -> match C.task admin "demo" t with Ok v -> v.task.waiting <> None | Error _ -> false);
+  eventually "set aside for t's question" (fun () -> field admin r = Some "suspended");
+  (* 3. A branch of that name in the sandbox itself: its source, left
+     alone at the next attach. *)
+  sh (Printf.sprintf "git -C %s branch %s refs/remotes/upstream/%s" (q dir) bd bd);
+  ignore (push bd "Dep three");
+  let m2 = Watchdog.mark () in
+  answer admin t "Go on.";
+  eventually "attached again" (fun () -> Watchdog.said_since m2 "attached to sandbox");
+  eventually "a session again" (fun () -> Watchdog.said_since m2 "session");
+  Alcotest.(check string) "left at its head" head2 (up bd);
+  Alcotest.(check bool) "nothing said of it" false (Watchdog.said_since m2 (bd ^ ", a prerequisite's"));
+  Eio.Promise.resolve stopper ();
+  released admin bob
+
 (* A pinned task moved under another root, in a host (twfe5hap, rows 1,
    3 and 8): its session keeps its old root's sandbox, its work is
    exported from there; a child created under it is pinned there too; and
@@ -3289,7 +3382,7 @@ let test_host_pinned_move () =
   let m = Watchdog.mark () in
   ignore (ok (C.reopen admin "demo" t ~reason:"one more coat"));
   eventually "refused four times" (fun () -> fake.refuse_import = [] && Watchdog.said_since m "control plane: 500 refused by the test");
-  eventually "given up" (fun () -> Watchdog.said_since m "not handed out: a member's pushed work is not in its sandbox yet");
+  eventually "given up" (fun () -> Watchdog.said_since m "not handed out: a branch owed to its sandbox (a member's or a prerequisite's pushed work) is not in it yet");
   Alcotest.(check (option string)) "t's pin kept out of done" (Some (Id.to_string r1)) (pin_of t);
   eventually "a fresh sandbox of r1's for it" (fun () -> List.mem ("demo/" ^ Id.to_string r1) (keys fake) && Sys.file_exists dir);
   Alcotest.(check bool) "still none of its own" false (List.mem ("PUT demo/" ^ Id.to_string t) fake.calls);
@@ -6480,7 +6573,7 @@ let () =
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
-          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move;
+          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
