@@ -2077,9 +2077,15 @@ in sandboxes*), and then this command is not needed.
     sandbox is then only deleted (volumes kept), never used, with one
     note on its task (a turn in progress lost), and made again from the
     current settings once the refusal lifts. A deletion that fails leaves
-    it as it is, tried again at the next pass. A sandbox not
-    ours by its label is left alone. `coalesce agent sandboxes` does not
-    act on it (recreating is the host's alone).
+    it as it is, tried again at the next pass. Another server's
+    sandbox is not seen at all. An *adoptable* one (no server label,
+    made before it, under one of our keys: *Whose sandboxes* below) is
+    the exception: never stopped, recreated or removed by the
+    reconciler, it is still resumed when wanted and used (attached to,
+    worked in) whatever its egress, `--no-open-egress` included. Its way
+    out is `coalesce agent reset TASK`, which destroys it with its
+    volumes (after its work is pushed); not using it is y23mgevm. `coalesce agent sandboxes` does not
+    act on an egress not accepted (recreating is the host's alone).
   - With `--allow-open-egress`, nothing is required.
 - **State on the task:** field `host.sandbox` = `running`, `suspended`,
   `refused`, `conflict`, `failed` or `unreadable`, unset once the sandbox
