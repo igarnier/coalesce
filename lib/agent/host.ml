@@ -138,7 +138,35 @@ let rec forever log what f =
 let handle_guarded t (n : Notification.t) =
   Notify.guarded t.notify ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) n
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+(* One state file (and mirror) per server, principal and project, in
+   [dir] (6wfv0g6f: by handle, so that a new token of the same principal
+   keeps its turns in flight and its mirror). [who]: the principal's
+   handle; before 6wfv0g6f, its token. *)
+let state_file_name ~dir ~server ~who ~project =
+  Filename.concat dir (Printf.sprintf "coalesce/host-%s-%s.json" (Digest.to_hex (Digest.string (server ^ "\n" ^ who))) project)
+
+(* The state file and the project's mirror beside it, named as before
+   6wfv0g6f (after the token): renamed once to the new name (after the
+   principal), with the lease held, so that no other host of the principal
+   uses either meanwhile. Found only under the token this host runs with: a
+   token changed at the same upgrade leaves the old ones where they are
+   (turns in flight forgotten, the mirror cloned again), as before. *)
+let migrate_state ~log ~legacy (sb : sandboxes) =
+  let mirror f = Filename.concat (Filename.concat (Filename.dirname f) "mirrors") (Filename.remove_extension (Filename.basename f) ^ ".git") in
+  if legacy <> sb.state_file && Sys.file_exists legacy && not (Sys.file_exists sb.state_file) then begin
+    (try
+       Sys.rename legacy sb.state_file;
+       log (Printf.sprintf "state file renamed after the principal: %s -> %s" legacy sb.state_file)
+     with Sys_error e -> log ("renaming the state file: " ^ e));
+    let om = mirror legacy and nm = mirror sb.state_file in
+    if Sys.file_exists om && not (Sys.file_exists nm) then
+      try
+        Sys.rename om nm;
+        log (Printf.sprintf "mirror renamed after the principal: %s -> %s" om nm)
+      with Sys_error e -> log ("renaming the mirror: " ^ e)
+  end
+
+let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
      taken before anything else, renewed every third of its lifetime, and
@@ -193,6 +221,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
         renew ()
       in
       renew ());
+  (* The lease held: the state file and the mirror are this host's. *)
+  (match (config.sandboxes, legacy_state_file) with Some sb, Some legacy -> migrate_state ~log ~legacy sb | _ -> ());
   let sessions = Sessions.create ~log in
   let on_update ~conn ~session = function
     | Acp.Message_chunk s -> (

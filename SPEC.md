@@ -2047,7 +2047,14 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   but the new host does not know it, since ACP cannot tell. So the host
   keeps a state file (in `$XDG_STATE_HOME/coalesce/`, one per server,
   principal and project) holding, for each task, the relay's channel, the
-  session, and the id of the `session/prompt` in flight.
+  session, and the id of the `session/prompt` in flight. It is named after
+  the principal's handle, not its token, so a new token keeps it, with the
+  project's mirror beside it (6wfv0g6f). The host reads it only once it
+  holds the principal's lease, so two hosts of one principal never share
+  it at once. The name it had before (after the token) is renamed once, if
+  the host runs with that same token; a token changed at the same upgrade
+  leaves the old file and mirror where they are (turns in flight
+  forgotten, the mirror cloned again).
   - On the next run, a task whose agent is reached on the same channel
     still holds its session: it is registered as it is, without
     `session/load` or a new session.

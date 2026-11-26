@@ -442,7 +442,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?profile_interval ?stale_timeout ?push_wait ~sw ~client config stop =
+let run_host ?profile_interval ?stale_timeout ?push_wait ?legacy_state_file ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -452,7 +452,7 @@ let run_host ?profile_interval ?stale_timeout ?push_wait ~sw ~client config stop
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ?legacy_state_file ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -2046,6 +2046,42 @@ let test_suspend_fallback () =
    agent; ilias's reply brings the sandbox back, and a new session there
    gets it; a permission asked mid-turn does not suspend it; the task done,
    the sandbox goes once the session closes. *)
+(* The host's state file and mirror, named after the principal, not its
+   token (6wfv0g6f): one name per server, principal and project; the name
+   from before renamed once, its mirror with it, after the lease; a second
+   start, or a new file already there, changes nothing. *)
+let test_state_file_name () =
+  let module H = Coalesce_agent.Host in
+  let name who = H.state_file_name ~dir:"/s" ~server:"http://x" ~who ~project:"demo" in
+  Alcotest.(check bool) "per principal" true (name "bob" <> name "rev");
+  Alcotest.(check bool) "per project" true (name "bob" <> H.state_file_name ~dir:"/s" ~server:"http://x" ~who:"bob" ~project:"other");
+  Alcotest.(check bool) "per server" true (name "bob" <> H.state_file_name ~dir:"/s" ~server:"http://y" ~who:"bob" ~project:"demo");
+  with_server @@ fun ~tmp ~admin:_ ~bob:bob_c ->
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _ control ->
+  let dir = Filename.concat tmp "state" in
+  let legacy = H.state_file_name ~dir ~server:"http://x" ~who:"bob-token" ~project:"demo" in
+  let fresh = H.state_file_name ~dir ~server:"http://x" ~who:"bob" ~project:"demo" in
+  let mirror f = Filename.concat (Filename.concat (Filename.dirname f) "mirrors") (Filename.remove_extension (Filename.basename f) ^ ".git") in
+  ignore (Sys.command (Printf.sprintf "mkdir -p %s" (Filename.quote (mirror legacy))));
+  Out_channel.with_open_bin legacy (fun oc -> output_string oc "{}");
+  let sb : Coalesce_agent.Host.sandboxes = { control; forge = None; spec = sandbox_config; state_file = fresh; follow = 60. } in
+  let config = { base with sandboxes = Some sb; repo = None } in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~legacy_state_file:legacy ~sw ~client:bob_c config stop;
+  eventually "renamed, after the lease" (fun () -> Sys.file_exists fresh && not (Sys.file_exists legacy));
+  Alcotest.(check bool) "its mirror with it" true (Sys.file_exists (mirror fresh) && not (Sys.file_exists (mirror legacy)));
+  Eio.Promise.resolve stopper ();
+  (* Again: nothing (the old name is gone); and a new one already there
+     leaves an old one as it is. *)
+  let said = ref [] in
+  H.migrate_state ~log:(fun m -> said := m :: !said) ~legacy sb;
+  Out_channel.with_open_bin legacy (fun oc -> output_string oc "{}");
+  H.migrate_state ~log:(fun m -> said := m :: !said) ~legacy sb;
+  Alcotest.(check bool) "the new one kept, the old one left" true (Sys.file_exists fresh && Sys.file_exists legacy);
+  Alcotest.(check (list string)) "nothing said" [] !said
+
 let test_host_sandboxes () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, _, has = fake_host ~tmp () in
@@ -5549,6 +5585,7 @@ let () =
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
+          Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
           Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;

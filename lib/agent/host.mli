@@ -66,9 +66,21 @@ exception Agent_exited of string
     review waits for its round's push before the host says so (default 30
     minutes, e576j2md). [git_ceiling]: the longest a git command of the
     mirror may run (default an hour, 28c7mr40). *)
+(** The state file's name in [dir] for a server, a principal ([who], its
+    handle; before 6wfv0g6f, its token) and a project. *)
+val state_file_name : dir:string -> server:string -> who:string -> project:string -> string
+
+(** Rename the state file named as before ([legacy]) and its mirror to
+    [sb]'s, once: only when the new one is absent. *)
+val migrate_state : log:(string -> unit) -> legacy:string -> sandboxes -> unit
+
+(** [legacy_state_file]: the state file's name before 6wfv0g6f (after the
+    token, not the principal): renamed once to [state_file], with its
+    mirror, after the lease is taken, if the new one is absent. *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
+  ?legacy_state_file:string ->
   ?profile_interval:float ->
   ?stale_timeout:float ->
   ?push_wait:float ->
