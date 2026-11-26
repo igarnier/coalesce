@@ -1,8 +1,10 @@
 (** An attach's epoch (SPEC §10.4, Attach): higher than any earlier
     attach's to the same agent, so that the relay takes it over and
     numbers our frames from 1 again, while a lower one is refused. Only a
-    generator makes one, each higher than the one before: no caller can
-    pass an earlier epoch again. *)
+    generator makes one, each higher than the one before of the same
+    generator: no caller can pass an earlier epoch of it again. A host's
+    run has one generator, for all its attaches (another generator, as
+    tests make, may give a lower epoch). *)
 
 type t
 

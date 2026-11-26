@@ -74,7 +74,13 @@ type t = {
   mutable greeted : bool;  (** A hello came on this attach. *)
   mutable seen : int;
       (** The highest seq this attach delivered: a frame at or below it,
-          sent again on a reconnect, is not delivered twice. *)
+          sent again on a reconnect, is not delivered twice. This relies
+          on the relay sending each connection's frames in ascending seq
+          order, its replay (the agent's unanswered requests merged with
+          what follows [after]) before anything new: abscind's does
+          (agent/libs/relay/relay.ml, Relay.attach: the replay sorted by
+          seq, each once; relay.mli's [attach]). A request sent after a
+          higher seq would be dropped as seen. *)
   mutable host_seq : int;  (** Within this attach's epoch. *)
   unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello confirms them. *)
   mutable unconfirmed_bytes : int;  (** of the frames in [unconfirmed] *)
@@ -118,7 +124,11 @@ let release_state t = if t.state.taken = Some t.ticket then t.state.taken <- Non
    reach the agent later; an answer to one of the agent's requests among
    them is given again by the next link, since the relay sends the
    agent's unanswered requests again on every attach. The next attach's
-   epoch is higher, so their seqs leave no gap in its numbering. *)
+   epoch is higher, so their seqs leave no gap in its numbering. The
+   agent's messages this attach received and acknowledged but its reader
+   had not taken are dropped too: they are behind [after] for the next
+   attach, which is right for the answers and updates of the closed link,
+   and the agent's unanswered requests among them come again anyway. *)
 let finish t e =
   if not (Eio.Promise.is_resolved (fst t.ending)) then (
     Eio.Promise.resolve (snd t.ending) e;
