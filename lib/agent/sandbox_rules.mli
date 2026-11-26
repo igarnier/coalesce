@@ -53,11 +53,28 @@ val answering : review_runs:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t 
 (** What stops or destroys a sandbox takes it as this server's
     ({!Owned}): another server's, or one made before the label, is never
     touched. *)
+(** Which sandbox (twfe5hap, row 11): a task may have several of this
+    host's at once, one per purpose, each under its own key: its
+    workstream's ([Work]), a review's, an answer's. Every rule keys by
+    slot, never by task alone. *)
+type purpose = Work | Review | Answer
+
+type slot = { purpose : purpose; task : Id.t }
+
+(** A workstream's slot. *)
+val work : Id.t -> slot
+
+(** A record's slot, from its own labels (a visit's by its label,
+    otherwise a workstream's); [None] for a record of no task. *)
+val slot_of : record -> slot option
+
+val pp_slot : Format.formatter -> slot -> unit
+
 type action =
-  | Create of Id.t
-  | Recreate of Id.t * Owned.t  (** it stopped while it should run *)
-  | Suspend of Id.t * Owned.t
-  | Resume of Id.t * record  (** suspended on purpose, wanted again (ours or adoptable) *)
+  | Create of slot
+  | Recreate of slot * Owned.t  (** it stopped while it should run *)
+  | Suspend of slot * Owned.t
+  | Resume of slot * record  (** suspended on purpose, wanted again (ours or adoptable) *)
   | Remove of Owned.t  (** not wanted, or of no task we know *)
 
 val pp_action : Format.formatter -> action -> unit
@@ -77,7 +94,7 @@ val condition : Control_plane.record -> [ `Live | `Stopped | `Deleting | `Left_a
     adoptable one is brought back when wanted, never stopped or removed. *)
 val plan :
   can_create:bool ->
-  tasks:(Id.t * desired) list ->
+  tasks:(slot * desired) list ->
   [< `Adoptable of Owned.Adoptable.t | `Not_ours of record | `Ours of Owned.t ] list ->
   action list
 

@@ -257,12 +257,15 @@ let refuse t (v : Task_view.t) why =
 (* [root]: the sandbox's task, when it is not [v]'s (a root known only by
    a pin, twfe5hap: done, deleted or another's): its key, spec and labels
    are the root's, its notes and fields go to [v], a member. *)
-let create t ?root ?(holders = []) (v : Task_view.t) =
+let create t ?root ?(holders = []) ?(purpose = Sandbox_rules.Work) (v : Task_view.t) =
   let id = Option.value root ~default:v.task.id in
+  (* Its key and labels from its purpose (the slot's, twfe5hap row 11),
+     never from whether the task is one it visits. *)
   let visit =
-    if Id.Set.mem id t.reviews then Some (review_key, label_review)
-    else if Id.Set.mem id t.answers then Some (answer_key, label_answer)
-    else None
+    match purpose with
+    | Sandbox_rules.Review -> Some (review_key, label_review)
+    | Answer -> Some (answer_key, label_answer)
+    | Work -> None
   in
   let key =
     match visit with
@@ -354,7 +357,8 @@ let remove t ?(why = "removed") (o : Owned.t) =
 
 (* The sandbox of [task] made: on its own view, or, for a root known only
    by a pin (deleted: no view), on its first member's (twfe5hap, row 5b). *)
-let make t idx task =
+let make t idx (slot : Sandbox_rules.slot) =
+  let task = slot.task in
   let views = Workstreams.views idx in
   (* Other principals' tasks pinned to it: their sandbox under its key
      (row 6), named if its creation meets it. *)
@@ -364,9 +368,11 @@ let make t idx task =
         if (not (Handle.equal h.task.owner t.me)) && Host_fields.Workspace.get h = Some task then h :: acc else acc)
       views []
   in
-  match Id.Map.find_opt task views with
-  | Some v -> create t ~holders v
-  | None -> ( match Workstreams.members idx task with m :: _ -> create t ~root:task m | [] -> ())
+  match (slot.purpose, Id.Map.find_opt task views) with
+  | (Review | Answer) as purpose, Some v -> create t ~purpose v
+  | (Review | Answer), None -> ()
+  | Work, Some v -> create t ~holders v
+  | Work, None -> ( match Workstreams.members idx task with m :: _ -> create t ~root:task m | [] -> ())
 
 (* The other side of row 6: a workstream of ours whose root has become
    another principal's, held for our tasks pinned to it. Kept as a problem
@@ -423,8 +429,9 @@ let say_held t idx =
 let execute t idx =
   let views = Workstreams.views idx in
   function
-  | Create task -> make t idx task
-  | Recreate (task, o) ->
+  | Create slot -> make t idx slot
+  | Recreate (slot, o) ->
+      let task = slot.task in
       let r = Owned.record o in
       let status = match r.exit_status with Some e -> ", " ^ Control_plane.Exit_status.to_string e | None -> "" in
       note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail);
@@ -436,9 +443,10 @@ let execute t idx =
       (match delete t.control o with
       | Ok () ->
           t.log (Printf.sprintf "%s: stopped, recreating" r.id);
-          make t idx task
+          make t idx slot
       | Error e -> t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e))
-  | Suspend (task, o) ->
+  | Suspend (slot, o) ->
+      let task = slot.task in
       let r = Owned.record o in
       (* Stopped, volumes kept (abscind's suspend); deleted with its
          volumes kept by a control plane without it. *)
@@ -446,16 +454,20 @@ let execute t idx =
       | Ok () -> t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id)
       | Error `Unsupported -> remove t ~why:"suspended (volumes kept)" o
       | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e));
-      Option.iter (fun v -> set_field t v (Some Suspended)) (Id.Map.find_opt task views)
-  | Resume (task, r) -> (
+      (* The task's field speaks of its workstream's sandbox only. *)
+      if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Suspended)) (Id.Map.find_opt task views)
+  | Resume (slot, r) -> (
+      let task = slot.task in
       match resume t.control r.id with
       | Ok () ->
           t.log (Printf.sprintf "%s: resumed" r.id);
-          Option.iter (fun v -> set_field t v (Some Running)) (Id.Map.find_opt task views)
+          if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Running)) (Id.Map.find_opt task views)
       | Error e -> t.log (Printf.sprintf "%s: resume: %s" r.id e))
   | Remove o ->
       remove t o;
-      Option.iter (fun task -> Option.iter (fun v -> set_field t v None) (Id.Map.find_opt task views)) (task_of (Owned.record o))
+      (match Sandbox_rules.slot_of (Owned.record o) with
+      | Some { purpose = Work; task } -> Option.iter (fun v -> set_field t v None) (Id.Map.find_opt task views)
+      | _ -> ())
 
 (* ---------- Kept volumes (xjqryv5a) ---------- *)
 
@@ -710,7 +722,7 @@ let refused t =
           Some e)
 
 type desired_state = {
-  tasks : (Id.t * desired) list;  (** what the plan makes the sandboxes match *)
+  tasks : (Sandbox_rules.slot * desired) list;  (** what the plan makes the sandboxes match, by slot *)
   reviews : Id.t list;  (** the review visits wanted *)
   answers : Id.t list;  (** the answer visits wanted *)
 }
@@ -725,7 +737,7 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
      root's session is still open stays, even with nothing open left. *)
   let wanted =
     List.map
-      (fun (r, members) -> (r, desired_ws ~busy:(busy r) ~attached:(attached r) ~me members))
+      (fun (r, members) -> (Sandbox_rules.work r, desired_ws ~busy:(busy r) ~attached:(attached r) ~me members))
       (workstreams idx)
   in
   (* The visits (SPEC §10.4, Reviews; Questions on others' tasks): a
@@ -746,7 +758,11 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
   let answers =
     List.filter (fun id -> live id && none_of review_recs id) (answering ~review_runs:(Owed.reviews ~expects_push ~me) ~me views)
   in
-  let wanted = wanted @ List.map (fun id -> (id, Running)) (reviews @ answers) in
+  let wanted =
+    wanted
+    @ List.map (fun task -> ({ Sandbox_rules.purpose = Review; task }, Running)) reviews
+    @ List.map (fun task -> ({ Sandbox_rules.purpose = Answer; task }, Running)) answers
+  in
   (* A done task of its, at the root of a sandbox it still has, whose
      work is not exported yet (the host stopped, or the sandbox was not
      running, when its last turn ended): that sandbox runs until the
@@ -756,9 +772,8 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
     let candidates =
       List.filter_map
         (fun rec_ ->
-          match task_of rec_ with
-          | Some r when (not (is_visit rec_)) && (not (List.mem_assoc r wanted)) && holds idx r ->
-              Some (r, Running)
+          match Sandbox_rules.slot_of rec_ with
+          | Some ({ purpose = Work; task = r } as s) when (not (List.mem_assoc s wanted)) && holds idx r -> Some (s, Running)
           | _ -> None)
         records
     in
@@ -769,8 +784,8 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
     wanted
     @ List.filter_map
         (fun rec_ ->
-          match task_of rec_ with
-          | Some r when attached r && not (List.mem_assoc r wanted) -> Some (r, Running)
+          match Sandbox_rules.slot_of rec_ with
+          | Some s when attached s.task && not (List.mem_assoc s wanted) -> Some (s, Running)
           | _ -> None)
         records
   in
@@ -794,12 +809,14 @@ let say_left_alone t records =
     records
 
 (* Acted (pure): the tasks the plan acts on: no volume of theirs is
-   collected in the same pass. *)
+   collected in the same pass. By task, not slot (twfe5hap, row 11): an
+   action on one of a task's sandboxes keeps the volumes of all of them
+   for that pass, which only ever keeps more, never less. *)
 let acted actions =
   Id.Set.of_list
     (List.filter_map
        (function
-         | Create t | Recreate (t, _) | Suspend (t, _) | Resume (t, _) -> Some t
+         | Create t | Recreate (t, _) | Suspend (t, _) | Resume (t, _) -> Some t.Sandbox_rules.task
          | Remove o -> task_of (Owned.record o))
        actions)
 
@@ -810,9 +827,9 @@ let after t idx ~held ~refused ~tasks ~acted records =
   | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
       (* Workstreams that should run and have no sandbox. *)
       List.iter
-        (fun (r, d) ->
-          if d = Running && not (List.exists (fun rec_ -> task_of rec_ = Some r) records) then
-            Option.iter (fun v -> refuse t v why) (Id.Map.find_opt r views))
+        (fun ((s : Sandbox_rules.slot), d) ->
+          if d = Running && not (List.exists (fun rec_ -> Sandbox_rules.slot_of rec_ = Some s) records) then
+            Option.iter (fun v -> refuse t v why) (Id.Map.find_opt s.task views))
         tasks
   | _ -> ());
   (* The sandboxes' problems, on their workstreams' roots, and the host's
@@ -820,8 +837,8 @@ let after t idx ~held ~refused ~tasks ~acted records =
   let recs =
     List.filter_map
       (fun rec_ ->
-        match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
-        | Some v when Handle.equal v.task.owner t.me && not (is_visit rec_) -> Some (v.task.id, report_problems t v rec_)
+        match Option.bind (Sandbox_rules.slot_of rec_) (fun s -> if s.purpose = Work then Id.Map.find_opt s.task views else None) with
+        | Some v when Handle.equal v.task.owner t.me -> Some (v.task.id, report_problems t v rec_)
         | _ -> None)
       records
   in
@@ -833,7 +850,8 @@ let after t idx ~held ~refused ~tasks ~acted records =
      sees to (an action of this pass set it already). *)
   List.iter
     (fun (rec_ : Control_plane.record) ->
-      match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
+      (* The task's field speaks of its workstream's sandbox only. *)
+      match Option.bind (Sandbox_rules.slot_of rec_) (fun s -> if s.purpose = Work then Id.Map.find_opt s.task views else None) with
       | Some v when Host_fields.Sandbox_state.is v (Some Unreadable) && not (Id.Set.mem v.task.id acted) ->
           set_field t v
             (match rec_.state with
@@ -852,8 +870,8 @@ let after t idx ~held ~refused ~tasks ~acted records =
         (* The sandbox the field speaks of: its root's (a member carries
            it for a root known only by a pin, twfe5hap), not the task's. *)
         && (let root = Workstreams.root_of idx id in
-            Option.value (List.assoc_opt root tasks) ~default:Absent = Absent
-            && not (List.exists (fun r -> task_of r = Some root) records))
+            Option.value (List.assoc_opt (Sandbox_rules.work root) tasks) ~default:Absent = Absent
+            && not (List.exists (fun r -> Sandbox_rules.slot_of r = Some (Sandbox_rules.work root)) records))
         && Handle.equal v.task.owner t.me
       then set_field t v None)
     views

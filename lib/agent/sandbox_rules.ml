@@ -61,18 +61,35 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
 
 (* What stops or destroys a sandbox takes it as this server's (Owned):
    another server's, or one made before the label, is never touched. *)
+(* Which sandbox (twfe5hap, row 11): a task may have several of this
+   host's at once, one per purpose (its workstream's, a review's, an
+   answer's), each under its own key. Every rule keys by slot, never by
+   task alone. *)
+type purpose = Work | Review | Answer
+type slot = { purpose : purpose; task : Id.t }
+
+let work task = { purpose = Work; task }
+
+(* A record's slot, from its own labels: a visit's by its label, otherwise
+   a workstream's. *)
+let slot_of r =
+  Option.map (fun task -> { purpose = (if is_review r then Review else if is_answer r then Answer else Work); task }) (task_of r)
+
+let pp_slot ppf s =
+  Format.fprintf ppf "%a%s" Id.pp s.task (match s.purpose with Work -> "" | Review -> " (review)" | Answer -> " (answer)")
+
 type action =
-  | Create of Id.t
-  | Recreate of Id.t * Owned.t  (** it stopped while it should run *)
-  | Suspend of Id.t * Owned.t
-  | Resume of Id.t * record  (** suspended on purpose, wanted again (ours or adoptable) *)
+  | Create of slot
+  | Recreate of slot * Owned.t  (** it stopped while it should run *)
+  | Suspend of slot * Owned.t
+  | Resume of slot * record  (** suspended on purpose, wanted again (ours or adoptable) *)
   | Remove of Owned.t  (** not wanted, or of no task we know *)
 
 let pp_action ppf = function
-  | Create t -> Format.fprintf ppf "create %a" Id.pp t
-  | Recreate (t, o) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" Id.pp t (State.to_string r.state) r.detail
-  | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" Id.pp t (Owned.record o).id
-  | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" Id.pp t r.id
+  | Create t -> Format.fprintf ppf "create %a" pp_slot t
+  | Recreate (t, o) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" pp_slot t (State.to_string r.state) r.detail
+  | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" pp_slot t (Owned.record o).id
+  | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" pp_slot t r.id
   | Remove o ->
       let r = Owned.record o in
       Format.fprintf ppf "remove %s%s" r.id
@@ -100,7 +117,7 @@ let condition r =
 (** The actions that make [records] (the actual sandboxes) match [tasks]
     (the desired state by task; missing tasks are [Absent]). Nothing is
     created unless [can_create]. A sandbox being deleted is left alone. *)
-let plan ~can_create ~(tasks : (Id.t * desired) list) records =
+let plan ~can_create ~(tasks : (slot * desired) list) records =
   let want t = Option.value (List.assoc_opt t tasks) ~default:Absent in
   let for_records =
     List.filter_map
@@ -110,7 +127,7 @@ let plan ~can_create ~(tasks : (Id.t * desired) list) records =
             (* Ours by its key, made before the label: brought back when
                wanted, never stopped or removed. *)
             let r = Owned.Adoptable.record a in
-            match (task_of r, r.suspended, r.state) with
+            match (slot_of r, r.suspended, r.state) with
             | Some t, Some _, (Creating | Running | Paused | Exited | Gone) when want t = Running -> Some (Resume (t, r))
             (* Being deleted, or a state not known: left alone. *)
             | _, _, (Creating | Running | Paused | Exited | Gone | Deleting | Unknown _) -> None)
@@ -119,7 +136,7 @@ let plan ~can_create ~(tasks : (Id.t * desired) list) records =
             match condition r with
             | `Deleting -> None
             | (`Live | `Stopped | `Left_alone) as c -> (
-              match task_of r with
+              match slot_of r with
               | None -> Some (Remove o)
               | Some t -> (
                   match (want t, r.suspended, c) with
@@ -142,7 +159,7 @@ let plan ~can_create ~(tasks : (Id.t * desired) list) records =
   in
   (* Ours and adoptable: there already (no second one created). *)
   let present = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) records in
-  let has t = List.exists (fun r -> task_of r = Some t) present in
+  let has t = List.exists (fun r -> slot_of r = Some t) present in
   let creates =
     if not can_create then []
     else List.filter_map (fun (t, d) -> if d = Running && not (has t) then Some (Create t) else None) tasks

@@ -800,32 +800,32 @@ let test_plan () =
   let ra = rec_ ~task:"aaaaaaa1" "sa" and rb = rec_ ~task:"bbbbbbb2" "sb" in
   let rc = rec_ ~state:"exited" ~task:"ccccccc3" "sc" in
   let orphan = rec_ ~task:"eeeeeee5" "se" and foreign = rec_ "sf" and gone = rec_ ~state:"deleting" ~task:"ddddddd4" "sd" in
-  let tasks = [ (a, R.Running); (b, R.Suspended); (c, R.Running); (d, R.Running) ] in
+  let tasks = [ (R.work a, R.Running); (R.work b, R.Suspended); (R.work c, R.Running); (R.work d, R.Running) ] in
   Alcotest.check actions "plan"
-    [ R.Suspend (b, own rb); R.Recreate (c, own rc); R.Remove (own orphan); R.Remove (own foreign) ]
+    [ R.Suspend (R.work b, own rb); R.Recreate (R.work c, own rc); R.Remove (own orphan); R.Remove (own foreign) ]
     (R.plan ~can_create:true ~tasks (classify [ ra; rb; rc; orphan; foreign; gone ]));
-  Alcotest.check actions "creates what is missing" [ R.Create a; R.Create d ]
-    (R.plan ~can_create:true ~tasks:[ (a, R.Running); (b, R.Absent); (d, R.Running) ] []);
-  Alcotest.check actions "refused: nothing created or recreated, the rest still applies" [ R.Suspend (b, own rb) ]
+  Alcotest.check actions "creates what is missing" [ R.Create (R.work a); R.Create (R.work d) ]
+    (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running); (R.work b, R.Absent); (R.work d, R.Running) ] []);
+  Alcotest.check actions "refused: nothing created or recreated, the rest still applies" [ R.Suspend (R.work b, own rb) ]
     (R.plan ~can_create:false ~tasks (classify [ rb; rc ]));
-  Alcotest.check actions "absent" [ R.Remove (own ra) ] (R.plan ~can_create:true ~tasks:[ (a, R.Absent) ] (classify [ ra ]));
+  Alcotest.check actions "absent" [ R.Remove (own ra) ] (R.plan ~can_create:true ~tasks:[ (R.work a, R.Absent) ] (classify [ ra ]));
   (* Another server's (another id): never touched, whatever its task. *)
   let theirs = rec_ ~server:(Some "srv-b") ~task:"aaaaaaa1" "ta" and theirs_orphan = rec_ ~server:(Some "srv-b") ~task:"eeeeeee5" "te" in
   Alcotest.check actions "another server's: left alone" []
-    (R.plan ~can_create:false ~tasks:[ (a, R.Absent) ] (classify [ theirs; theirs_orphan ]));
+    (R.plan ~can_create:false ~tasks:[ (R.work a, R.Absent) ] (classify [ theirs; theirs_orphan ]));
   (* Made before the label: ours by its key only (adoptable): brought back
      when wanted, counted as there (no second one), never stopped or
      removed; under a key not ours, not ours. *)
   let old_b = rec_ ~server:None ~key:"demo/bbbbbbb2" ~task:"bbbbbbb2" ~suspended:"stop" "ob" in
   let own_key k = k = "demo/bbbbbbb2" in
-  Alcotest.check actions "adoptable: resumed, not created again" [ R.Resume (b, old_b) ]
-    (R.plan ~can_create:true ~tasks:[ (b, R.Running) ] (classify ~own_key [ old_b ]));
-  Alcotest.check actions "adoptable: not removed" [] (R.plan ~can_create:true ~tasks:[ (b, R.Absent) ] (classify ~own_key [ old_b ]));
+  Alcotest.check actions "adoptable: resumed, not created again" [ R.Resume (R.work b, old_b) ]
+    (R.plan ~can_create:true ~tasks:[ (R.work b, R.Running) ] (classify ~own_key [ old_b ]));
+  Alcotest.check actions "adoptable: not removed" [] (R.plan ~can_create:true ~tasks:[ (R.work b, R.Absent) ] (classify ~own_key [ old_b ]));
   let old_x = rec_ ~server:None ~key:"demo/xxxxxxx9" ~task:"xxxxxxx9" "ox" in
   Alcotest.check actions "unlabelled, not our key: left alone" [] (R.plan ~can_create:true ~tasks:[] (classify ~own_key [ old_x ]));
   (* A server with no identity (older): nothing is ours, nothing removed. *)
-  Alcotest.check actions "no identity: nothing stopped or removed" [ R.Create a ]
-    (R.plan ~can_create:true ~tasks:[ (a, R.Running); (b, R.Absent) ] (classify ~server:None [ rb; orphan ]));
+  Alcotest.check actions "no identity: nothing stopped or removed" [ R.Create (R.work a) ]
+    (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running); (R.work b, R.Absent) ] (classify ~server:None [ rb; orphan ]));
   (* Left alone (rgt4g15b): a state not known (Podman's "unknown", a later
      one) and paused without being suspended (paused outside control, or a
      resume in progress: experiments-01). Present (no second one created),
@@ -835,20 +835,32 @@ let test_plan () =
       let r = rec_ ~state ~task:"aaaaaaa1" "sx" in
       Alcotest.(check bool) (state ^ ": left alone") true (R.condition r = `Left_alone);
       Alcotest.check actions (state ^ ": wanted running: nothing, not created again") []
-        (R.plan ~can_create:true ~tasks:[ (a, R.Running) ] (classify [ r ]));
+        (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running) ] (classify [ r ]));
       Alcotest.check actions (state ^ ": wanted suspended: not suspended") []
-        (R.plan ~can_create:true ~tasks:[ (a, R.Suspended) ] (classify [ r ]));
+        (R.plan ~can_create:true ~tasks:[ (R.work a, R.Suspended) ] (classify [ r ]));
       Alcotest.check actions (state ^ ": its task absent: removed") [ R.Remove (own r) ]
-        (R.plan ~can_create:true ~tasks:[ (a, R.Absent) ] (classify [ r ]));
+        (R.plan ~can_create:true ~tasks:[ (R.work a, R.Absent) ] (classify [ r ]));
       let adoptable = rec_ ~state ~server:None ~key:"demo/aaaaaaa1" ~task:"aaaaaaa1" ~suspended:"stop" "ax" in
       if state <> "paused" then
         Alcotest.check actions (state ^ ": adoptable, not resumed") []
-          (R.plan ~can_create:true ~tasks:[ (a, R.Running) ] (classify ~own_key:(( = ) "demo/aaaaaaa1") [ adoptable ])))
+          (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running) ] (classify ~own_key:(( = ) "demo/aaaaaaa1") [ adoptable ])))
     [ "unknown"; "restarting"; "paused" ];
   (* Paused and suspended by control: its own suspension, resumed when
      wanted. *)
   let ps = rec_ ~state:"paused" ~suspended:"pause" ~task:"aaaaaaa1" "sp" in
-  Alcotest.check actions "paused, suspended: resumed" [ R.Resume (a, ps) ] (R.plan ~can_create:true ~tasks:[ (a, R.Running) ] (classify [ ps ]));
+  Alcotest.check actions "paused, suspended: resumed" [ R.Resume (R.work a, ps) ] (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running) ] (classify [ ps ]));
+  (* One task, two sandboxes of this host's (twfe5hap, row 11): its
+     workstream's and a review's, each matched to its own slot. *)
+  let rw = rec_ ~task:"aaaaaaa1" "work-a" in
+  let rr = { (rec_ ~task:"aaaaaaa1" "review-a") with labels = (CP.label_review, "aaaaaaa1") :: (rec_ ~task:"aaaaaaa1" "x").labels } in
+  let review_a = { R.purpose = R.Review; task = a } in
+  Alcotest.(check bool) "a review's record, its slot" true (R.slot_of rr = Some review_a && R.slot_of rw = Some (R.work a));
+  Alcotest.check actions "both wanted, both there: nothing" []
+    (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running); (review_a, R.Running) ] (classify [ rw; rr ]));
+  Alcotest.check actions "the review over: only its own removed" [ R.Remove (own rr) ]
+    (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running) ] (classify [ rw; rr ]));
+  Alcotest.check actions "the workstream's missing: made, beside the review's" [ R.Create (R.work a) ]
+    (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running); (review_a, R.Running) ] (classify [ rr ]));
   List.iter
     (fun (state, c) -> Alcotest.(check bool) state true (R.condition (rec_ ~state "s") = c))
     [ ("creating", `Live); ("running", `Live); ("exited", `Stopped); ("deleting", `Deleting) ];
@@ -944,7 +956,7 @@ let test_pass_steps () =
     (List.map Id.to_string
        (Id.Set.elements
           (S.For_tests.acted
-             [ R.Create a; R.Recreate (b, own ra); R.Suspend (c, own ra); R.Resume (d, ra); R.Remove (own re); R.Remove (own no_task) ])));
+             [ R.Create (R.work a); R.Recreate (R.work b, own ra); R.Suspend (R.work c, own ra); R.Resume (R.work d, ra); R.Remove (own re); R.Remove (own no_task) ])));
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   let t = create admin ~owner:bob "mine" in
   let views = ok (C.tasks bob_c "demo" C.no_filter) in
@@ -1754,6 +1766,40 @@ let test_sandbox_held () =
   pass rev_c;
   Alcotest.(check bool) "rev's made" true (List.mem k1 (keys fake));
   Alcotest.(check (option string)) "its conflict mark cleared" (Some "running") (Task.String_map.find_opt Task.Host.sandbox (task admin r1).task.fields)
+
+(* Row 11 of twfe5hap: a root that is both this host's workstream's (a
+   task of its own pinned there) and its review's. Two sandboxes for one
+   task, each under its own key: neither stands in for the other. *)
+let test_two_slots () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let server, _ = !last_server in
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let r1 = create admin ~owner:bob "r1" and r2 = create admin ~owner:bob "r2" in
+  let t = create admin ~owner:bob ~parent:r1 "t" in
+  ignore (create admin ~owner:bob ~parent:r2 "r2c");
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r1) ] }));
+  ignore (ok (C.move admin "demo" t (Some r2)));
+  (* r1 given to rev, reviewed by bob; rev submits it, its round pushed. *)
+  ignore (ok (C.assign admin "demo" r1 ~owner:rev ~steal:false ()));
+  ignore (ok (C.edit_task admin "demo" r1 { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) }));
+  ignore (ok (C.claim rev_c "demo" r1 ~steal:false));
+  let v = Option.get (ok (C.complete rev_c "demo" r1 ~force:false ())).task in
+  Alcotest.(check string) "in review" "in_review" (status admin r1);
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client rev_c) "demo" r1 { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
+  pass ();
+  pass ();
+  let k1 = "demo/" ^ Id.to_string r1 in
+  Alcotest.(check bool) "its workstream's, for t" true (List.mem k1 (keys fake));
+  Alcotest.(check bool) "its review's, beside it" true (List.mem (k1 ^ "/review/bob") (keys fake));
+  Alcotest.(check int) "each made once" 1 (List.length (List.filter (( = ) ("PUT " ^ k1)) fake.calls));
+  Alcotest.(check bool) "neither removed" false (List.exists (fun c -> String.starts_with ~prefix:"DELETE" c) fake.calls)
 
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
@@ -5890,7 +5936,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
