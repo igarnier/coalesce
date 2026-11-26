@@ -254,7 +254,18 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
   in
   let starts =
     Starts.create
-      { Starts.base; runner; sessions; waiting; visit_end; opening; agents = (fun () -> (Eio.Promise.await stack).agents); poke; push }
+      {
+        Starts.base;
+        runner;
+        sessions;
+        waiting;
+        visit_end;
+        opening;
+        agents = (fun () -> (Eio.Promise.await stack).agents);
+        poke;
+        push;
+        earlier = ref Starts.no_earlier;
+      }
   in
   let notify = Notify.create { Notify.base; runner; starts; sessions; delivery } in
   let t =
@@ -477,6 +488,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(profile_interval = 30.) ?(stale
           log;
         }
       in
+      (* What became of a task's earlier work, told before its next
+         session's first prompt (76bc52rg): now that the mirror and the
+         forge are known. *)
+      Starts.set_earlier t.starts { Starts.check = Earlier_work.check ws; mark = Earlier_work.mark ws };
       let submitted = Exporter.submitted in
       let export_root =
         Exporter.export_root

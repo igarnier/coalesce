@@ -114,6 +114,16 @@ let tip ?branch t =
 
 let has t sha = Result.is_ok (git t [ "cat-file"; "-e"; "--end-of-options"; sha ^ "^{commit}" ])
 
+(* A commit's name as it may come from a link an agent can edit: hex, 7 to
+   64 characters, before git sees it. *)
+let commit_name s = String.length s >= 7 && String.length s <= 64 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
+
+let has_commit t sha = commit_name sha && has t sha
+
+let contains t ~ancestor ~descendant =
+  commit_name ancestor && commit_name descendant
+  && Result.is_ok (git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; ancestor; descendant ])
+
 (* Whether the mirror has [branch], established positively: [Ok false]
    only when git lists the mirror's refs and that one is not among them;
    a mirror git cannot read is an [Error], never taken for its absence

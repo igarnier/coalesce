@@ -1,0 +1,119 @@
+(* What became of a task's earlier work, told to its agent before its next
+   session's first prompt (76bc52rg). See earlier_work.mli. *)
+
+open Coalesce_core
+open Coalesce_api
+open V1
+module F = Coalesce_forge.Forge
+
+type case = Merged of F.change option | Kept of F.change | Unknown
+
+(* The head of the task's earlier work: its last link to its own branch
+   (coalesce/<task>@<head>), which the export adds. *)
+let earlier_head (v : Task_view.t) branch =
+  let prefix = branch ^ "@" in
+  List.fold_left
+    (fun acc (l : Task.link) ->
+      if l.rel = Task.Commit && String.starts_with ~prefix l.target then
+        Some (String.sub l.target (String.length prefix) (String.length l.target - String.length prefix))
+      else acc)
+    None v.task.links
+
+(* The number of a pull request's page (…/pull/<n>). *)
+let pr_number url =
+  match List.rev (String.split_on_char '/' url) with n :: "pull" :: _ -> int_of_string_opt n | _ -> None
+
+(* Its pull request, believed only if it is about this work (coalesce-4c):
+   a link is the task's, which its agent may edit, so the forge's answer
+   must name the task's branch and a head that is the earlier work's (by
+   Export.is_tip's rule) or contains it (the mirror's ancestry). *)
+let believed c ~branch ~head (ch : F.change) =
+  ch.branch = branch && (Host_fields.Export.is_tip head ~tip:ch.head || Code.contains c ~ancestor:head ~descendant:ch.head)
+
+let case (ws : Workstream.t) c (v : Task_view.t) ~branch ~head =
+  if not (Code.has_commit c head) then Unknown
+  else
+    let from_forge =
+      match ws.forge with
+      | None -> None
+      | Some make -> (
+          match make ~url:(Code.url c) with
+          | Error _ -> None
+          | Ok f -> (
+              let prs = List.filter_map (fun (l : Task.link) -> if l.rel = Task.Pr then pr_number l.target else None) v.task.links in
+              match List.rev prs with
+              | [] -> None
+              | n :: _ -> (
+                  match f.get_change n with
+                  | Ok ch when believed c ~branch ~head ch -> (
+                      match ch.state with F.Merged -> Some (Merged (Some ch)) | F.Closed -> Some (Kept ch) | F.Open -> Some Unknown)
+                  | _ -> None)))
+    in
+    match from_forge with
+    | Some k -> k
+    | None -> (
+        (* No forge, or no answer it can be believed for: the mirror says
+           merged when the base holds the earlier head (a merge commit);
+           otherwise it cannot tell. *)
+        match Code.tip c with Ok tip when Code.contains c ~ancestor:head ~descendant:tip -> Merged None | _ -> Unknown)
+
+let message c ~branch ~head = function
+  | Merged ch ->
+      Printf.sprintf
+        "Your earlier work on this task (up to %s)%s was merged into %s; its branch %s is gone from the repository. Start \
+         new work from the current %s (upstream/%s): rebase what is new onto it, or start the branch afresh from it. Do \
+         not propose again commits already merged. Rewriting your branch is fine here: it is no longer pushed."
+        head
+        (match ch with Some ch -> Printf.sprintf " (pull request #%d)" ch.number | None -> "")
+        (Code.branch c) branch (Code.branch c) (Code.branch c)
+  | Kept ch ->
+      Printf.sprintf
+        "Your earlier work on this task (up to %s) was not merged: its pull request #%d was closed, and its branch %s is \
+         gone from the repository. That work now exists only here: keep it, and continue on your branch."
+        head ch.number branch
+  | Unknown ->
+      Printf.sprintf
+        "Your earlier work on this task (up to %s) is no longer a branch in the repository (%s): it may have been \
+         squash-merged into %s, or dropped. Compare your branch with upstream/%s before going on: if the base already \
+         holds your changes, start from it (rewriting your branch is fine: it is no longer pushed); if not, keep them \
+         and continue on your branch."
+        head branch (Code.branch c) (Code.branch c)
+
+let check (ws : Workstream.t) (v : Task_view.t) =
+  if (not (Handle.equal v.task.owner ws.me)) || Eff.is_terminal v.effective_status then None
+  else
+    let tb = Code.Task_branch.of_task v.task.id in
+    let branch = (tb :> string) in
+    match earlier_head v branch with
+    | None -> None
+    | Some head when Host_fields.Earlier_work.get v = Some head -> None
+    | Some head -> (
+        match ws.code () with
+        | None -> None
+        | Some c -> (
+            (* Gone from the repository, established positively. *)
+            match Code.has_branch c tb with
+            | Ok false ->
+                let k = case ws c v ~branch ~head in
+                Some (head, Shown.literal (message c ~branch ~head k))
+            | Ok true | Error _ -> None))
+
+(* For the body of the pull request that follows: the earlier work the
+   agent was told of (the marker's head), and its pull request only when
+   the forge's answer is believed (case's rule), so a reviewer sees what
+   was already reviewed. *)
+let in_body (ws : Workstream.t) c (v : Task_view.t) =
+  match Host_fields.Earlier_work.get v with
+  | None -> None
+  | Some head -> (
+      let branch = (Code.Task_branch.of_task v.task.id :> string) in
+      match case ws c v ~branch ~head with
+      | Merged (Some ch) ->
+          Some (Printf.sprintf "This follows earlier work on the task, up to %s, merged as #%d (%s): only what came after is new." head ch.number ch.url)
+      | Merged None -> Some (Printf.sprintf "This follows earlier work on the task, up to %s, already merged into %s: only what came after is new." head (Code.branch c))
+      | Kept ch ->
+          Some (Printf.sprintf "This follows earlier work on the task, up to %s, proposed as #%d (%s) and closed without being merged: it is proposed again here." head ch.number ch.url)
+      | Unknown -> Some (Printf.sprintf "This follows earlier work on the task, up to %s, no longer a branch here: it may already have been merged (squashed)." head))
+
+let mark (ws : Workstream.t) (v : Task_view.t) head =
+  ignore (Workstream.errors ws "earlier work" (Coalesce_client.Client.As_host.edit_task ws.poster ws.project v.task.id (Host_fields.Earlier_work.patch head)))

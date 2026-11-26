@@ -220,6 +220,7 @@ module Host = struct
   let acp_session = "host.acp.session"
   let sandbox = "host.sandbox"
   let sandbox_problems = "host.sandbox.problems"
+  let earlier_work = "host.earlier_work"  (** the earlier work's head its agent was told of (76bc52rg) *)
 
   (** The names before the prefix (renamed once in the live stores at the
       upgrade, 2026-11-23): only the agent's edit tool still refuses them,
@@ -259,7 +260,7 @@ module Host = struct
   let dropped_by transition fields =
     match transition with
     | Owner_change -> drop fields
-    | No_longer_done -> String_map.filter (fun k _ -> not (List.mem k export_state)) fields
+    | No_longer_done -> String_map.filter (fun k _ -> not (List.mem k (earlier_work :: export_state))) fields
 end
 
 (** Waits for its pull request's merge to be done (SPEC §3.2). *)

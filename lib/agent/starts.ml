@@ -10,6 +10,13 @@ open V1
 module C = Coalesce_client.Client
 open Sessions
 
+(* What became of a task's earlier work (Earlier_work, 76bc52rg), told
+   before the first prompt of the task's next session: set by the host once
+   its workstreams' context exists (it needs the mirror and the forge). *)
+type earlier = { check : Task_view.t -> (string * Shown.t) option; mark : Task_view.t -> string -> unit }
+
+let no_earlier = { check = (fun _ -> None); mark = (fun _ _ -> ()) }
+
 type ctx = {
   base : Host_ctx.t;
   runner : Runner.t;
@@ -20,11 +27,13 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   push : Push_expected.t;  (** whose rounds a host will push (the reconciler refreshes it) *)
+  earlier : earlier ref;
 }
 
 type t = ctx
 
 let create ctx = ctx
+let set_earlier t e = t.earlier := e
 
 (* Feedback for a task's agent (review feedback, a failed push, a merge
    conflict, a moved head): to its live session at once; otherwise kept
@@ -67,19 +76,24 @@ let start_session t task ~acks =
             match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" with
             | None -> Runner.ack t.runner acks
             | Some s ->
+                (* Before the first prompt, what became of its earlier work
+                   (coalesce-4c: where to start from, so first). *)
+                let earlier = !(t.earlier).check v in
                 Runner.enqueue s
                   {
                     text =
                       Shown.concat Shown.empty
-                        [
-                          Shown.literal ((t.agents ()).protocol task);
-                          Shown.literal "\n\nYour task: ";
-                          Shown.inline v.task.title;
-                          Shown.literal (Printf.sprintf " (%s). Begin." (Id.to_string task));
-                        ];
+                        ((match earlier with Some (_, m) -> [ m; Shown.literal "\n\n" ] | None -> [])
+                        @ [
+                            Shown.literal ((t.agents ()).protocol task);
+                            Shown.literal "\n\nYour task: ";
+                            Shown.inline v.task.title;
+                            Shown.literal (Printf.sprintf " (%s). Begin." (Id.to_string task));
+                          ]);
                     acks;
                     close = false;
-                  }))
+                  };
+                Option.iter (fun (head, _) -> !(t.earlier).mark v head) earlier))
 
 (* Where a review finds the work: the round its host pushed, checked out;
    or, a round no host pushes (e576j2md), a branch pushed by hand if there
@@ -358,13 +372,21 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           in
           (* In a turn an earlier run started: it carries on by itself. *)
           let in_turn = (not fresh) && Runner.stale_turn t.runner task <> None in
+          (* What became of its earlier work, leading the prompt queued
+             (76bc52rg); marked told once queued, so a host stopping before
+             is told again at the next start. *)
+          let earlier = !(t.earlier).check v in
+          let enqueue text =
+            let text = match earlier with Some (_, m) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
+            Runner.enqueue s { text; acks; close = false };
+            Option.iter (fun (head, _) -> !(t.earlier).mark v head) earlier
+          in
           (match prompt with
-          | Some p when feedback <> None && not fresh -> Runner.enqueue s { text = p; acks; close = false }
-          | Some p -> Runner.enqueue s { text = Shown.concat (Shown.literal "\n\n") [ restart; p ]; acks; close = false }
+          | Some p when feedback <> None && not fresh -> enqueue p
+          | Some p -> enqueue (Shown.concat (Shown.literal "\n\n") [ restart; p ])
           | None when in_turn -> Runner.ack t.runner acks
           | None when fresh || not waiting ->
-              Runner.enqueue s
-                { text = Shown.( ^ ) restart (Shown.literal (if fresh then "" else " Continue where you left off.")); acks; close = false }
+              enqueue (Shown.( ^ ) restart (Shown.literal (if fresh then "" else " Continue where you left off.")))
           | None -> Runner.ack t.runner acks);
           Some s)
 

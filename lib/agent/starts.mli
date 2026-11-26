@@ -13,6 +13,15 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
+(** What became of a task's earlier work ({!Earlier_work}, 76bc52rg):
+    [check] gives the earlier head and what to tell the agent, led before
+    the first prompt of the task's next session; [mark] records it told,
+    once that prompt is queued. *)
+type earlier = { check : Task_view.t -> (string * Shown.t) option; mark : Task_view.t -> string -> unit }
+
+(** Tells nothing (until the host knows its mirror and forge). *)
+val no_earlier : earlier
+
 type ctx = {
   base : Host_ctx.t;
   runner : Runner.t;
@@ -23,11 +32,16 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   push : Push_expected.t;  (** whose rounds a host will push (the reconciler refreshes it) *)
+  earlier : earlier ref;
 }
 
 type t
 
 val create : ctx -> t
+
+(** Set what tells of a task's earlier work (once the workstreams'
+    context exists). *)
+val set_earlier : t -> earlier -> unit
 
 (** Feedback for the task's agent (review feedback, a failed push, a
     merge conflict, a moved head): to its live session at once; otherwise

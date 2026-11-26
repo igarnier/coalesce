@@ -64,6 +64,14 @@ val tip : ?branch:Task_branch.t -> t -> (string, string) result
     listed and that one is not among them; [Error] when git cannot tell. *)
 val has_branch : t -> Task_branch.t -> (bool, string) result
 
+(** Whether the mirror has the commit [sha] (hex, 7 to 64 characters:
+    anything else is no). *)
+val has_commit : t -> string -> bool
+
+(** Whether [ancestor] is [descendant] or one of its ancestors, in the
+    mirror; [false] when either is not a commit's hex name there. *)
+val contains : t -> ancestor:string -> descendant:string -> bool
+
 (** A new file name where a bundle may be written (the caller removes it). *)
 val temp : t -> string
 

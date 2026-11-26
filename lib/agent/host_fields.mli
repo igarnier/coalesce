@@ -84,6 +84,13 @@ module Pr : sig
   val patch : string -> Op.patch
 end
 
+(** [host.earlier_work]: the head of the task's earlier work (gone from the
+    repository) that its agent was told of (76bc52rg). *)
+module Earlier_work : sig
+  val get : Task_view.t -> string option
+  val patch : string -> Op.patch
+end
+
 (** [host.acp.session]: the agent's session on the task, an id
     (free-form). *)
 module Acp_session : sig

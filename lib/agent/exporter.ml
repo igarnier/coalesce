@@ -128,8 +128,10 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
               ctx.ws.log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
           | Ok None -> (
               let page = Printf.sprintf "%s/#/p/%s/tasks/%s" ctx.server ctx.ws.project id in
+              (* The earlier work its agent was told of, named (76bc52rg). *)
+              let earlier = match Earlier_work.in_body ctx.ws c v with Some s -> s ^ "\n\n" | None -> "" in
               let body =
-                Printf.sprintf "%s\n\n---\nCoalesce task [%s](%s), by %s." v.task.description id page
+                Printf.sprintf "%s\n\n---\n%sCoalesce task [%s](%s), by %s." v.task.description earlier id page
                   (Handle.to_string ctx.ws.me)
               in
               match retrying 2 (fun () -> f.open_change ~branch ~base:(Code.branch c) ~title:v.task.title ~body) with

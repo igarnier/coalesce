@@ -2309,8 +2309,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   host pushed (field `host.export`): otherwise a note says why, once.
 - **The host's fields** (`host.pr`, `host.pr_outcome`, `host.export`,
   `host.export_round`, `host.acp.session`, `host.sandbox`,
-  `host.sandbox.problems`) are its state between runs, under the reserved
-  prefix `host.`:
+  `host.sandbox.problems`, `host.earlier_work`) are its state between
+  runs, under the reserved prefix `host.`:
   - only the task's owner writes them (the host acts as it), by PATCH or at
     creation; others get `not_owner`;
   - they are dropped whenever the owner changes (assign, steal,
@@ -2322,7 +2322,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     whenever a task's effective status was done before an operation and
     is not after it, whatever the operation (22he4gt9): a reopen (O8), a
     reopen below it, a new child (O1), a move in or out (O3), a deletion
-    (O10). The sandbox's own state (`host.sandbox`,
+    (O10). `host.earlier_work` (below) is dropped with it, though not
+    export state (it is set while the task is not done, so W5 does not
+    count it): the next round's earlier work is told anew. The sandbox's
+    own state (`host.sandbox`,
     `host.sandbox.problems`, `host.acp.session`) stays. Dropping `host.pr`
     matters too: kept, a merged pull request's merge would close the
     reopened task again. The host's next push finds the branch's open
@@ -2330,7 +2333,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 
     | From | To | The host's fields |
     |---|---|---|
-    | done | not done (any operation) | the export state dropped |
+    | done | not done (any operation) | the export state dropped, and `host.earlier_work` |
     | any | another owner | all dropped |
     | in review | in progress (changes requested, withdrawn) | kept: the round says what was pushed (`host.export_round` is the round's), and a resubmission starts a new round, pushed again |
     | cancelled | any | only by `revert` (§8.5), validated as a push |
@@ -2365,6 +2368,34 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   The field `host.pr_outcome` marks what was said, so that it is said once.
   Every reviewer approving is the agreement: a human reviewer's approval is
   needed like anyone's.
+- **Earlier work** (76bc52rg). The pull request is recorded twice: the
+  field `host.pr`, and a `pr` link on the task, which a reopen keeps. A
+  task of the host's principal, not done, whose last `commit` link to its
+  own branch (`coalesce/<task>@<head>`, the export's) names a head, while
+  the mirror says the branch is gone from the repository, had its
+  earlier work pushed, then merged (squashed, as the host merges) or
+  dropped; its sandbox may still hold the old commits.
+  Before the first prompt of the task's next session (a start or a
+  resume), the host tells its agent which, from the forge's answer about
+  the task's last `pr` link:
+  - **merged:** start new work from the current base, and do not propose
+    again what was merged; the branch may be rewritten, being no longer
+    pushed;
+  - **closed without merging:** that work now exists only in the sandbox:
+    keep it, and continue on it;
+  - **unknown** (no forge, no answer, or one not believed): it may have
+    been squash-merged or dropped: compare the branch with the base, and
+    start from the base only if it holds the changes. Without a believed
+    answer, a base holding the earlier head (a merge commit) says merged.
+
+  Links are the task's, which its agent may edit: the forge's answer is
+  believed only when its pull request's branch is `coalesce/<task>` and
+  its head is the earlier head (`host.export`'s rule for a short one) or
+  contains it in the mirror; otherwise the case is unknown, never merged.
+  A head not a commit's hex name, or not in the mirror, is unknown too.
+  The field `host.earlier_work` keeps the head told, set once the prompt
+  is queued, so that it is told once a round. The next pull request's
+  body names that earlier work, with its pull request only when believed.
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
   at the pull request (field `host.pr`) of each of its principal's tasks
   `in_review` or `in_progress`: its reviews (with their line

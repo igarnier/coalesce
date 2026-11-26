@@ -217,6 +217,13 @@ module Host : sig
   val pr_outcome : string
   val export : string
   val export_round : string
+
+  (** The head of the task's earlier work, gone from the repository (merged
+      or dropped), that its agent was told of, so that it is told once a
+      round (76bc52rg). Set while the task is not done, so not export state
+      (W5 would warn); dropped with it when the task leaves done again, and
+      by an owner change, as every host field. *)
+  val earlier_work : string
   val acp_session : string
   val sandbox : string
   val sandbox_problems : string
@@ -249,7 +256,7 @@ module Host : sig
         previous owner's host's state;
       - [No_longer_done] (the task's effective status was done and is not:
         a reopen, or a descendant's reopen, a new child, a move in or out):
-        {!export_state}. The sandbox's own state ([sandbox],
+        {!export_state}, and {!earlier_work}. The sandbox's own state ([sandbox],
         [sandbox.problems], [acp.session]) stays. *)
   type transition = Owner_change | No_longer_done
 

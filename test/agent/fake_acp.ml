@@ -292,6 +292,9 @@ let () =
             match member "prompt" params with Some (`List (b :: _)) -> str (member "text" b) | _ -> ""
           in
           log "prompt %s: %s" sid (if contains text "Begin." then "begin" else String.escaped text);
+          (* What a prompt leads with (76bc52rg: the earlier work's message
+             before the protocol). *)
+          log "leads %s: %s" sid (String.escaped (List.hd (String.split_on_char '\n' text)));
           send
             (`Assoc
                [

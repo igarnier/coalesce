@@ -2535,6 +2535,190 @@ let test_host_takes_over () =
   Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
   Eio.Promise.resolve stopper ()
 
+(* The earlier work told, in a host (76bc52rg): a task whose pushed branch
+   was merged (a merge commit, no forge) and is gone from the repository.
+   Its agent's first prompt leads with what became of it, before the
+   protocol; it is told once (the mark), not again when its session is
+   resumed; and its new work, started from the base, is pushed. *)
+let test_host_earlier_work () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let a = create admin "Paint the shed" ~owner:bob in
+  let branch = "coalesce/" ^ Id.to_string a in
+  (* The earlier round: pushed, merged into main, its branch deleted; the
+     task's link to it kept (a reopen keeps links). *)
+  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
+        git_c branch (q work) git_c git_c (q work) branch);
+  let short = String.sub (out (Printf.sprintf "git -C %s rev-parse HEAD" (q work))) 0 12 in
+  sh (Printf.sprintf "%s checkout -q main && %s merge -q --no-ff -m Merge %s && git -C %s push -q origin main && git -C %s push -q origin --delete %s"
+        git_c git_c branch (q work) (q work) branch);
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ short } ] }));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, lines, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _ control ->
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
+  eventually "the agent's question" (fun () -> has "begin");
+  let told () = List.filter (fun l -> contains l "leads fake-" && contains l "Your earlier work on this task") (lines ()) in
+  (match told () with
+  | [ l ] -> Alcotest.(check bool) ("merged, first: " ^ l) true (contains l ("(up to " ^ short ^ ") was merged into main;"))
+  | l -> Alcotest.failf "told %d times before the protocol" (List.length l));
+  eventually "marked" (fun () -> Task.String_map.find_opt Task.Host.earlier_work (task admin a).task.fields = Some short);
+  (* The agent starts afresh from the base (its branch rewritten: it is no
+     longer pushed), then is resumed by the answer and finishes. *)
+  sh (Printf.sprintf "cd %s && git reset -q --hard refs/remotes/upstream/main && echo door > door && git add door && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Door" (q dir));
+  answer admin a "Blue.";
+  let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
+  eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
+  Alcotest.(check int) "told once" 1 (List.length (told ()));
+  Alcotest.(check string) "only the new work" "Door" (out (Printf.sprintf "git -C %s log --format=%%s main..refs/heads/%s" (q origin) branch));
+  Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
+  Eio.Promise.resolve stopper ()
+
+(* What became of a task's earlier work (76bc52rg): its branch pushed,
+   then squash-merged and deleted. The forge says merged or closed, about
+   the task's last pull request link, believed only for the task's branch
+   and a head that is, or contains, the earlier one; otherwise the case is
+   unknown, as for a head that is no commit of the mirror's. Told once
+   (the mark); the next pull request's body names it. Without a forge, a
+   merge commit holding the head says merged. *)
+let test_earlier_work () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  let init = out (Printf.sprintf "git -C %s rev-parse main" (q work)) in
+  let a = create admin "Paint the shed" ~owner:bob in
+  let branch = "coalesce/" ^ Id.to_string a in
+  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
+        git_c branch (q work) git_c git_c (q work) branch);
+  let head = out (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
+  let short = String.sub head 0 12 in
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let module Code = Coalesce_agent.Code in
+  let module E = Coalesce_agent.Earlier_work in
+  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  (* The export's link, and the pull request's (which a reopen keeps). *)
+  let pr_url = "https://github.com/o/shed/pull/1" in
+  ignore
+    (ok
+       (C.edit_task admin "demo" a
+          { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ short }; { Task.rel = Task.Pr; target = pr_url } ] }));
+  Eio.Switch.run @@ fun gsw ->
+  Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
+  let pull = { Fake_github.number = 1; title = "Paint the shed"; body = ""; branch; base = "main"; head; state = "closed"; merged = true } in
+  github.pulls <- [ pull ];
+  let forge ~url =
+    if url = origin then Ok (Coalesce_forge.Github.make ~api ~insecure_http_for_tests:true ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed")
+    else Error "not the project's repository"
+  in
+  let ws forge : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge;
+      code = (fun () -> Some c);
+      views = (fun () -> Id.Map.empty);
+      feedback = (fun _ _ -> ());
+      log = ignore;
+    }
+  in
+  let unmarked () =
+    let v = task admin a in
+    { v with task = { v.task with fields = Task.String_map.remove Task.Host.earlier_work v.task.fields } }
+  in
+  let said ?(forge = Some forge) () = Option.map (fun (h, m) -> (h, Coalesce_core.Shown.to_string m)) (E.check (ws forge) (unmarked ())) in
+  let says what sub = match said () with Some (h, m) -> Alcotest.(check string) (what ^ ": the head") short h; Alcotest.(check bool) (what ^ ": " ^ m) true (contains m sub) | None -> Alcotest.failf "%s: nothing said" what in
+  (* The branch still in the repository: nothing to say. *)
+  Alcotest.(check bool) "the branch there: nothing" true (said () = None);
+  (* Squash-merged (main holds the content, not the commit), the branch
+     deleted, the mirror pruned (the commit stays in it, as one it pushed). *)
+  sh (Printf.sprintf "%s checkout -q main && echo blue > %s/colour && %s add colour && %s commit -q -m Squashed && git -C %s push -q origin main && git -C %s push -q origin --delete %s"
+        git_c (q work) git_c git_c (q work) (q work) branch);
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  says "merged" ("(up to " ^ short ^ ") (pull request #1) was merged into main");
+  says "merged, start from the base" "Start new work from the current main";
+  (* Closed without merging. *)
+  pull.merged <- false;
+  says "closed" "was not merged: its pull request #1 was closed";
+  says "closed, kept" "keep it, and continue on your branch";
+  (* Not believed: another branch, or a head unrelated to the earlier
+     work; then the squash leaves it unknown, never merged. *)
+  pull.merged <- true;
+  let p2 = { pull with branch = "coalesce/someone-else" } in
+  github.pulls <- [ p2 ];
+  says "another branch: unknown" "it may have been squash-merged";
+  github.pulls <- [ { pull with head = init } ];
+  says "an unrelated head: unknown" "it may have been squash-merged";
+  github.pulls <- [ pull ];
+  (* No forge: unknown after a squash. *)
+  (match said ~forge:None () with
+  | Some (_, m) -> Alcotest.(check bool) "no forge: unknown" true (contains m "it may have been squash-merged")
+  | None -> Alcotest.fail "no forge: nothing said");
+  (* Told once: marked, then nothing more; the next pull request's body
+     names it, with its pull request. *)
+  let v = task admin a in
+  Alcotest.(check bool) "nothing for the body before" true (E.in_body (ws (Some forge)) c v = None);
+  (match E.check (ws (Some forge)) v with Some (h, _) -> E.mark (ws (Some forge)) v h | None -> Alcotest.fail "nothing to tell");
+  let v = task admin a in
+  Alcotest.(check (option string)) "the mark" (Some short) (Task.String_map.find_opt Task.Host.earlier_work v.task.fields);
+  Alcotest.(check bool) "told once" true (E.check (ws (Some forge)) v = None);
+  (match E.in_body (ws (Some forge)) c v with
+  | Some s -> Alcotest.(check bool) ("the body: " ^ s) true (contains s ("up to " ^ short ^ ", merged as #1 (" ^ pr_url ^ ")"))
+  | None -> Alcotest.fail "the body names nothing");
+  (* A link an agent may write: a head that is no commit's name. *)
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@--upload-pack=x" }; { Task.rel = Task.Pr; target = pr_url } ] }));
+  (match said () with
+  | Some (_, m) -> Alcotest.(check bool) "not a commit: unknown" true (contains m "it may have been squash-merged")
+  | None -> Alcotest.fail "not a commit: nothing said");
+  (* Without a forge, a merge commit holding the earlier head: merged. *)
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ short } ] }));
+  sh (Printf.sprintf "%s merge -q --no-ff -s ours -m Merge %s && git -C %s push -q origin main" git_c head (q work));
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  match said ~forge:None () with
+  | Some (_, m) -> Alcotest.(check bool) ("a merge commit: merged: " ^ m) true (contains m "was merged into main;" && not (contains m "pull request #"))
+  | None -> Alcotest.fail "a merge commit: nothing said"
+
 (* The agent's random bytes and hex (xwsxs2c6: getrandom and Ohex): all
    [n] bytes; [n] lowercase hex digits, an odd [n] included. *)
 let test_secret () =
@@ -5345,6 +5529,8 @@ let () =
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
+          Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
+          Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;

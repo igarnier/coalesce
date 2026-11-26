@@ -646,6 +646,7 @@ let test_export_state () =
       ("host.pr_outcome", "merged");
       ("host.sandbox", "running");
       ("host.acp.session", "s1");
+      ("host.earlier_work", "0123456789ab");
     ]
   in
   let set name st = apply st (Op.Edit { task = id name; patch = { Op.empty_patch with set_fields = host } }) in
@@ -667,6 +668,10 @@ let test_export_state () =
   let st' = apply st (Op.Reopen { task = id "a"; reason = "again" }) in
   Alcotest.check l "reopened: dropped" [] (export_state st' "a");
   Alcotest.check l "reopened: its sandbox's kept" sandbox (kept st' "a");
+  (* The earlier work told (76bc52rg), not export state, dropped with it:
+     the next round's is told anew. *)
+  Alcotest.(check bool) "reopened: the earlier work's mark dropped" false (Task.String_map.mem "host.earlier_work" (fields st' "a"));
+  Alcotest.(check bool) "not export state" false (List.mem "host.earlier_work" Task.Host.export_state);
   Alcotest.check l "its parent, no longer done: dropped" [] (export_state st' "r");
   Alcotest.check l "its parent's sandbox's kept" sandbox (kept st' "r");
   Alcotest.check l "the sibling, still done: kept" all (export_state st' "b");

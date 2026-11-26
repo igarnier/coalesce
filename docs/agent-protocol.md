@@ -96,7 +96,9 @@ committed for you, but new files are not: commit the new files you mean to
 keep, and remove your scratch files before `complete`. Files you leave
 untracked are not pushed; the reviewer sees their names.
 Never rewrite commits once their task is complete: corrections are new
-commits. You have no credential to push or merge, and need none. Record
+commits. The one exception: when the host tells you your earlier branch
+is gone from the repository (merged or dropped), follow what it says,
+which may be to start again from the base. You have no credential to push or merge, and need none. Record
 follow-ups as subtasks, not in prose. If you cannot finish (missing
 access, conflicting requirements, out of scope), use `ask` or post a
 `handoff`, and say so plainly; if you cannot do the task at all, post a

@@ -113,6 +113,12 @@ module Pr = struct
   let patch url = set_patch key url
 end
 
+module Earlier_work = struct
+  let key = Task.Host.earlier_work
+  let get = raw key
+  let patch head = set_patch key head
+end
+
 module Acp_session = struct
   let key = Task.Host.acp_session
   let get = raw key

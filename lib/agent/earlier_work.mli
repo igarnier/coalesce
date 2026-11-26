@@ -1,0 +1,35 @@
+(** What became of a task's earlier work, told to its agent before its
+    next session's first prompt (76bc52rg, Ilias's choice 1 and 2).
+
+    A task of this host's principal, not done, whose last link to its own
+    branch ([coalesce/<task>@<head>], the export's) names a head, and
+    whose branch the mirror says is gone from the repository: its earlier
+    round was pushed, then merged or dropped. The forge says which, through
+    the task's pull request link, believed only when its branch is the
+    task's and its head is, or contains, the earlier head (a link is the
+    task's, which its agent may edit); without a forge, or without such an
+    answer, the mirror says merged when the base holds the earlier head,
+    and otherwise the host says it cannot tell. *)
+
+open Coalesce_api
+open V1
+
+(** Whether the earlier work's pull request was merged (by the forge, or by
+    the base holding the head), closed without being merged, or neither is
+    known. *)
+type case = Merged of Coalesce_forge.Forge.change option | Kept of Coalesce_forge.Forge.change | Unknown
+
+(** Its pull request's number, from its page's URL ([…/pull/<n>]). *)
+val pr_number : string -> int option
+
+(** The earlier head and what to tell the agent, if there is something to
+    tell and it has not been told of that head ({!mark}). *)
+val check : Workstream.t -> Task_view.t -> (string * Coalesce_core.Shown.t) option
+
+(** For a new pull request's body: a sentence naming the earlier work the
+    agent was told of, with its pull request only when the forge's answer
+    about it is believed; [None] when the agent was told of none. *)
+val in_body : Workstream.t -> Code.t -> Task_view.t -> string option
+
+(** Said: the agent was told of [head] (the field [host.earlier_work]). *)
+val mark : Workstream.t -> Task_view.t -> string -> unit
