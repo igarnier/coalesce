@@ -152,12 +152,41 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
            is believed absent only from the mirror just fetched (above),
            listed: any doubt leaves the sandbox unseeded, for the next
            attach. *)
-        | Own, _ -> (
-            let* pushed = if upstream = None then Code.has_branch c branch else Ok false in
-            if pushed then (
-              taken_over := true;
-              Code.seed_branch c ~upstream ~import ~branch ~start:(branch :> string))
-            else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(branch :> string) ~import)
+        | Own, rv -> (
+            (* The workstream's own branches, for a new sandbox (twfe5hap,
+               row 8): the root's only if the root is ours (another's
+               branch is its work, not ours: rows 6, 11); its members'
+               pushed work beside it (a pinned task reopened in a sandbox
+               made fresh). Checked out: the root's if ours, else its
+               first member's. *)
+            let idx = Workstreams.index ~me:ctx.me (ctx.views ()) in
+            let ours = match rv with Some v -> Handle.equal v.task.owner ctx.me | None -> false in
+            let members =
+              List.filter_map
+                (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some (Code.Task_branch.of_task m.task.id))
+                (Workstreams.members idx root)
+            in
+            let start = if ours then branch else match members with m :: _ -> m | [] -> branch in
+            let* pushed = if upstream = None then Code.has_branch c start else Ok false in
+            let* made =
+              if pushed then (
+                taken_over := true;
+                Code.seed_branch c ~upstream ~import ~branch:start ~start:(start :> string))
+              else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(start :> string) ~import
+            in
+            (* The other members' pushed branches, once, into a new one. *)
+            (if upstream = None then
+               List.iter
+                 (fun (b : Code.Task_branch.t) ->
+                   if b <> start then
+                     match Code.has_branch c b with
+                     | Ok true -> (
+                         match Code.import_branch c ~import ~branch:b with
+                         | Ok () -> ctx.log (Printf.sprintf "%s: %s, its pushed work, in its sandbox" (Id.to_string root) (b :> string))
+                         | Error e -> ctx.log (Printf.sprintf "%s: %s: %s" (Id.to_string root) (b :> string) e))
+                     | Ok false | Error _ -> ())
+                 members);
+            Ok made)
       in
       match result with
       | Ok `Created when !taken_over ->
@@ -181,9 +210,9 @@ let follow_main t =
 
 let attach t ((kind, task) : slot) =
   let ctx = t.ctx in
-  match Option.map (fun r -> (r, kind)) (running ctx task kind) with
+  match running ctx task kind with
   | None -> None
-  | Some (r, purpose) -> (
+  | Some r -> (
       let cfg = { Attach.base = Uri.of_string (Control_plane.base ctx.control); token = Control_plane.token ctx.control; sandbox = r.id; epoch = ctx.epoch } in
       match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) cfg with
       | Error (Attach.Lost why) ->
@@ -243,7 +272,6 @@ let attach t ((kind, task) : slot) =
               | exception e ->
                   Attach.close a;
                   raise e);
-              ignore purpose;
               if link.alive then Hashtbl.replace t.links (kind, task) link;
               Some link))
 

@@ -103,6 +103,12 @@ val seed_branch :
   start:string ->
   ([ `Created | `Up_to_date | `Updated ], string) result
 
+(** A branch already pushed, imported into a sandbox beside what is checked
+    out there, not checked out itself (a workstream member's pushed work in
+    a new sandbox of its root, twfe5hap). *)
+val import_branch :
+  t -> import:(branch:string -> ?start:string -> string -> (unit, string) result) -> branch:Task_branch.t -> (unit, string) result
+
 (** Take a bundle a sandbox exported for branch [ref_] (e.g.
     coalesce/<task>), and push it: [git bundle verify] in the mirror (its
     prerequisites, commits the host gave, must be there), its only head must

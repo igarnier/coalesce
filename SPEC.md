@@ -2158,7 +2158,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     sandbox made again; d9v64j5b), the base branch beside it; else a new
     one from the base branch. The branch is taken as absent only when the
     mirror, fetched just before, lists its refs without it: when that
-    cannot be told, the sandbox waits for the next attach. Otherwise it sends an incremental
+    cannot be told, the sandbox waits for the next attach. The root's
+    branch is checked out only if the root is the caller's; a workstream
+    whose root is not (deleted, or another's: twfe5hap) checks out its
+    first member's. The other members' pushed branches go beside it, once,
+    under `upstream/coalesce/<id>` (an import only ever updates upstream
+    refs): a pinned task reopened in a sandbox made again finds its work
+    there, and the agent protocol says to start from it. Otherwise it sends an incremental
     bundle since the sandbox's `upstream/<base>`, or a complete one if the
     mirror does not have that commit.
   - **Following:** every 120 seconds the host fetches the mirror, and the

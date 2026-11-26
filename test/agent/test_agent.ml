@@ -3032,13 +3032,28 @@ let test_host_pinned_move () =
   eventually "exported from r1's sandbox" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
   Alcotest.(check bool) "its work" true (contains (out (Printf.sprintf "git -C %s log --format=%%s refs/heads/%s" (q origin) branch)) "Paint");
   Alcotest.(check bool) "no sandbox of its own" false (List.mem ("PUT demo/" ^ Id.to_string t) fake.calls);
-  (* Reopened once exported (row 8): its pin kept, back in r1's sandbox
-     (made again if it went meanwhile), never one of its own. *)
+  (* Reopened once exported (row 8), r1's sandbox and its volume gone
+     meanwhile (as collected): its pin kept, back in a fresh sandbox of
+     r1's, never one of its own, with its pushed work in it. *)
+  let pushed_head = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
+  eventually "r1's sandbox gone once nothing is workable" (fun () -> not (List.mem ("demo/" ^ Id.to_string r1) (keys fake)));
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q dir)));
   ignore (ok (C.reopen admin "demo" t ~reason:"one more coat"));
   Alcotest.(check (option string)) "t's pin kept out of done" (Some (Id.to_string r1)) (pin_of t);
-  eventually "r1's sandbox there for it" (fun () -> List.mem ("demo/" ^ Id.to_string r1) (keys fake));
+  eventually "a fresh sandbox of r1's for it" (fun () -> List.mem ("demo/" ^ Id.to_string r1) (keys fake) && Sys.file_exists dir);
   Alcotest.(check bool) "still none of its own" false (List.mem ("PUT demo/" ^ Id.to_string t) fake.calls);
-  (* A child created under it: pinned to r1 too (row 3). *)
+  (* An import only updates upstream refs (abscind's, and the fake's): r1's
+     branch is checked out, t's pushed work beside it under upstream/. *)
+  let up = "refs/remotes/upstream/" ^ branch in
+  eventually "its pushed work there" (fun () ->
+      Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify %s >/dev/null 2>&1" (q dir) up) = 0);
+  Alcotest.(check string) "at its pushed head" pushed_head (out (Printf.sprintf "git -C %s rev-parse %s" (q dir) up));
+  (* A child created under it: pinned to r1 too (row 3). t's new question
+     answered first (it waits on ilias: the sandbox suspended meanwhile, no
+     session would start). *)
+  let questions () = List.length (List.filter (fun (e : Entry.t) -> e.kind = Question) (entries ())) in
+  eventually "t's new question" (fun () -> questions () >= 3);
+  answer admin t "Navy.";
   let c = create admin ~owner:bob ~parent:t "c" in
   eventually "c pinned to r1" (fun () -> pin_of c = Some (Id.to_string r1));
   Alcotest.(check bool) "nor one for c" false (List.mem ("PUT demo/" ^ Id.to_string c) fake.calls);

@@ -219,6 +219,22 @@ let seed_branch t ~(import : branch:string -> ?start:string -> string -> (unit, 
           (try Sys.remove f with Sys_error _ -> ());
           Result.map (fun () -> `Created) r
 
+(* A branch already pushed, into a new sandbox beside what is checked out
+   there (not checked out itself): a workstream member's work (twfe5hap,
+   row 8). *)
+let import_branch t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~(branch : Task_branch.t) =
+  let branch = (branch :> string) in
+  let full = "refs/heads/" ^ branch in
+  let file = temp t in
+  let finally () = try Sys.remove file with Sys_error _ -> () in
+  Fun.protect ~finally @@ fun () ->
+  let* _ =
+    locked t (fun () ->
+        let* _ = git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; full ^ "^{commit}" ] in
+        git t [ "bundle"; "create"; "--quiet"; "--end-of-options"; file; full ])
+  in
+  import ~branch file
+
 (** Take a bundle a sandbox exported for branch [ref_] (e.g.
     coalesce/<task>), and push it: [git bundle verify] in the mirror (its
     prerequisites, commits the host gave, must be there), its only head must

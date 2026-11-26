@@ -85,7 +85,10 @@ on any task.
 worked on before (pushed by an earlier owner, or before it was reopened),
 with that work. Continue from it, with new commits on top; the base branch
 is beside it, to merge if you need it, but never reset or rebase work
-already pushed (the host refuses to push it). Before
+already pushed (the host refuses to push it). If {{TASK}}'s branch is not
+checked out but its pushed work is under `upstream/` (its sandbox was
+made again for others' work beside it), start from that:
+`git switch -c coalesce/<id> upstream/coalesce/<id>`. Before
 working on a subtask, create its branch from the base branch
 (`git switch -c coalesce/<id> upstream/<base>`), or from the branch of a
 task it depends on. Commit your work on the task's branch, then use
