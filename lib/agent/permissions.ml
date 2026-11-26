@@ -8,7 +8,7 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-type policy = Coalesce_api.V1.Profile.policy
+type policy = Ceiling.policy
 
 type t = {
   client : C.t;
@@ -107,7 +107,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
   if own then pick [ Acp.Option_kind.Allow_once; Allow_always ]
   else
   let policy =
-    match t.policy () with
+    match (t.policy () :> Coalesce_api.V1.Profile.policy) with
     | (`Allow | `Deny | `Ask) as p -> p
     | `Auto -> (
         (* In a sandbox with an allow-list, the agent's work stays there

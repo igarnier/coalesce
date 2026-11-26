@@ -5,6 +5,15 @@
 open Coalesce_core
 open Coalesce_api
 open Coalesce_server
+
+(* Settings and policies, as a host without ceilings makes them
+   (Ceiling.of_flags with Ceiling.none, d1pma4vc). *)
+let settings ?(open_egress = false) ?(egress_allow = []) ?image () =
+  fst (Result.get_ok (Coalesce_agent.Ceiling.of_flags Coalesce_agent.Ceiling.none ~open_egress ~egress_allow ?image ()))
+
+let policy p =
+  Coalesce_agent.Ceiling.permissions
+    (fst (Result.get_ok (Coalesce_agent.Ceiling.of_flags Coalesce_agent.Ceiling.none ~permissions:p ())))
 module C = Coalesce_client.Client
 module W = Coalesce_agent.Watch
 
@@ -426,7 +435,8 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
       sandboxes = None;
       repo = Some repo;
       worktrees = Filename.concat tmp "worktrees";
-      permissions = `Ask;
+      permissions = policy `Ask;
+      ceiling = Coalesce_agent.Ceiling.none;
       env =
         [
           ("FAKE_ACP_LOG", log_file);
@@ -1507,7 +1517,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   Fun.protect ~finally:(fun () -> teardown := Some (Watchdog.arm "the fake control plane's switch")) @@ fun () -> f fake control
 
 let sandbox_config =
-  { S.project = "demo"; agent = "mock"; image = None; credentials = []; allow_open_egress = false; egress_allow = []; model = None; interval = 30.; relay = false; collect_volumes = false }
+  { S.project = "demo"; agent = "mock"; credentials = []; settings = settings (); model = None; interval = 30.; relay = false; collect_volumes = false }
 
 let field c id = Task.String_map.find_opt Coalesce_agent.Host_fields.Sandbox_state.key (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
@@ -2314,7 +2324,7 @@ let test_sandboxes_egress ?(egress = "open") ~announce () =
     Alcotest.(check int) "explained once" 1 (List.length (entries_with admin a ~sub:"allow-open-egress"))
   end
   else Alcotest.(check int) "explained" 1 (List.length (entries_with admin a ~sub:"allow-open-egress"));
-  pass { sandbox_config with allow_open_egress = true };
+  pass { sandbox_config with settings = settings ~open_egress:true () };
   Alcotest.(check (list string)) "allowed" [ "demo/" ^ Id.to_string a ] (keys fake);
   Alcotest.(check (option string)) "running" (Some "running") (field admin a)
 
@@ -2344,7 +2354,7 @@ let test_sandboxes_require () =
   Alcotest.(check int) "why, on the task" 1 (List.length (entries_with admin a ~sub:"no credential control can keep"));
   pass sandbox_config;
   Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"no credential control can keep"));
-  pass { sandbox_config with allow_open_egress = true };
+  pass { sandbox_config with settings = settings ~open_egress:true () };
   Alcotest.(check (list string)) "accepted without require" [ "demo/" ^ Id.to_string a ] (keys fake);
   let spec = fst (List.assoc ("demo/" ^ Id.to_string a) fake.sandboxes) in
   Alcotest.(check bool) "no require" true (Yojson.Safe.Util.member "egress" spec = `Null)
@@ -2359,7 +2369,7 @@ let test_sandboxes_egress_reasons () =
   Eio.Switch.run @@ fun sw ->
   let b = create admin ~owner:bob "b" in
   S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control
-    { sandbox_config with credentials = [ "SOME_KEY" ]; egress_allow = [ "api.anthropic.com:8443" ] };
+    { sandbox_config with credentials = [ "SOME_KEY" ]; settings = settings ~egress_allow:[ "api.anthropic.com:8443" ] () };
   Alcotest.(check (list string)) "refused: none made" [] (keys fake);
   Alcotest.(check int) "both reasons, on the task" 1
     (List.length
@@ -2376,11 +2386,12 @@ let test_host_auto_permissions () =
     with_server @@ fun ~tmp ~admin ~bob:bob_c ->
     let base, _, has = fake_host ~tmp () in
     with_control ~egress ~agent:(base.argv, base.env) @@ fun _fake control ->
-    let spec = { sandbox_config with allow_open_egress = allow_open } in
+    let spec = { sandbox_config with settings = settings ~open_egress:allow_open () } in
     let config =
       {
         base with
-        permissions = `Auto;
+        permissions = policy `Auto;
+      ceiling = Coalesce_agent.Ceiling.none;
         sandboxes = Some { control; forge = None; spec; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
         repo = None;
       }
@@ -2435,14 +2446,15 @@ let test_host_follows_profile () =
   let config =
     {
       base with
-      permissions = `Ask;
+      permissions = policy `Ask;
+      ceiling = Coalesce_agent.Ceiling.none;
       profile = Some "p";
       sandboxes =
         Some
           {
             control;
             forge = None;
-            spec = { sandbox_config with image = Some "img1" };
+            spec = { sandbox_config with settings = settings ~image:"img1" () };
             state_file = Filename.concat tmp "host-state.json";
             follow = 60.;
           };
@@ -2505,6 +2517,175 @@ let test_host_follows_profile () =
     (List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task b)))));
   Eio.Promise.resolve stopper ()
 
+
+(* The operator's ceilings (d1pma4vc), on their own. *)
+module Ceil = Coalesce_agent.Ceiling
+
+let pat s = Result.get_ok (Ceil.Pattern.of_string s)
+
+let test_ceiling_patterns () =
+  let covers a b = Ceil.Pattern.covers (pat a) (pat b) in
+  (* The port, 443 unless given (abscind's Egress_policy). *)
+  Alcotest.(check bool) "x.d covers x.d:443" true (covers "x.d" "x.d:443");
+  Alcotest.(check bool) "x.d:443 covers x.d" true (covers "x.d:443" "x.d");
+  Alcotest.(check bool) "another port" false (covers "x.d" "x.d:8443");
+  Alcotest.(check bool) "the same other port" true (covers "x.d:8443" "X.D:8443");
+  Alcotest.(check bool) "case and a final dot" true (covers "X.d" "x.D.");
+  (* *.d: its subdomains, at any depth, never d itself. *)
+  Alcotest.(check bool) "*.d covers x.d" true (covers "*.d.io" "x.d.io");
+  Alcotest.(check bool) "*.d covers a.x.d" true (covers "*.d.io" "a.x.d.io");
+  Alcotest.(check bool) "*.d does not cover d" false (covers "*.d.io" "d.io");
+  Alcotest.(check bool) "*.d covers *.x.d" true (covers "*.d.io" "*.x.d.io");
+  Alcotest.(check bool) "*.d covers *.d" true (covers "*.d.io" "*.d.io");
+  Alcotest.(check bool) "x.d does not cover *.x.d" false (covers "x.d.io" "*.x.d.io");
+  Alcotest.(check bool) "not a suffix of a label" false (covers "*.d.io" "xd.io");
+  Alcotest.(check bool) "what abscind would not read" true (Result.is_error (Ceil.Pattern.of_string "localhost"));
+  Alcotest.(check bool) "a bad port" true (Result.is_error (Ceil.Pattern.of_string "x.io:0443443"));
+  (* The property: covers a b implies that whatever b reaches, a reaches. *)
+  let patterns =
+    [ "d.io"; "x.d.io"; "a.x.d.io"; "*.d.io"; "*.x.d.io"; "*.xd.io"; "d.io:8443"; "*.d.io:8443"; "y.d.io"; "xd.io"; "*.a.x.d.io" ]
+  in
+  let hosts = [ "d.io"; "x.d.io"; "a.x.d.io"; "b.a.x.d.io"; "y.d.io"; "xd.io"; "a.xd.io"; "e.io"; "X.D.IO"; "x.d.io." ] in
+  List.iter
+    (fun a ->
+      List.iter
+        (fun b ->
+          if covers a b then
+            List.iter
+              (fun host ->
+                List.iter
+                  (fun port ->
+                    if Ceil.Pattern.reaches (pat b) ~host ~port && not (Ceil.Pattern.reaches (pat a) ~host ~port) then
+                      Alcotest.failf "%s covers %s, which reaches %s:%d, which %s does not" a b host port a)
+                  [ 443; 8443; 80 ])
+              hosts)
+        patterns)
+    patterns
+
+let test_ceiling_settings () =
+  let prof ?image ?(egress_allow = []) ?(open_egress = false) permissions =
+    Result.get_ok (V1.Profile.make ~name:"p" ~runtime:Sandbox ~agent:"claude" ?image ~permissions ~egress_allow ~open_egress ())
+  in
+  let ceiling ?max_permissions ?no_open_egress ?egress_within ?allowed_images () =
+    Result.get_ok (Ceil.make ?max_permissions ?no_open_egress ?egress_within ?allowed_images ())
+  in
+  let pol s = (Ceil.permissions s :> V1.Profile.policy) in
+  let p = prof ~image:"i" ~egress_allow:[ "x.d.io"; "e.io" ] ~open_egress:true `Allow in
+  (* No ceiling: the profile's own, nothing lowered. *)
+  let s, l = Ceil.of_profile Ceil.none p in
+  Alcotest.(check bool) "none lowers nothing" true (l = [] && pol s = `Allow && Ceil.open_egress s && Ceil.egress_allow s = [ "x.d.io"; "e.io" ]);
+  (* The order deny < ask < auto < allow. *)
+  List.iter
+    (fun (m, asked, applied) ->
+      let s, _ = Ceil.of_profile (ceiling ~max_permissions:m ()) (prof asked) in
+      Alcotest.(check string) "the lower" (V1.Profile.policy_to_string applied) (V1.Profile.policy_to_string (pol s)))
+    [ (`Ask, `Allow, `Ask); (`Ask, `Auto, `Ask); (`Auto, `Allow, `Auto); (`Auto, `Ask, `Ask); (`Deny, `Ask, `Deny); (`Allow, `Deny, `Deny) ];
+  let s, l =
+    Ceil.of_profile (ceiling ~max_permissions:`Ask ~no_open_egress:true ~egress_within:[ "*.d.io" ] ~allowed_images:[ "j" ] ()) p
+  in
+  Alcotest.(check (list string)) "each lowering, said"
+    [
+      "permissions allow applied as ask (--max-permissions)";
+      "open egress not accepted (--no-open-egress)";
+      "egress hosts left out: e.io (--egress-allow-within)";
+      "image i refused: no sandbox is created (--allowed-image)";
+    ]
+    (List.map Ceil.lowered_to_string l);
+  Alcotest.(check bool) "capped" true (pol s = `Ask && (not (Ceil.open_egress s)) && Ceil.egress_allow s = [ "x.d.io" ]);
+  Alcotest.(check bool) "the image refused" true (Result.is_error (Ceil.image s));
+  (* "-": the control plane's default image; no extra egress host. *)
+  let s, _ = Ceil.of_profile (ceiling ~allowed_images:[ "-" ] ~egress_within:[ "-" ] ()) (prof ~egress_allow:[ "x.d.io" ] `Ask) in
+  Alcotest.(check bool) "the default image allowed" true (Ceil.image s = Ok None);
+  Alcotest.(check (list string)) "no extra host" [] (Ceil.egress_allow s);
+  let s, _ = Ceil.of_profile (ceiling ~allowed_images:[ "-" ] ()) (prof ~image:"i" `Ask) in
+  Alcotest.(check bool) "another image refused" true (Result.is_error (Ceil.image s));
+  Alcotest.(check bool) "- with patterns" true (Result.is_error (Ceil.make ~egress_within:[ "-"; "x.d.io" ] ()));
+  Alcotest.(check bool) "a bad pattern" true (Result.is_error (Ceil.make ~egress_within:[ "a b" ] ()));
+  (* The host's own flags: past their ceiling, an error; the default
+     policy lowered, and said. *)
+  let c = ceiling ~max_permissions:`Ask ~no_open_egress:true ~allowed_images:[ "j" ] () in
+  Alcotest.(check bool) "--permissions past it" true (Result.is_error (Ceil.of_flags c ~permissions:`Allow ()));
+  Alcotest.(check bool) "--allow-open-egress past it" true (Result.is_error (Ceil.of_flags c ~open_egress:true ~image:"j" ()));
+  Alcotest.(check bool) "--image past it" true (Result.is_error (Ceil.of_flags c ~image:"i" ()));
+  match Ceil.of_flags c ~image:"j" () with
+  | Ok (s, [ Ceil.Permissions (`Auto, `Ask) ]) -> Alcotest.(check bool) "the default lowered" true (pol s = `Ask)
+  | _ -> Alcotest.fail "the default policy, lowered and said"
+
+(* A host following a profile under ceilings (d1pma4vc): the policy capped,
+   a refused image creating nothing while the rest of the same edit
+   applies, each set said once on the board. *)
+let test_host_ceiling () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let prof ?(egress_allow = [ "opam.ocaml.org"; "x.example.com" ]) image permissions =
+    Result.get_ok (V1.Profile.make ~name:"p" ~runtime:Sandbox ~agent:"mock" ~image ~permissions ~egress_allow ())
+  in
+  ignore (ok (C.put_profile admin (prof "imga" `Ask)));
+  ignore (ok (C.set_profile admin bob (Some "p")));
+  let ceiling =
+    Result.get_ok (Ceil.make ~max_permissions:`Ask ~allowed_images:[ "imga" ] ~egress_within:[ "opam.ocaml.org"; "*.example.com" ] ())
+  in
+  let settings, lowered = Ceil.of_profile ceiling (prof "imga" `Ask) in
+  Alcotest.(check int) "nothing lowered at first" 0 (List.length lowered);
+  let config =
+    {
+      base with
+      permissions = Ceil.permissions settings;
+      ceiling;
+      profile = Some "p";
+      sandboxes =
+        Some
+          {
+            control;
+            forge = None;
+            spec = { sandbox_config with settings };
+            state_file = Filename.concat tmp "host-state.json";
+            follow = 60.;
+          };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~profile_interval:0.3 ~sw ~client:bob_c config stop;
+  let spec_of task = Option.map fst (List.assoc_opt ("demo/" ^ Id.to_string task) fake.sandboxes) in
+  let notices sub =
+    List.length (List.filter (fun (e : Entry.t) -> contains e.body sub) (ok (C.entries admin "demo" Entry.Project)))
+  in
+  let a = create admin "First" ~owner:bob in
+  eventually "a's sandbox" (fun () -> spec_of a <> None);
+  let m = Watchdog.mark () in
+  (* Loosened: allow, applied as ask, said. *)
+  ignore (ok (C.put_profile admin (prof "imga" `Allow)));
+  eventually "said, under the ceilings" (fun () -> Watchdog.said_since m "under this host's ceilings: permissions allow applied as ask");
+  eventually "the notice" (fun () -> notices "permissions allow applied as ask" = 1);
+  Alcotest.(check bool) "the notice names the host" true (notices "on the host of bob on " = 1);
+  Alcotest.(check bool) "the policy not loosened" false (Watchdog.said_since m "permissions allow, from now on");
+  (* A refused image and a host removed, in one edit: nothing created, the
+     task refused once, said once. *)
+  ignore (ok (C.put_profile admin (prof ~egress_allow:[ "opam.ocaml.org" ] "imgb" `Allow)));
+  eventually "the refusal said" (fun () -> notices "image imgb refused" = 1);
+  let b = create admin "Second" ~owner:bob in
+  eventually "b refused" (fun () -> field admin b = Some "refused");
+  Alcotest.(check int) "said on b, once" 1 (List.length (entries_with admin b ~sub:"image imgb is not among this host's --allowed-image"));
+  Alcotest.(check bool) "no sandbox for b" true (spec_of b = None);
+  (* More watches of the profile (every 0.3 s) and a pass (an event on b)
+     say nothing again. *)
+  ignore (ok (C.post admin "demo" (Entry.Task b) Entry.Message "Still there?"));
+  Eio.Time.sleep (clock ()) 1.5;
+  Alcotest.(check int) "the notice, not repeated" 1 (notices "image imgb refused");
+  Alcotest.(check int) "b's note, not repeated" 1 (List.length (entries_with admin b ~sub:"image imgb is not among"));
+  (* Allowed again: b's sandbox, without the host removed meanwhile. *)
+  ignore (ok (C.put_profile admin (prof ~egress_allow:[ "opam.ocaml.org" ] "imga" `Allow)));
+  eventually "b's sandbox" (fun () -> spec_of b <> None);
+  (match spec_of b with
+  | Some spec ->
+      Alcotest.(check (list string)) "the removed host gone" [ "opam.ocaml.org" ]
+        Yojson.Safe.Util.(member "egress" spec |> member "allow" |> to_list |> List.map to_string);
+      Alcotest.(check (option string)) "the allowed image" (Some "imga") Yojson.Safe.Util.(member "image" spec |> to_string_option)
+  | None -> ());
+  Eio.Promise.resolve stopper ()
 
 (* A sandbox the control plane refuses to create (an agent kind it does not
    know): the task says why, once, not only the host's log. *)
@@ -5008,7 +5189,8 @@ let test_host_sandboxes_restart () =
       base with
       sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
       repo = None;
-      permissions = `Allow;
+      permissions = policy `Allow;
+      ceiling = Coalesce_agent.Ceiling.none;
       profile = None;
       model = None;
     }
@@ -6834,6 +7016,12 @@ let () =
           Alcotest.test_case "restart: a request saved without its question" `Quick (test_host_permission_answered_down `Legacy);
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
+          Alcotest.test_case "ceilings over its profile" `Quick test_host_ceiling;
+        ] );
+      ( "ceilings",
+        [
+          Alcotest.test_case "patterns, as abscind reads them" `Quick test_ceiling_patterns;
+          Alcotest.test_case "settings under ceilings" `Quick test_ceiling_settings;
         ] );
       ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp; Alcotest.test_case "calls in flight" `Quick test_in_flight ]);
     ]

@@ -33,10 +33,14 @@ type config = {
   sandboxes : sandboxes option;
   repo : string option;  (** the code repository: a git worktree per task *)
   worktrees : string;  (** where worktrees go *)
-  permissions : [ `Auto | `Ask | `Allow | `Deny ];
+  permissions : Ceiling.policy;
       (** how permission requests are answered: by asking the sponsor on the
           board, or always allowed, or always rejected; [`Auto]: allowed in
-          a sandbox whose egress is an allow-list, asked otherwise *)
+          a sandbox whose egress is an allow-list, asked otherwise; under
+          [ceiling] *)
+  ceiling : Ceiling.t;
+      (** the operator's ceilings (d1pma4vc), applied to the profile followed
+          ({!Ceiling.none}: none) *)
   env : (string * string) list;  (** added to the agent's environment *)
   profile : string option;
       (** the principal's profile this configuration comes from (§9.2,

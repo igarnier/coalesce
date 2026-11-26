@@ -36,10 +36,14 @@ type config = {
   sandboxes : sandboxes option;
   repo : string option;  (** the code repository: a git worktree per task *)
   worktrees : string;  (** where worktrees go *)
-  permissions : [ `Auto | `Ask | `Allow | `Deny ];
+  permissions : Ceiling.policy;
       (** how permission requests are answered: by asking the sponsor on the
           board, or always allowed, or always rejected; [`Auto]: allowed in
-          a sandbox whose egress is an allow-list, asked otherwise *)
+          a sandbox whose egress is an allow-list, asked otherwise; under
+          [ceiling] *)
+  ceiling : Ceiling.t;
+      (** the operator's ceilings (d1pma4vc), applied to the profile followed
+          ({!Ceiling.none}: none) *)
   env : (string * string) list;  (** added to the agent's environment *)
   profile : string option;
       (** the principal's profile this configuration comes from (§9.2,
@@ -778,14 +782,39 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       { agents; following = Some following }
   in
   Eio.Promise.resolve set_stack built;
-  (* The principal's profile (§9.2, Profiles), followed: a new permission
-     policy applies at once; new sandbox settings apply to the sandboxes
+  (* The principal's profile (§9.2, Profiles), followed, under the
+     operator's ceilings (d1pma4vc): a new permission policy applies at once; new sandbox settings apply to the sandboxes
      created from then on (abscind fixes image, agent and egress at
      creation), which the running workstreams are told; another runtime or
      profile needs a restart. *)
   Option.iter
     (fun name ->
+      (* What the operator's ceilings lowered or refused in the profile
+         (d1pma4vc): logged, and said on the board to the sponsor, naming
+         this host (principal and machine, as several hosts with other
+         ceilings may follow one profile), once for each distinct set: at
+         start, then at each change. *)
+      let ceiling_said = ref [] in
+      let say_lowered (p : Profile.t) lowered =
+        if lowered <> !ceiling_said then begin
+          ceiling_said := lowered;
+          if lowered <> [] then begin
+            let lines = List.map Ceiling.lowered_to_string lowered in
+            log (Printf.sprintf "profile %s, under this host's ceilings: %s" p.name (String.concat "; " lines));
+            let machine = try Unix.gethostname () with Unix.Unix_error _ -> "this machine" in
+            ignore
+              (errors t "ceiling notice"
+                 (C.As_host.post poster config.project Entry.Project Message
+                    (Printf.sprintf
+                       "%s**Profile %s, under its operator's ceilings** on the host of %s on %s (%s):\n\n%s"
+                       (match me.sponsor with Some h -> "@" ^ Handle.to_string h ^ " " | None -> "")
+                       p.name (Handle.to_string me.handle) machine (Ceiling.describe config.ceiling)
+                       (String.concat "\n" (List.map (fun l -> "- " ^ l) lines)))))
+          end
+        end
+      in
       let current = ref (match C.profile client name with Ok p -> Some p | Error _ -> None) in
+      Option.iter (fun p -> say_lowered p (snd (Ceiling.of_profile config.ceiling p))) !current;
       (* Why the profile cannot be followed now (invalid, csdm1w1t): said
          once for each reason, the host keeping what it has. *)
       let said = ref None in
@@ -802,9 +831,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                 match (C.profile client name, !current) with
                 | Ok n, Some o when n <> o ->
                     current := Some n;
-                    if n.permissions <> o.permissions then begin
-                      t.policy := n.permissions;
-                      log (Printf.sprintf "profile %s: permissions %s, from now on" name (Profile.policy_to_string n.permissions))
+                    (* Every setting through the ceilings, never a field of
+                       the profile's as it is. *)
+                    let ns, lowered = Ceiling.of_profile config.ceiling n in
+                    let os, _ = Ceiling.of_profile config.ceiling o in
+                    say_lowered n lowered;
+                    if Ceiling.permissions ns <> Ceiling.permissions os then begin
+                      t.policy := Ceiling.permissions ns;
+                      log
+                        (Printf.sprintf "profile %s: permissions %s, from now on" name
+                           (Profile.policy_to_string (Ceiling.permissions ns :> Profile.policy)))
                     end;
                     if n.model <> o.model then begin
                       model := n.model;
@@ -824,13 +860,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                            "profile %s: its command changed: a host started with --trust-profile-command runs the new \
                             one at its next restart; otherwise this host's --exec is unchanged"
                            name);
-                    if n.image <> o.image || n.agent <> o.agent || n.egress_allow <> o.egress_allow || n.open_egress <> o.open_egress
-                    then begin
+                    if (not (Ceiling.equal ns os)) || n.agent <> o.agent then begin
                       t.sandbox_spec <-
-                        Option.map
-                          (fun (s : Sandbox.config) ->
-                            { s with image = n.image; agent = n.agent; egress_allow = n.egress_allow; allow_open_egress = n.open_egress })
-                          t.sandbox_spec;
+                        Option.map (fun (s : Sandbox.config) -> { s with settings = ns; agent = n.agent }) t.sandbox_spec;
                       log (Printf.sprintf "profile %s: new sandbox settings, for the sandboxes created from now on" name);
                       (* The workstreams whose sandbox keeps the old ones. *)
                       Sessions.iter t.sessions

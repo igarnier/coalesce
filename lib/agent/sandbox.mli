@@ -18,10 +18,12 @@ open Control_plane
 type config = {
   project : string;
   agent : string;  (** the control plane's agent kind: "claude", "mock" *)
-  image : string option;  (** the control plane's default if absent *)
   credentials : string list;  (** variables the control plane supplies as secrets *)
-  allow_open_egress : bool;  (** keep sandboxes whose egress is not limited to an allow-list *)
-  egress_allow : string list;  (** hosts the sandboxes may reach besides the model API (abscind's egress.allow) *)
+  settings : Ceiling.settings;
+      (** under the operator's ceilings (d1pma4vc): the image (the control
+          plane's default if none; refused: no sandbox is created), whether
+          sandboxes whose egress is not an allow-list are kept, and the hosts
+          they may reach besides the model API (abscind's egress.allow) *)
   model : string option;  (** the model sessions start on (the spec's [model]); none or "default": the agent's own *)
   interval : float;  (** seconds between passes without events *)
   relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)

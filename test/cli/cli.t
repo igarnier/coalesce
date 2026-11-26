@@ -583,6 +583,26 @@ is started with --trust-profile-command.
   coalesce: --trust-profile-command: the principal has no profile
   [2]
 
+An operator's ceilings (d1pma4vc): checked before the host starts. "-"
+alone means no extra egress host, never with patterns; without a profile,
+a flag past its own ceiling is a usage error.
+
+  $ run coalesce agent host --exec true --egress-allow-within - --egress-allow-within x.example.com
+  coalesce: --egress-allow-within: - (no extra host) cannot go with patterns
+  [2]
+  $ run coalesce agent host --exec true --egress-allow-within 'a b'
+  coalesce: --egress-allow-within: not a host name: a b
+  [2]
+  $ run coalesce agent host --exec true --permissions allow --max-permissions ask
+  coalesce: --permissions allow is past --max-permissions ask
+  [2]
+  $ run coalesce agent host --sandboxes --allow-open-egress --no-open-egress
+  coalesce: --allow-open-egress is past --no-open-egress
+  [2]
+  $ run coalesce agent host --sandboxes --image other --allowed-image mine
+  coalesce: --image: the image other is not among this host's --allowed-image
+  [2]
+
 An agent's host. fields are its host's (vsvf20m2): a plain edit is refused
 here, with how to repair one; --as-host, with the agent's token, writes as
 its host; from a human, the server refuses the mark.

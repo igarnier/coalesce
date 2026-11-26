@@ -965,7 +965,9 @@ like principals, and stored in the registry (§9.3).
   sandboxes whose egress is not an allow-list; default false), `model`
   (the model its sessions run on, as the agent names it; absent or
   `default`: the agent's own; no spaces, not starting with `-`). Credentials
-  are not part of it: they stay with the control plane.
+  are not part of it: they stay with the control plane. A host's operator
+  can cap `permissions`, `open_egress`, `egress_allow` and `image` on that
+  host (§10.4, *Ceilings*).
 - **API:** `GET /api/v1/profiles` and `GET /api/v1/profiles/{name}` (any
   principal); `PUT /api/v1/profiles/{name}` creates (`201`) or replaces
   (`200`) a profile whole, and `DELETE` removes one, both for server admins
@@ -1462,7 +1464,7 @@ beyond §9.2.
 
 ### 10.4 Agent host (`coalesce agent host`)
 
-`coalesce agent host (--exec CMD [--repo DIR] [--worktrees DIR] | --sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S]) [--permissions auto|ask|allow|deny]`
+`coalesce agent host (--exec CMD [--repo DIR] [--worktrees DIR] | --sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S]) [--permissions auto|ask|allow|deny] [--max-permissions P] [--no-open-egress] [--egress-allow-within PATTERN]… [--allowed-image IMAGE]…`
 runs one agent process for the caller (or, with `--sandboxes`, one per
 task, each in its sandbox: *Sessions in sandboxes* below) (an agent principal) and drives it
 from the caller's notifications in the selected project. With it, a human
@@ -1585,6 +1587,40 @@ instruction to work on it; questions and answers go through the board
   running sessions at once (from their next turn) and to new sandboxes; another runtime, or
   another profile named, is logged and needs a restart. Without a profile,
   the flags apply.
+- **Ceilings** (d1pma4vc, Ilias's choice): the host's operator can cap
+  four of the settings a profile decides, each optional (none given: no
+  ceiling, as before); a profile can then tighten them but never loosen
+  them past the ceiling, at start and while it is followed:
+  - `--max-permissions deny|ask|auto|allow`: the most permissive policy
+    applied, in the order deny < ask < auto < allow; a profile's policy
+    above it is applied as it (`allow` under `ask` as `ask`).
+  - `--no-open-egress`: a profile's `open_egress` is not accepted.
+  - `--egress-allow-within PATTERN` (repeatable): of a profile's
+    `egress_allow`, only the patterns one of these covers are kept, the
+    others left out. Patterns are read as abscind's egress proxy reads
+    them (lowercased, a final dot dropped, port 443 unless given;
+    `*.domain`: its subdomains at any depth, never the domain itself); `a`
+    covers `b` when everything `b` lets through on its port `a` lets
+    through. `-` alone: no extra host at all (the model API only); `-`
+    with patterns is a usage error.
+  - `--allowed-image IMAGE` (repeatable; `-`: the control plane's
+    default, a profile without `image`): while the profile names another
+    image, the host creates no sandbox (each task that should have one
+    gets the field `refused` and one note saying why), and the rest of
+    the profile's settings still apply; once the image is allowed again,
+    sandboxes are created from the profile's current settings.
+  Not capped, and still the profile's: `agent`, `model` and `runtime`
+  (a local agent's command stays its operator's, above). What a ceiling
+  lowered or refused is said on stderr at start, in the log, and on the
+  board: one message on the project log mentioning the agent's sponsor,
+  naming the host (its principal and machine, as hosts with other
+  ceilings may follow one profile), the profile and each setting, posted
+  once for each distinct set (at start, then at each change of it).
+  Sandboxes made before a ceiling or a change keep their image and
+  allow-list until recreated (suspended and resumed, or removed;
+  ge9p8t1w). Without a profile, a flag past its own ceiling is a usage
+  error (e.g. `--permissions allow --max-permissions ask`), and the
+  default `auto` above `--max-permissions` is lowered and said.
 - **Permissions** (`--permissions auto|ask|allow|deny`, default `auto`): a
   permission request from the agent (`session/request_permission`, for
   tool calls its own allow-list does not cover) becomes, with `ask`, a

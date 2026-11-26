@@ -1430,14 +1430,50 @@ let sandbox_options =
           ~doc:"Seconds between passes without events (a safety net: passes also follow the board's and the control plane's events).")
   in
   (* The flags given that an agent's profile also decides (SPEC §9.2,
-     Profiles), and the settings. *)
+     Profiles); the flags the ceilings judge (image, open egress); and the
+     settings, given those the ceilings made (Ceiling.settings,
+     d1pma4vc). *)
   ( List.filter_map
       (fun (flag, given) -> if given then Some flag else None)
       [ ("--agent", agent <> None); ("--image", image <> None); ("--allow-open-egress", allow_open_egress) ],
-    fun ~project ~relay ->
+    (image, allow_open_egress),
+    fun ~project ~relay ~settings ->
       let agent = Option.value agent ~default:"claude" in
       let credentials = match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l in
-      { Coalesce_agent.Sandbox.project; agent; image; credentials; allow_open_egress; egress_allow = []; model = None; interval; relay; collect_volumes } )
+      { Coalesce_agent.Sandbox.project; agent; credentials; settings; model = None; interval; relay; collect_volumes } )
+
+(* The operator's ceilings over what a profile decides on this host
+   (d1pma4vc, SPEC §10.4, Profile). *)
+let ceiling_options =
+  let+ max_permissions =
+    Arg.(
+      value
+      & opt (some (enum [ ("deny", `Deny); ("ask", `Ask); ("auto", `Auto); ("allow", `Allow) ])) None
+      & info [ "max-permissions" ] ~docv:"POLICY"
+          ~doc:
+            "The most permissive tool-call policy this host applies (deny < ask < auto < allow): a profile's \
+             policy above it is applied as it.")
+  and+ no_open_egress =
+    Arg.(
+      value & flag
+      & info [ "no-open-egress" ] ~doc:"Never accept sandboxes whose egress is open, whatever the profile says.")
+  and+ egress_within =
+    Arg.(
+      value & opt_all string []
+      & info [ "egress-allow-within" ] ~docv:"PATTERN"
+          ~doc:
+            "A host pattern (host[:port] or *.domain[:port], port 443 unless given; repeatable): of a profile's \
+             egress hosts, only those these patterns cover are kept. $(b,-) alone: none (the model API only).")
+  and+ allowed_images =
+    Arg.(
+      value & opt_all string []
+      & info [ "allowed-image" ] ~docv:"IMAGE"
+          ~doc:
+            "An image a profile may run here (repeatable; $(b,-): the control plane's default). While the profile \
+             names another, this host creates no sandbox, and says so.")
+  in
+  (* Checked in [run], for the usage message. *)
+  Coalesce_agent.Ceiling.make ?max_permissions ~no_open_egress ~egress_within ~allowed_images ()
 
 let agent_cmds =
   let host =
@@ -1457,7 +1493,8 @@ let agent_cmds =
                   sandboxes, as $(b,coalesce agent sandboxes) does, in relay mode.")
        and+ control, control_token = control_plane
        and+ forge_options = forge_options
-       and+ profile_decided, sandbox_options = sandbox_options
+       and+ profile_decided, (own_image, own_open_egress), sandbox_options = sandbox_options
+       and+ ceiling = ceiling_options
        and+ exec =
          Arg.(
            value
@@ -1507,6 +1544,7 @@ let agent_cmds =
                   otherwise. " ^ V1.Profile.permissions_courtesy))
        in
        run @@ fun () ->
+       let ceiling = match ceiling with Ok c -> c | Error e -> usage "%s" e in
        let p = project c in
        let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
        let token = match c.conf.token with Some t -> t | None -> usage "no token configured" in
@@ -1545,16 +1583,13 @@ let agent_cmds =
              if given <> [] then
                usage "the profile %s decides how the agent runs: remove %s (see coalesce profile show %s)" prof.name
                  (String.concat ", " given) prof.name;
+             (* The profile's settings, under the ceilings: what they
+                lowered is said by the host's watch of the profile, at
+                start (its log, on stderr, and the board). *)
+             let settings, _ = Coalesce_agent.Ceiling.of_profile ceiling prof in
              let spec ~project ~relay =
-               let s = sandbox_options ~project ~relay in
-               {
-                 s with
-                 agent = prof.agent;
-                 image = prof.image;
-                 egress_allow = prof.egress_allow;
-                 allow_open_egress = prof.open_egress;
-                 model = prof.model;
-               }
+               let s = sandbox_options ~project ~relay ~settings in
+               { s with agent = prof.agent; model = prof.model }
              in
              (* A local agent's command: the operator's. *)
              let exec =
@@ -1587,11 +1622,23 @@ let agent_cmds =
                        suggestion;
                      raise (Exit_with 2)
              in
-             (prof.runtime = Profile.Sandbox, exec, prof.permissions, spec)
+             (prof.runtime = Profile.Sandbox, exec, Coalesce_agent.Ceiling.permissions settings, spec)
          | None ->
              if trust_profile_command then usage "--trust-profile-command: the principal has no profile";
              if (not sandboxes) && exec = None then usage "give the agent with --exec, or run sessions in --sandboxes";
-             (sandboxes, exec, Option.value permissions ~default:`Auto, sandbox_options)
+             (* The host's own flags, under its ceilings: one past its
+                own ceiling is a usage error; the default policy lowered
+                is said. *)
+             let settings =
+               match Coalesce_agent.Ceiling.of_flags ceiling ?permissions ~open_egress:own_open_egress ?image:own_image () with
+               | Error e -> usage "%s" e
+               | Ok (settings, lowered) ->
+                   List.iter
+                     (fun l -> eline [ lit "coalesce agent host: under this host's ceilings: "; esc (Coalesce_agent.Ceiling.lowered_to_string l) ])
+                     lowered;
+                   settings
+             in
+             (sandboxes, exec, Coalesce_agent.Ceiling.permissions settings, fun ~project ~relay -> sandbox_options ~project ~relay ~settings)
        in
        (* One state file (and mirror) per server, principal and project
           (6wfv0g6f: by handle, so that a new token of the same principal
@@ -1635,6 +1682,7 @@ let agent_cmds =
            repo;
            worktrees;
            permissions;
+           ceiling;
            env = [];
            profile = Option.map (fun (p : Profile.t) -> p.name) profile;
            model = Option.bind profile (fun (p : Profile.t) -> p.model);
@@ -1651,7 +1699,7 @@ let agent_cmds =
          would do."
     @@ let+ c = common
        and+ control, control_token = control_plane
-       and+ _, sandbox_options = sandbox_options
+       and+ _, (image, open_egress), sandbox_options = sandbox_options
        and+ relay =
          Arg.(
            value & flag
@@ -1670,7 +1718,11 @@ let agent_cmds =
        let client = C.make ~sw ~net ~server ~token () in
        let control = Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token () in
        Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
-         (sandbox_options ~project:p ~relay)
+         (sandbox_options ~project:p ~relay
+            ~settings:
+              (match Coalesce_agent.Ceiling.of_flags Coalesce_agent.Ceiling.none ~open_egress ?image () with
+              | Ok (s, _) -> s
+              | Error e -> usage "%s" e))
   in
   let attach =
     cmd "attach"

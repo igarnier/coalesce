@@ -8,9 +8,10 @@ open Coalesce_api
 open V1
 module C = Coalesce_client.Client
 
-(** The tool-call policy: the profiles' own type (one type for profiles,
-    the host's configuration and its answers, csdm1w1t). *)
-type policy = Coalesce_api.V1.Profile.policy
+(** The tool-call policy, as the operator's ceilings left it: made only
+    by {!Ceiling.permissions} (d1pma4vc), so that an answer or a profile's
+    field cannot be taken for it. *)
+type policy = Ceiling.policy
 
 type t = {
   client : C.t;

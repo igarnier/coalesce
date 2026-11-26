@@ -25,12 +25,9 @@ open Sandbox_rules
 type config = {
   project : string;
   agent : string;  (** the control plane's agent kind: "claude", "mock" *)
-  image : string option;  (** the control plane's default if absent *)
   credentials : string list;  (** variables the control plane supplies as secrets *)
-  allow_open_egress : bool;
-  egress_allow : string list;  (** hosts the sandboxes may reach besides the model API (abscind's egress.allow) *)
+  settings : Ceiling.settings;  (** image, open egress, egress.allow: under the operator's ceilings (d1pma4vc) *)
   model : string option;  (** the model sessions start on (the spec's [model]); none or "default": the agent's own *)
-      (** keep sandboxes whose egress is not limited to an allow-list *)
   interval : float;  (** seconds between passes without events *)
   relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)
   collect_volumes : bool;
@@ -45,7 +42,8 @@ let spec ?server config ~me task : Yojson.Safe.t =
   `Assoc
     ([ ("agent", s config.agent) ]
     @ (if config.relay then [ ("mode", s "relay") ] else [])
-    @ (match config.image with Some i -> [ ("image", s i) ] | None -> [])
+    (* A refused image creates nothing ([refused]): never sent. *)
+    @ (match Ceiling.image config.settings with Ok (Some i) -> [ ("image", s i) ] | Ok None | Error _ -> [])
     @ [
         ( "labels",
           `Assoc (List.map (fun (k, v) -> (k, s v)) (labels ?server ~project:config.project ~me ~task ())) );
@@ -64,8 +62,9 @@ let spec ?server config ~me task : Yojson.Safe.t =
        sandbox an allow-list (abscind's egress stage b: the model API only
        with control's credential), or refuse to create it. *)
     @
-    let allow = if config.egress_allow = [] then [] else [ ("allow", `List (List.map s config.egress_allow)) ] in
-    let require = if config.allow_open_egress then [] else [ ("require", s "allowlist") ] in
+    let egress_allow = Ceiling.egress_allow config.settings in
+    let allow = if egress_allow = [] then [] else [ ("allow", `List (List.map s egress_allow)) ] in
+    let require = if Ceiling.open_egress config.settings then [] else [ ("require", s "allowlist") ] in
     if allow @ require = [] then [] else [ ("egress", `Assoc (allow @ require)) ])
 
 (* What the reconciler does with kept volumes (xjqryv5a). *)
@@ -263,7 +262,7 @@ let write_problems t views ~recs ~held =
 let left_alone_said : (string, unit) Hashtbl.t = Hashtbl.create 4
 
 let egress_ok t (e : Control_plane.Egress.t) =
-  match e with Allowlist -> true | Open | Unknown _ -> t.config.allow_open_egress
+  match e with Allowlist -> true | Open | Unknown _ -> Ceiling.open_egress t.config.settings
 
 let refusal e =
   Printf.sprintf
@@ -816,9 +815,12 @@ let classify ~server ~project ~me (views : Task_view.t list) records =
    is only the least any sandbox gets: each is then created with
    egress.require, which the control plane checks for it. *)
 let refused t =
-  match t.refused with
-  | Some _ as r -> r
-  | None -> (
+  match (t.refused, Ceiling.image t.config.settings) with
+  | (Some _ as r), _ -> r
+  (* The image is outside the operator's ceiling (d1pma4vc): as long as
+     the profile names it, nothing is created. *)
+  | None, Error why -> Some why
+  | None, Ok _ -> (
       match egress t.control with
       (* The control plane's policy (GET /v1/info): "hosts" too limits it. *)
       | Ok (Some e) when not (egress_ok t (Control_plane.Egress.of_string e) || e = "hosts") ->
