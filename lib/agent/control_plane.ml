@@ -92,29 +92,10 @@ module Egress = struct
   let confined = function Allowlist -> true | Open | Unknown _ -> false
 end
 
+module Exit_status = Exit_status
+
 (** A sandbox as the control plane reports it. [state] is an open set:
     "creating", "running", "paused", "exited", "deleting", … *)
-(* How a sandbox's agent ended, as control's record says it (exitStatus):
-   an integer today (abscind: 128 + n for a signal), but read so that any
-   form control may send is held, never failing the record (coalesce-df,
-   after abscind's C9 gave signals by name in the exit frame). *)
-module Exit_status = struct
-  type t = Code of int | Signal of string | Unknown of string
-
-  let of_json = function
-    | `Int n -> Some (Code n)
-    | `Assoc [ ("exitCode", `Int n) ] -> Some (Code n)
-    | `Assoc [ ("signal", `String s) ] -> Some (Signal s)
-    | `Assoc [ ("signal", `Int n) ] -> Some (Signal (string_of_int n))
-    | `Null -> None
-    | j -> Some (Unknown (Yojson.Safe.to_string j))
-
-  let to_string = function
-    | Code n -> Printf.sprintf "exit status %d" n
-    | Signal s -> "signal " ^ s
-    | Unknown s -> "exit status " ^ s
-end
-
 type record = {
   id : string;
   key : string option;
@@ -270,6 +251,7 @@ type control = {
   token : string;
   deadline : float;  (** a request's; a file's transfer has [Deadline.file] *)
   log : string -> unit;  (** what a listing skips is said here *)
+  skipped : (string, unit) Hashtbl.t;  (** the records already said skipped: each said once *)
 }
 
 let base c = c.base
@@ -279,7 +261,7 @@ let control ?(deadline = Coalesce_request.Deadline.request) ?(log = prerr_endlin
   let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
   (* https as the forge does it (the system's CA certificates, read at the
      first https connection only). *)
-  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token; deadline; log }
+  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token; deadline; log; skipped = Hashtbl.create 4 }
 
 (* [path] is already encoded. *)
 let request c meth ?body path =
@@ -440,7 +422,12 @@ let list c ~labels =
                    match record_of_json r with
                    | Ok r -> Some r
                    | Error e ->
-                       c.log ("control plane: a sandbox record skipped (" ^ e ^ "): " ^ Yojson.Safe.to_string r);
+                       (* Said once per record, not at every pass (coalesce-4c). *)
+                       let what = match r with `Assoc l -> (match List.assoc_opt "id" l with Some (`String id) -> id | _ -> Yojson.Safe.to_string r) | _ -> Yojson.Safe.to_string r in
+                       if not (Hashtbl.mem c.skipped what) then begin
+                         Hashtbl.replace c.skipped what ();
+                         c.log ("control plane: a sandbox record skipped (" ^ e ^ "): " ^ Yojson.Safe.to_string r)
+                       end;
                        None)
                  rs)
         | _ -> Error "control plane: no sandboxes in the answer")
@@ -531,6 +518,9 @@ let offers c : (Coalesce_api.V1.Offers.t, string) result =
 type put_result =
   | Created of Owned.t  (** made by this call: ours *)
   | Existing of record
+  | Unreadable of string
+      (** there under that key, but its record cannot be read (why): not a
+          failed creation; left alone, said once (coalesce-4c) *)
   | Conflict of string
   | Egress_refused of string
       (** the spec required "allowlist" egress, which this sandbox would not
@@ -542,9 +532,10 @@ let put c ~key spec =
   match status with
   | 200 | 201 ->
       let* j = json text in
-      let* r = record_of_json j in
+      (match record_of_json j with
       (* Created by this call, with our labels: ours (Owned). *)
-      Ok (if status = 201 then Created (Owned.made r) else Existing r)
+      | Ok r -> Ok (if status = 201 then Created (Owned.made r) else Existing r)
+      | Error why -> Ok (Unreadable why))
   | 409 -> Ok (Conflict (error_of status text))
   | 400 -> (
       match json text with

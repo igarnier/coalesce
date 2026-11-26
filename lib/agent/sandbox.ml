@@ -258,6 +258,17 @@ let create t (v : Task_view.t) =
       if Host_fields.Sandbox_state.get v <> Some Failed then
         note t v.task.id ("**Sandbox creation failed:** " ^ e ^ ". The host retries; check the agent's profile.");
       set_field t v (Some Failed)
+  | Ok (Unreadable why) ->
+      (* There, but its record unreadable (the listing skipped it, so the
+         plan wanted one): not a failed creation, and nothing to do here
+         but wait for control to say it in a form this host reads; said
+         once (coalesce-4c). *)
+      t.log (Format.asprintf "%a: its sandbox exists, its record unreadable: %s" Id.pp v.task.id why);
+      if not (Host_fields.Sandbox_state.is v (Some Unreadable)) then
+        note t v.task.id
+          ("**Sandbox unreadable:** the control plane has this task's sandbox, but its record cannot be read (" ^ why
+         ^ "). The host leaves it as it is and keeps looking; the control plane's version may be newer than this host's.");
+      set_field t v (Some Unreadable)
   | Ok (Conflict e) ->
       (* A sandbox of this key with another spec: ours from an earlier
          configuration, or someone else's. Left to a person. *)

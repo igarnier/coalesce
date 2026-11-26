@@ -177,7 +177,9 @@ let attach t task =
           ctx.log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
           None
       | Error (Attach.Exited status) ->
-          ctx.log (Printf.sprintf "%s: the agent has exited (%s)" (Id.to_string task) (Yojson.Safe.to_string status));
+          ctx.log
+            (Printf.sprintf "%s: the agent has exited (%s)" (Id.to_string task)
+               (match status with Some e -> Exit_status.to_string e | None -> "how, not said"));
           None
       | Ok a -> (
           let conn = Option.value (Attach.channel a) ~default:(Secret.hex 16) in
@@ -211,7 +213,8 @@ let attach t task =
               Eio.Fiber.fork_daemon ~sw:ctx.sw (fun () ->
                   let why =
                     match Eio.Promise.await (Attach.ending a) with
-                    | Attach.Exited status -> "the agent exited: " ^ Yojson.Safe.to_string status
+                    | Attach.Exited status ->
+                        "the agent exited: " ^ (match status with Some e -> Exit_status.to_string e | None -> "how, not said")
                     | Attach.Lost why -> why
                   in
                   Sessions.link_gone link;

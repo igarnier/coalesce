@@ -9,7 +9,7 @@ let set_patch key value = { Op.empty_patch with set_fields = [ (key, value) ] }
 let unset_patch key = { Op.empty_patch with unset_fields = [ key ] }
 
 module Sandbox_state = struct
-  type t = Running | Suspended | Refused | Conflict | Failed
+  type t = Running | Suspended | Refused | Conflict | Failed | Unreadable
 
   let key = Task.Host.sandbox
 
@@ -19,6 +19,7 @@ module Sandbox_state = struct
     | Refused -> "refused"
     | Conflict -> "conflict"
     | Failed -> "failed"
+    | Unreadable -> "unreadable"
 
   let of_string = function
     | "running" -> Some Running
@@ -26,6 +27,7 @@ module Sandbox_state = struct
     | "refused" -> Some Refused
     | "conflict" -> Some Conflict
     | "failed" -> Some Failed
+    | "unreadable" -> Some Unreadable
     | _ -> None
 
   let get v = Option.bind (raw key v) of_string

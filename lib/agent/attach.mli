@@ -32,7 +32,7 @@
 type json = Yojson.Safe.t
 
 type ending =
-  | Exited of json  (** The agent exited: [{"exitCode": n}] or [{"signal": n}]. *)
+  | Exited of Exit_status.t option  (** The agent exited, with how ([None]: not said): one type with a record's exitStatus *)
   | Lost of string  (** Refused or unreachable: why. *)
 
 type config = {

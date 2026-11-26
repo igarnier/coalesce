@@ -55,15 +55,8 @@ end
     kind and subject, stable while it lasts; [message] is for a person. *)
 type problem = { pkey : string; pkind : Problem_kind.t; message : string }
 
-(** How a sandbox's agent ended (a record's [exitStatus]): an exit code
-    (control's form: 128 + n for a signal), a signal by name or number, or
-    a form not known, kept as text. Read so that no form fails the record. *)
-module Exit_status : sig
-  type t = Code of int | Signal of string | Unknown of string
-
-  val of_json : Yojson.Safe.t -> t option
-  val to_string : t -> string
-end
+(** How a sandbox's agent ended: {!Exit_status}. *)
+module Exit_status = Exit_status
 
 type record = {
   id : string;
@@ -208,6 +201,9 @@ val offers : control -> (Coalesce_api.V1.Offers.t, string) result
 type put_result =
   | Created of Owned.t  (** made by this call, with our labels: ours *)
   | Existing of record  (** already there under that key: classify it *)
+  | Unreadable of string
+      (** there under that key, but its record cannot be read (why): not a
+          failed creation; left alone, said once (coalesce-4c) *)
   | Conflict of string
   | Egress_refused of string
       (** the spec required "allowlist" egress, which this sandbox would not

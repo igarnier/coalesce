@@ -2579,11 +2579,6 @@ let test_guard () =
   (match run (fun () -> raise Out_of_memory) with _ -> Alcotest.fail "Out_of_memory caught" | exception Out_of_memory -> ());
   Alcotest.(check bool) "a value, as it is" true (run (fun () -> 3) = Ok 3)
 
-(* The one builder of a child's environment (xmtg3j0s): a COALESCE_*
-   variable of the host's dropped where asked (what keeps a token out of
-   the local agent), an override present, nothing else dropped; without a
-   drop, the dispatcher's commands keep it (they act as the same
-   principal). *)
 (* A listing with a record control may send in another form (coalesce-df):
    an exit status by signal name read, not failing the record; a record
    that cannot be read at all skipped, the rest kept, so that one sandbox
@@ -2605,6 +2600,49 @@ let test_control_records () =
       let status id = Option.map CP.Exit_status.to_string (List.find (fun (r : CP.record) -> r.id = id) l).exit_status in
       Alcotest.(check (option string)) "a signal by name" (Some "signal SIGKILL") (status "s");
       Alcotest.(check (option string)) "an integer, as control sends it" (Some "exit status 137") (status "p")
+
+(* A wanted sandbox whose record cannot be read (coalesce-4c): the listing
+   skips it, so the plan asks for one; control answers that it exists, its
+   record unreadable again. Not a failed creation: said once on the task,
+   pointing at control; nothing deleted, no second sandbox. *)
+let test_unreadable_record () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let a = create admin ~owner:bob "a" in
+  let ka = "demo/" ^ Id.to_string a in
+  pass ();
+  Alcotest.(check (list string)) "made" [ ka ] (keys fake);
+  fake.sandboxes <- List.map (fun (k, (s, f)) -> (k, (s, List.map (function "id", _ -> ("id", `Int 7) | x -> x) f))) fake.sandboxes;
+  let calls = List.length fake.calls in
+  pass ();
+  pass ();
+  let since = List.filteri (fun i _ -> i >= calls) (List.rev fake.calls) in
+  Alcotest.(check (list string)) "no second sandbox" [ ka ] (keys fake);
+  Alcotest.(check bool) "nothing deleted" false (List.exists (fun c -> String.starts_with ~prefix:"DELETE" c) since);
+  Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox unreadable:**"));
+  Alcotest.(check int) "not a failed creation" 0 (List.length (entries_with admin a ~sub:"Sandbox creation failed"))
+
+(* How an agent ended, as a shell reports it (khq0yr4b: abscind names its
+   signals): a code as it is, a signal by name or number as 128 + n, any
+   other form 1. *)
+let test_exit_status () =
+  let module E = Coalesce_agent.Exit_status in
+  let code j = Option.map E.exit_code (E.of_json (Yojson.Safe.from_string j)) in
+  Alcotest.(check (option int)) "a record's integer" (Some 137) (code "137");
+  Alcotest.(check (option int)) "an exit code" (Some 3) (code {|{"exitCode":3}|});
+  Alcotest.(check (option int)) "a signal by name" (Some 137) (code {|{"signal":"SIGKILL"}|});
+  Alcotest.(check (option int)) "a signal by name, without SIG" (Some 143) (code {|{"signal":"TERM"}|});
+  Alcotest.(check (option int)) "a signal by number" (Some 130) (code {|{"signal":2}|});
+  Alcotest.(check (option int)) "another form" (Some 1) (code {|{"whatever":true}|});
+  Alcotest.(check (option int)) "no status" None (code "null")
+
+(* The one builder of a child's environment (xmtg3j0s): a COALESCE_*
+   variable of the host's dropped where asked (what keeps a token out of
+   the local agent), an override present, nothing else dropped; without a
+   drop, the dispatcher's commands keep it (they act as the same
+   principal). *)
 
 let test_child_env () =
   let module E = Coalesce_agent.Child_env in
@@ -4195,7 +4233,7 @@ let test_attach () =
     (Option.map (fun m -> s (member "method" m)) (next ()));
   Alcotest.(check bool) "then the end" true (next () = None);
   (match Eio.Promise.await (A.ending link) with
-  | A.Exited status -> Alcotest.(check string) "exit status" {|{"exitCode":3}|} (s status)
+  | A.Exited status -> Alcotest.(check (option string)) "exit status" (Some "exit status 3") (Option.map Coalesce_agent.Exit_status.to_string status)
   | A.Lost why -> Alcotest.fail why);
   let answer = Eio.Time.with_timeout_exn clock 10. (fun () -> Eio.Promise.await_exn relay) in
   Alcotest.(check string) "our answer, sent again as seq 2" {|2 "p1"|}
@@ -4216,7 +4254,7 @@ let test_attach () =
     A.connect ~sw ~net ~clock { config with epoch = 6 }
   in
   (match refuse {|{"error":"the sandbox is exited","sandbox":{"state":"exited","exitStatus":{"exitCode":0}}}|} with
-  | Error (A.Exited status) -> Alcotest.(check string) "exited" {|{"exitCode":0}|} (s status)
+  | Error (A.Exited status) -> Alcotest.(check (option string)) "exited" (Some "exit status 0") (Option.map Coalesce_agent.Exit_status.to_string status)
   | _ -> Alcotest.fail "expected Exited");
   (match refuse {|{"error":"epoch 6 is stale: 7 has attached","sandbox":{"state":"running"}}|} with
   | Error (A.Lost why) -> Alcotest.(check bool) "stale" true (String.length why > 0)
@@ -5287,7 +5325,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

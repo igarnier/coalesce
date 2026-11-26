@@ -1659,7 +1659,8 @@ let agent_cmds =
        in
        match Coalesce_agent.Attach.connect ~log ~sw ~net:(Eio.Stdenv.net env) ~clock config with
        | Error (Coalesce_agent.Attach.Lost why) -> die 1 "%s" why
-       | Error (Exited status) -> die 1 "the agent has exited: %s" (Yojson.Safe.to_string status)
+       | Error (Exited status) ->
+           die 1 "the agent has exited: %s" (match status with Some e -> Coalesce_agent.Exit_status.to_string e | None -> "how, not said")
        | Ok link ->
            let module A = Coalesce_agent.Acp in
            let acp =
@@ -1683,17 +1684,15 @@ let agent_cmds =
              with A.Rpc_error { message; _ } -> `Failed message
            in
            say nl;
-           let status_code = function
-             | `Assoc [ ("exitCode", `Int n) ] -> n
-             | `Assoc [ ("signal", `Int n) ] -> 128 + n
-             | _ -> 1
-           in
+           (* As a shell reports it, a signal by name included (khq0yr4b:
+              abscind sends "SIGKILL"). *)
+           let status_code = function Some e -> Coalesce_agent.Exit_status.exit_code e | None -> 1 in
            match outcome with
            | `Stopped reason -> log ("stop reason: " ^ A.Stop_reason.to_string reason)
            | `Failed m -> (
                match Eio.Promise.peek (Coalesce_agent.Attach.ending link) with
                | Some (Exited status) ->
-                   log ("the agent exited: " ^ Yojson.Safe.to_string status);
+                   log ("the agent exited: " ^ match status with Some e -> Coalesce_agent.Exit_status.to_string e | None -> "how, not said");
                    raise (Exit_with (status_code status))
                | Some (Lost why) -> die 1 "%s" why
                | None -> die 1 "%s" m)

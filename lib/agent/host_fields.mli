@@ -15,7 +15,7 @@ open V1
     last set it. Absent: a creation failure may be said again (noise
     only). *)
 module Sandbox_state : sig
-  type t = Running | Suspended | Refused | Conflict | Failed
+  type t = Running | Suspended | Refused | Conflict | Failed | Unreadable
 
   (** The field's name. *)
   val key : string

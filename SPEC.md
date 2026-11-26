@@ -1895,6 +1895,15 @@ in sandboxes*), and then this command is not needed.
   absent; the host says it once. The one exception: when the principal is
   cut off from the project, every sandbox of its but one being deleted is
   suspended, a state not known included (it may be running the agent).
+  **A record the host cannot read** (a field in a form it does not know)
+  is skipped, the rest of the listing kept, and said once in its log: one
+  sandbox never blinds the host to the others. If its task wants a
+  sandbox, the creation finds the one there (control answers that it
+  exists), and the host leaves it as it is, saying once on the task that
+  its record cannot be read, which is no failed creation; nothing is
+  deleted, and no second sandbox made. A record's `exitStatus` is read in
+  any form control may give (an exit code, a signal by name or number), as
+  an attach's exit frame is.
 - **Egress** (an open set: any value but `allowlist` counts as open, so
   one the host does not know is never taken for an allow-list: neither
   confined nor accepted where one is required):

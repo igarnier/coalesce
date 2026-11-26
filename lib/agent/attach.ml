@@ -16,7 +16,7 @@
 type json = Yojson.Safe.t
 
 type ending =
-  | Exited of json  (** The agent exited: {"exitCode": n} or {"signal": n}. *)
+  | Exited of Exit_status.t option  (** The agent exited, with how ([None]: not said): one type with a record's exitStatus *)
   | Lost of string  (** Refused or unreachable: why. *)
 
 type config = {
@@ -249,8 +249,8 @@ let refused t (status, body) =
   let record = try member "sandbox" (Yojson.Safe.from_string body) with Yojson.Json_error _ -> None in
   let field k = Option.bind record (member k) in
   match (status, field "state", field "exitStatus") with
-  | 409, _, Some s when s <> `Null -> `End (Exited s)
-  | 409, Some (`String ("exited" | "stopped")), _ -> `End (Exited `Null)
+  | 409, _, Some s when s <> `Null -> `End (Exited (Exit_status.of_json s))
+  | 409, Some (`String ("exited" | "stopped")), _ -> `End (Exited None)
   | (400 | 401 | 403 | 404 | 409 | 426), _, _ ->
       ignore t;
       `End (Lost (Printf.sprintf "attach refused (%d): %s" status (String.trim body)))
@@ -286,7 +286,7 @@ let run t ~first =
           t.release <- ignore;
           release ();
           match r with
-          | `Exit status -> finish t (Exited status)
+          | `Exit status -> finish t (Exited (Exit_status.of_json status))
           | `Confirms_nothing n ->
               let ending = Lost (Printf.sprintf "the relay confirms none of %d bytes sent" n) in
               resolve_first (Error ending);
