@@ -1664,17 +1664,17 @@ let agent_cmds =
            Coalesce_agent.Attach.base = Uri.of_string control;
            token;
            sandbox;
-           epoch = int_of_float (Eio.Time.now clock *. 1000.);
+           epoch = Coalesce_agent.Epoch.(next (generator ~now:(fun () -> Eio.Time.now clock)));
          }
        in
-       match Coalesce_agent.Attach.connect ~log ~sw ~net:(Eio.Stdenv.net env) ~clock config with
+       match Coalesce_agent.Attach.connect ~log ~sw ~net:(Eio.Stdenv.net env) ~clock ~state:(Coalesce_agent.Attach.State.create ()) config with
        | Error (Coalesce_agent.Attach.Lost why) -> die 1 "%s" why
        | Error (Exited status) ->
            die 1 "the agent has exited: %s" (Coalesce_agent.Exit_status.describe status)
        | Ok link ->
            let module A = Coalesce_agent.Acp in
            let acp =
-             A.over ~id_prefix:(string_of_int config.epoch) ~sw ~send:(Coalesce_agent.Attach.send link)
+             A.over ~id_prefix:(Coalesce_agent.Epoch.to_string config.epoch) ~sw ~send:(Coalesce_agent.Attach.send link)
                ~receive:(fun () -> Coalesce_agent.Attach.receive link)
                ~on_update:(fun ~session:_ -> function
                  | A.Message_chunk s -> Render.out (Shown.block s); flush stdout

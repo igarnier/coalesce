@@ -993,7 +993,7 @@ type fake = {
           sandbox recreated on them reuses them as they are); kept by a
           deletion with keepVolume, removed by one without, the sandbox gone
           or not *)
-  mutable refuse_import : string list;  (** branches whose next import is refused (once each) *)
+  mutable refuse_import : string list;  (** branches whose next imports are refused (once per occurrence) *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -1322,7 +1322,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           let start = Option.value (Uri.get_query_param uri "start") ~default:branch in
           fake.calls <- ("IMPORT " ^ id) :: fake.calls;
           if List.mem branch fake.refuse_import then begin
-            fake.refuse_import <- List.filter (( <> ) branch) fake.refuse_import;
+            (* One refusal per occurrence. *)
+            let rec drop = function [] -> [] | b :: rest when b = branch -> rest | b :: rest -> b :: drop rest in
+            fake.refuse_import <- drop fake.refuse_import;
             respond 500 (Some (`Assoc [ ("error", `String "refused by the test") ]))
           end
           else if import id ~branch ~start file then respond 200 (Some (`Assoc []))
@@ -1373,7 +1375,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           | Some key ->
               fake.calls <- ("ATTACH " ^ id) :: fake.calls;
               let a = spawn id in
-              (* A new host (higher epoch) numbers its frames again. *)
+              (* A higher epoch (a new host, or a later attach of the same
+                 one) numbers its frames again, as abscind's relay does. *)
               (match Option.bind (Uri.get_query_param uri "epoch") int_of_string_opt with
               | Some e when e > a.epoch ->
                   a.epoch <- e;
@@ -3104,12 +3107,14 @@ let test_host_pinned_move () =
   let pushed_head = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
   eventually "r1's sandbox gone once nothing is workable" (fun () -> not (List.mem ("demo/" ^ Id.to_string r1) (keys fake)));
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q dir)));
-  (* Its import refused once: tried again in place before the link is
-     handed out (no session in the sandbox without it), then brought in. *)
-  fake.refuse_import <- [ branch ];
+  (* Its import refused four times: tried again in place three times
+     before the link is handed out (no session in the sandbox without it),
+     then given up; attached again later, and brought in. *)
+  fake.refuse_import <- [ branch; branch; branch; branch ];
   let m = Watchdog.mark () in
   ignore (ok (C.reopen admin "demo" t ~reason:"one more coat"));
-  eventually "refused once" (fun () -> fake.refuse_import = [] && Watchdog.said_since m "control plane: 500 refused by the test");
+  eventually "refused four times" (fun () -> fake.refuse_import = [] && Watchdog.said_since m "control plane: 500 refused by the test");
+  eventually "given up" (fun () -> Watchdog.said_since m "not handed out: a member's pushed work is not in its sandbox yet");
   Alcotest.(check (option string)) "t's pin kept out of done" (Some (Id.to_string r1)) (pin_of t);
   eventually "a fresh sandbox of r1's for it" (fun () -> List.mem ("demo/" ^ Id.to_string r1) (keys fake) && Sys.file_exists dir);
   Alcotest.(check bool) "still none of its own" false (List.mem ("PUT demo/" ^ Id.to_string t) fake.calls);
@@ -4699,6 +4704,11 @@ let test_host_sandboxes_restart () =
     (List.length (List.filter (fun l -> contains l "session fake-" && contains l "in /workspace") (lines ())));
   Eio.Promise.resolve stopper2 ()
 
+
+(* An attach's epoch at [n] ms: from a generator of its own, started then
+   (half a millisecond in, so that no rounding gives n - 1). *)
+let epoch_at n = Coalesce_agent.Epoch.(next (generator ~now:(fun () -> (float n +. 0.5) /. 1000.)))
+
 (* Closing a channel from this side (fb21a16, 7faf710), against a relay
    that never answers the close frame: the connection is released at once
    (the relay reads its end), the channel has ended, and nothing attaches
@@ -4728,8 +4738,8 @@ let test_attach_close () =
         | Ok _ -> Alcotest.fail "attached again after the close"
         | Error `Timeout -> ())
   in
-  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 7 } in
-  let link = match A.connect ~sw ~net ~clock config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 7 } in
+  let link = match A.connect ~sw ~net ~clock ~state:(A.State.create ()) config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
   A.close link;
   Alcotest.(check bool) "ended" true (match Eio.Promise.peek (A.ending link) with Some (A.Lost _) -> true | _ -> false);
   Alcotest.(check bool) "receive told" true (Eio.Time.with_timeout_exn clock 1. (fun () -> A.receive link) = None);
@@ -4767,8 +4777,8 @@ let test_attach_back_pressure () =
         | Error _ -> `Stop_daemon
       in
       read ());
-  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 1 } in
-  let link = match A.connect ~max_queued:3200 ~sw ~net ~clock config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 1 } in
+  let link = match A.connect ~max_queued:3200 ~sw ~net ~clock ~state:(A.State.create ()) config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
   ignore (Eio.Promise.await relay_ws);
   Eio.Time.sleep clock 0.5;
   Alcotest.(check int) "three queued, then nothing read" 3 !acks;
@@ -4863,13 +4873,13 @@ let test_attach_unconfirmed () =
     Eio.Fiber.fork_daemon ~sw (fun () -> serve ());
     (port, replayed, delivered, requests)
   in
-  let config port = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 1 } in
+  let config port = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 1 } in
   let log = ref [] in
   let msg n = `Assoc [ ("n", `Int n); ("pad", `String (String.make 900 'x')) ] in
   (* An honest relay: 20 frames of about 1 KiB, a bound of 4 KiB. *)
   let port, replayed, delivered, requests = relay ~confirms:true in
   let link =
-    match A.connect ~log:(fun l -> log := l :: !log) ~max_unconfirmed:4096 ~sw ~net ~clock (config port) with
+    match A.connect ~log:(fun l -> log := l :: !log) ~max_unconfirmed:4096 ~sw ~net ~clock ~state:(A.State.create ()) (config port) with
     | Ok l -> l
     | Error _ -> Alcotest.fail "attach"
   in
@@ -4895,7 +4905,7 @@ let test_attach_unconfirmed () =
   (* A relay that confirms nothing: the reattach's hello confirms none, and
      the attach ends rather than reattaching for ever. *)
   let port, _, _, requests = relay ~confirms:false in
-  let link = match A.connect ~max_unconfirmed:4096 ~sw ~net ~clock (config port) with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  let link = match A.connect ~max_unconfirmed:4096 ~sw ~net ~clock ~state:(A.State.create ()) (config port) with Ok l -> l | Error _ -> Alcotest.fail "attach" in
   for i = 1 to 10 do A.send link (msg i) done;
   (match Eio.Time.with_timeout_exn clock 10. (fun () -> Eio.Promise.await (A.ending link)) with
   | A.Lost why -> Alcotest.(check bool) ("ended: " ^ why) true (contains why "confirms none")
@@ -4948,10 +4958,10 @@ let test_attach_stalled_relay () =
     serve ()
   in
   Eio.Fiber.fork_daemon ~sw (fun () -> serve ());
-  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 1 } in
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 1 } in
   let log = ref [] in
   let link =
-    match A.connect ~log:(fun l -> log := l :: !log) ~write_deadline:0.5 ~max_unconfirmed:(1 lsl 30) ~sw ~net ~clock config with
+    match A.connect ~log:(fun l -> log := l :: !log) ~write_deadline:0.5 ~max_unconfirmed:(1 lsl 30) ~sw ~net ~clock ~state:(A.State.create ()) config with
     | Ok l -> l
     | Error _ -> Alcotest.fail "attach"
   in
@@ -4967,6 +4977,151 @@ let test_attach_stalled_relay () =
   Alcotest.(check bool) "attached again" true (!connections >= 2);
   Alcotest.(check (list int)) "every frame, once, in order, after the reattach" all (List.rev !delivered);
   A.close link
+
+(* Later attaches of a sandbox in one run (twfe5hap; SPEC §10.4, Epochs),
+   against a scripted relay: a second attach of a live one's state is
+   refused; one made once it is closed takes a strictly higher epoch,
+   resumes the channel with after/channel, numbers its frames from 1
+   again, and its request ids carry its epoch, so that the late answer
+   to the closed one's request, replayed to it, is not taken for its own;
+   the agent's request replayed is answered again, numbered anew. A
+   third, whose first hello names another channel, follows it. *)
+let test_attach_later () =
+  let env = env () in
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  let module E = Coalesce_agent.Epoch in
+  let module P = Coalesce_agent.Acp in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let j = Yojson.Safe.from_string and s = Yojson.Safe.to_string in
+  let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
+  let requests = ref [] in
+  let accept () =
+    let flow, _ = Eio.Net.accept ~sw socket in
+    let ws = W.For_tests.accept flow ~respond:(fun line _ -> requests := line :: !requests; Ok ()) in
+    (flow, Option.get ws)
+  in
+  let hello ws c = W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String c); ("lastHostSeq", `Int 0) ]) ])) in
+  let frame ws seq msg = W.send_text ws (s (`Assoc [ ("seq", `Int seq); ("msg", msg) ])) in
+  let rpc fields = `Assoc (("jsonrpc", `String "2.0") :: fields) in
+  let ask = rpc [ ("id", `String "p1"); ("method", `String "session/request_permission") ] in
+  let answer id result = rpc [ ("id", `String id); ("result", result) ] in
+  let caps load = `Assoc [ ("agentCapabilities", `Assoc [ ("loadSession", `Bool load) ]) ] in
+  (* The host's frames with a seq (acks skipped), until [enough]. *)
+  let collect ws enough =
+    let rec go acc =
+      if enough acc then List.rev acc
+      else
+        match W.receive ws with
+        | Ok (W.Text t) ->
+            let f = j t in
+            go (if member "seq" f <> `Null then f :: acc else acc)
+        | _ -> Alcotest.fail "the host's connection ended"
+    in
+    go []
+  in
+  let meth f = member "method" (member "msg" f) and id f = member "id" (member "msg" f) in
+  let seq f = match member "seq" f with `Int n -> n | _ -> 0 in
+  let first_done, first_done_u = Eio.Promise.create () in
+  let second_done, second_done_u = Eio.Promise.create () in
+  let drain flow ws =
+    (try while true do match W.receive ws with Ok _ -> () | Error _ -> raise Exit done with _ -> ());
+    Eio.Flow.close flow
+  in
+  let id_text f = match id f with `String i -> i | _ -> "" in
+  Eio.Fiber.fork ~sw (fun () ->
+      (* 1. The first attach: initialize answered; the agent asks; the
+         host's session/new left unanswered. *)
+      let flow, ws = accept () in
+      hello ws "c1";
+      let init = List.hd (collect ws (fun l -> l <> [])) in
+      Alcotest.(check string) "first: its id" {|"7:0"|} (s (id init));
+      frame ws 1 (answer "7:0" (caps false));
+      frame ws 2 ask;
+      let seen = collect ws (fun l -> List.exists (fun f -> id f = `String "p1") l && List.exists (fun f -> meth f = `String "session/new") l) in
+      let old_new = List.find (fun f -> meth f = `String "session/new") seen in
+      Eio.Promise.resolve first_done_u (s (id old_new));
+      drain flow ws;
+      (* 2. The second: the late answer to the first one's session/new,
+         and the agent's request again, with its seq (below after: a
+         relay sends it again on every attach), in seq order as the relay
+         does; its own requests answered. *)
+      let flow, ws = accept () in
+      hello ws "c1";
+      frame ws 2 ask;
+      frame ws 3 (answer (id_text old_new) (`Assoc [ ("sessionId", `String "s-old") ]));
+      let next = ref 4 in
+      let rec serve acc =
+        let f = List.hd (collect ws (fun l -> l <> [])) in
+        (match meth f with
+        | `String "initialize" ->
+            frame ws !next (answer (id_text f) (caps true));
+            incr next
+        | `String "session/new" ->
+            frame ws !next (answer (id_text f) (`Assoc [ ("sessionId", `String "s-new") ]));
+            incr next
+        | _ -> ());
+        let acc = f :: acc in
+        if List.length acc = 3 then List.rev acc else serve acc
+      in
+      Eio.Promise.resolve second_done_u (serve []);
+      drain flow ws;
+      (* 3. The third: another agent process. *)
+      let flow, ws = accept () in
+      hello ws "c2";
+      drain flow ws);
+  let epochs = E.generator ~now:(fun () -> 0.0075) in
+  let state = A.State.create () in
+  let config e = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = e } in
+  let stale = ref [] in
+  let over e link =
+    P.over ~id_prefix:(E.to_string e) ~on_stale:(fun i _ -> stale := s i :: !stale) ~sw ~send:(A.send link)
+      ~receive:(fun () -> A.receive link) ~on_update:(fun ~session:_ _ -> ()) ~on_permission:(fun ~session:_ _ -> None)
+      ~log:ignore ()
+  in
+  let within f = Eio.Time.with_timeout_exn clock 10. f in
+  let e1 = E.next epochs in
+  let link1 = match within (fun () -> A.connect ~sw ~net ~clock ~state (config e1)) with Ok l -> l | Error _ -> Alcotest.fail "first attach" in
+  let acp1 = over e1 link1 in
+  Alcotest.(check bool) "first: its own answer" false (within (fun () -> P.initialize acp1)).load_session;
+  (* A second attach of the same state while the first lives: refused,
+     at once. *)
+  (match A.connect ~sw ~net ~clock ~state (config (E.next epochs)) with
+  | Error (A.Lost why) -> Alcotest.(check bool) ("refused: " ^ why) true (contains why "another attach of this sandbox is live")
+  | _ -> Alcotest.fail "a second live attach of one state");
+  let failed = Eio.Fiber.fork_promise ~sw (fun () -> match P.new_session acp1 ~cwd:"/" with _ -> false | exception _ -> true) in
+  let old_id = within (fun () -> Eio.Promise.await first_done) in
+  A.close link1;
+  Alcotest.(check bool) "the first one's request failed for its caller" true (within (fun () -> Eio.Promise.await_exn failed));
+  (* The second, once the first is closed. *)
+  let e2 = E.next epochs in
+  Alcotest.(check bool) "a strictly higher epoch" true (E.to_int e2 > E.to_int e1);
+  let link2 = match within (fun () -> A.connect ~sw ~net ~clock ~state (config e2)) with Ok l -> l | Error _ -> Alcotest.fail "second attach" in
+  let acp2 = over e2 link2 in
+  Alcotest.(check bool) "second: its own answer" true (within (fun () -> P.initialize acp2)).load_session;
+  Alcotest.(check string) "its own session, not the late answer's" "s-new" (within (fun () -> P.new_session acp2 ~cwd:"/"));
+  let second = within (fun () -> Eio.Promise.await second_done) in
+  let e2s = E.to_string e2 in
+  Alcotest.(check (list int)) "numbered from 1 again" [ 1; 2; 3 ] (List.sort compare (List.map seq second));
+  Alcotest.(check (list string)) "its ids, with its epoch" [ Printf.sprintf {|"%s:0"|} e2s; Printf.sprintf {|"%s:1"|} e2s ]
+    (List.filter_map (fun f -> if meth f = `Null then None else Some (s (id f))) second);
+  Alcotest.(check bool) "the agent's request answered again" true (List.exists (fun f -> id f = `String "p1") second);
+  Alcotest.(check (list string)) "the late answer: stale" [ old_id ] !stale;
+  A.close link2;
+  (* The third: another channel at its first hello, followed. *)
+  let link3 = match within (fun () -> A.connect ~sw ~net ~clock ~state (config (E.next epochs))) with Ok l -> l | Error _ -> Alcotest.fail "third attach" in
+  Alcotest.(check (option string)) "the new channel" (Some "c2") (A.channel link3);
+  A.close link3;
+  match !requests with
+  | [ third; second; first ] ->
+      Alcotest.(check bool) ("first: " ^ first) true (contains first "epoch=7" && not (contains first "after="));
+      Alcotest.(check bool) ("second: " ^ second) true (contains second ("epoch=" ^ e2s) && contains second "after=2" && contains second "channel=c1");
+      (* The second's frames up to 5, its own answers included. *)
+      Alcotest.(check bool) ("third: " ^ third) true (contains third "after=5" && contains third "channel=c1")
+  | l -> Alcotest.failf "%d attaches" (List.length l)
 
 (* The attach transport (SPEC §10.4, Attach) against a fake relay: the
    connection drops mid-turn; reattaching resumes after what was seen, the
@@ -5031,8 +5186,8 @@ let test_attach () =
         Eio.Flow.close flow;
         answer)
   in
-  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = 7 } in
-  let link = match A.connect ~sw ~net ~clock config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 7 } in
+  let link = match A.connect ~sw ~net ~clock ~state:(A.State.create ()) config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
   A.send link (rpc [ ("id", `String "7:0"); ("method", `String "initialize") ]);
   let next () = Eio.Time.with_timeout_exn clock 10. (fun () -> A.receive link) in
   Alcotest.(check (option string)) "the answer" (Some {|"7:0"|}) (Option.map (fun m -> s (member "id" m)) (next ()));
@@ -5062,7 +5217,7 @@ let test_attach () =
   (* Refusals before the upgrade: the agent has exited, or a newer host. *)
   let refuse body =
     Eio.Fiber.fork ~sw (fun () -> ignore (accept (fun _ -> Error (409, body))));
-    A.connect ~sw ~net ~clock { config with epoch = 6 }
+    A.connect ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 6 }
   in
   (match refuse {|{"error":"the sandbox is exited","sandbox":{"state":"exited","exitStatus":{"exitCode":0}}}|} with
   | Error (A.Exited status) -> Alcotest.(check (option string)) "exited" (Some "exit status 0") (Option.map Coalesce_agent.Exit_status.to_string status)
@@ -5079,7 +5234,7 @@ let test_attach () =
       W.close ws;
       Eio.Time.sleep clock 0.1;
       Eio.Flow.close flow);
-  (match Eio.Time.with_timeout_exn clock 10. (fun () -> A.connect ~sw ~net ~clock { config with epoch = 8 }) with
+  (match Eio.Time.with_timeout_exn clock 10. (fun () -> A.connect ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 8 }) with
   | Error (A.Exited _) -> ()
   | Error (A.Lost why) -> Alcotest.failf "expected Exited, got Lost %s" why
   | Ok _ -> Alcotest.fail "expected an ending");
@@ -5096,7 +5251,7 @@ let test_attach () =
       W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c2"); ("lastHostSeq", `Int 0) ]) ]));
       Eio.Time.sleep clock 0.5;
       Eio.Flow.close flow);
-  (match A.connect ~steady:0.5 ~sw ~net ~clock { config with epoch = 9 } with
+  (match A.connect ~steady:0.5 ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 9 } with
   | Ok link -> (
       match Eio.Time.with_timeout_exn clock 30. (fun () -> Eio.Promise.await (A.ending link)) with
       | A.Lost why -> Alcotest.(check bool) "a new channel ends it" true (contains why "new channel")
@@ -5117,13 +5272,13 @@ let test_attach () =
       silent ());
   (match
      Eio.Time.with_timeout_exn clock 30. (fun () ->
-         A.connect ~patience:3. ~steady:0.2 ~hello_timeout:0.5 ~sw ~net ~clock { config with epoch = 10 })
+         A.connect ~patience:3. ~steady:0.2 ~hello_timeout:0.5 ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 10 })
    with
   | Error (A.Lost why) -> Alcotest.(check bool) "keeps dropping" true (contains why "keeps dropping")
   | Error (A.Exited _) -> Alcotest.fail "expected Lost"
   | Ok _ -> Alcotest.fail "attached without a hello");
   (* Neither http nor https: refused, nothing sent. *)
-  match A.connect ~sw ~net ~clock { config with base = Uri.of_string (Printf.sprintf "ftp://127.0.0.1:%d" port) } with
+  match A.connect ~sw ~net ~clock ~state:(A.State.create ()) { config with base = Uri.of_string (Printf.sprintf "ftp://127.0.0.1:%d" port) } with
   | Error (A.Lost why) -> Alcotest.(check bool) "unsupported scheme" true (contains why "unsupported scheme")
   | _ -> Alcotest.fail "expected a refusal"
 
@@ -6136,7 +6291,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

@@ -6,7 +6,8 @@
     then [{"seq", "msg"}] numbered within the channel, and
     [{"exit": {"status"}}] when the agent has exited (then the connection
     closes). Frames to it: [{"seq", "msg"}] numbered within our epoch, and
-    [{"ack": n}].
+    [{"ack": n}]. Each attach has its own epoch ({!Epoch}), higher than
+    any earlier one's, so that the relay numbers our frames from 1 again.
 
     An attach is abstract (w32dh5ga). It keeps:
     - the connection, reopened when it drops, with the same epoch and
@@ -19,9 +20,11 @@
       than [write_deadline] (default 60 s: a relay that stops reading)
       drops the connection, which reattaches (3ezk3hn1); no send is
       protected from cancellation, so a stop always ends one;
-    - the highest seq received: a message seen once is not delivered twice
-      (the relay sends the agent's unanswered requests again on every
-      attach);
+    - the highest seq it delivered: a message it delivered once is not
+      delivered twice (the relay sends the agent's unanswered requests
+      again on every attach, with their seq); a later attach of the same
+      {!State} gets them (the highest seq received by any, kept in the
+      state, is only where the next one resumes);
     - the agent's messages held for the reader, at most [max_queued] bytes
       (hyvyfy85): past it, the reader of the relay waits, reading nothing
       more, and the relay keeps what it has not had acknowledged. One
@@ -42,8 +45,21 @@ type config = {
           an https URL (84jyqfmf §6). *)
   token : string;  (** The control plane's. *)
   sandbox : string;  (** Its id or key. *)
-  epoch : int;  (** Higher than any earlier host's for this sandbox. *)
+  epoch : Epoch.t;  (** This attach's: higher than any earlier one's. *)
 }
+
+(** The run's state for one sandbox: the relay's channel and the highest
+    seq received on it, across the attaches of a host's run, so that a
+    later attach resumes with [after]/[channel] like a reattach. Another
+    channel at an attach's first hello (another agent process) is
+    followed from its start; within an attach, it ends the attach (its
+    sessions went with the earlier process). At most one live attach per
+    state: {!connect} refuses a second. *)
+module State : sig
+  type t
+
+  val create : unit -> t
+end
 
 type t
 
@@ -57,7 +73,9 @@ val default_max_unconfirmed : int
 
 (** Attach to [config.sandbox], returning once attached: [Error] when
     refused (a stale epoch, not relay mode, the agent already exited, …) or
-    unreachable for [patience] seconds (default 120). The connection is
+    unreachable for [patience] seconds (default 120); [Error (Lost _)] at
+    once while another attach of [state] lives. The state is left when
+    the attach ends. The connection is
     kept, and reopened, until the channel ends or [sw] does. [steady]: how
     long a connection must last after its hello to count as one (no backoff
     after it; default 10 s); [hello_timeout]: how long the relay has to say
@@ -73,6 +91,7 @@ val connect :
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t ->
   clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->
+  state:State.t ->
   config ->
   (t, ending) result
 

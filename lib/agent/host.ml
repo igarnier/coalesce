@@ -226,6 +226,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
   (* The lease held: the state file and the mirror are this host's. *)
   (match (config.sandboxes, legacy_state_file) with Some sb, Some legacy -> migrate_state ~log ~legacy sb | _ -> ());
   let sessions = Sessions.create ~log in
+  (* A session's update, to its transcript. One for a session this link
+     has not opened (an earlier link's, replayed to a later attach) is
+     dropped, unlogged: a log per chunk would be noise. *)
   let on_update ~conn ~session = function
     | Acp.Message_chunk s -> (
         match Sessions.find_sid sessions ~conn ~sid:session with
@@ -457,8 +460,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
             ~control:sb.control spec;
           `Stop_daemon);
-      (* Higher than any earlier host's: milliseconds. *)
-      let epoch = int_of_float (Unix.gettimeofday () *. 1000.) in
+      (* Each attach's epoch, higher than any earlier one's, this run's
+         or an earlier host's: from the start time, in milliseconds. *)
+      let epochs = Epoch.generator ~now:Unix.gettimeofday in
       (* The turns an earlier run left running, each with its owner. *)
       Runner.await_earlier_turns t.runner ~timeout:stale_timeout;
       let on_stale ~task id msg = Runner.on_stale t.runner ~task id msg in
@@ -576,11 +580,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         Attach_links.create
           {
             control = sb.control;
-            connect = (fun ~log cfg -> Attach.connect ~log ~sw ~net ~clock cfg);
+            connect = (fun ~log ~state cfg -> Attach.connect ~log ~sw ~net ~clock ~state cfg);
             clock = (clock :> float Eio.Time.clock_ty Eio.Resource.t);
             fs = (fs :> Eio.Fs.dir_ty Eio.Path.t);
             sw;
-            epoch;
+            epochs;
             me = me.handle;
             server = server_id;
             project = config.project;
@@ -589,8 +593,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             code = get_code;
             expects_push = Push_expected.expects push;
             open_acp =
-              (fun ~task ~conn ~send ~receive ->
-                Acp.over ~id_prefix:(string_of_int epoch) ~on_stale:(on_stale ~task) ~sw ~send ~receive
+              (fun ~task ~conn ~epoch ~send ~receive ->
+                Acp.over ~id_prefix:(Epoch.to_string epoch) ~on_stale:(on_stale ~task) ~sw ~send ~receive
                   ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
                   ~on_mcp:(Session_open.on_mcp opening ~conn)
                   ~log:(fun m -> log (Id.to_string task ^ ": agent: " ^ m))
@@ -767,8 +771,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         }
       in
       log
-        (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epoch %d)" config.project server
-           (Handle.to_string me.handle) (Control_plane.base sb.control) epoch);
+        (Printf.sprintf "%s on %s, as %s: sessions in sandboxes on %s (epochs from %d)" config.project server
+           (Handle.to_string me.handle) (Control_plane.base sb.control) (Epoch.start epochs));
       { agents; following = Some following }
   in
   Eio.Promise.resolve set_stack built;

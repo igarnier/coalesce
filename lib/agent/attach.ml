@@ -5,7 +5,10 @@
    Frames from the relay: {"hello": {"channel", "lastHostSeq"}} first, then
    {"seq", "msg"} numbered within the channel, and {"exit": {"status"}}
    when the agent has exited (then the connection closes). Frames to it:
-   {"seq", "msg"} numbered within our epoch, and {"ack": n}.
+   {"seq", "msg"} numbered within our epoch, and {"ack": n}. Each attach
+   takes its own epoch, higher than any earlier one (Epoch): the relay
+   then numbers our frames from 1 again, so nothing of an earlier
+   attach's numbering is carried, nor any gap left in it.
 
    The connection is reopened when it drops, with the same epoch and
    [after]/[channel], so that only what we have not seen is replayed;
@@ -23,8 +26,32 @@ type config = {
   base : Uri.t;  (** The control plane: http or https (see attach.mli). *)
   token : string;
   sandbox : string;  (** Its id or key. *)
-  epoch : int;  (** Higher than any earlier host's for this sandbox. *)
+  epoch : Epoch.t;  (** This attach's, higher than any earlier one's. *)
 }
+
+(* The run's state for one sandbox (SPEC §10.4, Attach): where we are in
+   the relay's channel, across the attaches of a host's run, so that a
+   later attach resumes like a reattach (with [after]/[channel]) and is
+   not replayed what an earlier one received. Our own frames' numbering
+   is not in it: each attach's epoch restarts it. One live attach at a
+   time: [taken] holds its ticket. *)
+type state = {
+  mutable channel : string option;  (** The relay's channel, once a hello named it. *)
+  mutable last_seq : int;
+      (** The highest seq received on [channel], by any attach: where the
+          next one resumes ([after]). Not what an attach drops as seen:
+          the relay sends the agent's unanswered requests again on every
+          attach, with their seq, even below [after], and a later attach
+          (another client) must have them; see [seen]. *)
+  mutable taken : int option;  (** The live attach's ticket. *)
+  mutable tickets : int;
+}
+
+module State = struct
+  type t = state
+
+  let create () = { channel = None; last_seq = 0; taken = None; tickets = 0 }
+end
 
 type t = {
   config : config;
@@ -42,7 +69,13 @@ type t = {
   mutable release : unit -> unit;
       (** the current connection's release: [finish] calls it too, so that
           a close from this side does not wait on the peer *)
-  mutable host_seq : int;
+  state : state;
+  ticket : int;  (** This attach's, in [state.taken] while it lives. *)
+  mutable greeted : bool;  (** A hello came on this attach. *)
+  mutable seen : int;
+      (** The highest seq this attach delivered: a frame at or below it,
+          sent again on a reconnect, is not delivered twice. *)
+  mutable host_seq : int;  (** Within this attach's epoch. *)
   unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello confirms them. *)
   mutable unconfirmed_bytes : int;  (** of the frames in [unconfirmed] *)
   mutable left_at_hello : int;  (** [unconfirmed_bytes] after the last hello's pruning *)
@@ -50,8 +83,6 @@ type t = {
   mutable confirming : bool;
       (** the connection was dropped to have [unconfirmed] confirmed; the
           next hello must confirm some of it *)
-  mutable channel : string option;
-  mutable last_seq : int;  (** The highest seq received. *)
   incoming : (json option * int) Eio.Stream.t;  (** with each message's size, in bytes *)
   mutable queued : int;  (** bytes of the messages in [incoming] *)
   max_queued : int;
@@ -66,19 +97,32 @@ let resource t =
   let segment = String.concat "%2F" (String.split_on_char '/' (Uri.pct_encode ~component:`Path t.config.sandbox)) in
   let path = Printf.sprintf "/v1/sandboxes/%s/attach" segment in
   let query =
-    ("epoch", [ string_of_int t.config.epoch ])
-    :: (match t.channel with
-       | Some c -> [ ("after", [ string_of_int t.last_seq ]); ("channel", [ c ]) ]
+    ("epoch", [ Epoch.to_string t.config.epoch ])
+    :: (match t.state.channel with
+       | Some c -> [ ("after", [ string_of_int t.state.last_seq ]); ("channel", [ c ]) ]
        | None -> [])
   in
   path ^ "?" ^ Uri.encoded_of_query query
 
 let ending t = fst t.ending
-let channel t = t.channel
+let channel t = t.state.channel
 
+(* The sandbox's state left for the next attach; only by this one, if it
+   still holds it. *)
+let release_state t = if t.state.taken = Some t.ticket then t.state.taken <- None
+
+(* Ended: the state is left at once (the next attach may take it while
+   this one's pump winds down), and no frame received from now on moves
+   it. Our frames still unconfirmed are dropped, on purpose: the requests
+   among them failed for their callers when the link ended, and must not
+   reach the agent later; an answer to one of the agent's requests among
+   them is given again by the next link, since the relay sends the
+   agent's unanswered requests again on every attach. The next attach's
+   epoch is higher, so their seqs leave no gap in its numbering. *)
 let finish t e =
   if not (Eio.Promise.is_resolved (fst t.ending)) then (
     Eio.Promise.resolve (snd t.ending) e;
+    release_state t;
     Eio.Stream.add t.incoming (None, 0);
     Option.iter (fun ws -> Websocket.close ws) t.ws;
     t.ws <- None;
@@ -171,11 +215,21 @@ let enqueue t m n =
    again, in order, before anything new. *)
 (* [`New_channel] when the relay now speaks for another agent process:
    the sessions this link held are gone with the earlier one. *)
+(* This attach's first hello: another channel than the state's (another
+   agent process, as after a sandbox made again) is followed from its
+   start, and the attach goes on (it has no sessions yet). *)
 let handle_hello t ws hello =
+  let first = not t.greeted in
+  t.greeted <- true;
   match member "channel" hello with
-  | Some (`String c) when t.channel <> None && t.channel <> Some c -> `New_channel
+  | Some (`String c) when (not first) && t.state.channel <> Some c -> `New_channel
   | ch ->
-  (match ch with Some (`String c) -> t.channel <- Some c | _ -> ());
+  (match ch with
+  | Some (`String c) when t.state.channel <> Some c ->
+      if t.state.channel <> None then t.log (Printf.sprintf "attach: a new channel (%s): the agent's frames followed from its start" c);
+      t.state.channel <- Some c;
+      t.state.last_seq <- 0
+  | _ -> ());
   let last_host = match member "lastHostSeq" hello with Some (`Int n) -> n | _ -> 0 in
   sending t (fun () ->
       let confirmed = ref 0 in
@@ -230,8 +284,9 @@ let pump ?(on_hello = ignore) t ws =
                     on_hello ();
                     loop ())
             | None, Some (`Int seq), _ ->
-                if seq > t.last_seq then (
-                  t.last_seq <- seq;
+                if seq > t.seen && not (Eio.Promise.is_resolved (fst t.ending)) then (
+                  t.seen <- seq;
+                  t.state.last_seq <- max t.state.last_seq seq;
                   (* Acknowledged once queued: while the queue is full, the
                      relay keeps it (no keep-alive to miss: the relay sends
                      no pings). *)
@@ -340,13 +395,18 @@ let run t ~first =
     refused (a stale epoch, not relay mode, the agent already exited, …) or
     unreachable for [patience] seconds. The connection is kept, and
     reopened, until the channel ends or [sw] does. *)
-let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ?(max_queued = default_max_queued) ?(max_unconfirmed = default_max_unconfirmed) ?write_deadline ~sw ~net ~clock config =
+let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout = 30.) ?(max_queued = default_max_queued) ?(max_unconfirmed = default_max_unconfirmed) ?write_deadline ~sw ~net ~clock ~state config =
   (* The scheme says how: http, or https (TLS, its certificate checked);
      nothing else, and never the token in clear for an https URL
      (84jyqfmf §6). *)
   match Uri.scheme config.base with
   | (Some s) when s <> "http" && s <> "https" -> Error (Lost (Printf.sprintf "attach: unsupported scheme %s (http or https)" s))
+  (* Two live attaches of one sandbox would both move its state. *)
+  | _ when state.taken <> None -> Error (Lost "attach: another attach of this sandbox is live")
   | scheme ->
+  state.tickets <- state.tickets + 1;
+  let ticket = state.tickets in
+  state.taken <- Some ticket;
   let tls = scheme = Some "https" in
   let host = Option.value (Uri.host config.base) ~default:"127.0.0.1" in
   let port = Option.value (Uri.port config.base) ~default:(if tls then 443 else 80) in
@@ -363,14 +423,16 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       send_lock = Eio.Mutex.create ();
       ws = None;
       release = ignore;
+      state;
+      ticket;
+      greeted = false;
+      seen = 0;
       host_seq = 0;
       unconfirmed = Queue.create ();
       unconfirmed_bytes = 0;
       left_at_hello = 0;
       max_unconfirmed;
       confirming = false;
-      channel = None;
-      last_seq = 0;
       incoming = Eio.Stream.create max_int;
       queued = 0;
       max_queued;
@@ -413,6 +475,8 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
   in
   let first = Eio.Promise.create () in
   Eio.Fiber.fork_daemon ~sw (fun () ->
-      run t ~first;
+      (* Left on every path, a cancelled one too ([finish] leaves it as
+         soon as the attach has ended). *)
+      Fun.protect ~finally:(fun () -> release_state t) (fun () -> run t ~first);
       `Stop_daemon);
   match Eio.Promise.await (fst first) with Ok () -> Ok t | Error e -> Error e

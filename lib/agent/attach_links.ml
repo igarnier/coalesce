@@ -10,12 +10,12 @@ open V1
 
 type ctx = {
   control : Control_plane.control;
-  connect : log:(string -> unit) -> Attach.config -> (Attach.t, Attach.ending) result;
+  connect : log:(string -> unit) -> state:Attach.State.t -> Attach.config -> (Attach.t, Attach.ending) result;
       (** a channel to a sandbox's agent through its relay ({!Attach.connect}) *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   fs : Eio.Fs.dir_ty Eio.Path.t;
   sw : Eio.Switch.t;
-  epoch : int;  (** this run's: higher than any earlier one's *)
+  epochs : Epoch.generator;  (** the run's: each attach takes its own *)
   me : Handle.t;
   server : string option;  (** the server's identity: whose sandboxes are ours (Control_plane.Owned) *)
   project : string;
@@ -23,8 +23,10 @@ type ctx = {
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
-  open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
-      (** the ACP client over a new channel, with the host's callbacks *)
+  open_acp : task:Id.t -> conn:string -> epoch:Epoch.t -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
+      (** the ACP client over a new channel, with the host's callbacks; its
+          request ids carry the attach's [epoch], so that a late answer to
+          an earlier attach's request is never taken for this one's *)
   prepare : root:Id.t -> kind:Sessions.kind -> conn:string -> unit;
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
@@ -53,9 +55,21 @@ type t = {
   ctx : ctx;
   links : (slot, Sessions.link) Hashtbl.t;
   attaching : (slot, unit) Hashtbl.t;
+  states : (string, Attach.State.t) Hashtbl.t;
+      (** each sandbox's, by id, for the run (Attach.State): never
+          dropped, as few as the run's sandboxes; one made again under the
+          same id is another agent process, which its first hello says *)
 }
 
-let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4 }
+let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4; states = Hashtbl.create 8 }
+
+let state_of t id =
+  match Hashtbl.find_opt t.states id with
+  | Some s -> s
+  | None ->
+      let s = Attach.State.create () in
+      Hashtbl.replace t.states id s;
+      s
 
 (* A task's sandboxes this server may use: its own, or made before the
    label under the task's keys; never another server's (bcne8w4x). *)
@@ -236,8 +250,8 @@ let attach t ((kind, task) : slot) =
   match running ctx task kind with
   | None -> None
   | Some r -> (
-      let cfg = { Attach.base = Uri.of_string (Control_plane.base ctx.control); token = Control_plane.token ctx.control; sandbox = r.id; epoch = ctx.epoch } in
-      match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) cfg with
+      let cfg = { Attach.base = Uri.of_string (Control_plane.base ctx.control); token = Control_plane.token ctx.control; sandbox = r.id; epoch = Epoch.next ctx.epochs } in
+      match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) ~state:(state_of t r.id) cfg with
       | Error (Attach.Lost why) ->
           ctx.log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
           None
@@ -253,7 +267,7 @@ let attach t ((kind, task) : slot) =
              what the relay sends, unread, for the life of the host. *)
           match
             ctx.prepare ~root:task ~kind ~conn;
-            let acp = ctx.open_acp ~task ~conn ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) in
+            let acp = ctx.open_acp ~task ~conn ~epoch:cfg.epoch ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) in
             match Acp.initialize acp with
             | exception Acp.Rpc_error { message; _ } ->
                 ctx.log (Printf.sprintf "%s: initialize: %s" (Id.to_string task) message);
@@ -292,7 +306,8 @@ let attach t ((kind, task) : slot) =
                  workspace or under an import. *)
               (* A member's pushed work not brought in (an import refused):
                  tried again in place, a few times, before the link is given
-                 up (a new attach of a channel just closed is no retry). *)
+                 up: cheaper than closing it and attaching again, which a
+                 later notification does once it is given up. *)
               let rec seeded n =
                 match seed ctx ~kind ~root:task r.id with
                 | false when n > 0 ->

@@ -11,12 +11,12 @@ open V1
 
 type ctx = {
   control : Control_plane.control;
-  connect : log:(string -> unit) -> Attach.config -> (Attach.t, Attach.ending) result;
+  connect : log:(string -> unit) -> state:Attach.State.t -> Attach.config -> (Attach.t, Attach.ending) result;
       (** a channel to a sandbox's agent through its relay ({!Attach.connect}) *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   fs : Eio.Fs.dir_ty Eio.Path.t;
   sw : Eio.Switch.t;
-  epoch : int;  (** this run's: higher than any earlier one's *)
+  epochs : Epoch.generator;  (** the run's: each attach takes its own *)
   me : Handle.t;
   server : string option;  (** the server's identity: whose sandboxes are ours (Control_plane.Owned) *)
   project : string;
@@ -24,8 +24,10 @@ type ctx = {
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
-  open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
-      (** the ACP client over a new channel, with the host's callbacks *)
+  open_acp : task:Id.t -> conn:string -> epoch:Epoch.t -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
+      (** the ACP client over a new channel, with the host's callbacks; its
+          request ids carry the attach's [epoch], so that a late answer to
+          an earlier attach's request is never taken for this one's *)
   prepare : root:Id.t -> kind:Sessions.kind -> conn:string -> unit;
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an

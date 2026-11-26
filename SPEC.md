@@ -2005,20 +2005,37 @@ and an ACP request made after the agent is gone fails at once.
   channel per agent process), and `{"exit": {"status"}}` once the agent
   has exited (`{"exitCode": n}` or `{"signal": n}`), after which the
   connection closes.
-- **Frames to it:** `{"seq", "msg"}` numbered from 1 within the host's
-  epoch, and `{"ack": n}` after each message received (the relay may then
-  forget it).
-- **Epochs:** each host start takes a higher epoch than any earlier one
-  (milliseconds since the epoch); a lower one is refused. JSON-RPC request
-  ids are strings `"<epoch>:<n>"`, so that answers to an earlier host's
-  requests, which the relay still delivers, are never taken for the new
-  host's.
+- **Frames to it:** `{"seq", "msg"}` numbered from 1 within the
+  attach's epoch, and `{"ack": n}` after each message received (the relay
+  may then forget it).
+- **Epochs:** each attach takes a higher epoch than any earlier one, this
+  host's or an earlier host's: the first of a run is its start time in
+  milliseconds, each later one that of its attach, or one more than the
+  last when that is higher. A lower one is refused (reported as such:
+  attach refused, stale epoch). A higher one takes over from an earlier
+  connection, and the relay numbers our frames from 1 again (it drops a
+  frame whose seq it has, and the host never leaves a gap in its own).
+  JSON-RPC request ids are strings `"<epoch>:<n>"`, with the attach's
+  epoch, so that answers to an earlier attach's or host's requests, which
+  the relay still delivers, are never taken for the current one's.
+- **A later attach of the same run** (a link given up or ended, attached
+  again) resumes the agent's channel with `after` and `channel`, like a
+  reattach. The host's frames still unconfirmed when a link ends are
+  dropped: the requests among them failed for their callers, and must
+  not reach the agent later; the agent's requests answered among them are
+  sent again by the relay, and answered again. At the attach's first
+  hello, another channel (another agent process) is followed from its
+  start, and the attach goes on; within an attach, it ends the link (see
+  below). One attach of a sandbox is live at a time. Answers to an
+  earlier attach's requests are logged as unknown; updates for sessions
+  this link has not opened are dropped.
 - **Reattaching:** when the connection drops, the host attaches again with
   the same epoch, `after` = the highest seq it received and `channel`; the
   relay then replays only what follows (another channel gets everything).
   A message is delivered once: the relay sends the agent's unanswered
-  requests again on every attach, with their seq, and those already seen
-  are dropped. The host keeps its own frames until a hello's
+  requests again on every attach, with their seq (even below `after`),
+  and those this attach already delivered are dropped (a later attach,
+  another client, gets them). The host keeps its own frames until a hello's
   `lastHostSeq` covers them, and sends the rest again, in order, before
   anything new. A frame whose write fails, or takes longer than 60 s (a
   relay that stops reading), drops the connection, and the host attaches
@@ -2071,8 +2088,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     agent is reachable, and otherwise every 15 seconds, held notifications
     oldest first. Other workstreams' notifications are not held up. No
     session starts in a sandbox before its code is seeded.
-  - The epoch is the host's start time in milliseconds. JSON-RPC ids are
-    `"<epoch>:<n>"`.
+  - Each attach's epoch is higher than any earlier one (*Epochs* above).
+    JSON-RPC ids are `"<epoch>:<n>"`, with the attach's epoch.
   - The host sends `initialize` on every attach, including to an agent
     that an earlier host already initialized.
   - The task's coalesce tools are registered under `coalesce:<task>`
