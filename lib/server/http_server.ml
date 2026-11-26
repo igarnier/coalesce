@@ -112,7 +112,7 @@ let callback ~clock ?keepalive ?(allowed_hosts = []) app ((conn_sw, _), _) (req 
     it is opened, which upgrades older stores and follows the executable if
     it moves. Web sessions last [session_ttl] seconds; [secure_cookies] marks
     their cookie [Secure] even without [X-Forwarded-Proto: https]. *)
-let make_app ?session_ttl ?secure_cookies ?write_limits ?(sizes = Sizes.default) env dd ~hook_exe =
+let make_app ?session_ttl ?secure_cookies ?write_limits ~sizes env dd ~hook_exe =
   let registry =
     match Registry.load dd with
     | Some r -> r
@@ -158,7 +158,7 @@ let listen env ~sw ~host ~port =
   let addr = `Tcp (Eio_unix.Net.Ipaddr.of_unix ip, port) in
   Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env) addr
 
-let run ?secure_cookies ?allowed_hosts ?(limits = Write_limits.default) ?(sizes = Sizes.default) env ~data ~host ~port =
+let run ?secure_cookies ?allowed_hosts ?(limits = Write_limits.default) ~sizes env ~data ~host ~port =
   let dd = Datadir.v data in
   Datadir.lock dd;
   (* The hooks run this very executable (an absolute path on Linux). *)
@@ -171,7 +171,7 @@ let run ?secure_cookies ?allowed_hosts ?(limits = Write_limits.default) ?(sizes 
   log "an agent principal writes at most %d times a minute, creates %d tasks and %d bytes of artifacts an hour (drpj9vnv)"
     limits.writes_per_minute limits.tasks_per_hour limits.artifact_bytes_per_hour;
   log "one write holds at most: %s (vebfwbj9)"
-    (String.concat ", " (List.map (fun s -> Printf.sprintf "%s %s" (Sizes.name s) (let v = Sizes.get sizes s in match s with Sizes.Labels | Fields | Links | Dependencies -> string_of_int v | _ -> Sizes.kib v)) Sizes.all));
+    (String.concat ", " (List.map (fun s -> Printf.sprintf "%s %s" (Sizes.name s) (Sizes.shown s (Sizes.get sizes s))) Sizes.all));
   serve ?allowed_hosts env ~sw app socket
 
 (** Create a data directory with its first principal, a server admin, and

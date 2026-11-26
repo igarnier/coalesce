@@ -77,3 +77,7 @@ val artifact : t -> string -> (unit, string) result
 
 (** "64 KiB", "10 MiB", "300 bytes". *)
 val kib : int -> string
+
+(** A setting's value for a person: a count as a number, a size by
+    {!kib}. *)
+val shown : setting -> int -> string

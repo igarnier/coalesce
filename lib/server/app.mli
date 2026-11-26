@@ -16,7 +16,7 @@ val create :
   ?session_ttl:float ->
   ?secure_cookies:bool ->
   ?write_limits:Write_limits.t ->
-  ?sizes:Sizes.t ->
+  sizes:Sizes.t ->
   dd:Datadir.t ->
   registry:Registry.t ->
   init_store:(principals:Store.principals -> git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t) ->

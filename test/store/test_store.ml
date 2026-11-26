@@ -36,7 +36,7 @@ let store_git store = List.assq store !gits
    have. *)
 let reopen store =
   let g = store_git store in
-  let s = Store.open_ ~principals:Store.anyone g ~branch:"coalesce" in
+  let s = Store.open_ ~sizes:Sizes.default ~principals:Store.anyone g ~branch:"coalesce" in
   gits := (s, g) :: !gits;
   s
 
@@ -47,7 +47,7 @@ let with_store ?hook_exe f =
     (fun () ->
       let git_dir = Filename.concat dir "store.git" in
       let store =
-        Store.init ?hook_exe ~principals:Store.anyone (get_mgr ()) ~git_dir ~branch:"coalesce"
+        Store.init ?hook_exe ~sizes:Sizes.default ~principals:Store.anyone (get_mgr ()) ~git_dir ~branch:"coalesce"
           { Project_file.id = "demo"; name = "Demo"; repository = None; reviewers = []; max_artifacts = None } ~actor:ilias
       in
       gits := (store, Git.v (get_mgr ()) ~git_dir) :: !gits;
@@ -559,9 +559,9 @@ let test_push_hook () =
      push that leaves it alone; one the push brings does. *)
   let after = commit_on repo ~parent:symlink [ (art "plain.md", Some "x") ] in
   Alcotest.(check (list string)) "an entry already there: not refused" []
-    (List.filter (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ ((symlink :> string), (after :> string), "refs/heads/coalesce") ]));
+    (List.filter (fun e -> contains ~sub:"plain files only" e) (Store.check_push ~sizes:Sizes.default repo ~branch:"coalesce" [ ((symlink :> string), (after :> string), "refs/heads/coalesce") ]));
   Alcotest.(check bool) "brought by the push: refused" true
-    (List.exists (fun e -> contains ~sub:"plain files only" e) (Store.check_push repo ~branch:"coalesce" [ ((base :> string), (after :> string), "refs/heads/coalesce") ]));
+    (List.exists (fun e -> contains ~sub:"plain files only" e) (Store.check_push ~sizes:Sizes.default repo ~branch:"coalesce" [ ((base :> string), (after :> string), "refs/heads/coalesce") ]));
   (* The artifact limit (ydc9why4): a push may not change it, and is
      judged by the one before it. *)
   let limited = Project_file.print { (Result.get_ok (Project_file.parse (Option.get (Git.show (store_git store) base Layout.project_file)))) with max_artifacts = Some 1 } in
@@ -569,12 +569,12 @@ let test_push_hook () =
   rejected store "the limit changed by a push" ~expect:[ "max_artifacts changes through the API only" ] (push repo store (c :> string));
   let c = commit_on repo ~parent:base [ (art "one.md", Some "1"); (art "two.md", Some "2") ] in
   Alcotest.(check bool) "under the default: accepted" true
-    (not (List.exists (fun e -> contains ~sub:"max_artifacts" e) (Store.check_push repo ~branch:"coalesce" [ ((base :> string), (c :> string), "refs/heads/coalesce") ])));
+    (not (List.exists (fun e -> contains ~sub:"max_artifacts" e) (Store.check_push ~sizes:Sizes.default repo ~branch:"coalesce" [ ((base :> string), (c :> string), "refs/heads/coalesce") ])));
   (* A hook's input whose oids are not oids (git never writes one): refused
      before any command (30d3a4d's review). *)
   Alcotest.(check bool) "an option for an oid: refused" true
     (List.exists (fun e -> contains ~sub:"not an object id" e)
-       (Store.check_push repo ~branch:"coalesce" [ ("--output=/tmp/x", (base :> string), "refs/heads/coalesce") ]));
+       (Store.check_push ~sizes:Sizes.default repo ~branch:"coalesce" [ ("--output=/tmp/x", (base :> string), "refs/heads/coalesce") ]));
   (* The host's mark is the server's to set (SPEC §5.1): not by a push. *)
   let marked = Entry.stored ~via_host:true ~author:bob ~at:(Timestamp.of_string_exn "2026-11-12T10:00:00Z") ~kind:Note ~choices:[] ~resolves:false "Says the host." in
   let c = commit_on repo ~parent:base [ (Layout.entries_dir (Entry.Task (id "aaaaaaaa")) ^ "/20261112T100000Z-a1b2.md", Some (Entry_file.print marked)) ] in
@@ -758,8 +758,8 @@ let test_hook_install () =
   let hook = Filename.concat (Git.git_dir git) "hooks/pre-receive" in
   Alcotest.(check bool) "no hook yet" false (Sys.file_exists hook);
   let exe = coalesce_exe () in
-  Store.install_hook git ~exe ~branch:"coalesce";
-  Store.install_hook git ~exe ~branch:"coalesce";
+  Store.install_hook ~sizes:Sizes.default git ~exe ~branch:"coalesce";
+  Store.install_hook ~sizes:Sizes.default git ~exe ~branch:"coalesce";
   Alcotest.(check bool) "executable" true ((Unix.stat hook).st_perm land 0o111 = 0o111);
   Alcotest.(check bool) "runs coalesce" true (contains ~sub:(Filename.quote exe) (In_channel.with_open_bin hook In_channel.input_all));
   Alcotest.(check (option string)) "hooks path" (Some "hooks") (Git.get_config git "core.hooksPath");

@@ -109,6 +109,7 @@ type t = {
           over two passes at least); in memory *)
   recreates : Recreate_log.t;  (** the recreates for problems, across runs (w22czbnj) *)
   mutable sizes : Sizes.t;  (** the server's, read at each pass (vebfwbj9) *)
+  mutable sizes_error : string option;  (** the last error reading them, said once *)
   acts_on_problems : bool;
       (** given a recreate log ([run ?recreates]: the host's); a reconciler
           without one (the CLI's) does not recreate for problems: each run
@@ -1019,8 +1020,16 @@ let pass ?(dry_run = false) t =
   (* The server's sizes, at each pass (vebfwbj9): a server restarted with
      others is followed from the next one. Unread: the last ones kept. *)
   (match C.server_sizes t.client with
-  | Ok s -> t.sizes <- s
-  | Error e -> t.log (Format.asprintf "the server's sizes: %a (the last ones kept)" C.pp_error e));
+  | Ok s ->
+      t.sizes <- s;
+      t.sizes_error <- None
+  | Error e ->
+      (* Said once per error, not every pass. *)
+      let m = Format.asprintf "%a" C.pp_error e in
+      if t.sizes_error <> Some m then begin
+        t.sizes_error <- Some m;
+        t.log (Printf.sprintf "the server's sizes: %s (the last ones kept)" m)
+      end);
   match read t with
   | `Cut_off (e, records) -> cut_off ~dry_run t e records
   | `Failed -> ()
@@ -1095,7 +1104,7 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = 
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; log } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

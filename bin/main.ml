@@ -1003,12 +1003,11 @@ let sizes_t =
   let module S = Coalesce_core.Sizes in
   let one s =
     let lo, hi = S.bounds s in
-    let count = match s with S.Labels | Fields | Links | Dependencies -> true | _ -> false in
-    let shown n = if count then string_of_int n else S.kib n in
+    let shown = S.shown s in
     Arg.(
       value
       & opt (some int) None
-      & info [ "max-" ^ S.name s ] ~docv:(if count then "N" else "BYTES")
+      & info [ "max-" ^ S.name s ] ~docv:(match s with S.Labels | Fields | Links | Dependencies -> "N" | _ -> "BYTES")
           ~doc:
             (Printf.sprintf "At most this %s in one write (SPEC §10.4, Bounds): default %s, from %s to %s."
                (match s with
@@ -1900,7 +1899,8 @@ let admin_cmds =
        let dd = Coalesce_server.Datadir.v data in
        let git = Coalesce_store.Git.v (Eio.Stdenv.process_mgr env) ~git_dir:(Coalesce_server.Datadir.store_dir dd pid) in
        (* Read-only: no principals needed. *)
-       let store = Coalesce_store.Store.open_ ~principals:Coalesce_store.Store.anyone git ~branch:"coalesce" in
+       (* Read-only: the sizes bound writes, of which there are none here. *)
+       let store = Coalesce_store.Store.open_ ~sizes:Coalesce_core.Sizes.default ~principals:Coalesce_store.Store.anyone git ~branch:"coalesce" in
        let snap = Coalesce_store.Store.snapshot store in
        (* The warnings too (W1–W4, without the registry: membership and known
           principals are the server's): said, not failing. *)
@@ -1930,6 +1930,9 @@ let admin_cmds =
        in
        run @@ fun () ->
        (* Not readable: the push refused (fail closed), saying why. *)
+       (* The one place that chooses the defaults: a hook written before
+          the sizes were settings (an older server's) carries none, and its
+          server then had these. *)
        let sizes =
          match Option.map Coalesce_core.Sizes.of_arg sizes with
          | None -> Coalesce_core.Sizes.default

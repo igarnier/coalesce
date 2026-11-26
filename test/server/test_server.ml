@@ -62,7 +62,7 @@ let with_server ?data ?allowed_hosts ?write_limits ?sizes f =
   Eio.Switch.run @@ fun sw ->
   let dd = Datadir.v data in
   Datadir.lock dd;
-  let app = Http_server.make_app ?write_limits ?sizes env dd ~hook_exe:(coalesce_exe ()) in
+  let app = Http_server.make_app ?write_limits ~sizes:(Option.value sizes ~default:Coalesce_core.Sizes.default) env dd ~hook_exe:(coalesce_exe ()) in
   app_ref := Some app;
   let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
@@ -466,7 +466,7 @@ let test_restart_catch_up () =
   (* While the server is down, bob completes A by pushing to the store. *)
   Eio.Switch.run (fun _ ->
       let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(Filename.concat data "projects/demo/store.git") in
-      let store = Store.open_ ~principals:Store.anyone git ~branch:"coalesce" in
+      let store = Store.open_ ~sizes:Coalesce_core.Sizes.default ~principals:Store.anyone git ~branch:"coalesce" in
       let t = State.get (Store.snapshot store).state !a in
       let parent = (Store.snapshot store).commit in
       let tree =
@@ -772,6 +772,32 @@ let test_sizes_setting () =
   | Ok _ -> ()
   | Error err -> Alcotest.failf "an older hook, the defaults: refused: %s" err);
   ignore bob_c
+
+(* A bound lowered over what the store holds (vebfwbj9): an entry over it,
+   written under the defaults, does not refuse a later push that does
+   not touch it (the push checks the entries it adds or changes), nor an
+   edit elsewhere. *)
+let test_sizes_lowered () =
+  let module S = Coalesce_core.Sizes in
+  let dir = Filename.temp_dir "coalesce-sizes" "" in
+  let data = Filename.concat dir "data" in
+  Fun.protect ~finally:(fun () -> rm_rf dir) @@ fun () ->
+  let saved = ref None in
+  with_server ~data (fun ~sw ~server ~token ~data:_ ->
+      let admin, bob_c = setup ~sw ~server ~token in
+      let a = create admin "A" ~owner:bob in
+      ignore (ok (C.post bob_c "demo" (Entry.Task a) Note (String.make 3000 'x')));
+      saved := Some (Option.get token, a));
+  let token, a = Option.get !saved in
+  let sizes = match S.make [ (Body, 2048) ] with Ok s -> s | Error e -> Alcotest.fail e in
+  with_server ~data ~sizes @@ fun ~sw ~server ~token:_ ~data ->
+  let admin = client ~sw ~server token in
+  let ta = (ok (C.task admin "demo" a)).task in
+  let labelled = { ta with labels = Task.String_set.singleton "l" } in
+  (match push_as_bob ~data [ (Layout.task_file a, Some (Task_file.print labelled)) ] with
+  | Ok _ -> ()
+  | Error err -> Alcotest.failf "a push beside an old long entry: refused: %s" err);
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with title = Some "A, again" }))
 
 (* A raised bound: taken where the default would refuse. *)
 let test_sizes_raised () =
@@ -1938,7 +1964,7 @@ let test_project_without_store () =
   ignore (S.Registry.add_principal registry p);
   ignore (S.Registry.create_project registry { id = "demo"; name = "Demo"; branch = "coalesce"; members = Handle.Map.singleton ilias V1.Role.Admin });
   let state =
-    S.Server_state.create ~dd ~registry
+    S.Server_state.create ~sizes:Coalesce_core.Sizes.default ~dd ~registry
       ~init_store:(fun ~principals:_ ~git_dir:_ _ ~actor:_ -> failwith "no store")
       ~open_store:(fun ~principals:_ ~git_dir:_ ~branch:_ -> failwith "no store")
       ~timeout:(fun _ f -> f ()) ()
@@ -2427,6 +2453,7 @@ let () =
           Alcotest.test_case "validated pushes" `Quick test_push;
           Alcotest.test_case "the server's sizes" `Quick test_sizes_setting;
           Alcotest.test_case "a raised size" `Quick test_sizes_raised;
+          Alcotest.test_case "a size lowered over what is there" `Quick test_sizes_lowered;
           Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
           Alcotest.test_case "notification kinds" `Quick test_notification_kinds;
           Alcotest.test_case "readiness" `Quick test_readiness;

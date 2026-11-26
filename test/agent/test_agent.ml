@@ -171,7 +171,7 @@ let with_server f =
   Eio.Switch.run @@ fun sw ->
   let dd = Datadir.v data in
   Datadir.lock dd;
-  let app = Http_server.make_app env dd ~hook_exe:(coalesce_exe ()) in
+  let app = Http_server.make_app ~sizes:Coalesce_core.Sizes.default env dd ~hook_exe:(coalesce_exe ()) in
   let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
   let server = Printf.sprintf "http://127.0.0.1:%d" port in

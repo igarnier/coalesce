@@ -248,7 +248,7 @@ let hook_script ~exe ~branch ~sizes =
     the coalesce executable [exe]. Also sets [core.hooksPath] in the
     repository's own configuration, so that a [core.hooksPath] in the
     configuration of the user running git cannot disable the hook. *)
-let install_hook ?(sizes = Sizes.default) (git : Git.t) ~exe ~branch =
+let install_hook ~sizes (git : Git.t) ~exe ~branch =
   let exe = if Filename.is_relative exe then Filename.concat (Sys.getcwd ()) exe else exe in
   let hooks = Filename.concat (Git.git_dir git) "hooks" in
   (try Unix.mkdir hooks 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
@@ -280,7 +280,7 @@ let parse_push_input s =
     update), and its new head must have no problems: no unparseable file and
     no broken invariant I1-I8. Within a pre-receive hook, [git] must be
     created with [~quarantine:true] to see the pushed objects. *)
-let check_push ?(sizes = Sizes.default) git ~branch updates =
+let check_push ~sizes git ~branch updates =
   let branch_ref = Git.branch_ref branch in
   List.concat_map
     (fun (old_s, new_s, ref_name) ->
@@ -589,7 +589,7 @@ let git t = t.git
 
 let now () = Timestamp.of_unix_seconds (Unix.time ())
 
-let open_ ?(sizes = Sizes.default) ~principals git ~branch =
+let open_ ~sizes ~principals git ~branch =
   match Git.rev_parse git (Git.branch_ref branch) with
   | None -> raise (Invalid_store (Printf.sprintf "branch %s does not exist" branch))
   | Some head -> (
@@ -602,7 +602,7 @@ let open_ ?(sizes = Sizes.default) ~principals git ~branch =
 
 (** Create a bare repository holding an empty project. With [hook_exe],
     install the pre-receive hook running that coalesce executable. *)
-let init ?hook_exe ?(sizes = Sizes.default) ~principals mgr ~git_dir ~branch (project : Project_file.t) ~actor =
+let init ?hook_exe ~sizes ~principals mgr ~git_dir ~branch (project : Project_file.t) ~actor =
   let git = Git.init_bare mgr ~git_dir ~branch in
   Option.iter (fun exe -> install_hook ~sizes git ~exe ~branch) hook_exe;
   let date = Timestamp.to_string (now ()) in

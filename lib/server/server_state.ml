@@ -28,7 +28,7 @@ type t = {
   sizes : Sizes.t;  (** what one write may hold (vebfwbj9) *)
 }
 
-let create ?session_ttl ?(secure_cookies = false) ?(write_limits = Write_limits.create Write_limits.default) ?(sizes = Sizes.default) ~dd ~registry ~init_store ~open_store ~timeout () =
+let create ?session_ttl ?(secure_cookies = false) ?(write_limits = Write_limits.create Write_limits.default) ~sizes ~dd ~registry ~init_store ~open_store ~timeout () =
   let t =
     {
       dd;
