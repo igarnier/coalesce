@@ -1435,8 +1435,9 @@ let agent_cmds =
            & info [ "exec" ] ~docv:"COMMAND"
                ~doc:
                  "Shell command starting the ACP agent, e.g. $(b,npx -y @agentclientprotocol/claude-agent-acp). It \
-                  gets $(b,COALESCE_SERVER), $(b,COALESCE_TOKEN) and $(b,COALESCE_PROJECT), so that its \
-                  $(b,coalesce) commands act as you.")
+                  gets no coalesce credential: every $(b,COALESCE_)* variable, $(b,COALESCE_TOKEN) among them, is \
+                  removed from its environment, and it acts on the board only through the tools the host serves \
+                  it, as the host's principal.")
        and+ trust_profile_command =
          Arg.(
            value & flag
