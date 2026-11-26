@@ -154,10 +154,14 @@ let problems_field = Host_fields.Sandbox_problems.key
     the turn of an open question back to the sponsor, §5.1), with a note
     on the task. Others (a refused host, a kind not known yet) are only
     notes on the task. *)
+(* Blocking: the agent's traffic, or its model, refused as a whole until
+   something is done. Not: a host refused, a stale policy (raised on every
+   sandbox at once, most of them unaffected; it heals by itself), an
+   unbounded log, a kind not known yet (w22czbnj). *)
 let blocking (k : Problem_kind.t) =
   match k with
-  | Proxy_down | Model_credential_rejected | Model_quota -> true
-  | Egress_refused | Egress_refused_more | Unknown _ -> false
+  | Proxy_down | Proxy_token_lost | Egress_policy_invalid | Egress_policy_unread | Model_credential_rejected | Model_quota -> true
+  | Egress_refused | Egress_refused_more | Egress_policy_stale | Log_unbounded | Unknown _ -> false
 
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task, the field updated. *)

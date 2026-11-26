@@ -13,12 +13,28 @@ open V1
 (* A problem's kind (rgt4g15b): those abscind's control raises (its
    control.ml at 5fb469f: raise_problem), and any other, kept by name. *)
 module Problem_kind = struct
-  type t = Egress_refused | Egress_refused_more | Proxy_down | Model_credential_rejected | Model_quota | Unknown of string
+  type t =
+    | Egress_refused
+    | Egress_refused_more
+    | Proxy_down
+    | Proxy_token_lost
+    | Egress_policy_invalid
+    | Egress_policy_unread
+    | Egress_policy_stale
+    | Log_unbounded
+    | Model_credential_rejected
+    | Model_quota
+    | Unknown of string
 
   let of_string = function
     | "egress-refused" -> Egress_refused
     | "egress-refused-more" -> Egress_refused_more
     | "proxy-down" -> Proxy_down
+    | "proxy-token-lost" -> Proxy_token_lost
+    | "egress-policy-invalid" -> Egress_policy_invalid
+    | "egress-policy-unread" -> Egress_policy_unread
+    | "egress-policy-stale" -> Egress_policy_stale
+    | "log-unbounded" -> Log_unbounded
     | "model-credential-rejected" -> Model_credential_rejected
     | "model-quota" -> Model_quota
     | s -> Unknown s
@@ -27,6 +43,11 @@ module Problem_kind = struct
     | Egress_refused -> "egress-refused"
     | Egress_refused_more -> "egress-refused-more"
     | Proxy_down -> "proxy-down"
+    | Proxy_token_lost -> "proxy-token-lost"
+    | Egress_policy_invalid -> "egress-policy-invalid"
+    | Egress_policy_unread -> "egress-policy-unread"
+    | Egress_policy_stale -> "egress-policy-stale"
+    | Log_unbounded -> "log-unbounded"
     | Model_credential_rejected -> "model-credential-rejected"
     | Model_quota -> "model-quota"
     | Unknown s -> s
@@ -37,8 +58,25 @@ end
 
 (** What went wrong for a sandbox (abscind's [problems]): [key] is its
     kind and subject, stable while it lasts; [message] is for a person.
-    [kind] is an open set: "egress-refused", "egress-refused-more",
-    "proxy-down", "model-credential-rejected", "model-quota", … *)
+    [kind] is an open set (abscind's, as of its main 97ebf86):
+    - "egress-refused", "egress-refused-more": a host the agent tried,
+      refused (the allow-list);
+    - "proxy-down": the egress proxy is not running;
+    - "proxy-token-lost": control's copy of the sandbox's proxy token is
+      empty after a crash; the proxy refuses all its traffic until the
+      sandbox is recreated;
+    - "egress-policy-invalid": control's files for the sandbox make no
+      valid policy entry; denied everything until it is recreated;
+    - "egress-policy-unread": the proxy could not read the entry (an
+      image older than control); denied everything until the image is
+      rebuilt, a person's action;
+    - "egress-policy-stale": control could not write the policy; the
+      previous one applies, retried each minute; raised on every sandbox
+      at once;
+    - "log-unbounded": made before control bounded containers' logs;
+      recreating it bounds it, with no hurry;
+    - "model-credential-rejected", "model-quota": the model API's;
+    - … any other, carried as its text. *)
 type problem = { pkey : string; pkind : Problem_kind.t; message : string }
 
 (* A sandbox's state (rgt4g15b), as abscind's control reports it (its

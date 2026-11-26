@@ -916,12 +916,18 @@ let test_host_fields () =
     (fun s -> Alcotest.(check bool) ("pr_outcome " ^ s) true (H.Pr_outcome.get (with_ Task.Host.pr_outcome s) = None))
     [ "moved-"; "conflict-x"; "Merged"; "moved-01" ];
   Alcotest.(check bool) "current round" true (H.Export_round.current (with_ Task.Host.export_round (string_of_int v.task.round)));
-  (* A problem's kind (rgt4g15b, step 7): abscind's five by name, from a
-     kind or a key; another kept. *)
+  (* A problem's kind (rgt4g15b, step 7; w22czbnj): abscind's ten by name,
+     from a kind or a key; another kept. *)
   let module K = CP.Problem_kind in
   List.iter
     (fun s -> Alcotest.(check string) ("kind " ^ s) s (K.to_string (K.of_string s)))
-    [ "egress-refused"; "egress-refused-more"; "proxy-down"; "model-credential-rejected"; "model-quota"; "disk-full" ];
+    [
+      "egress-refused"; "egress-refused-more"; "proxy-down"; "proxy-token-lost"; "egress-policy-invalid"; "egress-policy-unread";
+      "egress-policy-stale"; "log-unbounded"; "model-credential-rejected"; "model-quota"; "disk-full";
+    ];
+  List.iter
+    (fun s -> Alcotest.(check bool) ("named: " ^ s) false (match K.of_string s with K.Unknown _ -> true | _ -> false))
+    [ "proxy-token-lost"; "egress-policy-invalid"; "egress-policy-unread"; "egress-policy-stale"; "log-unbounded" ];
   Alcotest.(check bool) "a newer kind: unknown" true (K.of_string "disk-full" = K.Unknown "disk-full");
   Alcotest.(check bool) "from a key with a subject" true (K.of_key "egress-refused:example.com:443" = K.Egress_refused);
   Alcotest.(check bool) "from a key without one" true (K.of_key "proxy-down" = K.Proxy_down)
@@ -1702,6 +1708,18 @@ let test_sandboxes () =
   set_problems [];
   pass ();
   Alcotest.(check int) "a refused host expiring: nothing said" 0 (List.length (entries_with admin a ~sub:"cleared** (`egress-refused"));
+  (* w22czbnj: a lost proxy token stops the agent's traffic, said to the
+     sponsor; a stale policy (raised on every sandbox) and an unbounded
+     log are notes only. *)
+  set_problems [ ("proxy-token-lost", "proxy-token-lost"); ("egress-policy-stale", "egress-policy-stale"); ("log-unbounded", "log-unbounded") ];
+  pass ();
+  Alcotest.(check int) "a lost token, to the sponsor" 1 (List.length (on_log "(`proxy-token-lost`)"));
+  Alcotest.(check int) "a stale policy: not to the sponsor" 0 (List.length (on_log "(`egress-policy-stale`)"));
+  Alcotest.(check int) "an unbounded log: not to the sponsor" 0 (List.length (on_log "(`log-unbounded`)"));
+  Alcotest.(check int) "both said on the task" 2
+    (List.length (entries_with admin a ~sub:"(`egress-policy-stale`)") + List.length (entries_with admin a ~sub:"(`log-unbounded`)"));
+  set_problems [];
+  pass ();
   Alcotest.(check (option string)) "none left" None (problems_field ());
   (* An agent trying many hosts (hyvyfy85): the field holds what fits in a
      value (4 KiB), the blocking problem first; nothing said twice. *)

@@ -42,7 +42,18 @@ end
 (** A problem's kind (rgt4g15b): those abscind's control raises (at
     5fb469f), and any other ([Unknown], a later kind), kept by name. *)
 module Problem_kind : sig
-  type t = Egress_refused | Egress_refused_more | Proxy_down | Model_credential_rejected | Model_quota | Unknown of string
+  type t =
+    | Egress_refused
+    | Egress_refused_more
+    | Proxy_down
+    | Proxy_token_lost
+    | Egress_policy_invalid
+    | Egress_policy_unread
+    | Egress_policy_stale
+    | Log_unbounded
+    | Model_credential_rejected
+    | Model_quota
+    | Unknown of string
 
   val of_string : string -> t
   val to_string : t -> string
