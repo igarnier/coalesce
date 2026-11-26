@@ -832,6 +832,19 @@ let test_plan_problems () =
   let rb = with_ [ "proxy-token-lost" ] (rec_ ~task:"bbbbbbb2" "sb") and rc = with_ [ "proxy-token-lost" ] (rec_ ~task:"ccccccc3" "sc") in
   Alcotest.check actions "at most two a pass" [ R.Recreate (R.work a, own ra, R.Problem K.Token_lost); R.Recreate (R.work b, own rb, R.Problem K.Token_lost) ]
     (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (R.work a, R.Running); (R.work b, R.Running); (R.work c, R.Running) ] (classify [ ra; rb; rc ]));
+  (* Urgent first across the pass, not only within a record: two idle
+     unbounded logs before a lost token leave it a place. *)
+  let l1 = with_ [ "log-unbounded" ] (rec_ ~task:"aaaaaaa1" "sa") and l2 = with_ [ "log-unbounded" ] (rec_ ~task:"bbbbbbb2" "sb") in
+  let lost = with_ [ "proxy-token-lost" ] (rec_ ~task:"ccccccc3" "sc") in
+  Alcotest.check actions "the lost token first, then one log, in their records' order"
+    [ R.Recreate (R.work a, own l1, R.Problem K.Log_unbounded); R.Recreate (R.work c, own lost, R.Problem K.Token_lost) ]
+    (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (R.work a, R.Running); (R.work b, R.Running); (R.work c, R.Running) ] (classify [ l1; l2; lost ]));
+  (* A review's sandbox: the same rules, its slot its own. *)
+  let rv = with_ [ "egress-policy-invalid" ] (rec_ ~task:"aaaaaaa1" "sv") in
+  let rv = { rv with CP.labels = (CP.label_review, "bob") :: rv.labels } in
+  let review = { R.purpose = R.Review; task = a } in
+  Alcotest.check actions "a review's sandbox: recreated" [ R.Recreate (review, own rv, R.Problem K.Policy_invalid) ]
+    (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (review, R.Running) ] (classify [ rv ]));
   (* The one classification, for the report too: each kind's handling. *)
   List.iter
     (fun (k, h) -> Alcotest.(check bool) ("handling " ^ k) true (K.handling (K.of_string k) = h))
@@ -1005,7 +1018,11 @@ let test_pass_steps () =
     (List.map Id.to_string
        (Id.Set.elements
           (S.For_tests.acted
-             [ R.Create (R.work a); R.Recreate (R.work b, own ra, R.Stopped); R.Suspend (R.work c, own ra); R.Resume (R.work d, ra); R.Remove (own re); R.Remove (own no_task) ])));
+             [
+               R.Create (R.work a); R.Recreate (R.work b, own ra, R.Stopped); R.Suspend (R.work c, own ra); R.Resume (R.work d, ra); R.Remove (own re); R.Remove (own no_task);
+               (* Nothing done to its sandbox: not acted on (coalesce-4c). *)
+               R.Persists (R.work (i "fffffff6"), own ra, CP.Problem_kind.Token_lost);
+             ])));
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   let t = create admin ~owner:bob "mine" in
   let views = ok (C.tasks bob_c "demo" C.no_filter) in
@@ -1043,6 +1060,7 @@ type fake = {
           deletion with keepVolume, removed by one without, the sandbox gone
           or not *)
   mutable refuse_import : string list;  (** branches whose next imports are refused (once per occurrence) *)
+  mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -1070,7 +1088,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = [] } in
+  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = []; refuse_delete = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1442,6 +1460,10 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                          ])
                     (),
                   fun ic oc -> relay_session a ic oc ))
+      | `DELETE, [ "v1"; "sandboxes"; id ] when List.mem id fake.refuse_delete ->
+          let rec drop = function [] -> [] | x :: rest when x = id -> rest | x :: rest -> x :: drop rest in
+          fake.refuse_delete <- drop fake.refuse_delete;
+          respond 500 (Some (`Assoc [ ("error", `String "deletion refused by the test") ]))
       | `DELETE, [ "v1"; "sandboxes"; id ] ->
           (* Its agent goes with it. *)
           Option.iter
@@ -1978,6 +2000,19 @@ let test_problem_recreate () =
   Alcotest.(check int) "never destroyed" 0 (destroys ka);
   Alcotest.(check int) "said on the task" 1 (List.length (entries_with admin a ~sub:"**Sandbox recreated** (`proxy-token-lost`): about proxy-token-lost"));
   Alcotest.(check int) "not to the sponsor" 0 (List.length (on_log "proxy-token-lost"));
+  (* 1b. A recreate whose deletion is refused is no recreate: no word of
+     one coming back; tried again at the next pass. *)
+  let c = create admin ~owner:bob "c" in
+  let kc = "demo/" ^ Id.to_string c in
+  pass ();
+  set_problems kc [ "proxy-token-lost" ];
+  fake.refuse_delete <- [ "abscind-demo-" ^ Id.to_string c ];
+  pass ();
+  Alcotest.(check int) "deletion refused: not recreated" 0 (deletes kc);
+  Alcotest.(check int) "and not told it came back" 0 (List.length (entries_with admin c ~sub:"**Sandbox problem again**"));
+  pass ();
+  Alcotest.(check int) "tried again, recreated" 1 (deletes kc);
+  Alcotest.(check int) "still no word of it coming back" 0 (List.length (entries_with admin c ~sub:"**Sandbox problem again**"));
   (* 2. Gone for a pass, then back within the period: not recreated
      again; the sponsor told once, over two passes. *)
   pass ();
@@ -2011,7 +2046,13 @@ let test_problem_recreate () =
   pass ();
   Alcotest.(check int) "never recreated for them" 1 (deletes kb);
   Alcotest.(check int) "the unread one, to the sponsor" 1 (List.length (on_log "(`egress-policy-unread`)"));
-  Alcotest.(check int) "the stale one, not" 0 (List.length (on_log "egress-policy-stale"))
+  Alcotest.(check int) "the stale one, not" 0 (List.length (on_log "egress-policy-stale"));
+  (* 6. An unreadable file: said, and read as empty. *)
+  Out_channel.with_open_bin file (fun oc -> output_string oc "{ not json");
+  let said = ref [] in
+  let unreadable = RL.create ~file:(Some file) ~log:(fun m -> said := m :: !said) in
+  Alcotest.(check bool) "read as empty" true (RL.find unreadable ~sandbox:ka CP.Problem_kind.Token_lost = None);
+  Alcotest.(check int) "said once" 1 (List.length (List.filter (fun m -> contains m "the recreates' file") !said))
 
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->

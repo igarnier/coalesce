@@ -1616,7 +1616,9 @@ let agent_cmds =
         "Keep one sandbox per ready task of yours on a sandbox control plane (SPEC §10.4, Sandboxes): created \
          when the task is ready, suspended while its question waits on someone else, removed once it is \
          closed, blocked or no longer yours. Lifecycle only: nothing drives their agents (see $(b,agent host \
-         --sandboxes), which keeps the sandboxes itself)."
+         --sandboxes), which keeps the sandboxes itself). Recreating a sandbox for a problem only a recreate \
+         fixes is the host's alone (it keeps when it did, across its runs); $(b,--dry-run) says what the host \
+         would do."
     @@ let+ c = common
        and+ control, control_token = control_plane
        and+ _, sandbox_options = sandbox_options

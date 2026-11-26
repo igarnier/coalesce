@@ -133,8 +133,9 @@ let recreatable (r : record) =
 
 let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
   let want t = Option.value (List.assoc_opt t tasks) ~default:Absent in
-  (* The recreates for problems this pass, against the bound. *)
-  let for_problems = ref 0 in
+  (* A live sandbox's problem: within the period, Persists; otherwise a
+     candidate for a recreate, if it can be one now (urgent, or idle),
+     chosen after the walk against the pass's bound. *)
   let live_problem t o =
     match problems with
     | None -> None
@@ -142,9 +143,8 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
         match recreatable (Owned.record o) with
         | None -> None
         | Some k when not (p.allowed o k) -> Some (Persists (t, o, k))
-        | Some k when (Problem_kind.urgent k || p.idle t) && can_create && !for_problems < p.max_per_pass ->
-            incr for_problems;
-            Some (Recreate (t, o, Problem k))
+        (* A candidate: kept below only if chosen. *)
+        | Some k when (Problem_kind.urgent k || p.idle t) && can_create -> Some (Recreate (t, o, Problem k))
         | Some _ -> None)
   in
   let for_records =
@@ -184,6 +184,19 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
                   | Running, None, `Stopped -> if can_create then Some (Recreate (t, o, Stopped)) else None
                   | Suspended, None, (`Live | `Stopped) -> Some (Suspend (t, o))))))
       records
+  in
+  (* The pass's recreates for problems: the urgent ones first across the
+     whole pass (not only within a record), at most [max_per_pass], each
+     kept in its record's place; the rest wait for a later pass. *)
+  let for_records =
+    match problems with
+    | None -> for_records
+    | Some p ->
+        let id o = (Owned.record o).id in
+        let candidates = List.filter_map (function Recreate (_, o, Problem k) -> Some (id o, k) | _ -> None) for_records in
+        let urgent_first = List.stable_sort (fun (_, a) (_, b) -> compare (not (Problem_kind.urgent a)) (not (Problem_kind.urgent b))) candidates in
+        let chosen = List.filteri (fun i _ -> i < p.max_per_pass) urgent_first |> List.map fst in
+        List.filter (function Recreate (_, o, Problem _) -> List.mem (id o) chosen | _ -> true) for_records
   in
   (* Ours and adoptable: there already (no second one created). *)
   let present = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) records in

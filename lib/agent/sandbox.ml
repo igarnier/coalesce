@@ -108,6 +108,10 @@ type t = {
           has held (a volume is destroyed only once it held [hold] seconds,
           over two passes at least); in memory *)
   recreates : Recreate_log.t;  (** the recreates for problems, across runs (w22czbnj) *)
+  acts_on_problems : bool;
+      (** given a recreate log ([run ?recreates]: the host's); a reconciler
+          without one (the CLI's) does not recreate for problems: each run
+          would forget the last one's recreates *)
   log : string -> unit;
 }
 
@@ -175,7 +179,7 @@ let is_held_key k = String.starts_with ~prefix:held_prefix k
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task. Returns the keys tracked now,
    for write_problems; writes nothing. *)
-let report_problems t (v : Task_view.t) (r : record) =
+let report_problems t ?refused (v : Task_view.t) (r : record) =
   let reported = List.filter (fun k -> not (is_held_key k)) (Host_fields.Sandbox_problems.get v) in
   (* Those tracked: as many as their keys fit in a field's value (a task
      field holds at most 4 KiB, hyvyfy85), the blocking ones first. The
@@ -206,7 +210,16 @@ let report_problems t (v : Task_view.t) (r : record) =
           post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
           post t Entry.Project Entry.Message
             (Printf.sprintf "**Sandbox problem** for %s (`%s`): %s" (Id.to_string v.task.id) p.pkey message)
-      | Recreate _ -> ()
+      (* Said by the recreate's note (or Persists'). One the plan cannot
+         recreate now: a suspended sandbox's waits for its resume, and is
+         recreated then; an urgent one while creating is refused would be
+         said nowhere, so it is said here. *)
+      | Recreate k -> (
+          match refused with
+          | Some why when Problem_kind.urgent k ->
+              post t (Entry.Task v.task.id) Entry.Note
+                (Printf.sprintf "**Sandbox problem** (`%s`): %s. Only a recreate fixes it, and no sandbox is created now (%s)." p.pkey message why)
+          | Some _ | None -> ())
       | Note_only -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey))
     appeared;
   List.iter
@@ -475,7 +488,10 @@ let problem_message (r : record) k =
   | Some p -> p.pkey
   | None -> kind_name k
 
-(* The plan's view of the recreate log and of what is idle. *)
+(* The plan's view of the recreate log and of what is idle. The wall
+   clock (not the reconciler's): the log's times are kept across runs.
+   The period is tested through [allowed] both ways in the pure plan's
+   test, and the log across a restart in test_problem_recreate. *)
 let problems_rules t : Sandbox_rules.problems =
   {
     allowed =
@@ -515,7 +531,11 @@ let execute t idx = function
       | Ok () ->
           t.log (Printf.sprintf "%s: %s, recreating" r.id (match why with Stopped -> "stopped" | Problem k -> kind_name k));
           make t idx slot
-      | Error e -> t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e))
+      | Error e -> (
+          t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e);
+          (* Not recreated after all: the next pass tries again, rather
+             than take it for a recreate that came back (coalesce-4c). *)
+          match why with Problem k -> Recreate_log.forget t.recreates ~sandbox:(sandbox_name r) k | Stopped -> ()))
   | Persists (slot, o, k) -> (
       let r = Owned.record o in
       let sandbox = sandbox_name r in
@@ -901,7 +921,11 @@ let acted actions =
   Id.Set.of_list
     (List.filter_map
        (function
-         | Create t | Recreate (t, _, _) | Persists (t, _, _) | Suspend (t, _) | Resume (t, _) -> Some t.Sandbox_rules.task
+         | Create t | Recreate (t, _, _) | Suspend (t, _) | Resume (t, _) -> Some t.Sandbox_rules.task
+         (* Nothing done to the sandbox (the sponsor told, once): the pass
+            settles its task's state and judges its volumes as for any
+            other. *)
+         | Persists _ -> None
          | Remove o -> task_of (Owned.record o))
        actions)
 
@@ -924,7 +948,7 @@ let after t idx ~held ~refused ~tasks ~acted records =
     List.filter_map
       (fun rec_ ->
         match Option.bind (Sandbox_rules.slot_of rec_) (fun s -> if s.purpose = Work then Id.Map.find_opt s.task views else None) with
-        | Some v when Handle.equal v.task.owner t.me -> Some (v.task.id, report_problems t v rec_)
+        | Some v when Handle.equal v.task.owner t.me -> Some (v.task.id, report_problems t ?refused v rec_)
         | _ -> None)
       records
   in
@@ -1016,7 +1040,11 @@ let pass ?(dry_run = false) t =
       t.reviews <- Id.Set.of_list (d.reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
       t.answers <- Id.Set.of_list (d.answers @ List.filter_map (fun r -> if is_answer r then task_of r else None) records);
       say_left_alone t records;
-      let actions = plan ~problems:(problems_rules t) ~can_create:(refused = None) ~tasks:d.tasks classified in
+      (* Problems are acted on by the host only (it keeps the recreate log
+         across runs: [t.acts_on_problems]); a dry run says what it would
+         do. *)
+      let problems = if t.acts_on_problems || dry_run then Some (problems_rules t) else None in
+      let actions = plan ?problems ~can_create:(refused = None) ~tasks:d.tasks classified in
       let acted = acted actions in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
@@ -1059,8 +1087,9 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = 
   (* Whose rounds a host will push: the host's own (shared with its
      sessions), or one read from this client. *)
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
+  let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; log } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

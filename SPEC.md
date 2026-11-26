@@ -2178,10 +2178,15 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     state file. If the problem comes back within the hour, the sponsor
     is told once (a note and a message on the project log), and it is
     not recreated again before. At most two recreates for problems in a
-    pass (a kind may be raised on every sandbox at once); the rest at the
-    next passes. Only a running sandbox, wanted running, is recreated
-    for a problem: a suspended one is resumed first, one no longer
-    wanted is deleted as usual.
+    pass (a kind may be raised on every sandbox at once), the urgent ones
+    first; the rest at the next passes. A deletion that fails is not
+    counted as a recreate: the next pass tries again. Only a running
+    sandbox, wanted running, is recreated for a problem: a suspended one
+    is resumed first, one no longer wanted is deleted as usual. While the
+    host creates no sandboxes (an egress it does not accept, *Egress*
+    above), an urgent one is said in a note on the root task instead. Only the agent host recreates for
+    problems: `coalesce agent sandboxes` keeps no record across its runs,
+    so it does not (its `--dry-run` says what the host would do).
   - **Notes only**: `egress-refused` for a host outside the sandbox's
     allow-list, `egress-refused-more` beyond 64 of them,
     `egress-policy-stale` (control could not write the policy, raised on
