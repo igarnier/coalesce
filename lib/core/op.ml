@@ -236,11 +236,13 @@ let after_detach tx = function
 let closure ctx = { Task.at = ctx.now; by = ctx.actor }
 
 (* A completion's or a submission's reason (Task.Stored): forced over the
-   prerequisites still unsatisfied, with the reason given, or plain. The
-   forced constructor holds both (Task.Stored.forced); without a reason, the
-   error check_force gives. *)
+   prerequisites still unsatisfied, with the reason given; with nothing to
+   force past, the reason given kept as the close reason (7qc1qcd7, Ilias's
+   choice: it was dropped, the caller believing it recorded), else plain.
+   The forced constructor holds both (Task.Stored.forced); without a
+   reason, the error check_force gives. *)
 let completion_reason task (over, reason) : (Task.Stored.reason, error) result =
-  if Id.Set.is_empty over then Ok Plain
+  if Id.Set.is_empty over then Ok (match reason with Some r when not (Text.is_blank r) -> Note r | _ -> Plain)
   else
     match Task.Stored.forced ~over ~reason:(Option.value reason ~default:"") with
     | Some f -> Ok (Forced f)
@@ -531,11 +533,8 @@ let run ctx st op =
         | _ :: _, false -> Error (Not_ready { task; unsatisfied })
         | _ :: _, true -> check_reason task "forced completion" (Option.value reason ~default:"")
       in
-      (* Forced: the unsatisfied prerequisites, and the reason (only then). *)
-      let forced () =
-        let over = Id.Set.of_list (List.map fst unsatisfied) in
-        (over, if Id.Set.is_empty over then None else Option.map Text.normalize_body reason)
-      in
+      (* The unsatisfied prerequisites (forced past), and the reason given. *)
+      let forced () = (Id.Set.of_list (List.map fst unsatisfied), Option.map Text.normalize_body reason) in
       if (Task.status t) = In_review then
         if not (Task.approved t) then
           precondition task "already in review: withdraw it (start) to change it and submit it again"
@@ -547,9 +546,12 @@ let run ctx st op =
               let over = Id.Set.of_list (List.map fst unsatisfied) in
               let* reason = completion_reason task (over, Some f.reason) in
               Ok (put tx { t with state = Done { closure = closure ctx; reason } })
-          | Plain | Note _ ->
+          | (Plain | Note _) as submitted ->
               let* () = check_force () in
               let* reason = completion_reason task (forced ()) in
+              (* A reason given at the submission stands, unless this
+                 completion gives one. *)
+              let reason = match (reason, submitted) with Task.Stored.Plain, Note _ -> submitted | r, _ -> r in
               Ok (put tx { t with state = Done { closure = closure ctx; reason } })
       else
         let* () = check_force () in

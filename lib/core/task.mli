@@ -27,6 +27,9 @@ type link_rel = Commit | Pr | Issue | File | Url | Other
 val link_rel_to_string : link_rel -> string
 val link_rel_of_string : string -> (link_rel, string) result
 
+(** Every rel, in order. *)
+val link_rels : link_rel list
+
 type link = { rel : link_rel; target : string }
 type closure = { at : Timestamp.t; by : Handle.t }
 

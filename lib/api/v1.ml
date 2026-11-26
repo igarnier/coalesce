@@ -83,7 +83,11 @@ module Task_view = struct
     let rel = J.req "rel" J.get_string j in
     match Task.link_rel_of_string rel with
     | Ok rel -> { Task.rel; target = J.req "target" J.get_string j }
-    | Error _ -> raise (J.Error (Printf.sprintf "links: rel %S is none of commit, pr, issue, file, url, other" rel))
+    | Error _ ->
+        raise
+          (J.Error
+             (Printf.sprintf "links: rel %S is none of %s" rel
+                (String.concat ", " (List.map Task.link_rel_to_string Task.link_rels))))
 
   let to_json v =
     let t = v.task in

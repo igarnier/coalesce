@@ -50,6 +50,8 @@ let link_rel_to_string = function
   | Url -> "url"
   | Other -> "other"
 
+let link_rels = [ Commit; Pr; Issue; File; Url; Other ]
+
 let link_rel_of_string = function
   | "commit" -> Ok Commit
   | "pr" -> Ok Pr

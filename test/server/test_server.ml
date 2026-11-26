@@ -164,6 +164,27 @@ let test_blank_texts () =
   Alcotest.(check (option string)) "the title's field" (Some {|"title"|})
     (Option.map Yojson.Safe.to_string (field (C.edit_task admin "demo" b { Op.empty_patch with title = Some "a\nb" })));
   Alcotest.(check int) "reopen without a reason" 400 (status (C.reopen admin "demo" b ~reason:""));
+  (* Each field a patch supplies, malformed as I1 sees it: 400 naming it
+     (the names tie Tasks_api.patch_supplies to I1's; one renamed or added
+     would fall back to 422 here). *)
+  List.iter
+    (fun (name, patch) ->
+      Alcotest.(check (option string)) ("I1's " ^ name) (Some (Printf.sprintf "%S" name))
+        (Option.map Yojson.Safe.to_string (field (C.edit_task admin "demo" b patch))))
+    [
+      ("title", { Op.empty_patch with title = Some "" });
+      ("description", { Op.empty_patch with description = Some " " });
+      ("labels", { Op.empty_patch with labels = Some (Task.String_set.singleton "not a label") });
+      ("links", { Op.empty_patch with links = Some [ { Task.rel = Task.Url; target = "two\nlines" } ] });
+      ("acceptance", { Op.empty_patch with acceptance = Some (Some "\xff") });
+      ("fields", { Op.empty_patch with set_fields = [ ("not a key", "v") ] });
+    ];
+  (* A reason with nothing to force past: kept as the close reason
+     (7qc1qcd7, Ilias's choice), not dropped. *)
+  let d = create admin ~owner:bob "d" in
+  ignore (ok (C.claim bob_c "demo" d ~steal:false));
+  ignore (ok (C.complete bob_c "demo" d ~force:false ~reason:"Done by hand, see the log." ()));
+  Alcotest.(check (option string)) "the reason kept" (Some "Done by hand, see the log.") (Task.close_reason (ok (C.task admin "demo" d)).task);
   (* A stored field the request did not touch: not the request's fault. *)
   let module T = Coalesce_server.Tasks_api in
   let malformed field = Error (Coalesce_store.Store.Op_error (Op.Invariant [ Invariants.Malformed { task = b; field; reason = "must not be empty" } ])) in
