@@ -26,7 +26,7 @@ type ctx = {
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
   open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
       (** the ACP client over a new channel, with the host's callbacks *)
-  prepare : root:Id.t -> conn:string -> unit;
+  prepare : root:Id.t -> kind:Sessions.kind -> conn:string -> unit;
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
           earlier run's turns over if [conn] is another agent *)

@@ -164,8 +164,6 @@ let blocking (k : Problem_kind.t) =
   | Proxy_down | Proxy_token_lost | Egress_policy_invalid | Egress_policy_unread | Model_credential_rejected | Model_quota -> true
   | Egress_refused | Egress_refused_more | Egress_policy_stale | Log_unbounded | Unknown _ -> false
 
-(* What changed in [r]'s problems since they were last reported on [v]
-   (its workstream's root): said on the task, the field updated. *)
 (* [host.sandbox.problems] holds two kinds of keys: a sandbox's own
    problems (report_problems, from its record) and the host's own
    (say_held, [root-reassigned:<root>], which no record carries). Each
@@ -175,8 +173,11 @@ let blocking (k : Problem_kind.t) =
 let held_prefix = "root-reassigned:"
 let is_held_key k = String.starts_with ~prefix:held_prefix k
 
+(* What changed in [r]'s problems since they were last reported on [v]
+   (its workstream's root): said on the task. Returns the keys tracked now,
+   for write_problems; writes nothing. *)
 let report_problems t (v : Task_view.t) (r : record) =
-  let held, reported = List.partition is_held_key (Host_fields.Sandbox_problems.get v) in
+  let reported = List.filter (fun k -> not (is_held_key k)) (Host_fields.Sandbox_problems.get v) in
   (* Those tracked: as many as their keys fit in a field's value (a task
      field holds at most 4 KiB, hyvyfy85), the blocking ones first. The
      keys can name hosts the agent tried: a flood of them is neither said
@@ -215,7 +216,6 @@ let report_problems t (v : Task_view.t) (r : record) =
         post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
       end)
     gone;
-  ignore held;
   current
 
 (* The field written once a task, from the record's keys (for a root whose
@@ -382,7 +382,6 @@ let make t idx (slot : Sandbox_rules.slot) =
    the task and to its sponsor on the project log. *)
 let say_held t idx =
   let views = Workstreams.views idx in
-  let result = ref [] in
   let held =
     List.concat_map
       (fun (root, members) ->
@@ -391,11 +390,12 @@ let say_held t idx =
         | _ -> [])
       (Workstreams.list idx)
   in
-  Id.Map.iter
-    (fun id (v : Task_view.t) ->
-      if Handle.equal v.task.owner t.me then begin
+  Id.Map.fold
+    (fun id (v : Task_view.t) acc ->
+      if not (Handle.equal v.task.owner t.me) then acc
+      else begin
         let reported = Host_fields.Sandbox_problems.get v in
-        let ours, others = List.partition is_held_key reported in
+        let ours = List.filter is_held_key reported in
         let now = match List.assoc_opt id held with Some (root, _) -> [ held_prefix ^ Id.to_string root ] | None -> [] in
         if ours <> now then begin
           List.iter
@@ -418,13 +418,11 @@ let say_held t idx =
                 post t (Entry.Task id) Entry.Note text;
                 post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text)
               end)
-            ours;
-          ignore others
+            ours
         end;
-        if now <> [] then result := (id, now) :: !result
+        if now <> [] then (id, now) :: acc else acc
       end)
-    views; 
-  !result
+    views []
 
 let execute t idx =
   let views = Workstreams.views idx in

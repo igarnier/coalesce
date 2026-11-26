@@ -1891,6 +1891,14 @@ in sandboxes*), and then this command is not needed.
     another, or the root back). The new owner's sandbox is made at its
     host's next pass after that, once the former owner's host has let its
     own go; that success clears the `conflict` mark.
+  - **One task, two sandboxes** (row 11): a root the host works in (a task
+    of its own pinned there) may also be one it visits (it reviews it, or
+    owes an answer on it). Each is its own sandbox, under its own key,
+    with its own link, its own sessions and its own code (the workstream's
+    branches, or the reviewed branch): the host keys every sandbox by its
+    purpose and its task, and a session's sandbox by the session's own
+    kind, never by what its root is for the host. `host.sandbox` on a task
+    speaks of its workstream's sandbox only.
 - **Desired state** of a workstream's sandbox:
   - *running* while some member is workable: a ready leaf, `in_progress`
     included, not in review;

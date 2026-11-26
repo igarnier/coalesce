@@ -562,10 +562,19 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                tools first (the relay replays their unanswered calls), and
                their turns over if this is another agent. *)
             prepare =
-              (fun ~root ~conn ->
+              (fun ~root ~kind ~conn ->
+                (* The link's own sessions, by its slot (twfe5hap, row 11):
+                   a workstream's, the saved sessions of its own tasks whose
+                   root it is; a visit's, the visit's session alone. Never
+                   a session of the root's other sandbox. *)
                 let idx = Workstreams.index ~me:me.handle (views ()) in
                 let members =
-                  root :: List.filter (fun st -> Id.equal (Sandbox_rules.root_of idx st) root) (Runner.saved_tasks t.runner)
+                  match kind with
+                  | Sessions.Own ->
+                      List.filter
+                        (fun st -> Id.equal (Sandbox_rules.root_of idx st) root && Session_open.kind_of t.opening st = Own)
+                        (root :: Runner.saved_tasks t.runner)
+                  | Review | Answer -> List.filter (fun st -> Session_open.kind_of t.opening st = kind) [ root ]
                 in
                 List.iter
                   (fun st ->
@@ -579,6 +588,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                    attach). *)
                 Sessions.iter sessions (fun s -> if s.link == link then ignore (Sessions.resolve_permission s None));
                 Sessions.iter sessions (fun s -> if s.link == link then Runner.end_stale t.runner s.task);
+                (* By task, and safe: the root's own stale turn is the
+                   ending link's whatever its kind. A visit's link: the
+                   visit's own session. A workstream's whose root is not
+                   ours (twfe5hap rows 6 and 11): no own session of ours
+                   for that root, so nothing is found; the other sandbox's
+                   sessions are reached by link only, above. *)
                 Runner.end_stale t.runner root;
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
                 (* Wake its sessions, which then end. *)

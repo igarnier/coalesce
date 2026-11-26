@@ -25,7 +25,7 @@ type ctx = {
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
   open_acp : task:Id.t -> conn:string -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
       (** the ACP client over a new channel, with the host's callbacks *)
-  prepare : root:Id.t -> conn:string -> unit;
+  prepare : root:Id.t -> kind:Sessions.kind -> conn:string -> unit;
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
           earlier run's turns over if [conn] is another agent *)
@@ -42,10 +42,17 @@ type ctx = {
 let purpose_of (r : Control_plane.record) : Sessions.kind =
   if Control_plane.is_review r then Review else if Control_plane.is_answer r then Answer else Own
 
+(* Keyed by slot (twfe5hap, row 11): a sandbox's purpose and its root. A
+   task may have two of this host's live at once (its workstream's, and a
+   review's or an answer's of the same task); the slot of a session's
+   sandbox comes from the asking session's own kind, never from what its
+   root happens to be for this host. *)
+type slot = Sessions.kind * Id.t
+
 type t = {
   ctx : ctx;
-  links : (Id.t, Sessions.link * Sessions.kind) Hashtbl.t;
-  attaching : (Id.t, unit) Hashtbl.t;
+  links : (slot, Sessions.link) Hashtbl.t;
+  attaching : (slot, unit) Hashtbl.t;
 }
 
 let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4 }
@@ -104,7 +111,7 @@ let running ctx task purpose =
 
 (* The project's code (SPEC §10.4, Code) in a sandbox: the base branch, kept
    up to date; for a review, the reviewed branch, checked out to read. *)
-let seed ctx ~root id =
+let seed ctx ~(kind : Sessions.kind) ~root id =
   match ctx.code () with
   | None -> ()
   | Some c -> (
@@ -116,22 +123,25 @@ let seed ctx ~root id =
         let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
         let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
         let id = Id.to_string root and branch = Code.Task_branch.of_task root in
-        match Id.Map.find_opt root (ctx.views ()) with
+        (* By the sandbox's own purpose (its slot, twfe5hap row 11): a
+           workstream's sandbox whose root is another's, or one this host
+           also reviews, is seeded for its work all the same. *)
+        match (kind, Id.Map.find_opt root (ctx.views ())) with
         (* A review: the reviewed branch, checked out to read. *)
-        | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v && Owed.pushed v ->
+        | Review, Some v when Owed.pushed v ->
             Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id)
         (* A review of a round no host pushes (e576j2md): the branch if
            someone pushed it by hand (then review/<task>, the work), else
            only the base branch (no review/<task>: no code to read). Only
            the branch's absence from the (just fetched) mirror falls back:
            another error leaves it unseeded, tried again by the attach. *)
-        | Some v when Owed.reviews ~expects_push:ctx.expects_push ~me:ctx.me v ->
+        | Review, _ ->
             let* pushed = Code.has_branch c branch in
             if pushed then Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id)
             else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import
         (* An answer on someone's task: its pushed branch if it has one,
            else the base branch, checked out to read. *)
-        | Some v when not (Handle.equal v.task.owner ctx.me) -> (
+        | Answer, _ -> (
             match Code.seed_branch c ~upstream ~import ~branch ~start:("answer/" ^ id) with
             | Ok _ as r -> r
             | Error _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:("answer/" ^ id) ~import)
@@ -142,7 +152,7 @@ let seed ctx ~root id =
            is believed absent only from the mirror just fetched (above),
            listed: any doubt leaves the sandbox unseeded, for the next
            attach. *)
-        | _ -> (
+        | Own, _ -> (
             let* pushed = if upstream = None then Code.has_branch c branch else Ok false in
             if pushed then (
               taken_over := true;
@@ -159,19 +169,19 @@ let seed ctx ~root id =
 
 let follow_main t =
   Hashtbl.iter
-    (fun root ((l : Sessions.link), purpose) ->
+    (fun (purpose, root) (l : Sessions.link) ->
       if l.alive then
         match sandboxes t.ctx root with
         | Ok rs -> (
             match List.find_opt (fun (r : Control_plane.record) -> Control_plane.State.is_running r.state && purpose_of r = purpose) rs with
-            | Some r -> seed t.ctx ~root r.id
+            | Some r -> seed t.ctx ~kind:purpose ~root r.id
             | None -> ())
         | Error _ -> ())
     (Hashtbl.copy t.links)
 
-let attach t task =
+let attach t ((kind, task) : slot) =
   let ctx = t.ctx in
-  match Option.bind (purpose ctx task) (fun p -> Option.map (fun r -> (r, p)) (running ctx task p)) with
+  match Option.map (fun r -> (r, kind)) (running ctx task kind) with
   | None -> None
   | Some (r, purpose) -> (
       let cfg = { Attach.base = Uri.of_string (Control_plane.base ctx.control); token = Control_plane.token ctx.control; sandbox = r.id; epoch = ctx.epoch } in
@@ -190,7 +200,7 @@ let attach t task =
              it: left open, it would hold its WebSocket, reattach, and queue
              what the relay sends, unread, for the life of the host. *)
           match
-            ctx.prepare ~root:task ~conn;
+            ctx.prepare ~root:task ~kind ~conn;
             let acp = ctx.open_acp ~task ~conn ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) in
             match Acp.initialize acp with
             | exception Acp.Rpc_error { message; _ } ->
@@ -221,19 +231,20 @@ let attach t task =
                     | Attach.Lost why -> why
                   in
                   Sessions.link_gone link;
-                  (match Hashtbl.find_opt t.links task with Some (l, _) when l == link -> Hashtbl.remove t.links task | _ -> ());
+                  (match Hashtbl.find_opt t.links (kind, task) with Some l when l == link -> Hashtbl.remove t.links (kind, task) | _ -> ());
                   ctx.on_link_end ~root:task link why;
                   `Stop_daemon);
               (* The code, before any session starts in it: the link is
                  handed out (in the table, which link_for answers from) only
                  once seeded, so that no session starts in an empty
                  workspace or under an import. *)
-              (match seed ctx ~root:task r.id with
+              (match seed ctx ~kind ~root:task r.id with
               | () -> ()
               | exception e ->
                   Attach.close a;
                   raise e);
-              if link.alive then Hashtbl.replace t.links task (link, purpose);
+              ignore purpose;
+              if link.alive then Hashtbl.replace t.links (kind, task) link;
               Some link))
 
 (* Attaching (waiting for the sandbox, connecting, seeding the code) happens
@@ -241,24 +252,32 @@ let attach t task =
    notification loop never waits on it: meanwhile the workstream's
    notifications are held, and handled again as soon as the agent is
    reachable. *)
+(* The slot of a session's sandbox, from the session's own task: a task of
+   its own works in its workstream's (Sandbox_rules.root_of); another's is
+   a visit's, its own sandbox, for what is owed there now. Never the
+   purpose of the root (a root it works in may be one it reviews). *)
+let slot_for ctx task : slot option =
+  match Id.Map.find_opt task (ctx.views ()) with
+  | Some v when not (Handle.equal v.task.owner ctx.me) -> Option.map (fun p -> (p, task)) (purpose ctx task)
+  | _ -> Some (Own, root_of ctx task)
+
 let link_for t task =
-  (* The task's sandbox (Sandbox_rules.root_of: its workstream's, or a visit's
-     own). *)
-  let root = root_of t.ctx task in
-  (* A live link, if its sandbox is for what the task's sandbox is for (a
-     review does not run in an answer's sandbox, nor the reverse); whether
-     it should run is not asked of a live one. *)
-  match Hashtbl.find_opt t.links root with
-  | Some (l, p) when l.alive && purpose t.ctx root = Some p -> Some l
-  | _ ->
-      if not (Hashtbl.mem t.attaching root) then begin
-        Hashtbl.replace t.attaching root ();
-        Eio.Fiber.fork_daemon ~sw:t.ctx.sw (fun () ->
-            (match attach t root with
-            | Some _ -> t.ctx.on_attached ()
-            | None -> ()
-            | exception e -> t.ctx.log (Printf.sprintf "%s: attaching: %s" (Id.to_string root) (Printexc.to_string e)));
-            Hashtbl.remove t.attaching root;
-            `Stop_daemon)
-      end;
-      None
+  match slot_for t.ctx task with
+  | None -> None
+  | Some ((_, root) as slot) -> (
+      (* A live link of that slot; whether it should run is not asked of a
+         live one. *)
+      match Hashtbl.find_opt t.links slot with
+      | Some l when l.alive -> Some l
+      | _ ->
+          if not (Hashtbl.mem t.attaching slot) then begin
+            Hashtbl.replace t.attaching slot ();
+            Eio.Fiber.fork_daemon ~sw:t.ctx.sw (fun () ->
+                (match attach t slot with
+                | Some _ -> t.ctx.on_attached ()
+                | None -> ()
+                | exception e -> t.ctx.log (Printf.sprintf "%s: attaching: %s" (Id.to_string root) (Printexc.to_string e)));
+                Hashtbl.remove t.attaching slot;
+                `Stop_daemon)
+          end;
+          None)

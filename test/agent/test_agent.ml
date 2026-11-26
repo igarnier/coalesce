@@ -3035,6 +3035,85 @@ let test_host_pinned_move () =
   Alcotest.(check bool) "nor one for c" false (List.mem ("PUT demo/" ^ Id.to_string c) fake.calls);
   Eio.Promise.resolve stopper ()
 
+(* Row 11 of twfe5hap, in a host: bob works on t, pinned to r1, while r1,
+   given to rev, is reviewed by bob. Two links of bob's for r1 at once,
+   each for its own sessions: t's session stays on its own, in a turn,
+   through the review's attach and end; each sandbox is seeded for its
+   purpose; t's work is exported from its workstream's. *)
+let test_host_two_slots () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let r1 = create admin ~owner:bob "r1" in
+  let t = create admin ~owner:bob ~parent:r1 "t" in
+  let r2 = create admin "r2" in
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let entries () = ok (C.entries admin "demo" (Entry.Task t)) in
+  eventually "t's question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question) (entries ()));
+  let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
+  let wk = "demo/" ^ Id.to_string r1 in
+  let rk = wk ^ "/review/bob" in
+  let wdir = Filename.concat workspaces (id_of wk) and rdir = Filename.concat workspaces (id_of rk) in
+  (* r1 given to rev (first, so that it is never a leaf of bob's), t moved
+     out; t's work, on its own branch in r1's sandbox; then t in a turn,
+     waiting for a permission. *)
+  ignore (ok (C.assign admin "demo" r1 ~owner:rev ~steal:false ()));
+  ignore (ok (C.move admin "demo" t (Some r2)));
+  sh (Printf.sprintf "cd %s && git checkout -q -b coalesce/%s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q wdir) (Id.to_string t));
+  answer admin t "Blue.";
+  eventually "t mid-turn, a permission asked" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
+  (* r1 reviewed by bob: its round pushed by hand. *)
+  ignore (ok (C.edit_task admin "demo" r1 { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) }));
+  sh (Printf.sprintf "%s checkout -q -b coalesce/%s main && echo r1 > %s/r1 && %s add r1 && %s commit -q -m R1 && git -C %s push -q origin coalesce/%s"
+        git_c (Id.to_string r1) (q work) git_c git_c (q work) (Id.to_string r1));
+  ignore (ok (C.claim rev_c "demo" r1 ~steal:false));
+  let v = Option.get (ok (C.complete rev_c "demo" r1 ~force:false ())).task in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client rev_c) "demo" r1 { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
+  (* The review's session started: its sandbox seeded (before any session). *)
+  eventually "the review under way" (fun () -> has ("reviewing " ^ Id.to_string r1));
+  (* 1. Two links at once, each attached to its own sandbox. *)
+  Alcotest.(check bool) "the review's sandbox, its own" true (List.mem ("ATTACH " ^ id_of rk) fake.calls);
+  (* 4. Each seeded for its purpose. *)
+  let branches d = out (Printf.sprintf "git -C %s branch --format='%%(refname:short)'" (q d)) in
+  Alcotest.(check bool) "the review's: review/<r1>" true (contains (branches rdir) ("review/" ^ Id.to_string r1));
+  Alcotest.(check bool) "the workstream's: no review/<r1>" false (contains (branches wdir) ("review/" ^ Id.to_string r1));
+  Alcotest.(check bool) "the workstream's: coalesce/<t>" true (contains (branches wdir) ("coalesce/" ^ Id.to_string t));
+  eventually "the review done, approved" (fun () -> status admin r1 = "done");
+  (* 2, 3. t's session untouched by the review's attach and end: its turn
+     goes on, the permission answered there. *)
+  ignore (ok (C.post admin "demo" (Entry.Task t) Message "Allow once"));
+  eventually "t done" (fun () -> status admin t = "done");
+  (* 5. Its export from the workstream's sandbox. *)
+  let branch = "coalesce/" ^ Id.to_string t in
+  eventually "t exported" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
+  Alcotest.(check bool) "its work" true (contains (out (Printf.sprintf "git -C %s log --format=%%s refs/heads/%s" (q origin) branch)) "Paint");
+  Eio.Promise.resolve stopper ()
+
 (* The agent's random bytes and hex (xwsxs2c6: getrandom and Ohex): all
    [n] bytes; [n] lowercase hex digits, an odd [n] included. *)
 let test_secret () =
@@ -5949,6 +6028,7 @@ let () =
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
           Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move;
+          Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
