@@ -263,7 +263,10 @@ let export_root t root =
   Eio.Mutex.use_ro lock @@ fun () ->
     match ctx.ws.code () with
     | Some c -> (
-        match ctx.sandboxes root with
+        (* The workstream's own sandbox, by its record's labels: the task's
+           records include a visit's (a review, an answer) when this host
+           also visits its root (twfe5hap, row 11). *)
+        match Result.map (List.filter (fun r -> not (Control_plane.is_visit r))) (ctx.sandboxes root) with
         | Ok (r :: _) when Control_plane.State.is_running r.state ->
             (* The workstream's done tasks not exported yet, and those
                submitted for review (again: each submission pushes

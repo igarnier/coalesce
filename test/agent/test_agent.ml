@@ -3844,7 +3844,22 @@ let test_exporter () =
   (match !told with
   | [ (id, text) ] ->
       Alcotest.(check bool) "its agent told" true (Id.equal id b && contains text "could not be pushed")
-  | l -> Alcotest.failf "%d told" (List.length l))
+  | l -> Alcotest.failf "%d told" (List.length l));
+  (* 3. Its root also visited by this host (twfe5hap, row 11): a review's
+     sandbox for the same task, listed first; the work is exported from
+     the workstream's own. *)
+  ignore (ok (C.set_reviewers admin "demo" []));
+  let c = create admin "Oil the hinges" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" c ~steal:false));
+  ignore (ok (C.complete bob_c "demo" c ~force:false ()));
+  sandbox c ~commits:1;
+  let rkey = "demo/" ^ Id.to_string c ^ "/review/bob" in
+  let rspec = `Assoc [ ("labels", `Assoc (List.map (fun (k, v) -> (k, `String v)) ((CP.label_review, Id.to_string c) :: labels c))) ] in
+  fake.sandboxes <- (rkey, (rspec, [ ("id", `String "abscind-review"); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
+  E.export_root ex c;
+  Alcotest.(check bool) "exported from the workstream's sandbox" true
+    (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string c)) = 0);
+  Alcotest.(check bool) "recorded" true (Task.String_map.mem "host.export" (task admin c).task.fields)
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
