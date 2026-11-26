@@ -322,10 +322,14 @@ let execute t views = function
       note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail);
       (* On its volumes, a visit's too (w22czbnj): [remove] destroys a
          visit's, which is for a visit that is over, not one recreated. *)
+      (* Made again only once deleted: a create while the stopped one is
+         still there would find it under its key and take it as existing
+         (running); the next pass tries again. *)
       (match delete t.control o with
-      | Ok () -> t.log (Printf.sprintf "%s: stopped, recreating" r.id)
-      | Error e -> t.log (Printf.sprintf "%s: %s" r.id e));
-      Option.iter (create t) (Id.Map.find_opt task views)
+      | Ok () ->
+          t.log (Printf.sprintf "%s: stopped, recreating" r.id);
+          Option.iter (create t) (Id.Map.find_opt task views)
+      | Error e -> t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e))
   | Suspend (task, o) ->
       let r = Owned.record o in
       (* Stopped, volumes kept (abscind's suspend); deleted with its

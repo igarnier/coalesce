@@ -82,6 +82,12 @@ let test_resolve_prefix () =
   check "empty" "" "not found";
   check "an id not among them" "qqqq2345" "not found"
 
+(* Task.link_rels: each rel once, in index order (a new rel gets an index
+   by the exhaustive match, and must then be in the list). *)
+let test_link_rels () =
+  Alcotest.(check (list int)) "in index order" (List.init (List.length Task.link_rels) Fun.id) (List.map Task.link_rel_index Task.link_rels);
+  List.iter (fun r -> Alcotest.(check bool) "round trip" true (Task.link_rel_of_string (Task.link_rel_to_string r) = Ok r)) Task.link_rels
+
 (* Eff.all: each effective status once, in index order (a new one, placed
    by Eff.index's exhaustive match, must be listed too). *)
 let test_eff_all () =
@@ -282,6 +288,23 @@ let test_review () =
   check_status (apply ~actor:agent withpr complete) "a" Done;
   (* Withdrawn by its owner. *)
   check_status (apply ~actor:agent again (Op.Start (id "a"))) "a" In_progress;
+  (* Submitted forced past a prerequisite, which is then done: once
+     approved, the completion forces past nothing (forced_over empty), and
+     the reason given at the submission is kept as the close reason, not
+     dropped (7qc1qcd7: a reason given is never lost). *)
+  let st = build [ create "p"; create ~owner:agent ~deps:[ "p" ] "f" ] in
+  let st = apply st (Op.Edit { task = id "f"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } }) in
+  let st = apply ~actor:agent st (Op.Edit { task = id "f"; patch = { Op.empty_patch with set_fields = [ ("host.pr", "https://x/pull/2") ] } }) in
+  let st = apply ~actor:agent st (Op.Start (id "f")) in
+  let st = apply ~actor:agent st (Op.Complete { task = id "f"; force = true; reason = Some "p is late" }) in
+  check_status st "f" In_review;
+  let st = apply st (Op.Complete { task = id "p"; force = false; reason = None }) in
+  let st = apply ~actor:ilias st (Op.Review { task = id "f"; approve = true }) in
+  let st = apply ~actor:agent st (Op.Complete { task = id "f"; force = false; reason = None }) in
+  check_status st "f" Done;
+  Alcotest.(check (option string)) "the submission's reason kept" (Some "p is late") (Task.close_reason (State.get st (id "f")));
+  Alcotest.(check bool) "nothing forced past at the end" true (Id.Set.is_empty (Task.forced_over (State.get st (id "f"))));
+  assert_valid st;
   (* Without reviewers, complete completes. *)
   let plain = build [ create "b" ] in
   check_status (apply plain (Op.Complete { task = id "b"; force = false; reason = None })) "b" Done;
@@ -1249,7 +1272,7 @@ let () =
   Alcotest.run "coalesce.core"
     [
       ( "scalars",
-        [ Alcotest.test_case "ids" `Quick test_ids; Alcotest.test_case "every effective status" `Quick test_eff_all; Alcotest.test_case "id prefixes" `Quick test_resolve_prefix; Alcotest.test_case "handles" `Quick test_handles;
+        [ Alcotest.test_case "ids" `Quick test_ids; Alcotest.test_case "every effective status" `Quick test_eff_all; Alcotest.test_case "every link rel" `Quick test_link_rels; Alcotest.test_case "id prefixes" `Quick test_resolve_prefix; Alcotest.test_case "handles" `Quick test_handles;
           Alcotest.test_case "timestamps" `Quick test_timestamps ] );
       ( "derived",
         [ Alcotest.test_case "effective status" `Quick test_eff;

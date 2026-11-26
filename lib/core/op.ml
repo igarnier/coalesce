@@ -542,7 +542,9 @@ let run ctx st op =
           match review_reason t with
           | Forced f ->
               (* Forced when submitted: its reason stands, over what is
-                 still unsatisfied now. *)
+                 still unsatisfied now; if nothing is any more, it is kept
+                 as the close reason all the same (a reason given is never
+                 dropped, 7qc1qcd7), [forced_over] empty. *)
               let over = Id.Set.of_list (List.map fst unsatisfied) in
               let* reason = completion_reason task (over, Some f.reason) in
               Ok (put tx { t with state = Done { closure = closure ctx; reason } })

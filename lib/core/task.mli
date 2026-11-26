@@ -27,7 +27,11 @@ type link_rel = Commit | Pr | Issue | File | Url | Other
 val link_rel_to_string : link_rel -> string
 val link_rel_of_string : string -> (link_rel, string) result
 
-(** Every rel, in order. *)
+(** A rel's place, by an exhaustive match: a new rel gets one, and the
+    core test then requires it in {!link_rels}. *)
+val link_rel_index : link_rel -> int
+
+(** Every rel, in {!link_rel_index}'s order. *)
 val link_rels : link_rel list
 
 type link = { rel : link_rel; target : string }
