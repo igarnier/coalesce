@@ -3,7 +3,8 @@
    GET /v1/sandboxes/ID/attach WebSocket. SPEC §10.4.
 
    Frames from the relay: {"hello": {"channel", "lastHostSeq"}} first, then
-   {"seq", "msg"} numbered within the channel, and {"exit": {"status"}}
+   {"seq", "msg"} numbered within the channel, {"ack": n} (it has our
+   frames up to n, and keeps them: 9kp0ym67), and {"exit": {"status"}}
    when the agent has exited (then the connection closes). Frames to it:
    {"seq", "msg"} numbered within our epoch, and {"ack": n}. Each attach
    takes its own epoch, higher than any earlier one (Epoch): the relay
@@ -82,13 +83,20 @@ type t = {
           seq, each once; relay.mli's [attach]). A request sent after a
           higher seq would be dropped as seen. *)
   mutable host_seq : int;  (** Within this attach's epoch. *)
-  unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello confirms them. *)
+  unconfirmed : (int * string) Queue.t;  (** Our frames, until a hello or an ack confirms them. *)
   mutable unconfirmed_bytes : int;  (** of the frames in [unconfirmed] *)
-  mutable left_at_hello : int;  (** [unconfirmed_bytes] after the last hello's pruning *)
+  mutable left_at_hello : int;
+      (** the bytes of the frames in [unconfirmed] that were already there
+          at the last hello: [unconfirmed_bytes - left_at_hello] is what was
+          sent since and is still unconfirmed. The queue is in order, so an
+          ack prunes those first (by subtraction, never below 0). *)
   max_unconfirmed : int;
+  mutable confirmed : int;  (** the highest of our seqs confirmed in this attach, by a hello or an ack *)
   mutable confirming : bool;
       (** the connection was dropped to have [unconfirmed] confirmed; the
-          next hello must confirm some of it *)
+          next hello, or an ack before it, must confirm some of it *)
+  mutable progressed : bool;  (** something was confirmed since [confirming] was set *)
+  mutable odd_ack_said : bool;  (** an ack out of range said, once a connection *)
   incoming : (json option * int) Eio.Stream.t;  (** with each message's size, in bytes *)
   mutable queued : int;  (** bytes of the messages in [incoming] *)
   max_queued : int;
@@ -179,9 +187,18 @@ let sending t f = Eio.Mutex.use_ro t.send_lock f
    raise one, look at the other. *)
 let default_max_unconfirmed = 16 * 1024 * 1024
 
+(* Past this, whatever the relay's progress, the attach ends (9kp0ym67):
+   a relay confirming a frame per reattach would otherwise let the queue
+   grow by the bound each cycle. *)
+let ceiling t = 4 * t.max_unconfirmed
+
 (** Send one message to the agent. *)
 let send t (msg : json) =
   sending t (fun () ->
+      (* Ended: nothing is queued any more (the ceiling bounds nothing
+         after the end otherwise). *)
+      if Eio.Promise.is_resolved (fst t.ending) then ()
+      else begin
       t.host_seq <- t.host_seq + 1;
       let frame = Yojson.Safe.to_string (`Assoc [ ("seq", `Int t.host_seq); ("msg", msg) ]) in
       Queue.push (t.host_seq, frame) t.unconfirmed;
@@ -192,10 +209,39 @@ let send t (msg : json) =
          hello confirms what the relay has. Nothing is lost: what it does
          not confirm is sent again, and what it sent us after our last
          read is replayed, by [after], as after any drop. *)
-      if (not t.confirming) && t.ws <> None && t.unconfirmed_bytes - t.left_at_hello > t.max_unconfirmed then (
+      (* Past the ceiling, connected or not (frames queue while the link
+         reconnects): the end, by the one path. *)
+      if t.unconfirmed_bytes > ceiling t then
+        finish t (Lost (Printf.sprintf "the relay confirms too little: %d bytes unconfirmed" t.unconfirmed_bytes))
+      else if (not t.confirming) && t.ws <> None && t.unconfirmed_bytes - t.left_at_hello > t.max_unconfirmed then (
         t.log (Printf.sprintf "attach: %d bytes unconfirmed; reattaching to have them confirmed" t.unconfirmed_bytes);
         t.confirming <- true;
-        t.release ()))
+        t.progressed <- false;
+        t.release ())
+      end)
+
+(* Our frames confirmed up to [n] (by a hello's lastHostSeq or an ack),
+   under [sending]: [`Pruned k] with the frames pruned; [`Duplicate] at
+   the highest confirmed already (silent); [`Below] under it, a relay
+   naming as missing frames it had confirmed; [`Beyond] above our own
+   highest seq. Nothing pruned but for [`Pruned]. *)
+let confirm t n =
+  if n = t.confirmed then `Duplicate
+  else if n < t.confirmed then `Below
+  else if n > t.host_seq then `Beyond
+  else begin
+    let k = ref 0 and bytes = ref 0 in
+    while (match Queue.peek_opt t.unconfirmed with Some (s, _) -> s <= n | None -> false) do
+      let _, frame = Queue.pop t.unconfirmed in
+      bytes := !bytes + String.length frame;
+      incr k
+    done;
+    t.unconfirmed_bytes <- t.unconfirmed_bytes - !bytes;
+    t.left_at_hello <- max 0 (t.left_at_hello - !bytes);
+    t.confirmed <- n;
+    if !k > 0 && t.confirming then t.progressed <- true;
+    `Pruned !k
+  end
 
 (** The next message from the agent; [None] once the channel has ended
     (see {!ending}). *)
@@ -241,19 +287,25 @@ let handle_hello t ws hello =
       t.state.last_seq <- 0
   | _ -> ());
   let last_host = match member "lastHostSeq" hello with Some (`Int n) -> n | _ -> 0 in
+  t.odd_ack_said <- false;
   sending t (fun () ->
-      let confirmed = ref 0 in
-      while (match Queue.peek_opt t.unconfirmed with Some (s, _) -> s <= last_host | None -> false) do
-        let _, frame = Queue.pop t.unconfirmed in
-        t.unconfirmed_bytes <- t.unconfirmed_bytes - String.length frame;
-        incr confirmed
-      done;
+      match confirm t last_host with
+      (* Under what it had confirmed (an ack promises the relay keeps
+         them, SPEC §10.4): those frames are gone from here, and requests
+         among them would wait for ever. The attach ends. *)
+      | `Below -> `Regressed (last_host, t.confirmed)
+      | r ->
+      (match r with
+      | `Beyond -> t.log (Printf.sprintf "attach: a hello confirms %d, beyond our %d: ignored" last_host t.host_seq)
+      | `Pruned _ | `Duplicate | `Below -> ());
       t.left_at_hello <- t.unconfirmed_bytes;
-      (* Dropped to be confirmed, and nothing was: a relay that keeps none
-         of what it receives, judged on its progress (what we sent while
-         reattaching is not its fault). *)
-      let confirms_nothing = t.confirming && !confirmed = 0 in
+      (* Dropped to be confirmed, and nothing was since (by this hello or
+         an ack before it), with frames still waiting: a relay that keeps
+         none of what it receives, judged on its progress (what we sent
+         while reattaching is not its fault). *)
+      let confirms_nothing = t.confirming && (not t.progressed) && not (Queue.is_empty t.unconfirmed) in
       t.confirming <- false;
+      t.progressed <- false;
       if confirms_nothing then `Confirms_nothing t.unconfirmed_bytes
       else (
         t.ws <- Some ws;
@@ -289,6 +341,7 @@ let pump ?(on_hello = ignore) t ws =
                 match handle_hello t ws h with
                 | `New_channel -> `New_channel
                 | `Confirms_nothing n -> `Confirms_nothing n
+                | `Regressed (n, m) -> `Regressed (n, m)
                 | `Same ->
                     greeted := true;
                     on_hello ();
@@ -305,6 +358,21 @@ let pump ?(on_hello = ignore) t ws =
                       write t (Yojson.Safe.to_string (`Assoc [ ("ack", `Int seq) ]))));
                 loop ()
             | None, None, Some e -> `Exit (Option.value (member "status" e) ~default:`Null)
+            (* The relay's ack of our frames (9kp0ym67): pruned as a hello
+               prunes. Before this connection's hello, ignored (the hello
+               says where it is). Not an integer: an unknown frame. *)
+            | None, None, None -> (
+                match member "ack" frame with
+                | Some (`Int n) when !greeted ->
+                    (match sending t (fun () -> confirm t n) with
+                    | `Below | `Beyond ->
+                        if not t.odd_ack_said then begin
+                          t.odd_ack_said <- true;
+                          t.log (Printf.sprintf "attach: an ack of %d, outside %d..%d: ignored" n t.confirmed t.host_seq)
+                        end
+                    | `Pruned _ | `Duplicate -> ());
+                    loop ()
+                | _ -> loop ())
             | _ -> loop ()))
   in
   loop ()
@@ -354,6 +422,10 @@ let run t ~first =
           | `Exit status -> finish t (Exited (Exit_status.of_json status))
           | `Confirms_nothing n ->
               let ending = Lost (Printf.sprintf "the relay confirms none of %d bytes sent" n) in
+              resolve_first (Error ending);
+              finish t ending
+          | `Regressed (n, m) ->
+              let ending = Lost (Printf.sprintf "the relay's hello names %d, below the %d it had confirmed" n m) in
               resolve_first (Error ending);
               finish t ending
           | `New_channel ->
@@ -444,6 +516,9 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       unconfirmed = Queue.create ();
       unconfirmed_bytes = 0;
       left_at_hello = 0;
+      confirmed = 0;
+      progressed = false;
+      odd_ack_said = false;
       max_unconfirmed;
       confirming = false;
       incoming = Eio.Stream.create max_int;
@@ -493,3 +568,18 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       Fun.protect ~finally:(fun () -> release_state t) (fun () -> run t ~first);
       `Stop_daemon);
   match Eio.Promise.await (fst first) with Ok () -> Ok t | Error e -> Error e
+
+module For_tests = struct
+  let unconfirmed_bytes t = sending t (fun () -> t.unconfirmed_bytes)
+
+  (* As [send] past the bound: dropped on purpose, to be confirmed. *)
+  let reattach t =
+    sending t (fun () ->
+        t.confirming <- true;
+        t.progressed <- false;
+        t.release ())
+
+  (* As the pump on an ack: an ack read from a connection's buffer after
+     the decision to reattach (the race of 9kp0ym67's point 1). *)
+  let ack t n = ignore (sending t (fun () -> confirm t n))
+end

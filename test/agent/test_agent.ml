@@ -5247,6 +5247,159 @@ let test_attach_unconfirmed () =
   | A.Exited _ -> Alcotest.fail "exited");
   Alcotest.(check int) "after one reattach" 2 (List.length !requests)
 
+(* The relay's acks of our frames (9kp0ym67), against a relay driven by
+   the test: [hello ()] gives each connection's lastHostSeq, [ack n] sends
+   an ack on the current one, [acks_all] acks each frame as it comes. *)
+let test_attach_acks () =
+  let env = env () in
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env and clock = clock () in
+  let j = Yojson.Safe.from_string and s = Yojson.Safe.to_string in
+  let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
+  let within f = Eio.Time.with_timeout_exn clock 10. f in
+  let relay ?(acks_all = false) hello =
+    let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    let highest = ref 0 and connections = ref 0 and current = ref None in
+    let rec serve () =
+      let flow, _ = Eio.Net.accept ~sw socket in
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          (try
+             match W.For_tests.accept flow ~respond:(fun _ _ -> Ok ()) with
+             | None -> ()
+             | Some ws ->
+                 incr connections;
+                 current := Some ws;
+                 W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c1"); ("lastHostSeq", `Int (hello !highest)) ]) ]));
+                 let rec read () =
+                   match W.receive ws with
+                   | Ok (W.Text t) ->
+                       (match member "seq" (j t) with
+                       | `Int n when n > !highest ->
+                           highest := n;
+                           if acks_all then W.send_text ws (s (`Assoc [ ("ack", `Int n) ]))
+                       | _ -> ());
+                       read ()
+                   | Ok _ -> read ()
+                   | Error _ -> ()
+                 in
+                 read ()
+           with _ -> ());
+          `Stop_daemon);
+      serve ()
+    in
+    Eio.Fiber.fork_daemon ~sw (fun () -> serve ());
+    let ack n = Option.iter (fun ws -> W.send_text ws (s (`Assoc [ ("ack", `Int n) ]))) !current in
+    (port, highest, connections, ack)
+  in
+  let config port = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 1 } in
+  let msg n = `Assoc [ ("n", `Int n); ("pad", `String (String.make 900 'x')) ] in
+  let connect port log =
+    match within (fun () -> A.connect ~log:(fun l -> log := l :: !log) ~max_unconfirmed:4096 ~sw ~net ~clock ~state:(A.State.create ()) (config port)) with
+    | Ok l -> l
+    | Error _ -> Alcotest.fail "attach"
+  in
+  let said log sub = List.length (List.filter (fun l -> contains l sub) !log) in
+  let eventually what f = within (fun () -> while not (f ()) do Eio.Time.sleep clock 0.01 done) |> fun () -> ignore what in
+  (* 1. A relay that acks each frame: past the bound sent, no reattach,
+     and nothing left unconfirmed. *)
+  let log = ref [] in
+  let port, highest, connections, _ = relay ~acks_all:true (fun h -> h) in
+  let link = connect port log in
+  for i = 1 to 40 do A.send link (msg i) done;
+  eventually "all seen" (fun () -> !highest = 40 && A.For_tests.unconfirmed_bytes link = 0);
+  Alcotest.(check int) "acked: one connection" 1 !connections;
+  Alcotest.(check int) "never reattached" 0 (said log "reattaching to have them confirmed");
+  A.close link;
+  (* 2. An ack read after the decision to reattach counts as progress:
+     the next hello, confirming nothing new, does not end the attach. *)
+  let log = ref [] in
+  let port, highest, connections, _ = relay (fun h -> h) in
+  let link = connect port log in
+  for i = 1 to 3 do A.send link (msg i) done;
+  eventually "seen" (fun () -> !highest = 3);
+  A.For_tests.reattach link;
+  A.For_tests.ack link 3;
+  eventually "attached again" (fun () -> !connections = 2);
+  Eio.Time.sleep clock 0.2;
+  Alcotest.(check bool) "goes on" true (Eio.Promise.peek (A.ending link) = None);
+  A.close link;
+  (* 3. Odd acks: beyond our seq, and backwards, ignored and said once a
+     connection; a duplicate silent. Nothing pruned by them. *)
+  let log = ref [] in
+  let port, highest, _, ack = relay (fun _ -> 0) in
+  let link = connect port log in
+  for i = 1 to 3 do A.send link (msg i) done;
+  eventually "seen" (fun () -> !highest = 3);
+  let all = A.For_tests.unconfirmed_bytes link in
+  ack 9;
+  ack 2;
+  eventually "pruned to 2" (fun () -> A.For_tests.unconfirmed_bytes link < all);
+  let left = A.For_tests.unconfirmed_bytes link in
+  ack 2;
+  ack 1;
+  ack 9;
+  Eio.Time.sleep clock 0.2;
+  Alcotest.(check int) "nothing pruned by them" left (A.For_tests.unconfirmed_bytes link);
+  Alcotest.(check int) "said once" 1 (said log "an ack of");
+  A.close link;
+  (* 4. A hello beyond our seq: ignored, not taken for all confirmed. *)
+  let log = ref [] in
+  let port, highest, connections, _ = relay (fun h -> if h = 0 then 0 else 100) in
+  let link = connect port log in
+  for i = 1 to 3 do A.send link (msg i) done;
+  eventually "seen" (fun () -> !highest = 3);
+  let all = A.For_tests.unconfirmed_bytes link in
+  A.For_tests.reattach link;
+  eventually "attached again" (fun () -> !connections = 2);
+  eventually "said" (fun () -> said log "beyond our" = 1);
+  Alcotest.(check int) "nothing pruned" all (A.For_tests.unconfirmed_bytes link);
+  A.close link;
+  (* 5. A hello below what an ack confirmed: the attach ends, those
+     frames being gone. *)
+  let port, highest, _, ack = relay (fun h -> if h = 0 then 0 else 1) in
+  let link = connect port (ref []) in
+  for i = 1 to 3 do A.send link (msg i) done;
+  eventually "seen" (fun () -> !highest = 3);
+  ack 3;
+  eventually "pruned" (fun () -> A.For_tests.unconfirmed_bytes link = 0);
+  A.send link (msg 4);
+  A.For_tests.reattach link;
+  (match within (fun () -> Eio.Promise.await (A.ending link)) with
+  | A.Lost why -> Alcotest.(check bool) ("ended: " ^ why) true (contains why "below the 3 it had confirmed")
+  | A.Exited _ -> Alcotest.fail "exited");
+  (* 6. left_at_hello by subtraction: frames 2 and 3 left at a hello, two
+     more sent, an ack prunes the old ones; the bound then counts from
+     the new ones, and a reattach comes when they pass it. *)
+  let log = ref [] in
+  let port, highest, connections, ack = relay (fun h -> if h = 0 then 0 else 1) in
+  let link = connect port log in
+  for i = 1 to 3 do A.send link (msg i) done;
+  eventually "seen" (fun () -> !highest = 3);
+  A.For_tests.reattach link;
+  eventually "attached again" (fun () -> !connections = 2);
+  A.send link (msg 4);
+  A.send link (msg 5);
+  eventually "seen" (fun () -> !highest = 5);
+  ack 3;
+  eventually "the old ones pruned" (fun () -> A.For_tests.unconfirmed_bytes link < 3 * 1000);
+  Alcotest.(check int) "no reattach yet" 0 (said log "reattaching to have them confirmed");
+  for i = 6 to 8 do A.send link (msg i) done;
+  eventually "a reattach, the new ones past the bound" (fun () -> said log "reattaching to have them confirmed" = 1);
+  A.close link;
+  (* 7. A relay confirming one frame per hello, never acking: the queue
+     grows past the ceiling (4 × the bound), and the attach ends. *)
+  let k = ref 0 in
+  let port, _, _, _ = relay (fun h -> if h = 0 then 0 else (incr k; !k)) in
+  let link = connect port (ref []) in
+  let rec push i = if Eio.Promise.peek (A.ending link) = None && i < 200 then (A.send link (msg i); Eio.Time.sleep clock 0.005; push (i + 1)) in
+  push 1;
+  match within (fun () -> Eio.Promise.await (A.ending link)) with
+  | A.Lost why -> Alcotest.(check bool) ("ended at the ceiling: " ^ why) true (contains why "confirms too little")
+  | A.Exited _ -> Alcotest.fail "exited"
+
 (* A relay that stops reading (3ezk3hn1): on its first connection it says
    hello and never reads again. The host's sends past its write deadline
    drop the connection; the attach reattaches, and the frames reach the
@@ -6626,7 +6779,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

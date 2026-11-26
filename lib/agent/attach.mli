@@ -3,9 +3,9 @@
     [GET /v1/sandboxes/ID/attach] WebSocket (SPEC §10.4).
 
     Frames from the relay: [{"hello": {"channel", "lastHostSeq"}}] first,
-    then [{"seq", "msg"}] numbered within the channel, and
-    [{"exit": {"status"}}] when the agent has exited (then the connection
-    closes). Frames to it: [{"seq", "msg"}] numbered within our epoch, and
+    then [{"seq", "msg"}] numbered within the channel, [{"ack": n}] (it has
+    our frames up to [n], and keeps them), and [{"exit": {"status"}}] when
+    the agent has exited (then the connection closes). Frames to it: [{"seq", "msg"}] numbered within our epoch, and
     [{"ack": n}]. Each attach has its own epoch ({!Epoch}), higher than
     any earlier one's, so that the relay numbers our frames from 1 again.
 
@@ -112,3 +112,14 @@ val receive : t -> json option
 (** End the channel from this side (an attach given up): the socket
     closed, no reattaching, {!ending} resolved and {!receive} told. *)
 val close : t -> unit
+
+(** For tests only: what cannot be timed from outside. *)
+module For_tests : sig
+  val unconfirmed_bytes : t -> int
+
+  (** Drop the connection to have our frames confirmed, as past the bound. *)
+  val reattach : t -> unit
+
+  (** An ack of [n], as the pump reads one: also after {!reattach}. *)
+  val ack : t -> int -> unit
+end

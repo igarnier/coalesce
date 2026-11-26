@@ -1738,7 +1738,7 @@ instruction to work on it; questions and answers go through the board
   | A git command of the project's mirror | host (Code) | a stalled transfer with the forge (fetch, push) ends after 60 s without progress, by git's own instruments: over http(s) its low-speed limit (below 1 KB/s for 60 s), over ssh the connection's keep-alive, unless the operator chose the ssh command (`GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand`); a slow transfer goes on. Any command at most an hour, a last resort (`agent host --git-timeout`). Each in a process group of its own, so that its end takes git's helpers (git-remote-https, ssh) with it (28c7mr40) | `Deadline.stall`, `Deadline.git_ceiling` |
   | A line to a local agent's stdin | host (ACP stdio) | bounded by progress: the agent reading nothing of it for 10 minutes is stuck, and its whole process group is killed (the client then ends as for an agent that exited); a slow agent, reading late, goes on. The agent runs in a process group of its own, so that this and the host's stop end what the operator's `/bin/sh -c` started, exec'd or not (28c7mr40) | `Acp.start ?stall` (`Deadline.file`), `Process_group` |
   | One frame's write to the relay | host | 60 s; past it, or on any failed write, the socket is broken (never written to again), the connection dropped, and the attach reattaches, sending again what is unconfirmed. No write is protected from cancellation: a stop always ends one (3ezk3hn1; a protected write on a closed peer was the agent tests' stall, 19d5msdz). A sender waits behind a blocked one for up to that long | `Deadline.request` (`Websocket.connect ?write_deadline`) |
-  | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello: then a reattach, whose hello confirms them; a hello then confirming none ends the attach (nyr516cx) | `Attach.default_max_unconfirmed` |
+  | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello and not acked: then a reattach, whose hello confirms them; nothing confirmed since (by an ack or that hello) while frames wait ends the attach (nyr516cx). Against a relay that acks (9kp0ym67), never reached. Whatever the progress, 64 MiB unconfirmed (4 × the bound, plus one frame) ends it ("the relay confirms too little") | `Attach.default_max_unconfirmed`, `Attach.ceiling` |
   | `session/update` notifications | host | not counted (not requests): each is read in turn, behind the relay's queue; what it adds goes to the transcript, bounded below |  |
   | The session's transcript, in memory | host | 512 KiB (cut from its start, marked "…"); saved: its last 256 KiB | `Sessions.Transcript.max` |
   | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question | `Visits.max_starts` |
@@ -2055,7 +2055,14 @@ and an ACP request made after the agent is gone fails at once.
   channel per agent process), and `{"exit": {"status"}}` once the agent
   has exited (`{"exitCode": n}`, or `{"signal": "SIGKILL"}`: a signal
   by name; an older relay's number is kept as its text), after which the
-  connection closes.
+  connection closes. And `{"ack": n}` (9kp0ym67; abscind eczscha9): the
+  relay has our frames up to `n` and keeps them, so that no later hello
+  of the channel names a lower `lastHostSeq`. The host forgets them, as
+  it does for a hello. An ack before a connection's hello, above our
+  highest seq or below what was confirmed is ignored (said once a
+  connection; one equal to the last, silently); a hello below what was
+  confirmed ends the attach (those frames are gone, and requests among
+  them would wait for ever), and one above our highest seq is ignored.
 - **Frames to it:** `{"seq", "msg"}` numbered from 1 within the
   attach's epoch, and `{"ack": n}` after each message received (the relay
   may then forget it).
