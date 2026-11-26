@@ -60,6 +60,30 @@ module Problem_kind : sig
 
   (** From a problem's key: its kind, then [":"] and its subject, if any. *)
   val of_key : string -> t
+
+  (** The kinds only a recreate of the sandbox fixes (on its volumes),
+      which the host does by itself (w22czbnj): its own type, so that a
+      recreate for another kind cannot be written. *)
+  type recreatable = Token_lost | Policy_invalid | Log_unbounded
+
+  val of_recreatable : recreatable -> t
+
+  (** Whether it stops the agent's work ([Token_lost], [Policy_invalid]:
+      recreated at once), or not ([Log_unbounded]: only when idle). *)
+  val urgent : recreatable -> bool
+
+  (** Who acts on a kind: the one classification, for the problems'
+      report and the reconciler's plan alike.
+      - [Needs_person]: the agent's work stops until a person acts (the
+        proxy down, a policy the proxy cannot read, the model's credential
+        or quota): the sponsor is told, and again when it clears;
+      - [Recreate k]: only a recreate fixes it, and the host does it; the
+        sponsor hears only if it comes back within the period;
+      - [Note_only]: the rest (a host refused, a stale policy, a kind not
+        known yet): notes on the task, as it appears and clears. *)
+  type handling = Needs_person | Recreate of recreatable | Note_only
+
+  val handling : t -> handling
 end
 
 (** What went wrong for a sandbox (abscind's [problems]): [pkey] is its

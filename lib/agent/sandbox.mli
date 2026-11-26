@@ -76,6 +76,7 @@ val run :
   ?collect:collect_mode ->
   ?collect_hold:float ->
   ?collecting:collecting ->
+  ?recreates:Recreate_log.t ->
   ?log:(string -> unit) ->
   ?once:bool ->
   ?dry_run:bool ->

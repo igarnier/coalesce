@@ -107,6 +107,7 @@ type t = {
       (** kept volumes found collectable: their reason, and since when it
           has held (a volume is destroyed only once it held [hold] seconds,
           over two passes at least); in memory *)
+  recreates : Recreate_log.t;  (** the recreates for problems, across runs (w22czbnj) *)
   log : string -> unit;
 }
 
@@ -149,20 +150,18 @@ let post t target kind body =
    keys), so that each is said once, across restarts of the host. *)
 let problems_field = Host_fields.Sandbox_problems.key
 
-(** The kinds that stop the agent's work: reported to the sponsor, and
-    again when they clear, by a message on the project log (an agent's
-    message there reaches its sponsor, §6.2; one on the task would pass
-    the turn of an open question back to the sponsor, §5.1), with a note
-    on the task. Others (a refused host, a kind not known yet) are only
-    notes on the task. *)
-(* Blocking: the agent's traffic, or its model, refused as a whole until
-   something is done. Not: a host refused, a stale policy (raised on every
-   sandbox at once, most of them unaffected; it heals by itself), an
-   unbounded log, a kind not known yet (w22czbnj). *)
-let blocking (k : Problem_kind.t) =
-  match k with
-  | Proxy_down | Proxy_token_lost | Egress_policy_invalid | Egress_policy_unread | Model_credential_rejected | Model_quota -> true
-  | Egress_refused | Egress_refused_more | Egress_policy_stale | Log_unbounded | Unknown _ -> false
+(** How a problem is said, by {!Problem_kind.handling} (the plan's
+    classification too):
+    - needing a person: reported to the sponsor, and again when it
+      clears, by a message on the project log (an agent's message there
+      reaches its sponsor, §6.2; one on the task would pass the turn of an
+      open question back to the sponsor, §5.1), with a note on the task;
+    - recreated by the host: said by the recreate itself (its note), and
+      to the sponsor only if it comes back within the period (Persists);
+    - the rest: notes on the task, as it appears and as it clears (but
+      a refused host, which expires: nothing then). *)
+(* First in the field: those that stop the agent's work. *)
+let serious k = match Problem_kind.handling k with Needs_person -> true | Recreate r -> Problem_kind.urgent r | Note_only -> false
 
 (* [host.sandbox.problems] holds two kinds of keys: a sandbox's own
    problems (report_problems, from its record) and the host's own
@@ -183,7 +182,7 @@ let report_problems t (v : Task_view.t) (r : record) =
      keys can name hosts the agent tried: a flood of them is neither said
      nor recorded beyond that, so nothing is said twice. *)
   let tracked =
-    let blocking_first = List.stable_sort (fun a b -> compare (not (blocking a.pkind)) (not (blocking b.pkind))) r.problems in
+    let blocking_first = List.stable_sort (fun a b -> compare (not (serious a.pkind)) (not (serious b.pkind))) r.problems in
     let rec fit used = function
       | p :: rest when used + String.length p.pkey + 1 <= Sizes.max_field_value -> p :: fit (used + String.length p.pkey + 1) rest
       | _ -> []
@@ -202,19 +201,28 @@ let report_problems t (v : Task_view.t) (r : record) =
   List.iter
     (fun p ->
       let message = if p.message = "" then p.pkey else p.message in
-      if blocking p.pkind then begin
-        post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
-        post t Entry.Project Entry.Message
-          (Printf.sprintf "**Sandbox problem** for %s (`%s`): %s" (Id.to_string v.task.id) p.pkey message)
-      end
-      else post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey))
+      match Problem_kind.handling p.pkind with
+      | Needs_person ->
+          post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
+          post t Entry.Project Entry.Message
+            (Printf.sprintf "**Sandbox problem** for %s (`%s`): %s" (Id.to_string v.task.id) p.pkey message)
+      | Recreate _ -> ()
+      | Note_only -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey))
     appeared;
   List.iter
     (fun k ->
-      if blocking (Problem_kind.of_key k) then begin
-        post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem cleared** (`%s`)." k);
-        post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
-      end)
+      match Problem_kind.handling (Problem_kind.of_key k) with
+      | Needs_person ->
+          post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem cleared** (`%s`)." k);
+          post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
+      | Recreate _ -> ()
+      (* A refused host expires: nothing said. The rest (a stale policy, a
+         kind not known yet) would otherwise leave a reader of the task a
+         problem standing (coalesce-4c). *)
+      | Note_only -> (
+          match Problem_kind.of_key k with
+          | Egress_refused | Egress_refused_more -> ()
+          | _ -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** cleared (`%s`)." k)))
     gone;
   current
 
@@ -437,15 +445,67 @@ let say_held t idx =
       end)
     views []
 
+(* Recreates for a problem (w22czbnj): at most one per sandbox and kind
+   within [recreate_period], whatever the record shows in between
+   (control re-raises a problem when it next checks: a cause still there
+   would otherwise be a recreate at every check), and the sponsor told
+   once if it comes back meanwhile. An hour: long enough that a cause the
+   recreate does not remove costs one agent process an hour, not one a
+   pass; short enough that a cause that came back once, by chance, is
+   tried again the same day. At most [max_problem_recreates] a pass: a
+   kind raised on every sandbox at once (log-unbounded, at control's
+   start) recreates a few a pass, not all together. *)
+let recreate_period = 3600.
+let recreate_period_text = "an hour"
+let max_problem_recreates = 2
+
+(* The task a sandbox's notes go to: a workstream's carrier, a visit's
+   own task (another's, so logged only by [note]'s rule). *)
+let said_on t idx (slot : Sandbox_rules.slot) =
+  match slot.purpose with
+  | Work -> Option.fold ~none:slot.task ~some:(fun (v : Task_view.t) -> v.task.id) (carrier t idx slot.task)
+  | Review | Answer -> slot.task
+
+let sandbox_name (r : record) = Option.value r.key ~default:r.id
+let kind_name k = Problem_kind.to_string (Problem_kind.of_recreatable k)
+
+let problem_message (r : record) k =
+  match List.find_opt (fun p -> p.pkind = Problem_kind.of_recreatable k) r.problems with
+  | Some p when p.message <> "" -> p.message
+  | Some p -> p.pkey
+  | None -> kind_name k
+
+(* The plan's view of the recreate log and of what is idle. *)
+let problems_rules t : Sandbox_rules.problems =
+  {
+    allowed =
+      (fun o k ->
+        match Recreate_log.find t.recreates ~sandbox:(sandbox_name (Owned.record o)) k with
+        | Some e -> Unix.gettimeofday () -. e.at >= recreate_period
+        | None -> true);
+    (* No turn running and no session open on it: a recreate kills the
+       agent's process. *)
+    idle = (fun (s : Sandbox_rules.slot) -> not (t.busy s.task || t.attached s.task));
+    max_per_pass = max_problem_recreates;
+  }
+
 let execute t idx = function
   | Create slot -> make t idx slot
-  | Recreate (slot, o) ->
-      (* Said on its carrier (a visit's: its own task, another's, so
-         logged only by [note]'s rule). *)
-      let task = match slot.purpose with Work -> Option.fold ~none:slot.task ~some:(fun (v : Task_view.t) -> v.task.id) (carrier t idx slot.task) | Review | Answer -> slot.task in
+  | Recreate (slot, o, why) ->
+      let task = said_on t idx slot in
       let r = Owned.record o in
-      let status = match r.exit_status with Some e -> ", " ^ Control_plane.Exit_status.to_string e | None -> "" in
-      note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail);
+      (match why with
+      | Stopped ->
+          let status = match r.exit_status with Some e -> ", " ^ Control_plane.Exit_status.to_string e | None -> "" in
+          note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail)
+      | Problem k ->
+          (* Recorded first: a host that stops between the deletion and
+             the creation does not recreate it again within the period. *)
+          Recreate_log.recreated t.recreates ~sandbox:(sandbox_name r) k ~at:(Unix.gettimeofday ());
+          note t task
+            (Printf.sprintf
+               "**Sandbox recreated** (`%s`): %s. Only a recreate fixes it: recreated on its volumes. The agent's process is a new one: its sessions are resumed as far as the agent can reload them, and a turn in progress is over."
+               (kind_name k) (problem_message r k)));
       (* On its volumes, a visit's too (w22czbnj): [remove] destroys a
          visit's, which is for a visit that is over, not one recreated. *)
       (* Made again only once deleted: a create while the stopped one is
@@ -453,9 +513,23 @@ let execute t idx = function
          (running); the next pass tries again. *)
       (match delete t.control o with
       | Ok () ->
-          t.log (Printf.sprintf "%s: stopped, recreating" r.id);
+          t.log (Printf.sprintf "%s: %s, recreating" r.id (match why with Stopped -> "stopped" | Problem k -> kind_name k));
           make t idx slot
       | Error e -> t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e))
+  | Persists (slot, o, k) -> (
+      let r = Owned.record o in
+      let sandbox = sandbox_name r in
+      match Recreate_log.find t.recreates ~sandbox k with
+      | Some e when not e.told ->
+          let task = said_on t idx slot in
+          let text =
+            Printf.sprintf "(`%s`): %s. It came back after the host recreated the sandbox %s; it is not recreated again within %s."
+              (kind_name k) (problem_message r k) (Timestamp.to_string (Timestamp.of_unix_seconds e.at)) recreate_period_text
+          in
+          post t (Entry.Task task) Entry.Note ("**Sandbox problem again** " ^ text);
+          post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem again** for %s %s" (Id.to_string task) text);
+          Recreate_log.told t.recreates ~sandbox k
+      | Some _ | None -> ())
   | Suspend (slot, o) ->
       let task = slot.task in
       let r = Owned.record o in
@@ -827,7 +901,7 @@ let acted actions =
   Id.Set.of_list
     (List.filter_map
        (function
-         | Create t | Recreate (t, _) | Suspend (t, _) | Resume (t, _) -> Some t.Sandbox_rules.task
+         | Create t | Recreate (t, _, _) | Persists (t, _, _) | Suspend (t, _) | Resume (t, _) -> Some t.Sandbox_rules.task
          | Remove o -> task_of (Owned.record o))
        actions)
 
@@ -942,7 +1016,7 @@ let pass ?(dry_run = false) t =
       t.reviews <- Id.Set.of_list (d.reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
       t.answers <- Id.Set.of_list (d.answers @ List.filter_map (fun r -> if is_answer r then task_of r else None) records);
       say_left_alone t records;
-      let actions = plan ~can_create:(refused = None) ~tasks:d.tasks classified in
+      let actions = plan ~problems:(problems_rules t) ~can_create:(refused = None) ~tasks:d.tasks classified in
       let acted = acted actions in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
@@ -965,7 +1039,7 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -985,7 +1059,8 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?(log = default_log
   (* Whose rounds a host will push: the host's own (shared with its
      sessions), or one read from this client. *)
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; log } in
+  let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

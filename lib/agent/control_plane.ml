@@ -54,6 +54,31 @@ module Problem_kind = struct
 
   (* A problem's key is its kind, then ":" and its subject, if any. *)
   let of_key k = of_string (match String.index_opt k ':' with Some i -> String.sub k 0 i | None -> k)
+
+  type recreatable = Token_lost | Policy_invalid | Log_unbounded
+
+  let of_recreatable = function
+    | Token_lost -> Proxy_token_lost
+    | Policy_invalid -> Egress_policy_invalid
+    | Log_unbounded -> Log_unbounded
+
+  let urgent = function Token_lost | Policy_invalid -> true | Log_unbounded -> false
+
+  type handling = Needs_person | Recreate of recreatable | Note_only
+
+  (* Every kind named: a new one is classified here, once (w22czbnj).
+     Needs a person: the agent's traffic, or its model, refused as a whole
+     until someone acts. Recreated: refused as a whole until recreated
+     (a lost token, a policy entry control's files cannot make), or an
+     unbounded log, which a recreate bounds. Notes: a host refused, a
+     stale policy (raised on every sandbox at once, most unaffected; it
+     heals by itself), a kind not known yet. *)
+  let handling = function
+    | Proxy_down | Egress_policy_unread | Model_credential_rejected | Model_quota -> Needs_person
+    | Proxy_token_lost -> Recreate Token_lost
+    | Egress_policy_invalid -> Recreate Policy_invalid
+    | Log_unbounded -> Recreate Log_unbounded
+    | Egress_refused | Egress_refused_more | Egress_policy_stale | Unknown _ -> Note_only
 end
 
 (** What went wrong for a sandbox (abscind's [problems]): [key] is its

@@ -70,9 +70,17 @@ val slot_of : record -> slot option
 
 val pp_slot : Format.formatter -> slot -> unit
 
+(** Why a sandbox is recreated (on its volumes): it stopped by itself (a
+    crash) while it should run, or it carries a problem only a recreate
+    fixes (w22czbnj). *)
+type why = Stopped | Problem of Problem_kind.recreatable
+
 type action =
   | Create of slot
-  | Recreate of slot * Owned.t  (** it stopped while it should run *)
+  | Recreate of slot * Owned.t * why
+  | Persists of slot * Owned.t * Problem_kind.recreatable
+      (** recreated for that problem within the period, and it is there
+          again: the sponsor is told (once a period), not recreated *)
   | Suspend of slot * Owned.t
   | Resume of slot * record  (** suspended on purpose, wanted again (ours or adoptable) *)
   | Remove of Owned.t  (** not wanted, or of no task we know *)
@@ -92,7 +100,24 @@ val condition : Control_plane.record -> [ `Live | `Stopped | `Deleting | `Left_a
     tasks are [Absent]). Nothing is created unless [can_create]. A sandbox
     being deleted is left alone; one not ours is never acted on; an
     adoptable one is brought back when wanted, never stopped or removed. *)
+(** How the plan acts on a live sandbox's problems ({!Problem_kind.handling}:
+    [Recreate]), from the reconciler:
+    - [allowed o k]: not recreated for [k] within the period (else
+      {!Persists});
+    - [idle s]: no session open on the slot's sandbox and no turn running
+      on it: a recreate kills the agent's process, so a kind not urgent
+      ([Log_unbounded]) is recreated only then;
+    - [max_per_pass]: at most that many recreates for problems in one
+      pass (a kind may be raised on every sandbox at once), the rest at
+      the next pass.
+    The first recreatable problem of a record, urgent ones first, decides.
+    Without it, problems are not acted on. Only a live sandbox, not
+    suspended and wanted running, is recreated for one: a suspended one
+    is resumed first, one no longer wanted removed. *)
+type problems = { allowed : Owned.t -> Problem_kind.recreatable -> bool; idle : slot -> bool; max_per_pass : int }
+
 val plan :
+  ?problems:problems ->
   can_create:bool ->
   tasks:(slot * desired) list ->
   [< `Adoptable of Owned.Adoptable.t | `Not_ours of record | `Ours of Owned.t ] list ->

@@ -1927,7 +1927,12 @@ in sandboxes*), and then this command is not needed.
   without these endpoints gets the earlier behaviour: suspending deletes
   the sandbox keeping its volumes, which a recreated one reuses. One that
   stopped by itself (`exited`, not `suspended`) while it should run is
-  deleted and recreated, with a note on the task.
+  deleted and recreated, with a note on the task. So is a running one
+  carrying a problem only a recreate fixes (*Problems* below). A
+  recreate always keeps the volumes (`?keepVolume=1`), a visit's too, so
+  the agent's work and its session state survive. The agent's process is
+  a new one: its sessions are resumed only as far as the agent can
+  reload them, and a turn in progress is over.
   A sandbox that should be absent, or whose task is unknown, is deleted,
   also keeping its volumes: they hold the agent's work until it is pushed
   (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox
@@ -2003,7 +2008,8 @@ and an ACP request made after the agent is gone fails at once.
 - **Frames from the relay:** `{"hello": {"channel", "lastHostSeq"}}`
   first, then `{"seq", "msg"}` numbered from 1 within the channel (one
   channel per agent process), and `{"exit": {"status"}}` once the agent
-  has exited (`{"exitCode": n}` or `{"signal": n}`), after which the
+  has exited (`{"exitCode": n}`, or `{"signal": "SIGKILL"}`: a signal
+  by name; an older relay's number is kept as its text), after which the
   connection closes.
 - **Frames to it:** `{"seq", "msg"}` numbered from 1 within the
   attach's epoch, and `{"ack": n}` after each message received (the relay
@@ -2147,17 +2153,42 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   when one appears or disappears). On each reconciliation the host
   compares a workstream sandbox's keys with those it reported, kept in
   the root task's field `host.sandbox.problems` (space-separated), so each
-  problem is said once, across restarts:
-  - kinds that stop the work (`proxy-down`, `model-credential-rejected`,
-    `model-quota`): a note on the root task, and a message on the project
-    log, which reaches the agent's sponsor (§6.2). Not a message on the
-    task: from the agent, that would pass the turn of an open question
-    back to the sponsor (§5.1). When it clears, the same again, saying
-    so;
-  - anything else (`egress-refused` for a host outside the sandbox's
-    allow-list, `egress-refused-more` beyond 64 of them, kinds not known
-    yet): a note on the root task, with the control plane's message;
-    nothing when it goes (a refused host expires after an hour).
+  problem is said once, across restarts. One classification decides both
+  who is told and what the host does:
+  - **Needing a person**, since the work stops until someone acts:
+    `proxy-down`, `egress-policy-unread` (the proxy, from an image older
+    than control, cannot read its policy: the image is to be rebuilt),
+    `model-credential-rejected`, `model-quota`. A note on the root task,
+    and a message on the project log, which reaches the agent's sponsor
+    (§6.2). Not a message on the task: from the agent, that would pass
+    the turn of an open question back to the sponsor (§5.1). When it
+    clears, the same again, saying so.
+  - **Recreated by the host**, since only a recreate fixes it:
+    `proxy-token-lost` (control's copy of the proxy token lost in a
+    crash) and `egress-policy-invalid` (control's files make no valid
+    policy entry), both stopping the work, so recreated at once; and
+    `log-unbounded` (a sandbox made before control bounded its log),
+    harmless, so recreated only when the sandbox is idle: no turn running
+    and no session open on it. The recreate's note on the task says it,
+    with what it costs the agent (above). At most one recreate per
+    sandbox and kind within an hour, whatever the record shows in
+    between (control re-raises a problem when it next checks, so a cause
+    still there would otherwise mean a recreate at every check); the
+    record is kept across the host's restarts, in a file beside its
+    state file. If the problem comes back within the hour, the sponsor
+    is told once (a note and a message on the project log), and it is
+    not recreated again before. At most two recreates for problems in a
+    pass (a kind may be raised on every sandbox at once); the rest at the
+    next passes. Only a running sandbox, wanted running, is recreated
+    for a problem: a suspended one is resumed first, one no longer
+    wanted is deleted as usual.
+  - **Notes only**: `egress-refused` for a host outside the sandbox's
+    allow-list, `egress-refused-more` beyond 64 of them,
+    `egress-policy-stale` (control could not write the policy, raised on
+    every sandbox at once, retried each minute), kinds not known yet. A
+    note on the root task, with the control plane's message, and one when
+    it clears; nothing when a refused host goes (it expires after an
+    hour).
 
   The control plane keeps problems in memory only: after its restart, a
   problem still there is reported again when it recurs.

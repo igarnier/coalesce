@@ -792,6 +792,55 @@ let actions =
 let classify ?(server = Some "srv-a") ?(own_key = fun _ -> false) rs = List.map (CP.Owned.classify ~server ~own_key) rs
 let own r = match CP.Owned.classify ~server:(Some "srv-a") ~own_key:(fun _ -> false) r with `Ours o -> o | _ -> Alcotest.fail "not ours"
 
+(* The plan and a live sandbox's problems (w22czbnj), purely: a kind
+   only a recreate fixes is recreated (urgent ones at once, an unbounded
+   log only when idle, urgent first); within the period, the sponsor is
+   told instead (Persists); never for a kind a person must act on, a note
+   only, or not known; a suspended one resumed first, one not wanted
+   removed; at most [max_per_pass] a pass; nothing without [~problems]. *)
+let test_plan_problems () =
+  let module K = CP.Problem_kind in
+  let i = Id.of_string_exn in
+  let a = i "aaaaaaa1" and b = i "bbbbbbb2" and c = i "ccccccc3" in
+  let with_ kinds r = { r with CP.problems = List.map (fun k -> { CP.pkey = k; pkind = K.of_string k; message = "" }) kinds } in
+  let rules ?(allowed = fun _ _ -> true) ?(idle = fun _ -> true) ?(max = 2) () = { R.allowed; idle; max_per_pass = max } in
+  let ra = with_ [ "proxy-token-lost" ] (rec_ ~task:"aaaaaaa1" "sa") in
+  let run_a = [ (R.work a, R.Running) ] in
+  Alcotest.check actions "a lost token: recreated" [ R.Recreate (R.work a, own ra, R.Problem K.Token_lost) ]
+    (R.plan ~problems:(rules ()) ~can_create:true ~tasks:run_a (classify [ ra ]));
+  Alcotest.check actions "without the rules: not acted on" [] (R.plan ~can_create:true ~tasks:run_a (classify [ ra ]));
+  Alcotest.check actions "nothing can be created: not recreated" []
+    (R.plan ~problems:(rules ()) ~can_create:false ~tasks:run_a (classify [ ra ]));
+  Alcotest.check actions "within the period: the sponsor told instead" [ R.Persists (R.work a, own ra, K.Token_lost) ]
+    (R.plan ~problems:(rules ~allowed:(fun _ _ -> false) ()) ~can_create:true ~tasks:run_a (classify [ ra ]));
+  let rl = with_ [ "log-unbounded" ] (rec_ ~task:"aaaaaaa1" "sa") in
+  Alcotest.check actions "an unbounded log, busy: left" [] (R.plan ~problems:(rules ~idle:(fun _ -> false) ()) ~can_create:true ~tasks:run_a (classify [ rl ]));
+  Alcotest.check actions "an unbounded log, idle: recreated" [ R.Recreate (R.work a, own rl, R.Problem K.Log_unbounded) ]
+    (R.plan ~problems:(rules ()) ~can_create:true ~tasks:run_a (classify [ rl ]));
+  let both = with_ [ "log-unbounded"; "egress-policy-invalid" ] (rec_ ~task:"aaaaaaa1" "sa") in
+  Alcotest.check actions "urgent first, busy or not" [ R.Recreate (R.work a, own both, R.Problem K.Policy_invalid) ]
+    (R.plan ~problems:(rules ~idle:(fun _ -> false) ()) ~can_create:true ~tasks:run_a (classify [ both ]));
+  List.iter
+    (fun k ->
+      Alcotest.check actions ("never: " ^ k) [] (R.plan ~problems:(rules ()) ~can_create:true ~tasks:run_a (classify [ with_ [ k ] (rec_ ~task:"aaaaaaa1" "sa") ])))
+    [ "egress-policy-stale"; "egress-policy-unread"; "proxy-down"; "egress-refused:example.com:443"; "model-quota"; "disk-full" ];
+  let rs = with_ [ "proxy-token-lost" ] (rec_ ~task:"aaaaaaa1" ~suspended:"stop" ~state:"exited" "sa") in
+  Alcotest.check actions "suspended, wanted: resumed first" [ R.Resume (R.work a, rs) ]
+    (R.plan ~problems:(rules ()) ~can_create:true ~tasks:run_a (classify [ rs ]));
+  Alcotest.check actions "suspended, kept so: nothing" [] (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (R.work a, R.Suspended) ] (classify [ rs ]));
+  Alcotest.check actions "not wanted: removed" [ R.Remove (own ra) ] (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (R.work a, R.Absent) ] (classify [ ra ]));
+  let rb = with_ [ "proxy-token-lost" ] (rec_ ~task:"bbbbbbb2" "sb") and rc = with_ [ "proxy-token-lost" ] (rec_ ~task:"ccccccc3" "sc") in
+  Alcotest.check actions "at most two a pass" [ R.Recreate (R.work a, own ra, R.Problem K.Token_lost); R.Recreate (R.work b, own rb, R.Problem K.Token_lost) ]
+    (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (R.work a, R.Running); (R.work b, R.Running); (R.work c, R.Running) ] (classify [ ra; rb; rc ]));
+  (* The one classification, for the report too: each kind's handling. *)
+  List.iter
+    (fun (k, h) -> Alcotest.(check bool) ("handling " ^ k) true (K.handling (K.of_string k) = h))
+    [
+      ("proxy-down", K.Needs_person); ("egress-policy-unread", K.Needs_person); ("model-credential-rejected", K.Needs_person); ("model-quota", K.Needs_person);
+      ("proxy-token-lost", K.Recreate K.Token_lost); ("egress-policy-invalid", K.Recreate K.Policy_invalid); ("log-unbounded", K.Recreate K.Log_unbounded);
+      ("egress-policy-stale", K.Note_only); ("egress-refused", K.Note_only); ("egress-refused-more", K.Note_only); ("disk-full", K.Note_only);
+    ]
+
 (* The plan, purely: each desired state against each actual one; and only
    this server's sandboxes stopped or removed (bcne8w4x). *)
 let test_plan () =
@@ -802,7 +851,7 @@ let test_plan () =
   let orphan = rec_ ~task:"eeeeeee5" "se" and foreign = rec_ "sf" and gone = rec_ ~state:"deleting" ~task:"ddddddd4" "sd" in
   let tasks = [ (R.work a, R.Running); (R.work b, R.Suspended); (R.work c, R.Running); (R.work d, R.Running) ] in
   Alcotest.check actions "plan"
-    [ R.Suspend (R.work b, own rb); R.Recreate (R.work c, own rc); R.Remove (own orphan); R.Remove (own foreign) ]
+    [ R.Suspend (R.work b, own rb); R.Recreate (R.work c, own rc, R.Stopped); R.Remove (own orphan); R.Remove (own foreign) ]
     (R.plan ~can_create:true ~tasks (classify [ ra; rb; rc; orphan; foreign; gone ]));
   Alcotest.check actions "creates what is missing" [ R.Create (R.work a); R.Create (R.work d) ]
     (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running); (R.work b, R.Absent); (R.work d, R.Running) ] []);
@@ -956,7 +1005,7 @@ let test_pass_steps () =
     (List.map Id.to_string
        (Id.Set.elements
           (S.For_tests.acted
-             [ R.Create (R.work a); R.Recreate (R.work b, own ra); R.Suspend (R.work c, own ra); R.Resume (R.work d, ra); R.Remove (own re); R.Remove (own no_task) ])));
+             [ R.Create (R.work a); R.Recreate (R.work b, own ra, R.Stopped); R.Suspend (R.work c, own ra); R.Resume (R.work d, ra); R.Remove (own re); R.Remove (own no_task) ])));
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   let t = create admin ~owner:bob "mine" in
   let views = ok (C.tasks bob_c "demo" C.no_filter) in
@@ -1879,6 +1928,91 @@ let test_two_slots () =
   Alcotest.(check int) "each made once" 1 (List.length (List.filter (( = ) ("PUT " ^ k1)) fake.calls));
   Alcotest.(check bool) "neither removed" false (List.exists (fun c -> String.starts_with ~prefix:"DELETE" c) fake.calls)
 
+(* A sandbox's problem only a recreate fixes (w22czbnj), against the fake
+   control: recreated on its volumes, said on the task, not to the
+   sponsor; back within the period, not recreated again and the sponsor
+   told once; the record read back by a host started again; an unbounded
+   log left while a turn runs, recreated once idle; a stale or unread
+   policy never recreated (the unread one is the sponsor's). *)
+let test_problem_recreate () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module RL = Coalesce_agent.Recreate_log in
+  let file = RL.file_for ~state_file:(Filename.concat tmp "host-state.json") in
+  let recreates = ref (RL.create ~file:(Some file) ~log:quiet) in
+  let busy = ref (fun (_ : Id.t) -> false) in
+  let pass () =
+    S.run ~recreates:!recreates ~busy:(fun i -> !busy i) ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet)
+      ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config
+  in
+  let set_problems key kinds =
+    fake.sandboxes <-
+      List.map
+        (fun (k, (sp, f)) ->
+          if k <> key then (k, (sp, f))
+          else
+            ( k,
+              ( sp,
+                List.filter (fun (n, _) -> n <> "problems") f
+                @ [
+                    ( "problems",
+                      `List (List.map (fun kind -> `Assoc [ ("key", `String kind); ("kind", `String kind); ("message", `String ("about " ^ kind)) ]) kinds) );
+                  ] ) ))
+        fake.sandboxes
+  in
+  let count p = List.length (List.filter p fake.calls) in
+  let deletes key = count (( = ) ("DELETE abscind-" ^ String.map (function '/' -> '-' | c -> c) key ^ " keep")) in
+  let destroys key = count (( = ) ("DELETE abscind-" ^ String.map (function '/' -> '-' | c -> c) key)) in
+  let puts key = count (( = ) ("PUT " ^ key)) in
+  let on_log sub = List.filter (fun (e : Entry.t) -> e.kind = Entry.Message && contains e.body sub) (ok (C.entries admin "demo" Entry.Project)) in
+  let a = create admin ~owner:bob "a" in
+  let ka = "demo/" ^ Id.to_string a in
+  pass ();
+  Alcotest.(check (list string)) "a's sandbox" [ ka ] (keys fake);
+  (* 1. A lost token: recreated on its volumes; said on the task, not to
+     the sponsor. *)
+  set_problems ka [ "proxy-token-lost" ];
+  pass ();
+  Alcotest.(check (pair int int)) "deleted, its volumes kept, and made again" (1, 2) (deletes ka, puts ka);
+  Alcotest.(check int) "never destroyed" 0 (destroys ka);
+  Alcotest.(check int) "said on the task" 1 (List.length (entries_with admin a ~sub:"**Sandbox recreated** (`proxy-token-lost`): about proxy-token-lost"));
+  Alcotest.(check int) "not to the sponsor" 0 (List.length (on_log "proxy-token-lost"));
+  (* 2. Gone for a pass, then back within the period: not recreated
+     again; the sponsor told once, over two passes. *)
+  pass ();
+  set_problems ka [ "proxy-token-lost" ];
+  pass ();
+  pass ();
+  Alcotest.(check int) "not recreated again" 1 (deletes ka);
+  Alcotest.(check int) "the sponsor told, once" 1 (List.length (on_log "**Sandbox problem again** for"));
+  Alcotest.(check int) "and the task" 1 (List.length (entries_with admin a ~sub:"**Sandbox problem again** (`proxy-token-lost`)"));
+  (* 3. A host started again: the record read back from its file. *)
+  recreates := RL.create ~file:(Some file) ~log:quiet;
+  pass ();
+  Alcotest.(check int) "after a restart: still not recreated" 1 (deletes ka);
+  Alcotest.(check int) "nor told again" 1 (List.length (on_log "**Sandbox problem again** for"));
+  (* 4. An unbounded log: left while a turn runs, recreated once idle. *)
+  let b = create admin ~owner:bob "b" in
+  let kb = "demo/" ^ Id.to_string b in
+  pass ();
+  set_problems kb [ "log-unbounded" ];
+  busy := (fun i -> Id.equal i b);
+  pass ();
+  Alcotest.(check int) "a turn runs: left" 0 (deletes kb);
+  busy := (fun _ -> false);
+  pass ();
+  Alcotest.(check int) "idle: recreated" 1 (deletes kb);
+  Alcotest.(check int) "said on its task" 1 (List.length (entries_with admin b ~sub:"**Sandbox recreated** (`log-unbounded`)"));
+  (* 5. A stale or unread policy: never recreated; the unread one, the
+     sponsor's to act on. *)
+  set_problems kb [ "egress-policy-stale"; "egress-policy-unread" ];
+  pass ();
+  pass ();
+  Alcotest.(check int) "never recreated for them" 1 (deletes kb);
+  Alcotest.(check int) "the unread one, to the sponsor" 1 (List.length (on_log "(`egress-policy-unread`)"));
+  Alcotest.(check int) "the stale one, not" 0 (List.length (on_log "egress-policy-stale"))
+
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -1966,19 +2100,19 @@ let test_sandboxes () =
   Alcotest.(check int) "cleared, on the log" 1 (List.length (on_log "cleared** for"));
   set_problems [];
   pass ();
-  Alcotest.(check int) "a refused host expiring: nothing said" 0 (List.length (entries_with admin a ~sub:"cleared** (`egress-refused"));
-  (* w22czbnj: a lost proxy token stops the agent's traffic, said to the
-     sponsor; a stale policy (raised on every sandbox) and an unbounded
-     log are notes only. *)
-  set_problems [ ("proxy-token-lost", "proxy-token-lost"); ("egress-policy-stale", "egress-policy-stale"); ("log-unbounded", "log-unbounded") ];
+  Alcotest.(check int) "a refused host expiring: nothing said" 0
+    (List.length (List.filter (fun (e : Entry.t) -> contains e.body "cleared" && contains e.body "egress-refused") (entries_with admin a ~sub:"egress-refused")));
+  (* w22czbnj: a stale policy (raised on every sandbox, healing by
+     itself) is a note as it appears and as it clears, never to the
+     sponsor (the recreated kinds: test_problem_recreate). *)
+  set_problems [ ("egress-policy-stale", "egress-policy-stale") ];
   pass ();
-  Alcotest.(check int) "a lost token, to the sponsor" 1 (List.length (on_log "(`proxy-token-lost`)"));
   Alcotest.(check int) "a stale policy: not to the sponsor" 0 (List.length (on_log "(`egress-policy-stale`)"));
-  Alcotest.(check int) "an unbounded log: not to the sponsor" 0 (List.length (on_log "(`log-unbounded`)"));
-  Alcotest.(check int) "both said on the task" 2
-    (List.length (entries_with admin a ~sub:"(`egress-policy-stale`)") + List.length (entries_with admin a ~sub:"(`log-unbounded`)"));
+  Alcotest.(check int) "said on the task" 1 (List.length (entries_with admin a ~sub:"**Sandbox:** about egress-policy-stale (`egress-policy-stale`)"));
   set_problems [];
   pass ();
+  Alcotest.(check int) "its clearing, a note" 1 (List.length (entries_with admin a ~sub:"**Sandbox:** cleared (`egress-policy-stale`)."));
+  Alcotest.(check int) "still not to the sponsor" 0 (List.length (on_log "egress-policy-stale"));
   (* Both writers of the field on one task (coalesce-4c): a held key the
      host keeps (here left over: a is its own root, so it is cleared, once)
      and a record's problem; over two passes, nothing said twice. *)
@@ -6272,7 +6406,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "a local host's command" `Quick test_local_command;

@@ -78,16 +78,21 @@ let slot_of r =
 let pp_slot ppf s =
   Format.fprintf ppf "%a%s" Id.pp s.task (match s.purpose with Work -> "" | Review -> " (review)" | Answer -> " (answer)")
 
+type why = Stopped | Problem of Problem_kind.recreatable
+
 type action =
   | Create of slot
-  | Recreate of slot * Owned.t  (** it stopped while it should run *)
+  | Recreate of slot * Owned.t * why
+  | Persists of slot * Owned.t * Problem_kind.recreatable
   | Suspend of slot * Owned.t
   | Resume of slot * record  (** suspended on purpose, wanted again (ours or adoptable) *)
   | Remove of Owned.t  (** not wanted, or of no task we know *)
 
 let pp_action ppf = function
   | Create t -> Format.fprintf ppf "create %a" pp_slot t
-  | Recreate (t, o) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" pp_slot t (State.to_string r.state) r.detail
+  | Recreate (t, o, Stopped) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" pp_slot t (State.to_string r.state) r.detail
+  | Recreate (t, _, Problem k) -> Format.fprintf ppf "recreate %a (%s)" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
+  | Persists (t, _, k) -> Format.fprintf ppf "tell %a's sponsor: %s again after a recreate" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
   | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" pp_slot t (Owned.record o).id
   | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" pp_slot t r.id
   | Remove o ->
@@ -117,8 +122,31 @@ let condition r =
 (** The actions that make [records] (the actual sandboxes) match [tasks]
     (the desired state by task; missing tasks are [Absent]). Nothing is
     created unless [can_create]. A sandbox being deleted is left alone. *)
-let plan ~can_create ~(tasks : (slot * desired) list) records =
+type problems = { allowed : Owned.t -> Problem_kind.recreatable -> bool; idle : slot -> bool; max_per_pass : int }
+
+(* The record's problem only a recreate fixes, urgent ones first. *)
+let recreatable (r : record) =
+  let ks =
+    List.filter_map (fun p -> match Problem_kind.handling p.pkind with Recreate k -> Some k | Needs_person | Note_only -> None) r.problems
+  in
+  match List.find_opt Problem_kind.urgent ks with Some k -> Some k | None -> List.nth_opt ks 0
+
+let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
   let want t = Option.value (List.assoc_opt t tasks) ~default:Absent in
+  (* The recreates for problems this pass, against the bound. *)
+  let for_problems = ref 0 in
+  let live_problem t o =
+    match problems with
+    | None -> None
+    | Some p -> (
+        match recreatable (Owned.record o) with
+        | None -> None
+        | Some k when not (p.allowed o k) -> Some (Persists (t, o, k))
+        | Some k when (Problem_kind.urgent k || p.idle t) && can_create && !for_problems < p.max_per_pass ->
+            incr for_problems;
+            Some (Recreate (t, o, Problem k))
+        | Some _ -> None)
+  in
   let for_records =
     List.filter_map
       (function
@@ -151,9 +179,9 @@ let plan ~can_create ~(tasks : (slot * desired) list) records =
                   (* Set aside on purpose: brought back when wanted again. *)
                   | Running, Some _, (`Live | `Stopped) -> Some (Resume (t, r))
                   | Suspended, Some _, (`Live | `Stopped) -> None
-                  | Running, None, `Live -> None
+                  | Running, None, `Live -> live_problem t o
                   (* Stopped by itself: a crash. *)
-                  | Running, None, `Stopped -> if can_create then Some (Recreate (t, o)) else None
+                  | Running, None, `Stopped -> if can_create then Some (Recreate (t, o, Stopped)) else None
                   | Suspended, None, (`Live | `Stopped) -> Some (Suspend (t, o))))))
       records
   in
