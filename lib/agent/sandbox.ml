@@ -355,8 +355,6 @@ let remove t ?(why = "removed") (o : Owned.t) =
   | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
   | Error e -> t.log (Printf.sprintf "%s: %s" r.id e)
 
-(* The sandbox of [task] made: on its own view, or, for a root known only
-   by a pin (deleted: no view), on its first member's (twfe5hap, row 5b). *)
 (* The task that carries a workstream's sandbox's field and notes
    (twfe5hap): its root, if it is a task of ours; else (a root deleted, or
    another's: rows 5b, 6, 11) its first member. One answer for every
@@ -367,6 +365,9 @@ let carrier t idx root =
   | Some v when Handle.equal v.task.owner t.me -> Some v
   | _ -> ( match Workstreams.members idx root with m :: _ -> Some m | [] -> None)
 
+(* The sandbox of [slot] made: a visit's on its own task; a workstream's
+   on its carrier (its root if ours, else its first member: twfe5hap, rows
+   5b, 6, 11). *)
 let make t idx (slot : Sandbox_rules.slot) =
   let task = slot.task in
   let views = Workstreams.views idx in
@@ -871,6 +872,33 @@ let after t idx ~held ~refused ~tasks ~acted records =
             | _ -> None)
       | _ -> ())
     records;
+  (* The carrier moves (its first member done or gone, the next one
+     carries it): the field off any task of ours that does not carry its
+     root's state, and on the carrier when it has none (from its record:
+     running or suspended). *)
+  List.iter
+    (fun (rec_ : Control_plane.record) ->
+      match Sandbox_rules.slot_of rec_ with
+      | Some { purpose = Work; task = root } -> (
+          match carrier t idx root with
+          | Some c when Host_fields.Sandbox_state.get c = None && not (Id.Set.mem root acted) -> (
+              match rec_.state with
+              | Creating | Running -> set_field t c (Some Running)
+              | Paused when rec_.suspended <> None -> set_field t c (Some Suspended)
+              | _ -> ())
+          | _ -> ())
+      | _ -> ())
+    records;
+  Id.Map.iter
+    (fun id (v : Task_view.t) ->
+      let root = Workstreams.root_of idx id in
+      if
+        Handle.equal v.task.owner t.me
+        && (not (Id.equal root id))
+        && (not (Host_fields.Sandbox_state.is v None))
+        && not (match carrier t idx root with Some c -> Id.equal c.task.id id | None -> false)
+      then set_field t v None)
+    views;
   (* A task whose sandbox went away for a reason no action covers
      (its task was reassigned and the record is gone) keeps no stale
      state. *)

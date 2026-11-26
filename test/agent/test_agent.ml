@@ -1723,6 +1723,22 @@ let test_collect_pinned () =
   ignore (ok (C.post admin "demo" (Entry.Task t) Message "Blue."));
   pass ();
   Alcotest.(check (option string)) "resumed, on its member" (Some "running") (field ());
+  (* A second member pinned there; the first (the carrier) done: the field
+     moves to the next. *)
+  let t2 = create admin ~owner:bob ~parent:r2 "t2" in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t2 { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r1) ] }));
+  pass ();
+  let field_of x = Task.String_map.find_opt Task.Host.sandbox (task admin x).task.fields in
+  let first, second = if Id.compare t t2 < 0 then (t, t2) else (t2, t) in
+  pass ();
+  Alcotest.(check (option string)) "on the first member" (Some "running") (field_of first);
+  Alcotest.(check (option string)) "not on the second" None (field_of second);
+  ignore (ok (C.claim bob_c "demo" first ~steal:false));
+  ignore (ok (C.complete bob_c "demo" first ~force:false ()));
+  pass ();
+  pass ();
+  Alcotest.(check (option string)) "moved to the next" (Some "running") (field_of second);
+  Alcotest.(check (option string)) "off the former carrier" None (field_of first);
   Eio.Time.sleep (clock ()) 0.3;
   pass ();
   pass ();
@@ -3007,7 +3023,7 @@ let test_host_pinned_move () =
   let r2 = create admin "r2" in
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
-  let base, _, _ = fake_host ~tmp () in
+  let base, _, has = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
   let config =
     { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
@@ -3048,6 +3064,8 @@ let test_host_pinned_move () =
   eventually "its pushed work there" (fun () ->
       Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify %s >/dev/null 2>&1" (q dir) up) = 0);
   Alcotest.(check string) "at its pushed head" pushed_head (out (Printf.sprintf "git -C %s rev-parse %s" (q dir) up));
+  (* Its session told so, before its first prompt: where to start from. *)
+  eventually "told where its work is" (fun () -> has ("is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/" ^ branch));
   (* A child created under it: pinned to r1 too (row 3). t's new question
      answered first (it waits on ilias: the sandbox suspended meanwhile, no
      session would start). *)

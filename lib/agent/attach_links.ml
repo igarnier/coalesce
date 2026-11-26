@@ -33,6 +33,9 @@ type ctx = {
       (** the link's agent is gone (the link already marked so and
           forgotten), and why: what becomes of its sessions *)
   on_attached : unit -> unit;  (** an agent became reachable *)
+  on_imported : Id.t -> unit;
+      (** a task's pushed branch imported beside a new sandbox's checkout
+          (under upstream/), for its next session to be told (twfe5hap) *)
   log : string -> unit;
 }
 
@@ -116,6 +119,9 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
   | None -> ()
   | Some c -> (
       let taken_over = ref false in
+      (* What is checked out, for the log: never another's branch named as
+         ours (rows 6, 11). *)
+      let checked_out = ref ("coalesce/" ^ Id.to_string root) in
       let result =
         let ( let* ) = Result.bind in
         let* () = Code.fetch c in
@@ -126,6 +132,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
         (* By the sandbox's own purpose (its slot, twfe5hap row 11): a
            workstream's sandbox whose root is another's, or one this host
            also reviews, is seeded for its work all the same. *)
+        (match kind with Review -> checked_out := "review/" ^ id | Answer -> checked_out := "answer/" ^ id | Own -> ());
         match (kind, Id.Map.find_opt root (ctx.views ())) with
         (* A review: the reviewed branch, checked out to read. *)
         | Review, Some v when Owed.pushed v ->
@@ -167,6 +174,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                 (Workstreams.members idx root)
             in
             let start = if ours then branch else match members with m :: _ -> m | [] -> branch in
+            checked_out := (start :> string);
             let* pushed = if upstream = None then Code.has_branch c start else Ok false in
             let* made =
               if pushed then (
@@ -182,7 +190,11 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                      match Code.has_branch c b with
                      | Ok true -> (
                          match Code.import_branch c ~import ~branch:b with
-                         | Ok () -> ctx.log (Printf.sprintf "%s: %s, its pushed work, in its sandbox" (Id.to_string root) (b :> string))
+                         | Ok () ->
+                             ctx.log (Printf.sprintf "%s: %s, its pushed work, in its sandbox" (Id.to_string root) (b :> string));
+                             List.iter
+                               (fun (m : Task_view.t) -> if Code.Task_branch.of_task m.task.id = b then ctx.on_imported m.task.id)
+                               (Workstreams.members idx root)
                          | Error e -> ctx.log (Printf.sprintf "%s: %s: %s" (Id.to_string root) (b :> string) e))
                      | Ok false | Error _ -> ())
                  members);
@@ -190,8 +202,8 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
       in
       match result with
       | Ok `Created when !taken_over ->
-          ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s, its pushed work)" (Id.to_string root) (Id.to_string root))
-      | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch coalesce/%s)" (Id.to_string root) (Id.to_string root))
+          ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch %s, its pushed work)" (Id.to_string root) !checked_out)
+      | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch %s)" (Id.to_string root) !checked_out)
       | Ok `Updated -> ctx.log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) (Code.branch c))
       | Ok `Up_to_date -> ()
       | Error e -> ctx.log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e))
