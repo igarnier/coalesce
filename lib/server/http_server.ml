@@ -8,7 +8,6 @@ let log fmt = Printf.ksprintf (fun s -> prerr_endline ("coalesce: " ^ s)) fmt
 (* A request's body at most (hyvyfy85): an artifact (10 MiB, sent as raw
    bytes) with margin; everything else is far smaller. Enforced while
    reading, before anything is parsed; past it, 413. *)
-let max_body = 16 * 1024 * 1024
 
 (* Raised after a response that must be the connection's last (a body
    left unread on the socket would be read as the next request): it ends
@@ -55,6 +54,7 @@ let callback ~clock ?keepalive ?(allowed_hosts = []) app ((conn_sw, _), _) (req 
      connection to close. Browsers send a DELETE without a body that way,
      which used to hang (removing a member from the web UI). *)
   let headers = Http.Request.headers req in
+  let max_body = Sizes.get app.Server_state.sizes Sizes.Request in
   let declared = Option.bind (Http.Header.get headers "content-length") Int64.of_string_opt in
   let body =
     match declared with
@@ -90,7 +90,7 @@ let callback ~clock ?keepalive ?(allowed_hosts = []) app ((conn_sw, _), _) (req 
           {
             status = 413;
             headers = [ ("content-type", "application/json"); ("connection", "close") ];
-            body = Printf.sprintf {|{"error":"payload_too_large","message":"the request's body is larger than %d MiB"}|} (max_body / (1024 * 1024));
+            body = Printf.sprintf {|{"error":"payload_too_large","message":"the request's body is larger than %s"}|} (Sizes.kib max_body);
           }
       in
       (* Written, then the connection ended. *)
@@ -112,19 +112,21 @@ let callback ~clock ?keepalive ?(allowed_hosts = []) app ((conn_sw, _), _) (req 
     it is opened, which upgrades older stores and follows the executable if
     it moves. Web sessions last [session_ttl] seconds; [secure_cookies] marks
     their cookie [Secure] even without [X-Forwarded-Proto: https]. *)
-let make_app ?session_ttl ?secure_cookies ?write_limits env dd ~hook_exe =
+let make_app ?session_ttl ?secure_cookies ?write_limits ?(sizes = Sizes.default) env dd ~hook_exe =
   let registry =
     match Registry.load dd with
     | Some r -> r
     | None -> failwith (dd.Datadir.root ^ " is not initialized; run: coalesce admin init")
   in
   let mgr = Eio.Stdenv.process_mgr env and clock = Eio.Stdenv.clock env in
-  App.create ?session_ttl ?secure_cookies ?write_limits ~dd ~registry
-    ~init_store:(fun ~principals ~git_dir project ~actor -> Store.init ~hook_exe ~principals mgr ~git_dir ~branch:"coalesce" project ~actor)
+  App.create ?session_ttl ?secure_cookies ?write_limits ~sizes ~dd ~registry
+    ~init_store:(fun ~principals ~git_dir project ~actor -> Store.init ~hook_exe ~sizes ~principals mgr ~git_dir ~branch:"coalesce" project ~actor)
     ~open_store:(fun ~principals ~git_dir ~branch ->
       let git = Git.v mgr ~git_dir in
-      Store.install_hook git ~exe:hook_exe ~branch;
-      Store.open_ ~principals git ~branch)
+      (* Every store is opened at start (Publish.catch_up): every hook
+         carries the server's sizes from then on. *)
+      Store.install_hook ~sizes git ~exe:hook_exe ~branch;
+      Store.open_ ~sizes ~principals git ~branch)
     ~timeout:(fun secs f -> ignore (Eio.Time.with_timeout clock secs (fun () -> f (); Ok ())))
     ()
 
@@ -156,11 +158,11 @@ let listen env ~sw ~host ~port =
   let addr = `Tcp (Eio_unix.Net.Ipaddr.of_unix ip, port) in
   Eio.Net.listen ~sw ~backlog:128 ~reuse_addr:true (Eio.Stdenv.net env) addr
 
-let run ?secure_cookies ?allowed_hosts ?(limits = Write_limits.default) env ~data ~host ~port =
+let run ?secure_cookies ?allowed_hosts ?(limits = Write_limits.default) ?(sizes = Sizes.default) env ~data ~host ~port =
   let dd = Datadir.v data in
   Datadir.lock dd;
   (* The hooks run this very executable (an absolute path on Linux). *)
-  let app = make_app ?secure_cookies ~write_limits:(Write_limits.create limits) env dd ~hook_exe:Sys.executable_name in
+  let app = make_app ?secure_cookies ~write_limits:(Write_limits.create limits) ~sizes env dd ~hook_exe:Sys.executable_name in
   Eio.Switch.run @@ fun sw ->
   let socket = listen env ~sw ~host ~port in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> port in
@@ -168,6 +170,8 @@ let run ?secure_cookies ?allowed_hosts ?(limits = Write_limits.default) env ~dat
     (match allowed_hosts with Some (_ :: _ as l) -> ", reached only as " ^ String.concat ", " l | _ -> "");
   log "an agent principal writes at most %d times a minute, creates %d tasks and %d bytes of artifacts an hour (drpj9vnv)"
     limits.writes_per_minute limits.tasks_per_hour limits.artifact_bytes_per_hour;
+  log "one write holds at most: %s (vebfwbj9)"
+    (String.concat ", " (List.map (fun s -> Printf.sprintf "%s %s" (Sizes.name s) (let v = Sizes.get sizes s in match s with Sizes.Labels | Fields | Links | Dependencies -> string_of_int v | _ -> Sizes.kib v)) Sizes.all));
   serve ?allowed_hosts env ~sw app socket
 
 (** Create a data directory with its first principal, a server admin, and

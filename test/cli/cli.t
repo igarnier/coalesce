@@ -43,6 +43,16 @@ Server setup
   coalesce: data is already initialized
   [1]
 
+A size out of its bounds (vebfwbj9) is a usage error, before anything
+starts; so is a request too small for an artifact:
+
+  $ coalesce serve --data data --listen 127.0.0.1:0 --max-labels 2
+  coalesce: labels: 2 is out of its bounds (4 to 256)
+  [2]
+  $ coalesce serve --data data --listen 127.0.0.1:0 --max-artifact 33554432
+  coalesce: request: 16 MiB is less than an artifact needs (artifact 32 MiB + 64 KiB = 32832 KiB)
+  [2]
+
 Start the server on a free port; it prints the bound port on stderr. It runs
 under `timeout` where there is one (GNU coreutils: not on macOS by default)
 so that it cannot outlive the test, and the EXIT trap stops it even if the

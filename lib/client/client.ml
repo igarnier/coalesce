@@ -113,6 +113,20 @@ let server_id t =
   if status <> 200 then Error (api_error status content)
   else match J.decode (J.opt_field "id" J.get_string) content with Ok id -> Ok id | Error e -> Error (Decode e)
 
+let server_sizes t =
+  let* status, _, content = raw t `GET [ "api" ] in
+  if status <> 200 then Error (api_error status content)
+  else
+    let pairs = function `Assoc l -> List.map (fun (k, v) -> (k, J.get_int v)) l | _ -> J.fail "expected an object" in
+    match J.decode (J.opt_field "sizes" pairs) content with
+    | Ok None -> Ok Coalesce_core.Sizes.default
+    | Ok (Some l) -> (
+        (* Names this client does not know (a newer server's) are left
+           out; what it knows is checked as the server's own. *)
+        let known = List.filter (fun (k, _) -> Coalesce_core.Sizes.of_name k <> None) l in
+        match Coalesce_core.Sizes.of_assoc known with Ok s -> Ok s | Error e -> Error (Decode ("sizes: " ^ e)))
+    | Error e -> Error (Decode e)
+
 let versions t =
   let* status, _, content = raw t `GET [ "api" ] in
   if status <> 200 then Error (api_error status content)

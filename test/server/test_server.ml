@@ -47,7 +47,7 @@ let app_ref = ref None
 
 (* Run [f] with a fresh data directory, a server on an ephemeral port, and a
    client for its admin. [f] gets the server's base URL and admin token. *)
-let with_server ?data ?allowed_hosts ?write_limits f =
+let with_server ?data ?allowed_hosts ?write_limits ?sizes f =
   let env = env () in
   let data, cleanup =
     match data with
@@ -62,7 +62,7 @@ let with_server ?data ?allowed_hosts ?write_limits f =
   Eio.Switch.run @@ fun sw ->
   let dd = Datadir.v data in
   Datadir.lock dd;
-  let app = Http_server.make_app ?write_limits env dd ~hook_exe:(coalesce_exe ()) in
+  let app = Http_server.make_app ?write_limits ?sizes env dd ~hook_exe:(coalesce_exe ()) in
   app_ref := Some app;
   let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
@@ -733,6 +733,54 @@ let test_push () =
     (List.sort compare (List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) notes));
   List.iter (fun (n : V1.Notification.t) -> Alcotest.(check string) "revision" (c :> string) n.revision) notes;
   ignore (ok (C.start admin "demo" b))
+
+(* The server's sizes (vebfwbj9): served at /api; applied to a write over
+   a lowered bound (a body, a count), to an artifact and to the request;
+   carried by the hook, which refuses a push with them; an older hook
+   without them checks with the defaults; a raised bound taken. *)
+let test_sizes_setting () =
+  let module S = Coalesce_core.Sizes in
+  let sizes = match S.make [ (Body, 2048); (Labels, 4); (Artifact, 1024 * 1024); (Request, (1024 * 1024) + (64 * 1024)) ] with Ok s -> s | Error e -> Alcotest.fail e in
+  with_server ~sizes @@ fun ~sw ~server ~token ~data ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  Alcotest.(check (list (pair string int))) "served at /api" (S.to_assoc sizes) (S.to_assoc (ok (C.server_sizes bob_c)));
+  let a = create admin "A" ~owner:bob in
+  let refused what r ~sub = match r with Ok _ -> Alcotest.failf "%s: taken" what | Error e -> Alcotest.(check bool) (what ^ ": " ^ Format.asprintf "%a" C.pp_error e) true (contains ~sub (Format.asprintf "%a" C.pp_error e)) in
+  refused "a post over 2 KiB" (C.post bob_c "demo" (Entry.Task a) Note (String.make 3000 'x')) ~sub:"longer than 2 KiB";
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Note (String.make 2000 'x')));
+  let labels n = Some (Task.String_set.of_list (List.init n (Printf.sprintf "l%d"))) in
+  refused "five labels" (C.edit_task admin "demo" a { Op.empty_patch with labels = labels 5 }) ~sub:"labels: more than 4";
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with labels = labels 4 }));
+  refused "an artifact over 1 MiB" (C.put_artifact bob_c "demo" (Entry.Task a) "big.txt" (String.make ((1024 * 1024) + 1) 'x')) ~sub:"longer than 1 MiB";
+  refused "a request over its bound" (C.put_artifact bob_c "demo" (Entry.Task a) "huge.txt" (String.make ((1024 * 1024) + (64 * 1024) + 1) 'x')) ~sub:"1088 KiB";
+  (* The hook: the server's sizes in its script, a push past them refused. *)
+  let script = In_channel.with_open_bin (hook_file data) In_channel.input_all in
+  Alcotest.(check bool) "the hook carries them" true (contains ~sub:("--sizes " ^ Filename.quote (S.to_arg sizes)) script);
+  let ta = (ok (C.task admin "demo" a)).task in
+  let five = { ta with labels = Task.String_set.of_list (List.init 5 (Printf.sprintf "l%d")) } in
+  (match push_as_bob ~data [ (Layout.task_file a, Some (Task_file.print five)) ] with
+  | Ok _ -> Alcotest.fail "a push past the server's bound: taken"
+  | Error err -> Alcotest.(check bool) ("refused by the hook: " ^ err) true (contains ~sub:"labels: more than 4" err));
+  (* An older hook (no --sizes): the defaults, 32 labels. *)
+  let arg = " --sizes " ^ Filename.quote (S.to_arg sizes) in
+  let old =
+    let i = let rec f i = if String.sub script i (String.length arg) = arg then i else f (i + 1) in f 0 in
+    String.sub script 0 i ^ String.sub script (i + String.length arg) (String.length script - i - String.length arg)
+  in
+  Out_channel.with_open_bin (hook_file data) (fun oc -> output_string oc old);
+  (match push_as_bob ~data [ (Layout.task_file a, Some (Task_file.print five)) ] with
+  | Ok _ -> ()
+  | Error err -> Alcotest.failf "an older hook, the defaults: refused: %s" err);
+  ignore bob_c
+
+(* A raised bound: taken where the default would refuse. *)
+let test_sizes_raised () =
+  let module S = Coalesce_core.Sizes in
+  let sizes = match S.make [ (Body, 96 * 1024) ] with Ok s -> s | Error e -> Alcotest.fail e in
+  with_server ~sizes @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let a = create admin "A" ~owner:bob in
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Note (String.make (80 * 1024) 'x')))
 
 (* Notification kinds as a type (rgt4g15b): every known kind round-trips
    by its API name; a newer server's kind is kept, by name. *)
@@ -2377,6 +2425,8 @@ let () =
           Alcotest.test_case "restricted tokens: every route" `Quick test_restricted_routes;
           Alcotest.test_case "concurrent claim" `Quick test_concurrent_claim;
           Alcotest.test_case "validated pushes" `Quick test_push;
+          Alcotest.test_case "the server's sizes" `Quick test_sizes_setting;
+          Alcotest.test_case "a raised size" `Quick test_sizes_raised;
           Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
           Alcotest.test_case "notification kinds" `Quick test_notification_kinds;
           Alcotest.test_case "readiness" `Quick test_readiness;

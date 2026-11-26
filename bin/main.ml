@@ -996,6 +996,37 @@ let task_write name ~doc extra f =
          print_write c (ok (f client p ?etag id x)))
 
 let unit_t = Term.const ()
+
+(* The server's sizes (vebfwbj9): [--max-<name>] for each, at its default
+   when not given; made (and so checked) by Sizes.make. *)
+let sizes_t =
+  let module S = Coalesce_core.Sizes in
+  let one s =
+    let lo, hi = S.bounds s in
+    let count = match s with S.Labels | Fields | Links | Dependencies -> true | _ -> false in
+    let shown n = if count then string_of_int n else S.kib n in
+    Arg.(
+      value
+      & opt (some int) None
+      & info [ "max-" ^ S.name s ] ~docv:(if count then "N" else "BYTES")
+          ~doc:
+            (Printf.sprintf "At most this %s in one write (SPEC §10.4, Bounds): default %s, from %s to %s."
+               (match s with
+               | S.Body -> "many bytes in an entry, a description, acceptance criteria or a reason"
+               | Artifact -> "many bytes in an artifact"
+               | Request -> "many bytes in a request's body (read into memory whole; at least an artifact's and 64 KiB more)"
+               | Labels -> "many labels on a task"
+               | Label -> "many bytes in a label"
+               | Fields -> "many fields on a task"
+               | Field_key -> "many bytes in a field's key"
+               | Field_value -> "many bytes in a field's value"
+               | Links -> "many links on a task"
+               | Link -> "many bytes in a link's target"
+               | Dependencies -> "many dependencies on a task")
+               (shown (S.default_value s)) (shown lo) (shown hi)))
+    |> Term.map (Option.map (fun v -> (s, v)))
+  in
+  List.fold_right (fun s acc -> Term.(const (fun a l -> match a with Some x -> x :: l | None -> l) $ one s $ acc)) S.all (Term.const [])
 let steal_t = Arg.(value & flag & info [ "steal" ] ~doc:"Take the task over even if someone else has it in progress.")
 let reason_t ~required =
   if required then Arg.(required & opt (some string) None & info [ "reason" ] ~docv:"TEXT")
@@ -1807,8 +1838,9 @@ let serve =
          value
          & opt int Coalesce_server.Write_limits.default.artifact_bytes_per_hour
          & info [ "agent-artifact-bytes-per-hour" ] ~docv:"BYTES" ~doc:"The bytes of artifacts an agent principal may write an hour.")
-     in
+     and+ sizes = sizes_t in
      run @@ fun () ->
+     let sizes = match Coalesce_core.Sizes.make sizes with Ok s -> s | Error e -> usage "%s" e in
      let limits = { Coalesce_server.Write_limits.writes_per_minute; tasks_per_hour; artifact_bytes_per_hour } in
      if writes_per_minute < 1 || tasks_per_hour < 1 || artifact_bytes_per_hour < 1 then usage "the agents' limits must be at least 1";
      let host, port =
@@ -1820,7 +1852,7 @@ let serve =
              | None -> usage "invalid port in %s" listen ))
        | None -> usage "expected HOST:PORT"
      in
-     try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies ~allowed_hosts ~limits env ~data ~host ~port)
+     try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies ~allowed_hosts ~limits ~sizes env ~data ~host ~port)
      with Coalesce_server.Datadir.Locked m -> die 1 "%s" m
 
 let admin_cmds =
@@ -1889,13 +1921,28 @@ let admin_cmds =
     @@ let+ branch = Arg.(value & opt string "coalesce" & info [ "branch" ] ~docv:"BRANCH")
        and+ git_dir =
          Arg.(value & opt (some string) None & info [ "git-dir" ] ~docv:"DIR" ~doc:"Repository (default: $(b,GIT_DIR), or the current directory).")
+       and+ sizes =
+         Arg.(
+           value
+           & opt (some string) None
+           & info [ "sizes" ] ~docv:"SIZES"
+               ~doc:"The server's sizes (name=value,…), written into the hook by the server; the defaults without it (an older hook).")
        in
        run @@ fun () ->
+       (* Not readable: the push refused (fail closed), saying why. *)
+       let sizes =
+         match Option.map Coalesce_core.Sizes.of_arg sizes with
+         | None -> Coalesce_core.Sizes.default
+         | Some (Ok s) -> s
+         | Some (Error e) ->
+             eline [ lit "coalesce: push rejected: the hook's sizes do not read: "; esc e ];
+             raise (Exit_with 5)
+       in
        let git_dir = match git_dir with Some d -> d | None -> Option.value (Sys.getenv_opt "GIT_DIR") ~default:"." in
        let updates = Coalesce_store.Store.parse_push_input (In_channel.input_all stdin) in
        Eio_main.run @@ fun env ->
        let git = Coalesce_store.Git.v ~quarantine:true (Eio.Stdenv.process_mgr env) ~git_dir in
-       match Coalesce_store.Store.check_push git ~branch updates with
+       match Coalesce_store.Store.check_push ~sizes git ~branch updates with
        | [] -> ()
        | reasons ->
            (* To the terminal of whoever pushed: what the pushed files hold

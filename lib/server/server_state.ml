@@ -25,9 +25,10 @@ type t = {
   idempotency : Api_http.response Idempotency.t;  (** responses to writes by key (§9.2) *)
   leases : Lease.t;  (** agent hosts' leases on their principals (§9.2) *)
   write_limits : Write_limits.t;  (** what an agent principal may write, server-wide (drpj9vnv) *)
+  sizes : Sizes.t;  (** what one write may hold (vebfwbj9) *)
 }
 
-let create ?session_ttl ?(secure_cookies = false) ?(write_limits = Write_limits.create Write_limits.default) ~dd ~registry ~init_store ~open_store ~timeout () =
+let create ?session_ttl ?(secure_cookies = false) ?(write_limits = Write_limits.create Write_limits.default) ?(sizes = Sizes.default) ~dd ~registry ~init_store ~open_store ~timeout () =
   let t =
     {
       dd;
@@ -44,6 +45,7 @@ let create ?session_ttl ?(secure_cookies = false) ?(write_limits = Write_limits.
       idempotency = Idempotency.v ();
       leases = Lease.v ();
       write_limits;
+      sizes;
     }
   in
   t

@@ -1224,21 +1224,62 @@ let test_sizes () =
   in
   let many n = List.init n (Printf.sprintf "l%d") in
   let check name expected got = Alcotest.(check (list string)) name expected got in
-  check "a new task within the limits" [] (Sizes.task_changes ~before:None (mk "a"));
-  check "33 labels" [ "labels: more than 32" ] (Sizes.task_changes ~before:None (mk ~labels:(many 33) "a"));
+  let d = Sizes.default in
+  check "a new task within the limits" [] (Sizes.task_changes d ~before:None (mk "a"));
+  check "33 labels" [ "labels: more than 32" ] (Sizes.task_changes d ~before:None (mk ~labels:(many 33) "a"));
   check "a long description" [ "description: longer than 64 KiB" ]
-    (Sizes.task_changes ~before:None (mk ~description:(String.make (64 * 1024 + 1) 'x') "a"));
-  check "a long field" [ "field \"k\": longer than 4 KiB" ] (Sizes.task_changes ~before:None (mk ~fields:[ ("k", String.make 4097 'x') ] "a"));
+    (Sizes.task_changes d ~before:None (mk ~description:(String.make (64 * 1024 + 1) 'x') "a"));
+  check "a long field" [ "field \"k\": longer than 4 KiB" ] (Sizes.task_changes d ~before:None (mk ~fields:[ ("k", String.make 4097 'x') ] "a"));
   let old = mk ~labels:(many 40) "a" in
-  check "over before, unchanged: other edits taken" [] (Sizes.task_changes ~before:(Some old) { old with title = "new" });
-  check "over before, changed: refused" [ "labels: more than 32" ]
-    (Sizes.task_changes ~before:(Some old) { old with labels = Task.String_set.of_list (many 41) });
+  check "over before, unchanged: other edits taken" [] (Sizes.task_changes d ~before:(Some old) { old with title = "new" });
+  check "over before, raised: refused" [ "labels: more than 32" ]
+    (Sizes.task_changes d ~before:(Some old) { old with labels = Task.String_set.of_list (many 41) });
+  check "over before, lowered: taken" [] (Sizes.task_changes d ~before:(Some old) { old with labels = Task.String_set.of_list (many 39) });
   check "a long close reason" [ "the reason: longer than 64 KiB" ]
-    (Sizes.task_changes ~before:None { (mk "a") with state = Cancelled { closure = { at = now; by = ilias }; reason = String.make (64 * 1024 + 1) 'x'; via = None; over = Id.Set.empty } });
-  Alcotest.(check bool) "an artifact of 10 MiB" true (Sizes.artifact (String.make (10 * 1024 * 1024) 'x') = Ok ());
-  Alcotest.(check bool) "one byte more" true (Result.is_error (Sizes.artifact (String.make (10 * 1024 * 1024 + 1) 'x')));
-  Alcotest.(check bool) "an entry over 64 KiB" true
-    (Result.is_error (Entry.make ~author:ilias ~at:now ~kind:Note (String.make (64 * 1024 + 1) 'x')))
+    (Sizes.task_changes d ~before:None { (mk "a") with state = Cancelled { closure = { at = now; by = ilias }; reason = String.make (64 * 1024 + 1) 'x'; via = None; over = Id.Set.empty } });
+  Alcotest.(check bool) "an artifact of 10 MiB" true (Sizes.artifact d (String.make (10 * 1024 * 1024) 'x') = Ok ());
+  Alcotest.(check bool) "one byte more" true (Result.is_error (Sizes.artifact d (String.make (10 * 1024 * 1024 + 1) 'x')));
+  Alcotest.(check bool) "an entry over 64 KiB, the default's" true (Result.is_error (Sizes.body d (String.make (64 * 1024 + 1) 'x')));
+  Alcotest.(check bool) "Entry.make's ceiling: 96 KiB" true
+    (Result.is_error (Entry.make ~author:ilias ~at:now ~kind:Note (String.make (96 * 1024 + 1) 'x'))
+    && Result.is_ok (Entry.make ~author:ilias ~at:now ~kind:Note (String.make (64 * 1024 + 1) 'x')));
+  (* Today's numbers, pinned: a default cannot move by accident. *)
+  Alcotest.(check (list (pair string int))) "the defaults"
+    [
+      ("body", 65536); ("artifact", 10485760); ("request", 16777216); ("labels", 32); ("label", 64); ("fields", 64); ("field-key", 64);
+      ("field-value", 4096); ("links", 64); ("link", 2048); ("dependencies", 256);
+    ]
+    (Sizes.to_assoc d);
+  (* Each bound, both ends: in at them, out one past (vebfwbj9). *)
+  List.iter
+    (fun st ->
+      let lo, hi = Sizes.bounds st in
+      let ok v = Result.is_ok (Sizes.make [ (st, v) ] |> fun r -> match st with Sizes.Artifact -> Sizes.make [ (st, v); (Request, 128 * 1024 * 1024) ] | _ -> r) in
+      let lo = match st with Sizes.Request -> 10 * 1024 * 1024 + (64 * 1024) | _ -> lo in
+      Alcotest.(check bool) (Sizes.name st ^ " at its lower bound") true (ok lo);
+      Alcotest.(check bool) (Sizes.name st ^ " below it") false (ok (lo - 1));
+      Alcotest.(check bool) (Sizes.name st ^ " at its upper bound") true (ok hi);
+      Alcotest.(check bool) (Sizes.name st ^ " above it") false (ok (hi + 1)))
+    Sizes.all;
+  Alcotest.(check bool) "the request below what an artifact needs" true
+    (match Sizes.make [ (Artifact, 20 * 1024 * 1024); (Request, 20 * 1024 * 1024) ] with Error m -> String.length m > 0 | Ok _ -> false);
+  Alcotest.(check bool) "fields times a value over 1 MiB" true (Result.is_error (Sizes.make [ (Fields, 128); (Field_value, 16 * 1024) ]));
+  Alcotest.(check bool) "a setting given twice" true (Result.is_error (Sizes.make [ (Labels, 8); (Labels, 9) ]));
+  (* The hook's argument and the names, both ways. *)
+  let some = match Sizes.make [ (Labels, 8); (Body, 2048) ] with Ok s -> s | Error e -> Alcotest.fail e in
+  Alcotest.(check (list (pair string int))) "to_arg, of_arg" (Sizes.to_assoc some)
+    (match Sizes.of_arg (Sizes.to_arg some) with Ok s -> Sizes.to_assoc s | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "an unknown name" true (Result.is_error (Sizes.of_arg "colour=3"));
+  (* What changes under a lowered bound (point 2): a size refused only for
+     a value written; a count only when raised past the bound. *)
+  let low = match Sizes.make [ (Body, 1024); (Labels, 4) ] with Ok s -> s | Error e -> Alcotest.fail e in
+  let long = mk ~description:(String.make 2000 'x') ~labels:(many 6) "a" in
+  check "an over-long description untouched: taken" [] (Sizes.task_changes low ~before:(Some long) { long with title = "new" });
+  check "rewritten, still over: refused" [ "description: longer than 1 KiB" ]
+    (Sizes.task_changes low ~before:(Some long) { long with description = String.make 1500 'y' });
+  check "a label removed, still over: taken" [] (Sizes.task_changes low ~before:(Some long) { long with labels = Task.String_set.of_list (many 5) });
+  check "a label added: refused" [ "labels: more than 4" ]
+    (Sizes.task_changes low ~before:(Some long) { long with labels = Task.String_set.of_list (many 7) })
 
 (* Untrusted text, made safe to show (n230e9a9): each class escaped,
    ordinary text kept, invalid bytes shown. *)

@@ -108,6 +108,7 @@ type t = {
           has held (a volume is destroyed only once it held [hold] seconds,
           over two passes at least); in memory *)
   recreates : Recreate_log.t;  (** the recreates for problems, across runs (w22czbnj) *)
+  mutable sizes : Sizes.t;  (** the server's, read at each pass (vebfwbj9) *)
   acts_on_problems : bool;
       (** given a recreate log ([run ?recreates]: the host's); a reconciler
           without one (the CLI's) does not recreate for problems: each run
@@ -188,7 +189,7 @@ let report_problems t ?refused (v : Task_view.t) (r : record) =
   let tracked =
     let blocking_first = List.stable_sort (fun a b -> compare (not (serious a.pkind)) (not (serious b.pkind))) r.problems in
     let rec fit used = function
-      | p :: rest when used + String.length p.pkey + 1 <= Sizes.max_field_value -> p :: fit (used + String.length p.pkey + 1) rest
+      | p :: rest when used + String.length p.pkey + 1 <= Sizes.get t.sizes Field_value -> p :: fit (used + String.length p.pkey + 1) rest
       | _ -> []
     in
     let chosen = fit 0 blocking_first in
@@ -1015,6 +1016,11 @@ let after t idx ~held ~refused ~tasks ~acted records =
 
 let pass ?(dry_run = false) t =
   Push_expected.refresh t.push;
+  (* The server's sizes, at each pass (vebfwbj9): a server restarted with
+     others is followed from the next one. Unread: the last ones kept. *)
+  (match C.server_sizes t.client with
+  | Ok s -> t.sizes <- s
+  | Error e -> t.log (Format.asprintf "the server's sizes: %a (the last ones kept)" C.pp_error e));
   match read t with
   | `Cut_off (e, records) -> cut_off ~dry_run t e records
   | `Failed -> ()
@@ -1089,7 +1095,7 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = 
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; log } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

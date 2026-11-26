@@ -16,8 +16,8 @@ type t = Server_state.t
 
 let server_version = "0.1.0"
 
-let create ?session_ttl ?secure_cookies ?write_limits ~dd ~registry ~init_store ~open_store ~timeout () =
-  let t = Server_state.create ?session_ttl ?secure_cookies ?write_limits ~dd ~registry ~init_store ~open_store ~timeout () in
+let create ?session_ttl ?secure_cookies ?write_limits ?sizes ~dd ~registry ~init_store ~open_store ~timeout () =
+  let t = Server_state.create ?session_ttl ?secure_cookies ?write_limits ?sizes ~dd ~registry ~init_store ~open_store ~timeout () in
   List.iter (Publish.catch_up t) registry.projects;
   t
 
@@ -108,7 +108,16 @@ let handle t (req : request) =
     | [ "api" ] when req.meth = `GET ->
         (* "id": this server's identity (bcne8w4x), what its agent hosts
            label their sandboxes with. *)
-        json (J.obj J.[ "versions" @: list string [ V1.version ]; "server" @: string server_version; "id" @: string t.registry.server_id ])
+        (* "sizes": what one write may hold here (vebfwbj9), by name. *)
+        json
+          (J.obj
+             J.
+               [
+                 "versions" @: list string [ V1.version ];
+                 "server" @: string server_version;
+                 "id" @: string t.registry.server_id;
+                 "sizes" @: obj (List.map (fun (n, v) -> n @: int v) (Sizes.to_assoc t.sizes));
+               ])
     | [ "api"; "v1"; "session" ] -> Web_session.handle t req
     | "api" :: "v1" :: rest ->
         let caller = Auth.authenticate t req in

@@ -3,8 +3,6 @@
     closed), handed to the app; the data directory locked while it runs;
     stores polled for pushes. *)
 
-(** A request's body at most (SPEC §10.4, Bounds). *)
-val max_body : int
 
 (** The app over a locked data directory: every store with its
     pre-receive hook running [hook_exe]. *)
@@ -12,6 +10,7 @@ val make_app :
   ?session_ttl:float ->
   ?secure_cookies:bool ->
   ?write_limits:Write_limits.t ->
+  ?sizes:Coalesce_core.Sizes.t ->
   < clock : [> float Eio.Time.clock_ty ] Eio.Time.clock ; process_mgr : [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Process.mgr ; .. > ->
   Datadir.t ->
   hook_exe:string ->
@@ -46,6 +45,7 @@ val run :
   ?secure_cookies:bool ->
   ?allowed_hosts:string list ->
   ?limits:Write_limits.config ->
+  ?sizes:Coalesce_core.Sizes.t ->
   < clock : [> float Eio.Time.clock_ty ] Eio.Time.clock
   ; net : [> [> `Generic ] Eio.Net.ty ] Eio.Net.t
   ; process_mgr : [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Process.mgr

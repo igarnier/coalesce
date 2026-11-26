@@ -60,6 +60,10 @@ end
     server older than it. *)
 val server_id : t -> (string option, error) result
 
+(** What one write may hold on the server (GET /api's ["sizes"],
+    vebfwbj9); the defaults from a server older than it. *)
+val server_sizes : t -> (Coalesce_core.Sizes.t, error) result
+
 val versions : t -> (string list, error) result
 val whoami : t -> (Principal.t, error) result
 

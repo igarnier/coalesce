@@ -36,7 +36,9 @@ val problems : snapshot -> string list
     the coalesce executable [exe]. Also sets [core.hooksPath] in the
     repository's own configuration, so that a [core.hooksPath] in the
     configuration of the user running git cannot disable the hook. *)
-val install_hook : Git.t -> exe:string -> branch:string -> unit
+(** [sizes] (default {!Sizes.default}): the server's, carried by the
+    hook's script, so that a push is checked with them (vebfwbj9). *)
+val install_hook : ?sizes:Sizes.t -> Git.t -> exe:string -> branch:string -> unit
 
 (** Ref updates [(old, new, ref)] read from a pre-receive hook's input. *)
 val parse_push_input : string -> (string * string * string) list
@@ -52,7 +54,7 @@ val parse_push_input : string -> (string * string * string) list
     [~quarantine:true] to see the pushed objects. *)
 (** [updates]: git's input to the hook, as given (old, new, ref): each id
     checked as one before any use. *)
-val check_push : Git.t -> branch:string -> (string * string * string) list -> string list
+val check_push : ?sizes:Sizes.t -> Git.t -> branch:string -> (string * string * string) list -> string list
 
 (** {1 Stores} *)
 
@@ -79,12 +81,14 @@ type principals = {
     only, never for a store the server serves. *)
 val anyone : principals
 
-val open_ : principals:principals -> Git.t -> branch:string -> t
+(** [sizes] (default {!Sizes.default}): what one write may hold. *)
+val open_ : ?sizes:Sizes.t -> principals:principals -> Git.t -> branch:string -> t
 
 (** Create a bare repository holding an empty project. With [hook_exe],
     install the pre-receive hook running that coalesce executable. *)
 val init :
   ?hook_exe:string ->
+  ?sizes:Sizes.t ->
   principals:principals ->
   [> [> `Generic ] Eio.Process.mgr_ty ] Eio.Resource.t ->
   git_dir:string ->

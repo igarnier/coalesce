@@ -2178,7 +2178,7 @@ let test_sandboxes () =
   pass ();
   pass ();
   let f = Option.value (problems_field ()) ~default:"" in
-  Alcotest.(check bool) "the field fits" true (String.length f <= Coalesce_core.Sizes.max_field_value);
+  Alcotest.(check bool) "the field fits" true (String.length f <= Coalesce_core.Sizes.(get default Field_value));
   Alcotest.(check bool) "the blocking one tracked" true (contains f "proxy-down");
   Alcotest.(check bool) "some, not all" true (first > 0 && first < 100);
   Alcotest.(check int) "nothing said twice" first (notes ());

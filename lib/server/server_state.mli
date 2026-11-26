@@ -22,6 +22,7 @@
     | timeout | Inbox_api only (the long poll) |
     | idempotency | App only (before routing) |
     | write_limits | Auth (a write to a project, by an agent), Tasks_api (tasks created, artifact bytes) |
+    | sizes | Http_server (the request's bound), App (GET /api); the stores have their own copy |
 
     The fields of one user only stay here because they are made with the
     rest at the server's start (from its options) and handed to that user
@@ -49,12 +50,14 @@ type t = {
   idempotency : Api_http.response Idempotency.t;  (** responses to writes by key (§9.2) *)
   leases : Lease.t;  (** agent hosts' leases on their principals (§9.2) *)
   write_limits : Write_limits.t;  (** what an agent principal may write, server-wide (drpj9vnv) *)
+  sizes : Sizes.t;  (** what one write may hold (vebfwbj9) *)
 }
 
 val create :
   ?session_ttl:float ->
   ?secure_cookies:bool ->
   ?write_limits:Write_limits.t ->
+  ?sizes:Sizes.t ->
   dd:Datadir.t ->
   registry:Registry.t ->
   init_store:(principals:Store.principals -> git_dir:string -> Project_file.t -> actor:Handle.t -> Store.t) ->

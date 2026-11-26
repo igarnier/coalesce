@@ -356,7 +356,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5, not implemented yet: until then, not at all). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
 | **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
-| **O12 artifact_put**(target, path, content) / **artifact_rm** | Size ≤ 10 MiB (§10.4, Bounds; a push too). | Creates, replaces or removes an artifact (§5.2). |
+| **O12 artifact_put**(target, path, content) / **artifact_rm** | Size within the server's artifact size, 10 MiB by default (§10.4, Bounds; a push too). | Creates, replaces or removes an artifact (§5.2). |
 
 An operation that changes nothing (e.g. assigning a task to its current owner)
 succeeds without creating a revision.
@@ -518,7 +518,7 @@ it left out, so that nothing unbounded crosses the wire to the host either;
 the tool says what is left out from those totals. Each section has its
 rule, and says what it leaves out, with how to read it (the program's own
 words, with numbers and a cursor):
-- the task's own description and acceptance, in full (64 KiB each at most);
+- the task's own description and acceptance, in full (the server's body size each at most, 64 KiB by default);
 - the enclosing tasks: the nearest 20 by title, the rest counted; their
   descriptions, nearest first while they fit in 64 KiB, the others "not
   shown";
@@ -527,8 +527,9 @@ words, with numbers and a cursor):
   with `list`);
 - the log: its latest 100 items within 192 KiB of text (one item always),
   and, kept whatever their age when older, the latest handoff, the latest
-  decision and the open question's entry (three entries more, 64 KiB each
-  at most: the log is 384 KiB at most); then "N earlier items not shown,
+  decision and the open question's entry (three entries more, of the
+  server's body size each at most: with the default 64 KiB, the log is
+  384 KiB at most); then "N earlier items not shown,
   of M: call context with before=<cursor>". The tool's `before` pages back
   (a read, for every kind of session);
 - the artifacts: the first 100 by name, the rest counted; text ones
@@ -537,7 +538,9 @@ words, with numbers and a cursor):
 The whole, as a sum: description and acceptance 128 KiB; enclosing tasks
 64 KiB of descriptions and 20 titles (200 characters each); 150 list lines
 of a title each; the log 384 KiB; the artifacts 64 KiB and 100 names (1024
-bytes each). Under 1 MiB. Without `bounded`, the route sends everything
+bytes each). Under 1 MiB: some 770 KiB with the default body size, some
+930 KiB at its upper bound (96 KiB, §10.4 Bounds), the bound chosen for
+that. Without `bounded`, the route sends everything
 (the web and the CLI's `task context`, for a person, through `Shown`).
 
 ---
@@ -694,7 +697,7 @@ on the store branch:
 - Pushes must be fast-forward.
 - A `pre-receive` hook installed by the server validates the new head and **rejects the push if any invariant I1–I10 fails**, listing the violations. Unparseable files fail validation too, the entries the push adds included (the server parses them). Entries are append-only: a push that modifies or deletes an entry file is rejected, unless the push deletes its task too, or the file is unreadable before the push (a repair, §7); an entry it adds, or puts in place of an unreadable one, is checked as any added entry (valid UTF-8, as through the API). A push that repairs one entry and touches a readable one is rejected whole. What has an operation of its own, with its roles checked there, a push may not change: a task's reviewers, verdicts and round, the agent host's `host.` fields, and the project's `max_artifacts` (a task created by a push has none of these). Nor the two ways the host's fields would go stale, which the API's operations drop them on (§9.2, 22he4gt9): a push that changes the owner of a task with `host.` fields is refused ("X: its owner changes through the API only while it has host.* fields (assign drops them)"), and so is one that takes a task with the export state out of done, itself or through its descendants ("X: done with its work exported (host.export): taken back to work through the API only (reopen drops the export)"). Nor may a push create a subtask of a task with reviewers: through the API it takes them. Nor may it move a task with reviewers into or out of review, or to done: the review is not bypassed by a push. The pusher is not authenticated by the hook: the commit's author is recorded as the actor of its events, so pushes are for those trusted with the repository. Warnings (W1–W4) do not reject a push.
 - **Pushable refs:** only `refs/heads/<branch>`. A push to any other ref (another branch, a tag) is rejected: the authoritative repository holds only the store branch, and nothing else would read it. Deleting the branch and non-fast-forward updates are rejected too. git applies a pre-receive verdict to the whole push, so one bad ref rejects every ref of it.
-- **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch>`. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores and follows the executable if it moves. It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
+- **The hook:** `hooks/pre-receive` in the bare repository, a short generated shell script, `exec <coalesce> admin pre-receive --branch <branch> --sizes <sizes>`, the server's sizes (§10.4, Bounds) carried by the script, so that a push is checked with the server's own. It passes git's ref updates (stdin) to that command, which validates each with the same code as the server. `<coalesce>` is the absolute path of the executable that runs the server (`coalesce serve`); embedders of the server library pass it explicitly. The server writes the hook when it creates a store and rewrites it whenever it opens one at startup. This upgrades older stores, follows the executable if it moves, and gives every store's hook the server's sizes at its start (every store is opened then). An older script, without `--sizes`, checks with the defaults: under a server with higher bounds, it refuses what the API takes, until the store is next opened (the server's restart). It also sets `core.hooksPath = hooks` in the repository's own config, so a `core.hooksPath` in the pushing user's global config cannot disable the hook. If the executable is missing, the hook fails and the push is rejected (fail closed).
 - **Quarantine:** while the hook runs, the pushed objects are only visible through the variables git sets for it (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`). The validation keeps these variables for the git commands it runs; everywhere else the server strips every `GIT_*` variable.
 - The server's own writes move the branch with `git update-ref` (§8.2), which runs no hook. They are validated before the commit is made.
 - Once a push is accepted, the server notices the new head, updates its index incrementally from the tree diff, and emits events (§6).
@@ -724,8 +727,10 @@ only way to un-cancel a task: until it exists, a cancelled task stays so.
 #### Versioning
 - Every endpoint lives under a version prefix: `/api/v1/…`. `GET /api` (no
   authentication) returns the versions the server supports and its own
-  version, and its identity: `{"versions": ["v1"], "server": "0.1.0",
-  "id": "…"}`. The identity (bcne8w4x) is random, made by `admin init` or on
+  version, its identity, and what one write may hold there: `{"versions":
+  ["v1"], "server": "0.1.0", "id": "…", "sizes": {"body": 65536, …}}`
+  (each size by its name, §10.4 Bounds; a server older than them gives
+  none, and a client then takes the defaults). The identity (bcne8w4x) is random, made by `admin init` or on
   the first start of an older data directory, kept in `registry.json`; its
   agent hosts label their sandboxes with it (§10.4, Sandboxes). A copy of a
   data directory has the same identity, so it is the same server to a
@@ -1274,7 +1279,7 @@ coalesce post TARGET [--kind note|decision|handoff|message|question] [--choice A
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
 coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3
-coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies] [--allowed-host NAME]...  # port 0 picks a free port
+coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies] [--allowed-host NAME]... [--max-<size> N]...  # port 0 picks a free port; sizes: §10.4, Bounds
 coalesce admin init --data DIR --handle H [--name N] [--password-file F|-]  # prints the first admin's token
 coalesce admin password --data DIR --handle H --password-file F|-  # server stopped; ends H's sessions
 coalesce admin new-identity --data DIR                    # server stopped; a copy of a data directory: a new identity (§9.2)
@@ -1726,24 +1731,39 @@ instruction to work on it; questions and answers go through the board
   | Review sessions started per round | host | 3 (failed prompts included), then given up with a note; answers: 3 per question | `Visits.max_starts` |
   | Writes through the tools, per session (the host's, and `coalesce mcp`'s) | board | 30 a minute, 50 tasks created an hour, 8 MiB of artifacts an hour (token buckets, refilled steadily), one budget per task, kept across its sessions' toolsets (an attach, a resume, a reopen) and reset only by a restart of the host (they are in memory); reads free; past one, refused, saying when to retry. An agent holding its token goes around them: the server's limit below holds for it | `Limits.max_writes_per_minute`, `Limits.max_subtasks_per_hour`, `Limits.max_artifact_bytes_per_hour` |
   | An agent principal's writes, server-wide | server | 120 writes a minute, 200 tasks created an hour, 32 MiB of artifacts an hour, per agent principal, all its projects together (drpj9vnv; server options `--agent-writes-per-minute`, `--agent-tasks-per-hour`, `--agent-artifact-bytes-per-hour`, printed at start). Token buckets in memory: a restart resets them, and no API lets an agent cause one. Charged where write access to a project is granted, so every write to a project counts once (its tasks, posts and questions, artifacts, settings), the host's marked writes included (the mark is a header its agent could send); tasks created and artifact bytes at their operations. Not charged, being bounded by their nature and destroying nothing: the host's lease (take, renew, release) and acknowledging notifications, so that an agent cannot make its host lose its lease; reads. People are not limited. Past one, `429 rate_limited` with `Retry-After` and `details.retry_after`; more than a limit in one write, `413` | `Write_limits.default`, `Auth.charge` |
-  | Artifact size | board | 10 MiB, for everyone, on a write and a push; 1 MiB through the tools | `Sizes.max_artifact`; `Tools.max_artifact` |
-  | Entry body, description, acceptance, a close reason (cancel, forced completion, reopen) | board | 64 KiB each, for everyone, on a write and a push (what changes: a task already over still takes other edits) | `Entry.max_body` (`Sizes.max_body`) |
+  | Artifact size | board | 10 MiB (`--max-artifact`, 1 to 64 MiB: a blob in the store's git, read whole into memory per request and per check), for everyone, on a write and a push; 1 MiB through the tools, within every setting | `Sizes.Artifact`; `Tools.max_artifact` |
+  | Entry body, description, acceptance, a close reason (cancel, forced completion, reopen) | board | 64 KiB each (`--max-body`, 1 KiB to 96 KiB, so that the agents' context bundle stays under 1 MiB, §5.3), for everyone, on a write and a push; 96 KiB for anything that makes an entry | `Sizes.Body`; `Entry.max_body` |
   | Title | board | 200 characters | `Task.max_title_length` |
   | A question's choices | board | 10, of at most 100 bytes each | `Entry.max_choices`, `Entry.max_choice_length` |
-  | A task's labels | board | 32, each at most 64 bytes (as above: what changes, by a write or a push) | `Sizes.max_labels`, `Sizes.max_label` |
-  | A task's fields | board | 64, keys at most 64 bytes, values at most 4 KiB | `Sizes.max_fields`, `Sizes.max_field_key`, `Sizes.max_field_value` |
-  | A task's links | board | 64, each at most 2 KiB | `Sizes.max_links`, `Sizes.max_link` |
-  | A task's dependencies | board | 256 | `Sizes.max_dependencies` |
+  | A task's labels | board | 32 (`--max-labels`, 4 to 256), each at most 64 bytes (`--max-label`, 16 to 256) | `Sizes.Labels`, `Sizes.Label` |
+  | A task's fields | board | 64 (`--max-fields`, 16 to 128: the host keeps up to 9 of its own), keys at most 64 bytes (`--max-field-key`, 32 to 256: the host's longest is 21), values at most 4 KiB (`--max-field-value`, 1 KiB to 16 KiB; the agent host reads the server's at each pass); the count times a value at most 1 MiB, since every field is in every task view | `Sizes.Fields`, `Sizes.Field_key`, `Sizes.Field_value` |
+  | A task's links | board | 64 (`--max-links`, 4 to 128), each at most 2 KiB (`--max-link`, 256 bytes to 8 KiB) | `Sizes.Links`, `Sizes.Link` |
+  | A task's dependencies | board | 256 (`--max-dependencies`, 4 to 4096: readiness is computed over them on every view) | `Sizes.Dependencies` |
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
   | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
   | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
-  | A request's body | server, before anything is parsed | 16 MiB (an artifact of 10 MiB, sent as raw bytes, with margin): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Http_server.max_body` |
+  | A request's body | server, before anything is parsed | 16 MiB (`--max-request`, at least the artifact's bound and 64 KiB more, at most 128 MiB: the body is read into memory whole, so up to that much per request in flight; an artifact is sent as raw bytes): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Sizes.Request` |
   | A lease's holder and host (kept in memory, shown with presence) | server | 256 bytes each | |
   | A task's entries (their number) | board | none; the API pages them (`limit`, `before`, §9.2); the web shows the latest 300 (§10.2) | `Task_page.shown_at_first` |
   | The agents' context bundle | server (`bounded=true`) | under 1 MiB, its sections bounded (§5.3): the log's latest 100 items within 192 KiB, and the kept handoff, decision and question (384 KiB in all); 20 enclosing titles, their descriptions within 64 KiB; 50 lines a list; inlined artifacts within 64 KiB, 100 named | `Tasks_api.Bundle` |
   | Watchers; mentions in a body | board | the project's members: a mention of anyone else notifies no one, and each member is notified once per entry |  |
+
+  **The board's sizes are the server's settings** (vebfwbj9), the
+  `--max-<name>` options of `coalesce serve` (`body`, `artifact`,
+  `request`, `labels`, `label`, `fields`, `field-key`, `field-value`,
+  `links`, `link`, `dependencies`), at their defaults when not given and
+  printed at start. Each has bounds, so that none can switch off what it
+  protects: a value out of them, or a request too small for the largest
+  artifact, is a usage error before the server starts. A write and a push
+  are checked against what they change: a size only for a value written
+  (new, or changed: an edit leaving an over-long description alone
+  passes); a count only when it goes up past the bound (a label removed
+  from a task that has too many passes). So a lowered bound leaves what
+  the store holds as it is. `GET /api` gives them; the push hook carries
+  them; no client checks before sending (the CLI, the web UI), but the
+  tools keep their own 1 MiB for an artifact, within every setting.
 
 #### Sandboxes
 

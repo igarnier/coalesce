@@ -22,7 +22,10 @@ type t = private {
           server, from the host's marked write *)
 }
 
-(** An entry's body, at most (hyvyfy85, SPEC §10.4 Bounds): 64 KiB. *)
+(** An entry's body, at most, for anything that makes one: 96 KiB, the
+    body size's upper bound ({!Sizes}); the server's own setting, 64 KiB
+    by default, is applied where it writes (hyvyfy85, vebfwbj9; SPEC §10.4
+    Bounds). *)
 val max_body : int
 
 (** A new entry: its body normalized ({!Text.normalize_body}), non-empty,

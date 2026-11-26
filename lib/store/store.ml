@@ -235,24 +235,25 @@ let advance git snap commit =
 
 (* The pre-receive hook only hands the ref updates over to
    [coalesce admin pre-receive], which calls [check_push]. *)
-let hook_script ~exe ~branch =
+let hook_script ~exe ~branch ~sizes =
   Printf.sprintf
     "#!/bin/sh\n\
      # Installed by coalesce (SPEC 8.4): rejects pushes that would break the\n\
-     # store's invariants. Generated: rewritten whenever the server opens this store.\n\
-     exec %s admin pre-receive --branch %s\n"
-    (Filename.quote exe) (Filename.quote branch)
+     # store's invariants. Generated: rewritten whenever the server opens this store,\n\
+     # with the server's sizes (vebfwbj9).\n\
+     exec %s admin pre-receive --branch %s --sizes %s\n"
+    (Filename.quote exe) (Filename.quote branch) (Filename.quote (Sizes.to_arg sizes))
 
 (** Install (or update) the pre-receive hook of a bare repository, running
     the coalesce executable [exe]. Also sets [core.hooksPath] in the
     repository's own configuration, so that a [core.hooksPath] in the
     configuration of the user running git cannot disable the hook. *)
-let install_hook (git : Git.t) ~exe ~branch =
+let install_hook ?(sizes = Sizes.default) (git : Git.t) ~exe ~branch =
   let exe = if Filename.is_relative exe then Filename.concat (Sys.getcwd ()) exe else exe in
   let hooks = Filename.concat (Git.git_dir git) "hooks" in
   (try Unix.mkdir hooks 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
   let path = Filename.concat hooks "pre-receive" in
-  let content = hook_script ~exe ~branch in
+  let content = hook_script ~exe ~branch ~sizes in
   let current = try Some (In_channel.with_open_bin path In_channel.input_all) with Sys_error _ -> None in
   if current <> Some content then begin
     (* Replaced atomically: a push may be running the old hook. *)
@@ -279,7 +280,7 @@ let parse_push_input s =
     update), and its new head must have no problems: no unparseable file and
     no broken invariant I1-I8. Within a pre-receive hook, [git] must be
     created with [~quarantine:true] to see the pushed objects. *)
-let check_push git ~branch updates =
+let check_push ?(sizes = Sizes.default) git ~branch updates =
   let branch_ref = Git.branch_ref branch in
   List.concat_map
     (fun (old_s, new_s, ref_name) ->
@@ -331,7 +332,7 @@ let check_push git ~branch updates =
                  write (SPEC §5.1): never by a push. *)
               | Ok e when e.Entry.via_host -> Some (path, "via_host is set by the server only: a push cannot set it")
               (* No more than a post may hold (hyvyfy85). *)
-              | Ok e when Result.is_error (Sizes.body e.body) -> Some (path, Result.get_error (Sizes.body e.body))
+              | Ok e when Result.is_error (Sizes.body sizes e.body) -> Some (path, Result.get_error (Sizes.body sizes e.body))
               (* The file's name is the entry's key in its log: named after
                  its time (log order and identity rest on it). *)
               | Ok e
@@ -442,7 +443,7 @@ let check_push git ~branch updates =
             Id.Map.fold
               (fun id (t : Task.t) acc ->
                 let b = Option.bind before (fun (b : snapshot) -> State.find b.state id) in
-                List.map (fun m -> Printf.sprintf "%s: %s" (Id.to_string id) m) (Sizes.task_changes ~before:b t) @ acc)
+                List.map (fun m -> Printf.sprintf "%s: %s" (Id.to_string id) m) (Sizes.task_changes sizes ~before:b t) @ acc)
               (State.tasks snap.state) []
           in
           let artifacts =
@@ -461,7 +462,7 @@ let check_push git ~branch updates =
             in
             List.filter_map
               (fun ((path, _), content) ->
-                match Sizes.artifact content with Error m -> Some (Printf.sprintf "%s: %s" path m) | Ok () -> None)
+                match Sizes.artifact sizes content with Error m -> Some (Printf.sprintf "%s: %s" path m) | Ok () -> None)
               (List.combine changed (Git.cat_blobs git (List.map snd changed)))
           in
           tasks @ artifacts
@@ -574,6 +575,7 @@ type t = {
   rs : Random.State.t;
   mutable snap : snapshot;
   principals : principals;
+  sizes : Sizes.t;  (** what one write may hold, the server's (vebfwbj9) *)
   mutable carried : revision list;
       (** revisions pulled by a write that then failed: returned by the next
           write or sync, so that their events are not lost (84jyqfmf §3.4) *)
@@ -587,7 +589,7 @@ let git t = t.git
 
 let now () = Timestamp.of_unix_seconds (Unix.time ())
 
-let open_ ~principals git ~branch =
+let open_ ?(sizes = Sizes.default) ~principals git ~branch =
   match Git.rev_parse git (Git.branch_ref branch) with
   | None -> raise (Invalid_store (Printf.sprintf "branch %s does not exist" branch))
   | Some head -> (
@@ -595,14 +597,14 @@ let open_ ~principals git ~branch =
       | Ok snap ->
           (* Opened: the entries the store cannot read, said (xqx4jqjp). *)
           let snap = rechecked { snap with parse_errors = snap.parse_errors @ entry_errors git head } in
-          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; principals; carried = [] }
+          { git; branch; mutex = Eio.Mutex.create (); rs = Random.State.make_self_init (); snap; principals; sizes; carried = [] }
       | Error e -> raise (Invalid_store e))
 
 (** Create a bare repository holding an empty project. With [hook_exe],
     install the pre-receive hook running that coalesce executable. *)
-let init ?hook_exe ~principals mgr ~git_dir ~branch (project : Project_file.t) ~actor =
+let init ?hook_exe ?(sizes = Sizes.default) ~principals mgr ~git_dir ~branch (project : Project_file.t) ~actor =
   let git = Git.init_bare mgr ~git_dir ~branch in
-  Option.iter (fun exe -> install_hook git ~exe ~branch) hook_exe;
+  Option.iter (fun exe -> install_hook ~sizes git ~exe ~branch) hook_exe;
   let date = Timestamp.to_string (now ()) in
   let tree = Git.write_tree git ~base:None [ (Layout.project_file, Some (Project_file.print project)) ] in
   let commit =
@@ -616,7 +618,7 @@ let init ?hook_exe ~principals mgr ~git_dir ~branch (project : Project_file.t) ~
   (match Git.update_ref git ~ref_:(Git.branch_ref branch) ~old:None ~new_:commit with
   | Ok () -> ()
   | Error `Conflict -> raise (Invalid_store "branch already exists"));
-  open_ ~principals git ~branch
+  open_ ~sizes ~principals git ~branch
 
 (* ---------- Events ---------- *)
 
@@ -825,7 +827,14 @@ let answerers_of t = t.principals.answerers
     §3.3), with the effect a message has on the task's open question. *)
 let apply t ~(ctx : Op.ctx) ?if_match ?say op =
   (* The message, built once and checked as a posted entry is. *)
-  let said_entry = Option.map (Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message) say in
+  let said_entry =
+    Option.map
+      (fun say ->
+        match Entry.make ~author:ctx.actor ~at:ctx.now ~kind:Entry.Message say with
+        | Ok e when Result.is_error (Sizes.body t.sizes e.body) -> Error (Result.get_error (Sizes.body t.sizes e.body))
+        | r -> r)
+      say
+  in
   let prepare (snap : snapshot) =
     let subject = Op.subject op in
     (* A request's If-Match is any string: compared, never used as an oid. *)
@@ -834,7 +843,11 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
     | Some expected when Some expected <> etag ->
         Error (Precondition_failed { task = subject; expected; actual = etag })
     | _ when (match said_entry with Some (Error _) -> true | _ -> false) ->
-        Error (Bad_request "the verdict's message is not a valid entry (empty, or not valid UTF-8)")
+        Error
+          (Bad_request
+             (match said_entry with
+             | Some (Error e) -> "the verdict's message is not a valid entry: " ^ e
+             | _ -> "the verdict's message is not a valid entry"))
     | _ -> (
         match Op.apply ctx snap.state op with
         | Error e -> Error (Op_error e)
@@ -843,7 +856,7 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
         (* What changes must fit (hyvyfy85): checked against what was. *)
         match
           List.concat_map
-            (fun id -> Sizes.task_changes ~before:(State.find snap.state id) (State.get state id))
+            (fun id -> Sizes.task_changes t.sizes ~before:(State.find snap.state id) (State.get state id))
             (Id.Set.elements change.upserted)
         with
         | _ :: _ as too_large -> Error (Bad_request (String.concat "; " too_large))
@@ -923,6 +936,8 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
          inside the task's timeline: 84jyqfmf §3.2), choices well-formed. *)
       match Entry.make ~author:actor ~at:now ~kind ~choices ~resolves ~via_host body with
       | Error e -> Error (Bad_request e)
+      (* The server's bound (vebfwbj9); Entry.make keeps only a ceiling. *)
+      | Ok entry when Result.is_error (Sizes.body t.sizes entry.body) -> Error (Bad_request (Result.get_error (Sizes.body t.sizes entry.body)))
       | Ok entry ->
       (* Its file, and so its key in the log, chosen first: a question it
          opens is known by it. *)
@@ -1065,7 +1080,7 @@ let write_artifact ?(kind = Op.Human) t ~actor target path content =
       | Some _, None when (not exists) && List.length existing >= Project_file.max_artifacts snap.project ->
           Error (Too_many_artifacts (Project_file.max_artifacts snap.project))
       (* At most 10 MiB (hyvyfy85). *)
-      | Some c, _ when Result.is_error (Sizes.artifact c) -> Error (Bad_request (Result.get_error (Sizes.artifact c)))
+      | Some c, _ when Result.is_error (Sizes.artifact t.sizes c) -> Error (Bad_request (Result.get_error (Sizes.artifact t.sizes c)))
       | _ ->
           let op = if content = None then "artifact_rm" else "artifact_put" in
           let summary = Printf.sprintf "%s: %s %s" op (target_name target) (Shown.to_string (Shown.inline path)) in
