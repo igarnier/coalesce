@@ -32,16 +32,12 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   push : Push_expected.t;  (** whose rounds a host will push (the reconciler refreshes it) *)
-  earlier : earlier ref;
+  earlier : unit -> earlier;  (** known once the workstreams' context exists (as [agents]) *)
 }
 
 type t
 
 val create : ctx -> t
-
-(** Set what tells of a task's earlier work (once the workstreams'
-    context exists). *)
-val set_earlier : t -> earlier -> unit
 
 (** Feedback for the task's agent (review feedback, a failed push, a
     merge conflict, a moved head): to its live session at once; otherwise

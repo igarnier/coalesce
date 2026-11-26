@@ -2392,10 +2392,18 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   believed only when its pull request's branch is `coalesce/<task>` and
   its head is the earlier head (`host.export`'s rule for a short one) or
   contains it in the mirror; otherwise the case is unknown, never merged.
-  A head not a commit's hex name, or not in the mirror, is unknown too.
+  A head not in the mirror is unknown too.
   The field `host.earlier_work` keeps the head told, set once the prompt
   is queued, so that it is told once a round. The next pull request's
   body names that earlier work, with its pull request only when believed.
+  A last link whose head is no commit's hex name is no earlier work:
+  nothing is told nor marked, and its text never reaches the agent. The
+  mirror is as of its last fetch (an attach's seeding, an export, the base
+  branch's following of a live sandbox, every `follow` seconds): a branch
+  deleted since is still seen, so nothing is told at that resume, and it
+  is at the next start. Only a host with sandboxes tells this: a local
+  host's work stays in worktrees of its principal's repository, committed
+  and linked, never pushed, so no branch of it goes from a forge.
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
   at the pull request (field `host.pr`) of each of its principal's tasks
   `in_review` or `in_progress`: its reviews (with their line

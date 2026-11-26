@@ -8,30 +8,43 @@ module F = Coalesce_forge.Forge
 
 type case = Merged of F.change option | Kept of F.change | Unknown
 
+(* A head as the export writes it: a commit's hex name, nothing else. A
+   link is the task's, which whoever may edit the task can write: text
+   that is no commit's name is not earlier work, and never reaches the
+   agent's prompt nor the marker (coalesce-4c). *)
+module Head : sig
+  type t = private string
+
+  val of_link : string -> t option
+end = struct
+  type t = string
+
+  let of_link s = if Code.commit_name s then Some s else None
+end
+
 (* The head of the task's earlier work: its last link to its own branch
    (coalesce/<task>@<head>), which the export adds. *)
 let earlier_head (v : Task_view.t) branch =
   let prefix = branch ^ "@" in
-  List.fold_left
-    (fun acc (l : Task.link) ->
-      if l.rel = Task.Commit && String.starts_with ~prefix l.target then
-        Some (String.sub l.target (String.length prefix) (String.length l.target - String.length prefix))
-      else acc)
-    None v.task.links
-
-(* The number of a pull request's page (…/pull/<n>). *)
-let pr_number url =
-  match List.rev (String.split_on_char '/' url) with n :: "pull" :: _ -> int_of_string_opt n | _ -> None
+  Option.bind
+    (List.fold_left
+       (fun acc (l : Task.link) ->
+         if l.rel = Task.Commit && String.starts_with ~prefix l.target then
+           Some (String.sub l.target (String.length prefix) (String.length l.target - String.length prefix))
+         else acc)
+       None v.task.links)
+    Head.of_link
 
 (* Its pull request, believed only if it is about this work (coalesce-4c):
    a link is the task's, which its agent may edit, so the forge's answer
    must name the task's branch and a head that is the earlier work's (by
    Export.is_tip's rule) or contains it (the mirror's ancestry). *)
-let believed c ~branch ~head (ch : F.change) =
+let believed c ~branch ~(head : Head.t) (ch : F.change) =
+  let head = (head :> string) in
   ch.branch = branch && (Host_fields.Export.is_tip head ~tip:ch.head || Code.contains c ~ancestor:head ~descendant:ch.head)
 
-let case (ws : Workstream.t) c (v : Task_view.t) ~branch ~head =
-  if not (Code.has_commit c head) then Unknown
+let case (ws : Workstream.t) c (v : Task_view.t) ~branch ~(head : Head.t) =
+  if not (Code.has_commit c (head :> string)) then Unknown
   else
     let from_forge =
       match ws.forge with
@@ -40,14 +53,21 @@ let case (ws : Workstream.t) c (v : Task_view.t) ~branch ~head =
           match make ~url:(Code.url c) with
           | Error _ -> None
           | Ok f -> (
-              let prs = List.filter_map (fun (l : Task.link) -> if l.rel = Task.Pr then pr_number l.target else None) v.task.links in
+              let prs = List.filter_map (fun (l : Task.link) -> if l.rel = Task.Pr then f.change_number l.target else None) v.task.links in
               match List.rev prs with
               | [] -> None
               | n :: _ -> (
                   match f.get_change n with
                   | Ok ch when believed c ~branch ~head ch -> (
                       match ch.state with F.Merged -> Some (Merged (Some ch)) | F.Closed -> Some (Kept ch) | F.Open -> Some Unknown)
-                  | _ -> None)))
+                  | Ok ch ->
+                      ws.log (Printf.sprintf "%s: earlier work: pull request #%d not believed (branch %s, head %s)" (Id.to_string v.task.id) n ch.branch ch.head);
+                      None
+                  | Error e ->
+                      (* Said, so that "unknown" in a transcript can be
+                         traced to the forge having been away. *)
+                      ws.log (Printf.sprintf "%s: earlier work: pull request #%d: %s" (Id.to_string v.task.id) n (F.error_to_string e));
+                      None)))
     in
     match from_forge with
     | Some k -> k
@@ -55,9 +75,11 @@ let case (ws : Workstream.t) c (v : Task_view.t) ~branch ~head =
         (* No forge, or no answer it can be believed for: the mirror says
            merged when the base holds the earlier head (a merge commit);
            otherwise it cannot tell. *)
-        match Code.tip c with Ok tip when Code.contains c ~ancestor:head ~descendant:tip -> Merged None | _ -> Unknown)
+        match Code.tip c with Ok tip when Code.contains c ~ancestor:(head :> string) ~descendant:tip -> Merged None | _ -> Unknown)
 
-let message c ~branch ~head = function
+let message c ~branch ~(head : Head.t) case =
+  let head = (head :> string) in
+  match case with
   | Merged ch ->
       Printf.sprintf
         "Your earlier work on this task (up to %s)%s was merged into %s; its branch %s is gone from the repository. Start \
@@ -86,7 +108,7 @@ let check (ws : Workstream.t) (v : Task_view.t) =
     let branch = (tb :> string) in
     match earlier_head v branch with
     | None -> None
-    | Some head when Host_fields.Earlier_work.get v = Some head -> None
+    | Some head when Host_fields.Earlier_work.get v = Some (head :> string) -> None
     | Some head -> (
         match ws.code () with
         | None -> None
@@ -95,7 +117,7 @@ let check (ws : Workstream.t) (v : Task_view.t) =
             match Code.has_branch c tb with
             | Ok false ->
                 let k = case ws c v ~branch ~head in
-                Some (head, Shown.literal (message c ~branch ~head k))
+                Some ((head :> string), Shown.literal (message c ~branch ~head k))
             | Ok true | Error _ -> None))
 
 (* For the body of the pull request that follows: the earlier work the
@@ -103,11 +125,12 @@ let check (ws : Workstream.t) (v : Task_view.t) =
    the forge's answer is believed (case's rule), so a reviewer sees what
    was already reviewed. *)
 let in_body (ws : Workstream.t) c (v : Task_view.t) =
-  match Host_fields.Earlier_work.get v with
+  match Option.bind (Host_fields.Earlier_work.get v) Head.of_link with
   | None -> None
-  | Some head -> (
+  | Some h -> (
+      let head = (h :> string) in
       let branch = (Code.Task_branch.of_task v.task.id :> string) in
-      match case ws c v ~branch ~head with
+      match case ws c v ~branch ~head:h with
       | Merged (Some ch) ->
           Some (Printf.sprintf "This follows earlier work on the task, up to %s, merged as #%d (%s): only what came after is new." head ch.number ch.url)
       | Merged None -> Some (Printf.sprintf "This follows earlier work on the task, up to %s, already merged into %s: only what came after is new." head (Code.branch c))

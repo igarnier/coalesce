@@ -150,7 +150,12 @@ let events () =
   let before = fake.not_modified in
   ignore (ok (forge.events ch));
   Alcotest.(check int) "unchanged: three 304s" (before + 3) fake.not_modified;
-  Alcotest.(check string) "by number" "Roof" (ok (forge.get_change ch.number)).title
+  Alcotest.(check string) "by number" "Roof" (ok (forge.get_change ch.number)).title;
+  (* A change's number from its page (76bc52rg): its own, of this
+     repository only. *)
+  Alcotest.(check (option int)) "its page's number" (Some ch.number) (forge.change_number ch.url);
+  Alcotest.(check (option int)) "another repository's" None (forge.change_number "https://github.com/someone/else/pull/1");
+  Alcotest.(check (option int)) "not a pull request's page" None (forge.change_number (ch.url ^ "/files"))
 
 let errors () =
   (with_client ~token:"wrong" @@ fun _ forge ->

@@ -41,6 +41,7 @@ type t = {
   whoami : unit -> (string, error) result;  (** the token's account *)
   find_change : branch:string -> (change option, error) result;  (** the open change of [branch], if any *)
   get_change : int -> (change, error) result;  (** by number, whatever its state *)
+  change_number : string -> int option;  (** a change's number, from its page's URL ([url]), if it is one of this repository's *)
   events : change -> (event list, error) result;
       (** everything said on it so far, oldest first: reviews (with their
           line comments) and comments *)

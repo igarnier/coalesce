@@ -64,6 +64,10 @@ val tip : ?branch:Task_branch.t -> t -> (string, string) result
     listed and that one is not among them; [Error] when git cannot tell. *)
 val has_branch : t -> Task_branch.t -> (bool, string) result
 
+(** Whether [s] is a commit's hex name: lowercase hex, 7 to 64
+    characters (what the export writes in a task's link). *)
+val commit_name : string -> bool
+
 (** Whether the mirror has the commit [sha] (hex, 7 to 64 characters:
     anything else is no). *)
 val has_commit : t -> string -> bool

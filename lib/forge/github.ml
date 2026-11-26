@@ -244,6 +244,15 @@ let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Co
     | Error (Conflict m) when String.starts_with ~prefix:"Reference does not exist" m -> Ok ()
     | Error e -> Error e
   in
+  (* A pull request's page: https://github.com/<owner>/<repo>/pull/<n>,
+     of this repository only. *)
+  let change_number url =
+    match String.split_on_char '/' url with
+    | [ "https:"; ""; "github.com"; o; r; "pull"; n ]
+      when String.equal (String.lowercase_ascii (o ^ "/" ^ r)) (String.lowercase_ascii repository) -> (
+        match int_of_string_opt n with Some k when k > 0 -> Some k | _ -> None)
+    | _ -> None
+  in
   let get_change n =
     let* j = call c `GET (Printf.sprintf "%s/%d" pulls n) in
     change_of_json j
@@ -327,6 +336,7 @@ let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Co
     comment;
     find_change;
     get_change;
+    change_number;
     events;
     open_change;
     update_change;

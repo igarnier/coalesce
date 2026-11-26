@@ -9,7 +9,18 @@
     task's and its head is, or contains, the earlier head (a link is the
     task's, which its agent may edit); without a forge, or without such an
     answer, the mirror says merged when the base holds the earlier head,
-    and otherwise the host says it cannot tell. *)
+    and otherwise the host says it cannot tell.
+
+    A last link whose head is no commit's hex name (as the export writes
+    it) is no earlier work: a link is the task's, which whoever may edit
+    the task can write, and its text never reaches the agent.
+
+    The mirror is as of its last fetch, which prunes: an attach's seeding,
+    an export, and the base branch's following ([follow] seconds) of a
+    live link. At a resume on a live link, a branch deleted since that
+    last fetch is still seen there: nothing is told then, and it is at the
+    next start. That errs on the silent side, and a fetch at every resume
+    of a task with a pushed branch would cost more than it buys. *)
 
 open Coalesce_api
 open V1
@@ -18,9 +29,6 @@ open V1
     the base holding the head), closed without being merged, or neither is
     known. *)
 type case = Merged of Coalesce_forge.Forge.change option | Kept of Coalesce_forge.Forge.change | Unknown
-
-(** Its pull request's number, from its page's URL ([…/pull/<n>]). *)
-val pr_number : string -> int option
 
 (** The earlier head and what to tell the agent, if there is something to
     tell and it has not been told of that head ({!mark}). *)
