@@ -24,6 +24,38 @@ let task_response snap id =
   let v = view snap id in
   json ~headers:[ ("etag", "\"" ^ v.etag ^ "\"") ] (Task_view.to_json v)
 
+(* A request's texts at the edge (7qc1qcd7), by the predicate I1 uses
+   (Text.is_blank): an optional one blank is absent (a tool's caller, an
+   agent, fills an optional parameter with "" as a matter of course); a
+   required one blank or missing is the request's shape, 400 naming it. *)
+let optional_text key j = match J.opt_field key J.get_string j with Some s when Text.is_blank s -> None | o -> o
+
+let required_text key j =
+  match J.opt_field key J.get_string j with
+  | Some s when not (Text.is_blank s) -> s
+  | _ -> fail (Api_error.bad_request ~field:key (key ^ ": required, and not blank"))
+
+(* A result that breaks I1's field rules only on fields the request
+   supplied is the request's fault: 400 naming the field (its reason the
+   invariant's), not 422. A field it did not touch (a stored task already
+   malformed) leaves the answer as it was. *)
+let request_fault ~task ~supplied = function
+  | Error (Store.Op_error (Op.Invariant (_ :: _ as vs)))
+    when List.for_all (function Invariants.Malformed m -> Id.equal m.task task && supplied m.field | _ -> false) vs -> (
+      match vs with
+      | Invariants.Malformed m :: _ -> Some (Api_error.bad_request ~field:m.field (m.field ^ ": " ^ m.reason))
+      | _ -> None)
+  | _ -> None
+
+let patch_supplies (p : Op.patch) = function
+  | "title" -> p.title <> None
+  | "description" -> p.description <> None
+  | "labels" -> p.labels <> None
+  | "links" -> p.links <> None
+  | "acceptance" -> p.acceptance <> None
+  | "fields" -> p.set_fields <> []
+  | _ -> false
+
 let write_response t project store subject result =
   match result with
   | Error e -> error_response (store_error e)
@@ -299,10 +331,10 @@ let task_action t (req : request) caller project store id action =
         Op.Assign { task = id; owner; steal }
     | "claim", `POST -> Op.Claim { task = id; steal = body (bool "steal") }
     | "complete", `POST ->
-        let force, reason = body (fun j -> (bool "force" j, J.opt_field "reason" J.get_string j)) in
+        let force, reason = body (fun j -> (bool "force" j, optional_text "reason" j)) in
         Op.Complete { task = id; force; reason }
-    | "reopen", `POST -> Op.Reopen { task = id; reason = body (J.default "reason" J.get_string "") }
-    | "cancel", `POST -> Op.Cancel { task = id; reason = body (J.default "reason" J.get_string "") }
+    | "reopen", `POST -> Op.Reopen { task = id; reason = body (required_text "reason") }
+    | "cancel", `POST -> Op.Cancel { task = id; reason = body (required_text "reason") }
     | "review", `POST ->
         let verdict, said = body (fun j -> (J.req "verdict" J.get_string j, J.default "body" J.get_string "" j)) in
         message := said;
@@ -462,7 +494,9 @@ let handle t (req : request) caller pid rest =
         | Some _ -> fail (Api_error.forbidden "a project admin, to choose a task's reviewers")
       in
       Auth.charge t caller ~tasks:1 ();
-      write_response t p store id (Store.apply store ~ctx:(ctx p) (Op.Create { id; task = c }))
+      let result = Store.apply store ~ctx:(ctx p) (Op.Create { id; task = c }) in
+      (match request_fault ~task:id ~supplied:(fun _ -> true) result with Some e -> fail e | None -> ());
+      write_response t p store id result
   | `GET, [ "tasks"; id ] ->
       let _, _, store = read () in
       let snap = Store.snapshot store in
@@ -473,8 +507,9 @@ let handle t (req : request) caller pid rest =
       let patch = decode_body req Request.patch_of_json in
       if patch.reviewers <> None && not (role = Role.Admin || (Caller.server_admin caller)) then
         fail (Api_error.forbidden "a project admin, to change a task's reviewers");
-      write_response t p store id
-        (Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Edit { task = id; patch }))
+      let result = Store.apply store ~ctx:(ctx p) ?if_match:(if_match req) (Op.Edit { task = id; patch }) in
+      (match request_fault ~task:id ~supplied:(patch_supplies patch) result with Some e -> fail e | None -> ());
+      write_response t p store id result
   | `DELETE, [ "tasks"; id ] ->
       let p, _, store = write () in
       let id = parse_id id in

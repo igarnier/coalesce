@@ -123,7 +123,9 @@ type error =
       (** an agent's write of the host's fields, without its host's mark *)
   | Steal_required of { task : Id.t; owner : Handle.t }
   | Not_ready of { task : Id.t; unsatisfied : (Id.t * State.Prereq.t) list }
-  | Precondition of { task : Id.t; reason : string }
+  | Precondition of { task : Id.t; reason : string; field : string option }
+      (** [field]: the request's field it is about, if one (a forced
+          completion's missing reason) *)
   | Invariant of Validate.violation list
 
 val pp_error : Format.formatter -> error -> unit

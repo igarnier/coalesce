@@ -121,6 +121,56 @@ let test_basics () =
   Alcotest.(check (list string)) "no problems" [] info.problems;
   expect_api 404 (C.project admin "nope")
 
+(* Blank texts in requests (7qc1qcd7), by I1's predicate: a required one
+   blank or missing is 400 naming it; an optional one blank is absent; a
+   field the request supplies that breaks I1 is 400 naming it, not 422; a
+   forced completion's missing reason is still a precondition (409), its
+   field named. *)
+let test_blank_texts () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let status = function Ok _ -> 200 | Error (C.Api (e : V1.Api_error.t)) -> e.status | Error _ -> -1 in
+  let a = create admin ~owner:bob "a" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  let b = create admin ~owner:bob "b" in
+  let dep = create admin "dep" in
+  let c = create admin ~owner:bob ~deps:[ dep ] "c" in
+  ignore (ok (C.claim bob_c "demo" c ~steal:false));
+  let got =
+    [
+      ("complete, reason empty", status (C.complete bob_c "demo" a ~force:false ~reason:"" ()));
+      ("complete forced, reason blank", status (C.complete bob_c "demo" c ~force:true ~reason:" \n " ()));
+      ("cancel, reason blank", status (C.cancel admin "demo" b ~reason:"  "));
+      ("post, body blank", status (C.post admin "demo" (Entry.Task b) Message " "));
+      ("create, title blank", status (C.create_task admin "demo" (Op.create ~title:" " ~description:"x" ())));
+      ("create, description blank", status (C.create_task admin "demo" (Op.create ~title:"x" ~description:"\n" ())));
+      ("edit, title blank", status (C.edit_task admin "demo" b { Op.empty_patch with title = Some "  " }));
+    ]
+  in
+  Alcotest.(check (list (pair string int))) "blank texts"
+    [
+      ("complete, reason empty", 200);
+      ("complete forced, reason blank", 409);
+      ("cancel, reason blank", 400);
+      ("post, body blank", 400);
+      ("create, title blank", 400);
+      ("create, description blank", 400);
+      ("edit, title blank", 400);
+    ]
+    got;
+  let field = function Error (C.Api (e : V1.Api_error.t)) -> List.assoc_opt "field" e.details | _ -> None in
+  Alcotest.(check (option string)) "the forced reason's field" (Some {|"reason"|})
+    (Option.map Yojson.Safe.to_string (field (C.complete bob_c "demo" c ~force:true ())));
+  Alcotest.(check (option string)) "the title's field" (Some {|"title"|})
+    (Option.map Yojson.Safe.to_string (field (C.edit_task admin "demo" b { Op.empty_patch with title = Some "a\nb" })));
+  Alcotest.(check int) "reopen without a reason" 400 (status (C.reopen admin "demo" b ~reason:""));
+  (* A stored field the request did not touch: not the request's fault. *)
+  let module T = Coalesce_server.Tasks_api in
+  let malformed field = Error (Coalesce_store.Store.Op_error (Op.Invariant [ Invariants.Malformed { task = b; field; reason = "must not be empty" } ])) in
+  Alcotest.(check bool) "a title sent: its fault" true (T.request_fault ~task:b ~supplied:(( = ) "title") (malformed "title") <> None);
+  Alcotest.(check bool) "a title stored, the description sent: not" true
+    (T.request_fault ~task:b ~supplied:(( = ) "description") (malformed "title") = None)
+
 (* A request's links (7qc1qcd7): a rel none of the six (other included)
    is refused, 400, nothing stored; other is one a request may send, so a
    task's links read back and sent again with one added still go through
@@ -2275,6 +2325,7 @@ let () =
           Alcotest.test_case "a sponsor manages its agent's tokens" `Quick test_sponsor_tokens;
           Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;
           Alcotest.test_case "a request's link rels" `Quick test_link_rels;
+          Alcotest.test_case "blank texts at the edge" `Quick test_blank_texts;
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "idempotency keys" `Quick test_idempotency;

@@ -129,7 +129,7 @@ type error =
       (** an agent's write of the host's fields, without its host's mark *)
   | Steal_required of { task : Id.t; owner : Handle.t }
   | Not_ready of { task : Id.t; unsatisfied : (Id.t * State.Prereq.t) list }
-  | Precondition of { task : Id.t; reason : string }
+  | Precondition of { task : Id.t; reason : string; field : string option }
   | Invariant of Validate.violation list
 
 let pp_error ppf e =
@@ -153,7 +153,7 @@ let pp_error ppf e =
            ~pp_sep:(fun ppf () -> Format.pp_print_string ppf ", ")
            (fun ppf (id, s) -> Format.fprintf ppf "%a (%s)" Id.pp id (State.Prereq.to_string s)))
         unsatisfied
-  | Precondition { task; reason } -> f "%a: %s" Id.pp task reason
+  | Precondition { task; reason; _ } -> f "%a: %s" Id.pp task reason
   | Invariant vs ->
       f "rejected, invariants would break: %a"
         (Format.pp_print_list
@@ -185,7 +185,7 @@ let del tx id =
   }
 
 let ( let* ) = Result.bind
-let precondition task reason = Error (Precondition { task; reason })
+let precondition ?field task reason = Error (Precondition { task; reason; field })
 
 let get st id = match State.find st id with Some t -> Ok t | None -> Error (Not_found id)
 
@@ -195,7 +195,7 @@ let check_members ctx hs =
   Handle.Set.fold (fun h acc -> let* () = acc in check_member ctx h) hs (Ok ())
 
 let check_reason task what = function
-  | r when Text.is_blank r -> precondition task (what ^ " requires a reason")
+  | r when Text.is_blank r -> precondition ~field:"reason" task (what ^ " requires a reason")
   | _ -> Ok ()
 
 let check_owner ctx (t : Task.t) =

@@ -64,7 +64,8 @@ let store_error (e : Store.error) =
                 unsatisfied );
           ]
         msg
-  | Op_error (Op.Precondition _) -> conflict "precondition" msg
+  | Op_error (Op.Precondition { field; _ }) ->
+      conflict "precondition" ?details:(Option.map (fun f -> [ ("field", J.string f) ]) field) msg
   | Op_error (Op.Invariant vs) ->
       Api_error.make 422 "invariant_violation" msg
         ~details:

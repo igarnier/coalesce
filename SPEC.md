@@ -789,17 +789,19 @@ only way to un-cancel a task: until it exists, a cancelled task stays so.
 
 #### Errors
 Errors are `{"error": {"code": …, "message": …, "details": {…}}}`. `code`
-is extensible.
+is extensible. A request's optional text that is blank (only spaces and
+line breaks, as I1 judges it) is taken as absent: an agent's tool call
+fills an optional parameter with `""` as a matter of course (7qc1qcd7).
 
 | HTTP | `code` | When | `details` |
 |---|---|---|---|
-| 400 | `bad_request` | Malformed request, invalid field, not a member (§1.3) | `field` |
+| 400 | `bad_request` | Malformed request, invalid field, not a member (§1.3); a text the request supplies that breaks I1's rules for its field (§3.6: a blank or multi-line title, a blank description, a link's target, …); a required text missing or blank (cancel's and reopen's `reason`) | `field` |
 | 401 | `unauthenticated` | Missing, unknown, expired or disabled token | |
 | 403 | `forbidden` | Role too low (§1.3); a session cookie without its page token, or with a wrong one; wrong current password (*Web sessions*) | `required_role`; `reason`: `page_token`, `current_password` |
 | 404 | `not_found` | Unknown project, task, entry target, artifact, principal | `what`: `task` (no such task in a project the caller can read), `project` (no such project, or not the caller's) |
-| 409 | `conflict` | Operation precondition failed (§4); a question open (§5.1) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`, `question_open`, `host_question`; `owner`, `unsatisfied: [{id, state}]`, `asker`, `agent` |
+| 409 | `conflict` | Operation precondition failed (§4); a question open (§5.1) | `reason`: `not_owner`, `steal_required`, `not_ready`, `already_exists`, `precondition`, `question_open`, `host_question`; `owner`, `unsatisfied: [{id, state}]`, `asker`, `agent`; `field` (a precondition about a field of the request: a forced completion past unsatisfied prerequisites without a reason) |
 | 412 | `precondition_failed` | `If-Match` does not match | `etag` (current) |
-| 422 | `invariant_violation` | The write would break an invariant (§3.6) | `violations: [{invariant, code, message}]` |
+| 422 | `invariant_violation` | The write would break an invariant (§3.6), other than a field the request supplied (that is a `400`): a cycle, a dangling reference, or a field already malformed in the stored task | `violations: [{invariant, code, message}]` |
 | 422 | `idempotency_key_reused` | The `Idempotency-Key` went with another request (*Conventions*) | |
 | 423 | `read_only` | The store has problems (§8.4) | `problems: [string]` |
 | 429 | `rate_limited` | Too many failed password checks (*Web sessions*); also a `Retry-After` header | `retry_after` (seconds) |

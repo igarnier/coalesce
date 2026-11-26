@@ -11,6 +11,13 @@ open V1
     member role (reviewers: its admins). *)
 val handle : Server_state.t -> Api_http.request -> Caller.t -> string -> string list -> Api_http.response
 
+(** A write's result as the request's fault (7qc1qcd7): it breaks I1's
+    field rules ([Invariants.Malformed]) on [task], and only on fields the
+    request [supplied]: a [400] naming the field. [None] otherwise (a
+    field the request did not touch keeps the answer it had). *)
+val request_fault :
+  task:Id.t -> supplied:(string -> bool) -> ('a, Coalesce_store.Store.error) result -> Api_error.t option
+
 (** A log route ([log/…], or [tasks/<id>/log/…]): the target's prefix and
     the rest. *)
 val split_log_route : string list -> (string list * string list) option
