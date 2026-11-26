@@ -2059,8 +2059,9 @@ in sandboxes*), and then this command is not needed.
     deleted at once; a control plane that does not announce its egress is
     learnt from it, and the command creates no more sandboxes until
     restarted.
-  - A running sandbox of ours, of any slot (a workstream's, a review's or
-    an answer's), whose record is found by the listing with an egress
+  - A sandbox of ours wanted running, of any slot (a workstream's, a
+    review's or an answer's), live or suspended (judged before it is
+    resumed, so never resumed then), whose record is found by the listing with an egress
     the host does not accept (made before the proxy, before a ceiling, or
     under other settings: d1pma4vc) is recreated by the agent host at
     once, on its volumes, with `require: allowlist`, whatever runs on it:
@@ -2073,8 +2074,10 @@ in sandboxes*), and then this command is not needed.
     recreate each pass. No recreate of any kind happens while nothing can
     be created (another refusal, or a refused image under
     `--allowed-image`), since the sandbox could not be made again: such a
-    sandbox is then only deleted (volumes kept), never used, and made
-    again from the current settings once the refusal lifts. A sandbox not
+    sandbox is then only deleted (volumes kept), never used, with one
+    note on its task (a turn in progress lost), and made again from the
+    current settings once the refusal lifts. A deletion that fails leaves
+    it as it is, tried again at the next pass. A sandbox not
     ours by its label is left alone. `coalesce agent sandboxes` does not
     act on it (recreating is the host's alone).
   - With `--allow-open-egress`, nothing is required.

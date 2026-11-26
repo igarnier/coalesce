@@ -161,6 +161,17 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
         | Some k when (Problem_kind.urgent k || p.idle t) && can_create -> Some (Recreate (t, o, Problem k))
         | Some _ -> None)
   in
+  (* A sandbox wanted running whose egress is not accepted (d1pma4vc):
+     never used, live or suspended (a resume would attach to it and start
+     a turn there), judged before its problems. *)
+  let egress_refused t o =
+    match problems with
+    | Some p when not (p.egress_ok (Owned.record o)) ->
+        if not can_create then Some (Refuse_egress (t, o, Nothing_created))
+        else if p.egress_allowed o then Some (Recreate (t, o, Egress_not_accepted))
+        else Some (Refuse_egress (t, o, Again))
+    | _ -> None
+  in
   let for_records =
     List.filter_map
       (function
@@ -188,20 +199,18 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
                       (* Suspended by control and paused: its own; resumed
                          when wanted, as any suspended one. *)
                       match (r.state, r.suspended, want t) with
-                      | Paused, Some _, Running -> Some (Resume (t, r))
+                      | Paused, Some _, Running -> (
+                          match egress_refused t o with Some a -> Some a | None -> Some (Resume (t, r)))
                       | _ -> None)
-                  (* Set aside on purpose: brought back when wanted again. *)
-                  | Running, Some _, (`Live | `Stopped) -> Some (Resume (t, r))
+                  (* Set aside on purpose: brought back when wanted again,
+                     if its egress is accepted. *)
+                  | Running, Some _, (`Live | `Stopped) -> (
+                      match egress_refused t o with Some a -> Some a | None -> Some (Resume (t, r)))
                   | Suspended, Some _, (`Live | `Stopped) -> None
                   | Running, None, `Live -> (
-                      match problems with
-                      (* Its egress, not accepted (d1pma4vc): before any
-                         problem, at once. *)
-                      | Some p when not (p.egress_ok r) ->
-                          if not can_create then Some (Refuse_egress (t, o, Nothing_created))
-                          else if p.egress_allowed o then Some (Recreate (t, o, Egress_not_accepted))
-                          else Some (Refuse_egress (t, o, Again))
-                      | _ -> live_problem t o)
+                      (* Its egress, not accepted: before any problem, at
+                         once. *)
+                      match egress_refused t o with Some a -> Some a | None -> live_problem t o)
                   (* Stopped by itself: a crash. *)
                   | Running, None, `Stopped -> if can_create then Some (Recreate (t, o, Stopped)) else None
                   | Suspended, None, (`Live | `Stopped) -> Some (Suspend (t, o))))))

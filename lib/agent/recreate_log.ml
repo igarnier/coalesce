@@ -9,7 +9,9 @@ type t = { file : string option; tbl : (string * string, entry) Hashtbl.t; log :
 type cause = Problem of K.recreatable | Egress_not_accepted
 
 (* The names in the file: a problem's kind, or "egress-not-accepted"
-   (d1pma4vc), which no problem kind is. *)
+   (d1pma4vc), which no problem kind is: abscind's are egress-refused,
+   egress-refused-more and egress-policy-*; one named so would share its
+   entry. *)
 let kind = function Problem k -> K.to_string (K.of_recreatable k) | Egress_not_accepted -> "egress-not-accepted"
 let day = 86400.
 

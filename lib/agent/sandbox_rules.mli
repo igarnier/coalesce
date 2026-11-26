@@ -131,8 +131,10 @@ val condition : Control_plane.record -> [ `Live | `Stopped | `Deleting | `Left_a
     Without it, problems are not acted on. Only a live sandbox, not
     suspended and wanted running, is recreated for one: a suspended one
     is resumed first, one no longer wanted removed.
-    Before its problems, a live sandbox wanted running whose egress is not
-    accepted ([egress_ok], d1pma4vc), of any slot (a visit's too): it is
+    Before its problems, a sandbox wanted running whose egress is not
+    accepted ([egress_ok], d1pma4vc), of any slot (a visit's too), live or
+    suspended (never resumed then: a resume would attach and start a turn
+    there; one adoptable by its key alone is resumed as before): it is
     recreated at once, whatever runs on it (the agent's process is
     killed, a turn in progress lost), outside [max_per_pass]; within the
     period after such a recreate ([egress_allowed] false), or when

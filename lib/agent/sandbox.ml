@@ -563,15 +563,29 @@ let execute t idx = function
          again from the current settings once that lifts. *)
       let r = Owned.record o in
       let why = refusal r.egress in
-      (match delete t.control o with
-      | Ok () -> t.log (Printf.sprintf "%s: its egress (%s) not accepted: deleted, volumes kept" r.id (Control_plane.Egress.to_string r.egress))
-      | Error e -> t.log (Printf.sprintf "%s: its egress not accepted; its deletion failed: %s" r.id e));
+      let deleted =
+        match delete t.control o with
+        | Ok () ->
+            t.log (Printf.sprintf "%s: its egress (%s) not accepted: deleted, volumes kept" r.id (Control_plane.Egress.to_string r.egress));
+            true
+        | Error e ->
+            (* Kept as it is: the next pass tries again (nothing can be
+               created then, so Nothing_created). *)
+            t.log (Printf.sprintf "%s: its egress not accepted; its deletion failed: %s" r.id e);
+            false
+      in
       match again with
       | Sandbox_rules.Again ->
           t.refused <- Some why;
           t.log why;
           Option.iter (fun v -> refuse t v why) (Id.Map.find_opt (said_on t idx slot) (Workstreams.views idx))
-      | Nothing_created -> ())
+      | Nothing_created ->
+          (* Said once: on the deletion, which happens once. *)
+          if deleted then
+            note t (said_on t idx slot)
+              (Printf.sprintf
+                 "**Sandbox deleted** (egress): its egress is `%s`, not an allow-list, which this host does not accept, and no sandbox can be created now (see the refusal on this task). Deleted with its volumes kept: a turn in progress is lost. It is made again, on its volumes, once the refusal lifts."
+                 (Control_plane.Egress.to_string r.egress)))
   | Persists (slot, o, k) -> (
       let r = Owned.record o in
       let sandbox = sandbox_name r in

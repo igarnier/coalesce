@@ -878,6 +878,22 @@ let test_plan_problems () =
   Alcotest.check actions "nothing can be created: deleted, not recreated" [ R.Refuse_egress (R.work a, own oa, R.Nothing_created) ]
     (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:false ~tasks:run_a (classify [ oa ]));
   Alcotest.check actions "without the rules: left" [] (R.plan ~can_create:true ~tasks:run_a (classify [ oa ]));
+  (* Suspended, wanted again: judged before the resume, never resumed. *)
+  let os = rec_ ~egress:"open" ~task:"aaaaaaa1" ~suspended:"stop" ~state:"exited" "sa" in
+  let op = rec_ ~egress:"open" ~task:"aaaaaaa1" ~suspended:"pause" ~state:"paused" "sa" in
+  List.iter
+    (fun (what, r) ->
+      Alcotest.check actions (what ^ ", open: recreated, not resumed") [ R.Recreate (R.work a, own r, R.Egress_not_accepted) ]
+        (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:true ~tasks:run_a (classify [ r ]));
+      Alcotest.check actions (what ^ ", open, within the period: refused") [ R.Refuse_egress (R.work a, own r, R.Again) ]
+        (R.plan ~problems:(rules ~egress_ok:opened ~egress_allowed:(fun _ -> false) ()) ~can_create:true ~tasks:run_a (classify [ r ]));
+      Alcotest.check actions (what ^ ", open, nothing can be created: deleted") [ R.Refuse_egress (R.work a, own r, R.Nothing_created) ]
+        (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:false ~tasks:run_a (classify [ r ]));
+      Alcotest.check actions (what ^ ", accepted: resumed") [ R.Resume (R.work a, r) ]
+        (R.plan ~problems:(rules ()) ~can_create:true ~tasks:run_a (classify [ r ]));
+      Alcotest.check actions (what ^ ", open, kept suspended: left") []
+        (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:true ~tasks:[ (R.work a, R.Suspended) ] (classify [ r ])))
+    [ ("stopped", os); ("paused", op) ];
   Alcotest.check actions "not ours: left (one of ours made beside it)" [ R.Create (R.work a) ]
     (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:true ~tasks:run_a (classify [ rec_ ~egress:"open" ~server:(Some "srv-b") ~task:"aaaaaaa1" "sa" ]));
   let ov = { (rec_ ~egress:"open" ~task:"aaaaaaa1" "sv") with CP.labels = (CP.label_review, "bob") :: (rec_ ~task:"aaaaaaa1" "sv").labels } in
@@ -2043,14 +2059,22 @@ let test_egress_recreate () =
       passes_settle ();
       Alcotest.(check (pair int int)) "accepted now: left" (1, 2) (deletes (), puts ());
       (* Not accepted again within the period: no second recreate. *)
+      (* Its deletion refused twice: kept as it is, tried again at later
+         passes (the fake refuses one deletion per entry). *)
+      let id = "abscind-demo-" ^ Id.to_string a in
+      fake.refuse_delete <- [ id; id ];
       set_egress ka "hosts";
       poke ();
-      eventually "deleted" (fun () -> deletes () = 2);
       eventually "refused" (fun () -> field admin a = Some "refused");
+      eventually "deleted at a later pass" (fun () ->
+          poke ();
+          deletes () = 2);
+      Alcotest.(check bool) "both refusals spent: tried three times" true (fake.refuse_delete = []);
       passes_settle ();
       Alcotest.(check (pair int int)) "nothing more created or deleted" (2, 2) (deletes (), puts ());
       Alcotest.(check int) "refused once" 1 (List.length (entries_with admin a ~sub:"**Sandbox refused:**"));
-      Alcotest.(check int) "recreated once" 1 (List.length (entries_with admin a ~sub:"**Sandbox recreated** (egress)")))
+      Alcotest.(check int) "recreated once" 1 (List.length (entries_with admin a ~sub:"**Sandbox recreated** (egress)"));
+      Alcotest.(check int) "its deletion said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox deleted** (egress)")))
 
 (* While nothing can be created (a refused image, d1pma4vc), no recreate:
    an open sandbox is deleted (volumes kept), never used and not made
@@ -2087,9 +2111,12 @@ let test_egress_while_refused () =
   Alcotest.(check (pair int int)) "a: deleted, not made again" (1, 1) (deletes a, puts a);
   Alcotest.(check (pair int int)) "b: its problem not recreated" (0, 1) (deletes b, puts b);
   Alcotest.(check int) "no recreate said" 0 (List.length (entries_with admin a ~sub:"**Sandbox recreated**"));
+  Alcotest.(check int) "the deletion said, the turn lost" 1
+    (List.length (entries_with admin a ~sub:"**Sandbox deleted** (egress): its egress is `open`"));
   pass refused_image;
   Alcotest.(check (pair int int)) "a: still nothing made" (1, 1) (deletes a, puts a);
   Alcotest.(check (option string)) "a refused, for its image" (Some "refused") (field admin a);
+  Alcotest.(check int) "the deletion said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox deleted** (egress)"));
   pass (settings ());
   Alcotest.(check int) "allowed again: a made" 2 (puts a);
   Alcotest.(check bool) "with an allow-list required" true
