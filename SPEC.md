@@ -1879,6 +1879,15 @@ in sandboxes*), and then this command is not needed.
     relation (`Workstreams`, built once per pass from that pass's views)
     answers it for the host's rules, its exporter, its collector, and the
     web's Agents page.
+  - **A root reassigned under a pinned task** (Ilias's choice): a
+    sandbox's key is its root's, with no principal in it, so the root's
+    new owner gets no sandbox for it while a task of the former owner's is
+    pinned there and not done and exported. Both sides say it once,
+    naming who: the new owner's host on the root ("held by <owner>'s task
+    <id>, worked there before it moved"); the former owner's on its task
+    and to its sponsor on the project log, as a problem of its own
+    (`root-reassigned:<root>` in `host.sandbox.problems`), said when it
+    appears and again when it ends (the task done, or the root back).
 - **Desired state** of a workstream's sandbox:
   - *running* while some member is workable: a ready leaf, `in_progress`
     included, not in review;

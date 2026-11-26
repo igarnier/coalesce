@@ -234,7 +234,7 @@ let refuse t (v : Task_view.t) why =
 (* [root]: the sandbox's task, when it is not [v]'s (a root known only by
    a pin, twfe5hap: done, deleted or another's): its key, spec and labels
    are the root's, its notes and fields go to [v], a member. *)
-let create t ?root (v : Task_view.t) =
+let create t ?root ?(holders = []) (v : Task_view.t) =
   let id = Option.value root ~default:v.task.id in
   let visit =
     if Id.Set.mem id t.reviews then Some (review_key, label_review)
@@ -282,6 +282,16 @@ let create t ?root (v : Task_view.t) =
       (* A sandbox of this key with another spec: ours from an earlier
          configuration, or someone else's. Left to a person. *)
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
+      (* Held by another principal's task pinned to it (twfe5hap, row 6):
+         said once, naming who, so that nobody looks in the wrong place. *)
+      if holders <> [] && not (Host_fields.Sandbox_state.is v (Some Conflict)) then
+        note t v.task.id
+          (Printf.sprintf
+             "**Sandbox held:** this task's sandbox is held by %s, worked there before %s moved, until %s done and exported. Its sandbox is made then."
+             (String.concat ", "
+                (List.map (fun (h : Task_view.t) -> Printf.sprintf "%s's task %s" (Handle.to_string h.task.owner) (Id.to_string h.task.id)) holders))
+             (if List.length holders = 1 then "it" else "they")
+             (if List.length holders = 1 then "it is" else "they are"));
       set_field t v (Some Conflict)
   | Ok (Egress_refused why) ->
       t.log (Format.asprintf "%a: no allow-list for its sandbox: %s" Id.pp v.task.id why);
@@ -322,9 +332,71 @@ let remove t ?(why = "removed") (o : Owned.t) =
 (* The sandbox of [task] made: on its own view, or, for a root known only
    by a pin (deleted: no view), on its first member's (twfe5hap, row 5b). *)
 let make t idx task =
-  match Id.Map.find_opt task (Workstreams.views idx) with
-  | Some v -> create t v
+  let views = Workstreams.views idx in
+  (* Other principals' tasks pinned to it: their sandbox under its key
+     (row 6), named if its creation meets it. *)
+  let holders =
+    Id.Map.fold
+      (fun _ (h : Task_view.t) acc ->
+        if (not (Handle.equal h.task.owner t.me)) && Host_fields.Workspace.get h = Some task then h :: acc else acc)
+      views []
+  in
+  match Id.Map.find_opt task views with
+  | Some v -> create t ~holders v
   | None -> ( match Workstreams.members idx task with m :: _ -> create t ~root:task m | [] -> ())
+
+(* The other side of row 6: a workstream of ours whose root has become
+   another principal's, held for our tasks pinned to it. Kept as a problem
+   of the host's own on each such task ([host.sandbox.problems], key
+   [root-reassigned:<root>]): raised while it lasts, cleared when it ends
+   (the task done, or the root back), each said once, across restarts, on
+   the task and to its sponsor on the project log. *)
+let held_prefix = "root-reassigned:"
+
+let say_held t idx =
+  let views = Workstreams.views idx in
+  let held =
+    List.concat_map
+      (fun (root, members) ->
+        match Id.Map.find_opt root views with
+        | Some (rv : Task_view.t) when not (Handle.equal rv.task.owner t.me) -> List.map (fun (m : Task_view.t) -> (m.task.id, (root, rv.task.owner))) members
+        | _ -> [])
+      (Workstreams.list idx)
+  in
+  Id.Map.iter
+    (fun id (v : Task_view.t) ->
+      if Handle.equal v.task.owner t.me then begin
+        let reported = Host_fields.Sandbox_problems.get v in
+        let ours, others = List.partition (fun k -> String.starts_with ~prefix:held_prefix k) reported in
+        let now = match List.assoc_opt id held with Some (root, _) -> [ held_prefix ^ Id.to_string root ] | None -> [] in
+        if ours <> now then begin
+          List.iter
+            (fun k ->
+              if not (List.mem k ours) then begin
+                let root, owner = List.assoc id held in
+                let text =
+                  Printf.sprintf
+                    "**Sandbox held:** this task's work is in the sandbox of %s (where it began, before it moved), now %s's task. Its new owner gets no sandbox for it until this task is done and exported."
+                    (Id.to_string root) (Handle.to_string owner)
+                in
+                post t (Entry.Task id) Entry.Note text;
+                post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text)
+              end)
+            now;
+          List.iter
+            (fun k ->
+              if not (List.mem k now) then begin
+                let text = Printf.sprintf "**Sandbox no longer held** (`%s`): its root's new owner may have its sandbox." k in
+                post t (Entry.Task id) Entry.Note text;
+                post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text)
+              end)
+            ours;
+          match edit_fields t id (Host_fields.Sandbox_problems.patch (others @ now)) with
+          | Ok _ -> ()
+          | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp id problems_field C.pp_error e)
+        end
+      end)
+    views
 
 let execute t idx =
   let views = Workstreams.views idx in
@@ -710,7 +782,8 @@ let acted actions =
        actions)
 
 (* After the actions: what the pass still says or clears. *)
-let after t views ~refused ~tasks ~acted records =
+let after t idx ~refused ~tasks ~acted records =
+  let views = Workstreams.views idx in
   (match refused with
   | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
       (* Workstreams that should run and have no sandbox. *)
@@ -750,9 +823,12 @@ let after t views ~refused ~tasks ~acted records =
     (fun id (v : Task_view.t) ->
       if
         (not (Host_fields.Sandbox_state.is v None))
-        && Option.value (List.assoc_opt id tasks) ~default:Absent = Absent
+        (* The sandbox the field speaks of: its root's (a member carries
+           it for a root known only by a pin, twfe5hap), not the task's. *)
+        && (let root = Workstreams.root_of idx id in
+            Option.value (List.assoc_opt root tasks) ~default:Absent = Absent
+            && not (List.exists (fun r -> task_of r = Some root) records))
         && Handle.equal v.task.owner t.me
-        && not (List.exists (fun r -> task_of r = Some id) records)
       then set_field t v None)
     views
 
@@ -792,7 +868,8 @@ let pass ?(dry_run = false) t =
       end
       else begin
         List.iter (execute t idx) actions;
-        after t views ~refused ~tasks:d.tasks ~acted records;
+        say_held t idx;
+        after t idx ~refused ~tasks:d.tasks ~acted records;
         (* Kept volumes, after the plan, on a fresh listing. *)
         collect ~mode:t.collect_mode t idx ~acted
       end

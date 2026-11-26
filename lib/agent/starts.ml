@@ -39,7 +39,13 @@ let create ctx = ctx
    computed again), written before the first prompt can be queued, so that
    no work is done before it is recorded. [false]: the write failed, and
    the start is not made (its notifications held, tried again). A task
-   pinned already, or a link of no sandbox (a local agent), needs none. *)
+   pinned already, or a link of no sandbox (a local agent), needs none.
+   "Has none" is read from the view: one too old to show a pin already
+   written is too old to show a later move too, so a second write names
+   the same root (views are snapshots of one revision). The retries are
+   the host's retry loop's: every 15 seconds, or when an agent becomes
+   reachable (Delivery.await_retry), for a held start and a resume asked
+   again alike. *)
 let pin (base : Host_ctx.t) (v : Task_view.t) ~root =
   match (root, Host_fields.Workspace.get v) with
   | None, _ | _, Some _ -> true
