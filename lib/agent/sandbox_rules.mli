@@ -73,7 +73,21 @@ val pp_slot : Format.formatter -> slot -> unit
 (** Why a sandbox is recreated (on its volumes): it stopped by itself (a
     crash) while it should run, or it carries a problem only a recreate
     fixes (w22czbnj). *)
-type why = Stopped | Problem of Problem_kind.recreatable
+type why =
+  | Stopped
+  | Problem of Problem_kind.recreatable
+  | Egress_not_accepted
+      (** its record's egress is not one the host accepts (not an
+          allow-list, without open egress accepted: d1pma4vc), as a
+          sandbox made before can be *)
+
+(** Why a sandbox whose egress is not accepted is not recreated:
+    [Again], within the period after its recreate for it (the host then
+    creates nothing more until restarted, as for a sandbox created so);
+    [Nothing_created], nothing can be created now (another refusal, a
+    refused image: no recreate while it holds, as it could not be made
+    again; made again, from the current settings, once it lifts). *)
+type refused = Again | Nothing_created
 
 type action =
   | Create of slot
@@ -81,6 +95,9 @@ type action =
   | Persists of slot * Owned.t * Problem_kind.recreatable
       (** recreated for that problem within the period, and it is there
           again: the sponsor is told (once a period), not recreated *)
+  | Refuse_egress of slot * Owned.t * refused
+      (** its egress not accepted, and not recreated: deleted (volumes
+          kept), never used *)
   | Suspend of slot * Owned.t
   | Resume of slot * record  (** suspended on purpose, wanted again (ours or adoptable) *)
   | Remove of Owned.t  (** not wanted, or of no task we know *)
@@ -113,8 +130,21 @@ val condition : Control_plane.record -> [ `Live | `Stopped | `Deleting | `Left_a
     The first recreatable problem of a record, urgent ones first, decides.
     Without it, problems are not acted on. Only a live sandbox, not
     suspended and wanted running, is recreated for one: a suspended one
-    is resumed first, one no longer wanted removed. *)
-type problems = { allowed : Owned.t -> Problem_kind.recreatable -> bool; idle : slot -> bool; max_per_pass : int }
+    is resumed first, one no longer wanted removed.
+    Before its problems, a live sandbox wanted running whose egress is not
+    accepted ([egress_ok], d1pma4vc), of any slot (a visit's too): it is
+    recreated at once, whatever runs on it (the agent's process is
+    killed, a turn in progress lost), outside [max_per_pass]; within the
+    period after such a recreate ([egress_allowed] false), or when
+    nothing can be created, it is {!Refuse_egress}d instead: no recreate,
+    of any kind, while nothing can be created. *)
+type problems = {
+  allowed : Owned.t -> Problem_kind.recreatable -> bool;
+  idle : slot -> bool;
+  max_per_pass : int;
+  egress_ok : record -> bool;  (** its egress accepted (an allow-list, or open egress accepted) *)
+  egress_allowed : Owned.t -> bool;  (** not recreated for its egress within the period *)
+}
 
 val plan :
   ?problems:problems ->

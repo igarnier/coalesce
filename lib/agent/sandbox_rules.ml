@@ -78,12 +78,15 @@ let slot_of r =
 let pp_slot ppf s =
   Format.fprintf ppf "%a%s" Id.pp s.task (match s.purpose with Work -> "" | Review -> " (review)" | Answer -> " (answer)")
 
-type why = Stopped | Problem of Problem_kind.recreatable
+type why = Stopped | Problem of Problem_kind.recreatable | Egress_not_accepted
+
+type refused = Again | Nothing_created
 
 type action =
   | Create of slot
   | Recreate of slot * Owned.t * why
   | Persists of slot * Owned.t * Problem_kind.recreatable
+  | Refuse_egress of slot * Owned.t * refused
   | Suspend of slot * Owned.t
   | Resume of slot * record  (** suspended on purpose, wanted again (ours or adoptable) *)
   | Remove of Owned.t  (** not wanted, or of no task we know *)
@@ -92,6 +95,11 @@ let pp_action ppf = function
   | Create t -> Format.fprintf ppf "create %a" pp_slot t
   | Recreate (t, o, Stopped) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" pp_slot t (State.to_string r.state) r.detail
   | Recreate (t, _, Problem k) -> Format.fprintf ppf "recreate %a (%s)" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
+  | Recreate (t, o, Egress_not_accepted) ->
+      Format.fprintf ppf "recreate %a (egress %s not accepted)" pp_slot t (Egress.to_string (Owned.record o).egress)
+  | Refuse_egress (t, o, why) ->
+      Format.fprintf ppf "delete %a (egress %s not accepted, %s)" pp_slot t (Egress.to_string (Owned.record o).egress)
+        (match why with Again -> "again" | Nothing_created -> "nothing can be created")
   | Persists (t, _, k) -> Format.fprintf ppf "tell %a's sponsor: %s again after a recreate" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
   | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" pp_slot t (Owned.record o).id
   | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" pp_slot t r.id
@@ -122,7 +130,13 @@ let condition r =
 (** The actions that make [records] (the actual sandboxes) match [tasks]
     (the desired state by task; missing tasks are [Absent]). Nothing is
     created unless [can_create]. A sandbox being deleted is left alone. *)
-type problems = { allowed : Owned.t -> Problem_kind.recreatable -> bool; idle : slot -> bool; max_per_pass : int }
+type problems = {
+  allowed : Owned.t -> Problem_kind.recreatable -> bool;
+  idle : slot -> bool;
+  max_per_pass : int;
+  egress_ok : record -> bool;
+  egress_allowed : Owned.t -> bool;
+}
 
 (* The record's problem only a recreate fixes, urgent ones first. *)
 let recreatable (r : record) =
@@ -179,7 +193,15 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
                   (* Set aside on purpose: brought back when wanted again. *)
                   | Running, Some _, (`Live | `Stopped) -> Some (Resume (t, r))
                   | Suspended, Some _, (`Live | `Stopped) -> None
-                  | Running, None, `Live -> live_problem t o
+                  | Running, None, `Live -> (
+                      match problems with
+                      (* Its egress, not accepted (d1pma4vc): before any
+                         problem, at once. *)
+                      | Some p when not (p.egress_ok r) ->
+                          if not can_create then Some (Refuse_egress (t, o, Nothing_created))
+                          else if p.egress_allowed o then Some (Recreate (t, o, Egress_not_accepted))
+                          else Some (Refuse_egress (t, o, Again))
+                      | _ -> live_problem t o)
                   (* Stopped by itself: a crash. *)
                   | Running, None, `Stopped -> if can_create then Some (Recreate (t, o, Stopped)) else None
                   | Suspended, None, (`Live | `Stopped) -> Some (Suspend (t, o))))))

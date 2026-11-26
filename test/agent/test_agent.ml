@@ -813,7 +813,9 @@ let test_plan_problems () =
   let i = Id.of_string_exn in
   let a = i "aaaaaaa1" and b = i "bbbbbbb2" and c = i "ccccccc3" in
   let with_ kinds r = { r with CP.problems = List.map (fun k -> { CP.pkey = k; pkind = K.of_string k; message = "" }) kinds } in
-  let rules ?(allowed = fun _ _ -> true) ?(idle = fun _ -> true) ?(max = 2) () = { R.allowed; idle; max_per_pass = max } in
+  let rules ?(allowed = fun _ _ -> true) ?(idle = fun _ -> true) ?(max = 2) ?(egress_ok = fun _ -> true) ?(egress_allowed = fun _ -> true) () =
+    { R.allowed; idle; max_per_pass = max; egress_ok; egress_allowed }
+  in
   let ra = with_ [ "proxy-token-lost" ] (rec_ ~task:"aaaaaaa1" "sa") in
   let run_a = [ (R.work a, R.Running) ] in
   Alcotest.check actions "a lost token: recreated" [ R.Recreate (R.work a, own ra, R.Problem K.Token_lost) ]
@@ -855,6 +857,36 @@ let test_plan_problems () =
   let review = { R.purpose = R.Review; task = a } in
   Alcotest.check actions "a review's sandbox: recreated" [ R.Recreate (review, own rv, R.Problem K.Policy_invalid) ]
     (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (review, R.Running) ] (classify [ rv ]));
+  (* Its egress not accepted (d1pma4vc): recreated at once, before its
+     problems, busy or not, outside the pass's bound, a visit's too;
+     within the period or when nothing can be created, refused; not ours,
+     or without the rules, left. *)
+  let opened = fun (r : CP.record) -> r.egress = CP.Egress.Allowlist in
+  let oa = rec_ ~egress:"open" ~task:"aaaaaaa1" "sa" and ob = rec_ ~egress:"hosts" ~task:"bbbbbbb2" "sb" in
+  let oc = with_ [ "proxy-token-lost" ] (rec_ ~egress:"open" ~task:"ccccccc3" "sc") in
+  let three = [ (R.work a, R.Running); (R.work b, R.Running); (R.work c, R.Running) ] in
+  Alcotest.check actions "egress not accepted: each recreated, busy, before its problem, all three"
+    [
+      R.Recreate (R.work a, own oa, R.Egress_not_accepted);
+      R.Recreate (R.work b, own ob, R.Egress_not_accepted);
+      R.Recreate (R.work c, own oc, R.Egress_not_accepted);
+    ]
+    (R.plan ~problems:(rules ~idle:(fun _ -> false) ~max:1 ~egress_ok:opened ()) ~can_create:true ~tasks:three (classify [ oa; ob; oc ]));
+  Alcotest.check actions "accepted: left" [] (R.plan ~problems:(rules ~egress_ok:(fun _ -> true) ()) ~can_create:true ~tasks:run_a (classify [ oa ]));
+  Alcotest.check actions "within the period: refused" [ R.Refuse_egress (R.work a, own oa, R.Again) ]
+    (R.plan ~problems:(rules ~egress_ok:opened ~egress_allowed:(fun _ -> false) ()) ~can_create:true ~tasks:run_a (classify [ oa ]));
+  Alcotest.check actions "nothing can be created: deleted, not recreated" [ R.Refuse_egress (R.work a, own oa, R.Nothing_created) ]
+    (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:false ~tasks:run_a (classify [ oa ]));
+  Alcotest.check actions "without the rules: left" [] (R.plan ~can_create:true ~tasks:run_a (classify [ oa ]));
+  Alcotest.check actions "not ours: left (one of ours made beside it)" [ R.Create (R.work a) ]
+    (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:true ~tasks:run_a (classify [ rec_ ~egress:"open" ~server:(Some "srv-b") ~task:"aaaaaaa1" "sa" ]));
+  let ov = { (rec_ ~egress:"open" ~task:"aaaaaaa1" "sv") with CP.labels = (CP.label_review, "bob") :: (rec_ ~task:"aaaaaaa1" "sv").labels } in
+  Alcotest.check actions "a review's sandbox: recreated" [ R.Recreate (review, own ov, R.Egress_not_accepted) ]
+    (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:true ~tasks:[ (review, R.Running) ] (classify [ ov ]));
+  let ow = { (rec_ ~egress:"open" ~task:"aaaaaaa1" "sw") with CP.labels = (CP.label_answer, "bob") :: (rec_ ~task:"aaaaaaa1" "sw").labels } in
+  let answer = { R.purpose = R.Answer; task = a } in
+  Alcotest.check actions "an answer's sandbox: recreated" [ R.Recreate (answer, own ow, R.Egress_not_accepted) ]
+    (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:true ~tasks:[ (answer, R.Running) ] (classify [ ow ]));
   (* The one classification, for the report too: each kind's handling. *)
   List.iter
     (fun (k, h) -> Alcotest.(check bool) ("handling " ^ k) true (K.handling (K.of_string k) = h))
@@ -1960,6 +1992,111 @@ let test_two_slots () =
   Alcotest.(check int) "each made once" 1 (List.length (List.filter (( = ) ("PUT " ^ k1)) fake.calls));
   Alcotest.(check bool) "neither removed" false (List.exists (fun c -> String.starts_with ~prefix:"DELETE" c) fake.calls)
 
+(* A sandbox of ours whose record's egress is not accepted (d1pma4vc: made
+   before, or under other settings), against the fake control: recreated
+   on its volumes at once, a turn running or not, with an allow-list
+   required, said on the task; open again within the period, deleted and
+   the task refused once, and nothing more created or deleted after. *)
+let test_egress_recreate () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module RL = Coalesce_agent.Recreate_log in
+  let recreates = RL.create ~file:(Some (RL.file_for ~state_file:(Filename.concat tmp "host-state.json"))) ~log:quiet in
+  (* One reconciler for the whole test, as a host runs it: what it
+     refuses lasts until it restarts. *)
+  let wake = Eio.Stream.create 1 in
+  let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
+  let set_egress key e =
+    fake.sandboxes <-
+      List.map
+        (fun (k, (sp, f)) -> if k <> key then (k, (sp, f)) else (k, (sp, List.filter (fun (n, _) -> n <> "egress") f @ [ ("egress", `String e) ])))
+        fake.sandboxes
+  in
+  let count p = List.length (List.filter p fake.calls) in
+  let a = create admin ~owner:bob "a" in
+  let ka = "demo/" ^ Id.to_string a in
+  let deletes () = count (( = ) ("DELETE abscind-demo-" ^ Id.to_string a ^ " keep")) in
+  let puts () = count (( = ) ("PUT " ^ ka)) in
+  let passes_settle () =
+    (* A few passes asked for, and done: nothing new after them. *)
+    for _ = 1 to 3 do
+      poke ();
+      Eio.Time.sleep (clock ()) 0.3
+    done
+  in
+  Eio.Fiber.first
+    (fun () ->
+      S.run ~recreates ~wake ~busy:(fun _ -> true) ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet)
+        ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config)
+    (fun () ->
+      eventually "made" (fun () -> puts () = 1);
+      set_egress ka "open";
+      poke ();
+      eventually "recreated on its volumes, a turn running" (fun () -> (deletes (), puts ()) = (1, 2));
+      Alcotest.(check int) "said on the task, the turn lost" 1
+        (List.length (entries_with admin a ~sub:"**Sandbox recreated** (egress): its egress is `open`"));
+      Alcotest.(check bool) "an allow-list required" true
+        (match List.assoc_opt ka fake.sandboxes with
+        | Some (spec, _) -> Yojson.Safe.Util.(member "egress" spec |> member "require") = `String "allowlist"
+        | None -> false);
+      passes_settle ();
+      Alcotest.(check (pair int int)) "accepted now: left" (1, 2) (deletes (), puts ());
+      (* Not accepted again within the period: no second recreate. *)
+      set_egress ka "hosts";
+      poke ();
+      eventually "deleted" (fun () -> deletes () = 2);
+      eventually "refused" (fun () -> field admin a = Some "refused");
+      passes_settle ();
+      Alcotest.(check (pair int int)) "nothing more created or deleted" (2, 2) (deletes (), puts ());
+      Alcotest.(check int) "refused once" 1 (List.length (entries_with admin a ~sub:"**Sandbox refused:**"));
+      Alcotest.(check int) "recreated once" 1 (List.length (entries_with admin a ~sub:"**Sandbox recreated** (egress)")))
+
+(* While nothing can be created (a refused image, d1pma4vc), no recreate:
+   an open sandbox is deleted (volumes kept), never used and not made
+   again; a lost token not acted on; once the image is allowed, made from
+   the current settings. *)
+let test_egress_while_refused () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module RL = Coalesce_agent.Recreate_log in
+  let recreates = RL.create ~file:(Some (RL.file_for ~state_file:(Filename.concat tmp "host-state.json"))) ~log:quiet in
+  let refused_image =
+    let module Ceil = Coalesce_agent.Ceiling in
+    let c = Result.get_ok (Ceil.make ~allowed_images:[ "imga" ] ()) in
+    fst (Ceil.of_profile c (Result.get_ok (V1.Profile.make ~name:"p" ~runtime:Sandbox ~agent:"mock" ~image:"imgb" ~permissions:`Ask ())))
+  in
+  let pass settings =
+    S.run ~recreates ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control { sandbox_config with settings }
+  in
+  let set key f' =
+    fake.sandboxes <- List.map (fun (k, (sp, f)) -> if k <> key then (k, (sp, f)) else (k, (sp, f' f))) fake.sandboxes
+  in
+  let count p = List.length (List.filter p fake.calls) in
+  let a = create admin ~owner:bob "a" and b = create admin ~owner:bob "b" in
+  let key t = "demo/" ^ Id.to_string t in
+  let deletes t = count (( = ) ("DELETE abscind-demo-" ^ Id.to_string t ^ " keep")) in
+  let puts t = count (( = ) ("PUT " ^ key t)) in
+  pass (settings ());
+  set (key a) (fun f -> List.filter (fun (n, _) -> n <> "egress") f @ [ ("egress", `String "open") ]);
+  set (key b) (fun f ->
+      List.filter (fun (n, _) -> n <> "problems") f
+      @ [ ("problems", `List [ `Assoc [ ("key", `String "proxy-token-lost"); ("kind", `String "proxy-token-lost"); ("message", `String "lost") ] ]) ]);
+  pass refused_image;
+  Alcotest.(check (pair int int)) "a: deleted, not made again" (1, 1) (deletes a, puts a);
+  Alcotest.(check (pair int int)) "b: its problem not recreated" (0, 1) (deletes b, puts b);
+  Alcotest.(check int) "no recreate said" 0 (List.length (entries_with admin a ~sub:"**Sandbox recreated**"));
+  pass refused_image;
+  Alcotest.(check (pair int int)) "a: still nothing made" (1, 1) (deletes a, puts a);
+  Alcotest.(check (option string)) "a refused, for its image" (Some "refused") (field admin a);
+  pass (settings ());
+  Alcotest.(check int) "allowed again: a made" 2 (puts a);
+  Alcotest.(check bool) "with an allow-list required" true
+    (match List.assoc_opt (key a) fake.sandboxes with
+    | Some (spec, _) -> Yojson.Safe.Util.(member "egress" spec |> member "require") = `String "allowlist"
+    | None -> false)
+
 (* A sandbox's problem only a recreate fixes (w22czbnj), against the fake
    control: recreated on its volumes, said on the task, not to the
    sponsor; back within the period, not recreated again and the sponsor
@@ -2061,7 +2198,7 @@ let test_problem_recreate () =
   Out_channel.with_open_bin file (fun oc -> output_string oc "{ not json");
   let said = ref [] in
   let unreadable = RL.create ~file:(Some file) ~log:(fun m -> said := m :: !said) in
-  Alcotest.(check bool) "read as empty" true (RL.find unreadable ~sandbox:ka CP.Problem_kind.Token_lost = None);
+  Alcotest.(check bool) "read as empty" true (RL.find unreadable ~sandbox:ka (RL.Problem CP.Problem_kind.Token_lost) = None);
   Alcotest.(check int) "said once" 1 (List.length (List.filter (fun m -> contains m "the recreates' file") !said))
 
 (* An existing workstream sandbox whose root holds unexported done work
@@ -6952,7 +7089,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "a local host's command" `Quick test_local_command;

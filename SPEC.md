@@ -1618,7 +1618,8 @@ instruction to work on it; questions and answers go through the board
   once for each distinct set (at start, then at each change of it).
   Sandboxes made before a ceiling or a change keep their image and
   allow-list until recreated (suspended and resumed, or removed;
-  ge9p8t1w). Without a profile, a flag past its own ceiling is a usage
+  ge9p8t1w); one whose egress is open is recreated at once (*Sandboxes*,
+  Egress). Without a profile, a flag past its own ceiling is a usage
   error (e.g. `--permissions allow --max-permissions ask`), and the
   default `auto` above `--max-permissions` is lowered and said.
 - **Permissions** (`--permissions auto|ask|allow|deny`, default `auto`): a
@@ -2058,6 +2059,24 @@ in sandboxes*), and then this command is not needed.
     deleted at once; a control plane that does not announce its egress is
     learnt from it, and the command creates no more sandboxes until
     restarted.
+  - A running sandbox of ours, of any slot (a workstream's, a review's or
+    an answer's), whose record is found by the listing with an egress
+    the host does not accept (made before the proxy, before a ceiling, or
+    under other settings: d1pma4vc) is recreated by the agent host at
+    once, on its volumes, with `require: allowlist`, whatever runs on it:
+    the agent's process is a new one and a turn in progress is lost, which
+    the note on the task says. It is logged with the recreates for
+    problems (*Problems*, kind `egress-not-accepted`), outside their bound
+    of two a pass. Found so again within the hour after that recreate, it
+    is deleted (volumes kept), its task gets `refused` and one note, and
+    the host creates no more sandboxes until restarted, as above: never a
+    recreate each pass. No recreate of any kind happens while nothing can
+    be created (another refusal, or a refused image under
+    `--allowed-image`), since the sandbox could not be made again: such a
+    sandbox is then only deleted (volumes kept), never used, and made
+    again from the current settings once the refusal lifts. A sandbox not
+    ours by its label is left alone. `coalesce agent sandboxes` does not
+    act on it (recreating is the host's alone).
   - With `--allow-open-egress`, nothing is required.
 - **State on the task:** field `host.sandbox` = `running`, `suspended`,
   `refused`, `conflict`, `failed` or `unreadable`, unset once the sandbox

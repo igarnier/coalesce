@@ -497,7 +497,13 @@ let problems_rules t : Sandbox_rules.problems =
   {
     allowed =
       (fun o k ->
-        match Recreate_log.find t.recreates ~sandbox:(sandbox_name (Owned.record o)) k with
+        match Recreate_log.find t.recreates ~sandbox:(sandbox_name (Owned.record o)) (Problem k) with
+        | Some e -> Unix.gettimeofday () -. e.at >= recreate_period
+        | None -> true);
+    egress_ok = (fun r -> egress_ok t r.egress);
+    egress_allowed =
+      (fun o ->
+        match Recreate_log.find t.recreates ~sandbox:(sandbox_name (Owned.record o)) Egress_not_accepted with
         | Some e -> Unix.gettimeofday () -. e.at >= recreate_period
         | None -> true);
     (* No turn running and no session open on it: a recreate kills the
@@ -515,10 +521,17 @@ let execute t idx = function
       | Stopped ->
           let status = match r.exit_status with Some e -> ", " ^ Control_plane.Exit_status.to_string e | None -> "" in
           note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail)
+      | Egress_not_accepted ->
+          (* Recorded first, as for a problem. *)
+          Recreate_log.recreated t.recreates ~sandbox:(sandbox_name r) Egress_not_accepted ~at:(Unix.gettimeofday ());
+          note t task
+            (Printf.sprintf
+               "**Sandbox recreated** (egress): its egress is `%s`, not an allow-list, which this host does not accept (made before, or under other settings). Recreated on its volumes, with an allow-list required. The agent's process is a new one: its sessions are resumed as far as the agent can reload them, and a turn in progress is lost."
+               (Control_plane.Egress.to_string r.egress))
       | Problem k ->
           (* Recorded first: a host that stops between the deletion and
              the creation does not recreate it again within the period. *)
-          Recreate_log.recreated t.recreates ~sandbox:(sandbox_name r) k ~at:(Unix.gettimeofday ());
+          Recreate_log.recreated t.recreates ~sandbox:(sandbox_name r) (Problem k) ~at:(Unix.gettimeofday ());
           note t task
             (Printf.sprintf
                "**Sandbox recreated** (`%s`): %s. Only a recreate fixes it: recreated on its volumes. The agent's process is a new one: its sessions are resumed as far as the agent can reload them, and a turn in progress is over."
@@ -530,17 +543,39 @@ let execute t idx = function
          (running); the next pass tries again. *)
       (match delete t.control o with
       | Ok () ->
-          t.log (Printf.sprintf "%s: %s, recreating" r.id (match why with Stopped -> "stopped" | Problem k -> kind_name k));
+          t.log
+            (Printf.sprintf "%s: %s, recreating" r.id
+               (match why with Stopped -> "stopped" | Problem k -> kind_name k | Egress_not_accepted -> "egress not accepted"));
           make t idx slot
       | Error e -> (
           t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e);
           (* Not recreated after all: the next pass tries again, rather
              than take it for a recreate that came back (coalesce-4c). *)
-          match why with Problem k -> Recreate_log.forget t.recreates ~sandbox:(sandbox_name r) k | Stopped -> ()))
+          match why with
+          | Problem k -> Recreate_log.forget t.recreates ~sandbox:(sandbox_name r) (Problem k)
+          | Egress_not_accepted -> Recreate_log.forget t.recreates ~sandbox:(sandbox_name r) Egress_not_accepted
+          | Stopped -> ()))
+  | Refuse_egress (slot, o, again) -> (
+      (* Never used: deleted, volumes kept. Again after its recreate: as
+         for a sandbox created so (make), nothing more created until the
+         host restarts. While nothing can be created anyway (a refused
+         image), the refusal that holds says why on the task; it is made
+         again from the current settings once that lifts. *)
+      let r = Owned.record o in
+      let why = refusal r.egress in
+      (match delete t.control o with
+      | Ok () -> t.log (Printf.sprintf "%s: its egress (%s) not accepted: deleted, volumes kept" r.id (Control_plane.Egress.to_string r.egress))
+      | Error e -> t.log (Printf.sprintf "%s: its egress not accepted; its deletion failed: %s" r.id e));
+      match again with
+      | Sandbox_rules.Again ->
+          t.refused <- Some why;
+          t.log why;
+          Option.iter (fun v -> refuse t v why) (Id.Map.find_opt (said_on t idx slot) (Workstreams.views idx))
+      | Nothing_created -> ())
   | Persists (slot, o, k) -> (
       let r = Owned.record o in
       let sandbox = sandbox_name r in
-      match Recreate_log.find t.recreates ~sandbox k with
+      match Recreate_log.find t.recreates ~sandbox (Problem k) with
       | Some e when not e.told ->
           let task = said_on t idx slot in
           let text =
@@ -549,7 +584,7 @@ let execute t idx = function
           in
           post t (Entry.Task task) Entry.Note ("**Sandbox problem again** " ^ text);
           post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem again** for %s %s" (Id.to_string task) text);
-          Recreate_log.told t.recreates ~sandbox k
+          Recreate_log.told t.recreates ~sandbox (Problem k)
       | Some _ | None -> ())
   | Suspend (slot, o) ->
       let task = slot.task in
@@ -932,7 +967,7 @@ let acted actions =
   Id.Set.of_list
     (List.filter_map
        (function
-         | Create t | Recreate (t, _, _) | Suspend (t, _) | Resume (t, _) -> Some t.Sandbox_rules.task
+         | Create t | Recreate (t, _, _) | Refuse_egress (t, _, _) | Suspend (t, _) | Resume (t, _) -> Some t.Sandbox_rules.task
          (* Nothing done to the sandbox (the sponsor told, once): the pass
             settles its task's state and judges its volumes as for any
             other. *)
