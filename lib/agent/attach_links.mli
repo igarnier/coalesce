@@ -34,9 +34,6 @@ type ctx = {
       (** the link's agent is gone (the link already marked so and
           forgotten), and why: what becomes of its sessions *)
   on_attached : unit -> unit;  (** an agent became reachable *)
-  on_imported : Id.t -> unit;
-      (** a task's pushed branch imported beside a new sandbox's checkout
-          (under upstream/), for its next session to be told (twfe5hap) *)
   log : string -> unit;
 }
 

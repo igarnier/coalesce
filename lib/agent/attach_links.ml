@@ -33,9 +33,6 @@ type ctx = {
       (** the link's agent is gone (the link already marked so and
           forgotten), and why: what becomes of its sessions *)
   on_attached : unit -> unit;  (** an agent became reachable *)
-  on_imported : Id.t -> unit;
-      (** a task's pushed branch imported beside a new sandbox's checkout
-          (under upstream/), for its next session to be told (twfe5hap) *)
   log : string -> unit;
 }
 
@@ -114,11 +111,17 @@ let running ctx task purpose =
 
 (* The project's code (SPEC §10.4, Code) in a sandbox: the base branch, kept
    up to date; for a review, the reviewed branch, checked out to read. *)
+(* [false]: the link is not to be handed out (a member's pushed work not
+   brought in: the next attach tries again); any other doubt leaves the
+   sandbox unseeded, for the next attach, as before. *)
 let seed ctx ~(kind : Sessions.kind) ~root id =
   match ctx.code () with
-  | None -> ()
+  | None -> true
   | Some c -> (
       let taken_over = ref false in
+      (* A member's pushed branch not brought in: the link is not handed
+         out, and the next attach tries again (twfe5hap). *)
+      let member_failed = ref false in
       (* What is checked out, for the log: never another's branch named as
          ours (rows 6, 11). *)
       let checked_out = ref ("coalesce/" ^ Id.to_string root) in
@@ -160,53 +163,61 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
            listed: any doubt leaves the sandbox unseeded, for the next
            attach. *)
         | Own, rv -> (
-            (* The workstream's own branches, for a new sandbox (twfe5hap,
-               row 8): the root's only if the root is ours (another's
-               branch is its work, not ours: rows 6, 11); its members'
-               pushed work beside it (a pinned task reopened in a sandbox
-               made fresh). Checked out: the root's if ours, else its
-               first member's. *)
+            (* The workstream's own branches (twfe5hap, row 8). Checked out
+               in a new sandbox: the root's if the root is ours, else its
+               first member's (another's branch is its work, not ours:
+               rows 6, 11), else, with no member open, the base (never
+               another's taken over). Beside it, under upstream/, every
+               member's pushed branch the sandbox has neither there nor
+               locally: by the sandbox's own refs, so a failed import is
+               tried again at the next attach. *)
             let idx = Workstreams.index ~me:ctx.me (ctx.views ()) in
             let ours = match rv with Some v -> Handle.equal v.task.owner ctx.me | None -> false in
             let members =
               List.filter_map
-                (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some (Code.Task_branch.of_task m.task.id))
+                (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some (m.task.id, Code.Task_branch.of_task m.task.id))
                 (Workstreams.members idx root)
             in
-            let start = if ours then branch else match members with m :: _ -> m | [] -> branch in
-            checked_out := (start :> string);
-            let* pushed = if upstream = None then Code.has_branch c start else Ok false in
+            let start = if ours then Some branch else match members with (_, m) :: _ -> Some m | [] -> None in
+            (match start with Some b -> checked_out := (b :> string) | None -> checked_out := Code.branch c);
             let* made =
-              if pushed then (
-                taken_over := true;
-                Code.seed_branch c ~upstream ~import ~branch:start ~start:(start :> string))
-              else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(start :> string) ~import
+              match start with
+              | None -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import
+              | Some start ->
+                  let* pushed = if upstream = None then Code.has_branch c start else Ok false in
+                  if pushed then (
+                    taken_over := true;
+                    Code.seed_branch c ~upstream ~import ~branch:start ~start:(start :> string))
+                  else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(start :> string) ~import
             in
-            (* The other members' pushed branches, once, into a new one. *)
-            (if upstream = None then
-               List.iter
-                 (fun (b : Code.Task_branch.t) ->
-                   if b <> start then
-                     match Code.has_branch c b with
-                     | Ok true -> (
-                         match Code.import_branch c ~import ~branch:b with
-                         | Ok () ->
-                             ctx.log (Printf.sprintf "%s: %s, its pushed work, in its sandbox" (Id.to_string root) (b :> string));
-                             List.iter
-                               (fun (m : Task_view.t) -> if Code.Task_branch.of_task m.task.id = b then ctx.on_imported m.task.id)
-                               (Workstreams.members idx root)
-                         | Error e -> ctx.log (Printf.sprintf "%s: %s: %s" (Id.to_string root) (b :> string) e))
-                     | Ok false | Error _ -> ())
-                 members);
+            let has_up b = List.mem_assoc b (Option.value upstream ~default:[]) in
+            let has_local b = match state with Some g -> List.mem_assoc b g.branches | None -> false in
+            let* () =
+              List.fold_left
+                (fun acc (_, (b : Code.Task_branch.t)) ->
+                  let* () = acc in
+                  let name = (b :> string) in
+                  if Some b = start || has_up name || has_local name then Ok ()
+                  else
+                    let* pushed = Result.map_error (fun e -> name ^ ": " ^ e) (Code.has_branch c b) in
+                    if not pushed then Ok ()
+                    else
+                      let* () = Result.map_error (fun e -> name ^ ": " ^ e) (Code.import_branch c ~import ~branch:b) in
+                      ctx.log (Printf.sprintf "%s: %s, its pushed work, in its sandbox" (Id.to_string root) name);
+                      Ok ())
+                (Ok ()) members
+              |> Result.map_error (fun e -> member_failed := true; e)
+            in
             Ok made)
       in
-      match result with
+      (match result with
       | Ok `Created when !taken_over ->
           ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch %s, its pushed work)" (Id.to_string root) !checked_out)
       | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch %s)" (Id.to_string root) !checked_out)
       | Ok `Updated -> ctx.log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) (Code.branch c))
       | Ok `Up_to_date -> ()
-      | Error e -> ctx.log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e))
+      | Error e -> ctx.log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e));
+      not !member_failed)
 
 let follow_main t =
   Hashtbl.iter
@@ -215,7 +226,7 @@ let follow_main t =
         match sandboxes t.ctx root with
         | Ok rs -> (
             match List.find_opt (fun (r : Control_plane.record) -> Control_plane.State.is_running r.state && purpose_of r = purpose) rs with
-            | Some r -> seed t.ctx ~kind:purpose ~root r.id
+            | Some r -> ignore (seed t.ctx ~kind:purpose ~root r.id)
             | None -> ())
         | Error _ -> ())
     (Hashtbl.copy t.links)
@@ -279,13 +290,27 @@ let attach t ((kind, task) : slot) =
                  handed out (in the table, which link_for answers from) only
                  once seeded, so that no session starts in an empty
                  workspace or under an import. *)
-              (match seed ctx ~kind ~root:task r.id with
-              | () -> ()
+              (* A member's pushed work not brought in (an import refused):
+                 tried again in place, a few times, before the link is given
+                 up (a new attach of a channel just closed is no retry). *)
+              let rec seeded n =
+                match seed ctx ~kind ~root:task r.id with
+                | false when n > 0 ->
+                    Eio.Time.sleep ctx.clock 2.;
+                    seeded (n - 1)
+                | ok -> ok
+              in
+              match seeded 3 with
               | exception e ->
                   Attach.close a;
-                  raise e);
-              if link.alive then Hashtbl.replace t.links (kind, task) link;
-              Some link))
+                  raise e
+              | false ->
+                  ctx.log (Printf.sprintf "%s: not handed out: a member's pushed work is not in its sandbox yet" (Id.to_string task));
+                  Attach.close a;
+                  None
+              | true ->
+                  if link.alive then Hashtbl.replace t.links (kind, task) link;
+                  Some link))
 
 (* Attaching (waiting for the sandbox, connecting, seeding the code) happens
    in the background, one at a time per workstream, so that the

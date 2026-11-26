@@ -13,11 +13,11 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
-(** What became of a task's earlier work ({!Earlier_work}, 76bc52rg):
-    [check] gives the earlier head and what to tell the agent, led before
-    the first prompt of the task's next session; [mark] records it told,
-    once that prompt is queued. *)
-type earlier = { check : Task_view.t -> (string * Shown.t) option; mark : Task_view.t -> string -> unit }
+(** What to tell a task's agent before its next session's first prompt
+    (what became of its earlier work, 76bc52rg; where its pushed work is,
+    twfe5hap): [check] gives the message and what to do once it is queued
+    (record it told), or nothing. *)
+type earlier = { check : Task_view.t -> (Shown.t * (unit -> unit)) option }
 
 (** Tells nothing (until the host knows its mirror and forge). *)
 val no_earlier : earlier

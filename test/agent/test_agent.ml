@@ -993,6 +993,7 @@ type fake = {
           sandbox recreated on them reuses them as they are); kept by a
           deletion with keepVolume, removed by one without, the sandbox gone
           or not *)
+  mutable refuse_import : string list;  (** branches whose next import is refused (once each) *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -1020,7 +1021,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; starting = []; kept = [] } in
+  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1320,7 +1321,12 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           let branch = Option.value (Uri.get_query_param uri "branch") ~default:"main" in
           let start = Option.value (Uri.get_query_param uri "start") ~default:branch in
           fake.calls <- ("IMPORT " ^ id) :: fake.calls;
-          if import id ~branch ~start file then respond 200 (Some (`Assoc [])) else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
+          if List.mem branch fake.refuse_import then begin
+            fake.refuse_import <- List.filter (( <> ) branch) fake.refuse_import;
+            respond 500 (Some (`Assoc [ ("error", `String "refused by the test") ]))
+          end
+          else if import id ~branch ~start file then respond 200 (Some (`Assoc []))
+          else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
       | `GET, [ "v1"; "sandboxes"; id; "export" ] when workspaces <> None -> (
           (* Exports counted, and held until the test opens the gate
              ([export_gate]): a slow export, deterministically. *)
@@ -1743,6 +1749,50 @@ let test_collect_pinned () =
   pass ();
   pass ();
   Alcotest.(check bool) "never collected" false (destroyed ())
+
+(* Rows 4 (its end) and 5a of twfe5hap: a pinned workstream's volume is
+   not kept for ever. rA done, its pinned member done and exported too,
+   nothing left in it: collected once the hold has passed. rB cancelled,
+   its pinned member still workable: its sandbox wanted, its volume kept. *)
+let test_collect_pinned_end () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let collecting = S.collecting () in
+  let pass () = S.run ~collect:`On ~collect_hold:0.2 ~collecting ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let host = C.As_host.of_client bob_c in
+  let set x k v = ignore (ok (C.As_host.edit_task host "demo" x { Op.empty_patch with set_fields = [ (k, v) ] })) in
+  let ra = create admin ~owner:bob "ra" and rb = create admin ~owner:bob "rb" and r2 = create admin ~owner:bob "r2" in
+  let ta = create admin ~owner:bob ~parent:ra "ta" and tb = create admin ~owner:bob ~parent:rb "tb" in
+  ignore (create admin ~owner:bob ~parent:r2 "r2c");
+  set ta Task.Host.workspace (Id.to_string ra);
+  set tb Task.Host.workspace (Id.to_string rb);
+  pass ();
+  ignore (ok (C.move admin "demo" ta (Some r2)));
+  ignore (ok (C.move admin "demo" tb (Some r2)));
+  (* rA done and exported. *)
+  ignore (ok (C.claim bob_c "demo" ra ~steal:false));
+  ignore (ok (C.complete bob_c "demo" ra ~force:false ()));
+  set ra Task.Host.export "aaaaaaaaaaaa1111";
+  (* rB cancelled. *)
+  ignore (ok (C.cancel admin "demo" rb ~reason:"not this way"));
+  pass ();
+  let ka = "demo/" ^ Id.to_string ra and kb = "demo/" ^ Id.to_string rb in
+  Alcotest.(check bool) "rA's sandbox, for ta" true (List.mem ka (keys fake));
+  Alcotest.(check bool) "rB cancelled: its sandbox, for tb" true (List.mem kb (keys fake));
+  (* ta done and exported: nothing left in rA's. *)
+  ignore (ok (C.claim bob_c "demo" ta ~steal:false));
+  ignore (ok (C.complete bob_c "demo" ta ~force:false ()));
+  set ta Task.Host.export "bbbbbbbbbbbb2222";
+  pass ();
+  pass ();
+  Eio.Time.sleep (clock ()) 0.3;
+  pass ();
+  pass ();
+  let destroyed k = List.mem ("DELETE abscind-" ^ String.map (function '/' -> '-' | c -> c) k) fake.calls in
+  Alcotest.(check bool) "rA's: collected, once nothing is left" true (destroyed ka);
+  Alcotest.(check bool) "rB's: kept, tb workable there" false (destroyed kb);
+  Alcotest.(check bool) "rB's sandbox still there" true (List.mem kb (keys fake))
 
 (* Row 6 of twfe5hap: a root reassigned while a task of its former owner
    is pinned to its sandbox. The former owner's host keeps the sandbox for
@@ -3023,7 +3073,7 @@ let test_host_pinned_move () =
   let r2 = create admin "r2" in
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
-  let base, _, has = fake_host ~tmp () in
+  let base, lines, has = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
   let config =
     { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
@@ -3054,7 +3104,12 @@ let test_host_pinned_move () =
   let pushed_head = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
   eventually "r1's sandbox gone once nothing is workable" (fun () -> not (List.mem ("demo/" ^ Id.to_string r1) (keys fake)));
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q dir)));
+  (* Its import refused once: tried again in place before the link is
+     handed out (no session in the sandbox without it), then brought in. *)
+  fake.refuse_import <- [ branch ];
+  let m = Watchdog.mark () in
   ignore (ok (C.reopen admin "demo" t ~reason:"one more coat"));
+  eventually "refused once" (fun () -> fake.refuse_import = [] && Watchdog.said_since m "control plane: 500 refused by the test");
   Alcotest.(check (option string)) "t's pin kept out of done" (Some (Id.to_string r1)) (pin_of t);
   eventually "a fresh sandbox of r1's for it" (fun () -> List.mem ("demo/" ^ Id.to_string r1) (keys fake) && Sys.file_exists dir);
   Alcotest.(check bool) "still none of its own" false (List.mem ("PUT demo/" ^ Id.to_string t) fake.calls);
@@ -3066,6 +3121,25 @@ let test_host_pinned_move () =
   Alcotest.(check string) "at its pushed head" pushed_head (out (Printf.sprintf "git -C %s rev-parse %s" (q dir) up));
   (* Its session told so, before its first prompt: where to start from. *)
   eventually "told where its work is" (fun () -> has ("is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/" ^ branch));
+  (* Read from the sandbox, not remembered: a host started again, without
+     the first one's state (as if it had stopped before t's session was
+     opened), opens t's session again and tells it again, while it holds
+     (the branch still not made locally). *)
+  let told () = List.length (List.filter (fun l -> contains l "leads fake-" && contains l "is not checked out") (lines ())) in
+  let before = told () in
+  Eio.Promise.resolve stopper ();
+  released admin bob;
+  let stop, stopper = Eio.Promise.create () in
+  let config2 =
+    match config.sandboxes with
+    | Some sb -> { config with sandboxes = Some { sb with state_file = Filename.concat tmp "host-state-2.json" } }
+    | None -> config
+  in
+  run_host ~sw ~client:bob_c config2 stop;
+  (* Its question answered: its sandbox resumed, its session opened again,
+     told again. *)
+  answer admin t "Navy.";
+  eventually "told again by the new host" (fun () -> told () > before);
   (* A child created under it: pinned to r1 too (row 3). t's new question
      answered first (it waits on ilias: the sandbox suspended meanwhile, no
      session would start). *)
@@ -3552,6 +3626,11 @@ let test_workstream_pins () =
   ignore (ok (C.move admin "demo" t (Some r2)));
   Alcotest.(check string) "moved, pinned: its old root" (s r1) (s (W.root_of (idx ()) t));
   Alcotest.(check string) "its child follows its pin" (s r1) (s (W.root_of (idx ()) c));
+  (* Moved again (row 2): still r1. *)
+  let r3 = create admin ~owner:bob "r3" in
+  ignore (ok (C.move admin "demo" t (Some r3)));
+  Alcotest.(check string) "moved twice: still its old root" (s r1) (s (W.root_of (idx ()) t));
+  ignore (ok (C.move admin "demo" t (Some r2)));
   Alcotest.(check (list string)) "r2's workstream: without t (r2 first)" [ s r2; s r2c ]
     (List.map (fun (v : V1.Task_view.t) -> s v.task.id) (W.members (idx ()) r2));
   (* r1 done: still listed, for its pinned members. *)
@@ -6057,7 +6136,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

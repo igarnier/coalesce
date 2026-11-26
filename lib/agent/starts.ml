@@ -13,9 +13,9 @@ open Sessions
 (* What became of a task's earlier work (Earlier_work, 76bc52rg), told
    before the first prompt of the task's next session: the host's, once
    its workstreams' context exists (it needs the mirror and the forge). *)
-type earlier = { check : Task_view.t -> (string * Shown.t) option; mark : Task_view.t -> string -> unit }
+type earlier = { check : Task_view.t -> (Shown.t * (unit -> unit)) option }
 
-let no_earlier = { check = (fun _ -> None); mark = (fun _ _ -> ()) }
+let no_earlier = { check = (fun _ -> None) }
 
 type ctx = {
   base : Host_ctx.t;
@@ -108,7 +108,7 @@ let start_session t task ~acks =
                   {
                     text =
                       Shown.concat Shown.empty
-                        ((match earlier with Some (_, m) -> [ m; Shown.literal "\n\n" ] | None -> [])
+                        ((match earlier with Some (m, _) -> [ m; Shown.literal "\n\n" ] | None -> [])
                         @ [
                             Shown.literal ((t.agents ()).protocol task);
                             Shown.literal "\n\nYour task: ";
@@ -118,7 +118,7 @@ let start_session t task ~acks =
                     acks;
                     close = false;
                   };
-                Option.iter (fun (head, _) -> (t.earlier ()).mark v head) earlier))
+                Option.iter (fun (_, told) -> told ()) earlier))
 
 (* Where a review finds the work: the round its host pushed, checked out;
    or, a round no host pushes (e576j2md), a branch pushed by hand if there
@@ -408,9 +408,9 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
              is told again at the next start. *)
           let earlier = (t.earlier ()).check v in
           let enqueue text =
-            let text = match earlier with Some (_, m) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
+            let text = match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
             Runner.enqueue s { text; acks; close = false };
-            Option.iter (fun (head, _) -> (t.earlier ()).mark v head) earlier
+            Option.iter (fun (_, told) -> told ()) earlier
           in
           (match prompt with
           | Some p when feedback <> None && not fresh -> enqueue p

@@ -287,9 +287,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
   (* What tells of a task's earlier work: nothing until the workstreams'
      context exists (with sandboxes: the mirror and the forge). *)
   let earlier = ref Starts.no_earlier in
-  (* Tasks whose pushed branch a new sandbox got beside its checkout, not
-     yet told to their session (twfe5hap, row 8). *)
-  let imported : (Id.t, unit) Hashtbl.t = Hashtbl.create 4 in
   let starts =
     Starts.create
       {
@@ -529,31 +526,41 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
          forge are known. *)
       (* Before a session's first prompt: what became of its earlier work
          (76bc52rg), and where its pushed work is when its sandbox was made
-         again for others' work beside it (twfe5hap, row 8): under
-         upstream/, not checked out. *)
+         again with it beside the checkout (twfe5hap, row 8): read from the
+         sandbox itself (upstream/coalesce/<id> there, no local branch of
+         that name), so nothing to remember, a restart forgetting nothing;
+         said at each start while it holds. *)
       let pushed_beside (v : Task_view.t) =
-        if Hashtbl.mem imported v.task.id then
+        let idx = Workstreams.index ~me:me.handle (views ()) in
+        let root = Sandbox_rules.root_of idx v.task.id in
+        if Id.equal root v.task.id then None
+        else
           let b = (Code.Task_branch.of_task v.task.id :> string) in
-          Some
-            (Shown.literal
-               (Printf.sprintf
-                  "Your earlier work on this task is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/%s. Start from it, not from the base: git switch -c %s upstream/%s."
-                  b b b))
-        else None
+          match sandboxes root with
+          | Ok rs -> (
+              match List.find_opt (fun (r : Control_plane.record) -> (not (Control_plane.is_visit r)) && Control_plane.State.is_running r.state) rs with
+              | Some r -> (
+                  match Control_plane.git_status sb.control r.id with
+                  | Ok (Some g) when List.mem_assoc b g.upstream && not (List.mem_assoc b g.branches) ->
+                      Some
+                        (Shown.literal
+                           (Printf.sprintf
+                              "Your earlier work on this task is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/%s. Start from it, not from the base: git switch -c %s upstream/%s."
+                              b b b))
+                  | _ -> None)
+              | None -> None)
+          | Error _ -> None
       in
       earlier :=
         {
           Starts.check =
             (fun v ->
-              match (Earlier_work.check ws v, pushed_beside v) with
+              let earlier = Earlier_work.check ws v in
+              let told () = Option.iter (fun (head, _) -> Earlier_work.mark ws v head) earlier in
+              match (Option.map snd earlier, pushed_beside v) with
               | None, None -> None
-              | Some (h, m), None -> Some (h, m)
-              | None, Some p -> Some ("", p)
-              | Some (h, m), Some p -> Some (h, Shown.concat (Shown.literal "\n\n") [ m; p ]));
-          mark =
-            (fun v head ->
-              Hashtbl.remove imported v.task.id;
-              if head <> "" then Earlier_work.mark ws v head);
+              | Some m, None | None, Some m -> Some (m, told)
+              | Some m, Some p -> Some (Shown.concat (Shown.literal "\n\n") [ m; p ], told));
         };
       let submitted = Exporter.submitted in
       let export_root =
@@ -629,7 +636,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                 (* Wake its sessions, which then end. *)
                 Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue s { text = Shown.empty; acks = []; close = false }));
             on_attached = (fun () -> Runner.wake_retry t.runner);
-            on_imported = (fun id -> Hashtbl.replace imported id ());
             log;
           }
       in
