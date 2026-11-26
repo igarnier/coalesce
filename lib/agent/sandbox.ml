@@ -320,7 +320,11 @@ let execute t views = function
       let r = Owned.record o in
       let status = match r.exit_status with Some e -> ", " ^ Control_plane.Exit_status.to_string e | None -> "" in
       note t task (Printf.sprintf "**Sandbox stopped** (%s%s: %s); recreating it on its volumes." (Control_plane.State.to_string r.state) status r.detail);
-      remove t ~why:"stopped, recreating" o;
+      (* On its volumes, a visit's too (w22czbnj): [remove] destroys a
+         visit's, which is for a visit that is over, not one recreated. *)
+      (match delete t.control o with
+      | Ok () -> t.log (Printf.sprintf "%s: stopped, recreating" r.id)
+      | Error e -> t.log (Printf.sprintf "%s: %s" r.id e));
       Option.iter (create t) (Id.Map.find_opt task views)
   | Suspend (task, o) ->
       let r = Owned.record o in
