@@ -1660,7 +1660,7 @@ let agent_cmds =
        match Coalesce_agent.Attach.connect ~log ~sw ~net:(Eio.Stdenv.net env) ~clock config with
        | Error (Coalesce_agent.Attach.Lost why) -> die 1 "%s" why
        | Error (Exited status) ->
-           die 1 "the agent has exited: %s" (match status with Some e -> Coalesce_agent.Exit_status.to_string e | None -> "how, not said")
+           die 1 "the agent has exited: %s" (Coalesce_agent.Exit_status.describe status)
        | Ok link ->
            let module A = Coalesce_agent.Acp in
            let acp =
@@ -1692,7 +1692,7 @@ let agent_cmds =
            | `Failed m -> (
                match Eio.Promise.peek (Coalesce_agent.Attach.ending link) with
                | Some (Exited status) ->
-                   log ("the agent exited: " ^ match status with Some e -> Coalesce_agent.Exit_status.to_string e | None -> "how, not said");
+                   log ("the agent exited: " ^ Coalesce_agent.Exit_status.describe status);
                    raise (Exit_with (status_code status))
                | Some (Lost why) -> die 1 "%s" why
                | None -> die 1 "%s" m)

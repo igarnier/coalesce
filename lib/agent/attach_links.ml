@@ -179,7 +179,7 @@ let attach t task =
       | Error (Attach.Exited status) ->
           ctx.log
             (Printf.sprintf "%s: the agent has exited (%s)" (Id.to_string task)
-               (match status with Some e -> Exit_status.to_string e | None -> "how, not said"));
+               (Exit_status.describe status));
           None
       | Ok a -> (
           let conn = Option.value (Attach.channel a) ~default:(Secret.hex 16) in
@@ -214,7 +214,7 @@ let attach t task =
                   let why =
                     match Eio.Promise.await (Attach.ending a) with
                     | Attach.Exited status ->
-                        "the agent exited: " ^ (match status with Some e -> Exit_status.to_string e | None -> "how, not said")
+                        "the agent exited: " ^ Exit_status.describe status
                     | Attach.Lost why -> why
                   in
                   Sessions.link_gone link;

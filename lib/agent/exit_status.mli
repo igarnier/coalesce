@@ -14,6 +14,10 @@ val of_json : Yojson.Safe.t -> t option
 (** For a person: "exit status 137", "signal SIGKILL". *)
 val to_string : t -> string
 
+(** For a person, an optional status: {!to_string}, or that it was not
+    said. *)
+val describe : t option -> string
+
 (** As a shell reports it: the code, or 128 + the signal's number (a name
     known, or a number); 1 for a form not known. *)
 val exit_code : t -> int

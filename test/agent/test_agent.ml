@@ -2622,7 +2622,13 @@ let test_unreadable_record () =
   Alcotest.(check (list string)) "no second sandbox" [ ka ] (keys fake);
   Alcotest.(check bool) "nothing deleted" false (List.exists (fun c -> String.starts_with ~prefix:"DELETE" c) since);
   Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox unreadable:**"));
-  Alcotest.(check int) "not a failed creation" 0 (List.length (entries_with admin a ~sub:"Sandbox creation failed"))
+  Alcotest.(check int) "not a failed creation" 0 (List.length (entries_with admin a ~sub:"Sandbox creation failed"));
+  Alcotest.(check (option string)) "the field" (Some "unreadable") (Option.map Coalesce_agent.Host_fields.Sandbox_state.to_string (Coalesce_agent.Host_fields.Sandbox_state.get (task admin a)));
+  (* Readable again: the field follows the record, in one pass. *)
+  fake.sandboxes <- List.map (fun (k, (s, f)) -> (k, (s, List.map (function "id", `Int _ -> ("id", `String ("abscind-demo-" ^ Id.to_string a)) | x -> x) f))) fake.sandboxes;
+  pass ();
+  Alcotest.(check (option string)) "running again" (Some "running") (Option.map Coalesce_agent.Host_fields.Sandbox_state.to_string (Coalesce_agent.Host_fields.Sandbox_state.get (task admin a)));
+  Alcotest.(check (list string)) "still one sandbox" [ ka ] (keys fake)
 
 (* How an agent ended, as a shell reports it (khq0yr4b: abscind names its
    signals): a code as it is, a signal by name or number as 128 + n, any
@@ -2635,6 +2641,7 @@ let test_exit_status () =
   Alcotest.(check (option int)) "a signal by name" (Some 137) (code {|{"signal":"SIGKILL"}|});
   Alcotest.(check (option int)) "a signal by name, without SIG" (Some 143) (code {|{"signal":"TERM"}|});
   Alcotest.(check (option int)) "a signal by number" (Some 130) (code {|{"signal":2}|});
+  Alcotest.(check (option int)) "a refused system call" (Some 159) (code {|{"signal":"SIGSYS"}|});
   Alcotest.(check (option int)) "another form" (Some 1) (code {|{"whatever":true}|});
   Alcotest.(check (option int)) "no status" None (code "null")
 

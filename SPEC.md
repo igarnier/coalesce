@@ -1926,10 +1926,13 @@ in sandboxes*), and then this command is not needed.
     restarted.
   - With `--allow-open-egress`, nothing is required.
 - **State on the task:** field `host.sandbox` = `running`, `suspended`,
-  `refused`, `conflict` or `failed`, unset once the sandbox is gone. A
-  creation the control plane refuses (e.g. an agent kind or image it does
-  not know) sets `failed` and posts one note with its reason; the host
-  keeps retrying.
+  `refused`, `conflict`, `failed` or `unreadable`, unset once the sandbox
+  is gone. A creation the control plane refuses (e.g. an agent kind or
+  image it does not know) sets `failed` and posts one note with its
+  reason; the host keeps retrying. `unreadable` (its record cannot be
+  read, above) ends when the listing reads the record again: the field
+  then follows its state (`running`, `suspended`, or unset for a state
+  the next pass acts on).
 
 #### Attach
 

@@ -672,7 +672,7 @@ let acted actions =
        actions)
 
 (* After the actions: what the pass still says or clears. *)
-let after t views ~refused ~tasks records =
+let after t views ~refused ~tasks ~acted records =
   (match refused with
   | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
       (* Workstreams that should run and have no sandbox. *)
@@ -687,6 +687,22 @@ let after t views ~refused ~tasks records =
     (fun rec_ ->
       match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
       | Some v when Handle.equal v.task.owner t.me -> report_problems t v rec_
+      | _ -> ())
+    records;
+  (* A record readable again (control's version caught up, or the record
+     mended): [unreadable] ends here, as no create will clear it
+     (coalesce-4c). The field its state gives: running, suspended (paused
+     by a suspension), or none, for a state an action of the next pass
+     sees to (an action of this pass set it already). *)
+  List.iter
+    (fun (rec_ : Control_plane.record) ->
+      match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
+      | Some v when Host_fields.Sandbox_state.is v (Some Unreadable) && not (Id.Set.mem v.task.id acted) ->
+          set_field t v
+            (match rec_.state with
+            | Creating | Running -> Some Running
+            | Paused when rec_.suspended <> None -> Some Suspended
+            | _ -> None)
       | _ -> ())
     records;
   (* A task whose sandbox went away for a reason no action covers
@@ -728,7 +744,7 @@ let pass ?(dry_run = false) t =
       end
       else begin
         List.iter (execute t views) actions;
-        after t views ~refused ~tasks:d.tasks records;
+        after t views ~refused ~tasks:d.tasks ~acted records;
         (* Kept volumes, after the plan, on a fresh listing. *)
         collect ~mode:t.collect_mode t views ~acted
       end

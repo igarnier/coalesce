@@ -16,10 +16,17 @@ let to_string = function
   | Signal s -> "signal " ^ s
   | Unknown s -> "exit status " ^ s
 
-(* The signals' numbers on Linux, by name (with or without SIG). *)
+(* The signals' numbers on Linux (x86-64 and arm64), by name (with or
+   without SIG): all the standard ones, with their aliases IOT, POLL and
+   CLD; the real-time ones (34 to 64) come by number. *)
 let signals =
-  [ ("HUP", 1); ("INT", 2); ("QUIT", 3); ("ILL", 4); ("TRAP", 5); ("ABRT", 6); ("BUS", 7); ("FPE", 8); ("KILL", 9);
-    ("USR1", 10); ("SEGV", 11); ("USR2", 12); ("PIPE", 13); ("ALRM", 14); ("TERM", 15); ("XCPU", 24); ("XFSZ", 25) ]
+  [ ("HUP", 1); ("INT", 2); ("QUIT", 3); ("ILL", 4); ("TRAP", 5); ("ABRT", 6); ("IOT", 6); ("BUS", 7); ("FPE", 8);
+    ("KILL", 9); ("USR1", 10); ("SEGV", 11); ("USR2", 12); ("PIPE", 13); ("ALRM", 14); ("TERM", 15); ("STKFLT", 16);
+    ("CHLD", 17); ("CLD", 17); ("CONT", 18); ("STOP", 19); ("TSTP", 20); ("TTIN", 21); ("TTOU", 22); ("URG", 23);
+    ("XCPU", 24); ("XFSZ", 25); ("VTALRM", 26); ("PROF", 27); ("WINCH", 28); ("IO", 29); ("POLL", 29); ("PWR", 30);
+    ("SYS", 31) ]
+
+let describe = function Some e -> to_string e | None -> "how, not said"
 
 let exit_code = function
   | Code n -> n
