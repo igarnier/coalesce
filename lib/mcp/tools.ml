@@ -757,7 +757,9 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
       "List tasks, sorted by priority: by default those below your task. One line each: id, status, title, owner."
       [
         ("under", prop "Only tasks below this one (id or prefix); default: your task, or the whole project");
-        ("status", prop ~enum:[ "todo"; "in_progress"; "done"; "cancelled" ] "Effective status");
+        (* Every effective status, from the type's own list (6wfv0g6f:
+           in_review was missing), as the CLI's --status. *)
+        ("status", prop ~enum:(List.map Eff.to_string Eff.all) "Effective status");
       ]
       (fun args ->
         let under = match str_opt args "under" with Some s -> Some (resolve cfg s) | None -> cfg.scope in

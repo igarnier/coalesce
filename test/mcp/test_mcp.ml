@@ -349,6 +349,12 @@ let test_more_tools () =
   Alcotest.(check (list string)) "review tools"
     [ "review"; "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]
     (List.map (fun (t : Mcp.tool) -> t.name) (Mcp.tools (Tools.server ~mode:`Review cfg)));
+  (* The list tool's statuses: exactly the effective ones (6wfv0g6f). *)
+  (match List.find_opt (fun (t : Mcp.tool) -> t.name = "list") (Mcp.tools (Tools.server cfg)) with
+  | Some t ->
+      let enum = Yojson.Safe.Util.(t.input_schema |> member "properties" |> member "status" |> member "enum" |> to_list |> List.map to_string) in
+      Alcotest.(check (list string)) "list: every effective status" (List.map Eff.to_string Eff.all) enum
+  | None -> Alcotest.fail "no list tool");
   (* An answer session's (7rda5b1p): read and post; not even a verdict. *)
   Alcotest.(check (list string)) "answer tools"
     [ "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]
