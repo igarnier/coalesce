@@ -2058,11 +2058,12 @@ and an ACP request made after the agent is gone fails at once.
   connection closes. And `{"ack": n}` (9kp0ym67; abscind eczscha9): the
   relay has our frames up to `n` and keeps them, so that no later hello
   of the channel names a lower `lastHostSeq`. The host forgets them, as
-  it does for a hello. An ack before a connection's hello, above our
-  highest seq or below what was confirmed is ignored (said once a
-  connection; one equal to the last, silently); a hello below what was
-  confirmed ends the attach (those frames are gone, and requests among
-  them would wait for ever), and one above our highest seq is ignored.
+  it does for a hello. An ack before a connection's hello is ignored,
+  silently; one above our highest seq or below what was confirmed is
+  ignored, said once a connection (one equal to the last, silently). A
+  hello outside what was confirmed and what we sent ends the attach:
+  below, those frames are gone from the host; above, the relay would drop
+  ours as seen; either way requests among them would wait for ever.
 - **Frames to it:** `{"seq", "msg"}` numbered from 1 within the
   attach's epoch, and `{"ack": n}` after each message received (the relay
   may then forget it).

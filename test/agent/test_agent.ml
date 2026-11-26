@@ -5262,7 +5262,7 @@ let test_attach_acks () =
   let relay ?(acks_all = false) hello =
     let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
     let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
-    let highest = ref 0 and connections = ref 0 and current = ref None in
+    let highest = ref 0 and connections = ref 0 and current = ref None and received = ref [] in
     let rec serve () =
       let flow, _ = Eio.Net.accept ~sw socket in
       Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -5277,7 +5277,7 @@ let test_attach_acks () =
                    match W.receive ws with
                    | Ok (W.Text t) ->
                        (match member "seq" (j t) with
-                       | `Int n when n > !highest ->
+                       | `Int n when (received := (!connections, n) :: !received; n > !highest) ->
                            highest := n;
                            if acks_all then W.send_text ws (s (`Assoc [ ("ack", `Int n) ]))
                        | _ -> ());
@@ -5292,7 +5292,7 @@ let test_attach_acks () =
     in
     Eio.Fiber.fork_daemon ~sw (fun () -> serve ());
     let ack n = Option.iter (fun ws -> W.send_text ws (s (`Assoc [ ("ack", `Int n) ]))) !current in
-    (port, highest, connections, ack)
+    (port, highest, connections, ack, received)
   in
   let config port = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 1 } in
   let msg n = `Assoc [ ("n", `Int n); ("pad", `String (String.make 900 'x')) ] in
@@ -5306,7 +5306,7 @@ let test_attach_acks () =
   (* 1. A relay that acks each frame: past the bound sent, no reattach,
      and nothing left unconfirmed. *)
   let log = ref [] in
-  let port, highest, connections, _ = relay ~acks_all:true (fun h -> h) in
+  let port, highest, connections, _, _ = relay ~acks_all:true (fun h -> h) in
   let link = connect port log in
   for i = 1 to 40 do A.send link (msg i) done;
   eventually "all seen" (fun () -> !highest = 40 && A.For_tests.unconfirmed_bytes link = 0);
@@ -5316,7 +5316,7 @@ let test_attach_acks () =
   (* 2. An ack read after the decision to reattach counts as progress:
      the next hello, confirming nothing new, does not end the attach. *)
   let log = ref [] in
-  let port, highest, connections, _ = relay (fun h -> h) in
+  let port, highest, connections, _, _ = relay (fun h -> h) in
   let link = connect port log in
   for i = 1 to 3 do A.send link (msg i) done;
   eventually "seen" (fun () -> !highest = 3);
@@ -5329,7 +5329,7 @@ let test_attach_acks () =
   (* 3. Odd acks: beyond our seq, and backwards, ignored and said once a
      connection; a duplicate silent. Nothing pruned by them. *)
   let log = ref [] in
-  let port, highest, _, ack = relay (fun _ -> 0) in
+  let port, highest, _, ack, _ = relay (fun _ -> 0) in
   let link = connect port log in
   for i = 1 to 3 do A.send link (msg i) done;
   eventually "seen" (fun () -> !highest = 3);
@@ -5345,21 +5345,33 @@ let test_attach_acks () =
   Alcotest.(check int) "nothing pruned by them" left (A.For_tests.unconfirmed_bytes link);
   Alcotest.(check int) "said once" 1 (said log "an ack of");
   A.close link;
-  (* 4. A hello beyond our seq: ignored, not taken for all confirmed. *)
+  (* 2b. Progress that leaves frames waiting: an ack of 2 of the 3 after
+     the decision, a hello naming 2: the attach goes on, and frame 3 is
+     sent again (this needs [progressed], not only a non-empty queue). *)
   let log = ref [] in
-  let port, highest, connections, _ = relay (fun h -> if h = 0 then 0 else 100) in
+  let port, highest, connections, _, received = relay (fun h -> if h = 0 then 0 else 2) in
   let link = connect port log in
   for i = 1 to 3 do A.send link (msg i) done;
   eventually "seen" (fun () -> !highest = 3);
-  let all = A.For_tests.unconfirmed_bytes link in
   A.For_tests.reattach link;
+  A.For_tests.ack link 2;
   eventually "attached again" (fun () -> !connections = 2);
-  eventually "said" (fun () -> said log "beyond our" = 1);
-  Alcotest.(check int) "nothing pruned" all (A.For_tests.unconfirmed_bytes link);
+  eventually "frame 3 sent again" (fun () -> List.mem (2, 3) !received);
+  Alcotest.(check bool) "goes on" true (Eio.Promise.peek (A.ending link) = None);
   A.close link;
+  (* 4. A hello beyond our seq: the attach ends (the relay would drop
+     ours as seen), not all taken for confirmed. *)
+  let port, highest, _, _, _ = relay (fun h -> if h = 0 then 0 else 100) in
+  let link = connect port (ref []) in
+  for i = 1 to 3 do A.send link (msg i) done;
+  eventually "seen" (fun () -> !highest = 3);
+  A.For_tests.reattach link;
+  (match within (fun () -> Eio.Promise.await (A.ending link)) with
+  | A.Lost why -> Alcotest.(check bool) ("ended: " ^ why) true (contains why "names 100, above the 3 we sent")
+  | A.Exited _ -> Alcotest.fail "exited");
   (* 5. A hello below what an ack confirmed: the attach ends, those
      frames being gone. *)
-  let port, highest, _, ack = relay (fun h -> if h = 0 then 0 else 1) in
+  let port, highest, _, ack, _ = relay (fun h -> if h = 0 then 0 else 1) in
   let link = connect port (ref []) in
   for i = 1 to 3 do A.send link (msg i) done;
   eventually "seen" (fun () -> !highest = 3);
@@ -5374,7 +5386,7 @@ let test_attach_acks () =
      more sent, an ack prunes the old ones; the bound then counts from
      the new ones, and a reattach comes when they pass it. *)
   let log = ref [] in
-  let port, highest, connections, ack = relay (fun h -> if h = 0 then 0 else 1) in
+  let port, highest, connections, ack, _ = relay (fun h -> if h = 0 then 0 else 1) in
   let link = connect port log in
   for i = 1 to 3 do A.send link (msg i) done;
   eventually "seen" (fun () -> !highest = 3);
@@ -5392,7 +5404,7 @@ let test_attach_acks () =
   (* 7. A relay confirming one frame per hello, never acking: the queue
      grows past the ceiling (4 × the bound), and the attach ends. *)
   let k = ref 0 in
-  let port, _, _, _ = relay (fun h -> if h = 0 then 0 else (incr k; !k)) in
+  let port, _, _, _, _ = relay (fun h -> if h = 0 then 0 else (incr k; !k)) in
   let link = connect port (ref []) in
   let rec push i = if Eio.Promise.peek (A.ending link) = None && i < 200 then (A.send link (msg i); Eio.Time.sleep clock 0.005; push (i + 1)) in
   push 1;

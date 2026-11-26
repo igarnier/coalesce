@@ -290,14 +290,13 @@ let handle_hello t ws hello =
   t.odd_ack_said <- false;
   sending t (fun () ->
       match confirm t last_host with
-      (* Under what it had confirmed (an ack promises the relay keeps
-         them, SPEC §10.4): those frames are gone from here, and requests
-         among them would wait for ever. The attach ends. *)
-      | `Below -> `Regressed (last_host, t.confirmed)
-      | r ->
-      (match r with
-      | `Beyond -> t.log (Printf.sprintf "attach: a hello confirms %d, beyond our %d: ignored" last_host t.host_seq)
-      | `Pruned _ | `Duplicate | `Below -> ());
+      (* Outside what can be: under what it had confirmed (an ack promises
+         the relay keeps them, SPEC §10.4), those frames are gone from
+         here; above our highest seq, it would drop ours as seen. Either
+         way requests among them would wait for ever: the attach ends. *)
+      | `Below -> `Regressed (Printf.sprintf "the relay's hello names %d, below the %d it had confirmed" last_host t.confirmed)
+      | `Beyond -> `Regressed (Printf.sprintf "the relay's hello names %d, above the %d we sent" last_host t.host_seq)
+      | `Pruned _ | `Duplicate ->
       t.left_at_hello <- t.unconfirmed_bytes;
       (* Dropped to be confirmed, and nothing was since (by this hello or
          an ack before it), with frames still waiting: a relay that keeps
@@ -341,7 +340,7 @@ let pump ?(on_hello = ignore) t ws =
                 match handle_hello t ws h with
                 | `New_channel -> `New_channel
                 | `Confirms_nothing n -> `Confirms_nothing n
-                | `Regressed (n, m) -> `Regressed (n, m)
+                | `Regressed why -> `Regressed why
                 | `Same ->
                     greeted := true;
                     on_hello ();
@@ -364,13 +363,13 @@ let pump ?(on_hello = ignore) t ws =
             | None, None, None -> (
                 match member "ack" frame with
                 | Some (`Int n) when !greeted ->
-                    (match sending t (fun () -> confirm t n) with
-                    | `Below | `Beyond ->
+                    (match sending t (fun () -> (confirm t n, t.confirmed, t.host_seq)) with
+                    | (`Below | `Beyond), lo, hi ->
                         if not t.odd_ack_said then begin
                           t.odd_ack_said <- true;
-                          t.log (Printf.sprintf "attach: an ack of %d, outside %d..%d: ignored" n t.confirmed t.host_seq)
+                          t.log (Printf.sprintf "attach: an ack of %d, outside %d..%d: ignored" n lo hi)
                         end
-                    | `Pruned _ | `Duplicate -> ());
+                    | (`Pruned _ | `Duplicate), _, _ -> ());
                     loop ()
                 | _ -> loop ())
             | _ -> loop ()))
@@ -424,8 +423,8 @@ let run t ~first =
               let ending = Lost (Printf.sprintf "the relay confirms none of %d bytes sent" n) in
               resolve_first (Error ending);
               finish t ending
-          | `Regressed (n, m) ->
-              let ending = Lost (Printf.sprintf "the relay's hello names %d, below the %d it had confirmed" n m) in
+          | `Regressed why ->
+              let ending = Lost why in
               resolve_first (Error ending);
               finish t ending
           | `New_channel ->
