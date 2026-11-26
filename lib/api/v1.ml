@@ -66,6 +66,8 @@ module Task_view = struct
   let link_to_json (l : Task.link) =
     J.obj J.[ "rel" @: string (Task.link_rel_to_string l.rel); "target" @: string l.target ]
 
+  (* A response's link: a rel this client does not know is read as other
+     (a newer server may add some). *)
   let link_of_json j =
     let rel =
       match Task.link_rel_of_string (J.req "rel" J.get_string j) with
@@ -73,6 +75,15 @@ module Task_view = struct
       | Error _ -> Task.Other (* extensible *)
     in
     { Task.rel; target = J.req "target" J.get_string j }
+
+  (* A request's link (7qc1qcd7): one of the rels, other included, as the
+     task file reads them (a push takes no other); any other refused,
+     never stored as other. *)
+  let link_of_request j =
+    let rel = J.req "rel" J.get_string j in
+    match Task.link_rel_of_string rel with
+    | Ok rel -> { Task.rel; target = J.req "target" J.get_string j }
+    | Error _ -> raise (J.Error (Printf.sprintf "links: rel %S is none of commit, pr, issue, file, url, other" rel))
 
   let to_json v =
     let t = v.task in
@@ -1109,7 +1120,7 @@ module Request = struct
       ?priority:(opt_field "priority" priority j)
       ~labels:(Task.String_set.of_list (list_field "labels" get_string j))
       ?due:(opt_field "due" get_date j)
-      ~links:(list_field "links" Task_view.link_of_json j)
+      ~links:(list_field "links" Task_view.link_of_request j)
       ?acceptance:(opt_field "acceptance" get_string j)
       ~watchers:(Handle.Set.of_list (list_field "watchers" get_handle j))
       ?reviewers:(Option.map Handle.Set.of_list (opt_field "reviewers" (get_list get_handle) j))
@@ -1171,7 +1182,7 @@ module Request = struct
       priority = opt_field "priority" priority j;
       labels = Option.map Task.String_set.of_list (opt_field "labels" (get_list get_string) j);
       due = nullable "due" get_date;
-      links = opt_field "links" (get_list Task_view.link_of_json) j;
+      links = opt_field "links" (get_list Task_view.link_of_request) j;
       acceptance = nullable "acceptance" get_string;
       watchers = Option.map Handle.Set.of_list (opt_field "watchers" (get_list get_handle) j);
       set_fields;

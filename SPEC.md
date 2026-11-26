@@ -198,7 +198,7 @@ Principals belong to the server, not to a project. A principal has:
 | `priority` | `p0`…`p3` | no | user | Default `p2`. |
 | `labels` | set of strings `[a-z0-9:/._-]+` | no | user | |
 | `due` | ISO-8601 date | no | user | |
-| `links` | list of `{rel, target}` | no | user | `rel` is one of `commit`, `pr`, `issue`, `file`, `url`, `other`. |
+| `links` | list of `{rel, target}` | no | user | `rel` is one of `commit`, `pr`, `issue`, `file`, `url`, `other`. A request (create, edit) with any other `rel` is refused with `400`, nothing stored, as a push is; `other` is one a request may send. A client reading a response takes a `rel` it does not know for `other` (a newer server may add some). |
 | `acceptance` | markdown | no | user | Completion criteria. |
 | `watchers` | set of principal handles | no | user | |
 | `fields` | map string → string | no | user | Free key-value pairs. Keys match `[a-z0-9_.-]+`. |

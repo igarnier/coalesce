@@ -57,7 +57,11 @@ module Task_view : sig
   val of_state :
     Coalesce_core.State.t -> etag:string -> Coalesce_core.Id.t -> t
   val link_to_json : Coalesce_core.Task.link -> J.t
+  (** A response's link: a rel not known is read as [Other]. *)
   val link_of_json : J.t -> Coalesce_core.Task.link
+
+  (** A request's link: a rel not known is refused ([J.Error], a 400). *)
+  val link_of_request : J.t -> Coalesce_core.Task.link
   val to_json : t -> J.t
   val eff_of_string : string -> Coalesce_core.Eff.t
   val of_json : J.t -> t

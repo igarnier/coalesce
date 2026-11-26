@@ -121,6 +121,26 @@ let test_basics () =
   Alcotest.(check (list string)) "no problems" [] info.problems;
   expect_api 404 (C.project admin "nope")
 
+(* A request's links (7qc1qcd7): a rel none of the six (other included)
+   is refused, 400, nothing stored; other is one a request may send, so a
+   task's links read back and sent again with one added still go through
+   (the exporter's and set_pr's round trip). *)
+let test_link_rels () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, _ = setup ~sw ~server ~token in
+  let a = create admin "a" in
+  let link rel target = { Task.rel; target } in
+  let raw meth path body = fst (ok (C.For_tests.json_body admin meth path body)) in
+  let path = [ "projects"; "demo"; "tasks"; Id.to_string a ] in
+  Alcotest.(check int) "an edit with an unknown rel: refused" 400 (raw `PATCH path {|{"links":[{"rel":"wiki","target":"x"}]}|});
+  Alcotest.(check int) "a create with one: refused" 400
+    (raw `POST [ "projects"; "demo"; "tasks" ] {|{"title":"b","description":"b","links":[{"rel":"wiki","target":"x"}]}|});
+  Alcotest.(check int) "nothing stored" 0 (List.length (ok (C.task admin "demo" a)).task.links);
+  Alcotest.(check int) "other, sent as such: taken" 200 (raw `PATCH path {|{"links":[{"rel":"other","target":"somewhere"}]}|});
+  let v = ok (C.task admin "demo" a) in
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some (v.task.links @ [ link Task.Commit "coalesce/x@0123456789ab" ]) }));
+  Alcotest.(check int) "other kept, one added" 2 (List.length (ok (C.task admin "demo" a)).task.links)
+
 let test_tasks_and_notifications () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -2254,6 +2274,7 @@ let () =
           Alcotest.test_case "the registry's integrity rules" `Quick test_registry_rules;
           Alcotest.test_case "a sponsor manages its agent's tokens" `Quick test_sponsor_tokens;
           Alcotest.test_case "tasks and notifications" `Quick test_tasks_and_notifications;
+          Alcotest.test_case "a request's link rels" `Quick test_link_rels;
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "questions" `Quick test_questions;
           Alcotest.test_case "idempotency keys" `Quick test_idempotency;
