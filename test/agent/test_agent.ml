@@ -2062,7 +2062,7 @@ let test_state_file_name () =
   let dir = Filename.concat tmp "state" in
   let legacy = H.state_file_name ~dir ~server:"http://x" ~who:"bob-token" ~project:"demo" in
   let fresh = H.state_file_name ~dir ~server:"http://x" ~who:"bob" ~project:"demo" in
-  let mirror f = Filename.concat (Filename.concat (Filename.dirname f) "mirrors") (Filename.remove_extension (Filename.basename f) ^ ".git") in
+  let mirror = H.mirror_dir in
   ignore (Sys.command (Printf.sprintf "mkdir -p %s" (Filename.quote (mirror legacy))));
   Out_channel.with_open_bin legacy (fun oc -> output_string oc "{}");
   let sb : Coalesce_agent.Host.sandboxes = { control; forge = None; spec = sandbox_config; state_file = fresh; follow = 60. } in

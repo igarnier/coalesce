@@ -151,8 +151,10 @@ let state_file_name ~dir ~server ~who ~project =
    uses either meanwhile. Found only under the token this host runs with: a
    token changed at the same upgrade leaves the old ones where they are
    (turns in flight forgotten, the mirror cloned again), as before. *)
+let mirror_dir f = Filename.concat (Filename.concat (Filename.dirname f) "mirrors") (Filename.remove_extension (Filename.basename f) ^ ".git")
+
 let migrate_state ~log ~legacy (sb : sandboxes) =
-  let mirror f = Filename.concat (Filename.concat (Filename.dirname f) "mirrors") (Filename.remove_extension (Filename.basename f) ^ ".git") in
+  let mirror = mirror_dir in
   if legacy <> sb.state_file && Sys.file_exists legacy && not (Sys.file_exists sb.state_file) then begin
     (try
        Sys.rename legacy sb.state_file;
@@ -467,7 +469,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       let sandboxes = Control_plane.of_task sb.control ~server:server_id ~project:config.project ~me:me.handle in
       (* The project's code (SPEC §10.4, Code): a mirror of its repository,
          and the sandboxes' copies of the base branch kept up to date. *)
-      let mirrors = Filename.concat (Filename.dirname sb.state_file) "mirrors" in
+      let dir = mirror_dir sb.state_file in
+      let mirrors = Filename.dirname dir in
       let code = ref None and code_lock = Eio.Mutex.create () in
       (* The project's mirror: set up once, by one fiber at a time (the
          reconciler's pass and a session's attach could both be first); only
@@ -481,9 +484,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             | Some { repository = Some r; _ } -> (
                 (try Sys.mkdir (Filename.dirname sb.state_file) 0o700 with Sys_error _ -> ());
                 (try Sys.mkdir mirrors 0o700 with Sys_error _ -> ());
-                let dir =
-                  Filename.concat mirrors (Filename.remove_extension (Filename.basename sb.state_file) ^ ".git")
-                in
                 match Code.mirror ~isolated:t.git_isolated ~git:t.git ~dir ~url:r.url ~branch:r.branch () with
                 | Ok c ->
                     code := Some c;

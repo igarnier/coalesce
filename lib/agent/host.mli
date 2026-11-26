@@ -58,6 +58,18 @@ exception Lease_lost of string
     than run on with nothing behind it (84jyqfmf §2.7). *)
 exception Agent_exited of string
 
+(** The state file's name in [dir] for a server, a principal ([who], its
+    handle; before 6wfv0g6f, its token) and a project. *)
+val state_file_name : dir:string -> server:string -> who:string -> project:string -> string
+
+(** The project's mirror beside a state file: one name for the host, which
+    clones it there, and the migration, which renames it. *)
+val mirror_dir : string -> string
+
+(** Rename the state file named as before ([legacy]) and its mirror to
+    [sb]'s, once: only when the new one is absent. *)
+val migrate_state : log:(string -> unit) -> legacy:string -> sandboxes -> unit
+
 (** Run the agent host until cancelled (or a lost lease, or its local agent
     exiting): its lease taken and renewed, its sandboxes reconciled (with
     sandboxes), its notifications handled (long-polled, held ones retried),
@@ -65,18 +77,10 @@ exception Agent_exited of string
     left running is awaited (default 30 minutes). [push_wait]: how long a
     review waits for its round's push before the host says so (default 30
     minutes, e576j2md). [git_ceiling]: the longest a git command of the
-    mirror may run (default an hour, 28c7mr40). *)
-(** The state file's name in [dir] for a server, a principal ([who], its
-    handle; before 6wfv0g6f, its token) and a project. *)
-val state_file_name : dir:string -> server:string -> who:string -> project:string -> string
-
-(** Rename the state file named as before ([legacy]) and its mirror to
-    [sb]'s, once: only when the new one is absent. *)
-val migrate_state : log:(string -> unit) -> legacy:string -> sandboxes -> unit
-
-(** [legacy_state_file]: the state file's name before 6wfv0g6f (after the
-    token, not the principal): renamed once to [state_file], with its
-    mirror, after the lease is taken, if the new one is absent. *)
+    mirror may run (default an hour, 28c7mr40). [legacy_state_file]: the
+    state file's name before 6wfv0g6f (after the token, not the
+    principal), renamed once to [state_file], with its mirror, once the
+    lease is taken, if the new one is absent. *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
