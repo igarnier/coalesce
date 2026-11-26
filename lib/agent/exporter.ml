@@ -64,9 +64,29 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
   | Some make -> (
       let id = Id.to_string v.task.id in
       let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
+      (* The pull request, recorded twice: the host's field (host.pr, its
+         state, dropped when the task leaves done) and a link on the task,
+         which a reopen keeps, so that the work's later rounds can learn
+         what became of it (76bc52rg). *)
+      (* The links read afresh: [v] is from before the export, which has
+         just added the commit's link; a patch of links from [v] would
+         drop it (a patch replaces the whole list). *)
       let set_pr (ch : F.change) =
-        if Host_fields.Pr.get v <> Some ch.url then
-          ignore (errors ctx "pr field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id (Host_fields.Pr.patch ch.url)))
+        match errors ctx "task" (C.task ctx.ws.client ctx.ws.project v.task.id) with
+        | None ->
+            (* Not read: the field alone (the link waits for the next
+               push), never links from the stale [v]. *)
+            if Host_fields.Pr.get v <> Some ch.url then
+              ignore (errors ctx "pr field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id (Host_fields.Pr.patch ch.url)))
+        | Some current ->
+            let has_link = List.exists (fun (l : Task.link) -> l.rel = Task.Pr && l.target = ch.url) current.task.links in
+            if Host_fields.Pr.get current <> Some ch.url || not has_link then
+              let patch = Host_fields.Pr.patch ch.url in
+              let patch =
+                if has_link then patch
+                else { patch with links = Some (current.task.links @ [ { Task.rel = Task.Pr; target = ch.url } ]) }
+              in
+              ignore (errors ctx "pr field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id patch))
       in
       let rec retrying n f =
         match f () with

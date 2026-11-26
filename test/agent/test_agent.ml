@@ -2420,6 +2420,9 @@ let host_code ~forge ?(reviewers = true) () =
      title, a link back; the task's field [pr] and a note say so. *)
   let pr_url = "https://github.com/o/shed/pull/1" in
   eventually "the pull request's field" (fun () -> Task.String_map.find_opt "host.pr" (task admin a).task.fields = Some pr_url);
+  (* And a link, which a reopen keeps (76bc52rg); once. *)
+  Alcotest.(check int) "the pull request's link, once" 1
+    (List.length (List.filter (fun (l : Task.link) -> l.rel = Task.Pr && l.target = pr_url) (task admin a).task.links));
   (match github.pulls with
   | [ p ] ->
       Alcotest.(check string) "the task's branch" branch p.branch;
