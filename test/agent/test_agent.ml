@@ -4712,7 +4712,7 @@ let epoch_at n = Coalesce_agent.Epoch.(next (generator ~now:(fun () -> (float n 
 (* Closing a channel from this side (fb21a16, 7faf710), against a relay
    that never answers the close frame: the connection is released at once
    (the relay reads its end), the channel has ended, and nothing attaches
-   again. *)
+   again, nor says it will. *)
 let test_attach_close () =
   let env = env () in
   let module W = Coalesce_agent.Websocket in
@@ -4739,11 +4739,13 @@ let test_attach_close () =
         | Error `Timeout -> ())
   in
   let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 7 } in
-  let link = match A.connect ~sw ~net ~clock ~state:(A.State.create ()) config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  let log = ref [] in
+  let link = match A.connect ~log:(fun l -> log := l :: !log) ~sw ~net ~clock ~state:(A.State.create ()) config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
   A.close link;
   Alcotest.(check bool) "ended" true (match Eio.Promise.peek (A.ending link) with Some (A.Lost _) -> true | _ -> false);
   Alcotest.(check bool) "receive told" true (Eio.Time.with_timeout_exn clock 1. (fun () -> A.receive link) = None);
-  match Eio.Promise.await relay with Ok () -> () | Error e -> raise e
+  (match Eio.Promise.await relay with Ok () -> () | Error e -> raise e);
+  Alcotest.(check (list string)) "no word of attaching again" [] (List.filter (fun l -> contains l "again") !log)
 
 (* Back-pressure on the relay (hyvyfy85): an agent's messages queued for
    the reader are bounded in bytes; past the bound the host reads, and so

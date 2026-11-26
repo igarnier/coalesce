@@ -355,9 +355,12 @@ let run t ~first =
           | `Dropped ->
               (* A connection that lasted: attach again at once, with fresh
                  patience. One that dropped soon (no hello, a relay that
-                 fails each time): backing off, within the same patience. *)
+                 fails each time): backing off, within the same patience.
+                 Ended meanwhile (closed by this host, its connection
+                 released): nothing more, not even a word of retrying. *)
               let now = Eio.Time.now t.clock in
-              if match !greeted with Some at -> now -. at > t.steady | None -> false then (
+              if Eio.Promise.is_resolved (fst t.ending) then ()
+              else if match !greeted with Some at -> now -. at > t.steady | None -> false then (
                 t.log "attach: the connection dropped; attaching again";
                 attempt ~dropped:true ~since:now ~delay:0.2 ())
               else if now -. since > t.patience then (
