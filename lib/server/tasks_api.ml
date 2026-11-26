@@ -201,7 +201,9 @@ let page_params req =
 (* What a bounded bundle keeps whatever its age, when it is older than the
    page (j8kjmqq1): the latest handoff, the latest decision, and the entry
    of the open question; each at most once. *)
-let pinned store id (items : (string * Timeline.item) list) ~from_cursor =
+(* With their keys (the bundle's cut compares by key, never by the
+   items' identity). *)
+let pinned_keyed store id (items : (string * Timeline.item) list) ~from_cursor =
   let before_page =
     match from_cursor with
     | None -> []
@@ -221,7 +223,9 @@ let pinned store id (items : (string * Timeline.item) list) ~from_cursor =
   in
   let keep = List.filter_map (Option.map fst) [ latest Entry.Handoff; latest Entry.Decision; question ] in
   (* In timeline order, each once. *)
-  List.filter_map (fun (k, it) -> if List.mem k keep then Some it else None) before_page
+  List.filter (fun (k, _) -> List.mem k keep) before_page
+
+let pinned store id items ~from_cursor = List.map snd (pinned_keyed store id items ~from_cursor)
 
 let max_inline = 64 * 1024
 
@@ -381,8 +385,7 @@ let bundle (req : request) store id =
   let keyed_pinned page_earlier =
     (* As [pinned], keyed: the items older than the page kept for their
        weight, by the page's first cursor. *)
-    let kept = pinned store id items ~from_cursor:page_earlier in
-    List.filter (fun (_, it) -> List.memq it kept) items
+    pinned_keyed store id items ~from_cursor:page_earlier
   in
   let sum l = List.fold_left (fun a x -> a + of_item x) 0 l in
   let contents a = List.fold_left (fun n (_, c) -> n + content_size c) 0 a in
@@ -406,6 +409,10 @@ let bundle (req : request) store id =
       | (p, c) :: _ -> cut_artifacts (List.map (fun (q, d) -> if q = p then (q, None) else (q, d)) arts) (n - content_size c)
   in
   let artifacts, n = cut_artifacts artifacts n in
+  let result = { b0 with timeline = List.map snd page; timeline_earlier = earlier; timeline_pinned = List.map snd pinned; artifacts } in
+  (* The count chose what to cut; the bound is on the bytes that go out:
+     the encoded bundle measured once, before it is sent. *)
+  let n = if n > max_bundle then n else size (V1.Bundle.to_json result) in
   if n > max_bundle then begin
     let sections =
       [
@@ -420,7 +427,7 @@ let bundle (req : request) store id =
       (Api_error.make 500 "bundle_too_large"
          (Printf.sprintf "the bounded bundle does not fit in %s: %s is the largest section (%s)" (Sizes.kib max_bundle) name (Sizes.kib largest)))
   end
-  else { b0 with timeline = List.map snd page; timeline_earlier = earlier; timeline_pinned = List.map snd pinned; artifacts }
+  else result
 
 (* ---------- Handlers ---------- *)
 
