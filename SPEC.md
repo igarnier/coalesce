@@ -1611,8 +1611,8 @@ instruction to work on it; questions and answers go through the board
     sandboxes are created from the profile's current settings.
   Not capped, and still the profile's: `agent`, `model` and `runtime`
   (a local agent's command stays its operator's, above). What a ceiling
-  lowered or refused is said on stderr at start, in the log, and on the
-  board: one message on the project log mentioning the agent's sponsor,
+  lowered or refused is said in the host's log (at start, then at each
+  change), and on the board: one message on the project log mentioning the agent's sponsor,
   naming the host (its principal and machine, as hosts with other
   ceilings may follow one profile), the profile and each setting, posted
   once for each distinct set (at start, then at each change of it).

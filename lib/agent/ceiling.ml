@@ -206,4 +206,4 @@ let permissions s = s.permissions
 let open_egress s = s.open_egress
 let egress_allow s = s.egress_allow
 let image s = s.image
-let equal (a : settings) b = a = b
+let same_sandbox (a : settings) b = a.open_egress = b.open_egress && a.egress_allow = b.egress_allow && a.image = b.image

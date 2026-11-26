@@ -113,4 +113,6 @@ val egress_allow : settings -> string list
     reason. *)
 val image : settings -> (string option, string) result
 
-val equal : settings -> settings -> bool
+(** Whether the sandboxes' part (image, open egress, egress hosts) is the
+    same: what a change of sandbox settings is, the policy apart. *)
+val same_sandbox : settings -> settings -> bool

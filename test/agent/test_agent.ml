@@ -2799,6 +2799,14 @@ let test_host_ceiling () =
   eventually "the notice" (fun () -> notices "permissions allow applied as ask" = 1);
   Alcotest.(check bool) "the notice names the host" true (notices "on the host of bob on " = 1);
   Alcotest.(check bool) "the policy not loosened" false (Watchdog.said_since m "permissions allow, from now on");
+  (* A new policy alone, within the ceiling: no new sandbox settings, and
+     no note on the running workstream. *)
+  let m = Watchdog.mark () in
+  ignore (ok (C.put_profile admin (prof "imga" `Deny)));
+  eventually "the new policy" (fun () -> Watchdog.said_since m "permissions deny, from now on");
+  Alcotest.(check bool) "no new sandbox settings" false (Watchdog.said_since m "new sandbox settings");
+  Alcotest.(check int) "no note on a's workstream" 0 (List.length (entries_with admin a ~sub:"changed its sandbox settings"));
+  ignore (ok (C.put_profile admin (prof "imga" `Allow)));
   (* A refused image and a host removed, in one edit: nothing created, the
      task refused once, said once. *)
   ignore (ok (C.put_profile admin (prof ~egress_allow:[ "opam.ocaml.org" ] "imgb" `Allow)));
@@ -2822,6 +2830,48 @@ let test_host_ceiling () =
         Yojson.Safe.Util.(member "egress" spec |> member "allow" |> to_list |> List.map to_string);
       Alcotest.(check (option string)) "the allowed image" (Some "imga") Yojson.Safe.Util.(member "image" spec |> to_string_option)
   | None -> ());
+  Eio.Promise.resolve stopper ()
+
+(* A host started on a profile already past its ceiling (d1pma4vc): the
+   notice once, at start, and the capped policy from the first request. *)
+let test_host_ceiling_at_start () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
+  let p = Result.get_ok (V1.Profile.make ~name:"p" ~runtime:Sandbox ~agent:"mock" ~permissions:`Allow ()) in
+  ignore (ok (C.put_profile admin p));
+  ignore (ok (C.set_profile admin bob (Some "p")));
+  let ceiling = Result.get_ok (Ceil.make ~max_permissions:`Ask ()) in
+  (* As the CLI makes them (Ceiling.of_profile). *)
+  let settings, lowered = Ceil.of_profile ceiling p in
+  Alcotest.(check (list string)) "lowered" [ "permissions allow applied as ask (--max-permissions)" ] (List.map Ceil.lowered_to_string lowered);
+  let config =
+    {
+      base with
+      permissions = Ceil.permissions settings;
+      ceiling;
+      profile = Some "p";
+      sandboxes =
+        Some { control; forge = None; spec = { sandbox_config with settings }; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  let notices () =
+    List.length
+      (List.filter (fun (e : Entry.t) -> contains e.body "permissions allow applied as ask") (ok (C.entries admin "demo" Entry.Project)))
+  in
+  run_host ~profile_interval:0.3 ~sw ~client:bob_c config stop;
+  eventually "the notice at start" (fun () -> notices () = 1);
+  let a = create admin "First" ~owner:bob in
+  eventually "the agent's question" (fun () -> has "begin");
+  answer admin a "Blue.";
+  (* Asked (ask), not allowed (the profile's allow). *)
+  eventually "a's permission asked" (fun () ->
+      List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))));
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check int) "said once" 1 (notices ());
   Eio.Promise.resolve stopper ()
 
 (* A sandbox the control plane refuses to create (an agent kind it does not
@@ -7154,6 +7204,7 @@ let () =
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
           Alcotest.test_case "ceilings over its profile" `Quick test_host_ceiling;
+          Alcotest.test_case "ceilings at start" `Quick test_host_ceiling_at_start;
         ] );
       ( "ceilings",
         [

@@ -860,7 +860,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                            "profile %s: its command changed: a host started with --trust-profile-command runs the new \
                             one at its next restart; otherwise this host's --exec is unchanged"
                            name);
-                    if (not (Ceiling.equal ns os)) || n.agent <> o.agent then begin
+                    (* The sandboxes' part only: a new policy alone is no
+                       new sandbox setting. *)
+                    if (not (Ceiling.same_sandbox ns os)) || n.agent <> o.agent then begin
                       t.sandbox_spec <-
                         Option.map (fun (s : Sandbox.config) -> { s with settings = ns; agent = n.agent }) t.sandbox_spec;
                       log (Printf.sprintf "profile %s: new sandbox settings, for the sandboxes created from now on" name);
