@@ -1714,6 +1714,15 @@ let test_collect_pinned () =
   pass ();
   pass ();
   Alcotest.(check (option string)) "on its member, kept" (Some "running") (Task.String_map.find_opt Task.Host.sandbox (task admin t).task.fields);
+  (* Suspended (t's question waits on ilias), then resumed: said on its
+     member, the carrier of a deleted root's state, both ways. *)
+  let field () = Task.String_map.find_opt Task.Host.sandbox (task admin t).task.fields in
+  ignore (ok (C.post bob_c "demo" (Entry.Task t) Question "@ilias which colour?"));
+  pass ();
+  Alcotest.(check (option string)) "suspended, on its member" (Some "suspended") (field ());
+  ignore (ok (C.post admin "demo" (Entry.Task t) Message "Blue."));
+  pass ();
+  Alcotest.(check (option string)) "resumed, on its member" (Some "running") (field ());
   Eio.Time.sleep (clock ()) 0.3;
   pass ();
   pass ();
