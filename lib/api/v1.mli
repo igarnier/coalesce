@@ -414,6 +414,59 @@ module Context : sig
   val of_json : J.t -> t
 end
 
+(** The agents' bundle (SPEC §5.3; the context route with
+    [bounded=true]; vebfwbj9): what the agent's context tool shows, and
+    nothing else. Its types hold only that: what a bounded bundle leaves
+    out (labels, fields, links, dependencies, watchers, reviewers,
+    verdicts, the state's reasons) is absent, never an empty value that
+    would read as "none"; read it in full in the task's view or [list]. Each
+    section bounded where it is built, the whole under 1 MiB. *)
+module Bundle : sig
+  (** A task by its line: listed (prerequisites, dependents, subtasks),
+      or enclosing. *)
+  type line = {
+    id : Coalesce_core.Id.t;
+    title : string;
+    owner : Coalesce_core.Handle.t;
+    effective_status : Eff.t;
+    readiness : Task_view.readiness option;
+    leaf : bool;
+    priority : Coalesce_core.Task.priority;
+  }
+
+  (** The task itself: its line, its description, acceptance criteria and
+      open question. *)
+  type task = { line : line; description : string; acceptance : string option; waiting : Coalesce_core.Task.waiting option }
+
+  (** An enclosing task: its line, and its description for the nearest
+      ones while they fit. *)
+  type ancestor = { of_ : line; description_ : string option }
+
+  type t = {
+    task : task;
+    ancestors : ancestor list;  (** root first: the nearest ones *)
+    ancestors_total : int;
+    prerequisites : line list;  (** each list: its first ones; [*_total]: how many there are *)
+    prerequisites_total : int;
+    dependents : line list;
+    dependents_total : int;
+    children : line list;
+    children_total : int;
+    timeline : Timeline.item list;
+    timeline_total : int;
+    timeline_earlier : string option;  (** the cursor to ask for the page before ([before]) *)
+    timeline_pinned : Timeline.item list;  (** the latest handoff, decision and open question, when older *)
+    artifacts : (string * string option) list;  (** path, inlined content *)
+    artifacts_total : int;
+  }
+
+  val line_of_view : Task_view.t -> line
+  val task_of_view : Task_view.t -> task
+  val line_to_json : line -> J.t
+  val to_json : t -> J.t
+  val of_json : J.t -> t
+end
+
 (* ---------- Request bodies ---------- *)
 module Request : sig
   val create_to_json : Coalesce_core.Op.create -> J.t

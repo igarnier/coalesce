@@ -895,18 +895,18 @@ let test_bounded_context () =
   (* A chain of 25 enclosing tasks. *)
   let leaf = ref (create admin "level 0") in
   for k = 1 to 25 do leaf := create admin (Printf.sprintf "level %d" k) ~parent:!leaf done;
-  let deep = ok (C.context ~bounded:true admin "demo" !leaf) in
+  let deep = ok (C.bundle admin "demo" !leaf) in
   Alcotest.(check (pair int int)) "20 of 25 ancestors" (20, 25) (List.length deep.ancestors, deep.ancestors_total);
-  Alcotest.(check string) "the nearest, last" "level 24" (List.nth deep.ancestors 19).task.title;
-  Alcotest.(check int) "all 20 described (short)" 20 deep.ancestors_described;
+  Alcotest.(check string) "the nearest, last" "level 24" (List.nth deep.ancestors 19).of_.title;
+  Alcotest.(check int) "all 20 described (short)" 20 (List.length (List.filter (fun (a : V1.Bundle.ancestor) -> a.description_ <> None) deep.ancestors));
   (* 55 subtasks: 50 sent, without their descriptions. *)
   let a = create admin "Many" in
   for k = 1 to 55 do ignore (create admin (Printf.sprintf "sub %d" k) ~parent:a) done;
   let text = String.make (40 * 1024) 'x' in
   List.iter (fun n -> ignore (ok (C.put_artifact admin "demo" (Entry.Task a) n text))) [ "a.txt"; "b.txt"; "c.txt" ];
-  let b = ok (C.context ~bounded:true ~inline:true admin "demo" a) in
+  let b = ok (C.bundle ~inline:true admin "demo" a) in
+  (* By their line: no description in the type (V1.Bundle.line). *)
   Alcotest.(check (pair int int)) "50 of 55 subtasks" (50, 55) (List.length b.children, b.children_total);
-  Alcotest.(check bool) "by title only" true (List.for_all (fun (v : V1.Task_view.t) -> v.task.description = "") b.children);
   Alcotest.(check int) "three files" 3 b.artifacts_total;
   Alcotest.(check int) "one inlined, within 64 KiB" 1 (List.length (List.filter (fun (_, c) -> c <> None) b.artifacts));
   (* Without bounded: everything. *)
@@ -922,9 +922,74 @@ let test_bounded_context () =
   let all = ok (C.context ~inline:true admin "demo" a) in
   Alcotest.(check bool) "big: listed, not inlined" true (List.assoc_opt "big.txt" all.artifacts = Some None);
   Alcotest.(check int) "the others still" 3 (List.length (List.filter (fun (_, c) -> c <> None) all.artifacts));
-  let s = ok (C.context ~bounded:true ~inline:true admin "demo" small) in
+  let s = ok (C.bundle ~inline:true admin "demo" small) in
   Alcotest.(check bool) "64 KiB exactly: inlined" true
     (match List.assoc_opt "exact.txt" s.artifacts with Some (Some c) -> String.length c = 64 * 1024 | _ -> false)
+
+(* The bounded bundle under 1 MiB by measure (vebfwbj9): a task whose
+   every section is at its largest ([body] bodies: description,
+   acceptance, three pinned entries, a log of such entries; 20 enclosing
+   tasks with long titles; 150 listed ones; 100 artifacts with long names,
+   some inlined). Returns the bundle and its encoded size. *)
+let corner_bundle ~sw ~server ~token ~body =
+  let admin, _ = setup ~sw ~server ~token in
+  let title = String.concat "" (List.init 200 (fun _ -> "\u{1F600}")) in
+  let text c = String.make body c in
+  let mk ?parent ?(deps = []) ?acceptance t d =
+    (Option.get (ok (C.create_task admin "demo" (Op.create ~title:t ~description:d ?parent ~depends_on:(Id.Set.of_list deps) ?acceptance ()))).task).task.id
+  in
+  let rec chain parent k = if k = 0 then parent else chain (Some (mk ?parent title (String.make 3000 'a'))) (k - 1) in
+  let top = chain None 20 in
+  let prereqs = List.init 50 (fun _ -> mk title "p") in
+  let t = mk ?parent:top ~deps:prereqs ~acceptance:(text 'c') title (text 'd') in
+  List.iter (fun _ -> ignore (mk ~deps:[ t ] title "d")) (List.init 50 Fun.id);
+  List.iter (fun _ -> ignore (mk ~parent:t title "s")) (List.init 50 Fun.id);
+  (* The kept ones, old: a handoff, a decision, a question. *)
+  ignore (ok (C.post admin "demo" (Entry.Task t) Handoff (text 'h')));
+  ignore (ok (C.post admin "demo" (Entry.Task t) Decision (text 'k')));
+  ignore (ok (C.post ~choices:[ "yes"; "no" ] admin "demo" (Entry.Task t) Question ("@bob " ^ String.make (body - 5) 'q')));
+  List.iter (fun k -> ignore (ok (C.post admin "demo" (Entry.Task t) Note (String.make body (Char.chr (65 + (k mod 26))))))) (List.init 12 Fun.id);
+  let seg c = String.make 250 c in
+  List.iteri
+    (fun k () ->
+      let path = Printf.sprintf "%s/%s/%s/%03d%s.txt" (seg 'x') (seg 'y') (seg 'z') k (String.make 240 'w') in
+      ignore (ok (C.put_artifact admin "demo" (Entry.Task t) path (if k < 3 then String.make (21 * 1024) 'i' else "s"))))
+    (List.init 100 (fun _ -> ()));
+  let b = ok (C.bundle ~inline:true admin "demo" t) in
+  (admin, t, b, String.length (Yojson.Safe.to_string (V1.Bundle.to_json b)))
+
+let test_bundle_corners () =
+  let module S = Coalesce_core.Sizes in
+  let body = snd (S.bounds Body) in
+  let sizes = match S.make [ (Body, body) ] with Ok s -> s | Error e -> Alcotest.fail e in
+  with_server ~sizes @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, t, b, n = corner_bundle ~sw ~server ~token ~body in
+  Alcotest.(check bool) (Printf.sprintf "under 1 MiB at the corners (%d bytes)" n) true (n <= 1024 * 1024);
+  Alcotest.(check int) "the three kept" 3 (List.length b.timeline_pinned);
+  Alcotest.(check (pair int int)) "lists: 50 each" (50, 50) (List.length b.prerequisites, List.length b.children);
+  (* The log cut, and paged on from its cursor. *)
+  let cursor = match b.timeline_earlier with Some c -> c | None -> Alcotest.fail "no cursor" in
+  let page = ok (C.context ~inline:true ~limit:100 ~max_bytes:(192 * 1024) ~pinned:true admin "demo" t) in
+  Alcotest.(check bool)
+    (Printf.sprintf "the log cut: %d of its page's %d" (List.length b.timeline) (List.length page.timeline))
+    true
+    (List.length b.timeline < List.length page.timeline);
+  let older = ok (C.bundle ~inline:true ~before:cursor admin "demo" t) in
+  Alcotest.(check bool) "the page before it" true (older.timeline <> [] && older.timeline <> b.timeline)
+
+(* At today's sizes the cut does not fire: every section at its own
+   bound, the bundle is what the sections give (SPEC §5.3). *)
+let test_bundle_defaults () =
+  let body = Coalesce_core.Sizes.(get default Body) in
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, t, b, n = corner_bundle ~sw ~server ~token ~body in
+  Alcotest.(check bool) (Printf.sprintf "under 1 MiB (%d bytes)" n) true (n <= 1024 * 1024);
+  let page = ok (C.context ~inline:true ~limit:100 ~max_bytes:(192 * 1024) ~pinned:true admin "demo" t) in
+  Alcotest.(check int) "the log as its page gives it" (List.length page.timeline) (List.length b.timeline);
+  Alcotest.(check (option string)) "the same cursor" page.timeline_earlier b.timeline_earlier;
+  Alcotest.(check int) "the three kept" 3 (List.length b.timeline_pinned);
+  (* Three of 21 KiB and 97 of a byte: all within the 64 KiB, none cut. *)
+  Alcotest.(check int) "inlined as within 64 KiB, none cut" 100 (List.length (List.filter (fun (_, c) -> c <> None) b.artifacts))
 
 (* A store created before hooks existed gets one when the server opens it. *)
 let test_hook_upgrade () =
@@ -2454,6 +2519,8 @@ let () =
           Alcotest.test_case "the server's sizes" `Quick test_sizes_setting;
           Alcotest.test_case "a raised size" `Quick test_sizes_raised;
           Alcotest.test_case "a size lowered over what is there" `Quick test_sizes_lowered;
+          Alcotest.test_case "the bundle at the corners" `Quick test_bundle_corners;
+          Alcotest.test_case "the bundle at the defaults" `Quick test_bundle_defaults;
           Alcotest.test_case "the timeline paged" `Quick test_timeline_pages;
           Alcotest.test_case "notification kinds" `Quick test_notification_kinds;
           Alcotest.test_case "readiness" `Quick test_readiness;

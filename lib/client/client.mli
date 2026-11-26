@@ -150,7 +150,6 @@ val dep_rm : t -> string -> dependent:Id.t -> prereq:Id.t -> (Write_result.t, er
     the agents' bundle, every section bounded by the server (SPEC §5.3). *)
 val context :
   ?inline:bool ->
-  ?bounded:bool ->
   ?limit:int ->
   ?max_bytes:int ->
   ?before:string ->
@@ -159,6 +158,10 @@ val context :
   string ->
   Id.t ->
   (Context.t, error) result
+
+(** The agents' bundle (SPEC §5.3, [bounded=true]): bounded where it is
+    built, under 1 MiB, in its own narrow types. *)
+val bundle : ?inline:bool -> ?before:string -> t -> string -> Id.t -> (V1.Bundle.t, error) result
 
 val timeline : ?limit:int -> ?before:string -> t -> string -> Id.t -> (Timeline.item list, error) result
 

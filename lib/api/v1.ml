@@ -89,6 +89,31 @@ module Task_view = struct
              (Printf.sprintf "links: rel %S is none of %s" rel
                 (String.concat ", " (List.map Task.link_rel_to_string Task.link_rels))))
 
+  (* A task's open question, as the views and the bounded bundle give it. *)
+  let waiting_to_json (w : Task.waiting) =
+    J.(
+      obj
+        [
+          "on" @: list handle (Handle.Set.elements w.on);
+          "by" @: handle w.by;
+          "since" @: timestamp w.since;
+          "entry" @: string (Entry.Key.to_string w.entry);
+          "turn" @: string (Task.turn_to_string w.turn);
+          "waiting_for" @: list handle (Handle.Set.elements (Task.waiting_for w));
+          (if w.choices = [] then None else "choices" @: list string w.choices);
+        ])
+
+  let waiting_of_json w =
+    let open J in
+    {
+      Task.on = Handle.Set.of_list (list_field "on" get_handle w);
+      by = req "by" get_handle w;
+      since = req "since" get_timestamp w;
+      entry = req "entry" (fun v -> of_result (Entry.Key.of_string (get_string v))) w;
+      turn = Option.value ~default:Task.On (opt_field "turn" (fun v -> of_result (Task.turn_of_string (get_string v))) w);
+      choices = list_field "choices" get_string w;
+    }
+
   let to_json v =
     let t = v.task in
     J.obj
@@ -129,19 +154,7 @@ module Task_view = struct
           opt "close_reason" string (Task.close_reason t);
           opt "cancelled_via" id (Task.cancelled_via t);
           "forced_over" @: ids (Task.forced_over t);
-          opt "waiting"
-            (fun (w : Task.waiting) ->
-              obj
-                [
-                  "on" @: list handle (Handle.Set.elements w.on);
-                  "by" @: handle w.by;
-                  "since" @: timestamp w.since;
-                  "entry" @: string (Entry.Key.to_string w.entry);
-                  "turn" @: string (Task.turn_to_string w.turn);
-                  "waiting_for" @: list handle (Handle.Set.elements (Task.waiting_for w));
-                  (if w.choices = [] then None else "choices" @: list string w.choices);
-                ])
-            t.waiting;
+          opt "waiting" waiting_to_json t.waiting;
           "reviewers" @: list handle (Handle.Set.elements t.reviewers);
           "verdicts"
           @: list
@@ -221,19 +234,7 @@ module Task_view = struct
              j)
         ~round:(default "round" get_int 0 j)
         ?waiting:
-          (opt_field "waiting"
-             (fun w ->
-               {
-                 Task.on = Handle.Set.of_list (list_field "on" get_handle w);
-                 by = req "by" get_handle w;
-                 since = req "since" get_timestamp w;
-                 entry = req "entry" (fun v -> of_result (Entry.Key.of_string (get_string v))) w;
-                 turn =
-                   Option.value ~default:Task.On
-                     (opt_field "turn" (fun v -> of_result (Task.turn_of_string (get_string v))) w);
-                 choices = list_field "choices" get_string w;
-               })
-             j)
+          (opt_field "waiting" waiting_of_json j)
         ()
     in
     {
@@ -1087,6 +1088,138 @@ module Context = struct
       timeline_pinned = (match J.member "timeline_pinned" j with Some t -> Timeline.list_of_json t | None -> []);
       artifacts;
       artifacts_total = total "artifacts_total" artifacts;
+    }
+end
+
+(* The agents' bundle (SPEC §5.3, [bounded=true]; vebfwbj9): narrow
+   types, holding what the tools show and nothing else, so that what it
+   leaves out is absent, never an empty value read as "none". *)
+module Bundle = struct
+  type line = {
+    id : Id.t;
+    title : string;
+    owner : Handle.t;
+    effective_status : Eff.t;
+    readiness : Task_view.readiness option;
+    leaf : bool;
+    priority : Task.priority;
+  }
+
+  type task = { line : line; description : string; acceptance : string option; waiting : Task.waiting option }
+  type ancestor = { of_ : line; description_ : string option  (** given for the nearest ones *) }
+
+  type t = {
+    task : task;
+    ancestors : ancestor list;  (** root first: the nearest ones *)
+    ancestors_total : int;
+    prerequisites : line list;
+    prerequisites_total : int;
+    dependents : line list;
+    dependents_total : int;
+    children : line list;
+    children_total : int;
+    timeline : Timeline.item list;
+    timeline_total : int;
+    timeline_earlier : string option;
+    timeline_pinned : Timeline.item list;
+    artifacts : (string * string option) list;
+    artifacts_total : int;
+  }
+
+  let line_of_view (v : Task_view.t) =
+    {
+      id = v.task.id;
+      title = v.task.title;
+      owner = v.task.owner;
+      effective_status = v.effective_status;
+      readiness = v.readiness;
+      leaf = v.leaf;
+      priority = v.task.priority;
+    }
+
+  let task_of_view (v : Task_view.t) = { line = line_of_view v; description = v.task.description; acceptance = v.task.acceptance; waiting = v.task.waiting }
+
+  let line_fields l =
+    J.
+      [
+        "id" @: id l.id;
+        "title" @: string l.title;
+        "owner" @: handle l.owner;
+        "effective_status" @: string (Eff.to_string l.effective_status);
+        opt "readiness" (fun r -> string (Task_view.readiness_to_string r)) l.readiness;
+        "leaf" @: bool l.leaf;
+        "priority" @: string (Task.priority_to_string l.priority);
+      ]
+
+  let line_to_json l = J.obj (line_fields l)
+
+  let line_of_json j =
+    let open J in
+    {
+      id = req "id" get_id j;
+      title = req "title" get_string j;
+      owner = req "owner" get_handle j;
+      effective_status = req "effective_status" (fun v -> Task_view.eff_of_string (get_string v)) j;
+      readiness = Option.map Task_view.readiness_of_string (opt_field "readiness" get_string j);
+      leaf = default "leaf" get_bool true j;
+      priority = req "priority" (fun v -> of_result (Task.priority_of_string (get_string v))) j;
+    }
+
+  let to_json b =
+    let lines = J.list line_to_json in
+    J.obj
+      J.
+        [
+          "task"
+          @: obj
+               (line_fields b.task.line
+               @ [
+                   "description" @: string b.task.description;
+                   opt "acceptance" string b.task.acceptance;
+                   opt "waiting" Task_view.waiting_to_json b.task.waiting;
+                 ]);
+          "ancestors" @: list (fun a -> obj (line_fields a.of_ @ [ opt "description" string a.description_ ])) b.ancestors;
+          "ancestors_total" @: int b.ancestors_total;
+          "prerequisites" @: lines b.prerequisites;
+          "prerequisites_total" @: int b.prerequisites_total;
+          "dependents" @: lines b.dependents;
+          "dependents_total" @: int b.dependents_total;
+          "children" @: lines b.children;
+          "children_total" @: int b.children_total;
+          "timeline" @: list Timeline.to_json b.timeline;
+          "timeline_total" @: int b.timeline_total;
+          opt "timeline_earlier" string b.timeline_earlier;
+          nonempty "timeline_pinned" Timeline.to_json b.timeline_pinned;
+          "artifacts" @: list (fun (path, content) -> obj [ "path" @: string path; opt "content" string content ]) b.artifacts;
+          "artifacts_total" @: int b.artifacts_total;
+        ]
+
+  let of_json j =
+    let open J in
+    let lines k = list_field k line_of_json j in
+    let t = req "task" (fun t -> t) j in
+    {
+      task =
+        {
+          line = line_of_json t;
+          description = req "description" get_string t;
+          acceptance = opt_field "acceptance" get_string t;
+          waiting = opt_field "waiting" Task_view.waiting_of_json t;
+        };
+      ancestors = list_field "ancestors" (fun a -> { of_ = line_of_json a; description_ = opt_field "description" get_string a }) j;
+      ancestors_total = req "ancestors_total" get_int j;
+      prerequisites = lines "prerequisites";
+      prerequisites_total = req "prerequisites_total" get_int j;
+      dependents = lines "dependents";
+      dependents_total = req "dependents_total" get_int j;
+      children = lines "children";
+      children_total = req "children_total" get_int j;
+      timeline = (match member "timeline" j with Some t -> Timeline.list_of_json t | None -> []);
+      timeline_total = req "timeline_total" get_int j;
+      timeline_earlier = opt_field "timeline_earlier" get_string j;
+      timeline_pinned = (match member "timeline_pinned" j with Some t -> Timeline.list_of_json t | None -> []);
+      artifacts = list_field "artifacts" (fun a -> (req "path" get_string a, opt_field "content" get_string a)) j;
+      artifacts_total = req "artifacts_total" get_int j;
     }
 end
 

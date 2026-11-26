@@ -535,12 +535,25 @@ words, with numbers and a cursor):
 - the artifacts: the first 100 by name, the rest counted; text ones
   inlined, in order, while they fit in 64 KiB in all (each 64 KiB at most).
 
-The whole, as a sum: description and acceptance 128 KiB; enclosing tasks
-64 KiB of descriptions and 20 titles (200 characters each); 150 list lines
-of a title each; the log 384 KiB; the artifacts 64 KiB and 100 names (1024
-bytes each). Under 1 MiB: some 770 KiB with the default body size, some
-930 KiB at its upper bound (96 KiB, §10.4 Bounds), the bound chosen for
-that. Without `bounded`, the route sends everything
+Each task in it is what the tool shows, in a shape of its own (vebfwbj9):
+a listed or enclosing task by its line (id, title, owner, effective status,
+readiness, whether a leaf, priority), an enclosing one with its
+description while they fit; the task itself by its line, its description,
+acceptance criteria and open question. Its labels, fields, links,
+dependencies, watchers, reviewers, verdicts and the reasons of its state
+are not in a bounded bundle at all (omitted, not empty: read them in the
+task's view, or with `list`); the tool shows none of them, so the
+agent's context reads the same.
+
+The whole is under 1 MiB by measure, not by a sum: the server counts the
+encoded size and, past it, cuts the log from its oldest end (down to its
+one item; the kept entries recomputed for the page that remains, whose
+first item is then the cursor), then the inlined artifacts, the last
+first. A bundle that still would not fit is an error (500,
+`bundle_too_large`, naming its largest section), never one over 1 MiB;
+at the largest settings (§10.4 Bounds) every section at its bound fits,
+the log cut, and at the defaults nothing is cut. Without `bounded`, the
+route sends everything
 (the web and the CLI's `task context`, for a person, through `Shown`).
 
 ---
@@ -1129,7 +1142,7 @@ page, served from the same origin (*Web UI* below):
 | `POST /api/v1/projects/{p}/tasks/{id}/reopen` | member | `{reason}` | write result (O8) |
 | `POST /api/v1/projects/{p}/tasks/{id}/cancel` | member | `{reason}` | write result (O9) |
 | `POST /api/v1/projects/{p}/tasks/{id}/review` | member (a reviewer) | `{verdict: approve\|request_changes, body?}` | write result (O13); then posts the verdict's message |
-| `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB); `limit` (1 to 1000), `max_bytes` (1 KiB to 16 MiB of text) and `before` (a cursor): a page of the timeline, as below; `pinned`: the latest handoff, decision and open question's entry when older than the page; `bounded`: the agents' bundle, every section bounded (§5.3; the page's defaults 100 items and 192 KiB, and `pinned`) | context bundle (§5.3): `{task, ancestors: [Task], ancestors_total, ancestors_described, prerequisites: [Task], prerequisites_total, dependents: [Task], dependents_total, children: [Task], children_total, timeline: [Timeline item], timeline_total, timeline_earlier?, timeline_pinned?, artifacts: [{path, content?}], artifacts_total}`; each `*_total`: how many there are (more than given with `bounded`); `ancestors_described`: the nearest ones given with their description; `timeline_earlier`: when items come before those given, the cursor to pass as `before` for the page before them |
+| `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB); `limit` (1 to 1000), `max_bytes` (1 KiB to 16 MiB of text) and `before` (a cursor): a page of the timeline, as below; `pinned`: the latest handoff, decision and open question's entry when older than the page; `bounded`: the agents' bundle, every section bounded (§5.3; the page's defaults 100 items and 192 KiB, and `pinned`) | context bundle (§5.3): `{task, ancestors: [Task], ancestors_total, ancestors_described, prerequisites: [Task], prerequisites_total, dependents: [Task], dependents_total, children: [Task], children_total, timeline: [Timeline item], timeline_total, timeline_earlier?, timeline_pinned?, artifacts: [{path, content?}], artifacts_total}`; each `*_total`: how many there are (more than given with `bounded`); `ancestors_described`: the nearest ones given with their description; `timeline_earlier`: when items come before those given, the cursor to pass as `before` for the page before them. With `bounded`, the agents' bundle in its own shape (vebfwbj9): `{task: {id, title, owner, effective_status, readiness?, leaf, priority, description, acceptance?, waiting?}, ancestors: [Line with description?], ancestors_total, prerequisites: [Line], …_total, timeline…, artifacts…}`, a Line being `{id, title, owner, effective_status, readiness?, leaf, priority}`; what it leaves out is absent (§5.3), and a bundle that cannot fit 1 MiB is a 500 `bundle_too_large` |
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | query: `limit`, `before`, as for the context | `[Timeline item]` |
 
 A timeline's **page** (j8kjmqq1): the latest `limit` items before the item
@@ -1747,7 +1760,7 @@ instruction to work on it; questions and answers go through the board
   | A request's body | server, before anything is parsed | 16 MiB (`--max-request`, at least the artifact's bound and 64 KiB more, at most 128 MiB: the body is read into memory whole, so up to that much per request in flight; an artifact is sent as raw bytes): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Sizes.Request` |
   | A lease's holder and host (kept in memory, shown with presence) | server | 256 bytes each | |
   | A task's entries (their number) | board | none; the API pages them (`limit`, `before`, §9.2); the web shows the latest 300 (§10.2) | `Task_page.shown_at_first` |
-  | The agents' context bundle | server (`bounded=true`) | under 1 MiB, its sections bounded (§5.3): the log's latest 100 items within 192 KiB, and the kept handoff, decision and question (384 KiB in all); 20 enclosing titles, their descriptions within 64 KiB; 50 lines a list; inlined artifacts within 64 KiB, 100 named | `Tasks_api.Bundle` |
+  | The agents' context bundle | server (`bounded=true`) | under 1 MiB by measure, its sections bounded (§5.3): the log's latest 100 items within 192 KiB, and the kept handoff, decision and question; 20 enclosing tasks by their line, their descriptions within 64 KiB; 50 lines a list; inlined artifacts within 64 KiB, 100 named; past 1 MiB the log cut from its oldest end, then the inlined artifacts, else an error | `Tasks_api.Bundle`, `Tasks_api.max_bundle`, `V1.Bundle` |
   | Watchers; mentions in a body | board | the project's members: a mention of anyone else notifies no one, and each member is notified once per entry |  |
 
   **The board's sizes are the server's settings** (vebfwbj9), the

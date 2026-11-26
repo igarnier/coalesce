@@ -133,17 +133,17 @@ let id = Id.to_string
    result to pass on (see [instructions]). *)
 let link cfg t = Printf.sprintf "[%s](%s)" (id t) (C.task_url cfg.client cfg.project t)
 
-let task_line cfg (v : Task_view.t) =
+let task_line cfg (v : V1.Bundle.line) =
   S.concat S.empty
     [
       S.literal
-        (Printf.sprintf "- %s [%s" (link cfg v.task.id) (Eff.to_string v.effective_status));
+        (Printf.sprintf "- %s [%s" (link cfg v.id) (Eff.to_string v.effective_status));
       (* Shown by its text unless ready (a newer server's too). *)
       (if Task_view.is_ready v.readiness then S.empty
        else match v.readiness with Some r -> S.( ^ ) (S.literal ", ") (S.inline (Task_view.readiness_to_string r)) | None -> S.empty);
       S.literal "] ";
-      S.inline v.task.title;
-      S.literal (Printf.sprintf " (owner %s)" (Handle.to_string v.task.owner));
+      S.inline v.title;
+      S.literal (Printf.sprintf " (owner %s)" (Handle.to_string v.owner));
     ]
 
 (** The context bundle (SPEC §5.3) as markdown, for the agent: titles and
@@ -152,15 +152,15 @@ let task_line cfg (v : Task_view.t) =
 (* The agents' bundle (j8kjmqq1, SPEC §5.3), bounded by the server
    ([bounded]: nothing unbounded crosses the wire): each section rendered as
    given, with what it left out said from the server's totals. *)
-let render_context cfg (c : Context.t) =
+let render_context cfg (c : V1.Bundle.t) =
   let task_line = task_line cfg in
   let parts = ref [] in
   let add t = parts := t :: !parts in
   let l = S.literal and i = S.inline in
-  let t = c.task.task in
+  let t = c.task.line in
   add (l "# "); add (i t.title); add (l (Printf.sprintf " (%s)\n\n" (link cfg t.id)));
-  add (l (Printf.sprintf "- Status: %s" (Eff.to_string c.task.effective_status)));
-  (match c.task.readiness with Some r -> add (l " ("); add (i (Task_view.readiness_to_string r)); add (l ")") | None -> ());
+  add (l (Printf.sprintf "- Status: %s" (Eff.to_string t.effective_status)));
+  (match t.readiness with Some r -> add (l " ("); add (i (Task_view.readiness_to_string r)); add (l ")") | None -> ());
   add (l (Printf.sprintf "\n- Owner: %s\n- Priority: %s\n" (Handle.to_string t.owner) (Task.priority_to_string t.priority)));
   Option.iter
     (fun (w : Task.waiting) ->
@@ -169,9 +169,9 @@ let render_context cfg (c : Context.t) =
            (Printf.sprintf "- Open question by %s, asked of %s; waiting on: %s\n" (Handle.to_string w.by)
               (String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on)))
               (String.concat ", " (List.map Handle.to_string (Handle.Set.elements (Task.waiting_for w)))))))
-    t.waiting;
-  add (l "\n"); add (S.framed t.description); add (l "\n");
-  Option.iter (fun a -> add (l "\n## Acceptance criteria\n\n"); add (S.framed a); add (l "\n")) t.acceptance;
+    c.task.waiting;
+  add (l "\n"); add (S.framed c.task.description); add (l "\n");
+  Option.iter (fun a -> add (l "\n## Acceptance criteria\n\n"); add (S.framed a); add (l "\n")) c.task.acceptance;
   if c.ancestors <> [] then begin
     add (l "\n## Enclosing tasks, from the root\n");
     (* The nearest ones, root first; described: the nearest
@@ -179,12 +179,12 @@ let render_context cfg (c : Context.t) =
     let hidden = c.ancestors_total - List.length c.ancestors in
     if hidden > 0 then
       add (l (Printf.sprintf "\n(%d more enclosing tasks, up to the root, not shown.)\n" hidden));
-    let undescribed = List.length c.ancestors - c.ancestors_described in
-    List.iteri
-      (fun k (v : Task_view.t) ->
-        add (l "\n### "); add (i v.task.title); add (l (Printf.sprintf " (%s)\n\n" (id v.task.id)));
-        if k >= undescribed then (add (S.framed v.task.description); add (l "\n"))
-        else add (l "(Description not shown: read it with context on this task.)\n"))
+    List.iter
+      (fun (a : V1.Bundle.ancestor) ->
+        add (l "\n### "); add (i a.of_.title); add (l (Printf.sprintf " (%s)\n\n" (id a.of_.id)));
+        match a.description_ with
+        | Some d -> add (S.framed d); add (l "\n")
+        | None -> add (l "(Description not shown: read it with context on this task.)\n"))
       c.ancestors
   end;
   (* Each list as given, and how many more. *)
@@ -391,7 +391,7 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
         Mcp.ok
           (render_context cfg
              (api "context"
-                (C.context ~inline:true ~bounded:true ?before:(str_opt args "before") cfg.client p t))))
+                (C.bundle ~inline:true ?before:(str_opt args "before") cfg.client p t))))
   in
   let post_tool =
     tool "post" ~access:(Writes (target_arg cfg "task"))
@@ -764,7 +764,7 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
       (fun args ->
         let under = match str_opt args "under" with Some s -> Some (resolve cfg s) | None -> cfg.scope in
         let l = api "list" (C.tasks cfg.client p { C.no_filter with under; status = str_opt args "status" }) in
-        Mcp.ok (match l with [] -> S.literal "No tasks." | l -> S.concat (S.literal "\n") (List.map (task_line cfg) l)))
+        Mcp.ok (match l with [] -> S.literal "No tasks." | l -> S.concat (S.literal "\n") (List.map (fun v -> task_line cfg (V1.Bundle.line_of_view v)) l)))
   in
   let release_tool =
     tool "release" ~access:(Writes (target_arg cfg "task"))

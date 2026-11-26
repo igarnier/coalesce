@@ -156,7 +156,8 @@ let item_bytes = function
   | Timeline.Entry (e : Entry.t) -> String.length e.body + List.fold_left (fun n c -> n + String.length c) 0 e.choices
   | Timeline.Revision r -> String.length r.summary
 
-let timeline_page ?limit ?max_bytes ?before items =
+(* The page with its items' cursors (keys), for the bundle's cut. *)
+let timeline_page_keyed ?limit ?max_bytes ?before items =
   let total = List.length items in
   let upto =
     match before with
@@ -180,6 +181,10 @@ let timeline_page ?limit ?max_bytes ?before items =
   in
   let page = List.filteri (fun i _ -> i >= from && i < upto) items in
   let earlier = if from > 0 then Some (fst (List.nth items from)) else None in
+  (page, total, earlier)
+
+let timeline_page ?limit ?max_bytes ?before items =
+  let page, total, earlier = timeline_page_keyed ?limit ?max_bytes ?before items in
   (List.map snd page, total, earlier)
 
 let page_params req =
@@ -236,50 +241,26 @@ end
 
 let first n l = List.filteri (fun k _ -> k < n) l
 
-(* A task listed by title: its description and acceptance left out. *)
-let brief (v : Task_view.t) = { v with task = { v.task with description = ""; acceptance = None } }
-
 let context (req : request) store id =
   let snap = Store.snapshot store in
   let st = snap.state in
   let views ids = List.map (view snap) ids in
   let inline = query req "inline" = Some "true" in
-  let bounded = query req "bounded" = Some "true" in
   let target = Entry.Task id in
   let limit, max_bytes, before = page_params req in
-  let limit, max_bytes =
-    if bounded then (Some (Option.value limit ~default:Bundle.log_items), Some (Option.value max_bytes ~default:Bundle.log_bytes))
-    else (limit, max_bytes)
-  in
   let items = timeline_items store id in
   let page, total, earlier = timeline_page ?limit ?max_bytes ?before items in
-  let pinned = if bounded || query req "pinned" = Some "true" then pinned store id items ~from_cursor:earlier else [] in
-  (* The ids of each list first, the views only of those given. *)
-  let list ids = if bounded then List.map brief (views (first Bundle.list_lines ids)) else views ids in
+  let pinned = if query req "pinned" = Some "true" then pinned store id items ~from_cursor:earlier else [] in
+  let list ids = views ids in
   let prerequisites = List.filter (State.mem st) (List.map fst (State.prereqs st id)) in
   let dependents = Id.Set.elements (State.dependents st id) in
   let children = Id.Set.elements (State.children st id) in
   let ancestors_all = List.rev (State.ancestors st id) in
-  (* Ancestors: the nearest ones, described nearest first while their
-     descriptions fit, the rest by title. *)
-  let ancestors, described =
-    if not bounded then (views ancestors_all, List.length ancestors_all)
-    else
-      let nearest = first Bundle.ancestor_titles (List.rev ancestors_all) in
-      let rec describe budget n = function
-        | [] -> ([], n)
-        | (v : Task_view.t) :: rest when String.length v.task.description <= budget ->
-            let rest, n = describe (budget - String.length v.task.description) (n + 1) rest in
-            ({ v with task = { v.task with acceptance = None } } :: rest, n)
-        | rest -> (List.map brief rest, n)
-      in
-      let l, n = describe Bundle.ancestor_bytes 0 (views nearest) in
-      (List.rev l, n)
-  in
+  let ancestors, described = (views ancestors_all, List.length ancestors_all) in
   (* With their sizes: a file is read only if it may be inlined. *)
   let paths = Store.artifacts_sized store target in
-  let shown_paths = if bounded then first Bundle.artifact_names paths else paths in
-  let budget = ref (if bounded then Bundle.inline_bytes else max_int) in
+  let shown_paths = paths in
+  let budget = ref max_int in
   {
     Context.task = view snap id;
     ancestors;
@@ -303,7 +284,6 @@ let context (req : request) store id =
             else
               match Store.artifact store target path with
               | Some c when String.length c <= max_inline && String.length c <= !budget && Text.is_valid_utf8 c ->
-                  if bounded then budget := !budget - String.length c;
                   Some c
               | _ -> None
           in
@@ -311,6 +291,136 @@ let context (req : request) store id =
         shown_paths;
     artifacts_total = List.length paths;
   }
+
+(* The agents' bundle (bounded=true; SPEC §5.3; vebfwbj9): the narrow
+   types (V1.Bundle), each section bounded as it is built, and the whole
+   under [max_bundle] by measure, not by a sum: the encoded size counted
+   (each item once), the log cut from its oldest end (down to its one
+   item, the pinned entries recomputed for the page that remains, the
+   cursor its first item's), then the inlined artifacts, last first; still
+   over, an error naming the largest section, never a bundle over it. *)
+let max_bundle = 1024 * 1024
+
+let bundle (req : request) store id =
+  let snap = Store.snapshot store in
+  let st = snap.state in
+  let inline = query req "inline" = Some "true" in
+  let target = Entry.Task id in
+  let limit, max_bytes, before = page_params req in
+  let limit = Option.value limit ~default:Bundle.log_items and max_bytes = Option.value max_bytes ~default:Bundle.log_bytes in
+  let items = timeline_items store id in
+  let page, total, earlier = timeline_page_keyed ~limit ~max_bytes ?before items in
+  let lines ids = List.map (fun i -> V1.Bundle.line_of_view (view snap i)) (first Bundle.list_lines ids) in
+  let prerequisites = List.filter (State.mem st) (List.map fst (State.prereqs st id)) in
+  let dependents = Id.Set.elements (State.dependents st id) in
+  let children = Id.Set.elements (State.children st id) in
+  let ancestors_all = List.rev (State.ancestors st id) in
+  (* The nearest ones, described nearest first while their descriptions
+     fit, the rest by their line. *)
+  let ancestors =
+    let nearest = first Bundle.ancestor_titles (List.rev ancestors_all) in
+    let rec describe budget = function
+      | [] -> []
+      | (v : Task_view.t) :: rest when String.length v.task.description <= budget ->
+          { V1.Bundle.of_ = V1.Bundle.line_of_view v; description_ = Some v.task.description }
+          :: describe (budget - String.length v.task.description) rest
+      | rest -> List.map (fun v -> { V1.Bundle.of_ = V1.Bundle.line_of_view v; description_ = None }) rest
+    in
+    List.rev (describe Bundle.ancestor_bytes (List.map (view snap) nearest))
+  in
+  let paths = first Bundle.artifact_names (Store.artifacts_sized store target) in
+  let budget = ref Bundle.inline_bytes in
+  let artifacts =
+    List.map
+      (fun (path, size) ->
+        let content =
+          if (not inline) || size > max_inline || size > !budget then None
+          else
+            match Store.artifact store target path with
+            | Some c when String.length c <= max_inline && String.length c <= !budget && Text.is_valid_utf8 c ->
+                budget := !budget - String.length c;
+                Some c
+            | _ -> None
+        in
+        (Artifact_path.to_string path, content))
+      paths
+  in
+  let b0 =
+    {
+      V1.Bundle.task = V1.Bundle.task_of_view (view snap id);
+      ancestors;
+      ancestors_total = List.length ancestors_all;
+      prerequisites = lines prerequisites;
+      prerequisites_total = List.length prerequisites;
+      dependents = lines dependents;
+      dependents_total = List.length dependents;
+      children = lines children;
+      children_total = List.length children;
+      timeline = [];
+      timeline_total = total;
+      timeline_earlier = earlier;
+      timeline_pinned = [];
+      artifacts = List.map (fun (p, _) -> (p, None)) artifacts;
+      artifacts_total = List.length (Store.artifacts_sized store target);
+    }
+  in
+  (* Sizes: the rest once, each item and content once (a comma each). *)
+  let size j = String.length (Yojson.Safe.to_string j) in
+  (* With room for a cursor and the pinned section's own key. *)
+  let base = size (V1.Bundle.to_json { b0 with timeline_earlier = Some (String.make 64 'k') }) + 64 in
+  let item_size = Hashtbl.create 64 in
+  let of_item (k, it) =
+    match Hashtbl.find_opt item_size k with
+    | Some n -> n
+    | None ->
+        let n = size (Timeline.to_json it) + 1 in
+        Hashtbl.replace item_size k n;
+        n
+  in
+  let content_size = function Some c -> size (`String c) + String.length {|,"content":|} | None -> 0 in
+  let keyed_pinned page_earlier =
+    (* As [pinned], keyed: the items older than the page kept for their
+       weight, by the page's first cursor. *)
+    let kept = pinned store id items ~from_cursor:page_earlier in
+    List.filter (fun (_, it) -> List.memq it kept) items
+  in
+  let sum l = List.fold_left (fun a x -> a + of_item x) 0 l in
+  let contents a = List.fold_left (fun n (_, c) -> n + content_size c) 0 a in
+  (* The page's cursor: none when it starts at the log's first item. *)
+  let earlier_of = function
+    | [] -> earlier
+    | (k, _) :: _ -> ( match items with (k0, _) :: _ when k0 = k -> None | _ -> Some k)
+  in
+  let rec cut_log page =
+    let earlier = earlier_of page in
+    let pinned = keyed_pinned earlier in
+    let n = base + sum page + sum pinned + contents artifacts in
+    if n > max_bundle && List.length page > 1 then cut_log (List.tl page) else (page, earlier, pinned, n)
+  in
+  let page, earlier, pinned, n = cut_log page in
+  let rec cut_artifacts arts n =
+    if n <= max_bundle then (arts, n)
+    else
+      match List.rev (List.filter (fun (_, c) -> c <> None) arts) with
+      | [] -> (arts, n)
+      | (p, c) :: _ -> cut_artifacts (List.map (fun (q, d) -> if q = p then (q, None) else (q, d)) arts) (n - content_size c)
+  in
+  let artifacts, n = cut_artifacts artifacts n in
+  if n > max_bundle then begin
+    let sections =
+      [
+        ("the task", size (V1.Bundle.to_json { b0 with ancestors = []; prerequisites = []; dependents = []; children = []; artifacts = [] }));
+        ("the enclosing tasks", size (`List (List.map (fun a -> V1.Bundle.line_to_json a.V1.Bundle.of_) ancestors)) + List.fold_left (fun n a -> n + Option.fold ~none:0 ~some:String.length a.V1.Bundle.description_) 0 ancestors);
+        ("the lists", size (`List (List.map V1.Bundle.line_to_json (b0.prerequisites @ b0.dependents @ b0.children))));
+        ("the log", sum page + sum pinned);
+      ]
+    in
+    let name, largest = List.fold_left (fun (a, x) (b, y) -> if y > x then (b, y) else (a, x)) ("", 0) sections in
+    fail
+      (Api_error.make 500 "bundle_too_large"
+         (Printf.sprintf "the bounded bundle does not fit in %s: %s is the largest section (%s)" (Sizes.kib max_bundle) name (Sizes.kib largest)))
+  end
+  else { b0 with timeline = List.map snd page; timeline_earlier = earlier; timeline_pinned = List.map snd pinned; artifacts }
 
 (* ---------- Handlers ---------- *)
 
@@ -524,7 +634,8 @@ let handle t (req : request) caller pid rest =
   | `GET, [ "tasks"; id; "context" ] ->
       let _, _, store = read () in
       let id = task_or_404 (Store.snapshot store) (parse_id id) in
-      json (Context.to_json (context req store id))
+      if query req "bounded" = Some "true" then json (V1.Bundle.to_json (bundle req store id))
+      else json (Context.to_json (context req store id))
   | `GET, [ "tasks"; id; "timeline" ] ->
       let _, _, store = read () in
       let id = task_or_404 (Store.snapshot store) (parse_id id) in
