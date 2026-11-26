@@ -44,7 +44,7 @@ val listing_verdict :
   me:Handle.t ->
   reviews:Id.Set.t ->
   answers:Id.Set.t ->
-  Task_view.t Id.Map.t ->
+  Coalesce_api.Workstreams.t ->
   record ->
   (verdict, unit) result
 

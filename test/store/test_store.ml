@@ -669,6 +669,9 @@ let test_push_hook () =
   (* The host's fields: not by a push (84jyqfmf §3.1). *)
   let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with fields = Task.String_map.singleton Task.Host.pr "x" })) ] in
   rejected store "host fields by a push" ~expect:[ "host.* fields" ] (push repo store (c :> string));
+  (* The pin too (twfe5hap): where a task's work is, only its host says. *)
+  let c = commit_on repo ~parent:base [ (file "cccccccc", Some (Task_file.print { cc with fields = Task.String_map.singleton Task.Host.workspace "cccccccc" })) ] in
+  rejected store "a pin by a push" ~expect:[ "host.* fields" ] (push repo store (c :> string));
   (* A subtask of a task with reviewers, created by a push (without them):
      its review would be escaped (a7fbb3f9). *)
   let sub = Task.make ~id:(id "dddddddd") ~title:"Half" ~description:"d" ~owner:bob ~created_at:now ~created_by:bob ~parent:(id "cccccccc") () in

@@ -113,6 +113,12 @@ module Pr = struct
   let patch url = set_patch key url
 end
 
+module Workspace = struct
+  let key = Task.Host.workspace
+  let get v = Option.bind (raw key v) (fun s -> Result.to_option (Id.of_string s))
+  let patch root = set_patch key (Id.to_string root)
+end
+
 module Earlier_work = struct
   let key = Task.Host.earlier_work
   let get = raw key

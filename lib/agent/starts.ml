@@ -34,6 +34,25 @@ type t = ctx
 
 let create ctx = ctx
 
+(* The task's pin (twfe5hap): the root of the sandbox its session is
+   opened in, the link's (the sandbox actually attached, not the rule
+   computed again), written before the first prompt can be queued, so that
+   no work is done before it is recorded. [false]: the write failed, and
+   the start is not made (its notifications held, tried again). A task
+   pinned already, or a link of no sandbox (a local agent), needs none. *)
+let pin (base : Host_ctx.t) (v : Task_view.t) ~root =
+  match (root, Host_fields.Workspace.get v) with
+  | None, _ | _, Some _ -> true
+  | Some root, None -> (
+      match
+        Host_ctx.errors base "pinning its workspace"
+          (C.As_host.edit_task base.poster base.project v.task.id (Host_fields.Workspace.patch root))
+      with
+      | Some _ -> true
+      | None -> false)
+
+let pinned t v (link : Sessions.link) = pin t.base v ~root:link.root
+
 (* Feedback for a task's agent (review feedback, a failed push, a merge
    conflict, a moved head): to its live session at once; otherwise kept
    (added to what waits) until its session is resumed for it, which is
@@ -71,6 +90,7 @@ let start_session t task ~acks =
         | _, None ->
             t.base.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
             List.iter (fun id -> Runner.hold t.runner id) acks
+        | Ok _, Some link when not (pinned t v link) -> List.iter (fun id -> Runner.hold t.runner id) acks
         | Ok cwd, Some link -> (
             match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" with
             | None -> Runner.ack t.runner acks
@@ -286,6 +306,12 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
       t.base.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
       List.iter (fun id -> Runner.hold t.runner id) acks;
       if prompt = None && acks = [] then Waiting.want_resume t.waiting v;
+      None
+  | Ok _, Some link when not (pinned t v link) ->
+      (* Not pinned: no prompt; what it was given waits for the next try. *)
+      Option.iter (Waiting.add t.waiting task) feedback;
+      List.iter (fun id -> Runner.hold t.runner id) acks;
+      Waiting.want_resume t.waiting v;
       None
   | Ok cwd, Some link -> (
       let transcript sid =

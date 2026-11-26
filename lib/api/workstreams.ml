@@ -10,14 +10,14 @@ type t = {
   me : Handle.t;
   views : Task_view.t Id.Map.t;
   roots : Id.t Id.Map.t;  (** of every task in the views *)
-  broken : (Id.t * Id.t) list;
+  unreadable : (Id.t * string) list;
 }
 
-let pin (v : Task_view.t) = Option.bind (Task.String_map.find_opt Task.Host.workspace v.task.fields) (fun s -> Result.to_option (Id.of_string s))
+let pin_text (v : Task_view.t) = Task.String_map.find_opt Task.Host.workspace v.task.fields
+let pin (v : Task_view.t) = Option.bind (pin_text v) (fun s -> Result.to_option (Id.of_string s))
 
 let index ~me (views : Task_view.t Id.Map.t) =
   let mine (v : Task_view.t) = Handle.equal v.task.owner me in
-  let broken = ref [] in
   let root_of id =
     match Id.Map.find_opt id views with
     | None -> id
@@ -27,13 +27,10 @@ let index ~me (views : Task_view.t Id.Map.t) =
            for it); an open one through open ones only. *)
         let closed = not (open_ v) in
         let rec up (x : Task_view.t) =
+          (* Taken as it is: a pinned root may pin elsewhere itself (its own
+             work began elsewhere), which is not climbed. *)
           match pin x with
-          | Some p ->
-              (match Id.Map.find_opt p views with
-              | Some pv when mine pv && (match pin pv with Some q -> not (Id.equal q p) | None -> false) ->
-                  broken := (p, Option.get (pin pv)) :: !broken
-              | _ -> ());
-              p
+          | Some p -> p
           | None -> (
               match x.task.parent with
               | Some pid -> (
@@ -45,7 +42,12 @@ let index ~me (views : Task_view.t Id.Map.t) =
         up v
   in
   let roots = Id.Map.mapi (fun id _ -> root_of id) views in
-  { me; views; roots; broken = List.sort_uniq compare !broken }
+  let unreadable =
+    Id.Map.fold
+      (fun id (v : Task_view.t) acc -> match pin_text v with Some s when mine v && pin v = None -> (id, s) :: acc | _ -> acc)
+      views []
+  in
+  { me; views; roots; unreadable = List.rev unreadable }
 
 let views t = t.views
 let root_of t id = match Id.Map.find_opt id t.roots with Some r -> r | None -> id
@@ -66,7 +68,10 @@ let list t =
       (r, root @ rest))
     (Id.Map.bindings groups)
 
-let members t r = match List.assoc_opt r (list t) with Some l -> l | None -> []
+let members t r =
+  let l = Id.Map.fold (fun id (v : Task_view.t) acc -> if own t v && open_ v && Id.equal (root_of t id) r then v :: acc else acc) t.views [] in
+  let root, rest = List.partition (fun (v : Task_view.t) -> Id.equal v.task.id r) (List.rev l) in
+  root @ rest
 
 let holds t r =
   Id.Map.exists
@@ -77,4 +82,4 @@ let holds t r =
       && Id.equal (root_of t id) r)
     t.views
 
-let broken_pins t = t.broken
+let unreadable_pins t = t.unreadable

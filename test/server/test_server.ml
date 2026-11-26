@@ -1555,6 +1555,11 @@ let test_host_fields_rule () =
   (* Its host's: written. *)
   ignore (ok (C.As_host.edit_task host "demo" mine (set "host.export" "0123456789abcdef")));
   ignore (ok (C.As_host.edit_task host "demo" mine { Op.empty_patch with unset_fields = [ "host.export" ] }));
+  (* The pin (twfe5hap): its host only; neither its agent's client nor a
+     member editing the task. *)
+  expect_api ~reason:"host_fields" 403 (C.edit_task bob_c "demo" mine (set Task.Host.workspace (Id.to_string mine)));
+  expect_api ~reason:"not_owner" 409 (C.edit_task admin "demo" mine (set Task.Host.workspace (Id.to_string mine)));
+  ignore (ok (C.As_host.edit_task host "demo" mine (set Task.Host.workspace (Id.to_string mine))));
   (* Its other fields: as before. *)
   ignore (ok (C.edit_task bob_c "demo" mine (set "notes" "fine")));
   (* A human's own task: unmarked, as before. *)

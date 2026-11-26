@@ -28,8 +28,9 @@ val views : t -> V1.Task_view.t Id.Map.t
     visit: a review, an answer) is its own sandbox's, wherever it sits. A
     task of [me]'s climbs from itself through [me]'s own tasks (open ones;
     for a closed task, closed ones too): the first with a pin gives the
-    pin, as it is (pins do not chain); otherwise the topmost reached. A
-    task not in the views is its own. *)
+    pin, as it is, never followed (a pinned root may pin elsewhere itself,
+    its own work having begun elsewhere); otherwise the topmost reached.
+    A task not in the views is its own. *)
 val root_of : t -> Id.t -> Id.t
 
 (** The open workstreams: each root with its members ([me]'s open tasks
@@ -46,7 +47,8 @@ val members : t -> Id.t -> V1.Task_view.t list
     (0s9a39pm). *)
 val holds : t -> Id.t -> bool
 
-(** Pins that break the rule that a pin names a root (a task of [me]'s
-    named by a pin pins itself, if at all): (task, its pin). Read as they
-    are, never climbed twice; for the caller to report. *)
-val broken_pins : t -> (Id.t * Id.t) list
+(** [me]'s tasks whose pin is no task's id: (task, its text). Read as no
+    pin (the tree decides), the one case where it would for a task already
+    worked; only the host writes the field, so it is a corrupted value, for
+    the caller to report. *)
+val unreadable_pins : t -> (Id.t * string) list

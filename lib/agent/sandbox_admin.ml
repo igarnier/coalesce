@@ -40,6 +40,8 @@ let status_to_string = function
 let volumes ~client ~control ~project =
   let* me, server = who client in
   let* views = views client project in
+  (* One index of the views read, for every verdict of the listing. *)
+  let idx = Workstreams.index ~me views in
   let* vs = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
   let push = Push_expected.create client ~project in
   Push_expected.refresh push;
@@ -55,7 +57,7 @@ let volumes ~client ~control ~project =
       | `Ours o -> (
           if v.in_use then Ours (Sandbox.Keep "in use by its sandbox")
           else
-            match Sandbox.listing_verdict ~client ~project ~me ~reviews ~answers views (Owned.record o) with
+            match Sandbox.listing_verdict ~client ~project ~me ~reviews ~answers idx (Owned.record o) with
             | Ok verdict -> Ours verdict
             | Error () -> Ours (Sandbox.Keep "a read failed: no verdict now"))
       | `Adoptable a -> (

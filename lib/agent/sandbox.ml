@@ -92,6 +92,7 @@ type t = {
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
   push : Push_expected.t;  (** whose rounds a host will push (refreshed each pass) *)
+  unreadable_pins : (Id.t, unit) Hashtbl.t;  (** the tasks whose unreadable pin was said *)
   mutable reviews : Id.Set.t;  (** the tasks it reviews now: their sandboxes are review ones *)
   mutable answers : Id.Set.t;  (** the tasks it answers on now: their sandboxes are answer ones *)
   ended : Task_view.t -> bool;
@@ -386,7 +387,10 @@ type judge = {
 (* The collector's verdict on [r]'s volumes; [Error ()] when a read failed
    (the pass then changes nothing). One function for the pass and the
    listing (coalesce agent volumes). *)
-let verdict j (views : Task_view.t Id.Map.t) ~acted (r : record) : (verdict, unit) result =
+(* Over the index the pass built (twfe5hap): the collector sees the views
+   the plan saw, and asks the one relation. *)
+let verdict j (idx : Workstreams.t) ~acted (r : record) : (verdict, unit) result =
+  let views = Workstreams.views idx in
   match task_of r with
   | None -> Ok (Keep "of no task")
   | Some task when Id.Set.mem task acted -> Ok (Keep "its task is acted on this pass")
@@ -400,7 +404,7 @@ let verdict j (views : Task_view.t Id.Map.t) ~acted (r : record) : (verdict, uni
       | Some v ->
           Ok
             (match Host_fields.Export.head v with
-            | Some head when v.effective_status = Eff.Done && not (holds (Workstreams.index ~me:j.j_me views) task) ->
+            | Some head when v.effective_status = Eff.Done && not (holds idx task) ->
                 Collect (Exported { task; head })
             | _ when v.effective_status = Eff.Cancelled ->
                 Keep "a cancelled workstream's: its unpushed work is only there (until a reset or the task's deletion)"
@@ -418,10 +422,10 @@ let verdict j (views : Task_view.t Id.Map.t) ~acted (r : record) : (verdict, uni
           | Ok _ -> Ok (Keep "its task is not in this pass's list")
           | Error _ -> Error ()))
 
-let listing_verdict ~client ~project ~me ~reviews ~answers views r =
+let listing_verdict ~client ~project ~me ~reviews ~answers idx r =
   verdict
     { j_me = me; j_client = client; j_project = project; j_reviews = reviews; j_answers = answers; j_attached = (fun _ -> false); j_busy = (fun _ -> false) }
-    views ~acted:Id.Set.empty r
+    idx ~acted:Id.Set.empty r
 
 let judge_of t =
   {
@@ -434,7 +438,7 @@ let judge_of t =
     j_busy = t.busy;
   }
 
-let collect ~mode t views ~acted =
+let collect ~mode t idx ~acted =
   if mode = `Off then ()
   else
     match volumes t.control ~labels:(labels ~project:t.config.project ~me:t.me ()) with
@@ -450,7 +454,7 @@ let collect ~mode t views ~acted =
                   else
                     match Owned.classify ~server:t.server ~own_key:(fun _ -> false) (record_of_volume v) with
                     | `Ours o -> (
-                        match verdict (judge_of t) views ~acted (Owned.record o) with
+                        match verdict (judge_of t) idx ~acted (Owned.record o) with
                         | Error () -> Error ()
                         | Ok (Keep _) -> acc
                         | Ok (Collect reason) -> Ok ((v.vid, o, reason) :: l))
@@ -600,9 +604,9 @@ type desired_state = {
 (* Desired (pure, given its predicates): the tasks wanted, and how. [code]
    is asked only when a done task's unexported work would keep a
    sandbox. *)
-let desired ~me ~busy ~attached ~ended ~expects_push ~code views records =
-  (* One index of this pass's views for every workstream question. *)
-  let idx = Workstreams.index ~me views in
+let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
+  (* The pass's index: every workstream question over its views. *)
+  let views = Workstreams.views idx in
   (* One sandbox per workstream, keyed by its root; a sandbox whose
      root's session is still open stays, even with nothing open left. *)
   let wanted =
@@ -741,9 +745,19 @@ let pass ?(dry_run = false) t =
       let classified, records = classify ~server:t.server ~project:t.config.project ~me:t.me views records in
       let refused = refused t in
       let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
+      (* One index of this pass's views (twfe5hap), for the plan and the
+         collector alike; its unreadable pins said once. *)
+      let idx = Workstreams.index ~me:t.me views in
+      List.iter
+        (fun (task, text) ->
+          if not (Hashtbl.mem t.unreadable_pins task) then begin
+            Hashtbl.replace t.unreadable_pins task ();
+            t.log (Printf.sprintf "%s: its pin (%s) is no task's id: read as none, the tree decides" (Id.to_string task) (String.escaped text))
+          end)
+        (Workstreams.unreadable_pins idx);
       let d =
         desired ~me:t.me ~busy:t.busy ~attached:t.attached ~ended:t.ended ~expects_push:(Push_expected.expects t.push)
-          ~code:t.code views records
+          ~code:t.code idx records
       in
       (* The reconciler's state, set here only. *)
       t.reviews <- Id.Set.of_list (d.reviews @ List.filter_map (fun r -> if is_review r then task_of r else None) records);
@@ -754,13 +768,13 @@ let pass ?(dry_run = false) t =
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
         List.iter (fun a -> t.log (Format.asprintf "would %a" pp_action a)) actions;
-        collect ~mode:(if t.collect_mode = `Off then `Off else `Report) t views ~acted
+        collect ~mode:(if t.collect_mode = `Off then `Off else `Report) t idx ~acted
       end
       else begin
         List.iter (execute t views) actions;
         after t views ~refused ~tasks:d.tasks ~acted records;
         (* Kept volumes, after the plan, on a fresh listing. *)
-        collect ~mode:t.collect_mode t views ~acted
+        collect ~mode:t.collect_mode t idx ~acted
       end
 
 let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
@@ -791,7 +805,7 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?(log = default_log
   (* Whose rounds a host will push: the host's own (shared with its
      sessions), or one read from this client. *)
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; log } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; log } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

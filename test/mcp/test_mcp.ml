@@ -345,6 +345,7 @@ let test_more_tools () =
   (* The host's fields are not the agent's (84jyqfmf §2.1). *)
   expect_error "edit" (Printf.sprintf {|{"task":"%s","set_fields":["pr=https://x/pull/9"]}|} (s walls)) "agent host's field";
   expect_error "edit" (Printf.sprintf {|{"task":"%s","unset_fields":["export"]}|} (s walls)) "agent host's field";
+  expect_error "edit" (Printf.sprintf {|{"task":"%s","set_fields":["host.workspace=%s"]}|} (s walls) (s walls)) "agent host's field";
   (* A review session's tools (§2.4): read, post, review; nothing else. *)
   Alcotest.(check (list string)) "review tools"
     [ "review"; "context"; "list"; "post"; "project_log"; "get_artifact"; "list_artifacts" ]

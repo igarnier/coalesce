@@ -2129,6 +2129,9 @@ let test_host_sandboxes () =
     List.map (fun (v : V1.Task_view.t) -> v.task.id) (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias }))
   in
   eventually "the agent's question" (fun () -> List.mem a (waiting_on_ilias ()));
+  (* Its session opened: pinned to its sandbox's root, itself (twfe5hap). *)
+  Alcotest.(check (option string)) "pinned at its start" (Some (Id.to_string a))
+    (Task.String_map.find_opt Task.Host.workspace (task admin a).task.fields);
   Alcotest.(check bool) "in relay mode" true
     (match List.assoc_opt key fake.sandboxes with
     | Some (spec, _) -> Yojson.Safe.Util.member "mode" spec = `String "relay"
@@ -3020,7 +3023,10 @@ let test_host_reopened () =
     }
   in
   let collected views =
-    match Coalesce_agent.Sandbox.listing_verdict ~client:bob_c ~project:"demo" ~me:bob ~reviews:Id.Set.empty ~answers:Id.Set.empty views volume with
+    match
+      Coalesce_agent.Sandbox.listing_verdict ~client:bob_c ~project:"demo" ~me:bob ~reviews:Id.Set.empty ~answers:Id.Set.empty
+        (Coalesce_api.Workstreams.index ~me:bob views) volume
+    with
     | Ok (Coalesce_agent.Sandbox.Collect _) -> true
     | Ok (Keep _) -> false
     | Error () -> Alcotest.fail "the verdict: a read failed"
@@ -3210,15 +3216,49 @@ let test_workstream_pins () =
   ignore (ok (C.complete bob_c "demo" c ~force:false ()));
   Alcotest.(check bool) "c's work held by r1" true (W.holds (idx ()) r1);
   Alcotest.(check bool) "not by r2" false (W.holds (idx ()) r2);
-  (* A pin naming a root that pins elsewhere: read as it is, reported. *)
-  Alcotest.(check (list (pair string string))) "no broken pin" [] (List.map (fun (a, b) -> (s a, s b)) (W.broken_pins (idx ())));
-  pin r1 r2;
-  Alcotest.(check string) "not chained" (s r1) (s (W.root_of (idx ()) t));
-  Alcotest.(check (list (pair string string))) "reported" [ (s r1, s r2) ] (List.map (fun (a, b) -> (s a, s b)) (W.broken_pins (idx ())));
+  (* A root never worked itself, its child's work in its sandbox; then the
+     root moved and worked for the first time elsewhere, pinned there:
+     both pins true, each task's work where it began, never followed. *)
+  let epic = create admin ~owner:bob "epic" and g = create admin ~owner:bob "g" in
+  let child = create admin ~owner:bob ~parent:epic "child" in
+  pin child epic;
+  ignore (ok (C.move admin "demo" epic (Some g)));
+  pin epic g;
+  Alcotest.(check string) "the child: the epic's sandbox" (s epic) (s (W.root_of (idx ()) child));
+  Alcotest.(check string) "the epic: g's" (s g) (s (W.root_of (idx ()) epic));
+  (* A pin that is no task's id: read as none, reported. *)
+  let odd = create admin ~owner:bob "odd" in
+  ignore (ok (C.As_host.edit_task host "demo" odd { Op.empty_patch with set_fields = [ (Task.Host.workspace, "not an id") ] }));
+  Alcotest.(check (list (pair string string))) "unreadable, reported" [ (s odd, "not an id") ]
+    (List.map (fun (a, b) -> (s a, b)) (W.unreadable_pins (idx ())));
+  Alcotest.(check string) "the tree decides" (s odd) (s (W.root_of (idx ()) odd));
   (* Another's task below bob's, its own (a visit's): only its owner's host
      could pin it, and that host's index is another. *)
   let theirs = create admin "theirs" ~parent:r2 in
   Alcotest.(check string) "another's: its own" (s theirs) (s (W.root_of (idx ()) theirs))
+
+
+(* The pin's write (twfe5hap): the root of the sandbox its session is
+   opened in, before any prompt; a failed write is [false] (no start, no
+   prompt); a task pinned already, or a session of no sandbox, needs
+   none. *)
+let test_pin () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" and r = create admin ~owner:bob "r" in
+  let base client : Coalesce_agent.Host_ctx.t = { client; poster = C.As_host.of_client client; project = "demo"; me = bob; log = ignore } in
+  let pin_of () = Task.String_map.find_opt Task.Host.workspace (task admin a).task.fields in
+  let pin b root = Coalesce_agent.Starts.pin b (task admin a) ~root in
+  Alcotest.(check bool) "no sandbox: nothing to write" true (pin (base bob_c) None);
+  Alcotest.(check (option string)) "none written" None (pin_of ());
+  (* The write refused (a server out of reach): false, nothing pinned. *)
+  let away = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server:"http://127.0.0.1:9" ~token:"coa_x" () in
+  Alcotest.(check bool) "the write failed: no start" false (pin (base away) (Some r));
+  Alcotest.(check (option string)) "not pinned" None (pin_of ());
+  Alcotest.(check bool) "written" true (pin (base bob_c) (Some r));
+  Alcotest.(check (option string)) "pinned to the link's root" (Some (Id.to_string r)) (pin_of ());
+  Alcotest.(check bool) "pinned already: kept" true (pin (base bob_c) (Some a));
+  Alcotest.(check (option string)) "unchanged" (Some (Id.to_string r)) (pin_of ())
 
 (* The questions an agent owes on others' tasks (Sandbox_rules.answering,
    7rda5b1p), as the host sees them. *)
@@ -5654,7 +5694,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

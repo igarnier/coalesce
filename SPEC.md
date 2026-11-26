@@ -1853,6 +1853,27 @@ in sandboxes*), and then this command is not needed.
   - **Leaving:** a subtask given to someone else leaves the workstream.
   - **Its own:** a task of the caller's below someone else's task is a
     workstream of its own.
+  - **Where its work is** (twfe5hap, Ilias's choice): a task's work stays
+    in the sandbox where it began; the tree decides only for tasks not yet
+    worked. Where it began is the task's pin, `host.workspace`: the root
+    of the sandbox its first session was opened in (the session's link,
+    not the rule computed again), written by its owner's host before that
+    session's first prompt is queued. If that write fails, the session is
+    not started, and what it was given waits for the next try. A task
+    pinned already keeps its pin. Only the owner's host writes it: the
+    agent's tools, a push and a member's edit are refused, as for every
+    `host.` field. It is the sandbox's own state: kept when the task
+    leaves done, dropped by an owner change (§9.2).
+  - **Its root, with pins:** climbing from a task through the caller's own
+    tasks, the first with a pin gives the pin, as it is, never followed
+    (a pinned root may itself pin elsewhere, its own work having begun
+    there: both are true); otherwise the topmost reached. A pin that is no
+    task's id is read as none and logged once, a corrupted value. So
+    a pinned task moved under another root keeps its sandbox, its export
+    and its kept volume, and a task created under it follows it. One
+    relation (`Workstreams`, built once per pass from that pass's views)
+    answers it for the host's rules, its exporter, its collector, and the
+    web's Agents page.
 - **Desired state** of a workstream's sandbox:
   - *running* while some member is workable: a ready leaf, `in_progress`
     included, not in review;

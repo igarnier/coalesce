@@ -84,6 +84,13 @@ module Pr : sig
   val patch : string -> Op.patch
 end
 
+(** [host.workspace]: the root whose sandbox holds the task's work, where
+    its first session was opened (twfe5hap). *)
+module Workspace : sig
+  val get : Task_view.t -> Id.t option
+  val patch : Id.t -> Op.patch
+end
+
 (** [host.earlier_work]: the head of the task's earlier work (gone from the
     repository) that its agent was told of (76bc52rg). *)
 module Earlier_work : sig
