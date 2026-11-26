@@ -1651,6 +1651,57 @@ let test_collect_bounds () =
   pass ();
   Alcotest.(check int) "then, once it held" 5 (destroyed ())
 
+(* The collector and a pinned workstream (twfe5hap, rows 4 and 5b): the
+   old root done and its pinned member blocked, the sandbox removed but its
+   volume never collected while that member is open; the member workable
+   again, the sandbox made again; the old root deleted, its sandbox made
+   from its id for the member, its volume kept. *)
+let test_collect_pinned () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let collecting = S.collecting () in
+  let pass () = S.run ~collect:`On ~collect_hold:0.2 ~collecting ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let r1 = create admin ~owner:bob "r1" and r2 = create admin ~owner:bob "r2" in
+  let x = create admin "x" in
+  let t = create admin ~owner:bob ~parent:r1 ~deps:[ x ] "t" in
+  ignore (create admin ~owner:bob ~parent:r2 "r2c");
+  let k1 = "demo/" ^ Id.to_string r1 and id1 = "abscind-demo-" ^ Id.to_string r1 in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r1) ] }));
+  ignore (ok (C.move admin "demo" t (Some r2)));
+  pass ();
+  Alcotest.(check bool) "r1's sandbox, for itself" true (List.mem k1 (keys fake));
+  ignore (ok (C.claim bob_c "demo" r1 ~steal:false));
+  ignore (ok (C.complete bob_c "demo" r1 ~force:false ()));
+  (* r1's own work exported: by the old rule, its volume collectable. *)
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" r1 { Op.empty_patch with set_fields = [ (Task.Host.export, "aaaaaaaaaaaa1111") ] }));
+  let destroyed () = List.mem ("DELETE " ^ id1) fake.calls in
+  let made () = List.length (List.filter (( = ) ("PUT " ^ k1)) fake.calls) in
+  pass ();
+  Alcotest.(check bool) "r1 done, t blocked: its sandbox removed" false (List.mem k1 (keys fake));
+  pass ();
+  Eio.Time.sleep (clock ()) 0.3;
+  pass ();
+  pass ();
+  Alcotest.(check bool) "its volume kept: t is open there" false (destroyed ());
+  (* t workable again: r1's sandbox made again, on its volume. *)
+  ignore (ok (C.complete admin "demo" x ~force:false ()));
+  let before = made () in
+  pass ();
+  Alcotest.(check bool) "made again for t" true (made () > before && List.mem k1 (keys fake));
+  (* r1 deleted: its sandbox kept for t, made from its id, never collected. *)
+  ignore (ok (C.delete_task admin "demo" r1));
+  pass ();
+  Alcotest.(check bool) "still there" true (List.mem k1 (keys fake));
+  fake.sandboxes <- List.filter (fun (k, _) -> k <> k1) fake.sandboxes;
+  let before = made () in
+  pass ();
+  Alcotest.(check bool) "made from its id" true (made () > before);
+  Eio.Time.sleep (clock ()) 0.3;
+  pass ();
+  pass ();
+  Alcotest.(check bool) "never collected" false (destroyed ())
+
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -5694,7 +5745,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

@@ -1762,7 +1762,12 @@ in sandboxes*), and then this command is not needed.
   - only this server's (its label), not in use, and of no task the pass
     acted on or with a session or a turn;
   - when its workstream is done and all its work exported (`host.export`
-    a pushed head, nothing under it unexported). The field is that
+    a pushed head, nothing under it unexported), and no open task of the
+    caller's has it as its root (twfe5hap: a task pinned there and moved
+    away, waiting or blocked, keeps the volume though its sandbox is
+    removed). A root known only by a pin (done, another's, or deleted: no
+    task to read) is judged by those, before its own task is looked up,
+    and its sandbox is made again from its id when a member needs it. The field is that
     guarantee: it is set only by its owner's host's export, and dropped by
     every exit from done and every change of owner (§9.2), which a push
     may not make (§8.4). So a task done with a recorded head had no work

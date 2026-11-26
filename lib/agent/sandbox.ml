@@ -231,25 +231,29 @@ let refuse t (v : Task_view.t) why =
     set_field t v (Some Refused)
   end
 
-let create t (v : Task_view.t) =
+(* [root]: the sandbox's task, when it is not [v]'s (a root known only by
+   a pin, twfe5hap: done, deleted or another's): its key, spec and labels
+   are the root's, its notes and fields go to [v], a member. *)
+let create t ?root (v : Task_view.t) =
+  let id = Option.value root ~default:v.task.id in
   let visit =
-    if Id.Set.mem v.task.id t.reviews then Some (review_key, label_review)
-    else if Id.Set.mem v.task.id t.answers then Some (answer_key, label_answer)
+    if Id.Set.mem id t.reviews then Some (review_key, label_review)
+    else if Id.Set.mem id t.answers then Some (answer_key, label_answer)
     else None
   in
   let key =
     match visit with
-    | Some (key_of, _) -> key_of ~project:t.config.project ~me:t.me v.task.id
-    | None -> key ~project:t.config.project v.task.id
+    | Some (key_of, _) -> key_of ~project:t.config.project ~me:t.me id
+    | None -> key ~project:t.config.project id
   in
   let spec =
-    let s = spec ?server:t.server t.config ~me:t.me v.task.id in
+    let s = spec ?server:t.server t.config ~me:t.me id in
     match (visit, s) with
     | Some (_, label), `Assoc l ->
         `Assoc
           (List.map
              (function
-               | "labels", `Assoc ls -> ("labels", `Assoc (ls @ [ (label, `String (Id.to_string v.task.id)) ]))
+               | "labels", `Assoc ls -> ("labels", `Assoc (ls @ [ (label, `String (Id.to_string id)) ]))
                | kv -> kv)
              l)
     | _, s -> s
@@ -315,8 +319,17 @@ let remove t ?(why = "removed") (o : Owned.t) =
   | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
   | Error e -> t.log (Printf.sprintf "%s: %s" r.id e)
 
-let execute t views = function
-  | Create task -> Option.iter (create t) (Id.Map.find_opt task views)
+(* The sandbox of [task] made: on its own view, or, for a root known only
+   by a pin (deleted: no view), on its first member's (twfe5hap, row 5b). *)
+let make t idx task =
+  match Id.Map.find_opt task (Workstreams.views idx) with
+  | Some v -> create t v
+  | None -> ( match Workstreams.members idx task with m :: _ -> create t ~root:task m | [] -> ())
+
+let execute t idx =
+  let views = Workstreams.views idx in
+  function
+  | Create task -> make t idx task
   | Recreate (task, o) ->
       let r = Owned.record o in
       let status = match r.exit_status with Some e -> ", " ^ Control_plane.Exit_status.to_string e | None -> "" in
@@ -329,7 +342,7 @@ let execute t views = function
       (match delete t.control o with
       | Ok () ->
           t.log (Printf.sprintf "%s: stopped, recreating" r.id);
-          Option.iter (create t) (Id.Map.find_opt task views)
+          make t idx task
       | Error e -> t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e))
   | Suspend (task, o) ->
       let r = Owned.record o in
@@ -399,6 +412,13 @@ let verdict j (idx : Workstreams.t) ~acted (r : record) : (verdict, unit) result
       (* A visit's, left behind (the host stopped before removing it): over
          when nothing is owed there any more. *)
       Ok (if Id.Set.mem task j.j_reviews || Id.Set.mem task j.j_answers then Keep "its visit is still owed" else Collect Visit_over)
+  (* A workstream's (twfe5hap): collectable only when no task of its is
+     open there (a pinned one waiting or blocked keeps it, though its
+     sandbox is removed) and none it holds is unexported. Asked before its
+     own task's state, which may be done, another's or deleted (a root
+     known only by a pin: the 404 path would collect under its work). *)
+  | Some task when Workstreams.members idx task <> [] -> Ok (Keep "a task of this workstream is open")
+  | Some task when holds idx task -> Ok (Keep "done work of this workstream is not exported")
   | Some task -> (
       match Id.Map.find_opt task views with
       | Some v ->
@@ -771,7 +791,7 @@ let pass ?(dry_run = false) t =
         collect ~mode:(if t.collect_mode = `Off then `Off else `Report) t idx ~acted
       end
       else begin
-        List.iter (execute t views) actions;
+        List.iter (execute t idx) actions;
         after t views ~refused ~tasks:d.tasks ~acted records;
         (* Kept volumes, after the plan, on a fresh listing. *)
         collect ~mode:t.collect_mode t idx ~acted
