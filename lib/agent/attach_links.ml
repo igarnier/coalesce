@@ -54,7 +54,10 @@ let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4 }
    label under the task's keys; never another server's (bcne8w4x). *)
 let sandboxes ctx task = Control_plane.of_task ctx.control ~server:ctx.server ~project:ctx.project ~me:ctx.me task
 
-let root_of ctx task = Sandbox_rules.root_of ~me:ctx.me (ctx.views ()) task
+(* Over the views as they are now: an index built for this question, and
+   dropped with it. *)
+let index ctx = Workstreams.index ~me:ctx.me (ctx.views ())
+let root_of ctx task = Sandbox_rules.root_of (index ctx) task
 
 (* What the task's sandbox is for: its own work (a task of its own, or one
    it cannot see); for another's (a visit), what is owed there now (a
@@ -76,7 +79,7 @@ let purpose ctx task = purpose_in ~expects_push:ctx.expects_push ~me:ctx.me (ctx
 let should_run ctx task (purpose : Sessions.kind) =
   match purpose with
   | Own -> (
-      match List.assoc_opt task (Sandbox_rules.workstreams ~me:ctx.me (ctx.views ())) with
+      match List.assoc_opt task (Sandbox_rules.workstreams (index ctx)) with
       | Some members -> Sandbox_rules.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox_rules.Running
       | None -> false)
   | Review | Answer -> true

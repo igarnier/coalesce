@@ -20,23 +20,7 @@ let reviewing ~expects_push ~me (views : Task_view.t Id.Map.t) =
 (* Workstreams: one definition with the web UI's (Coalesce_api.Workstreams). *)
 let open_ = Workstreams.open_
 let root_of = Workstreams.root_of
-
-(** Whether some done task of [me]'s at or below [root] (by the parent
-    chain) has no [export]: work to export from [root]'s sandbox, kept for
-    it (0s9a39pm). One predicate for the reconciler, which keeps the
-    sandbox, and the host, which exports from it. *)
-let unexported_under ~me (views : Task_view.t Id.Map.t) root =
-  let rec under id =
-    Id.equal root id
-    || match Option.bind (Id.Map.find_opt id views) (fun (v : Task_view.t) -> v.task.parent) with Some p -> under p | None -> false
-  in
-  Id.Map.exists
-    (fun id (v : Task_view.t) ->
-      Handle.equal v.task.owner me
-      && v.effective_status = Eff.Done
-      && Host_fields.Export.get v = None
-      && under id)
-    views
+let holds = Workstreams.holds
 
 (* The questions it owes on others' tasks (Owed.owes_answer). *)
 let answering ~review_runs ~me (views : Task_view.t Id.Map.t) =

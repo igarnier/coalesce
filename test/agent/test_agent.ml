@@ -3171,6 +3171,55 @@ let test_dispatch () =
   row "owed, but an earlier session owns it" "resume" { base with owes_answer = above true; resumable = lazy true };
   Alcotest.(check bool) "the ancestors read only where asked" false !forced
 
+
+(* Which sandbox a task is in (twfe5hap): its pin first (where its work
+   began), then the tree. A moved pinned task stays with its old root, a
+   child unpinned follows its parent's pin, the old root done is listed
+   while it has members, its done work held; pins do not chain (a broken
+   one reported); another's task is its own. *)
+let test_workstream_pins () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let module W = Coalesce_api.Workstreams in
+  let views () =
+    List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks admin "demo" C.no_filter))
+  in
+  let host = C.As_host.of_client bob_c in
+  let pin t r = ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r) ] })) in
+  let r1 = create admin ~owner:bob "r1" and r2 = create admin ~owner:bob "r2" in
+  let t = create admin ~owner:bob ~parent:r1 "t" in
+  let c = create admin ~owner:bob ~parent:t "c" in
+  (* r2 keeps an open task of its own (else, with t done below it, it is
+     effectively done itself). *)
+  let r2c = create admin ~owner:bob ~parent:r2 "r2c" in
+  let idx () = W.index ~me:bob (views ()) in
+  let s = Id.to_string in
+  Alcotest.(check string) "unpinned: the tree" (s r1) (s (W.root_of (idx ()) c));
+  pin t r1;
+  ignore (ok (C.move admin "demo" t (Some r2)));
+  Alcotest.(check string) "moved, pinned: its old root" (s r1) (s (W.root_of (idx ()) t));
+  Alcotest.(check string) "its child follows its pin" (s r1) (s (W.root_of (idx ()) c));
+  Alcotest.(check (list string)) "r2's workstream: without t (r2 first)" [ s r2; s r2c ]
+    (List.map (fun (v : V1.Task_view.t) -> s v.task.id) (W.members (idx ()) r2));
+  (* r1 done: still listed, for its pinned members. *)
+  ignore (ok (C.claim bob_c "demo" r1 ~steal:false));
+  ignore (ok (C.complete bob_c "demo" r1 ~force:false ()));
+  Alcotest.(check (list string)) "r1, done, listed for its members (in id order)" (List.sort compare [ s t; s c ])
+    (List.map (fun (v : V1.Task_view.t) -> s v.task.id) (W.members (idx ()) r1));
+  (* c done, not exported: held by r1, not r2. *)
+  ignore (ok (C.claim bob_c "demo" c ~steal:false));
+  ignore (ok (C.complete bob_c "demo" c ~force:false ()));
+  Alcotest.(check bool) "c's work held by r1" true (W.holds (idx ()) r1);
+  Alcotest.(check bool) "not by r2" false (W.holds (idx ()) r2);
+  (* A pin naming a root that pins elsewhere: read as it is, reported. *)
+  Alcotest.(check (list (pair string string))) "no broken pin" [] (List.map (fun (a, b) -> (s a, s b)) (W.broken_pins (idx ())));
+  pin r1 r2;
+  Alcotest.(check string) "not chained" (s r1) (s (W.root_of (idx ()) t));
+  Alcotest.(check (list (pair string string))) "reported" [ (s r1, s r2) ] (List.map (fun (a, b) -> (s a, s b)) (W.broken_pins (idx ())));
+  (* Another's task below bob's, its own (a visit's): only its owner's host
+     could pin it, and that host's index is another. *)
+  let theirs = create admin "theirs" ~parent:r2 in
+  Alcotest.(check string) "another's: its own" (s theirs) (s (W.root_of (idx ()) theirs))
+
 (* The questions an agent owes on others' tasks (Sandbox_rules.answering,
    7rda5b1p), as the host sees them. *)
 let test_answering () =
@@ -3193,9 +3242,9 @@ let test_answering () =
      visit's sandbox). *)
   let own_below = create admin "Saw the planks" ~parent:own ~owner:bob in
   Alcotest.(check string) "his own: the workstream's root" (Id.to_string own)
-    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of ~me:bob (views ()) own_below));
+    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~me:bob (views ())) own_below));
   Alcotest.(check string) "another's under his: its own" (Id.to_string below)
-    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of ~me:bob (views ()) below));
+    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~me:bob (views ())) below));
   (* Under bob's own task never started (no session): nobody of his would
      answer, so it is owed. *)
   let idle = create admin "Paint the fence" ~owner:bob in
@@ -3205,13 +3254,13 @@ let test_answering () =
      one rule, xmtg3j0s): roots in id order; members his open tasks under
      each, the root first, then in id order; another's task under his is
      no member. *)
-  let ws = Coalesce_api.Workstreams.list ~me:bob (views ()) in
+  let ws = Coalesce_api.Workstreams.list (Coalesce_api.Workstreams.index ~me:bob (views ())) in
   let ids l = String.concat "," (List.map Id.to_string l) in
   Alcotest.(check string) "roots, in id order" (ids (List.sort Id.compare [ own; idle ])) (ids (List.map fst ws));
   Alcotest.(check string) "members: the root first" (ids [ own; own_below ])
     (ids (List.map (fun (v : V1.Task_view.t) -> v.task.id) (List.assoc own ws)));
   Alcotest.(check bool) "the host's rule is the same" true
-    (List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) (Coalesce_agent.Sandbox_rules.workstreams ~me:bob (views ()))
+    (List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) (Coalesce_agent.Sandbox_rules.workstreams (Coalesce_api.Workstreams.index ~me:bob (views ())))
     = List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) ws);
   (* bob's own task: his own session's. *)
   let mine = create admin "Fix the gate" ~owner:bob in
@@ -5605,7 +5654,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

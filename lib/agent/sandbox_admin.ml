@@ -132,7 +132,8 @@ let reset ~client ~control ~project ~force ~log task =
         | Some _ -> Error (Id.to_string task ^ " is not " ^ Handle.to_string me ^ "'s: only its own workstreams are reset")
         | None -> Error ("no task " ^ Id.to_string task)
       in
-      let root = Sandbox_rules.root_of ~me views task in
+      let idx = Workstreams.index ~me views in
+      let root = Sandbox_rules.root_of idx task in
       let key = Control_plane.key ~project root in
       let* records = list control ~labels:(labels ~project ~me ()) in
       let* vols = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
@@ -149,7 +150,7 @@ let reset ~client ~control ~project ~force ~log task =
         | `Not_ours _ -> Error "another server's sandbox (or one under a key not ours): never reset from here"
       in
       let members =
-        match List.assoc_opt root (Sandbox_rules.workstreams ~me views) with Some l -> l | None -> Option.to_list (Id.Map.find_opt root views)
+        match List.assoc_opt root (Sandbox_rules.workstreams idx) with Some l -> l | None -> Option.to_list (Id.Map.find_opt root views)
       in
       (* The heads pushed: never "none" or "failed". *)
       let pushed = List.filter_map Host_fields.Export.head members in

@@ -14,18 +14,14 @@ type desired = Running | Suspended | Absent
 
 (** {1 Which sandbox each task wants} *)
 
-(** A workstream (SPEC §10.4): a task assigned to the principal and the
-    part of its subtree that stays the principal's. One sandbox serves it,
-    and one agent session works in it. Its root: the topmost task, among a
-    task and its ancestors, owned by [me] and open, reached through tasks
-    owned by [me] and open. A task of [me]'s own is in its workstream's;
-    another's (a visit: a review, an answer) is its own sandbox's,
-    wherever it sits. *)
-val root_of : me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> Id.t
+(** Which sandbox each task is in, over one pass's views:
+    {!Workstreams} (the pins first, then the tree; SPEC §10.4). Every rule
+    below takes it, never the views alone, so that none climbs the parent
+    chain for this on its own. *)
+val root_of : Workstreams.t -> Id.t -> Id.t
 
-(** The open workstreams: each root with its members (Workstreams.list:
-    roots in id order, members in id order with the root first). *)
-val workstreams : me:Handle.t -> Task_view.t Id.Map.t -> (Id.t * Task_view.t list) list
+(** The open workstreams: each root with its members ({!Workstreams.list}). *)
+val workstreams : Workstreams.t -> (Id.t * Task_view.t list) list
 
 (** The desired state of a workstream's sandbox:
     - running while some member is workable (a ready leaf, in progress
@@ -39,11 +35,11 @@ val workstreams : me:Handle.t -> Task_view.t Id.Map.t -> (Id.t * Task_view.t lis
       feedback. *)
 val desired_ws : ?busy:bool -> ?attached:bool -> me:Handle.t -> Task_view.t list -> desired
 
-(** Whether some done task of [me]'s at or below [root] (by the parent
-    chain) has no [export]: work to export from [root]'s sandbox, kept for
-    it (0s9a39pm). One predicate for the reconciler, which keeps the
-    sandbox, and the host, which exports from it. *)
-val unexported_under : me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> bool
+(** Whether some done task of [me]'s whose root is [root] has no
+    [export]: work to export from [root]'s sandbox, kept for it (0s9a39pm).
+    One predicate for the reconciler, which keeps the sandbox, the host,
+    which exports from it, and the collector ({!Workstreams.holds}). *)
+val holds : Workstreams.t -> Id.t -> bool
 
 (** The reviews [me] does now ({!Owed.reviews}): a verdict owed this round
     on a leaf whose round's work is pushed, or which no host will push. *)

@@ -222,6 +222,7 @@ module Host = struct
   let acp_session = "host.acp.session"
   let sandbox = "host.sandbox"
   let sandbox_problems = "host.sandbox.problems"
+  let workspace = "host.workspace"  (** the root whose sandbox holds the task's work (twfe5hap) *)
   let earlier_work = "host.earlier_work"  (** the earlier work's head its agent was told of (76bc52rg) *)
 
   (** The names before the prefix (renamed once in the live stores at the

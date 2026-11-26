@@ -221,6 +221,11 @@ module Host : sig
   val export : string
   val export_round : string
 
+  (** The root whose sandbox holds the task's work: where its session was
+      first opened (twfe5hap). The sandbox's own state: kept when the task
+      leaves done, dropped by an owner change, as every host field. *)
+  val workspace : string
+
   (** The head of the task's earlier work, gone from the repository (merged
       or dropped), that its agent was told of, so that it is told once a
       round (76bc52rg). Set while the task is not done, so not export state

@@ -413,15 +413,15 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         | Some l -> List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l
         | None -> Id.Map.empty
       in
-      (* The workstream root of a task (one sandbox per workstream). *)
-      let root_of task = Sandbox_rules.root_of ~me:me.handle (views ()) task in
       (* A turn an earlier run left running in the workstream of [r] (its
          state file): the agent is in it, perhaps waiting for a permission,
          before this run has even attached. The reconciler keeps such a
          sandbox, and attaching goes ahead (the relay then sends the
-         permission request again). *)
+         permission request again). The workstream root of a task (one
+         sandbox per workstream): over one index of the views read now. *)
       let stale_turn_in r =
-        Runner.stale_turn_in t.runner ~root_of r
+        let idx = Workstreams.index ~me:me.handle (views ()) in
+        Runner.stale_turn_in t.runner ~root_of:(Sandbox_rules.root_of idx) r
       in
       (* Two questions, on purpose (coalesce-a2's review of 9668aed):
 
@@ -563,9 +563,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                their turns over if this is another agent. *)
             prepare =
               (fun ~root ~conn ->
-                let vs = views () in
+                let idx = Workstreams.index ~me:me.handle (views ()) in
                 let members =
-                  root :: List.filter (fun st -> Id.equal (Sandbox_rules.root_of ~me:me.handle vs st) root) (Runner.saved_tasks t.runner)
+                  root :: List.filter (fun st -> Id.equal (Sandbox_rules.root_of idx st) root) (Runner.saved_tasks t.runner)
                 in
                 List.iter
                   (fun st ->
@@ -598,6 +598,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                exported) in a workstream whose sandbox runs and where no
                turn runs: pushed now, level-triggered (84jyqfmf). *)
             let vs = views () in
+            let idx = Workstreams.index ~me:me.handle vs in
             List.iter
               (fun (root, _) ->
                 (* Every task of its under the root, done ones included (the
@@ -608,7 +609,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                   Id.Map.exists
                     (fun id (v : Task_view.t) ->
                       Handle.equal v.task.owner me.handle
-                      && Id.equal (Sandbox_rules.root_of ~me:me.handle vs id) root
+                      && Id.equal (Sandbox_rules.root_of idx id) root
                       && ((v.leaf && submitted v)
                          || (v.effective_status = Eff.Done && Host_fields.Export.get v = None)))
                     vs
@@ -617,7 +618,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                   in_turn_here root
                 in
                 if left && not in_turn then export_root root)
-              (Sandbox_rules.workstreams ~me:me.handle vs);
+              (Sandbox_rules.workstreams idx);
             (* Done roots of its whose work is not exported, their sandbox
                kept for it by the reconciler (0s9a39pm): exported from
                here, one listing of its sandboxes for all of them. (Done
@@ -640,7 +641,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                       ~own_key:(fun k -> Id.Map.exists (fun id _ -> List.mem k (Control_plane.task_keys ~project:config.project ~me:me.handle id)) vs)
                       records
                   in
-                  let open_roots = List.map fst (Sandbox_rules.workstreams ~me:me.handle vs) in
+                  let open_roots = List.map fst (Sandbox_rules.workstreams idx) in
                   List.iter
                     (fun (r : Control_plane.record) ->
                       match Control_plane.task_of r with
@@ -650,7 +651,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                         when Control_plane.State.is_running r.state
                              && (not (Control_plane.is_visit r))
                              && (not (List.exists (Id.equal id) open_roots))
-                             && Sandbox_rules.unexported_under ~me:me.handle vs id ->
+                             && Sandbox_rules.holds idx id ->
                           let in_turn =
                             in_turn_here id
                           in

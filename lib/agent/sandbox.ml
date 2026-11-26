@@ -396,7 +396,7 @@ let verdict j (views : Task_view.t Id.Map.t) ~acted (r : record) : (verdict, uni
       | Some v ->
           Ok
             (match Host_fields.Export.head v with
-            | Some head when v.effective_status = Eff.Done && not (unexported_under ~me:j.j_me views task) ->
+            | Some head when v.effective_status = Eff.Done && not (holds (Workstreams.index ~me:j.j_me views) task) ->
                 Collect (Exported { task; head })
             | _ when v.effective_status = Eff.Cancelled ->
                 Keep "a cancelled workstream's: its unpushed work is only there (until a reset or the task's deletion)"
@@ -597,12 +597,14 @@ type desired_state = {
    is asked only when a done task's unexported work would keep a
    sandbox. *)
 let desired ~me ~busy ~attached ~ended ~expects_push ~code views records =
+  (* One index of this pass's views for every workstream question. *)
+  let idx = Workstreams.index ~me views in
   (* One sandbox per workstream, keyed by its root; a sandbox whose
      root's session is still open stays, even with nothing open left. *)
   let wanted =
     List.map
       (fun (r, members) -> (r, desired_ws ~busy:(busy r) ~attached:(attached r) ~me members))
-      (workstreams ~me views)
+      (workstreams idx)
   in
   (* The visits (SPEC §10.4, Reviews; Questions on others' tasks): a
      sandbox each, while it owes the verdict or the answer (or a turn
@@ -633,7 +635,7 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code views records =
       List.filter_map
         (fun rec_ ->
           match task_of rec_ with
-          | Some r when (not (is_visit rec_)) && (not (List.mem_assoc r wanted)) && unexported_under ~me views r ->
+          | Some r when (not (is_visit rec_)) && (not (List.mem_assoc r wanted)) && holds idx r ->
               Some (r, Running)
           | _ -> None)
         records

@@ -270,10 +270,10 @@ let export_root t root =
                the fixes): below the root (itself included), the
                principal's. *)
             let vs = ctx.ws.views () in
-            let rec under id =
-              Id.equal id root
-              || match Id.Map.find_opt id vs with Some { task = { parent = Some p; _ }; _ } -> under p | _ -> false
-            in
+            (* Its tasks: those whose root it is (Workstreams: a pinned
+               task's work is where it began, twfe5hap). *)
+            let idx = Workstreams.index ~me:ctx.ws.me vs in
+            let under id = Id.equal (Sandbox_rules.root_of idx id) root in
             (* A done task whose recorded head is not its branch's tip in
                the sandbox has work after it (22he4gt9): committed while
                it stayed done, or kept by a stale field, whatever made it.
