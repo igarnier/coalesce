@@ -1887,7 +1887,10 @@ in sandboxes*), and then this command is not needed.
     <id>, worked there before it moved"); the former owner's on its task
     and to its sponsor on the project log, as a problem of its own
     (`root-reassigned:<root>` in `host.sandbox.problems`), said when it
-    appears and again when it ends (the task done, or the root back).
+    appears and again when it ends (the task done, cancelled or given to
+    another, or the root back). The new owner's sandbox is made at its
+    host's next pass after that, once the former owner's host has let its
+    own go; that success clears the `conflict` mark.
 - **Desired state** of a workstream's sandbox:
   - *running* while some member is workable: a ready leaf, `in_progress`
     included, not in review;

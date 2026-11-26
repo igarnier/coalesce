@@ -166,8 +166,17 @@ let blocking (k : Problem_kind.t) =
 
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task, the field updated. *)
+(* [host.sandbox.problems] holds two kinds of keys: a sandbox's own
+   problems (report_problems, from its record) and the host's own
+   (say_held, [root-reassigned:<root>], which no record carries). Each
+   computes its keys and says what changed; one step of the pass
+   (write_problems) writes the field, once a task, from both: neither can
+   undo the other from a view older than its write (coalesce-4c). *)
+let held_prefix = "root-reassigned:"
+let is_held_key k = String.starts_with ~prefix:held_prefix k
+
 let report_problems t (v : Task_view.t) (r : record) =
-  let reported = Host_fields.Sandbox_problems.get v in
+  let held, reported = List.partition is_held_key (Host_fields.Sandbox_problems.get v) in
   (* Those tracked: as many as their keys fit in a field's value (a task
      field holds at most 4 KiB, hyvyfy85), the blocking ones first. The
      keys can name hosts the agent tried: a flood of them is neither said
@@ -206,10 +215,24 @@ let report_problems t (v : Task_view.t) (r : record) =
         post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
       end)
     gone;
-  if appeared <> [] || gone <> [] then
-    match edit_fields t v.task.id (Host_fields.Sandbox_problems.patch current) with
-    | Ok _ -> ()
-    | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id problems_field C.pp_error e)
+  ignore held;
+  current
+
+(* The field written once a task, from the record's keys (for a root whose
+   record was reported this pass; otherwise the record's part as it is)
+   and the host's own ([held]). *)
+let write_problems t views ~recs ~held =
+  Id.Map.iter
+    (fun id (v : Task_view.t) ->
+      if Handle.equal v.task.owner t.me then
+        let field = Host_fields.Sandbox_problems.get v in
+        let record_part = match List.assoc_opt id recs with Some k -> k | None -> List.filter (fun k -> not (is_held_key k)) field in
+        let want = record_part @ Option.value (List.assoc_opt id held) ~default:[] in
+        if want <> field then
+          match edit_fields t id (Host_fields.Sandbox_problems.patch want) with
+          | Ok _ -> ()
+          | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp id problems_field C.pp_error e))
+    views
 
 (* An unknown egress is taken for open (rgt4g15b): refused unless open
    egress is accepted. *)
@@ -287,7 +310,7 @@ let create t ?root ?(holders = []) (v : Task_view.t) =
       if holders <> [] && not (Host_fields.Sandbox_state.is v (Some Conflict)) then
         note t v.task.id
           (Printf.sprintf
-             "**Sandbox held:** this task's sandbox is held by %s, worked there before %s moved, until %s done and exported. Its sandbox is made then."
+             "**Sandbox held:** this task's sandbox is held by %s, worked there before %s moved, until %s done and exported (or cancelled, or given to another). This host makes its sandbox at its next pass after that."
              (String.concat ", "
                 (List.map (fun (h : Task_view.t) -> Printf.sprintf "%s's task %s" (Handle.to_string h.task.owner) (Id.to_string h.task.id)) holders))
              (if List.length holders = 1 then "it" else "they")
@@ -351,10 +374,9 @@ let make t idx task =
    [root-reassigned:<root>]): raised while it lasts, cleared when it ends
    (the task done, or the root back), each said once, across restarts, on
    the task and to its sponsor on the project log. *)
-let held_prefix = "root-reassigned:"
-
 let say_held t idx =
   let views = Workstreams.views idx in
+  let result = ref [] in
   let held =
     List.concat_map
       (fun (root, members) ->
@@ -367,7 +389,7 @@ let say_held t idx =
     (fun id (v : Task_view.t) ->
       if Handle.equal v.task.owner t.me then begin
         let reported = Host_fields.Sandbox_problems.get v in
-        let ours, others = List.partition (fun k -> String.starts_with ~prefix:held_prefix k) reported in
+        let ours, others = List.partition is_held_key reported in
         let now = match List.assoc_opt id held with Some (root, _) -> [ held_prefix ^ Id.to_string root ] | None -> [] in
         if ours <> now then begin
           List.iter
@@ -391,12 +413,12 @@ let say_held t idx =
                 post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text)
               end)
             ours;
-          match edit_fields t id (Host_fields.Sandbox_problems.patch (others @ now)) with
-          | Ok _ -> ()
-          | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp id problems_field C.pp_error e)
-        end
+          ignore others
+        end;
+        if now <> [] then result := (id, now) :: !result
       end)
-    views
+    views; 
+  !result
 
 let execute t idx =
   let views = Workstreams.views idx in
@@ -782,7 +804,7 @@ let acted actions =
        actions)
 
 (* After the actions: what the pass still says or clears. *)
-let after t idx ~refused ~tasks ~acted records =
+let after t idx ~held ~refused ~tasks ~acted records =
   let views = Workstreams.views idx in
   (match refused with
   | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
@@ -793,13 +815,17 @@ let after t idx ~refused ~tasks ~acted records =
             Option.iter (fun v -> refuse t v why) (Id.Map.find_opt r views))
         tasks
   | _ -> ());
-  (* The sandboxes' problems, on their workstreams' roots. *)
-  List.iter
-    (fun rec_ ->
-      match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
-      | Some v when Handle.equal v.task.owner t.me -> report_problems t v rec_
-      | _ -> ())
-    records;
+  (* The sandboxes' problems, on their workstreams' roots, and the host's
+     own ([held], from say_held): the field written once a task. *)
+  let recs =
+    List.filter_map
+      (fun rec_ ->
+        match Option.bind (task_of rec_) (fun r -> Id.Map.find_opt r views) with
+        | Some v when Handle.equal v.task.owner t.me && not (is_visit rec_) -> Some (v.task.id, report_problems t v rec_)
+        | _ -> None)
+      records
+  in
+  write_problems t views ~recs ~held;
   (* A record readable again (control's version caught up, or the record
      mended): [unreadable] ends here, as no create will clear it
      (coalesce-4c). The field its state gives: running, suspended (paused
@@ -868,8 +894,8 @@ let pass ?(dry_run = false) t =
       end
       else begin
         List.iter (execute t idx) actions;
-        say_held t idx;
-        after t idx ~refused ~tasks:d.tasks ~acted records;
+        let held = say_held t idx in
+        after t idx ~held ~refused ~tasks:d.tasks ~acted records;
         (* Kept volumes, after the plan, on a fresh listing. *)
         collect ~mode:t.collect_mode t idx ~acted
       end

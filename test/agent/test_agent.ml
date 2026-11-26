@@ -1741,14 +1741,19 @@ let test_sandbox_held () =
   Alcotest.(check int) "rev's host: said once on r1" 1 (List.length notes);
   Alcotest.(check bool) "naming the holder" true
     (List.exists (fun (e : Entry.t) -> contains e.body (Printf.sprintf "bob's task %s" (Id.to_string t))) notes);
-  (* t done: no longer held, said once, to its sponsor too. *)
-  ignore (ok (C.claim bob_c "demo" t ~steal:false));
-  ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+  (* t cancelled (one way it ends but done and exported): no longer held,
+     said once, to its sponsor too; bob's host lets r1's sandbox go, and
+     rev's makes its own at its next pass. *)
+  ignore (ok (C.cancel admin "demo" t ~reason:"not needed after all"));
   pass bob_c;
   pass bob_c;
   Alcotest.(check int) "its end said once" 1 (List.length (entries_with admin t ~sub:"**Sandbox no longer held**"));
   Alcotest.(check bool) "to its sponsor too" true
-    (List.exists (fun (e : Entry.t) -> contains e.body (Id.to_string t ^ ": **Sandbox no longer held**")) (ok (C.entries admin "demo" Entry.Project)))
+    (List.exists (fun (e : Entry.t) -> contains e.body (Id.to_string t ^ ": **Sandbox no longer held**")) (ok (C.entries admin "demo" Entry.Project)));
+  Alcotest.(check bool) "bob's host let it go" false (List.mem k1 (keys fake));
+  pass rev_c;
+  Alcotest.(check bool) "rev's made" true (List.mem k1 (keys fake));
+  Alcotest.(check (option string)) "its conflict mark cleared" (Some "running") (Task.String_map.find_opt Task.Host.sandbox (task admin r1).task.fields)
 
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
@@ -1848,6 +1853,19 @@ let test_sandboxes () =
   Alcotest.(check int) "an unbounded log: not to the sponsor" 0 (List.length (on_log "(`log-unbounded`)"));
   Alcotest.(check int) "both said on the task" 2
     (List.length (entries_with admin a ~sub:"(`egress-policy-stale`)") + List.length (entries_with admin a ~sub:"(`log-unbounded`)"));
+  set_problems [];
+  pass ();
+  (* Both writers of the field on one task (coalesce-4c): a held key the
+     host keeps (here left over: a is its own root, so it is cleared, once)
+     and a record's problem; over two passes, nothing said twice. *)
+  ignore
+    (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a (Coalesce_agent.Host_fields.Sandbox_problems.patch [ "root-reassigned:zzzzzzz8" ])));
+  set_problems [ ("proxy-down", "proxy-down") ];
+  pass ();
+  pass ();
+  Alcotest.(check int) "the record's problem, once" 2 (List.length (entries_with admin a ~sub:"**Sandbox problem** (`proxy-down`)"));
+  Alcotest.(check int) "the held key's end, once" 1 (List.length (entries_with admin a ~sub:"**Sandbox no longer held**"));
+  Alcotest.(check (option string)) "the field: the record's alone" (Some "proxy-down") (problems_field ());
   set_problems [];
   pass ();
   Alcotest.(check (option string)) "none left" None (problems_field ());
