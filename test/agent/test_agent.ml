@@ -2054,6 +2054,71 @@ let test_problem_recreate () =
   Alcotest.(check bool) "read as empty" true (RL.find unreadable ~sandbox:ka CP.Problem_kind.Token_lost = None);
   Alcotest.(check int) "said once" 1 (List.length (List.filter (fun m -> contains m "the recreates' file") !said))
 
+(* An existing workstream sandbox whose root holds unexported done work
+   runs until the export is tried (kx9s2vhk), whatever the workstream is
+   otherwise wanted as: absent (nothing workable: kept, then removed once
+   exported), suspended (resumed, then suspended again); never created
+   for it; without code, as before. *)
+let test_held_runs () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let code = ref true in
+  let pass () = S.run ~code:(fun () -> !code) ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
+  let count c = List.length (List.filter (( = ) c) fake.calls) in
+  let x = create admin "ilias's, open" in
+  let finish t = ignore (ok (C.claim bob_c "demo" t ~steal:false)); ignore (ok (C.complete bob_c "demo" t ~force:false ())) in
+  let exported t = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t (Coalesce_agent.Host_fields.Export.patch Nothing))) in
+  (* r: c workable, d waiting on ilias's x. *)
+  let r = create admin ~owner:bob "r" in
+  let c = create admin ~owner:bob ~parent:r "c" in
+  ignore (create admin ~owner:bob ~parent:r ~deps:[ x ] "d");
+  let kr = "demo/" ^ Id.to_string r in
+  pass ();
+  Alcotest.(check bool) "r's sandbox made" true (List.mem kr (keys fake));
+  (* c done, not exported: nothing workable, kept running. *)
+  finish c;
+  pass ();
+  Alcotest.(check int) "held: not removed" 0 (count ("DELETE " ^ id_of kr ^ " keep"));
+  Alcotest.(check bool) "still there" true (List.mem kr (keys fake));
+  exported c;
+  pass ();
+  Alcotest.(check int) "exported: removed, its volume kept" 1 (count ("DELETE " ^ id_of kr ^ " keep"));
+  (* r2: suspended for a question, then c2 done: resumed, then
+     suspended again once exported. *)
+  let r2 = create admin ~owner:bob "r2" in
+  let c2 = create admin ~owner:bob ~parent:r2 "c2" in
+  let d2 = create admin ~owner:bob ~parent:r2 "d2" in
+  let k2 = "demo/" ^ Id.to_string r2 in
+  pass ();
+  ignore (ok (C.post bob_c "demo" (Entry.Task d2) Question "@ilias which one?"));
+  pass ();
+  Alcotest.(check int) "suspended for the question" 1 (count ("SUSPEND " ^ id_of k2));
+  finish c2;
+  pass ();
+  Alcotest.(check int) "held: resumed for the export" 1 (count ("RESUME " ^ id_of k2));
+  exported c2;
+  pass ();
+  Alcotest.(check int) "exported: suspended again" 2 (count ("SUSPEND " ^ id_of k2));
+  (* r3: its work done before any sandbox: none made for it. *)
+  let r3 = create admin ~owner:bob "r3" in
+  let c3 = create admin ~owner:bob ~parent:r3 "c3" in
+  ignore (create admin ~owner:bob ~parent:r3 ~deps:[ x ] "d3");
+  finish c3;
+  pass ();
+  Alcotest.(check int) "never created for it" 0 (count ("PUT demo/" ^ Id.to_string r3));
+  (* r4: without code, removed as before. *)
+  let r4 = create admin ~owner:bob "r4" in
+  let c4 = create admin ~owner:bob ~parent:r4 "c4" in
+  ignore (create admin ~owner:bob ~parent:r4 ~deps:[ x ] "d4");
+  let k4 = "demo/" ^ Id.to_string r4 in
+  pass ();
+  finish c4;
+  code := false;
+  pass ();
+  Alcotest.(check int) "no code: removed as before" 1 (count ("DELETE " ^ id_of k4 ^ " keep"))
+
 let test_sandboxes () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -6540,7 +6605,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "a local host's command" `Quick test_local_command;

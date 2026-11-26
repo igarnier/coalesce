@@ -1943,11 +1943,23 @@ in sandboxes*), and then this command is not needed.
 
   With the agent host, a turn in progress prevents suspension, and an open
   session prevents removal (*Sessions in sandboxes*). And when the project has a
-  repository, the sandbox of a done task of the caller's (no longer a
-  workstream) is kept running until its work is exported (its `host.export`
-  field set, whatever the outcome): the host exports it then, also when
-  its last turn ended while the host was stopped or the sandbox was not
-  running. Such a sandbox is never created for it.
+  repository, one rule (kx9s2vhk): an existing workstream sandbox whose
+  root holds unexported done work of the caller's (a done task under it,
+  or the root itself done, without `host.export`) runs until that work is
+  exported (its `host.export` set, whatever the outcome), whether the
+  workstream would otherwise be absent (nothing workable), suspended (a
+  question waiting, in review: resumed for the export, suspended again
+  after it) or not one at all (a done root). The host exports it then,
+  also when its last turn ended while the host was stopped or the sandbox
+  was not running. Every outcome but a transient one sets the field (a
+  turn running, the sandbox not running, the control plane unreachable):
+  a lasting one of those keeps the sandbox running, the price of not
+  leaving work unpushed; a push the forge refuses is a failure, marked.
+  Running for this starts no session (sessions start from ready tasks and
+  notifications); meanwhile the task's `host.sandbox` reads `running`.
+  Such a sandbox is never created for it: work in a workstream whose
+  sandbox is already gone (its volume kept) is exported when the
+  workstream next runs, not before.
 - **Actions:** a missing sandbox that should run is created
   (`PUT /v1/sandboxes/<project>/<root task>`, idempotent; labels
   `coalesce.task` = the root too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the

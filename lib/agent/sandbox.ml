@@ -870,22 +870,29 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
     @ List.map (fun task -> ({ Sandbox_rules.purpose = Review; task }, Running)) reviews
     @ List.map (fun task -> ({ Sandbox_rules.purpose = Answer; task }, Running)) answers
   in
-  (* A done task of its, at the root of a sandbox it still has, whose
-     work is not exported yet (the host stopped, or the sandbox was not
-     running, when its last turn ended): that sandbox runs until the
-     export is tried (every outcome but a transient one sets [export]),
-     never created for it (0s9a39pm). *)
+  (* One rule (0s9a39pm, kx9s2vhk): an existing workstream sandbox whose
+     root holds unexported done work of its (the host stopped, or the
+     sandbox was not running, when the last turn ended) runs until the
+     export is tried, whether the workstream is wanted absent (nothing
+     workable), suspended (a question waiting, in review), or not at all
+     (a done root); none is created for it. Every outcome of the export
+     but a transient one (a turn running, the sandbox not running, the
+     control plane unreachable) sets [export], and then the workstream is
+     wanted as before. Running alone starts nothing: sessions start from
+     ready tasks and notifications. *)
   let wanted =
-    let candidates =
-      List.filter_map
-        (fun rec_ ->
-          match Sandbox_rules.slot_of rec_ with
-          | Some ({ purpose = Work; task = r } as s) when (not (List.mem_assoc s wanted)) && holds idx r -> Some (s, Running)
-          | _ -> None)
-        records
+    let held =
+      List.sort_uniq compare
+        (List.filter_map
+           (fun rec_ ->
+             match Sandbox_rules.slot_of rec_ with Some ({ purpose = Work; task = r } as s) when holds idx r -> Some s | _ -> None)
+           records)
     in
     (* Whether the project has code: asked only when it matters. *)
-    if candidates <> [] && code () then wanted @ candidates else wanted
+    if held = [] || not (code ()) then wanted
+    else
+      List.map (fun (s, d) -> if List.mem s held then (s, Running) else (s, d)) wanted
+      @ List.filter_map (fun s -> if List.mem_assoc s wanted then None else Some (s, Running)) held
   in
   let tasks =
     wanted
