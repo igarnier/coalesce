@@ -97,7 +97,7 @@ let obs ?sandbox ?(forge_branch = N.Not_asked) ?(pending_ref = N.Not_asked) ?(pr
 
 let show_need : N.need -> string = function
   | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
-  | Export -> "export" | Push _ -> "push" | Pull_request -> "pr" | Record _ -> "record"
+  | Export -> "export" | Push _ -> "push" | Pull_request -> "pr" | Record u -> "record " ^ Hosted.update_name u
   | Say (Pushed _) -> "say pushed" | Say (Push_waiting _) -> "say waiting" | Say (Forge_outcome _) -> "say outcome"
   | Say (Lost _) -> "say lost" | Say (Unsettled_member _) -> "say unsettled"
 
@@ -149,7 +149,7 @@ let test_f () =
     let sl = Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:2) in
     { o with slot = { o.slot with root = view ~i:"r" ~hosted:(Hosted.with_slot (Some sl) Hosted.empty) (); sandbox = N.Seen (N.Sandbox_obs.Absent { volume = false }) } }
   in
-  check "F-5: a new round, the slot clean, the forge at its head: recorded" [ "record" ]
+  check "F-5: a new round, the slot clean, the forge at its head: recorded" [ "record set_work" ]
     (N.needs (clean_obs (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())));
   check "F-5: the slot dirty: compared instead" [ "compare" ]
     (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())))
@@ -190,6 +190,38 @@ let test_sh () =
   check "SH-6: merged: nothing" []
     (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = Some (hd 'a') }) ] ()))
 
+
+(* The collection (model 2.3, SH-0): on a collecting mark, never dirty, so
+   SH-1 to SH-3 do not fire; the re-read is SH-4 and SH-5. *)
+let test_sh0 () =
+  let collecting = Option.get (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:2))) in
+  let root = view ~i:"r" ~hosted:(Hosted.with_slot (Some collecting) Hosted.empty) () in
+  let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
+  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
+  let settled ?sandbox ?status () = slot ?sandbox ?status ~root ~members:[ at ] ~forges:[ ("m", seen_at) ] () in
+  Alcotest.(check (option int)) "collecting at its turn" (Some 2) (N.collecting_at (settled ()));
+  Alcotest.(check bool) "collecting: not dirty" false (N.dirty (settled ()));
+  check "SH-0a: settled: nothing, collectable" [] (N.slot_needs (settled ()));
+  Alcotest.(check bool) "SH-0a: settled: collectable" true (N.collectable (settled ()));
+  check "SH-0a: a member unsettled: hold, given up" [ "keep"; "record not_collected" ]
+    (N.slot_needs (slot ~root ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
+  check "SH-0a: reopened since: hold, given up" [ "keep"; "record not_collected" ]
+    (N.slot_needs (slot ~root ~members:[ { at with effective_status = Eff.In_progress } ] ~forges:[ ("m", seen_at) ] ()));
+  check "SH-0a: a fetch not known: the hold alone, not given up" [ "keep" ]
+    (N.slot_needs (slot ~root ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None }) ] ()));
+  Alcotest.(check bool) "SH-0a: a fetch not known: not collectable" false
+    (N.collectable (slot ~root ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None }) ] ()));
+  check "SH-0a: the sandbox not known: the hold alone" [ "keep" ] (N.slot_needs (settled ~sandbox:(N.Not_known "listing") ()));
+  check "SH-0b: neither volume nor sandbox: recorded collected, not lost" [ "record collected" ]
+    (N.slot_needs (settled ~sandbox:(absent false) ()));
+  check "SH-2 never: a kept volume, nothing made" [] (N.slot_needs (settled ~sandbox:(absent true) ()));
+  check "SH-1 never: running, no turn: nothing compared" []
+    (N.slot_needs (settled ~status:(N.Seen { N.tips = Id.Map.empty; turn_running = false }) ()));
+  (* A task's U-2 on it: no sandbox made on a volume about to go. *)
+  let o = obs ~sandbox:(absent true) (view ()) in
+  check "U-2 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } });
+  let o = obs ~sandbox:live (view ()) in
+  check "U-1 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } })
 
 (* ---------- The comparison as a whole, and collectable ---------- *)
 
@@ -255,7 +287,7 @@ let () =
       ( "needs",
         [ Alcotest.test_case "U rows" `Quick test_u; Alcotest.test_case "W rows" `Quick test_w;
           Alcotest.test_case "F rows" `Quick test_f; Alcotest.test_case "N and R rows" `Quick test_n_r ] );
-      ("slot_needs", [ Alcotest.test_case "SH rows" `Quick test_sh ]);
+      ("slot_needs", [ Alcotest.test_case "SH rows" `Quick test_sh; Alcotest.test_case "SH-0: the collection" `Quick test_sh0 ]);
       ( "comparison",
         [ Alcotest.test_case "the comparison as a whole" `Quick test_comparison;
           Alcotest.test_case "collectable" `Quick test_collectable ] );

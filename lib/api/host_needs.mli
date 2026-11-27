@@ -110,7 +110,9 @@ val is_hold : need -> bool
 val push_notice_after : float
 
 (** A task's needs (model 1.4): a match on its work alone, rows U-1 to
-    R-1. [[]] for a task without export work (its holds are its slot's). *)
+    R-1. [[]] for a task without export work (its holds are its slot's).
+    While its slot is being collected, no [Make_sandbox] and no [Compare]:
+    the collection is finished or given up first (model 2.3). *)
 val needs : observed -> need list
 
 (** Whether the slot is dirty: its mark says a turn ran since the last
@@ -118,14 +120,25 @@ val needs : observed -> need list
     volume (model 1.2), clean only with neither. *)
 val dirty : slot_observed -> bool
 
+(** The turn at which the slot's volume is being collected, if it is
+    (model 2.3): its mark clean, no turn may start. *)
+val collecting_at : slot_observed -> int option
+
 (** Whether a member is settled at the forge (SH-4): nothing to push, or
     at the forge with the forge's branch seen at its head, or merged at
     that very head. *)
 val settled : Hosted.work -> member_forge -> bool
 
-(** A slot's needs (model 1.4, SH-1 to SH-6), from its mark, its sandbox
+(** A slot's needs (model 1.4, SH-0 to SH-6), from its mark, its sandbox
     and every member's work, whoever owns it. A member without export
-    work (open, reopened, cancelled) always holds the volume (SH-4). *)
+    work (open, reopened, cancelled) always holds the volume (SH-4).
+
+    On a collecting mark (never dirty, so SH-1 to SH-3 do not fire): with
+    neither volume nor sandbox, [Record Collected] (SH-0b: the destroy
+    done, its record not); else the re-read (SH-0a): a member unsettled,
+    a hold and [Record Not_collected]; an input not known, the hold alone
+    (nothing known to have changed: the need stays); otherwise nothing,
+    collectable. *)
 val slot_needs : slot_observed -> need list
 
 (** {1 One comparison (model 1.4, K rows)} *)
@@ -162,5 +175,7 @@ val comparison : me:Handle.t -> slot_observed -> comparison
 
 (** Whether the slot's volume may be collected (model 2.3): no hold among
     its needs (not dirty, every member settled at the forge, nothing not
-    known). *)
+    known). On a clean mark: may [Collecting] be written; on a collecting
+    one, the re-read after it: may the volume be destroyed (SH-4 and SH-5
+    only, the same holds). *)
 val collectable : slot_observed -> bool
