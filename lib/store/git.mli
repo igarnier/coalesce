@@ -120,6 +120,10 @@ val rev_list : t -> from:oid option -> to_:oid -> oid list
 
 val first_parent : t -> oid -> oid option
 
+(** Every commit of [from..to_] (all parents; [None]: all of [to_]) that
+    has a Coalesce-Op trailer, with its values. *)
+val op_trailers : t -> from:oid option -> to_:oid -> (oid * string list) list
+
 (** Author name of a commit. *)
 val author_name : t -> oid -> string
 

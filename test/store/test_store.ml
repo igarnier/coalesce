@@ -284,10 +284,10 @@ let clone store =
   Git.v (get_mgr ()) ~git_dir:dir
 
 (* A commit of [changes] on top of [parent] in [repo] (no ref moves). *)
-let commit_on repo ~parent changes =
+let commit_on ?(message = "hand edit\n") repo ~parent changes =
   let tree = Git.write_tree repo ~base:(Some parent) changes in
   let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
-  Git.commit_tree repo ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"hand edit\n"
+  Git.commit_tree repo ~tree ~parent:(Some parent) ~author:who ~committer:who ~message
 
 (* Push [src] (a commit, or "" to delete) to [ref_] of the store. *)
 let push repo store ?(ref_ = "refs/heads/coalesce") ?(force = false) src =
@@ -868,6 +868,14 @@ let test_push_hook () =
   let made = Task.make ~id:(id "ffffffff") ~title:"F" ~description:"d" ~owner:bob ~created_at:now ~created_by:bob ~hosted:at () in
   let c = commit_on repo ~parent:(head store) [ (file "ffffffff", Some (Task_file.print made)) ] in
   rejected store "a task created with a host's value" ~expect:[ "ffffffff: a task created by a push has no host's value ([hosted])" ]
+    (push repo store (c :> string));
+  (* Nor may a pushed commit carry the host's trailer: the timeline skips
+     those revisions, so it would hide itself from every history. *)
+  let c =
+    commit_on ~message:"a description\n\nCoalesce-Op: host\nCoalesce-Actor: bob\n" repo ~parent:(head store)
+      [ (file "eeeeeeee", Some (Task_file.print { ee with description = "Changed in silence." })) ]
+  in
+  rejected store "the host's trailer by a push" ~expect:[ "\"Coalesce-Op: host\" is the server's to write" ]
     (push repo store (c :> string));
   let as_host = { (ctx ~actor:bob ()) with kind = Agent { via_host = true } } in
   let _ = create store "gggggggg" "G" ~owner:bob in

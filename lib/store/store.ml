@@ -562,10 +562,22 @@ let check_push ~sizes git ~branch updates =
           let was = Option.bind project_before (fun (p : Project_file.t) -> p.max_artifacts) in
           if was <> snap.project.max_artifacts then [ Layout.project_file ^ ": max_artifacts changes through the API only" ] else []
         in
+        (* The host's trailer is the server's to write (O14): the timeline
+           skips its revisions, so a pushed commit carrying it would hide
+           itself from every task's history. *)
+        let server_trailers () =
+          List.filter_map
+            (fun ((c : Git.oid), ops) ->
+              if List.mem "host" ops then
+                Some (Printf.sprintf "%s: \"Coalesce-Op: host\" is the server's to write (an agent host's own writes)" (c :> string))
+              else None)
+            (Git.op_trailers git ~from:(if is_zero_oid old_ then None else Some old_) ~to_:new_)
+        in
         match load_snapshot git new_ with
         | Error e -> [ e ]
         | Ok snap ->
             rewritten snap
+            @ server_trailers ()
             @ review_changes snap
             @ size_changes snap
             @ artifact_errors ()

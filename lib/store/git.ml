@@ -263,6 +263,18 @@ let rev_list t ~from ~to_ =
 
 let first_parent t commit = rev_parse t (commit ^ "^1")
 
+(** Every commit reachable from [to_] and not from [from] (all parents),
+    with its Coalesce-Op trailers' values, those that have one. *)
+let op_trailers t ~from ~to_ =
+  let range = match from with None -> [ to_ ] | Some f -> [ f ^ ".." ^ to_ ] in
+  output t ([ "log"; "--format=%H%x09%(trailers:key=Coalesce-Op,valueonly,unfold,separator=%x2C)"; "--end-of-options" ] @ range)
+  |> String.split_on_char '\n'
+  |> List.filter_map (fun l ->
+         match String.index_opt l '\t' with
+         | Some i when i < String.length l - 1 ->
+             Some (of_git ~cmd:"log" (String.sub l 0 i), String.split_on_char ',' (String.sub l (i + 1) (String.length l - i - 1)))
+         | _ -> None)
+
 (** Author name of a commit. *)
 let author_name t commit = trim_nl (output t [ "log"; "-1"; "--format=%an"; "--end-of-options"; commit ])
 
