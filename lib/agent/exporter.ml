@@ -590,8 +590,13 @@ let open_missing_prs t =
             && (v.effective_status = Eff.Done || (Task.status v.task = Task.In_review && Host_fields.Export_round.current v)))
           vs
       in
-      if not (Id.Map.is_empty candidates) then begin
-        ignore (Code.fetch c);
+      if not (Id.Map.is_empty candidates) then (
+        match Code.fetch c with
+        (* The guard is on the mirror just fetched (coalesce-52): a fetch
+           that fails judges nothing and marks no one; the next pass tries
+           again. *)
+        | Error e -> ctx.ws.log ("pull requests missing after their push: not judged, the mirror's fetch failed: " ^ e)
+        | Ok () ->
         Id.Map.iter
           (fun id (v : Task_view.t) ->
             Hashtbl.replace ctx.pr_tried id ();
@@ -609,6 +614,5 @@ let open_missing_prs t =
                 ctx.ws.log (Printf.sprintf "%s: its pull request, missing after its push: asked for" (Id.to_string id));
                 pull_request ~quiet:said ctx c v ~branch:ref_
             | _ -> ())
-          candidates
-      end
+          candidates)
   | _ -> ()

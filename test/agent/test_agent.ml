@@ -5380,7 +5380,23 @@ let test_missing_prs () =
   E.open_missing_prs (exporter ());
   github.error_page <- false;
   Alcotest.(check int) "tried" 1 (List.length (entries_with admin r ~sub:"**Pull request failed**"));
-  Alcotest.(check string) "still in review" "in_review" (status admin r)
+  Alcotest.(check string) "still in review" "in_review" (status admin r);
+  (* 7. The mirror's fetch failing (the repository away): nothing judged,
+     no one marked, no GitHub call; the repository back, the next pass
+     opens it (coalesce-52). *)
+  ignore (ok (C.set_reviewers admin "demo" []));
+  let h, bh = exported "Away" in
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  let ex7 = exporter () in
+  let calls = List.length github.calls in
+  E.open_missing_prs ex7;
+  Alcotest.(check int) "no GitHub call while the fetch fails" calls (List.length github.calls);
+  Alcotest.(check bool) "said in the log" true (List.exists (fun l -> contains l "not judged, the mirror's fetch failed") !logged);
+  Sys.rename away origin;
+  E.open_missing_prs ex7;
+  Alcotest.(check int) "opened at the next pass" 1 (pulls bh);
+  Alcotest.(check bool) "its field" true (pr_field h <> None)
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
