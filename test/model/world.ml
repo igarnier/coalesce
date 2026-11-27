@@ -24,6 +24,10 @@ module type Under_test = sig
   val slot_needs : N.slot_observed -> N.need list
   val comparison : me:Handle.t -> N.slot_observed -> N.comparison
   val collectable : N.slot_observed -> bool
+
+  (** The collection through [Collecting] and [Collected] (model 2.3); a
+      variant goes without them. *)
+  val collect_guarded : bool
 end
 
 module Real : Under_test = struct
@@ -31,6 +35,7 @@ module Real : Under_test = struct
   let slot_needs = N.slot_needs
   let comparison = N.comparison
   let collectable = N.collectable
+  let collect_guarded = true
 end
 
 type commit = int
@@ -53,6 +58,9 @@ type action =
   (* A person's *)
   | Reassign of int * int
   | Reopen of int
+  | Ask_review of int  (** the person made its reviewer: its next Complete submits it *)
+  | Send_back of int  (** the reviewer asks for changes: in review -> in progress, the round kept *)
+  | Approve of int
   | Cancel of int
   | Move of int * int option
   | Give_up of int
@@ -85,6 +93,9 @@ let rec show_action = function
   | Cancel t -> Printf.sprintf "Cancel %d" t
   | Move (t, None) -> Printf.sprintf "Move (%d, None)" t
   | Move (t, Some p) -> Printf.sprintf "Move (%d, Some %d)" t p
+  | Ask_review t -> Printf.sprintf "Ask_review %d" t
+  | Send_back t -> Printf.sprintf "Send_back %d" t
+  | Approve t -> Printf.sprintf "Approve %d" t
   | Give_up t -> Printf.sprintf "Give_up %d" t
   | Lift t -> Printf.sprintf "Lift %d" t
   | Forge_push t -> Printf.sprintf "Forge_push %d" t
@@ -285,12 +296,12 @@ module World (U : Under_test) = struct
     w.stop <- List.remove_assoc p w.stop;
     let during = List.filter (fun (q, _, _) -> q = p) w.during in
     w.during <- List.filter (fun (q, _, _) -> q <> p) w.during;
+    let in_export = ref false in
     let step () =
       incr steps;
       (match budget with Some k when !steps > k -> raise Stopped | _ -> ());
       List.iter (fun (_, k, l) -> if k = !steps then List.iter act l) during
     in
-    let in_export = ref false in
     try
       step ();
       (* The observation, once: stale for the rest of the pass (R1). *)
@@ -324,6 +335,9 @@ module World (U : Under_test) = struct
             (* The pass's observation, with a fresh status (R4); the root
                re-read only by variant 4's order. *)
             let st = if call w p Status (fun () -> ()) then status w r else Not_known "status failed" in
+            (* A step between the status and what follows: a real host
+               has that gap, where variant 4 reads the mark. *)
+            step ();
             let root = match w.order with Turn_before_status -> so.root | Turn_after_status -> view w r in
             let so_now = { so with status = st; root } in
             let owners =
@@ -354,19 +368,57 @@ module World (U : Under_test) = struct
              the slot (a real host must make that read: the listing and
              the values again), then the destroy. No rule of the world's
              between [collectable] and the collection (R3). *)
-          step ();
-          if Id.Map.mem r w.volumes && U.collectable (slot_obs w r ~status:Not_asked) then begin
-            (* The destroy, a step after the re-read: a real host has that
-               gap too. *)
+          (* The collection (model 2.3): [Collecting], a compare-and-set
+             on the clean mark at the turn read, so that a turn started
+             since fails it and one after it is refused; then the re-read
+             (a real host's listing and values again), the destroy, and
+             [Collected]. A step between any two. A slot already collecting
+             (begun by a stopped pass, or another host) is finished from
+             its re-read; SH-0's records are written first. *)
+          let read () =
+            step ();
+            let listed = call w p Listing (fun () -> ()) and fetched = call w p Fetch (fun () -> ()) in
+            slot_obs ~listed ~fetched w r ~status:Not_asked
+          in
+          let records so = List.filter_map (function N.Record u -> Some u | _ -> None) (U.slot_needs so) in
+          let destroy turn =
             step ();
             let v = Id.Map.find r w.volumes in
-            ignore
-              (call w p Collect (fun () ->
-                   s1_at_collection w r v;
-                   w.volumes <- Id.Map.remove r w.volumes;
-                   w.sandbox <- Id.Map.remove r w.sandbox;
-                   w.collected <- w.collected + 1))
-          end
+            let destroyed =
+              call w p Collect (fun () ->
+                  s1_at_collection w r v;
+                  w.volumes <- Id.Map.remove r w.volumes;
+                  w.sandbox <- Id.Map.remove r w.sandbox;
+                  w.collected <- w.collected + 1)
+            in
+            (* Only once the destroy is known done. *)
+            if destroyed && U.collect_guarded then begin
+              step ();
+              ignore (write w p r [ Collected { turn } ])
+            end
+          in
+          let so = read () in
+          let mark_turn = match so.root.task.hosted.slot with Some sl -> sl.turn | None -> 0 in
+          let collected =
+            match records so with
+            | _ :: _ as us ->
+                List.iter (fun u -> step (); ignore (write w p r [ u ])) us;
+                true
+            | [] when Id.Map.mem r w.volumes && U.collectable so ->
+                if (not U.collect_guarded) || N.collecting_at so <> None then destroy mark_turn
+                else begin
+                  step ();
+                  if write_ok w p r [ Collecting { turn = mark_turn } ] then begin
+                    let so = read () in
+                    match records so with
+                    | _ :: _ as us -> List.iter (fun u -> step (); ignore (write w p r [ u ])) us
+                    | [] -> if Id.Map.mem r w.volumes && U.collectable so then destroy mark_turn
+                  end
+                end;
+                true
+            | [] -> false
+          in
+          if collected then ()
           (* Delete the sandbox when nothing needs it, the volume kept. The
              turn's guard stands for the session's need, which the world
              does not model (a running session wants its sandbox). *)
@@ -395,14 +447,18 @@ module World (U : Under_test) = struct
     | Turn_start (ri, pi) ->
         let r = root w ri and p = principal w pi in
         if not (Id.Set.mem r w.turn) then begin
-          (* The host starts a session: the sandbox made if absent, on its
-             kept volume; then the write-ahead mark, and no turn without it. *)
-          if Id.Map.find_opt r w.sandbox <> Some Live then begin
-            if not (Id.Map.mem r w.volumes) then w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
-            w.sandbox <- Id.Map.add r Live w.sandbox
-          end;
+          (* The host starts a session: the write-ahead mark first (stale
+             while the volume is being collected: no turn, nothing made on
+             a volume about to go, model 2.3); then the sandbox, made if
+             absent, on its kept volume. *)
           let expected = Option.map (fun (s : Hosted.slot) -> s.turn) (State.get w.state r).hosted.slot in
-          if write_ok w p r [ Turn { expected } ] then w.turn <- Id.Set.add r w.turn
+          if write_ok w p r [ Turn { expected } ] then begin
+            if Id.Map.find_opt r w.sandbox <> Some Live then begin
+              if not (Id.Map.mem r w.volumes) then w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
+              w.sandbox <- Id.Map.add r Live w.sandbox
+            end;
+            w.turn <- Id.Set.add r w.turn
+          end
         end
     | Commit (ri, ti) -> (
         let r = root w ri and id = task w ti in
@@ -424,6 +480,10 @@ module World (U : Under_test) = struct
             | Error _ -> ())
     | Reassign (ti, pi) -> person_op w (Op.Assign { task = task w ti; owner = w.principals.(principal w pi); steal = true })
     | Reopen ti -> person_op w (Op.Reopen { task = task w ti; reason = "again" })
+    | Ask_review ti ->
+        person_op w (Op.Edit { task = task w ti; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton w.person) } })
+    | Send_back ti -> person_op w (Op.Review { task = task w ti; approve = false })
+    | Approve ti -> person_op w (Op.Review { task = task w ti; approve = true })
     | Cancel ti -> person_op w (Op.Cancel { task = task w ti; reason = "not needed" })
     | Move (ti, pi) -> person_op w (Op.Move { task = task w ti; parent = Option.map (task w) pi })
     | Give_up ti -> person_op w (Op.Give_up { task = task w ti; reason = "not worth it" })
@@ -493,7 +553,11 @@ module World (U : Under_test) = struct
         if member_owners = [] then tasks := r :: !tasks;
         List.iter (fun o -> tasks := create ~parent:r o :: !tasks) member_owners)
       shape;
-    let w = { w with roots = Array.of_list (List.rev !roots); tasks = Array.of_list (List.rev !tasks) } in
+    (* The roots with members last, so that a fixed run's indices keep
+       their tasks: completed, moved or cancelled once their members
+       allow it, as a person may. *)
+    let tasks = List.rev !tasks @ List.filter (fun r -> not (List.mem r !tasks)) (List.rev !roots) in
+    let w = { w with roots = Array.of_list (List.rev !roots); tasks = Array.of_list tasks } in
     List.iter
       (fun (ti, ri) ->
         let id = task w ti and r = root w ri in
@@ -544,8 +608,11 @@ module World (U : Under_test) = struct
             (* A person's give-up; no refusal for good is generated (S2). *)
             | Refused { refusal = Given_up _; _ } -> true
             | Refused { refusal = Ours _ | Repositorys _; _ } -> false
-            (* No work made anywhere: nothing to settle (C2). *)
-            | Unknown -> ghost = []
+            (* No evidence: its slot has neither a volume nor a sandbox (C2);
+               with one, U-2 and K-3 should have settled it. *)
+            | Unknown ->
+                let r = root_of w id in
+                (not (Id.Map.mem r w.volumes)) && (match Id.Map.find_opt r w.sandbox with None | Some Absent -> true | Some _ -> false)
             | Waiting _ -> false
           in
           (* A task in review is recorded for its round, else its review

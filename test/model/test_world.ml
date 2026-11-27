@@ -1,6 +1,6 @@
 (* The world model's required runs (sgqj9d7n; plan note 3c7621c8), each a
-   fixed run. Task indices are the world's (roots without members are
-   tasks themselves; else their members, in order). *)
+   fixed run. Task indices are the world's: the members in order, a root
+   without members being one itself; then the roots with members. *)
 
 open Coalesce_core
 open World
@@ -117,6 +117,186 @@ let test_merged_then_more () =
     [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Merge_and_delete 0; Reopen 0;
       Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_delete 0; Pass 0; Pass 0 ]
 
+(* ---------- The collection (model 2.3, 1a) ---------- *)
+
+(* Every step of a pass, for a run that puts something between two of
+   them: [k] from 1 to past any pass's length here. *)
+let every_step = List.init 30 (fun i -> i + 1)
+let collected w = Coalesce_core.Id.Map.is_empty w.W.volumes
+let exported_one () =
+  let w = W.make [ (0, []) ] in
+  no_break "a turn with a commit, done" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0 ];
+  w
+
+(* The passes of host [p] before the one that collects, after [prefix]
+   from [make]: so that a run puts something inside that very pass. *)
+let passes_before_collecting make prefix p =
+  let rec go n =
+    if n > 6 then Alcotest.failf "no pass of host %d collects after the prefix" p
+    else
+      let w = make () in
+      no_break "the prefix" w (prefix @ List.init n (fun _ -> Pass p));
+      if collected w then Alcotest.failf "collected before the pass searched" else (
+        no_break "one more pass" w [ Pass p ];
+        if collected w then List.init n (fun _ -> Pass p) else go (n + 1))
+  in
+  go 0
+
+(* The race (shrunk to 4 actions by Hedgehog before 1a): the volume
+   judged collectable, then a turn starting and committing before the
+   destroy. At every step of the collecting pass: never lost; and without
+   [Collecting], lost at some step. *)
+let test_collect_race () =
+  let race = [ Turn_start (0, 0); Commit (0, 0) ] in
+  let prefix = [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0 ] in
+  let make () = W.make [ (0, []) ] in
+  let before = passes_before_collecting make prefix 0 in
+  List.iter
+    (fun k ->
+      let w = make () in
+      no_break (Printf.sprintf "a turn at step %d" k) w (prefix @ before @ [ During_pass (0, k, race); Pass 0; Turn_end 0 ]);
+      settles (Printf.sprintf "P1, a turn at step %d" k) w ~rounds:4)
+    every_step;
+  let module V = World (struct include Real let collect_guarded = false end) in
+  let lost =
+    List.exists
+      (fun k ->
+        let w = V.make [ (0, []) ] in
+        match V.run w (prefix @ before @ [ During_pass (0, k, race); Pass 0 ]) with
+        | () -> false
+        | exception Broken m -> String.starts_with ~prefix:"S1" m)
+      every_step
+  in
+  Alcotest.(check bool) "without Collecting: lost at some step" true lost
+
+(* Two hosts: B's start refused while A collects (the volume collected,
+   no turn running); then B's turn starts on a fresh volume and its
+   commit is kept. *)
+let test_two_hosts_collect () =
+  let make () = W.make [ (0, [ 1 ]) ] in
+  let prefix = [ Turn_start (1, 0); Turn_end 0; Complete 0; Complete 1; Pass 1 ] in
+  let before = passes_before_collecting make prefix 0 in
+  let run k =
+    let w = make () in
+    no_break (Printf.sprintf "B starts at step %d of A's collecting pass" k) w (prefix @ before @ [ During_pass (0, k, [ Turn_start (0, 1) ]); Pass 0 ]);
+    w
+  in
+  let refused_at = List.filter (fun k -> let w = run k in collected w && not (Coalesce_core.Id.Set.mem w.W.roots.(0) w.W.turn)) every_step in
+  let started_at = List.filter (fun k -> let w = run k in Coalesce_core.Id.Set.mem w.W.roots.(0) w.W.turn) every_step in
+  Alcotest.(check bool) "B's start refused while A collects, at some step" true (refused_at <> []);
+  Alcotest.(check bool) "and started at another" true (started_at <> []);
+  let w = run (List.hd refused_at) in
+  Alcotest.(check bool) "collected, no mark" true (collected w && W.mark w 0 = None);
+  no_break "B's turn on a fresh volume, a commit" w [ Turn_start (0, 1); Commit (0, 0); Turn_end 0; Pass 1; Pass 0; Pass 1 ];
+  settles "P1: B's commit at the forge" w ~rounds:4;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+
+(* A stop at every step of the collecting pass, then fair passes: never
+   lost, and the mark back to none. Among them, a stop after [Collecting]
+   (the volume still there) and one after the destroy (gone, the mark
+   still collecting): SH-0a and SH-0b finish them. *)
+let test_collect_stopped () =
+  let after_collecting = ref false and after_destroy = ref false in
+  List.iter
+    (fun k ->
+      let w = exported_one () in
+      no_break (Printf.sprintf "a stop after step %d" k) w [ Pass 0 ];
+      (* The export's pass, then the collecting one, stopped. *)
+      no_break (Printf.sprintf "a stop after step %d" k) w [ Stop_after (0, k); Pass 0 ];
+      (match W.mark w 0 with
+      | Some s when Hosted.collecting s -> if collected w then after_destroy := true else after_collecting := true
+      | _ -> ());
+      settles (Printf.sprintf "P1, a stop after step %d" k) w ~rounds:4;
+      Alcotest.(check bool) (Printf.sprintf "finished, a stop after step %d" k) true (collected w && W.mark w 0 = None))
+    every_step;
+  Alcotest.(check (pair bool bool)) "stopped after Collecting, and after the destroy" (true, true) (!after_collecting, !after_destroy)
+
+(* A stop at every step of the exporting pass (F1 in X3 and X5: between
+   the mirror, Waiting, the push and At_forge), then fair passes: never
+   lost, and at the forge. *)
+let test_export_stopped () =
+  List.iter
+    (fun k ->
+      let w = exported_one () in
+      no_break (Printf.sprintf "the export stopped after step %d" k) w [ Stop_after (0, k); Pass 0 ];
+      settles (Printf.sprintf "P1, the export stopped after step %d" k) w ~rounds:4;
+      Alcotest.(check bool) (Printf.sprintf "at the forge, stopped after step %d" k) true (is_at (W.work w 0)))
+    every_step
+
+(* The finish's re-read with a fetch not known: no destroy and no
+   [Not_collected] (nothing known to have changed); the next pass
+   finishes. *)
+let test_collect_fetch_not_known () =
+  let held =
+    List.exists
+      (fun k ->
+        let w = exported_one () in
+        no_break "exported" w [ Pass 0 ];
+        no_break (Printf.sprintf "a fetch fails at step %d" k) w [ During_pass (0, k, [ Fail_next (0, Fetch, Not_known_not_done) ]); Pass 0 ];
+        match W.mark w 0 with
+        | Some s when Hosted.collecting s && not (collected w) ->
+            no_break "the next pass" w [ Pass 0 ];
+            Alcotest.(check bool) "finished by the next pass" true (collected w && W.mark w 0 = None);
+            true
+        | _ -> false)
+      every_step
+  in
+  Alcotest.(check bool) "held collecting at some step" true held
+
+(* ---------- Open members compared (2a) ---------- *)
+
+(* R1: done and pushed, reopened, a turn commits; compared while open (the
+   branch left A: unknown, the slot clean); then completed outside a turn:
+   compared and exported, never collected at A. *)
+let test_reopen_compared () =
+  let w = exported_one () in
+  no_break "pushed" w [ Pass 0 ];
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0));
+  no_break "reopened, a turn commits, compared while open" w [ Reopen 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Pass 0 ];
+  Alcotest.(check string) "its branch left A: unknown" "unknown" (show_work (W.work w 0));
+  Alcotest.(check bool) "the slot clean" true (match W.mark w 0 with Some s -> not (Hosted.dirty s) | None -> false);
+  no_break "completed outside a turn, passes" w [ Complete 0; Pass 0; Pass 0; Pass 0 ];
+  settles "P1" w ~rounds:4
+
+(* R1's second form: in review and pushed, sent back, a turn commits,
+   compared while open, then submitted again outside a turn: the new
+   round recorded at the new head, never at the old one. *)
+let round_of w i = match W.work w i with Hosted.At_forge { round = Some r; _ } -> (r :> int) | _ -> 0
+let head_of_work w i = match W.work w i with Hosted.At_forge { head; _ } -> Some head | _ -> None
+
+let test_sent_back () =
+  let w = W.make [ (0, []) ] in
+  no_break "submitted, pushed" w [ Ask_review 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
+  Alcotest.(check int) "at the forge for round 1" 1 (round_of w 0);
+  let first = head_of_work w 0 in
+  no_break "sent back, a turn commits, compared while open" w [ Send_back 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Pass 0 ];
+  Alcotest.(check string) "its branch left the head: unknown" "unknown" (show_work (W.work w 0));
+  no_break "submitted again outside a turn, passes" w [ Complete 0; Pass 0; Pass 0; Pass 0 ];
+  settles "P1: round 2" w ~rounds:4;
+  Alcotest.(check int) "at the forge for round 2" 2 (round_of w 0);
+  Alcotest.(check bool) "at a new head" true (head_of_work w 0 <> first)
+
+(* Sent back and submitted again with no new commit: the new round at
+   the same head, recorded so that its review may start (K-1, S3). *)
+let test_resubmitted_unchanged () =
+  let w = W.make [ (0, []) ] in
+  no_break "submitted, pushed" w [ Ask_review 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
+  let first = head_of_work w 0 in
+  no_break "sent back, submitted again" w [ Send_back 0; Complete 0; Pass 0; Pass 0 ];
+  settles "P1: round 2" w ~rounds:4;
+  Alcotest.(check (pair int bool)) "round 2, the same head" (2, true) (round_of w 0, head_of_work w 0 = first)
+
+(* A cancelled member whose tip moved: unknown (core's edge allows it on a
+   task without export work), the mark written: not compared for ever. *)
+let test_cancelled_moved () =
+  let w = W.make [ (0, [ 0; 0 ]) ] in
+  no_break "a member pushed" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0 ];
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0));
+  no_break "reopened, a commit, cancelled, a pass" w [ Reopen 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Cancel 0; Pass 0 ];
+  Alcotest.(check string) "unknown" "unknown" (show_work (W.work w 0));
+  Alcotest.(check bool) "the slot clean" true (match W.mark w 0 with Some s -> not (Hosted.dirty s) | None -> false);
+  Alcotest.(check bool) "its volume kept (SH-4)" false (collected w)
+
 let () =
   Alcotest.run "coalesce.world"
     [
@@ -131,4 +311,15 @@ let () =
           Alcotest.test_case "reopened with new work (R7)" `Quick test_reopen;
           Alcotest.test_case "a push done, not known (X3)" `Quick test_push_not_known;
           Alcotest.test_case "merged, more work, the branch deleted (P-2)" `Quick test_merged_then_more ] );
+      ( "the collection (1a)",
+        [ Alcotest.test_case "a turn at every step of the collecting pass" `Quick test_collect_race;
+          Alcotest.test_case "two hosts: a start refused while collecting" `Quick test_two_hosts_collect;
+          Alcotest.test_case "a stop at every step, finished" `Quick test_collect_stopped;
+          Alcotest.test_case "the export stopped at every step" `Quick test_export_stopped;
+          Alcotest.test_case "the finish with a fetch not known" `Quick test_collect_fetch_not_known ] );
+      ( "open members compared (2a)",
+        [ Alcotest.test_case "reopened, compared while open, completed" `Quick test_reopen_compared;
+          Alcotest.test_case "a cancelled member, its tip moved" `Quick test_cancelled_moved;
+          Alcotest.test_case "sent back, a turn commits, submitted again" `Quick test_sent_back;
+          Alcotest.test_case "sent back, submitted again unchanged" `Quick test_resubmitted_unchanged ] );
     ]
