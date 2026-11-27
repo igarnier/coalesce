@@ -581,7 +581,11 @@ let test_of_unix_seconds () =
   let s f = Timestamp.to_string (Timestamp.of_unix_seconds f) in
   Alcotest.(check string) "the epoch" "1970-01-01T00:00:00Z" (s 0.);
   Alcotest.(check string) "a fraction, dropped" "2026-11-26T00:30:45Z" (s 1795653045.9);
-  Alcotest.(check string) "a leap year's 29 February" "2028-02-29T23:59:59Z" (s 1835481599.)
+  Alcotest.(check string) "a leap year's 29 February" "2028-02-29T23:59:59Z" (s 1835481599.);
+  (* And back, to the second. *)
+  List.iter
+    (fun f -> Alcotest.(check (float 0.)) (Printf.sprintf "back from %.0f" f) f (Timestamp.to_unix_seconds (Timestamp.of_unix_seconds f)))
+    [ 0.; 1795653045.; 1835481599. ]
 
 (* Token buckets (Rate): full at first; a charge all or none; refilled at
    its rate; more than it ever holds refused for good. *)

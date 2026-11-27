@@ -1,0 +1,123 @@
+(** What a task, and its sandbox, need now (g028244k's model, 1.3 and
+    1.4): pure functions of one observation, so that every consumer acts
+    on the same answer and none decides from a copy. Each function is the
+    model's table, one clause a row, the row named; a match on [work] or
+    on {!Sandbox_obs.t} has no wildcard, so a new case is a build error
+    until a row takes it.
+
+    Nothing consumes these yet (the model's step 3). *)
+
+open Coalesce_core
+
+type head = Hosted.head
+
+(** {1 The observation (model 1.3)} *)
+
+(** An input read this pass: not asked, asked and not known (with why), or
+    known. A row says what it does on [Not_known]; a hold stands on it. *)
+type 'a seen = Not_asked | Not_known of string | Seen of 'a
+
+(** The control plane's view of a slot's sandbox, as the needs read it: its
+    record's state and problems are the host's own reading (the agent
+    library's [Control_plane.record]), reduced here to what a row reads. *)
+module Sandbox_obs : sig
+  type record = { problems : string list  (** the record's problems, by kind *) }
+
+  type t =
+    | Absent of { volume : bool }  (** no sandbox; a kept volume for the slot, or none *)
+    | Live of record  (** creating or running, not suspended *)
+    | Suspended of record
+    | Ended of record  (** exited by itself *)
+end
+
+(** The forge's pull request for a task's branch, as the needs read it. *)
+module Pr_obs : sig
+  type change = { url : string; head : head option  (** the head it is at, when the forge says *) }
+  type t = None_open | Open of change | Merged of change | Closed of change
+end
+
+(** A member's branch in the sandbox: its tip ([None]: no such branch) and
+    its commits over the base. *)
+type tip = { head : head option; ahead : int }
+
+(** One status read of a running sandbox. [turn_running]: the control
+    plane's [turn_in_progress], or a turn this host, or an earlier run of
+    it, still awaits; a comparison is made only when it is false. *)
+type status = { tips : tip Id.Map.t; turn_running : bool }
+
+(** A slot: a root's work sandbox (whichever principal's host runs it), and
+    every task under the root or pinned to it, whoever owns them. *)
+type slot_observed = {
+  root : V1.Task_view.t;  (** holds the slot's mark *)
+  members : V1.Task_view.t Id.Map.t;  (** the root included when it is a task of the slot *)
+  sandbox : Sandbox_obs.t seen;
+  status : status seen;
+}
+
+(** One task's observation, in its slot. *)
+type observed = {
+  task : V1.Task_view.t;
+  slot : slot_observed;
+  forge_branch : head option seen;  (** refs/heads/coalesce/<task> in the mirror just fetched; [None]: absent *)
+  pending_ref : head option seen;  (** refs/coalesce-pending/coalesce/<task> *)
+  pr : Pr_obs.t seen;
+  forge : [ `Answering | `Waited_for ];  (** the repository's wait *)
+  has_forge : bool;  (** a forge to open pull requests on *)
+  now : Timestamp.t;
+}
+
+(** Whether a task has export work: done, or in review with its round
+    submitted (the tasks [needs] covers, and [comparison] judges). *)
+val has_export_work : V1.Task_view.t -> bool
+
+(** {1 What is needed (model 1.4)} *)
+
+(** What is said once; its mark ({!told_key}) is added after the post. *)
+type saying =
+  | Pushed of head
+  | Push_waiting of head
+  | Forge_outcome of head  (** moved by another, merged, deleted *)
+  | Lost of head option  (** a dirty slot's volume gone outside the host *)
+  | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
+
+val told_key : saying -> Hosted.Told.key
+
+type need =
+  | Keep_volume  (** the one hold: kept when an input is not known *)
+  | Work_in_sandbox
+  | Session of [ `Start | `Resume of string ]
+  | Compare  (** per slot *)
+  | Make_sandbox
+  | Export
+  | Push of head
+  | Pull_request
+  | Record of Hosted.update
+  | Say of saying
+
+(** [Keep_volume] only. *)
+val is_hold : need -> bool
+
+(** The overdue time of a push waiting before it is said (W-2): 20 minutes. *)
+val push_notice_after : float
+
+(** {1 One comparison (model 1.4, K rows)} *)
+
+(** What one comparison makes of a member with export work: its case
+    before, its branch's tip in the sandbox, the forge's branch, and the
+    round it would be recorded for. Pure. *)
+val compare :
+  Hosted.work -> tip:tip -> forge_branch:head option -> round:Hosted.round option ->
+  [ `Same | `Update of Hosted.work | `Export ]
+
+(** A comparison of a slot as a whole: what this host writes ([updates], on
+    its own members only), exports ([exports]), says of another owner's
+    member it cannot settle ([unsettled]), and whether the slot's mark may
+    be written clean ([mark]): [`Compared turn] only when every member
+    with export work, whoever owns it, came out [`Same] or was updated
+    here; else [`Stays_dirty]. Nothing at all while a turn runs. *)
+type comparison = {
+  updates : (Id.t * Hosted.update) list;
+  exports : Id.t list;
+  unsettled : (Id.t * saying) list;
+  mark : [ `Compared of int | `Stays_dirty ];
+}

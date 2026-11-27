@@ -38,6 +38,17 @@ let of_unix_seconds f =
       Result.get_ok (make ~year ~month ~day ~hour ~minute ~second:(min second 59))
 
 let to_string t = t
+
+(* Back to seconds since the epoch, for a duration (a notice's deadline). *)
+let to_unix_seconds t =
+  let i = int_of_string in
+  match
+    Ptime.of_date_time
+      ( (i (String.sub t 0 4), i (String.sub t 5 2), i (String.sub t 8 2)),
+        ((i (String.sub t 11 2), i (String.sub t 14 2), min 59 (i (String.sub t 17 2))), 0) )
+  with
+  | Some p -> Ptime.to_float_s p
+  | None -> invalid_arg ("Timestamp.to_unix_seconds: " ^ t)
 let compare = String.compare
 let equal = String.equal
 let pp = Format.pp_print_string
