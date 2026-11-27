@@ -587,6 +587,9 @@ let execute t idx = function
       (* Left down past its budget (a crash): the task's field says so. *)
       (if cause = Crashed then
          match Id.Map.find_opt task (Workstreams.views idx) with Some v -> set_field t v (Some Failed) | None -> ());
+      (* Seen persisting in its window: what keeps told from being cleared
+         at the next window while the loop goes on. *)
+      Recreate_log.persisted t.recreates ~sandbox cause;
       match Recreate_log.find t.recreates ~sandbox cause with
       | Some e when not e.told -> (
           let title, text =
@@ -598,9 +601,11 @@ let execute t idx = function
             | Crashed ->
                 ( "**Sandbox left down**",
                   Printf.sprintf
-                    "(ended by itself %d times within the hour, the last %s: %s): not recreated before %s. To look at: the image, the agent, the sandbox's log on the control plane. Once the cause is fixed, `coalesce agent reset TASK` (its volumes go, after its work is pushed), or wait: it is recreated then. Said once while it keeps ending so."
+                    "(ended by itself %d times within the hour, the last %s: %s): not recreated before %s. To look at: the image, the agent, the sandbox's log on the control plane. Once the cause is fixed, wait: it is recreated then, on its volumes; or, to try at once, `coalesce agent reset TASK`, which destroys its volumes (push its work first). Said once while it keeps ending so."
                     e.count (Control_plane.Exit_status.describe r.exit_status) r.detail
                     (Timestamp.to_string (Timestamp.of_unix_seconds (e.at +. Recreate_log.period))) )
+            (* Not issued by the plan (egress has Refuse_egress Again); the
+               type allows it, the text is there for it. *)
             | Egress_not_accepted -> ("**Sandbox egress again**", "its egress is not accepted again after its recreate.")
           in
           (* Said first, the mark after: a stop between them says it

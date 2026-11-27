@@ -1,6 +1,6 @@
 module K = Control_plane.Problem_kind
 
-type entry = { at : float; count : int; last : float; told : bool }
+type entry = { at : float; count : int; last : float; told : bool; persisted : bool }
 
 (* By sandbox, then kind (their names): two parts, never joined, so no
    character of a sandbox's key or id is reserved. *)
@@ -39,7 +39,8 @@ let load ~log file =
             (* A file from before x8bmhnqy: one recreate, at [at]. *)
             let count = match List.assoc_opt "count" f with Some (`Int n) when n >= 1 -> n | _ -> 1 in
             let last = Option.value (num "last") ~default:at in
-            Some { at; count; last; told = List.assoc_opt "told" f = Some (`Bool true) }
+            let flag k = List.assoc_opt k f = Some (`Bool true) in
+            Some { at; count; last; told = flag "told"; persisted = flag "persisted" || flag "told" }
         | None -> None)
     | _ -> None
   in
@@ -78,7 +79,7 @@ let save t =
         (fun (s, k) e ->
           let prev = Option.value (Hashtbl.find_opt by_sandbox s) ~default:[] in
           Hashtbl.replace by_sandbox s
-            ((k, `Assoc [ ("at", `Float e.at); ("count", `Int e.count); ("last", `Float e.last); ("told", `Bool e.told) ]) :: prev))
+            ((k, `Assoc [ ("at", `Float e.at); ("count", `Int e.count); ("last", `Float e.last); ("told", `Bool e.told); ("persisted", `Bool e.persisted) ]) :: prev))
         t.tbl;
       let json = `Assoc (Hashtbl.fold (fun s kinds acc -> (s, `Assoc kinds) :: acc) by_sandbox []) in
       let tmp = file ^ ".tmp" in
@@ -95,29 +96,33 @@ let allowed t ~sandbox k ~now =
   | None -> true
   | Some e -> now -. e.at >= period || e.count < budget k
 
-type recorded = { r_sandbox : string; r_cause : cause }
+type recorded = { r_sandbox : string; r_cause : cause; r_last : float option  (** [last] before it, put back by [forget] *) }
 
 let recreated t ~sandbox k ~at =
+  let prev = find t ~sandbox k in
   let e =
-    match find t ~sandbox k with
+    match prev with
     (* Within the window: one more. *)
     | Some e when at -. e.at < period -> { e with count = e.count + 1; last = at }
-    (* A new window: told kept, unless the sandbox recovered: the window
-       just ended did not use up its budget (it was never left down in
-       it: being left down is not running, coalesce-52) and a whole period
-       went by since its last recreate. A window that ended exhausted
-       hands its told on. *)
-    | Some e -> { at; count = 1; last = at; told = e.told && not (e.count < budget k && at -. e.last >= period) }
-    | None -> { at; count = 1; last = at; told = false }
+    (* A new window: told handed on only while the loop goes on: the
+       window just ended was seen persisting (a Persists carried out in
+       it) and this one follows it directly (within a period of its end).
+       Otherwise the sandbox recovered: told cleared, the next persisting
+       said again (coalesce-52: "used its budget" is not "left down", for
+       a budget of one). *)
+    | Some e ->
+        let goes_on = e.persisted && at -. e.at < 2. *. period in
+        { at; count = 1; last = at; told = e.told && goes_on; persisted = false }
+    | None -> { at; count = 1; last = at; told = false; persisted = false }
   in
   Hashtbl.replace t.tbl (sandbox, kind k) e;
   save t;
-  { r_sandbox = sandbox; r_cause = k }
+  { r_sandbox = sandbox; r_cause = k; r_last = Option.map (fun (e : entry) -> e.last) prev }
 
-let forget t { r_sandbox = sandbox; r_cause = k } =
+let forget t { r_sandbox = sandbox; r_cause = k; r_last } =
   match find t ~sandbox k with
   | Some e when e.count > 1 ->
-      Hashtbl.replace t.tbl (sandbox, kind k) { e with count = e.count - 1 };
+      Hashtbl.replace t.tbl (sandbox, kind k) { e with count = e.count - 1; last = Option.value r_last ~default:e.last };
       save t
   | Some _ ->
       Hashtbl.remove t.tbl (sandbox, kind k);
@@ -130,3 +135,10 @@ let told t ~sandbox k =
       Hashtbl.replace t.tbl (sandbox, kind k) { e with told = true };
       save t
   | None -> ()
+
+let persisted t ~sandbox k =
+  match Hashtbl.find_opt t.tbl (sandbox, kind k) with
+  | Some e when not e.persisted ->
+      Hashtbl.replace t.tbl (sandbox, kind k) { e with persisted = true };
+      save t
+  | Some _ | None -> ()

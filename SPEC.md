@@ -2037,10 +2037,12 @@ in sandboxes*), and then this command is not needed.
   egress, once an hour; ending by itself, three times); past it, it is
   left down until the hour is over, its task's field `failed`, and said
   once (a note and a message to the sponsor). That is said once for as
-  long as it keeps ending so: a new hour that again uses up its budget
-  is not said again; it is said again only after the sandbox recovered
-  (an hour without a recreate, after an hour that did not use up its
-  budget). Meanwhile a session wanted there waits for a running sandbox,
+  long as the loop goes on: a new hour right after one in which it was
+  left down is not said again; any other new hour (the one before was
+  never left down, or a whole hour went by between them) means it
+  recovered, and the next time it is left down is said again. Problems
+  follow the same rule, "left down" read as "came back after its
+  recreate". Meanwhile a session wanted there waits for a running sandbox,
   then is held (53fz0s4n). `coalesce agent sandboxes`, which keeps no
   record, recreates it each time, without bound. So is a running one
   carrying a problem only a recreate fixes (*Problems* below). A
@@ -2330,7 +2332,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     state file. If the problem comes back within the hour, the sponsor
     is told once (a note and a message on the project log), and it is
     not recreated again before; told once for as long as it keeps coming
-    back, as for a sandbox ending by itself (above). At most two recreates for problems in a
+    back hour after hour, as for a sandbox ending by itself (above). At most two recreates for problems in a
     pass (a kind may be raised on every sandbox at once), the urgent ones
     first; the rest at the next passes. A deletion that fails is not
     counted as a recreate: the next pass tries again. Only a running

@@ -11,6 +11,7 @@ type entry = {
   count : int;  (** the recreates within the window *)
   last : float;  (** the latest recreate *)
   told : bool;  (** the sponsor told that it persists; kept until the sandbox recovers *)
+  persisted : bool;  (** seen persisting in this window (a Persists carried out) *)
 }
 
 type t
@@ -46,16 +47,20 @@ val find : t -> sandbox:string -> cause -> entry option
 type recorded
 
 (** Recreated now ([at]), recorded before the deletion: one more within
-    the window, or a new window. [told] is kept into a new window unless
-    the sandbox recovered: the window just ended did not use up its budget
-    (it was never left down) and a whole period went by since its last
-    recreate. Saved at once. *)
+    the window, or a new window. [told] is handed on to a new window only
+    while the loop goes on: the window just ended was seen persisting
+    ({!persisted}) and this one follows it within a period of its end;
+    otherwise cleared (the sandbox recovered). Saved at once. *)
 val recreated : t -> sandbox:string -> cause -> at:float -> recorded
 
 (** Not recreated after all (its deletion failed): one taken back (the
     entry removed when none is left), so that the next pass tries again;
     saved at once. *)
 val forget : t -> recorded -> unit
+
+(** Seen persisting in its window (the plan's Persists carried out for
+    that sandbox and cause): saved at once. *)
+val persisted : t -> sandbox:string -> cause -> unit
 
 (** The sponsor told: saved at once. *)
 val told : t -> sandbox:string -> cause -> unit

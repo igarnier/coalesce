@@ -831,19 +831,50 @@ let test_recreate_budget () =
   Alcotest.(check bool) "a problem's budget apart: one" true (allowed ~cause:(RL.Problem K.Token_lost) (t0 +. 40.));
   ignore (rec_ ~cause:(RL.Problem K.Token_lost) (t0 +. 40.));
   Alcotest.(check bool) "a problem, once: no second" false (allowed ~cause:(RL.Problem K.Token_lost) (t0 +. 50.));
-  RL.told l ~sandbox:sb RL.Crashed;
-  (* The window over: allowed again; told handed on (the window ended
-     with its budget used up). *)
+  (* The window over: allowed again. *)
   Alcotest.(check bool) "the window over: allowed" true (allowed (t0 +. hour +. 1.));
+  (* Told, in four orders (coalesce-52): handed on to a new window only
+     while the loop goes on (the window before seen persisting, this one
+     right after it); cleared otherwise. *)
+  let told_of sandbox cause = match RL.find l ~sandbox cause with Some e -> e.told | None -> false in
+  let persist sandbox cause = RL.persisted l ~sandbox cause; RL.told l ~sandbox cause in
+  (* 1. A crash loop: three, left down, three, left down: said once. *)
+  persist sb RL.Crashed;
   ignore (rec_ (t0 +. hour +. 1.));
-  Alcotest.(check bool) "told kept into the new window" true (told ());
+  Alcotest.(check bool) "a loop: told handed on" true (told ());
+  ignore (rec_ (t0 +. hour +. 2.));
+  ignore (rec_ (t0 +. hour +. 3.));
+  RL.persisted l ~sandbox:sb RL.Crashed;
+  ignore (rec_ (t0 +. (2. *. hour) +. 4.));
+  Alcotest.(check bool) "still the loop: handed on again" true (told ());
   (* Read back from the file: the same. *)
   let l' = RL.create ~file:(Some file) ~log:quiet in
   Alcotest.(check (option int)) "read back" (Some 1) (Option.map (fun (e : RL.entry) -> e.count) (RL.find l' ~sandbox:sb RL.Crashed));
-  (* One recreate in that window, then a quiet hour: recovered, told
-     cleared at the next crash. *)
-  ignore (rec_ (t0 +. (3. *. hour)));
-  Alcotest.(check bool) "recovered: told cleared" false (told ());
+  (* 2. That window not seen persisting (no fourth), then a quiet hour,
+     a new loop: cleared, said again. *)
+  ignore (rec_ (t0 +. (4. *. hour)));
+  Alcotest.(check bool) "no persisting before: cleared" false (told ());
+  (* 3. A problem recreated once, persisting (told), then gone; back a
+     day later: cleared, so said again (never, before this fix). *)
+  let sp = "demo/bbbbbbb2" and tl = RL.Problem K.Token_lost in
+  ignore (RL.recreated l ~sandbox:sp tl ~at:t0);
+  persist sp tl;
+  ignore (RL.recreated l ~sandbox:sp tl ~at:(t0 +. 86_400.));
+  Alcotest.(check bool) "a problem back a day later: cleared" false (told_of sp tl);
+  (* 4. A problem that persists every hour: said once. *)
+  let sq = "demo/ccccccc3" in
+  ignore (RL.recreated l ~sandbox:sq tl ~at:t0);
+  persist sq tl;
+  ignore (RL.recreated l ~sandbox:sq tl ~at:(t0 +. hour +. 1.));
+  Alcotest.(check bool) "persisting each hour: handed on" true (told_of sq tl);
+  RL.persisted l ~sandbox:sq tl;
+  ignore (RL.recreated l ~sandbox:sq tl ~at:(t0 +. (2. *. hour) +. 2.));
+  Alcotest.(check bool) "and on" true (told_of sq tl);
+  (* A failed deletion puts last back. *)
+  let before = Option.map (fun (e : RL.entry) -> e.last) (RL.find l ~sandbox:sq tl) in
+  let r = RL.recreated l ~sandbox:sq tl ~at:(t0 +. (2. *. hour) +. 10.) in
+  RL.forget l r;
+  Alcotest.(check (option (float 0.))) "last put back" before (Option.map (fun (e : RL.entry) -> e.last) (RL.find l ~sandbox:sq tl));
   (* An older file: entries without count or last read as one recreate. *)
   let old = Filename.concat dir "old.recreates" in
   Out_channel.with_open_bin old (fun oc -> Printf.fprintf oc {|{"%s": {"crashed": {"at": %f, "told": true}}}|} sb (Unix.gettimeofday () -. 60.));
