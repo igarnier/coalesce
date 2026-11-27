@@ -55,7 +55,10 @@ type slot_observed = {
   forges : member_forge Id.Map.t;  (** each member's branch at the forge (SH-4, collectable) *)
 }
 
-and member_forge = { branch : head option seen; merged : bool (** its pull request merged *) }
+and member_forge = {
+  branch : head option seen;
+  merged : head option;  (** its pull request merged, at that head (the forge's word for it); [None]: not merged, or at a head not said *)
+}
 
 (** One task's observation, in its slot. *)
 type observed = {
@@ -79,7 +82,10 @@ val has_export_work : V1.Task_view.t -> bool
 type saying =
   | Pushed of head
   | Push_waiting of head
-  | Forge_outcome of head  (** moved by another, merged, deleted *)
+  | Forge_outcome of head
+      (** the forge's branch moved by another (F-3: the other's head) or
+          gone (F-4: the work's own head); a branch moved then deleted is
+          said twice, by design *)
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
   | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
 
@@ -113,7 +119,8 @@ val needs : observed -> need list
 val dirty : slot_observed -> bool
 
 (** Whether a member is settled at the forge (SH-4): nothing to push, or
-    at the forge with the forge's branch seen at its head, or merged. *)
+    at the forge with the forge's branch seen at its head, or merged at
+    that very head. *)
 val settled : Hosted.work -> member_forge -> bool
 
 (** A slot's needs (model 1.4, SH-1 to SH-6), from its mark, its sandbox

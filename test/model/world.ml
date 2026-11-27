@@ -115,7 +115,7 @@ module World (U : Under_test) = struct
     mutable forge : commit list Id.Map.t;
     mutable mirror : commit list Id.Map.t;
     mutable base : commit list;
-    mutable merged : Id.Set.t;
+    mutable merged : Hosted.head Id.Map.t;  (** merged, at that head *)
     mutable next : commit;
     mutable clock : float;
     mutable stop : (int * int) list;  (** principal, steps *)
@@ -210,7 +210,7 @@ module World (U : Under_test) = struct
       members = Id.Map.mapi (fun id _ -> view w id) ms;
       sandbox = Seen sandbox;
       status;
-      forges = Id.Map.mapi (fun id _ -> { N.branch = Seen (forge_head w id); merged = Id.Set.mem id w.merged }) ms;
+      forges = Id.Map.mapi (fun id _ -> { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged }) ms;
     }
 
   let status w r : N.status N.seen =
@@ -224,7 +224,7 @@ module World (U : Under_test) = struct
       slot = slot_obs w r ~status:Not_asked;
       forge_branch = Seen (forge_head w id);
       pending_ref = Seen (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
-      pr = Seen (if Id.Set.mem id w.merged then Merged { url = ""; head = None } else None_open);
+      pr = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open);
       forge = `Answering;
       has_forge = false;
       now = now w;
@@ -327,7 +327,10 @@ module World (U : Under_test) = struct
               | Say s ->
                   step ();
                   ignore (write w p id [ Add_told (N.told_key s) ])
-              | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox | Pull_request | Record _ -> ())
+              | Record u ->
+                  step ();
+                  ignore (write w p id [ u ])
+              | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox | Pull_request -> ())
             task_needs;
           (* Collect as soon as it may, or delete the sandbox when nothing
              needs it (R6): judged on the world as it is now. *)
@@ -407,9 +410,12 @@ module World (U : Under_test) = struct
     | Forge_replace ti -> w.forge <- Id.Map.add (task w ti) [ new_commit w ] w.forge
     | Merge_and_delete ti ->
         let id = task w ti in
-        (match Id.Map.find_opt id w.forge with Some b -> w.base <- b @ w.base | None -> ());
-        w.forge <- Id.Map.remove id w.forge;
-        w.merged <- Id.Set.add id w.merged
+        (match Id.Map.find_opt id w.forge with
+        | Some (c :: _ as b) ->
+            w.base <- b @ w.base;
+            w.merged <- Id.Map.add id (head_of c) w.merged
+        | _ -> ());
+        w.forge <- Id.Map.remove id w.forge
     | Pass pi -> pass w (principal w pi) ~act:(act w)
     | Stop_after (pi, k) -> w.stop <- (principal w pi, k) :: List.remove_assoc (principal w pi) w.stop
     | During_pass (pi, k, a) -> ( match a with During_pass _ | Pass _ -> () | _ -> w.during <- (principal w pi, k, a) :: w.during)
@@ -432,7 +438,7 @@ module World (U : Under_test) = struct
     let w =
       {
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
-        turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Set.empty; next = 0;
+        turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; during = []; fails = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0;
       }
@@ -507,6 +513,16 @@ module World (U : Under_test) = struct
                 | Some _ -> false)
             | Refused _ -> true
             | Unknown | Waiting _ -> false
+          in
+          (* A task in review is recorded for its round, else its review
+             is held for ever (S3). *)
+          let ok =
+            ok
+            &&
+            match (v.effective_status, v.task.hosted.work) with
+            | Eff.In_review, At_forge { round = Some r; _ } -> (r :> int) = v.task.round
+            | Eff.In_review, At_forge { round = None; _ } -> false
+            | _ -> true
           in
           if not ok then
             raise

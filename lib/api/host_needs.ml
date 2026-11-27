@@ -24,7 +24,7 @@ type slot_observed = {
   forges : member_forge Id.Map.t;
 }
 
-and member_forge = { branch : head option seen; merged : bool }
+and member_forge = { branch : head option seen; merged : head option }
 
 type observed = {
   task : V1.Task_view.t;
@@ -37,6 +37,9 @@ type observed = {
   now : Timestamp.t;
 }
 
+(* False for a cancelled task too: a cancelled member with commits holds
+   its slot's volume by SH-4 ([slot_needs]: a member without export work
+   is never settled), as an open one does. *)
 let has_export_work (v : V1.Task_view.t) =
   match v.effective_status with Eff.Done | Eff.In_review -> true | Eff.Todo | Eff.In_progress | Eff.Cancelled -> false
 
@@ -74,6 +77,14 @@ let push_notice_after = 20. *. 60.
 
 let told (v : V1.Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
 let say v s = if told v (told_key s) then [] else [ Say s ]
+
+let dirty (s : slot_observed) =
+  match s.root.task.hosted.slot with
+  | Some sl -> Hosted.dirty sl
+  | None -> (
+      match s.sandbox with
+      | Seen (Absent { volume = false }) -> false
+      | Seen (Absent { volume = true } | Live _ | Suspended _ | Ended _) | Not_known _ | Not_asked -> true)
 
 (* The task's rows (model 1.4): one group per case of the work; a hold
    adds up with everything, actions add up unless marked alone. *)
@@ -122,15 +133,24 @@ let needs (o : observed) =
             let pr =
               match (o.forge_branch, o.pr) with
               | Seen (Some _), Seen None_open when o.has_forge -> [ Pull_request ]
-              | _ -> []
+              | Seen (Some _), Seen None_open -> []
+              | Seen (Some _), Seen (Open _ | Merged _ | Closed _) -> []
+              | Seen (Some _), (Not_known _ | Not_asked) -> []
+              | (Seen None | Not_known _ | Not_asked), _ -> []
             in
             (* F-5: in review, a round submitted since it was pushed: compare
                (a second line, for a stop that lost a turn's mark). *)
             let round =
-              match (o.task.effective_status, a.round) with
-              | Eff.In_review, Some r when (r :> int) = t.round -> []
-              | Eff.In_review, _ -> [ Compare ]
-              | (Eff.Todo | Eff.In_progress | Eff.Done | Eff.Cancelled), _ -> []
+              match (o.task.effective_status, a.round, Hosted.round_of_int t.round) with
+              | Eff.In_review, Some r, _ when (r :> int) = t.round -> []
+              (* Not dirty, the forge seen at its head: no new commit can
+                 exist (A4), and no comparison may run (no sandbox, no
+                 volume): recorded for its round here, so that its review
+                 may start (S3). A person's submission makes no turn. *)
+              | Eff.In_review, _, Ok r when (not (dirty o.slot)) && o.forge_branch = Seen (Some a.head) ->
+                  [ Record (Set_work { expected = At_forge a; next = At_forge { a with round = Some r } }) ]
+              | Eff.In_review, _, _ -> [ Compare ]
+              | (Eff.Todo | Eff.In_progress | Eff.Done | Eff.Cancelled), _, _ -> []
             in
             (* F-6: otherwise, nothing. *)
             pushed @ pr @ round)
@@ -141,18 +161,10 @@ let needs (o : observed) =
        a person's lift a give-up. *)
     | Refused _ -> []
 
-let dirty (s : slot_observed) =
-  match s.root.task.hosted.slot with
-  | Some sl -> Hosted.dirty sl
-  | None -> (
-      match s.sandbox with
-      | Seen (Absent { volume = false }) -> false
-      | Seen (Absent { volume = true } | Live _ | Suspended _ | Ended _) | Not_known _ | Not_asked -> true)
-
 let settled (w : Hosted.work) (f : member_forge) =
   match w with
   | Nothing_to_push _ -> true
-  | At_forge { head; _ } -> f.branch = Seen (Some head) || f.merged
+  | At_forge { head; _ } -> f.branch = Seen (Some head) || f.merged = Some head
   | Unknown | Waiting _ | Refused _ -> false
 
 (* The slot's rows (model 1.4). *)
@@ -161,7 +173,7 @@ let slot_needs (s : slot_observed) =
   let unsettled =
     Id.Map.exists
       (fun id (m : V1.Task_view.t) ->
-        let f = Option.value (Id.Map.find_opt id s.forges) ~default:{ branch = Not_asked; merged = false } in
+        let f = Option.value (Id.Map.find_opt id s.forges) ~default:{ branch = Not_asked; merged = None } in
         (* An open member (no export work: reopened, a new round's work
            going on) is not compared, so never settled: its work may be
            newer than any value (model 4.1, "open, not compared"). *)
@@ -184,8 +196,9 @@ let slot_needs (s : slot_observed) =
       (* SH-2: dirty, down or only a volume: hold, make it, compare. *)
       | Seen (Suspended _ | Ended _ | Absent { volume = true }) -> [ Keep_volume; Make_sandbox; Compare ]
       (* SH-3: dirty, its volume gone outside the host (F7): said once, on the root. *)
-      | Seen (Absent { volume = false }) ->
-          if s.root.task.hosted.slot <> None then say s.root (Lost None) else []
+      (* Reached only with a mark: with none and no volume the slot is not
+         dirty. *)
+      | Seen (Absent { volume = false }) -> say s.root (Lost None)
       | Not_known _ | Not_asked -> [ Keep_volume ]
   in
   (* SH-4: a member, any owner's, not settled at the forge: hold. *)
@@ -223,7 +236,10 @@ let compare (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
            an export would have recorded it (U5). *)
         | Unknown, Some t, Some f when t = f -> `Update (Hosted.At_forge { head = t; round })
         (* K-5: otherwise (a moved tip, a refusal's new work, a sibling's
-           branch moved by another member's turn): export. *)
+           branch moved by another member's turn): export. A refusal that
+           named no head has nothing to compare with: every comparison
+           exports, a retry per turn (a comparison follows a turn), not
+           per pass. *)
         | _ -> `Export)
 
 type comparison = {

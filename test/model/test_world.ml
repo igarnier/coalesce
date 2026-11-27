@@ -108,6 +108,15 @@ let test_push_not_known () =
   settles "P1" w ~rounds:3;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
+(* P-2's case: merged at one head, more work exported and pushed, the
+   branch then deleted by a person: the new head is in neither the forge
+   nor the base, so nothing may be collected. *)
+let test_merged_then_more () =
+  let w = one () in
+  no_break "merged, more work, deleted" w
+    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Merge_and_delete 0; Reopen 0;
+      Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_delete 0; Pass 0; Pass 0 ]
+
 let () =
   Alcotest.run "coalesce.world"
     [
@@ -120,5 +129,6 @@ let () =
           Alcotest.test_case "no mark at the start" `Quick test_no_mark;
           Alcotest.test_case "owner changes" `Quick test_owner_change;
           Alcotest.test_case "reopened with new work (R7)" `Quick test_reopen;
-          Alcotest.test_case "a push done, not known (X3)" `Quick test_push_not_known ] );
+          Alcotest.test_case "a push done, not known (X3)" `Quick test_push_not_known;
+          Alcotest.test_case "merged, more work, the branch deleted (P-2)" `Quick test_merged_then_more ] );
     ]

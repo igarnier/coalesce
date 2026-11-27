@@ -31,6 +31,11 @@ let test_k1 () =
     ~tip:(tip ~head:(hd 'a') 2) ();
   k "K-1: refused, at the tip" `Same (Refused { head = Some (hd 'a'); refusal = Ours (line "x") }) ~tip:(tip ~head:(hd 'a') 2) ()
 
+(* K-1 before K-3: at the forge, the tip at its head with nothing over
+   the base (the branch merged into it) is the same, not nothing to push. *)
+let test_k1_before_k3 () =
+  k "K-1 before K-3: merged into the base" `Same (At_forge { head = hd 'a'; round = None }) ~tip:(tip ~head:(hd 'a') 0) ()
+
 let test_k1_round () =
   let at1 = Hosted.At_forge { head = hd 'a'; round = Some (r 1) } in
   k "K-1: a new round with no new commit: recorded for it" (`Update (At_forge { head = hd 'a'; round = Some (r 2) })) at1
@@ -136,7 +141,18 @@ let test_f () =
     (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())));
   check "F-5: in review, its round: nothing" []
     (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 2)) ())));
-  check "F-6: otherwise: nothing" [] (N.needs (obs ~forge_branch:(N.Not_known "fetch") (at ())))
+  check "F-6: otherwise: nothing" [] (N.needs (obs ~forge_branch:(N.Not_known "fetch") (at ())));
+  (* F-5 on a clean slot, the forge seen at its head (a person's new
+     round, no sandbox to compare in): recorded here. *)
+  let clean_obs v =
+    let o = obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) v in
+    let sl = Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:2) in
+    { o with slot = { o.slot with root = view ~i:"r" ~hosted:(Hosted.with_slot (Some sl) Hosted.empty) (); sandbox = N.Seen (N.Sandbox_obs.Absent { volume = false }) } }
+  in
+  check "F-5: a new round, the slot clean, the forge at its head: recorded" [ "record" ]
+    (N.needs (clean_obs (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())));
+  check "F-5: the slot dirty: compared instead" [ "compare" ]
+    (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())))
 
 let test_n_r () =
   check "N: nothing to push: nothing" [] (N.needs (obs (view ~hosted:(with_work (Nothing_to_push { tip = None })) ())));
@@ -147,7 +163,7 @@ let test_sh () =
   let root ?mark () = view ~i:"r" ~hosted:(Hosted.with_slot mark Hosted.empty) () in
   let dirty = root ~mark:(sl 2 1) () and clean = root ~mark:(sl 2 2) () in
   let at i = view ~i ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
-  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = false } in
+  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
   let status running = N.Seen { N.tips = Id.Map.empty; turn_running = running } in
   check "SH-1: dirty, running: hold, compare" [ "keep"; "compare" ] (N.slot_needs (slot ~root:dirty ()));
   check "SH-1: dirty, a turn running: hold only" [ "keep" ] (N.slot_needs (slot ~root:dirty ~status:(status true) ()));
@@ -159,9 +175,9 @@ let test_sh () =
   check "SH-4: a member unsettled: hold" [ "keep" ]
     (N.slot_needs (slot ~root:clean ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
   check "SH-4: a member at the forge seen elsewhere: hold" [ "keep" ]
-    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen (Some (hd 'b')); merged = false }) ] ()));
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen (Some (hd 'b')); merged = None }) ] ()));
   check "SH-5: a forge branch not known: hold" [ "keep" ]
-    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = false }) ] ()));
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None }) ] ()));
   check "SH-5: the sandbox not known: hold" [ "keep" ] (N.slot_needs (slot ~root:clean ~sandbox:(N.Not_known "listing") ()));
   check "SH-4: an open member at the forge (reopened): hold" [ "keep" ]
     (N.slot_needs
@@ -169,8 +185,10 @@ let test_sh () =
           ~members:[ view ~eff:Eff.In_progress ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () ]
           ~forges:[ ("m", seen_at) ] ()));
   check "SH-6: settled: nothing" [] (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", seen_at) ] ()));
+  check "SH-4: merged at another head: hold" [ "keep" ]
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = Some (hd 'b') }) ] ()));
   check "SH-6: merged: nothing" []
-    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = true }) ] ()))
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = Some (hd 'a') }) ] ()))
 
 
 (* ---------- The comparison as a whole, and collectable ---------- *)
@@ -209,14 +227,14 @@ let test_collectable () =
   let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared) in
   let clean = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 2 2)) Hosted.empty) () in
   let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
-  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = false } in
+  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
   Alcotest.(check bool) "clean, settled: collectable" true (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "dirty: not" false
     (N.collectable (slot ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 3 2)) Hosted.empty) ()) ~members:[ at ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "a member unsettled: not" false
     (N.collectable (slot ~root:clean ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "not known: not" false
-    (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "x"; merged = false }) ] ()))
+    (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "x"; merged = None }) ] ()))
 
 let () =
   Alcotest.run "coalesce.model"
@@ -224,6 +242,7 @@ let () =
       ( "compare",
         [ Alcotest.test_case "K-0" `Quick test_k0; Alcotest.test_case "K-1" `Quick test_k1;
           Alcotest.test_case "K-1: a new round with no new commit" `Quick test_k1_round;
+          Alcotest.test_case "K-1 before K-3" `Quick test_k1_before_k3;
           Alcotest.test_case "K-2" `Quick test_k2; Alcotest.test_case "K-3" `Quick test_k3;
           Alcotest.test_case "K-4" `Quick test_k4; Alcotest.test_case "K-5" `Quick test_k5 ] );
       ( "needs",
