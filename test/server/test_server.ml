@@ -1694,6 +1694,57 @@ let login ~sw ~server ?(headers = []) who password =
    host's marked client; a human's own, as before; the mark grants nothing
    past the owner's rule; set or unset, the host. names or the legacy ones,
    on an edit or a create. *)
+(* O14 through its road (yyh9dynr): only the host's marked client; the
+   owner's host writes, another's and a person's do not; a compare-and-set
+   read stale is a 409 stale; an If-Match is refused, since the update's
+   own compare-and-sets are its guard; the task shows the value; every
+   update's wire form reads back. *)
+let test_hosted_road () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let host = C.As_host.of_client bob_c in
+  let mine = create admin "Bob's" ~owner:bob in
+  let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
+  let at c = Hosted.At_forge { head = hd c; round = None } in
+  let set_work expected next = [ Hosted.Set_work { expected; next } ] in
+  ignore (ok (C.As_host.update_hosted host "demo" mine (set_work Unknown (at 'a'))));
+  Alcotest.(check bool) "shown on the task" true ((ok (C.task admin "demo" mine)).task.hosted.work = at 'a');
+  expect_api ~reason:"stale" 409 (C.As_host.update_hosted host "demo" mine (set_work Unknown (at 'b')));
+  (* A person: the mark is refused from a person (400); another's task:
+     not this host's to write (403 hosted). *)
+  expect_api 400 (C.As_host.update_hosted (C.As_host.of_client admin) "demo" mine (set_work (at 'a') (at 'b')));
+  let ilias_own = create admin "Ilias's" in
+  expect_api ~reason:"hosted" 403 (C.As_host.update_hosted host "demo" ilias_own (set_work Unknown (at 'a')));
+  (* No If-Match on it. *)
+  let _, bob_token = ok (C.create_token admin bob ~name:"raw" ()) in
+  status_is "If-Match on the host's value" 400
+    (request ~sw ~meth:`POST
+       ~headers:
+         [ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host"); ("if-match", "\"x\"");
+           ("content-type", "application/json") ]
+       ~body:(J.to_string (V1.Hosted_json.updates_to_json (set_work (at 'a') (at 'b'))))
+       (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/hosted" server (Id.to_string mine)));
+  (* Without the mark: the plain route's answer for an agent. *)
+  status_is "the agent's plain client" 403
+    (request ~sw ~meth:`POST
+       ~headers:[ ("authorization", "Bearer " ^ bob_token); ("content-type", "application/json") ]
+       ~body:(J.to_string (V1.Hosted_json.updates_to_json (set_work (at 'a') (at 'b'))))
+       (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/hosted" server (Id.to_string mine)));
+  (* Every update's wire form reads back. *)
+  let r n = Result.get_ok (Hosted.round_of_int n) in
+  let k = Hosted.Told.Start_held (Result.get_ok (Hosted.kind_of_string "seed")) in
+  List.iter
+    (fun u ->
+      let j = V1.Hosted_json.update_to_json u in
+      let u' = V1.Hosted_json.update_of_json (Yojson.Safe.from_string (J.to_string j)) in
+      Alcotest.(check bool) ("wire form of " ^ Hosted.update_name u) true (u = u'))
+    [ Set_work { expected = Unknown; next = at 'a' };
+      Set_work { expected = Waiting { head = hd 'c'; round = Some (r 2); since = Timestamp.of_string_exn "2026-11-27T12:00:00Z" };
+                 next = Refused { head = Some (hd 'c'); refusal = Repositorys (Result.get_ok (Hosted.line_of_string "! no")) } };
+      Turn { expected = None }; Turn { expected = Some 3 }; Compared { turn = 3 }; Add_told k; Remove_told k;
+      Set_session (Some (Result.get_ok (Hosted.line_of_string "sess"))); Set_session None; Set_pin (Some mine); Set_pin None;
+      Set_verdict (r 1, Moved) ]
+
 let test_host_fields_rule () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -2547,6 +2598,7 @@ let () =
           Alcotest.test_case "sessions.json, its format" `Quick test_sessions_file;
           Alcotest.test_case "the allowed hosts" `Quick test_allowed_hosts;
           Alcotest.test_case "the host's fields, its host's only" `Quick test_host_fields_rule;
+          Alcotest.test_case "the host's value: O14's road" `Quick test_hosted_road;
           Alcotest.test_case "an agent's rights, through the API" `Quick test_rights_api;
           Alcotest.test_case "one notion of membership" `Quick test_membership;
           Alcotest.test_case "an agent's writes, limited at the server" `Quick test_write_limits;

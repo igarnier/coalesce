@@ -221,6 +221,11 @@ module As_host : sig
 
   (** A task's edit, marked: for the host's own fields. *)
   val edit_task : ?etag:string -> t -> string -> Id.t -> Op.patch -> (Write_result.t, error) result
+
+  (** The host's typed writes of its value (O14), in order, all or none:
+      guarded by their own compare-and-sets (no etag); a stale one is a
+      409 [stale], to read again. *)
+  val update_hosted : t -> string -> Id.t -> Hosted.update list -> (Write_result.t, error) result
 end
 
 (** Artifact paths go as one segment each side of '/', encoded by the

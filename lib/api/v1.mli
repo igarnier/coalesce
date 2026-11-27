@@ -27,6 +27,25 @@ module Role : sig
   val of_json : J.t -> t
 end
 
+(* ---------- The host's value ---------- *)
+
+(** The agent host's typed value (SPEC §3.1 [hosted]) and its updates
+    (O14) as JSON: the value's keys are the task file's [hosted] table's,
+    so one set of rules reads both (Hosted.of_flat). An update is an
+    object with ["op"] (set_work, turn, compared, add_told, remove_told,
+    set_session, set_pin, set_verdict) and its arguments. *)
+module Hosted_json : sig
+  val to_json : Coalesce_core.Hosted.t -> J.t
+  val of_json : J.t -> Coalesce_core.Hosted.t
+  val update_to_json : Coalesce_core.Hosted.update -> J.t
+  val update_of_json : J.t -> Coalesce_core.Hosted.update
+
+  (** [{"updates": [...]}]: the body of [POST …/tasks/{id}/hosted]. *)
+  val updates_to_json : Coalesce_core.Hosted.update list -> J.t
+
+  val updates_of_json : J.t -> Coalesce_core.Hosted.update list
+end
+
 (* ---------- Tasks ---------- *)
 module Task_view : sig
   (** A task's readiness: one this version knows, or a newer server's,

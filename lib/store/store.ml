@@ -402,6 +402,16 @@ let check_push ~sizes git ~branch updates =
                        through the API only (84jyqfmf §3.1). *)
                     | Some b when not (Task.String_map.equal String.equal (Task.Host.only b.fields) (Task.Host.only t.fields)) ->
                         Printf.sprintf "%s: host.* fields change through the API only" (Id.to_string id) :: acc
+                    (* The host's typed value: O14 only, from the host's
+                       marked client (its rights and edges are there). *)
+                    | Some b when not (Hosted.equal b.hosted t.hosted) ->
+                        Printf.sprintf "%s: the host's value ([hosted]) changes through the API only (O14)" (Id.to_string id)
+                        :: acc
+                    | Some b when (not (Handle.equal b.owner t.owner)) && not (Hosted.is_empty b.hosted) ->
+                        Printf.sprintf
+                          "%s: its owner changes through the API only while it has a host's value (assign resets it)"
+                          (Id.to_string id)
+                        :: acc
                     (* Nor the two ways their state would go stale, which
                        the API's operations drop it on (22he4gt9): a change
                        of owner, and an exit from done. *)
@@ -429,6 +439,8 @@ let check_push ~sizes git ~branch updates =
                         :: acc
                     | None when not (Task.String_map.is_empty (Task.Host.only t.fields)) ->
                         Printf.sprintf "%s: a task created by a push has no host.* fields" (Id.to_string id) :: acc
+                    | None when not (Hosted.is_empty t.hosted) ->
+                        Printf.sprintf "%s: a task created by a push has no host's value ([hosted])" (Id.to_string id) :: acc
                     | None when not (Handle.Set.is_empty t.reviewers && t.verdicts = [] && t.round = 0) ->
                         Printf.sprintf "%s: a task created by a push has no reviewers, verdicts or round" (Id.to_string id)
                         :: acc

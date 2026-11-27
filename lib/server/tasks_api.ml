@@ -465,6 +465,12 @@ let task_action t (req : request) caller project store id action =
           | v -> fail (Api_error.bad_request ~field:"verdict" ("approve or request_changes, not " ^ v))
         in
         Op.Review { task = id; approve }
+    | "hosted", `POST ->
+        (* O14: guarded by its own compare-and-sets, never by an etag, so
+           that no caller takes one for the guard of a set_work. *)
+        if if_match req <> None then
+          fail (Api_error.bad_request "the host's value is guarded by its compare-and-sets, not by If-Match");
+        Op.Host { task = id; updates = body Hosted_json.updates_of_json }
     | _ -> fail (Api_error.not_found "no such endpoint")
   in
   (* A verdict comes with a message saying it (and why), which tells the

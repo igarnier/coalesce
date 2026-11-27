@@ -26,6 +26,95 @@ module Role = struct
   let of_json j = J.of_result (of_string (J.get_string j))
 end
 
+(* ---------- The host's value (O14, SPEC §3.1 hosted) ---------- *)
+
+module Hosted_json = struct
+  (* The stored form's flat record, as an object: the same keys as the
+     task file's [hosted] table, so one set of rules (Hosted.of_flat). *)
+  let flat_to_json (f : Hosted.flat) =
+    J.obj
+      J.
+        [
+          "work" @: string f.f_work;
+          opt "head" string f.f_head;
+          opt "round" int f.f_round;
+          opt "since" timestamp f.f_since;
+          opt "refusal" string f.f_refusal;
+          opt "refusal_text" string f.f_refusal_text;
+          opt "given_up_by" handle f.f_given_up_by;
+          opt "turn" int f.f_turn;
+          opt "compared" int f.f_compared;
+          opt "session" string f.f_session;
+          opt "pin" id f.f_pin;
+          nonempty "verdicts" string f.f_verdicts;
+          nonempty "told" string f.f_told;
+        ]
+
+  let flat_of_json j : Hosted.flat =
+    let open J in
+    {
+      f_work = req "work" get_string j;
+      f_head = opt_field "head" get_string j;
+      f_round = opt_field "round" get_int j;
+      f_since = opt_field "since" get_timestamp j;
+      f_refusal = opt_field "refusal" get_string j;
+      f_refusal_text = opt_field "refusal_text" get_string j;
+      f_given_up_by = opt_field "given_up_by" get_handle j;
+      f_turn = opt_field "turn" get_int j;
+      f_compared = opt_field "compared" get_int j;
+      f_session = opt_field "session" get_string j;
+      f_pin = opt_field "pin" get_id j;
+      f_verdicts = list_field "verdicts" get_string j;
+      f_told = list_field "told" get_string j;
+    }
+
+  let to_json h = flat_to_json (Hosted.to_flat h)
+  let of_json j = J.of_result (Hosted.of_flat (flat_of_json j))
+
+  (* A work alone: the flat record's work keys. *)
+  let work_to_json w = to_json (Hosted.with_work w Hosted.empty)
+  let work_of_json j = (of_json j).work
+
+  let told_to_json k = J.string (Hosted.Told.key_to_string k)
+  let told_of_json j = J.of_result (Hosted.Told.key_of_string (J.get_string j))
+
+  let update_to_json (u : Hosted.update) =
+    let op = Hosted.update_name u in
+    J.obj
+      J.(
+        ("op" @: string op)
+        ::
+        (match u with
+        | Set_work { expected; next } -> [ "expected" @: work_to_json expected; "next" @: work_to_json next ]
+        | Turn { expected } -> [ opt "expected" int expected ]
+        | Compared { turn } -> [ "turn" @: int turn ]
+        | Add_told k | Remove_told k -> [ "key" @: told_to_json k ]
+        | Set_session s -> [ opt "session" string (Option.map (fun (l : Hosted.line) -> (l :> string)) s) ]
+        | Set_pin p -> [ opt "pin" id p ]
+        | Set_verdict (r, v) ->
+            [ "round" @: int (r :> int); "verdict" @: string (Hosted.pr_verdict_to_string v) ]))
+
+  let update_of_json j : Hosted.update =
+    let open J in
+    match req "op" get_string j with
+    | "set_work" -> Set_work { expected = req "expected" work_of_json j; next = req "next" work_of_json j }
+    | "turn" -> Turn { expected = opt_field "expected" get_int j }
+    | "compared" -> Compared { turn = req "turn" get_int j }
+    | "add_told" -> Add_told (req "key" told_of_json j)
+    | "remove_told" -> Remove_told (req "key" told_of_json j)
+    | "set_session" ->
+        Set_session (opt_field "session" (fun v -> of_result (Hosted.line_of_string (get_string v))) j)
+    | "set_pin" -> Set_pin (opt_field "pin" get_id j)
+    | "set_verdict" ->
+        Set_verdict
+          ( req "round" (fun v -> of_result (Hosted.round_of_int (get_int v))) j,
+            req "verdict" (fun v -> of_result (Hosted.pr_verdict_of_string (get_string v))) j )
+    | o -> fail "%S is not an update of the host's value" o
+
+  let updates_to_json us = J.obj J.[ "updates" @: list update_to_json us ]
+  let updates_of_json j = J.req "updates" (J.get_list update_of_json) j
+end
+
 (* ---------- Tasks ---------- *)
 
 module Task_view = struct
@@ -147,6 +236,9 @@ module Task_view = struct
                (List.map
                   (fun (k, v) -> (String.sub k (String.length Task.Host.prefix) (String.length k - String.length Task.Host.prefix), string v))
                   (Task.String_map.bindings (Task.Host.only t.fields)));
+          (* The host's typed value (O14), read-only here: absent when
+             empty. *)
+          opt "hosted" Hosted_json.to_json (if Hosted.is_empty t.hosted then None else Some t.hosted);
           "created_at" @: timestamp t.created_at;
           "created_by" @: handle t.created_by;
           opt "closed_at" timestamp (Option.map (fun (c : Task.closure) -> c.at) (Task.closed t));
@@ -235,6 +327,7 @@ module Task_view = struct
         ~round:(default "round" get_int 0 j)
         ?waiting:
           (opt_field "waiting" waiting_of_json j)
+        ?hosted:(opt_field "hosted" Hosted_json.of_json j)
         ()
     in
     {

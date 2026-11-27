@@ -372,6 +372,12 @@ module As_host = struct
       ~headers:(("x-coalesce-via", "host") :: if_match etag)
       ~body:(J.to_string (Request.patch_to_json patch))
       Write_result.of_json
+
+  let update_hosted h p id updates =
+    call h.client `POST [ "projects"; p; "tasks"; id_s id; "hosted" ]
+      ~headers:[ ("x-coalesce-via", "host") ]
+      ~body:(J.to_string (Hosted_json.updates_to_json updates))
+      Write_result.of_json
 end
 
 let artifacts t p target =

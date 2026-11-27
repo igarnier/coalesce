@@ -843,6 +843,28 @@ let test_push_hook () =
   let c = commit_on repo ~parent:(head store) [ (file "eeeeeeee", Some (Task_file.print { ee with owner = ilias })) ] in
   rejected store "host fields, another owner by a push" ~expect:[ "eeeeeeee: its owner changes through the API only while it has host.* fields (assign drops them)" ]
     (push repo store (c :> string));
+  (* The host's typed value (O14): through the API only. A push may not
+     change it, create a task with it, nor give a task with it another
+     owner (assign resets it). *)
+  let hd = Result.get_ok (Hosted.head_of_string (String.make 40 'a')) in
+  let at = Hosted.with_work (At_forge { head = hd; round = None }) Hosted.empty in
+  let c = commit_on repo ~parent:(head store) [ (file "eeeeeeee", Some (Task_file.print { ee with hosted = at })) ] in
+  rejected store "the host's value by a push" ~expect:[ "eeeeeeee: the host's value ([hosted]) changes through the API only (O14)" ]
+    (push repo store (c :> string));
+  let made = Task.make ~id:(id "ffffffff") ~title:"F" ~description:"d" ~owner:bob ~created_at:now ~created_by:bob ~hosted:at () in
+  let c = commit_on repo ~parent:(head store) [ (file "ffffffff", Some (Task_file.print made)) ] in
+  rejected store "a task created with a host's value" ~expect:[ "ffffffff: a task created by a push has no host's value ([hosted])" ]
+    (push repo store (c :> string));
+  let as_host = { (ctx ~actor:bob ()) with kind = Agent { via_host = true } } in
+  let _ = create store "gggggggg" "G" ~owner:bob in
+  let _ = ok (Store.apply store ~ctx:as_host (Op.Host { task = id "gggggggg"; updates = [ Set_work { expected = Unknown; next = at.work } ] })) in
+  (match Git.For_tests.run repo [ "--git-dir=" ^ Git.git_dir repo; "fetch"; "--quiet"; Git.git_dir (store_git store); "+refs/heads/coalesce:refs/heads/coalesce" ] with
+  | 0, _, _ -> ()
+  | _, _, e -> Alcotest.failf "fetch: %s" e);
+  let gg = State.get (Store.snapshot store).state (id "gggggggg") in
+  let c = commit_on repo ~parent:(head store) [ (file "gggggggg", Some (Task_file.print { gg with owner = ilias })) ] in
+  rejected store "a host's value, another owner by a push" ~expect:[ "gggggggg: its owner changes through the API only while it has a host's value (assign resets it)" ]
+    (push repo store (c :> string));
   (* Through the API, the reopen drops it. *)
   let _ = apply ~actor:bob store (Op.Reopen { task = id "eeeeeeee"; reason = "again" }) in
   Alcotest.(check bool) "reopened through the API: its export dropped" false
