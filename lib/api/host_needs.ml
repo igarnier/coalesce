@@ -271,6 +271,20 @@ let compare (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
            per pass. *)
         | _ -> `Export)
 
+(* What a value without export work says of its branch (2a): a head to
+   hold it to, or nothing ([Unknown], a give-up, a refusal that named
+   none). *)
+let recorded_head : Hosted.work -> [ `Tip of head option | `Head of head ] option = function
+  | Nothing_to_push { tip } -> Some (`Tip tip)
+  | Waiting { head; _ } | At_forge { head; _ } | Refused { head = Some head; refusal = Ours _ | Repositorys _ } -> Some (`Head head)
+  | Unknown | Refused { head = None; _ } | Refused { refusal = Given_up _; _ } -> None
+
+let left w (tip : tip) =
+  match recorded_head w with
+  | Some (`Tip t) -> tip.head <> t || tip.ahead > 0
+  | Some (`Head h) -> tip.head <> Some h
+  | None -> false
+
 type comparison = {
   updates : (Id.t * Hosted.update) list;
   exports : Id.t list;
@@ -311,7 +325,27 @@ let comparison ~me (s : slot_observed) =
                     | `Update _ | `Export ->
                         let said = if told m (Unsettled_member tip.head) then [] else [ (id, Unsettled_member tip.head) ] in
                         Some ({ c with unsettled = said @ c.unsettled }, false)))
-            | Some _ as acc -> acc)
+            (* Without export work (open, reopened, cancelled): its value
+               names a head its branch may have left (2a). Left: its own
+               known again ([Unknown], the host's edge on such a task),
+               another's unsettled; so that "clean, at the forge at A"
+               means a comparison saw the branch at A since the last turn. *)
+            | Some (c, clean) -> (
+                let w = m.task.hosted.work in
+                match recorded_head w with
+                | None -> Some (c, clean)
+                | Some _ -> (
+                    match Id.Map.find_opt id tips with
+                    (* Its tip not read: judge nothing, as for one with
+                       export work. *)
+                    | None -> None
+                    | Some tip when not (left w tip) -> Some (c, clean)
+                    | Some tip ->
+                        if Handle.equal m.task.owner me then
+                          Some ({ c with updates = (id, Hosted.Set_work { expected = w; next = Unknown }) :: c.updates }, clean)
+                        else
+                          let said = if told m (Unsettled_member tip.head) then [] else [ (id, Unsettled_member tip.head) ] in
+                          Some ({ c with unsettled = said @ c.unsettled }, false))))
           s.members (Some (nothing, true))
       in
       match judged with

@@ -256,7 +256,29 @@ let test_comparison () =
   let c = run ~members:[ member ~owner:other ~work:at "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]) in
   Alcotest.(check string) "another's, unmoved: clean" "compared 3" (mark c);
   let c = run ~members:[ member ~work:at "m"; { (member "p") with effective_status = Eff.In_progress } ] (status [ ("m", tip ~head:(hd 'a') 2) ]) in
-  Alcotest.(check string) "an open member: not judged" "compared 3" (mark c);
+  Alcotest.(check string) "an open member, unknown: not judged" "compared 3" (mark c);
+  (* 2a: a member without export work held to the head its value names. *)
+  let opened ?(eff = Eff.In_progress) ?owner ?(work = at) i = { (member ?owner ~work i) with effective_status = eff } in
+  let to_unknown (c : N.comparison) =
+    List.map (fun (_, u) -> match u with Hosted.Set_work { next = Unknown; _ } -> "unknown" | u -> Hosted.update_name u) c.updates
+  in
+  let c = run ~members:[ opened "p" ] (status [ ("p", tip ~head:(hd 'b') 2) ]) in
+  Alcotest.(check (pair string (list string))) "own, open, moved: unknown, clean" ("compared 3", [ "unknown" ]) (mark c, to_unknown c);
+  let c = run ~members:[ opened ~eff:Eff.Cancelled "p" ] (status [ ("p", tip ~head:(hd 'b') 2) ]) in
+  Alcotest.(check (pair string (list string))) "own, cancelled, moved: unknown, clean" ("compared 3", [ "unknown" ]) (mark c, to_unknown c);
+  let c = run ~members:[ opened "p" ] (status [ ("p", tip ~head:(hd 'a') 2) ]) in
+  Alcotest.(check (pair string int)) "own, open, unmoved: nothing" ("compared 3", 0) (mark c, List.length c.updates);
+  let c = run ~members:[ opened ~work:(Nothing_to_push { tip = Some (hd 'a') }) "p" ] (status [ ("p", tip ~head:(hd 'a') 1) ]) in
+  Alcotest.(check (list string)) "own, open, nothing to push, now ahead: unknown" [ "unknown" ] (to_unknown c);
+  let c = run ~members:[ opened ~owner:other "p" ] (status [ ("p", tip ~head:(hd 'b') 2) ]) in
+  Alcotest.(check (triple string int int)) "another's, open, moved: unsettled, dirty" ("dirty", 0, 1)
+    (mark c, List.length c.updates, List.length c.unsettled);
+  Alcotest.(check string) "open, its tip missing: nothing, dirty" "dirty" (mark (run ~members:[ opened "p" ] (status [])));
+  List.iter
+    (fun (name, work) ->
+      let c = run ~members:[ opened ~work "p" ] (status []) in
+      Alcotest.(check (pair string int)) ("open, " ^ name ^ ": not held, no tip needed") ("compared 3", 0) (mark c, List.length c.updates))
+    [ ("given up", given_up); ("refused at no head", Refused { head = None; refusal = Ours (line "x") }) ];
   let root0 = view ~i:"r" () in
   let m = member ~work:at "m" in
   let c = N.comparison ~me (slot ~root:root0 ~members:[ m ] ~forges:[ at_a m ] ~status:(status [ ("m", tip ~head:(hd 'a') 2) ]) ()) in

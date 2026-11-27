@@ -166,9 +166,14 @@ type comparison = {
 
 (** The slot's comparison by host [me] (model 1.4), from the status read
     ([slot.status]) and each member's forge branch ([slot.forges]). Judges
-    every member with export work, whoever owns it; writes only [me]'s. A
-    turn running, the status not read, a member's tip missing from it, or
-    its forge branch not seen: nothing, and the slot stays dirty. The
+    every member with export work, whoever owns it; writes only [me]'s.
+    A member without export work (open, reopened, cancelled) whose value
+    names a head (nothing to push, waiting, at the forge, refused by the
+    host or the repository at a head) is held to it: its branch left it,
+    [me]'s is written [Unknown], another's is unsettled (said once, the
+    slot dirty). A turn running, the status not read, a judged member's
+    tip missing from it, or its forge branch not seen: nothing, and the
+    slot stays dirty. The
     mark's turn is the one read before the status (the slot's mark as
     given). *)
 val comparison : me:Handle.t -> slot_observed -> comparison
