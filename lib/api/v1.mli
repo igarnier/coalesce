@@ -107,6 +107,10 @@ module Timeline : sig
     actor : string;  (** commit author; not necessarily a handle *)
     op : string option;
     summary : string;
+    reason : string option;
+        (** a completion's, reopen's or cancel's reason, as its author gave it
+            (ba0yx3ht): kept on the timeline when the task's own
+            [close_reason] goes *)
   }
 
   type item = Entry of Entry.t | Revision of revision

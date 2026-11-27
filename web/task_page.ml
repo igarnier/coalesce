@@ -780,6 +780,8 @@ let timeline_item ((refs, item) : refs * V1.Timeline.item) =
           Dom.txt_span ~a:[ Dom.class_ "at" ] (Common.time r.at);
           Dom.txt_span ~a:[ Dom.class_ "author" ] r.actor;
           Dom.elt "span" ~a:[ Dom.class_ "summary" ] (Common.linkify ~known:refs.known refs.r_project r.summary);
+          (* Its reason, its author's words (ba0yx3ht), as an entry's body. *)
+          (match r.reason with Some reason -> text_block refs "body reason" reason | None -> Dom.text "");
         ]
 
 (* The open question (§5.1): who asked, whose turn it is, and its choices

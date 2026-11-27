@@ -210,7 +210,10 @@ let render_context cfg (c : V1.Bundle.t) =
           add (l "Choices: "); add (S.concat (l " | ") (List.map i e.choices)); add (l "\n")
         end
     | Timeline.Revision r ->
-        add (l (Printf.sprintf "\n--- %s " (Timestamp.to_string r.at))); add (i r.actor); add (l ": "); add (i r.summary); add (l "\n")
+        add (l (Printf.sprintf "\n--- %s " (Timestamp.to_string r.at))); add (i r.actor); add (l ": "); add (i r.summary); add (l "\n");
+        (* Its reason (ba0yx3ht): a reopen's is what the next agent on the
+           task needs. Framed as an entry's body. *)
+        Option.iter (fun reason -> add (S.framed reason); add (l "\n")) r.reason
   in
   if c.timeline <> [] || c.timeline_pinned <> [] then begin
     add (l "\n## Log\n");

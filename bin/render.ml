@@ -92,7 +92,12 @@ let entry (e : Entry.t) =
 
 let timeline_item = function
   | Timeline.Entry e -> entry e
-  | Timeline.Revision r -> out (l "--- " ^ ts r.at ^ l " " ^ i r.actor ^ l ": " ^ i r.summary ^ l "\n\n")
+  | Timeline.Revision r ->
+      out (l "--- " ^ ts r.at ^ l " " ^ i r.actor ^ l ": " ^ i r.summary ^ l "\n");
+      (* Its reason, its author's words, framed as an entry's body is
+         (ba0yx3ht). *)
+      Option.iter (fun reason -> out (S.framed reason ^ l "\n")) r.reason;
+      out (l "\n")
 
 (** The context bundle as one markdown document (SPEC §5.3). *)
 let context (c : Context.t) =

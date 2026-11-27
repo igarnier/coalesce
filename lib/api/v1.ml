@@ -364,6 +364,7 @@ module Timeline = struct
     actor : string;  (** commit author; not necessarily a handle *)
     op : string option;
     summary : string;
+    reason : string option;
   }
 
   type item = Entry of Entry.t | Revision of revision
@@ -382,6 +383,7 @@ module Timeline = struct
               "actor" @: string r.actor;
               opt "op" string r.op;
               "summary" @: string r.summary;
+              opt "reason" string r.reason;
             ]
 
   let of_json j =
@@ -396,6 +398,7 @@ module Timeline = struct
                actor = J.req "actor" J.get_string j;
                op = J.opt_field "op" J.get_string j;
                summary = J.req "summary" J.get_string j;
+               reason = J.opt_field "reason" J.get_string j;
              })
     | _ -> None (* extensible *)
 

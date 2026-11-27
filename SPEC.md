@@ -352,7 +352,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. A reason given with nothing to force past is kept as the `close_reason` all the same (7qc1qcd7: it was dropped); a blank one is absent (§9.2). Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both, a reason given at the submission standing unless the completion gives one. A forced submission whose prerequisites are all done by its completion forces past nothing (`forced_over` empty) and keeps its reason as the `close_reason`. |
 | **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
-| **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message only. Like any exit from done, it drops the agent host's export state, the task's and that of its ancestors no longer done (§9.2). Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
+| **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message, shown on the timeline with its revision (§8, *Timeline item*). Like any exit from done, it drops the agent host's export state, the task's and that of its ancestors no longer done (§9.2). Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5, not implemented yet: until then, not at all). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
 | **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
@@ -851,7 +851,14 @@ fills an optional parameter with `""` as a matter of course (7qc1qcd7).
 **Entry**: `{"key", "author", "at", "kind", "body"}`, with `choices`, `resolves` and `via_host` (§5.1) when set. `key` is its key in its log (§7). `kind` is extensible.
 
 **Timeline item**: either `{"type": "entry", "entry": Entry}` or
-`{"type": "revision", "revision", "at", "actor", "op", "summary"}`, in
+`{"type": "revision", "revision", "at", "actor", "op", "summary"}`, with
+`reason` (ba0yx3ht, Ilias's choice) for a revision of `complete`,
+`reopen` or `cancel` given one: the reason in the revision's author's
+words, as the operation recorded it (or as pushed with the store's
+`Coalesce-Op` trailer, cut at the body's bound, marked), its surrounding
+whitespace trimmed. It stays on the timeline after a reopen, when the
+task's own `close_reason` goes. Shown under its revision on the task's
+page, in `coalesce task context` and in the agents' context. In
 chronological order.
 
 **Notification**: `{"id": "<commit>-<n>", "project", "revision", "at",

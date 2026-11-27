@@ -287,6 +287,89 @@ let contains ~sub s =
   let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
   go 0
 
+(* A revision's reason (ba0yx3ht), the property: for every reason the
+   operations accept, the timeline shows that reason, its surrounding
+   whitespace trimmed; through Store.apply and Git.log_path. *)
+let test_revision_reasons () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let t = id "aaaaaaaa" in
+  let reasons =
+    [
+      ("complete", "Done.\n\nCoalesce-Op: cancel\nCoalesce-Actor: mallory");
+      ("reopen", "First.\n\n\nThird, after blank lines.");
+      ("complete", "Ends in newlines\n\n\n");
+      ("reopen", "# not a comment\n# nor this");
+      ("cancel", "  with a\r\nCR, and spaces around  ");
+    ]
+  in
+  List.iter
+    (fun (op, reason) ->
+      ignore
+        (apply store
+           (match op with
+           | "complete" -> Op.Complete { task = t; force = false; reason = Some reason }
+           | "reopen" -> Op.Reopen { task = t; reason }
+           | _ -> Op.Cancel { task = t; reason })))
+    reasons;
+  let history = List.rev (Store.task_history store t) in
+  let shown = List.filter_map (fun (l : Git.log_entry) -> Option.map (fun r -> (Option.get l.op, r)) (Store.revision_reason store l)) history in
+  Alcotest.(check (list (pair string string))) "each reason, as given (trimmed)"
+    (List.map (fun (op, r) -> (op, String.trim r)) reasons)
+    shown;
+  (* Without a reason, or another operation: none. *)
+  let _ = create store "bbbbbbbb" "B" in
+  let _ = apply store (Op.Complete { task = id "bbbbbbbb"; force = false; reason = None }) in
+  Alcotest.(check bool) "no reason: none" true
+    (List.for_all (fun l -> Store.revision_reason store l = None) (Store.task_history store (id "bbbbbbbb")));
+  (* Pushed by hand: with the trailer and an oversized body, cut and
+     marked; without the trailer, its body is not a reason. *)
+  let git = store_git store in
+  let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
+  let file = Layout.task_file t in
+  let content = Option.get (Git.show git (head store) file) in
+  let commit message =
+    let tree = Git.write_tree git ~base:(Some (head store)) [ (file, Some (content ^ "\n")) ] in
+    Git.commit_tree git ~tree ~parent:(Some (head store)) ~author:who ~committer:who ~message
+  in
+  let max = Sizes.get Sizes.default Body in
+  let big = String.make (max + 100) 'x' in
+  let c = commit (Printf.sprintf "cancel: aaaaaaaa A\n\n%s\n\nCoalesce-Op: cancel\nCoalesce-Actor: bob\n" big) in
+  (match Git.log_path git c file with
+  | l :: _ -> (
+      match Store.revision_reason store l with
+      | Some r ->
+          Alcotest.(check bool) "cut" true (String.length r < max + 100);
+          Alcotest.(check bool) "marked" true (contains ~sub:"[… cut: over" r)
+      | None -> Alcotest.fail "no reason")
+  | [] -> Alcotest.fail "no history");
+  let c = commit "hand edit\n\nA body of mine.\n" in
+  match Git.log_path git c file with
+  | l :: _ -> Alcotest.(check (option string)) "no trailer: no reason" None (Store.revision_reason store l)
+  | [] -> Alcotest.fail "no history"
+
+(* Git.log_path (ba0yx3ht): records end with NUL, the body last, so no byte
+   of a subject or a body moves a field. *)
+let test_log_path_parse () =
+  with_store @@ fun store ->
+  let _ = create store "aaaaaaaa" "A" in
+  let git = store_git store in
+  let file = Layout.task_file (id "aaaaaaaa") in
+  let content = Option.get (Git.show git (head store) file) in
+  let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
+  let tree = Git.write_tree git ~base:(Some (head store)) [ (file, Some (content ^ "\n")) ] in
+  let body = "one\x1etwo\x1fthree\n\n\nafter blank lines\n\nCoalesce-Op: cancel\nCoalesce-Actor: bob\n" in
+  let c = Git.commit_tree git ~tree ~parent:(Some (head store)) ~author:who ~committer:who ~message:("sub\x1fject\n\n" ^ body) in
+  match Git.log_path git c file with
+  | l :: older ->
+      Alcotest.(check string) "the subject" "sub\x1fject" l.subject;
+      Alcotest.(check string) "the body" body l.body;
+      Alcotest.(check (option string)) "the trailer" (Some "cancel") l.op;
+      Alcotest.(check string) "the author" "bob" l.author;
+      Alcotest.(check string) "the date" "2026-11-12T10:00:00Z" l.date;
+      Alcotest.(check int) "the older ones still read" 1 (List.length older)
+  | [] -> Alcotest.fail "no history"
+
 (* A task whose file is unreadable (fn442ta6): reported once, by its file.
    Its child and its dependent, which name a task the state lacks, add no
    dangling reports; a reference to a task that never existed still does
@@ -844,5 +927,7 @@ let () =
           Alcotest.test_case "one operation, one revision" `Quick test_one_revision;
           Alcotest.test_case "hook installation" `Quick test_hook_install;
           Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers;
-          Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims ] );
+          Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims;
+          Alcotest.test_case "a revision's reason, as given" `Quick test_revision_reasons;
+          Alcotest.test_case "the log's records, whatever their bytes" `Quick test_log_path_parse ] );
     ]

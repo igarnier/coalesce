@@ -203,3 +203,10 @@ val artifacts_sized : t -> Entry.target -> (Artifact_path.t * int) list
 
 (** Commits that touched a task's file, newest first (SPEC §5.1 timeline). *)
 val task_history : t -> Id.t -> Git.log_entry list
+
+(** A revision's reason, for the operations that take one (complete,
+    reopen, cancel: ba0yx3ht): the reason the operation was given, as its
+    commit carries it, its surrounding whitespace trimmed; cut at the
+    server's bound for an entry's body, marked. [None] for another
+    operation, a commit without the store's trailer, or no reason. *)
+val revision_reason : t -> Git.log_entry -> string option

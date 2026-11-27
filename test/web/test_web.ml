@@ -544,6 +544,8 @@ let context_a =
                     {|{"type":"revision","revision":"c0ffee","at":"2026-11-11T09:00:00Z","actor":"ilias","op":"create","summary":"create: aaaa0001 Spike: ocaml-vdom"}|};
                   Yojson.Safe.from_string
                     {|{"type":"entry","entry":{"author":"agent-1","at":"2026-11-11T10:00:00Z","kind":"note","body":"Spike works."}}|};
+                  Yojson.Safe.from_string
+                    {|{"type":"revision","revision":"c0ffe2","at":"2026-11-11T11:00:00Z","actor":"ilias","op":"reopen","summary":"reopen: aaaa0001 Spike: ocaml-vdom","reason":"Not yet: <script>alert(1)</script> the <b>build</b>."}|};
                 ] );
             ("artifacts", `List [ `Assoc [ ("path", `String "notes/result.md") ] ]);
           ]))
@@ -574,6 +576,10 @@ let test_task_view () =
   Alcotest.(check int) "dependents" 2 (count html {|<li class="task-line st-|} - 1);
   Alcotest.(check int) "timeline entry" 1 (count html "Spike works.");
   Alcotest.(check int) "timeline revision" 1 (count html {|create: <a href="#/p/demo/tasks/aaaa0001" class="id-ref">aaaa0001</a>|});
+  (* A revision's reason (ba0yx3ht): shown under it, through the entries'
+     text block, whose markup stays in text nodes (Markdown's own test;
+     to_html here does not escape text nodes, the browser's are inert). *)
+  Alcotest.(check int) "a revision's reason" 1 (count html {|<div class="text md body reason" dir="auto"><p>Not yet: <script>alert(1)</script> the <b>build</b>.</p></div>|});
   Alcotest.(check int) "artifact" 1 (count html "notes/result.md");
   (* ilias does not own a, which agent-1 has in progress. *)
   Alcotest.(check int) "steal" 1 (count html ">Steal<");

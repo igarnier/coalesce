@@ -136,7 +136,10 @@ let timeline_items store id =
       (fun (l : Git.log_entry) ->
         match Timestamp.of_string l.date with
         | Ok at ->
-            Some ("r:" ^ (l.commit :> string), Timeline.Revision { revision = (l.commit :> string); at; actor = l.author; op = l.op; summary = l.subject })
+            Some
+              ( "r:" ^ (l.commit :> string),
+                Timeline.Revision
+                  { revision = (l.commit :> string); at; actor = l.author; op = l.op; summary = l.subject; reason = Store.revision_reason store l } )
         | Error _ -> None)
       (List.rev (Store.task_history store id))
   in
@@ -154,7 +157,7 @@ let timeline store id = List.map snd (timeline_items store id)
    revision's summary. *)
 let item_bytes = function
   | Timeline.Entry (e : Entry.t) -> String.length e.body + List.fold_left (fun n c -> n + String.length c) 0 e.choices
-  | Timeline.Revision r -> String.length r.summary
+  | Timeline.Revision r -> String.length r.summary + Option.fold ~none:0 ~some:String.length r.reason
 
 (* The page with its items' cursors (keys), for the bundle's cut. *)
 let timeline_page_keyed ?limit ?max_bytes ?before items =

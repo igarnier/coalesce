@@ -1142,3 +1142,33 @@ let artifact t target (p : Artifact_path.t) = Git.show t.git t.snap.commit (Layo
 
 (** Commits that touched a task's file, newest first (SPEC §5.1 timeline). *)
 let task_history t id = Git.log_path t.git t.snap.commit (Layout.task_file id)
+
+(* A revision's reason (ba0yx3ht): for the operations that take one
+   ([op_body]), its commit's body as [message] wrote it, "reason, blank
+   line, trailers": the store's two trailer lines taken off by position
+   from the end (never by what a line looks like: a reason may end with
+   a paragraph of trailer-like lines), then the surrounding whitespace.
+   Cut at the server's bound for a body, marked: a pushed commit can carry
+   the trailer and any body. *)
+let reasoned_ops = [ "complete"; "reopen"; "cancel" ]
+
+let revision_reason t (l : Git.log_entry) =
+  match l.op with
+  | Some op when List.mem op reasoned_ops ->
+      let lines = String.split_on_char '\n' l.body in
+      let rec drop_empty = function "" :: rest -> drop_empty rest | ls -> ls in
+      let rev = drop_empty (List.rev lines) in
+      let rev =
+        match rev with
+        | actor :: op_line :: rest when String.starts_with ~prefix:"Coalesce-Actor: " actor && String.starts_with ~prefix:"Coalesce-Op: " op_line -> rest
+        | ls -> ls
+      in
+      let reason = String.trim (String.concat "\n" (List.rev rev)) in
+      let max = Sizes.get t.sizes Body in
+      if reason = "" then None
+      else if String.length reason <= max then Some reason
+      else
+        (* Cut on a character's start, not inside one. *)
+        let rec start i = if i > 0 && Char.code reason.[i] land 0xC0 = 0x80 then start (i - 1) else i in
+        Some (String.sub reason 0 (start max) ^ "\n\n[… cut: over " ^ Sizes.kib max ^ "]")
+  | _ -> None

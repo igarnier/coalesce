@@ -625,6 +625,22 @@ is refused before any request.
   coalesce: --as-host is only to repair the host's own fields: set or unset a host. key with it
   [2]
 
+A revision's reason on the timeline (ba0yx3ht): a completion's without
+force, framed under its revision, as an entry's body is; it stays after
+a reopen, when the close reason goes.
+
+  $ R=$(coalesce task new -t "Reasoned" --description x | cut -d' ' -f1)
+  $ coalesce task claim $R > /dev/null
+  $ coalesce task done $R --reason "Shipped as is." > /dev/null
+  $ coalesce task reopen $R --reason "The build broke." > /dev/null
+  $ coalesce task context $R | grep -A2 -E ': (complete|reopen): ' | sed -E "s/^--- [^ ]+ /--- TIME /; s/$R/ID/"
+  --- TIME alice: complete: ID Reasoned
+  │ Shipped as is.
+  
+  --- TIME alice: reopen: ID Reasoned
+  │ The build broke.
+  
+
 Shutdown
 --------
 

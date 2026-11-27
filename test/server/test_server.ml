@@ -517,6 +517,19 @@ let test_concurrent_claim () =
     in
     Alcotest.(check (list string)) "one claim commit" [ "create"; "claim" ] ops
   done;
+  (* A revision's reason (ba0yx3ht), on the timeline: a completion's
+     without force, a reopen's, a cancel's; none for the others. *)
+  let r = create admin "Reasons" in
+  ignore (ok (C.claim admin "demo" r ~steal:false));
+  ignore (ok (C.complete admin "demo" r ~force:false ~reason:"Shipped as is." ()));
+  ignore (ok (C.reopen admin "demo" r ~reason:"The build broke."));
+  ignore (ok (C.cancel admin "demo" r ~reason:"Not needed after all."));
+  let reasons =
+    List.filter_map (function V1.Timeline.Revision rv -> Some (Option.value rv.op ~default:"?", rv.reason) | Entry _ -> None) (ok (C.timeline admin "demo" r))
+  in
+  Alcotest.(check (list (pair string (option string)))) "the reasons, by revision"
+    [ ("create", None); ("claim", None); ("complete", Some "Shipped as is."); ("reopen", Some "The build broke."); ("cancel", Some "Not needed after all.") ]
+    reasons;
   (* The previous owner is notified; claiming one's own in-progress task is a
      no-op; stealing works for a person, and is refused to an agent
      (qcx8sb59: another's started work is not its to take). *)

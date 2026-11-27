@@ -272,19 +272,35 @@ type log_entry = {
   date : string;  (** UTC, YYYY-MM-DDTHH:MM:SSZ *)
   subject : string;
   op : string option;  (** Coalesce-Op trailer *)
+  body : string;
 }
 
 (** Commits touching [path], newest first, with author dates in UTC. *)
+(* Each record ends with NUL (-z), which no commit message can hold (ba0yx3ht,
+   coalesce-52); inside it, the fields that cannot hold a newline first,
+   one per line (the id, the date, the trailer's value, the author's name,
+   which git keeps on one line, the subject, which %s folds onto one), then
+   the body, everything after those five newlines: nothing in a body or a
+   subject can move a field. *)
 let log_path t commit path =
-  let fmt = "%H%x1f%an%x1f%ad%x1f%s%x1f%(trailers:key=Coalesce-Op,valueonly,separator=%x2C)%x1e" in
+  let fmt = "%H%n%ad%n%(trailers:key=Coalesce-Op,valueonly,separator=%x2C)%n%an%n%s%n%b" in
   output ~env:[ ("TZ", "UTC") ] t
-    [ "log"; "--date=format-local:%Y-%m-%dT%H:%M:%SZ"; "--format=" ^ fmt; "--end-of-options"; commit; "--"; path ]
-  |> String.split_on_char '\x1e'
+    [ "log"; "-z"; "--date=format-local:%Y-%m-%dT%H:%M:%SZ"; "--format=" ^ fmt; "--end-of-options"; commit; "--"; path ]
+  |> String.split_on_char '\000'
   |> List.filter_map (fun record ->
-         match String.split_on_char '\x1f' (String.trim record) with
-         | [ commit; author; date; subject; op ] ->
+         let rec fields n acc s =
+           if n = 0 then Some (List.rev acc, s)
+           else
+             match String.index_opt s '\n' with
+             | Some i -> fields (n - 1) (String.sub s 0 i :: acc) (String.sub s (i + 1) (String.length s - i - 1))
+             | None -> None
+         in
+         (* A record after the last NUL is empty. *)
+         let record = if String.length record > 0 && record.[0] = '\n' then String.sub record 1 (String.length record - 1) else record in
+         match fields 5 [] record with
+         | Some ([ commit; date; op; author; subject ], body) ->
              let op = String.trim op in
-             Some { commit = of_git ~cmd:"log" commit; author; date; subject; op = (if op = "" then None else Some op) }
+             Some { commit = of_git ~cmd:"log" commit; author; date; subject; op = (if op = "" then None else Some op); body }
          | _ -> None)
 
 (** Whether [ancestor] is an ancestor of (or equal to) [commit]. *)

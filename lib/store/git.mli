@@ -129,6 +129,7 @@ type log_entry = {
   date : string;
   subject : string;
   op : string option;  (** the commit's [Coalesce-Op] trailer *)
+  body : string;  (** the commit's body (after the subject), as written, trailers included *)
 }
 
 (** Commits touching [path], newest first, with author dates in UTC. *)
