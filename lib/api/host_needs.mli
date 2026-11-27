@@ -52,7 +52,10 @@ type slot_observed = {
   members : V1.Task_view.t Id.Map.t;  (** the root included when it is a task of the slot *)
   sandbox : Sandbox_obs.t seen;
   status : status seen;
+  forges : member_forge Id.Map.t;  (** each member's branch at the forge (SH-4, collectable) *)
 }
+
+and member_forge = { branch : head option seen; merged : bool (** its pull request merged *) }
 
 (** One task's observation, in its slot. *)
 type observed = {
@@ -100,11 +103,29 @@ val is_hold : need -> bool
 (** The overdue time of a push waiting before it is said (W-2): 20 minutes. *)
 val push_notice_after : float
 
+(** A task's needs (model 1.4): a match on its work alone, rows U-1 to
+    R-1. [[]] for a task without export work (its holds are its slot's). *)
+val needs : observed -> need list
+
+(** Whether the slot is dirty: its mark says a turn ran since the last
+    comparison; no mark is dirty wherever there is a sandbox or a kept
+    volume (model 1.2), clean only with neither. *)
+val dirty : slot_observed -> bool
+
+(** Whether a member is settled at the forge (SH-4): nothing to push, or
+    at the forge with the forge's branch seen at its head, or merged. *)
+val settled : Hosted.work -> member_forge -> bool
+
+(** A slot's needs (model 1.4, SH-1 to SH-6), from its mark, its sandbox
+    and every member's work, whoever owns it. *)
+val slot_needs : slot_observed -> need list
+
 (** {1 One comparison (model 1.4, K rows)} *)
 
 (** What one comparison makes of a member with export work: its case
     before, its branch's tip in the sandbox, the forge's branch, and the
-    round it would be recorded for. Pure. *)
+    round it would be recorded for (the task's, in review; [None]
+    otherwise, which keeps the round recorded). Pure. *)
 val compare :
   Hosted.work -> tip:tip -> forge_branch:head option -> round:Hosted.round option ->
   [ `Same | `Update of Hosted.work | `Export ]

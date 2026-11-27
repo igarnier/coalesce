@@ -21,7 +21,10 @@ type slot_observed = {
   members : V1.Task_view.t Id.Map.t;
   sandbox : Sandbox_obs.t seen;
   status : status seen;
+  forges : member_forge Id.Map.t;
 }
+
+and member_forge = { branch : head option seen; merged : bool }
 
 type observed = {
   task : V1.Task_view.t;
@@ -69,13 +72,141 @@ let is_hold = function
 
 let push_notice_after = 20. *. 60.
 
+let told (v : V1.Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
+let say v s = if told v (told_key s) then [] else [ Say s ]
+
+(* The task's rows (model 1.4): one group per case of the work; a hold
+   adds up with everything, actions add up unless marked alone. *)
+let needs (o : observed) =
+  if not (has_export_work o.task) then []
+  else
+    let t = o.task.task in
+    match t.hosted.work with
+    | Unknown -> (
+        match o.slot.sandbox with
+        (* U-1: a running sandbox: compare. *)
+        | Seen (Live _) -> [ Compare ]
+        (* U-2: a kept volume, or a sandbox down: make it, compare (once per slot). *)
+        | Seen (Absent { volume = true } | Suspended _ | Ended _) -> [ Make_sandbox; Compare ]
+        (* U-3: no evidence of work: nothing. *)
+        | Seen (Absent { volume = false }) -> []
+        (* U-4: not known: nothing this pass (the slot holds). *)
+        | Not_known _ | Not_asked -> [])
+    | Waiting w ->
+        let overdue = Timestamp.to_unix_seconds o.now -. Timestamp.to_unix_seconds w.since >= push_notice_after in
+        let notice = if overdue then say o.task (Push_waiting w.head) (* W-2: adds up *) else [] in
+        let act =
+          match o.pending_ref with
+          | Seen (Some h) when h = w.head -> (
+              match o.forge with
+              (* W-1: the work in the mirror, the forge answering: push it. *)
+              | `Answering -> [ Push w.head ]
+              (* W-4: the forge waited for: nothing this pass. *)
+              | `Waited_for -> [])
+          (* W-3: the mirror lost it, or holds another head (F6): export
+             again from the sandbox. *)
+          | Seen _ -> [ Make_sandbox; Export ]
+          (* W-4: the ref not known: nothing (judge nothing, 36d0471). *)
+          | Not_known _ | Not_asked -> []
+        in
+        act @ notice
+    | At_forge a -> (
+        let pushed = say o.task (Pushed a.head) (* F-1: adds up *) in
+        match o.forge_branch with
+        (* F-3: moved by another: said once, alone. *)
+        | Seen (Some h) when h <> a.head -> say o.task (Forge_outcome h)
+        (* F-4: the branch gone (merged and deleted, or deleted): said once. *)
+        | Seen None -> pushed @ say o.task (Forge_outcome a.head)
+        | Seen (Some _) | Not_known _ | Not_asked ->
+            (* F-2: at its head, a forge, none open: find or open it. *)
+            let pr =
+              match (o.forge_branch, o.pr) with
+              | Seen (Some _), Seen None_open when o.has_forge -> [ Pull_request ]
+              | _ -> []
+            in
+            (* F-5: in review, a round submitted since it was pushed: compare
+               (a second line, for a stop that lost a turn's mark). *)
+            let round =
+              match (o.task.effective_status, a.round) with
+              | Eff.In_review, Some r when (r :> int) = t.round -> []
+              | Eff.In_review, _ -> [ Compare ]
+              | (Eff.Todo | Eff.In_progress | Eff.Done | Eff.Cancelled), _ -> []
+            in
+            (* F-6: otherwise, nothing. *)
+            pushed @ pr @ round)
+    (* N-2: nothing. (N-1 is dropped, model 1.4: new commits come only
+       after a turn's mark, so the slot compares; with none, K-2.) *)
+    | Nothing_to_push _ -> []
+    (* R-1: nothing; a moved tip lifts it at the next comparison (K-5),
+       a person's lift a give-up. *)
+    | Refused _ -> []
+
+let dirty (s : slot_observed) =
+  match s.root.task.hosted.slot with
+  | Some sl -> Hosted.dirty sl
+  | None -> (
+      match s.sandbox with
+      | Seen (Absent { volume = false }) -> false
+      | Seen (Absent { volume = true } | Live _ | Suspended _ | Ended _) | Not_known _ | Not_asked -> true)
+
+let settled (w : Hosted.work) (f : member_forge) =
+  match w with
+  | Nothing_to_push _ -> true
+  | At_forge { head; _ } -> f.branch = Seen (Some head) || f.merged
+  | Unknown | Waiting _ | Refused _ -> false
+
+(* The slot's rows (model 1.4). *)
+let slot_needs (s : slot_observed) =
+  let not_known = function Not_known _ | Not_asked -> true | Seen _ -> false in
+  let unsettled =
+    Id.Map.exists
+      (fun id (m : V1.Task_view.t) ->
+        let f = Option.value (Id.Map.find_opt id s.forges) ~default:{ branch = Not_asked; merged = false } in
+        not (settled m.task.hosted.work f))
+      s.members
+  in
+  let dirty_rows =
+    if not (dirty s) then []
+    else
+      match s.sandbox with
+      (* SH-1: dirty, running: hold, and compare once no turn runs. *)
+      | Seen (Live _) -> (
+          Keep_volume
+          ::
+          (match s.status with
+          (* Not read yet: the comparison reads it first, and judges nothing
+             while a turn runs (comparison). *)
+          | Seen { turn_running = false; _ } | Not_asked -> [ Compare ]
+          | Seen { turn_running = true; _ } | Not_known _ -> []))
+      (* SH-2: dirty, down or only a volume: hold, make it, compare. *)
+      | Seen (Suspended _ | Ended _ | Absent { volume = true }) -> [ Keep_volume; Make_sandbox; Compare ]
+      (* SH-3: dirty, its volume gone outside the host (F7): said once, on the root. *)
+      | Seen (Absent { volume = false }) ->
+          if s.root.task.hosted.slot <> None then say s.root (Lost None) else []
+      | Not_known _ | Not_asked -> [ Keep_volume ]
+  in
+  (* SH-4: a member, any owner's, not settled at the forge: hold. *)
+  let sh4 = if unsettled then [ Keep_volume ] else [] in
+  (* SH-5: an input not known: hold. *)
+  let sh5 =
+    if not_known s.sandbox || Id.Map.exists (fun _ (f : member_forge) -> not_known f.branch) s.forges then [ Keep_volume ] else []
+  in
+  (* SH-6: otherwise, nothing: collectable. One hold is enough. *)
+  let holds = if List.mem Keep_volume (dirty_rows @ sh4 @ sh5) then [ Keep_volume ] else [] in
+  holds @ List.filter (fun n -> not (is_hold n)) dirty_rows
+
 (* The K rows (model 1.4), first that applies wins. *)
 let compare (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
   match w with
   (* K-0: a person's give-up, whatever the tip: only a lift leaves it. *)
   | Refused { refusal = Given_up _; _ } -> `Same
-  (* K-1: a settled case at the tip's head: a turn that committed nothing. *)
-  | (At_forge { head; _ } | Waiting { head; _ } | Refused { head = Some head; _ }) when tip.head = Some head -> `Same
+  (* K-1: a settled case at the tip's head: a turn that committed nothing.
+     At the forge for another round (a new round with no new commit): the
+     same head recorded for this round, so that its review may start (S3);
+     no push is needed, the forge has the head. *)
+  | At_forge { head; round = r } when tip.head = Some head ->
+      if round = None || r = round then `Same else `Update (Hosted.At_forge { head; round })
+  | (Waiting { head; _ } | Refused { head = Some head; _ }) when tip.head = Some head -> `Same
   (* K-2: nothing to push, at the same tip, still nothing over the base. *)
   | Nothing_to_push { tip = t } when t = tip.head && tip.ahead = 0 -> `Same
   | Unknown | Nothing_to_push _ | Waiting _ | At_forge _ | Refused _ -> (

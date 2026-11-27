@@ -31,6 +31,13 @@ let test_k1 () =
     ~tip:(tip ~head:(hd 'a') 2) ();
   k "K-1: refused, at the tip" `Same (Refused { head = Some (hd 'a'); refusal = Ours (line "x") }) ~tip:(tip ~head:(hd 'a') 2) ()
 
+let test_k1_round () =
+  let at1 = Hosted.At_forge { head = hd 'a'; round = Some (r 1) } in
+  k "K-1: a new round with no new commit: recorded for it" (`Update (At_forge { head = hd 'a'; round = Some (r 2) })) at1
+    ~tip:(tip ~head:(hd 'a') 2) ~round:(r 2) ();
+  k "K-1: its own round: same" `Same at1 ~tip:(tip ~head:(hd 'a') 2) ~round:(r 1) ();
+  k "K-1: no round asked (done): same" `Same at1 ~tip:(tip ~head:(hd 'a') 2) ()
+
 let test_k2 () =
   k "K-2: nothing to push, same tip" `Same (Nothing_to_push { tip = Some (hd 'a') }) ~tip:(tip ~head:(hd 'a') 0) ();
   k "K-2: no branch, still none" `Same (Nothing_to_push { tip = None }) ~tip:(tip 0) ()
@@ -54,11 +61,122 @@ let test_k5 () =
   List.iter (fun w -> if w <> given_up then k "K-5: a moved tip" `Export w ~tip:(tip ~head:(hd 'f') 1) ~forge:(hd 'e') ()) all_cases;
   k "K-5: unknown, no forge branch" `Export Unknown ~tip:(tip ~head:(hd 'b') 1) ()
 
+
+(* ---------- The task's rows and the slot's (U, W, F, N, R, SH) ---------- *)
+
+let ilias = Handle.of_string_exn "ilias"
+let id s = Id.of_string_exn (s ^ String.make (8 - String.length s) '0')
+let now = Timestamp.of_string_exn "2026-11-27T12:00:00Z"
+let ago m = Timestamp.of_unix_seconds (Timestamp.to_unix_seconds now -. (60. *. m))
+
+let view ?(eff = Eff.Done) ?(round = 0) ?(i = "a") ?(hosted = Hosted.empty) () : Coalesce_api.V1.Task_view.t =
+  let state : Task.Stored.t = match eff with Eff.Done -> Done { closure = { at = now; by = ilias }; reason = Plain } | Eff.In_review -> In_review { reason = Plain } | _ -> In_progress in
+  {
+    task = Task.make ~id:(id i) ~title:"t" ~description:"d" ~owner:ilias ~created_at:now ~created_by:ilias ~state ~round ~hosted ();
+    effective_status = eff; readiness = None; leaf = true; prerequisites = []; children = []; dependents = []; etag = "";
+  }
+
+let with_work w = Hosted.with_work w Hosted.empty
+let told keys h = Hosted.with_told (Hosted.Told.of_list keys) h
+
+let slot ?(sandbox = N.Seen (N.Sandbox_obs.Live { problems = [] })) ?(status = N.Not_asked) ?(root = view ()) ?(members = []) ?(forges = []) () :
+    N.slot_observed =
+  {
+    root; sandbox; status;
+    members = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) members);
+    forges = Id.Map.of_list (List.map (fun (i, f) -> (id i, f)) forges);
+  }
+
+let obs ?sandbox ?(forge_branch = N.Not_asked) ?(pending_ref = N.Not_asked) ?(pr = N.Not_asked) ?(forge = `Answering) ?(has_forge = true) task : N.observed =
+  { task; slot = slot ?sandbox (); forge_branch; pending_ref; pr; forge; has_forge; now }
+
+let show_need : N.need -> string = function
+  | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
+  | Export -> "export" | Push _ -> "push" | Pull_request -> "pr" | Record _ -> "record"
+  | Say (Pushed _) -> "say pushed" | Say (Push_waiting _) -> "say waiting" | Say (Forge_outcome _) -> "say outcome"
+  | Say (Lost _) -> "say lost" | Say (Unsettled_member _) -> "say unsettled"
+
+let check name expected needs = Alcotest.(check (list string)) name expected (List.map show_need needs)
+let live = N.Seen (N.Sandbox_obs.Live { problems = [] })
+let absent volume = N.Seen (N.Sandbox_obs.Absent { volume })
+
+let test_u () =
+  let u = view () in
+  check "U-1: unknown, running: compare" [ "compare" ] (N.needs (obs ~sandbox:live u));
+  check "U-2: unknown, a kept volume: make, compare" [ "make"; "compare" ] (N.needs (obs ~sandbox:(absent true) u));
+  check "U-2: unknown, suspended" [ "make"; "compare" ] (N.needs (obs ~sandbox:(N.Seen (N.Sandbox_obs.Suspended { problems = [] })) u));
+  check "U-2: unknown, ended" [ "make"; "compare" ] (N.needs (obs ~sandbox:(N.Seen (N.Sandbox_obs.Ended { problems = [] })) u));
+  check "U-3: unknown, no volume: nothing" [] (N.needs (obs ~sandbox:(absent false) u));
+  check "U-4: unknown, not known: nothing" [] (N.needs (obs ~sandbox:(N.Not_known "down") u));
+  check "no export work: nothing" [] (N.needs (obs ~sandbox:live (view ~eff:Eff.In_progress ())))
+
+let test_w () =
+  let w ?(since = now) () = view ~hosted:(with_work (Waiting { head = hd 'a'; round = None; since })) () in
+  check "W-1: in the mirror, the forge answering: push" [ "push" ] (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'a'))) (w ())));
+  check "W-2: overdue: said, with W-1" [ "push"; "say waiting" ] (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'a'))) (w ~since:(ago 21.) ())));
+  check "W-2: said once" [ "push" ]
+    (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'a')))
+       (view ~hosted:(told [ Push_waiting (hd 'a') ] (with_work (Waiting { head = hd 'a'; round = None; since = ago 30. }))) ())));
+  check "W-3: the mirror lost it" [ "make"; "export" ] (N.needs (obs ~pending_ref:(N.Seen None) (w ())));
+  check "W-3: the mirror at another head" [ "make"; "export" ] (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'b'))) (w ())));
+  check "W-4: the forge waited for" [] (N.needs (obs ~forge:`Waited_for ~pending_ref:(N.Seen (Some (hd 'a'))) (w ())));
+  check "W-4: the ref not known" [] (N.needs (obs ~pending_ref:(N.Not_known "fetch failed") (w ())))
+
+let test_f () =
+  let at ?(eff = Eff.Done) ?(round = 0) ?(rr = None) ?(keys = [ Hosted.Told.Pushed (hd 'a') ]) () =
+    view ~eff ~round ~hosted:(told keys (with_work (At_forge { head = hd 'a'; round = rr }))) ()
+  in
+  check "F-1: pushed, not said: said" [ "say pushed" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~keys:[] ())));
+  check "F-2: at its head, none open: a pull request" [ "pr" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen N.Pr_obs.None_open) (at ())));
+  check "F-2: no forge: none" [] (N.needs (obs ~has_forge:false ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen N.Pr_obs.None_open) (at ())));
+  check "F-3: moved by another: said, alone" [ "say outcome" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'b'))) ~pr:(N.Seen N.Pr_obs.None_open) (at ~keys:[] ())));
+  check "F-3: said once" [] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'b'))) (at ~keys:[ Forge_outcome (hd 'b') ] ())));
+  check "F-4: the branch gone: said" [ "say outcome" ] (N.needs (obs ~forge_branch:(N.Seen None) (at ())));
+  check "F-5: in review, a round since: compare" [ "compare" ]
+    (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())));
+  check "F-5: in review, its round: nothing" []
+    (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 2)) ())));
+  check "F-6: otherwise: nothing" [] (N.needs (obs ~forge_branch:(N.Not_known "fetch") (at ())))
+
+let test_n_r () =
+  check "N: nothing to push: nothing" [] (N.needs (obs (view ~hosted:(with_work (Nothing_to_push { tip = None })) ())));
+  check "R-1: refused: nothing" [] (N.needs (obs (view ~hosted:(with_work (Refused { head = None; refusal = Ours (line "x") })) ())))
+
+let test_sh () =
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared) in
+  let root ?mark () = view ~i:"r" ~hosted:(Hosted.with_slot mark Hosted.empty) () in
+  let dirty = root ~mark:(sl 2 1) () and clean = root ~mark:(sl 2 2) () in
+  let at i = view ~i ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
+  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = false } in
+  let status running = N.Seen { N.tips = Id.Map.empty; turn_running = running } in
+  check "SH-1: dirty, running: hold, compare" [ "keep"; "compare" ] (N.slot_needs (slot ~root:dirty ()));
+  check "SH-1: dirty, a turn running: hold only" [ "keep" ] (N.slot_needs (slot ~root:dirty ~status:(status true) ()));
+  check "SH-1: dirty, no turn: compare" [ "keep"; "compare" ] (N.slot_needs (slot ~root:dirty ~status:(status false) ()));
+  check "SH-2: dirty, a kept volume: hold, make, compare" [ "keep"; "make"; "compare" ] (N.slot_needs (slot ~root:dirty ~sandbox:(absent true) ()));
+  check "SH-3: dirty, its volume gone: said" [ "say lost" ] (N.slot_needs (slot ~root:dirty ~sandbox:(absent false) ()));
+  check "no mark, a sandbox: dirty" [ "keep"; "compare" ] (N.slot_needs (slot ~root:(root ()) ()));
+  check "no mark, neither sandbox nor volume: clean" [] (N.slot_needs (slot ~root:(root ()) ~sandbox:(absent false) ()));
+  check "SH-4: a member unsettled: hold" [ "keep" ]
+    (N.slot_needs (slot ~root:clean ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
+  check "SH-4: a member at the forge seen elsewhere: hold" [ "keep" ]
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen (Some (hd 'b')); merged = false }) ] ()));
+  check "SH-5: a forge branch not known: hold" [ "keep" ]
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = false }) ] ()));
+  check "SH-5: the sandbox not known: hold" [ "keep" ] (N.slot_needs (slot ~root:clean ~sandbox:(N.Not_known "listing") ()));
+  check "SH-6: settled: nothing" [] (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", seen_at) ] ()));
+  check "SH-6: merged: nothing" []
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = true }) ] ()))
+
 let () =
   Alcotest.run "coalesce.model"
     [
       ( "compare",
         [ Alcotest.test_case "K-0" `Quick test_k0; Alcotest.test_case "K-1" `Quick test_k1;
+          Alcotest.test_case "K-1: a new round with no new commit" `Quick test_k1_round;
           Alcotest.test_case "K-2" `Quick test_k2; Alcotest.test_case "K-3" `Quick test_k3;
           Alcotest.test_case "K-4" `Quick test_k4; Alcotest.test_case "K-5" `Quick test_k5 ] );
+      ( "needs",
+        [ Alcotest.test_case "U rows" `Quick test_u; Alcotest.test_case "W rows" `Quick test_w;
+          Alcotest.test_case "F rows" `Quick test_f; Alcotest.test_case "N and R rows" `Quick test_n_r ] );
+      ("slot_needs", [ Alcotest.test_case "SH rows" `Quick test_sh ]);
     ]
