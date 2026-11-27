@@ -853,9 +853,19 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
         | Error e -> Error (Op_error e)
         | Ok (_, change) when Op.is_noop change -> Ok None
         | Ok (state, change) -> (
-        (* What changes must fit (hyvyfy85): checked against what was. *)
+        (* What changes must fit (hyvyfy85): checked against what was. And
+           the operation's reason, which a reopen keeps in its commit only:
+           at the body's bound, as SPEC's sizes say, so that the timeline
+           shows every reason given whole (ba0yx3ht). *)
+        let reason_too_long =
+          match op_body op with
+          | Some r when String.length r > Sizes.get t.sizes Body ->
+              [ Printf.sprintf "the reason: longer than %s" (Sizes.kib (Sizes.get t.sizes Body)) ]
+          | _ -> []
+        in
         match
-          List.concat_map
+          reason_too_long
+          @ List.concat_map
             (fun id -> Sizes.task_changes t.sizes ~before:(State.find snap.state id) (State.get state id))
             (Id.Set.elements change.upserted)
         with

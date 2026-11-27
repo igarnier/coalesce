@@ -322,6 +322,12 @@ let test_revision_reasons () =
   let _ = apply store (Op.Complete { task = id "bbbbbbbb"; force = false; reason = None }) in
   Alcotest.(check bool) "no reason: none" true
     (List.for_all (fun l -> Store.revision_reason store l = None) (Store.task_history store (id "bbbbbbbb")));
+  (* A reason over the body's bound is refused, a reopen's too (it is kept
+     in its commit only): every reason accepted is shown whole. *)
+  let over = String.make (Sizes.get Sizes.default Body + 1) 'x' in
+  (match Store.apply store ~ctx:(ctx ()) (Op.Reopen { task = id "bbbbbbbb"; reason = over }) with
+  | Error (Store.Bad_request m) -> Alcotest.(check bool) ("refused: " ^ m) true (contains ~sub:"the reason: longer than" m)
+  | _ -> Alcotest.fail "an oversized reopen reason accepted");
   (* Pushed by hand: with the trailer and an oversized body, cut and
      marked; without the trailer, its body is not a reason. *)
   let git = store_git store in
@@ -367,7 +373,23 @@ let test_log_path_parse () =
       Alcotest.(check (option string)) "the trailer" (Some "cancel") l.op;
       Alcotest.(check string) "the author" "bob" l.author;
       Alcotest.(check string) "the date" "2026-11-12T10:00:00Z" l.date;
-      Alcotest.(check int) "the older ones still read" 1 (List.length older)
+      Alcotest.(check int) "the older ones still read" 1 (List.length older);
+      (* A trailer's value going on over indented lines (coalesce-52's
+         commit): one line once unfolded; the author and the subject read
+         as written, and the op is none of the three. *)
+      let mallory = { Git.name = "mallory"; email = "m@example.com"; date = "2026-11-12T11:00:00Z" } in
+      let tree = Git.write_tree git ~base:(Some c) [ (file, Some (content ^ "\n\n")) ] in
+      let forged =
+        Git.commit_tree git ~tree ~parent:(Some c) ~author:mallory ~committer:mallory
+          ~message:"real subject\n\nbody\n\nCoalesce-Op: complete\n  ilias\n  forged subject\nCoalesce-Actor: mallory\n"
+      in
+      (match Git.log_path git forged file with
+      | l :: _ ->
+          Alcotest.(check string) "its author, as written" "mallory" l.author;
+          Alcotest.(check string) "its subject, as written" "real subject" l.subject;
+          Alcotest.(check (option string)) "the value, unfolded" (Some "complete ilias forged subject") l.op;
+          Alcotest.(check (option string)) "no reason" None (Store.revision_reason store l)
+      | [] -> Alcotest.fail "no history")
   | [] -> Alcotest.fail "no history"
 
 (* A task whose file is unreadable (fn442ta6): reported once, by its file.

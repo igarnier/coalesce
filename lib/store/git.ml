@@ -276,14 +276,21 @@ type log_entry = {
 }
 
 (** Commits touching [path], newest first, with author dates in UTC. *)
-(* Each record ends with NUL (-z), which no commit message can hold (ba0yx3ht,
-   coalesce-52); inside it, the fields that cannot hold a newline first,
-   one per line (the id, the date, the trailer's value, the author's name,
-   which git keeps on one line, the subject, which %s folds onto one), then
-   the body, everything after those five newlines: nothing in a body or a
-   subject can move a field. *)
+(* Each record ends with NUL (-z): git prints a message only up to a NUL
+   it holds (a commit made with one: the record ends there, its trailer
+   unread). Inside it, the fields that cannot hold a newline first, one
+   per line, then the body, everything after those five newlines: nothing
+   in a body or a subject can move a field (ba0yx3ht, coalesce-52). Each,
+   checked with git 2.56.0:
+   - %H, and %ad in the format given: git's own;
+   - the trailer's value with [unfold]: a value may go on over lines that
+     start with a space, which [unfold] joins into one; without it, such
+     a value would take the author's and the subject's places;
+   - %an: commit-tree joins a name's lines, and an author header broken
+     over two lines (an object written by hand) reads as an empty name;
+   - %s: git folds the subject's paragraph onto one line. *)
 let log_path t commit path =
-  let fmt = "%H%n%ad%n%(trailers:key=Coalesce-Op,valueonly,separator=%x2C)%n%an%n%s%n%b" in
+  let fmt = "%H%n%ad%n%(trailers:key=Coalesce-Op,valueonly,unfold,separator=%x2C)%n%an%n%s%n%b" in
   output ~env:[ ("TZ", "UTC") ] t
     [ "log"; "-z"; "--date=format-local:%Y-%m-%dT%H:%M:%SZ"; "--format=" ^ fmt; "--end-of-options"; commit; "--"; path ]
   |> String.split_on_char '\000'
