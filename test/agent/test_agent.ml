@@ -6232,12 +6232,19 @@ let test_attach_acks () =
      more sent, an ack prunes the old ones; the bound then counts from
      the new ones, and a reattach comes when they pass it. *)
   let log = ref [] in
-  let port, highest, connections, ack, _ = relay (fun h -> if h = 0 then 0 else 1) in
+  let port, highest, connections, ack, received = relay (fun h -> if h = 0 then 0 else 1) in
   let link = connect port log in
   for i = 1 to 3 do A.send link (msg i) done;
   eventually "seen" (fun () -> !highest = 3);
   A.For_tests.reattach link;
   eventually "attached again" (fun () -> !connections = 2);
+  (* The hello handled before 4 and 5 are sent (c0gr426t, coalesce-52's
+     diagnosis): [connections] counts the relay's accept, before the host
+     reads its hello. Sent before it, 4 and 5 would be among the frames
+     left at that hello, and the growth after the ack would stay under the
+     bound: no reattach. The relay seeing 2 and 3 again on the second
+     connection shows the hello handled. *)
+  eventually "frames 2 and 3 sent again, after the hello" (fun () -> List.mem (2, 2) !received && List.mem (2, 3) !received);
   A.send link (msg 4);
   A.send link (msg 5);
   eventually "seen" (fun () -> !highest = 5);
