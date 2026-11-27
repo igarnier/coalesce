@@ -1119,6 +1119,7 @@ type fake = {
           or not *)
   mutable refuse_import : string list;  (** branches whose next imports are refused (once per occurrence) *)
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
+  mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -1146,7 +1147,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = []; refuse_delete = [] } in
+  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = []; refuse_delete = []; refuse_status = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1435,6 +1436,10 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                  of this key are there (reused as they are). *)
               if not (List.mem_assoc key fake.kept) then fake.kept <- (key, Yojson.Safe.Util.member "labels" spec) :: fake.kept;
               respond 201 (Some (record fields)))
+      | `GET, [ "v1"; "sandboxes"; id; "git" ] when List.mem id fake.refuse_status ->
+          let rec drop = function [] -> [] | x :: rest when x = id -> rest | x :: rest -> x :: drop rest in
+          fake.refuse_status <- drop fake.refuse_status;
+          respond 500 (Some (`Assoc [ ("error", `String "git status refused by the test") ]))
       | `GET, [ "v1"; "sandboxes"; id; "git" ] when workspaces <> None -> respond 200 (Some (git_status id))
       | `PUT, [ "v1"; "sandboxes"; id; "import" ] when workspaces <> None ->
           (* Imports held until the test opens the gate ([import_gate]): a
@@ -3848,6 +3853,77 @@ let test_earlier_work () =
   | Some (_, m) -> Alcotest.(check bool) ("a merge commit: merged: " ^ m) true (contains m "was merged into main;" && not (contains m "pull request #"))
   | None -> Alcotest.fail "a merge commit: nothing said"
 
+(* A session never starts in a sandbox without its code (1zqf8d7w): a new
+   sandbox whose base import is refused is held (no prompt, the reason
+   logged), then handed out once imported; one whose branch went in and
+   whose base did not (a pushed branch, taken over) the same; a git status
+   that cannot be read holds; the repository away, a new sandbox is seeded
+   from the mirror as it is and handed out. *)
+let test_seed_held () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _lines, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
+  in
+  let has_up t b =
+    Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/remotes/upstream/%s >/dev/null 2>&1" (q (Filename.concat workspaces ("abscind-demo-" ^ Id.to_string t))) b) = 0
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  (* 1. A new sandbox, its base import refused at each of the attach's
+     tries: not handed out, then handed out at a later attach. *)
+  fake.refuse_import <- [ "main"; "main"; "main"; "main" ];
+  let m = Watchdog.mark () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "First" ~owner:bob in
+  eventually ~timeout:40. "held, its reason said" (fun () -> Watchdog.said_since m (Id.to_string a ^ ": not handed out: its code is not in its sandbox yet"));
+  Alcotest.(check bool) "no session started meanwhile" false (has "prompt ");
+  eventually ~timeout:45. "handed out once imported" (fun () -> has "prompt ");
+  Alcotest.(check bool) "the base there" true (has_up a "main");
+  Alcotest.(check bool) "every refusal spent" true (fake.refuse_import = []);
+  (* 2. coalesce-52's A4: a branch pushed before (work taken over), its
+     import done and the base's refused: not handed out; at a later
+     attach the base goes in beside it. *)
+  let b = create admin "Second" in
+  let bb = "coalesce/" ^ Id.to_string b in
+  sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m earlier && git -C %s push -q origin %s" git_c bb git_c (q work) bb);
+  fake.refuse_import <- [ "main"; "main"; "main"; "main" ];
+  let mb = Watchdog.mark () in
+  ignore (ok (C.assign admin "demo" b ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "b held" (fun () -> Watchdog.said_since mb (Id.to_string b ^ ": not handed out: its code is not in its sandbox yet"));
+  eventually ~timeout:45. "b's base, at a later attach" (fun () -> has_up b "main");
+  eventually ~timeout:20. "b handed out" (fun () -> Watchdog.said_since mb (Id.to_string b ^ ": session "));
+  (* 3. A git status that cannot be read: held, then handed out. *)
+  let c = create admin "Third" in
+  fake.refuse_status <- (let id = "abscind-demo-" ^ Id.to_string c in [ id; id; id; id; id; id ]);
+  let mc = Watchdog.mark () in
+  ignore (ok (C.assign admin "demo" c ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "c held, its status unread" (fun () -> Watchdog.said_since mc (Id.to_string c ^ ": not handed out: its sandbox's git state cannot be read"));
+  eventually ~timeout:45. "c handed out once readable" (fun () -> Watchdog.said_since mc (Id.to_string c ^ ": session "));
+  (* 4. The repository away: a new sandbox seeded from the mirror as it
+     is, handed out. *)
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  let d = create admin "Fourth" in
+  let md = Watchdog.mark () in
+  ignore (ok (C.assign admin "demo" d ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "d handed out on the mirror" (fun () -> Watchdog.said_since md (Id.to_string d ^ ": session "));
+  Alcotest.(check bool) "the failed fetch said" true (Watchdog.said_since md (Id.to_string d ^ ": the mirror's fetch failed, seeding from it as it is"));
+  Alcotest.(check bool) "d's base there" true (has_up d "main");
+  Alcotest.(check bool) "d never held" false (Watchdog.said_since md (Id.to_string d ^ ": not handed out"));
+  Sys.rename away origin;
+  Eio.Promise.resolve stopper ()
+
 (* The branches a workstream's sandbox is owed beside its checkout
    (esvbg7a3): a member's pushed work, by the members' rule, and the
    pushed branch of a task a member depends on, another's; an import
@@ -5340,14 +5416,22 @@ let test_host_answer_then_review () =
   (* A project with a repository (none there: its mirror fails, which is
      only logged), so bob's round is to be pushed (e576j2md): the review
      waits for it. *)
-  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = Filename.concat tmp "none.git"; branch = "main" })));
+  (* A real one, with main only (1zqf8d7w: no session starts in a sandbox
+     that cannot be given its code). *)
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main"
+        (Filename.quote origin) (Filename.quote origin) (Filename.quote work) (Filename.quote work) (Filename.quote work) (Filename.quote work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
   let a = create admin "Paint the shed" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
   let base, _, has = fake_host ~tmp () in
   (* Mute: the answer visit lingers (two turns), so the push comes while it
      runs. *)
-  with_control ~agent:(base.argv, ("FAKE_ACP_MUTE", "1") :: base.env) @@ fun fake control ->
+  with_control ~workspaces ~agent:(base.argv, ("FAKE_ACP_MUTE", "1") :: base.env) @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
   let server, _ = !last_server in
   let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
@@ -5365,6 +5449,10 @@ let test_host_answer_then_review () =
   let answer_key = "demo/" ^ Id.to_string a ^ "/answer/rev" and review_key = "demo/" ^ Id.to_string a ^ "/review/rev" in
   eventually "the answer visit" (fun () -> List.mem ("PUT " ^ answer_key) fake.calls && has "answering");
   (* The round pushed: a review is owed now. *)
+  (* Its branch at the repository too, as a push leaves it: the review's
+     sandbox is seeded from it (1zqf8d7w). *)
+  sh (Printf.sprintf "git -C %s checkout -q -b coalesce/%s main && git -C %s -c user.name=bob -c user.email=bob@coalesce commit -q --allow-empty -m paint && git -C %s push -q origin coalesce/%s"
+        (Filename.quote work) (Id.to_string a) (Filename.quote work) (Filename.quote work) (Id.to_string a));
   ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
   eventually "reviewed, approved: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
   Alcotest.(check bool) "in a review sandbox of its own" true
@@ -5432,12 +5520,20 @@ let test_host_push_awaited () =
   ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
   let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
   ignore (ok (C.set_reviewers admin "demo" [ rev ]));
-  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = Filename.concat tmp "none.git"; branch = "main" })));
+  (* A real one, with main only (1zqf8d7w: no session starts in a sandbox
+     that cannot be given its code). *)
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main"
+        (Filename.quote origin) (Filename.quote origin) (Filename.quote work) (Filename.quote work) (Filename.quote work) (Filename.quote work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
   let a = create admin "Paint the shed" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
   let base, _, has = fake_host ~tmp () in
-  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  with_control ~workspaces ~agent:(base.argv, base.env) @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
   let server, _ = !last_server in
   let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
@@ -5461,6 +5557,10 @@ let test_host_push_awaited () =
   Alcotest.(check bool) "a message (it notifies)" true (e.kind = Message);
   Alcotest.(check bool) "no review sandbox while it waits" false (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev") fake.calls);
   (* The push arrives: the review starts, with nothing said again. *)
+  (* Its branch at the repository too, as a push leaves it: the review's
+     sandbox is seeded from it (1zqf8d7w). *)
+  sh (Printf.sprintf "git -C %s checkout -q -b coalesce/%s main && git -C %s -c user.name=bob -c user.email=bob@coalesce commit -q --allow-empty -m paint && git -C %s push -q origin coalesce/%s"
+        (Filename.quote work) (Id.to_string a) (Filename.quote work) (Filename.quote work) (Id.to_string a));
   ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
   eventually "reviewed once pushed" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
   Alcotest.(check int) "said once" 1 (List.length (said ()));
@@ -7652,7 +7752,7 @@ let () =
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
-          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite;
+          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;

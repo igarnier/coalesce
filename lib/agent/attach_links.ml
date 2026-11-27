@@ -125,12 +125,32 @@ let running ctx task purpose =
 
 (* The project's code (SPEC §10.4, Code) in a sandbox: the base branch, kept
    up to date; for a review, the reviewed branch, checked out to read. *)
-(* [false]: the link is not to be handed out (a member's pushed work not
-   brought in: the next attach tries again); any other doubt leaves the
-   sandbox unseeded, for the next attach, as before. *)
+(* Why a link is not handed out (1zqf8d7w): its sandbox's git state could
+   not be read; its code could not be given and it did not hold it
+   already; a branch owed beside it (a member's or a prerequisite's pushed
+   work) not brought in. *)
+type held = No_status of string | Not_seeded of { checkout : string; why : string } | Owed of string
+
+let held_to_string = function
+  | No_status e -> "its sandbox's git state cannot be read (" ^ e ^ "): its code cannot be told in it"
+  | Not_seeded { checkout; why } -> Printf.sprintf "its code is not in its sandbox yet (%s, with the base beside it): %s" checkout why
+  | Owed e -> "a branch owed to its sandbox (a member's or a prerequisite's pushed work) is not in it yet: " ^ e
+
+(* What a session needs in its sandbox (1zqf8d7w, coalesce-52): the branch
+   it works on checked out (a local branch) and the base under upstream/,
+   whatever the kind: its own work, a review, an answer. A repository
+   alone is not it (a first import done, the base's failed). *)
+let holds_code ~base ~checkout (g : Control_plane.git_state option) =
+  match g with Some g -> List.mem_assoc base g.upstream && List.mem_assoc checkout g.branches | None -> false
+
+(* [Ok ()]: seeded, the link may be handed out. A fetch of the mirror
+   that fails is logged, and the sandbox is seeded from the mirror as it
+   is (the host's copy of the base): a forge down does not stop work from
+   starting. A step that fails holds the link, unless the sandbox held its
+   code already (then it is handed out as it is, logged). *)
 let seed ctx ~(kind : Sessions.kind) ~root id =
   match ctx.code () with
-  | None -> true
+  | None -> Ok ()
   | Some c -> (
       let taken_over = ref false in
       (* A member's pushed branch not brought in: the link is not handed
@@ -139,10 +159,16 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
       (* What is checked out, for the log: never another's branch named as
          ours (rows 6, 11). *)
       let checked_out = ref ("coalesce/" ^ Id.to_string root) in
+      let owed = ref "" in
+      (* The sandbox's state first: a fetch that fails must not stop a
+         sandbox that holds its code. *)
+      let status = Control_plane.git_status ctx.control id in
       let result =
         let ( let* ) = Result.bind in
-        let* () = Code.fetch c in
-        let* state = Control_plane.git_status ctx.control id in
+        let* state = status in
+        (match Code.fetch c with
+        | Ok () -> ()
+        | Error e -> ctx.log (Printf.sprintf "%s: the mirror's fetch failed, seeding from it as it is: %s" (Id.to_string root) e));
         let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
         let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
         let id = Id.to_string root and branch = Code.Task_branch.of_task root in
@@ -162,7 +188,9 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
         | Review, _ ->
             let* pushed = Code.has_branch c branch in
             if pushed then Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id)
-            else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import
+            else (
+              checked_out := Code.branch c;
+              Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import)
         (* An answer on someone's task: its pushed branch if it has one,
            else the base branch, checked out to read. *)
         | Answer, _ -> (
@@ -257,7 +285,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                 (Ok ())
                 (List.map (fun (_, b) () -> bring_in "its pushed work" b) members
                 @ List.map (fun d () -> bring_in "a prerequisite's pushed work" (Code.Task_branch.of_task d)) deps)
-              |> Result.map_error (fun e -> member_failed := true; e)
+              |> Result.map_error (fun e -> member_failed := true; owed := e; e)
             in
             Ok made)
       in
@@ -268,7 +296,15 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
       | Ok `Updated -> ctx.log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) (Code.branch c))
       | Ok `Up_to_date -> ()
       | Error e -> ctx.log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e));
-      not !member_failed)
+      match (status, result) with
+      | Error e, _ -> Error (No_status e)
+      | Ok _, Error _ when !member_failed -> Error (Owed !owed)
+      | Ok state, Error why ->
+          if holds_code ~base:(Code.branch c) ~checkout:!checked_out state then (
+            ctx.log (Printf.sprintf "%s: handed out with the code it held already" (Id.to_string root));
+            Ok ())
+          else Error (Not_seeded { checkout = !checked_out; why })
+      | Ok _, Ok _ -> Ok ())
 
 let follow_main t =
   Hashtbl.iter
@@ -277,7 +313,7 @@ let follow_main t =
         match sandboxes t.ctx root with
         | Ok rs -> (
             match List.find_opt (fun (r : Control_plane.record) -> Control_plane.State.is_running r.state && purpose_of r = purpose) rs with
-            | Some r -> ignore (seed t.ctx ~kind:purpose ~root r.id)
+            | Some r -> ( match seed t.ctx ~kind:purpose ~root r.id with Ok () -> () | Error h -> t.ctx.log (Id.to_string root ^ ": following: " ^ held_to_string h))
             | None -> ())
         | Error _ -> ())
     (Hashtbl.copy t.links)
@@ -347,20 +383,20 @@ let attach t ((kind, task) : slot) =
                  later notification does once it is given up. *)
               let rec seeded n =
                 match seed ctx ~kind ~root:task r.id with
-                | false when n > 0 ->
+                | Error _ when n > 0 ->
                     Eio.Time.sleep ctx.clock 2.;
                     seeded (n - 1)
-                | ok -> ok
+                | r -> r
               in
               match seeded 3 with
               | exception e ->
                   Attach.close a;
                   raise e
-              | false ->
-                  ctx.log (Printf.sprintf "%s: not handed out: a branch owed to its sandbox (a member's or a prerequisite's pushed work) is not in it yet" (Id.to_string task));
+              | Error h ->
+                  ctx.log (Printf.sprintf "%s: not handed out: %s" (Id.to_string task) (held_to_string h));
                   Attach.close a;
                   None
-              | true ->
+              | Ok () ->
                   if link.alive then Hashtbl.replace t.links (kind, task) link;
                   Some link))
 

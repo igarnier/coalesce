@@ -2357,7 +2357,20 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     such a ref absent means not pushed; never when the sandbox has a
     branch of that name itself (then it is its source). A branch owed that
     cannot be brought in holds the link: the session does not start
-    without it, and the next attach tries again. Otherwise it sends an incremental
+    without it, and the next attach tries again. So does a sandbox that
+    cannot be given its code (1zqf8d7w): one holds its code when the branch
+    its session works on is checked out (a local branch: `coalesce/<task>`,
+    `review/<task>`, `answer/<task>`, or the base when there is nothing
+    else) and the base is under `upstream/`, a repository alone not being
+    it. A step of the seed that fails (an import, the sandbox's git state
+    unreadable) holds the link unless the sandbox held its code already;
+    then it is handed out as it is, and the failure is logged. A review's
+    or an answer's sandbox whose branch went in and whose base did not gets
+    the base at its next seed. The mirror's fetch failing (the repository
+    down) holds nothing by itself: the sandbox is seeded from the mirror as
+    it is, and the failure is logged; a branch pushed meanwhile is then
+    absent from it (ckp0nwm0). The reason a link is held is logged with it
+    (its saying on the board is 53fz0s4n). Otherwise it sends an incremental
     bundle since the sandbox's `upstream/<base>`, or a complete one if the
     mirror does not have that commit.
   - **Following:** every 120 seconds the host fetches the mirror, and the

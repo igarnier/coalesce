@@ -226,7 +226,17 @@ let seed ?(log = ignore) t ~(import : branch:string -> ?start:string -> string -
 let seed_branch t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~(branch : Task_branch.t) ~start =
   let branch = (branch :> string) in
   match upstream with
-  | Some _ -> Ok `Up_to_date
+  | Some u when List.mem_assoc t.branch u -> Ok `Up_to_date
+  (* The branch went in, the base did not (an import that failed after the
+     first, 1zqf8d7w): the base now, beside it. *)
+  | Some _ -> (
+      let* base = locked t (fun () -> bundle t ()) in
+      match base with
+      | None -> Ok `Up_to_date
+      | Some f ->
+          let r = import ~branch:t.branch f in
+          (try Sys.remove f with Sys_error _ -> ());
+          Result.map (fun () -> `Updated) r)
   | None ->
       let full = "refs/heads/" ^ branch in
       let file = temp t in

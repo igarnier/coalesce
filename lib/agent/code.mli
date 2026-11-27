@@ -94,7 +94,9 @@ val seed :
     checked out as [start], and the base branch beside it: for a review
     (SPEC §10.4, Reviews; [start] review/<task>), an answer, or work taken
     over (d9v64j5b; [start] the branch itself). Once, when the sandbox is
-    new ([upstream] is [None]); then nothing. *)
+    new ([upstream] is [None]); then only the base branch, if it is not
+    there yet (its import failed after the branch's, 1zqf8d7w); then
+    nothing. *)
 val seed_branch :
   t ->
   import:(branch:string -> ?start:string -> string -> (unit, string) result) ->
