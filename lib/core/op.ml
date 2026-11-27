@@ -85,6 +85,8 @@ type t =
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t
+  | Give_up of Id.t
+  | Lift of Id.t
   | Host of { task : Id.t; updates : Hosted.update list }
 
 let name = function
@@ -102,6 +104,8 @@ let name = function
   | Reopen _ -> "reopen"
   | Cancel _ -> "cancel"
   | Delete _ -> "delete"
+  | Give_up _ -> "give_up"
+  | Lift _ -> "lift"
   | Host _ -> "host"
 
 (** The task the operation is about. *)
@@ -118,7 +122,7 @@ let subject = function
   | Host { task; _ } ->
       task
   | Dep_add { dependent; _ } | Dep_rm { dependent; _ } -> dependent
-  | Start id | Release id | Delete id -> id
+  | Start id | Release id | Delete id | Give_up id | Lift id -> id
 
 type error =
   | Not_found of Id.t
@@ -370,7 +374,13 @@ let rights ctx st op =
          (review). *)
       | Start _ | Release _ | Complete _ | Review _ -> Ok ()
       (* Its own rights, per update (run). *)
-      | Host _ -> Ok ())
+      | Host _ -> Ok ()
+      (* The owner's (an agent giving its own work up), else a person's. *)
+      | Give_up task | Lift task -> (
+          match State.find st task with
+          | Some t when Handle.equal t.owner ctx.actor -> Ok ()
+          | Some _ -> Error (Not_yours { task; op = name op })
+          | None -> Ok ()))
 
 (* O14 (g028244k's model 1.7): the host's typed writes. Who may write
    what, then what an operation could break and so is checked here, not
@@ -715,6 +725,15 @@ let run ctx st op =
              else put tx (cancel (State.get st d) (Some task)))
            tx (State.descendants st task))
   | Host { task; updates } -> host ctx st tx task updates
+  | Give_up task ->
+      let* t = get st task in
+      let hosted = Hosted.given_up ~by:ctx.actor t.hosted in
+      Ok (if Hosted.equal hosted t.hosted then tx else put tx { t with hosted })
+  | Lift task -> (
+      let* t = get st task in
+      match Hosted.lifted t.hosted with
+      | Some hosted -> Ok (put tx { t with hosted })
+      | None -> precondition task "its work is not refused: nothing to lift")
   | Delete id ->
       let* t = get st id in
       let* () = check_leaf st t in
@@ -737,7 +756,8 @@ let run ctx st op =
 let may_create_cycle = function
   | Create { task = { parent = None; depends_on; _ }; _ } -> not (Id.Set.is_empty depends_on)
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
-  | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ | Host _ -> false
+  | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ | Host _
+  | Give_up _ | Lift _ -> false
 
 (* The properties every operation's result keeps, whatever the operation:
    each a sentence, applied in one place ([keep]) to every task carrying

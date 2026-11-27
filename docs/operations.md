@@ -24,6 +24,8 @@ A surface that doesn't address an operation fails to compile.
 | `task_reopen` | `task reopen` | a done task's Reopen… prompt | withheld: a human operation: reopening done work is a review decision |
 | `task_cancel` | `task cancel` | a task's Cancel… prompt | `cancel` |
 | `task_delete` | `task delete` | a leaf's Delete… button, nothing depending on it | withheld: a human operation: deleting erases history; agents cancel instead |
+| `task_give_up` | `task give-up` | withheld: no button until the agent host reads its typed value (g028244k's step 3); the CLI offers it | withheld: a human operation: giving the host's work up is a person's decision about it |
+| `task_lift` | `task lift` | withheld: no button until the agent host reads its typed value (g028244k's step 3); the CLI offers it | withheld: a human operation: lifting a refusal of the host's work is a person's decision |
 | `task_read` | `task show`, `task context`, `log` | a task's page | `context` |
 | `task_list` | `task ls` | the project's tree | `list` |
 | `post` | `post` | a task's composer | `post` |

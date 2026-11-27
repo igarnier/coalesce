@@ -209,3 +209,11 @@ val update : round:int -> t -> update -> (t, [ `Stale of string | `Refused of st
     session, verdicts and told marks dropped, the previous owner's; the
     pin and the slot kept, which say where the work is. *)
 val owner_changed : t -> t
+
+(** O15, a person's give-up: the work refused as given up by [by], at the
+    head it was at (from any case; already given up: unchanged). *)
+val given_up : by:Handle.t -> t -> t
+
+(** O16, a person's lift of a refusal: back to [Unknown] (the host
+    compares again, with evidence). [None]: the work is not refused. *)
+val lifted : t -> t option

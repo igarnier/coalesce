@@ -1758,6 +1758,13 @@ let test_hosted_road () =
   refused "a work with a turn"
     {|{"updates":[{"op":"set_work","expected":{"work":"unknown","turn":1,"compared":0},"next":{"work":"unknown"}}]}|};
   refused "an unknown key" {|{"updates":[{"op":"turn","expected":1,"force":true}]}|};
+  (* O15, O16: the owner or a project admin. *)
+  ignore (ok (C.give_up admin "demo" mine));
+  Alcotest.(check bool) "given up by an admin" true
+    (match (ok (C.task admin "demo" mine)).task.hosted.work with Refused { refusal = Given_up _; _ } -> true | _ -> false);
+  ignore (ok (C.lift bob_c "demo" mine));
+  Alcotest.(check bool) "lifted by its owner" true ((ok (C.task admin "demo" mine)).task.hosted.work = Unknown);
+  expect_api 403 (C.give_up bob_c "demo" ilias_own);
   status_is "over the road: 400" 400
     (request ~sw ~meth:`POST
        ~headers:[ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host"); ("content-type", "application/json") ]

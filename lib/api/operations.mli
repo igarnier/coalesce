@@ -30,6 +30,8 @@ type 'o t = {
   task_reopen : 'o;  (** O8 *)
   task_cancel : 'o;  (** O9 *)
   task_delete : 'o;  (** O10 *)
+  task_give_up : 'o;  (** O15: a person gives the host's work on a task up *)
+  task_lift : 'o;  (** O16: a refusal of the host's work lifted *)
   task_read : 'o;  (** a task, its context and its timeline *)
   task_list : 'o;  (** the project's tasks, filtered *)
   (* Entries (O11) *)

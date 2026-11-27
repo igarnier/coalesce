@@ -1075,6 +1075,16 @@ let task_cancel =
 
 let task_delete = task_write "delete" ~doc:"Delete a task created by mistake (O10)." unit_t (fun client p ?etag id () -> C.delete_task ?etag client p id)
 
+let task_give_up =
+  task_write "give-up"
+    ~doc:"Give the agent host's work on a task up: it stops trying to push it until lifted (O15; the owner or a project admin)."
+    unit_t (fun client p ?etag id () -> C.give_up ?etag client p id)
+
+let task_lift =
+  task_write "lift"
+    ~doc:"Lift a refusal of the agent host's work on a task (given up, or refused by the host or the repository): it is compared and tried again (O16)."
+    unit_t (fun client p ?etag id () -> C.lift ?etag client p id)
+
 let task_move =
   task_write "move" ~doc:"Move a task under another one, or to the root (O3)."
     (let+ parent = Arg.(value & opt (some string) None & info [ "parent" ] ~docv:"TASK")
@@ -2060,6 +2070,8 @@ let surface : (group option * int Cmd.t) list Operations.offer Operations.t =
     task_reopen = in_ Task [ task_reopen ];
     task_cancel = in_ Task [ task_cancel ];
     task_delete = in_ Task [ task_delete ];
+    task_give_up = in_ Task [ task_give_up ];
+    task_lift = in_ Task [ task_lift ];
     task_read = Offered [ (Some Task, task_show); (Some Task, task_context); (None, log) ];
     task_list = in_ Task [ task_ls ];
     post = top [ post ];

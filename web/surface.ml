@@ -99,6 +99,8 @@ let surface : offer Operations.offer Operations.t =
       offered "a leaf's Delete… button, nothing depending on it" on_task
         (fun _ -> [ tm Task_page.Ask_delete; tm Task_page.Delete_confirm ])
         (fun e -> "DELETE " ^ api (task_path e []));
+    task_give_up = Withheld "no button until the agent host reads its typed value (g028244k's step 3); the CLI offers it";
+    task_lift = Withheld "no button until the agent host reads its typed value (g028244k's step 3); the CLI offers it";
     task_read = offered "a task's page" on_task (fun _ -> []) (fun e -> get (task_path e [ "context" ]));
     task_list = offered "the project's tree" (fun e -> Route.Tree e.project) (fun _ -> []) (fun e -> get [ "projects"; e.project; "tasks" ]);
     post =

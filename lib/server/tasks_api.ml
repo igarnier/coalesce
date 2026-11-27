@@ -437,7 +437,7 @@ let bundle (req : request) store id =
 
 (* ---------- Handlers ---------- *)
 
-let task_action t (req : request) caller project store id action =
+let task_action t (req : request) caller ~role project store id action =
   let ctx = op_ctx t ~kind:(Caller.actor_kind req caller) (Caller.handle caller) project in
   let bool k j = J.default k J.get_bool false j in
   (* Every body through decode_body: a malformed one is the request's 400. *)
@@ -468,6 +468,13 @@ let task_action t (req : request) caller project store id action =
           | v -> fail (Api_error.bad_request ~field:"verdict" ("approve or request_changes, not " ^ v))
         in
         Op.Review { task = id; approve }
+    | ("give_up" | "lift"), `POST ->
+        (* O15, O16: the owner, or a project admin (a person; an agent may
+           only give up its own task's work, core's rule). *)
+        let owner = match State.find (Store.snapshot store).state id with Some x -> x.owner | None -> Caller.handle caller in
+        if (not (Handle.equal owner (Caller.handle caller))) && not (role = Role.Admin || Caller.server_admin caller) then
+          fail (Api_error.forbidden "the task's owner or a project admin, to give its work up or lift a refusal");
+        if action = "give_up" then Op.Give_up id else Op.Lift id
     | "hosted", `POST ->
         (* O14: guarded by its own compare-and-sets, never by an etag, so
            that no caller takes one for the guard of a set_work. *)
@@ -662,6 +669,6 @@ let handle t (req : request) caller pid rest =
       let page, _, _ = timeline_page ?limit ?max_bytes ?before (timeline_items store id) in
       json (J.list Timeline.to_json page)
   | `POST, [ "tasks"; id; action ] ->
-      let p, _, store = write () in
-      task_action t req caller p store (task_or_404 (Store.snapshot store) (parse_id id)) action
+      let p, role, store = write () in
+      task_action t req caller ~role p store (task_or_404 (Store.snapshot store) (parse_id id)) action
   | _ -> error_response (Api_error.not_found "no such endpoint")

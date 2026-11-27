@@ -915,6 +915,35 @@ let test_hosted_edges () =
         samples)
     samples
 
+(* O15 and O16 (model 2.2): a person's give-up and lift. Core lets the
+   owner (an agent its own task's work) and a person; the server narrows a
+   person who is not the owner to a project admin. *)
+let test_give_up_lift () =
+  let agent2 = h "agent-2" in
+  let hd = Result.get_ok (Hosted.head_of_string (String.make 40 'a')) in
+  let st = build [ create ~owner:agent "g" ] in
+  let host = { (ctx ~actor:agent ()) with kind = Agent { via_host = true } } in
+  let at = Hosted.At_forge { head = hd; round = None } in
+  let st = fst (ok_or_fail (Op.apply host st (Op.Host { task = id "g"; updates = [ Set_work { expected = Unknown; next = at } ] }))) in
+  let work st = (State.get st (id "g")).hosted.work in
+  (match Op.apply { (ctx ~actor:agent2 ()) with kind = Agent { via_host = false } } st (Op.Give_up (id "g")) with
+  | Error (Op.Not_yours _) -> ()
+  | _ -> Alcotest.fail "another agent: not yours");
+  let given = apply st (Op.Give_up (id "g")) in
+  Alcotest.(check bool) "given up, at its head" true
+    (work given = Refused { head = Some hd; refusal = Given_up ilias });
+  (* The host cannot leave it, nor write into it. *)
+  (match Op.apply host given (Op.Host { task = id "g"; updates = [ Set_work { expected = work given; next = at } ] }) with
+  | Error (Op.Precondition _) -> ()
+  | _ -> Alcotest.fail "the host out of a give-up: refused");
+  let again = apply given (Op.Give_up (id "g")) in
+  Alcotest.(check bool) "given up again: unchanged" true (work again = work given);
+  let lifted = apply ~actor:agent given (Op.Lift (id "g")) in
+  Alcotest.(check bool) "lifted by its owner: unknown" true (work lifted = Unknown);
+  (match Op.apply (ctx ()) lifted (Op.Lift (id "g")) with
+  | Error (Op.Precondition _) -> ()
+  | _ -> Alcotest.fail "nothing to lift: refused")
+
 let test_hosted () =
   let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
   let r n = Result.get_ok (Hosted.round_of_int n) and kind s = Result.get_ok (Hosted.kind_of_string s) in
@@ -1597,6 +1626,7 @@ let () =
           Alcotest.test_case "the host's value and I11 (g028244k)" `Quick test_hosted;
           Alcotest.test_case "O14: the host's writes, their rights" `Quick test_op_host;
           Alcotest.test_case "O14: the host's edges, every pair" `Quick test_hosted_edges;
+          Alcotest.test_case "O15, O16: give up and lift" `Quick test_give_up_lift;
           Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights;
           Alcotest.test_case "token buckets" `Quick test_rate;
           Alcotest.test_case "a time in seconds, as a timestamp" `Quick test_of_unix_seconds ] );

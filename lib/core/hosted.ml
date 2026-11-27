@@ -398,3 +398,10 @@ let update ~round t u =
   | Set_verdict (r, v) -> Ok { t with verdicts = Round_map.add r v t.verdicts }
 
 let owner_changed t = { empty with pin = t.pin; slot = t.slot }
+
+let given_up ~by t =
+  match t.work with
+  | Refused { refusal = Given_up _; _ } -> t
+  | w -> { t with work = Refused { head = work_head w; refusal = Given_up by } }
+
+let lifted t = match t.work with Refused _ -> Some { t with work = Unknown } | _ -> None

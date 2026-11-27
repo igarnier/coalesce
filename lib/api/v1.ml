@@ -51,7 +51,15 @@ module Hosted_json = struct
         ]
 
   (* What drives a compare-and-set refuses what it does not understand,
-     as the task file's reader does: a key not of the object is an error. *)
+     as the task file's reader does: a key not of the object is an error.
+     The same reader decodes a task's read-only "hosted" in every client
+     (Task_view.of_json), so a client older than its server fails to read
+     a task once the server writes a key it does not know. The safe side
+     for a host, which must not act on a value it half understands; harsh
+     for the CLI and the web, and it holds only because they are one
+     binary with the server today (an assumption: a client released apart
+     from its server would need the value's reading made lenient for
+     display, strict for the host). *)
   let only what keys j =
     match List.find_opt (fun (k, _) -> not (List.mem k keys)) (J.assoc what j) with
     | Some (k, _) -> J.fail "%s: unknown key %S" what k

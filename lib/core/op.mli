@@ -104,6 +104,14 @@ type t =
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t
+  | Give_up of Id.t
+      (** O15: a person gives the task's work up ([hosted]'s work refused,
+          given up): the host stops trying until it is lifted. The owner,
+          or a person (the server allows a person other than the owner
+          only if a project admin). *)
+  | Lift of Id.t
+      (** O16: a refusal lifted (given up, or the host's or the
+          repository's): the work unknown, compared again. Who: as O15. *)
   | Host of { task : Id.t; updates : Hosted.update list }
       (** O14: the agent host's typed writes of its own value (Hosted), in
           order, all or none. Only through a host's marked client: the
