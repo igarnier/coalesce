@@ -818,7 +818,17 @@ let test_op_host () =
   let st1 = ok (host agent) st "r" [ Set_work { expected = Unknown; next = at 'a' } ] in
   Alcotest.(check bool) "written" true ((hosted st1 "r").work = at 'a');
   err "stale" stale (host agent) st1 "r" [ Set_work { expected = Unknown; next = at 'b' } ];
-  err "into unknown: a person's" pre (host agent) st1 "r" [ Set_work { expected = at 'a'; next = Unknown } ];
+  (* Into Unknown (2a): only on a task without export work, open or
+     cancelled, whose branch left its value's head; done or in review it
+     is a comparison's export instead. *)
+  let st9 = build [ create ~owner:agent "e"; create ~owner:agent "d"; create ~owner:agent "f" ] in
+  let st9 = apply ~actor:agent st9 (Op.Complete { task = id "d"; force = true; reason = None }) in
+  let st9 = apply ~actor:agent st9 (Op.Cancel { task = id "f"; reason = "no" }) in
+  let st9 = List.fold_left (fun st t -> ok (host agent) st t [ Set_work { expected = Unknown; next = at 'a' } ]) st9 [ "e"; "d"; "f" ] in
+  let st9' = ok (host agent) st9 "e" [ Set_work { expected = at 'a'; next = Unknown } ] in
+  Alcotest.(check bool) "open: into unknown" true ((hosted st9' "e").work = Unknown);
+  ignore (ok (host agent) st9 "f" [ Set_work { expected = at 'a'; next = Unknown } ]);
+  err "done: not into unknown" pre (host agent) st9 "d" [ Set_work { expected = at 'a'; next = Unknown } ];
   (* Only a host's marked client; never a person, nor another's host. *)
   err "a person" right (ctx ~actor:ilias ()) st "r" [ Add_told (Pushed (hd 'a')) ];
   err "the agent's tools" (function Op.Host_fields_by_host _ -> true | _ -> false) (host ~via_host:false agent) st "r"
@@ -931,14 +941,23 @@ let test_hosted_edges () =
   (* Model 2.2: a host's edges go into its own settled cases, from any
      case but a person's give-up. *)
   let host_targets = [ "nothing_to_push"; "waiting"; "at_forge"; "ours"; "repository" ] in
-  let expected from next = name from <> "given_up" && List.mem (name next) host_targets in
+  (* And into unknown from any other case, on a task without export work
+     (2a). *)
+  let expected ~export_work from next =
+    name from <> "given_up"
+    && (List.mem (name next) host_targets || (name next = "unknown" && name from <> "unknown" && not export_work))
+  in
   List.iter
     (fun from ->
       List.iter
         (fun next ->
-          let v = Hosted.with_work from Hosted.empty in
-          let got = Result.is_ok (Hosted.update ~round:1 v (Set_work { expected = from; next })) in
-          if got <> expected from next then Alcotest.failf "%s -> %s: %b" (name from) (name next) got)
+          List.iter
+            (fun export_work ->
+              let v = Hosted.with_work from Hosted.empty in
+              let got = Result.is_ok (Hosted.update ~round:1 ~export_work v (Set_work { expected = from; next })) in
+              if got <> expected ~export_work from next then
+                Alcotest.failf "%s -> %s (export work %b): %b" (name from) (name next) export_work got)
+            [ true; false ])
         samples)
     samples
 
@@ -1027,11 +1046,11 @@ let test_hosted () =
     (codes (Hosted.with_told (Hosted.Told.of_list [ Push_awaited (r 2) ]) Hosted.empty));
   (* A first comparison, on no mark (a slot never compared): from turn 0
      only. *)
-  (match Hosted.update ~round:0 Hosted.empty (Compared { turn = 0 }) with
+  (match Hosted.update ~round:0 ~export_work:false Hosted.empty (Compared { turn = 0 }) with
   | Ok v -> Alcotest.(check bool) "compared on no mark: clean" false (Hosted.dirty (Option.get v.slot))
   | Error _ -> Alcotest.fail "compared 0 on no mark: refused");
   Alcotest.(check bool) "compared 1 on no mark: stale" true
-    (match Hosted.update ~round:0 Hosted.empty (Compared { turn = 1 }) with Error (`Stale _) -> true | _ -> false);
+    (match Hosted.update ~round:0 ~export_work:false Hosted.empty (Compared { turn = 1 }) with Error (`Stale _) -> true | _ -> false);
   (* Collecting only on a clean mark, in the stored form too. *)
   let flat = Hosted.to_flat Hosted.empty in
   let collecting turn compared = Hosted.of_flat { flat with f_turn = turn; f_compared = compared; f_collecting = true } in

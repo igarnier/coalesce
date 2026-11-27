@@ -40,8 +40,7 @@ type observed = {
 (* False for a cancelled task too: a cancelled member with commits holds
    its slot's volume by SH-4 ([slot_needs]: a member without export work
    is never settled), as an open one does. *)
-let has_export_work (v : V1.Task_view.t) =
-  match v.effective_status with Eff.Done | Eff.In_review -> true | Eff.Todo | Eff.In_progress | Eff.Cancelled -> false
+let has_export_work (v : V1.Task_view.t) = Hosted.export_work v.effective_status
 
 type saying =
   | Pushed of head

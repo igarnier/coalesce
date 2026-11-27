@@ -362,10 +362,16 @@ let work_name = function
   | Refused { refusal = Given_up _; _ } -> "given_up"
   | Refused _ -> "refused"
 
-let host_edge from next =
+let export_work : Eff.t -> bool = function Done | In_review -> true | Todo | In_progress | Cancelled -> false
+
+let host_edge ~export_work from next =
   match (from, next) with
   | Refused { refusal = Given_up _; _ }, _ -> false
-  | _, (Unknown | Refused { refusal = Given_up _; _ }) -> false
+  (* Its own task without export work, whose branch left the head its
+     value names (model 2.2, 2a): known again by its next comparison. *)
+  | Unknown, Unknown -> false
+  | _, Unknown -> not export_work
+  | _, Refused { refusal = Given_up _; _ } -> false
   | _, (Nothing_to_push _ | Waiting _ | At_forge _ | Refused { refusal = Ours _ | Repositorys _; _ }) -> true
 
 let work_head = function
@@ -383,13 +389,13 @@ let prune ~round next told =
   in
   Told.S.filter keep told
 
-let update ~round t u =
+let update ~round ~export_work t u =
   let stale fmt = Printf.ksprintf (fun s -> Error (`Stale s)) fmt in
   let refused fmt = Printf.ksprintf (fun s -> Error (`Refused s)) fmt in
   match u with
   | Set_work { expected; next } ->
       if expected <> t.work then stale "the work is %s, not %s as read" (work_name t.work) (work_name expected)
-      else if not (host_edge expected next) then
+      else if not (host_edge ~export_work expected next) then
         refused "%s -> %s is not a host's edge" (work_name expected) (work_name next)
       else if next = t.work then Ok t
       else Ok { t with work = next; told = prune ~round next t.told }

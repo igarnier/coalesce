@@ -436,7 +436,7 @@ let host ctx st tx task updates =
     List.fold_left
       (fun acc u ->
         let* h = acc in
-        match Hosted.update ~round:t.round h u with
+        match Hosted.update ~round:t.round ~export_work:(Hosted.export_work (State.eff st task)) h u with
         | Ok h -> Ok h
         | Error (`Stale reason) -> Error (Hosted_stale { task; reason })
         | Error (`Refused reason) -> precondition task reason)

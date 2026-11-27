@@ -217,17 +217,24 @@ type update =
 (** Its name, for messages and the rights' refusals. *)
 val update_name : update -> string
 
+(** A task with export work (done, or in review): what a comparison
+    exports. The one predicate for both the host's edge into [Unknown]
+    and the comparison's reading of a member (model 1.4, 2.2). *)
+val export_work : Eff.t -> bool
+
 (** The edges a host may fire (model 2.2): from any case but a person's
     give-up, to a settled case of the host's own (nothing to push,
-    waiting, at the forge, refused by itself or the repository). Into
-    [Unknown] and into [Given_up] only a person's operations go. *)
-val host_edge : work -> work -> bool
+    waiting, at the forge, refused by itself or the repository); and, on
+    a task without export work ([export_work] false: open or cancelled),
+    from any other case to [Unknown], when its branch left the head its
+    value names. Into [Given_up] only a person's operation goes. *)
+val host_edge : export_work:bool -> work -> work -> bool
 
 (** One update on a value, for a task at review [round]. A [Set_work]
     that changes the work prunes the told marks about another head
     (pushed, push waiting, pull request failed, forge outcome) and the
     visitor's marks of earlier rounds. *)
-val update : round:int -> t -> update -> (t, [ `Stale of string | `Refused of string ]) result
+val update : round:int -> export_work:bool -> t -> update -> (t, [ `Stale of string | `Refused of string ]) result
 
 (** What an owner change leaves (model 2.2): the work unknown; the
     session, verdicts and told marks dropped, the previous owner's; the
