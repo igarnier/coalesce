@@ -1747,7 +1747,22 @@ let test_hosted_road () =
                  next = Refused { head = Some (hd 'c'); refusal = Repositorys (Result.get_ok (Hosted.line_of_string "! no")) } };
       Turn { expected = None }; Turn { expected = Some 3 }; Compared { turn = 3 }; Add_told k; Remove_told k;
       Set_session (Some (Result.get_ok (Hosted.line_of_string "sess"))); Set_session None; Set_pin (Some mine); Set_pin None;
-      Set_verdict (r 1, Moved) ]
+      Set_verdict (r 1, Moved) ];
+  (* What drives a compare-and-set refuses what it does not understand: a
+     work with other keys, an update with an unknown key. *)
+  let refused what body =
+    match V1.Hosted_json.updates_of_json (Yojson.Safe.from_string body) with
+    | _ -> Alcotest.failf "%s: accepted" what
+    | exception J.Error _ -> ()
+  in
+  refused "a work with a turn"
+    {|{"updates":[{"op":"set_work","expected":{"work":"unknown","turn":1,"compared":0},"next":{"work":"unknown"}}]}|};
+  refused "an unknown key" {|{"updates":[{"op":"turn","expected":1,"force":true}]}|};
+  status_is "over the road: 400" 400
+    (request ~sw ~meth:`POST
+       ~headers:[ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host"); ("content-type", "application/json") ]
+       ~body:{|{"updates":[{"op":"turn","expected":1,"force":true}]}|}
+       (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/hosted" server (Id.to_string mine)))
 
 let test_host_fields_rule () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->

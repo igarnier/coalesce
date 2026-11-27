@@ -50,8 +50,19 @@ module Hosted_json = struct
           nonempty "told" string f.f_told;
         ]
 
+  (* What drives a compare-and-set refuses what it does not understand,
+     as the task file's reader does: a key not of the object is an error. *)
+  let only what keys j =
+    match List.find_opt (fun (k, _) -> not (List.mem k keys)) (J.assoc what j) with
+    | Some (k, _) -> J.fail "%s: unknown key %S" what k
+    | None -> ()
+
+  let work_keys = [ "work"; "head"; "round"; "since"; "refusal"; "refusal_text"; "given_up_by" ]
+  let value_keys = work_keys @ [ "turn"; "compared"; "session"; "pin"; "verdicts"; "told" ]
+
   let flat_of_json j : Hosted.flat =
     let open J in
+    only "hosted" value_keys j;
     {
       f_work = req "work" get_string j;
       f_head = opt_field "head" get_string j;
@@ -73,7 +84,9 @@ module Hosted_json = struct
 
   (* A work alone: the flat record's work keys. *)
   let work_to_json w = to_json (Hosted.with_work w Hosted.empty)
-  let work_of_json j = (of_json j).work
+  let work_of_json j =
+    only "work" work_keys j;
+    (of_json j).work
 
   let told_to_json k = J.string (Hosted.Told.key_to_string k)
   let told_of_json j = J.of_result (Hosted.Told.key_of_string (J.get_string j))
@@ -96,6 +109,18 @@ module Hosted_json = struct
 
   let update_of_json j : Hosted.update =
     let open J in
+    let args =
+      match opt_field "op" get_string j with
+      | Some "set_work" -> [ "expected"; "next" ]
+      | Some "turn" -> [ "expected" ]
+      | Some "compared" -> [ "turn" ]
+      | Some ("add_told" | "remove_told") -> [ "key" ]
+      | Some "set_session" -> [ "session" ]
+      | Some "set_pin" -> [ "pin" ]
+      | Some "set_verdict" -> [ "round"; "verdict" ]
+      | _ -> []
+    in
+    only "update" ("op" :: args) j;
     match req "op" get_string j with
     | "set_work" -> Set_work { expected = req "expected" work_of_json j; next = req "next" work_of_json j }
     | "turn" -> Turn { expected = opt_field "expected" get_int j }
