@@ -2025,7 +2025,19 @@ in sandboxes*), and then this command is not needed.
   without these endpoints gets the earlier behaviour: suspending deletes
   the sandbox keeping its volumes, which a recreated one reuses. One that
   stopped by itself (`exited`, not `suspended`) while it should run is
-  deleted and recreated, with a note on the task. So is a running one
+  deleted and recreated, with a note on the task saying how it ended
+  (its exit status and detail: a crash, a signal, or exit 0). At most
+  three times within an hour (x8bmhnqy: one rule for every recreate,
+  each recorded before its deletion, a budget per cause: a problem or an
+  egress, once an hour; ending by itself, three times); past it, it is
+  left down until the hour is over, its task's field `failed`, and said
+  once (a note and a message to the sponsor). That is said once for as
+  long as it keeps ending so: a new hour that again uses up its budget
+  is not said again; it is said again only after the sandbox recovered
+  (an hour without a recreate, after an hour that did not use up its
+  budget). Meanwhile a session wanted there waits for a running sandbox,
+  then is held (53fz0s4n). `coalesce agent sandboxes`, which keeps no
+  record, recreates it each time, without bound. So is a running one
   carrying a problem only a recreate fixes (*Problems* below). A
   recreate always keeps the volumes (`?keepVolume=1`), a visit's too, so
   the agent's work and its session state survive. The agent's process is
@@ -2107,7 +2119,9 @@ in sandboxes*), and then this command is not needed.
   `refused`, `conflict`, `failed` or `unreadable`, unset once the sandbox
   is gone. A creation the control plane refuses (e.g. an agent kind or
   image it does not know) sets `failed` and posts one note with its
-  reason; the host keeps retrying. `unreadable` (its record cannot be
+  reason; the host keeps retrying. `failed` also says a sandbox left
+  down after ending by itself more than its budget allows (x8bmhnqy,
+  above), until it is recreated. `unreadable` (its record cannot be
   read, above) ends when the listing reads the record again: the field
   then follows its state (`running`, `suspended`, or unset for a state
   the next pass acts on).
@@ -2310,7 +2324,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     record is kept across the host's restarts, in a file beside its
     state file. If the problem comes back within the hour, the sponsor
     is told once (a note and a message on the project log), and it is
-    not recreated again before. At most two recreates for problems in a
+    not recreated again before; told once for as long as it keeps coming
+    back, as for a sandbox ending by itself (above). At most two recreates for problems in a
     pass (a kind may be raised on every sandbox at once), the urgent ones
     first; the rest at the next passes. A deletion that fails is not
     counted as a recreate: the next pass tries again. Only a running

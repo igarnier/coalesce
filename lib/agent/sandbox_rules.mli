@@ -92,7 +92,7 @@ type refused = Again | Nothing_created
 type action =
   | Create of slot
   | Recreate of slot * Owned.t * why
-  | Persists of slot * Owned.t * Problem_kind.recreatable
+  | Persists of slot * Owned.t * Recreate_log.cause
       (** recreated for that problem within the period, and it is there
           again: the sponsor is told (once a period), not recreated *)
   | Refuse_egress of slot * Owned.t * refused
@@ -141,11 +141,10 @@ val condition : Control_plane.record -> [ `Live | `Stopped | `Deleting | `Left_a
     nothing can be created, it is {!Refuse_egress}d instead: no recreate,
     of any kind, while nothing can be created. *)
 type problems = {
-  allowed : Owned.t -> Problem_kind.recreatable -> bool;
+  allowed : Owned.t -> Recreate_log.cause -> bool;
   idle : slot -> bool;
   max_per_pass : int;
   egress_ok : record -> bool;  (** its egress accepted (an allow-list, or open egress accepted) *)
-  egress_allowed : Owned.t -> bool;  (** not recreated for its egress within the period *)
 }
 
 val plan :

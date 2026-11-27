@@ -802,6 +802,54 @@ let actions =
 let classify ?(server = Some "srv-a") ?(own_key = fun _ -> false) rs = List.map (CP.Owned.classify ~server ~own_key) rs
 let own r = match CP.Owned.classify ~server:(Some "srv-a") ~own_key:(fun _ -> false) r with `Ours o -> o | _ -> Alcotest.fail "not ours"
 
+(* Recreate_log's one rule (x8bmhnqy): a budget per cause within a window
+   (a crash 3, a problem 1); a failed deletion takes back one; told kept
+   into a new window when the one before used up its budget (being left
+   down is not running), cleared once the sandbox recovered; an older file
+   reads its entries as one recreate. *)
+let test_recreate_budget () =
+  let module RL = Coalesce_agent.Recreate_log in
+  let module K = CP.Problem_kind in
+  let dir = Filename.temp_dir "coalesce-rl" "" in
+  let file = Filename.concat dir "state.recreates" in
+  let l = RL.create ~file:(Some file) ~log:quiet in
+  let sb = "demo/aaaaaaa1" and hour = RL.period in
+  let t0 = 1_800_000_000. in
+  let rec_ ?(cause = RL.Crashed) at = RL.recreated l ~sandbox:sb cause ~at in
+  let allowed ?(cause = RL.Crashed) now = RL.allowed l ~sandbox:sb cause ~now in
+  let told () = match RL.find l ~sandbox:sb RL.Crashed with Some e -> e.told | None -> false in
+  Alcotest.(check bool) "none yet: allowed" true (allowed t0);
+  ignore (rec_ t0);
+  ignore (rec_ (t0 +. 10.));
+  Alcotest.(check bool) "two: a third allowed" true (allowed (t0 +. 20.));
+  (* A failed deletion takes back one. *)
+  let r3 = rec_ (t0 +. 20.) in
+  RL.forget l r3;
+  Alcotest.(check (option int)) "taken back: two" (Some 2) (Option.map (fun (e : RL.entry) -> e.count) (RL.find l ~sandbox:sb RL.Crashed));
+  ignore (rec_ (t0 +. 30.));
+  Alcotest.(check bool) "three: not allowed" false (allowed (t0 +. 40.));
+  Alcotest.(check bool) "a problem's budget apart: one" true (allowed ~cause:(RL.Problem K.Token_lost) (t0 +. 40.));
+  ignore (rec_ ~cause:(RL.Problem K.Token_lost) (t0 +. 40.));
+  Alcotest.(check bool) "a problem, once: no second" false (allowed ~cause:(RL.Problem K.Token_lost) (t0 +. 50.));
+  RL.told l ~sandbox:sb RL.Crashed;
+  (* The window over: allowed again; told handed on (the window ended
+     with its budget used up). *)
+  Alcotest.(check bool) "the window over: allowed" true (allowed (t0 +. hour +. 1.));
+  ignore (rec_ (t0 +. hour +. 1.));
+  Alcotest.(check bool) "told kept into the new window" true (told ());
+  (* Read back from the file: the same. *)
+  let l' = RL.create ~file:(Some file) ~log:quiet in
+  Alcotest.(check (option int)) "read back" (Some 1) (Option.map (fun (e : RL.entry) -> e.count) (RL.find l' ~sandbox:sb RL.Crashed));
+  (* One recreate in that window, then a quiet hour: recovered, told
+     cleared at the next crash. *)
+  ignore (rec_ (t0 +. (3. *. hour)));
+  Alcotest.(check bool) "recovered: told cleared" false (told ());
+  (* An older file: entries without count or last read as one recreate. *)
+  let old = Filename.concat dir "old.recreates" in
+  Out_channel.with_open_bin old (fun oc -> Printf.fprintf oc {|{"%s": {"crashed": {"at": %f, "told": true}}}|} sb (Unix.gettimeofday () -. 60.));
+  let lo = RL.create ~file:(Some old) ~log:quiet in
+  Alcotest.(check (option int)) "an older entry: one" (Some 1) (Option.map (fun (e : RL.entry) -> e.count) (RL.find lo ~sandbox:sb RL.Crashed))
+
 (* The plan and a live sandbox's problems (w22czbnj), purely: a kind
    only a recreate fixes is recreated (urgent ones at once, an unbounded
    log only when idle, urgent first); within the period, the sponsor is
@@ -814,7 +862,8 @@ let test_plan_problems () =
   let a = i "aaaaaaa1" and b = i "bbbbbbb2" and c = i "ccccccc3" in
   let with_ kinds r = { r with CP.problems = List.map (fun k -> { CP.pkey = k; pkind = K.of_string k; message = "" }) kinds } in
   let rules ?(allowed = fun _ _ -> true) ?(idle = fun _ -> true) ?(max = 2) ?(egress_ok = fun _ -> true) ?(egress_allowed = fun _ -> true) () =
-    { R.allowed; idle; max_per_pass = max; egress_ok; egress_allowed }
+    let allowed o (c : Coalesce_agent.Recreate_log.cause) = match c with Egress_not_accepted -> egress_allowed o | c -> allowed o c in
+    { R.allowed; idle; max_per_pass = max; egress_ok }
   in
   let ra = with_ [ "proxy-token-lost" ] (rec_ ~task:"aaaaaaa1" "sa") in
   let run_a = [ (R.work a, R.Running) ] in
@@ -823,7 +872,7 @@ let test_plan_problems () =
   Alcotest.check actions "without the rules: not acted on" [] (R.plan ~can_create:true ~tasks:run_a (classify [ ra ]));
   Alcotest.check actions "nothing can be created: not recreated" []
     (R.plan ~problems:(rules ()) ~can_create:false ~tasks:run_a (classify [ ra ]));
-  Alcotest.check actions "within the period: the sponsor told instead" [ R.Persists (R.work a, own ra, K.Token_lost) ]
+  Alcotest.check actions "within the period: the sponsor told instead" [ R.Persists (R.work a, own ra, Coalesce_agent.Recreate_log.Problem K.Token_lost) ]
     (R.plan ~problems:(rules ~allowed:(fun _ _ -> false) ()) ~can_create:true ~tasks:run_a (classify [ ra ]));
   let rl = with_ [ "log-unbounded" ] (rec_ ~task:"aaaaaaa1" "sa") in
   Alcotest.check actions "an unbounded log, busy: left" [] (R.plan ~problems:(rules ~idle:(fun _ -> false) ()) ~can_create:true ~tasks:run_a (classify [ rl ]));
@@ -903,6 +952,20 @@ let test_plan_problems () =
   let answer = { R.purpose = R.Answer; task = a } in
   Alcotest.check actions "an answer's sandbox: recreated" [ R.Recreate (answer, own ow, R.Egress_not_accepted) ]
     (R.plan ~problems:(rules ~egress_ok:opened ()) ~can_create:true ~tasks:[ (answer, R.Running) ] (classify [ ow ]));
+  (* Ended by itself (x8bmhnqy): within the crash budget, recreated; past
+     it, Persists (left down); without the rules, recreated as before; a
+     visit's the same. *)
+  let ex = rec_ ~state:"exited" ~task:"aaaaaaa1" "sa" in
+  let crash_spent = fun _ (c : Coalesce_agent.Recreate_log.cause) -> c <> Coalesce_agent.Recreate_log.Crashed in
+  Alcotest.check actions "ended, within budget: recreated" [ R.Recreate (R.work a, own ex, R.Stopped) ]
+    (R.plan ~problems:(rules ()) ~can_create:true ~tasks:run_a (classify [ ex ]));
+  Alcotest.check actions "ended, past its budget: left down" [ R.Persists (R.work a, own ex, Coalesce_agent.Recreate_log.Crashed) ]
+    (R.plan ~problems:(rules ~allowed:crash_spent ()) ~can_create:true ~tasks:run_a (classify [ ex ]));
+  Alcotest.check actions "without the rules: recreated" [ R.Recreate (R.work a, own ex, R.Stopped) ]
+    (R.plan ~can_create:true ~tasks:run_a (classify [ ex ]));
+  let exv = { (rec_ ~state:"exited" ~task:"aaaaaaa1" "sv") with CP.labels = (CP.label_review, "bob") :: (rec_ ~task:"aaaaaaa1" "sv").labels } in
+  Alcotest.check actions "a review's, past its budget: left down" [ R.Persists (review, own exv, Coalesce_agent.Recreate_log.Crashed) ]
+    (R.plan ~problems:(rules ~allowed:crash_spent ()) ~can_create:true ~tasks:[ (review, R.Running) ] (classify [ exv ]));
   (* The one classification, for the report too: each kind's handling. *)
   List.iter
     (fun (k, h) -> Alcotest.(check bool) ("handling " ^ k) true (K.handling (K.of_string k) = h))
@@ -1079,7 +1142,7 @@ let test_pass_steps () =
              [
                R.Create (R.work a); R.Recreate (R.work b, own ra, R.Stopped); R.Suspend (R.work c, own ra); R.Resume (R.work d, ra); R.Remove (own re); R.Remove (own no_task);
                (* Nothing done to its sandbox: not acted on (coalesce-4c). *)
-               R.Persists (R.work (i "fffffff6"), own ra, CP.Problem_kind.Token_lost);
+               R.Persists (R.work (i "fffffff6"), own ra, Coalesce_agent.Recreate_log.Problem CP.Problem_kind.Token_lost);
              ])));
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   let t = create admin ~owner:bob "mine" in
@@ -2128,6 +2191,53 @@ let test_egress_while_refused () =
     (match List.assoc_opt (key a) fake.sandboxes with
     | Some (spec, _) -> Yojson.Safe.Util.(member "egress" spec |> member "require") = `String "allowlist"
     | None -> false)
+
+(* A sandbox that ends by itself at every pass (x8bmhnqy), against the
+   fake control: recreated three times within the hour, then left down,
+   its field failed, said once on the task and to the sponsor, not again
+   over more passes nor after a restart (the log read back). *)
+let test_crash_budget () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module RL = Coalesce_agent.Recreate_log in
+  let file = RL.file_for ~state_file:(Filename.concat tmp "host-state.json") in
+  let recreates = ref (RL.create ~file:(Some file) ~log:quiet) in
+  let pass () =
+    S.run ~recreates:!recreates ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet)
+      ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config
+  in
+  let a = create admin ~owner:bob "a" in
+  let ka = "demo/" ^ Id.to_string a in
+  let ended () =
+    fake.sandboxes <-
+      List.map
+        (fun (k, (sp, f)) ->
+          if k <> ka then (k, (sp, f))
+          else (k, (sp, List.filter (fun (n, _) -> n <> "state" && n <> "exitStatus") f @ [ ("state", `String "exited"); ("exitStatus", `Int 139) ])))
+        fake.sandboxes
+  in
+  let deletes () = List.length (List.filter (( = ) ("DELETE abscind-demo-" ^ Id.to_string a ^ " keep")) fake.calls) in
+  let on_log sub = List.length (List.filter (fun (e : Entry.t) -> contains e.body sub) (ok (C.entries admin "demo" Entry.Project))) in
+  pass ();
+  for _ = 1 to 3 do
+    ended ();
+    pass ()
+  done;
+  Alcotest.(check int) "recreated three times" 3 (deletes ());
+  Alcotest.(check int) "each said, counted" 1 (List.length (entries_with admin a ~sub:"(3 of 3 within the hour)"));
+  Alcotest.(check bool) "said as ended by itself, with its status" true (entries_with admin a ~sub:"**Sandbox ended by itself** (exited, exit status 139" <> []);
+  ended ();
+  pass ();
+  pass ();
+  Alcotest.(check int) "then left down" 3 (deletes ());
+  Alcotest.(check (option string)) "its field failed" (Some "failed") (field admin a);
+  Alcotest.(check int) "said once on the task" 1 (List.length (entries_with admin a ~sub:"**Sandbox left down**"));
+  Alcotest.(check int) "and once to the sponsor" 1 (on_log "**Sandbox left down**");
+  recreates := RL.create ~file:(Some file) ~log:quiet;
+  pass ();
+  Alcotest.(check int) "after a restart: still down" 3 (deletes ());
+  Alcotest.(check int) "not said again" 1 (List.length (entries_with admin a ~sub:"**Sandbox left down**"))
 
 (* A sandbox's problem only a recreate fixes (w22czbnj), against the fake
    control: recreated on its volumes, said on the task, not to the
@@ -7857,7 +7967,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "a local host's command" `Quick test_local_command;

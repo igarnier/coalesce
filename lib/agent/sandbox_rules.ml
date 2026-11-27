@@ -92,7 +92,7 @@ type refused = Again | Nothing_created
 type action =
   | Create of slot
   | Recreate of slot * Owned.t * why
-  | Persists of slot * Owned.t * Problem_kind.recreatable
+  | Persists of slot * Owned.t * Recreate_log.cause
   | Refuse_egress of slot * Owned.t * refused
   | Suspend of slot * Owned.t
   | Resume of slot * record  (** suspended on purpose, wanted again (ours or adoptable) *)
@@ -107,7 +107,9 @@ let pp_action ppf = function
   | Refuse_egress (t, o, why) ->
       Format.fprintf ppf "delete %a (egress %s not accepted, %s)" pp_slot t (Egress.to_string (Owned.record o).egress)
         (match why with Again -> "again" | Nothing_created -> "nothing can be created")
-  | Persists (t, _, k) -> Format.fprintf ppf "tell %a's sponsor: %s again after a recreate" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
+  | Persists (t, _, Recreate_log.Problem k) -> Format.fprintf ppf "tell %a's sponsor: %s again after a recreate" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
+  | Persists (t, _, Recreate_log.Crashed) -> Format.fprintf ppf "leave %a down: ended by itself past its budget" pp_slot t
+  | Persists (t, _, Recreate_log.Egress_not_accepted) -> Format.fprintf ppf "tell %a's sponsor: its egress again" pp_slot t
   | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" pp_slot t (Owned.record o).id
   | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" pp_slot t r.id
   | Remove o ->
@@ -138,11 +140,10 @@ let condition r =
     (the desired state by task; missing tasks are [Absent]). Nothing is
     created unless [can_create]. A sandbox being deleted is left alone. *)
 type problems = {
-  allowed : Owned.t -> Problem_kind.recreatable -> bool;
+  allowed : Owned.t -> Recreate_log.cause -> bool;
   idle : slot -> bool;
   max_per_pass : int;
   egress_ok : record -> bool;
-  egress_allowed : Owned.t -> bool;
 }
 
 (* The record's problem only a recreate fixes, urgent ones first. *)
@@ -163,7 +164,7 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
     | Some p -> (
         match recreatable (Owned.record o) with
         | None -> None
-        | Some k when not (p.allowed o k) -> Some (Persists (t, o, k))
+        | Some k when not (p.allowed o (Recreate_log.Problem k)) -> Some (Persists (t, o, Recreate_log.Problem k))
         (* A candidate: kept below only if chosen. *)
         | Some k when (Problem_kind.urgent k || p.idle t) && can_create -> Some (Recreate (t, o, Problem k))
         | Some _ -> None)
@@ -175,7 +176,7 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
     match problems with
     | Some p when not (p.egress_ok (Owned.record o)) ->
         if not can_create then Some (Refuse_egress (t, o, Nothing_created))
-        else if p.egress_allowed o then Some (Recreate (t, o, Egress_not_accepted))
+        else if p.allowed o Recreate_log.Egress_not_accepted then Some (Recreate (t, o, Egress_not_accepted))
         else Some (Refuse_egress (t, o, Again))
     | _ -> None
   in
@@ -219,7 +220,13 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
                          once. *)
                       match egress_refused t o with Some a -> Some a | None -> live_problem t o)
                   (* Stopped by itself: a crash. *)
-                  | Running, None, `Stopped -> if can_create then Some (Recreate (t, o, Stopped)) else None
+                  (* Ended by itself (x8bmhnqy): within its budget,
+                     recreated; past it, left down until its window ends.
+                     Without the rules (no recreate log), as before. *)
+                  | Running, None, `Stopped -> (
+                      match problems with
+                      | Some p when not (p.allowed o Recreate_log.Crashed) -> Some (Persists (t, o, Recreate_log.Crashed))
+                      | _ -> if can_create then Some (Recreate (t, o, Stopped)) else None)
                   | Suspended, None, (`Live | `Stopped) -> Some (Suspend (t, o))))))
       records
   in

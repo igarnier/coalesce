@@ -1,18 +1,27 @@
 module K = Control_plane.Problem_kind
 
-type entry = { at : float; told : bool }
+type entry = { at : float; count : int; last : float; told : bool }
 
 (* By sandbox, then kind (their names): two parts, never joined, so no
    character of a sandbox's key or id is reserved. *)
 type t = { file : string option; tbl : (string * string, entry) Hashtbl.t; log : string -> unit }
 
-type cause = Problem of K.recreatable | Egress_not_accepted
+type cause = Problem of K.recreatable | Egress_not_accepted | Crashed
 
 (* The names in the file: a problem's kind, or "egress-not-accepted"
    (d1pma4vc), which no problem kind is: abscind's are egress-refused,
    egress-refused-more and egress-policy-*; one named so would share its
    entry. *)
-let kind = function Problem k -> K.to_string (K.of_recreatable k) | Egress_not_accepted -> "egress-not-accepted"
+let kind = function
+  | Problem k -> K.to_string (K.of_recreatable k)
+  | Egress_not_accepted -> "egress-not-accepted"
+  | Crashed -> "crashed"
+
+(* One rule for every cause (x8bmhnqy): a budget of recreates within a
+   period, in one place. A crash may be once in a while (an agent dying
+   mid-turn): three within the hour is one that dies as it starts. *)
+let period = 3600.
+let budget = function Problem _ | Egress_not_accepted -> 1 | Crashed -> 3
 let day = 86400.
 
 (* The file: {"<sandbox>": {"<kind>": {"at": seconds, "told": bool}}}.
@@ -24,8 +33,14 @@ let load ~log file =
   let now = Unix.gettimeofday () in
   let entry = function
     | `Assoc f -> (
-        let at = match List.assoc_opt "at" f with Some (`Float x) -> Some x | Some (`Int n) -> Some (float n) | _ -> None in
-        match at with Some at -> Some { at; told = List.assoc_opt "told" f = Some (`Bool true) } | None -> None)
+        let num k = match List.assoc_opt k f with Some (`Float x) -> Some x | Some (`Int n) -> Some (float n) | _ -> None in
+        match num "at" with
+        | Some at ->
+            (* A file from before x8bmhnqy: one recreate, at [at]. *)
+            let count = match List.assoc_opt "count" f with Some (`Int n) when n >= 1 -> n | _ -> 1 in
+            let last = Option.value (num "last") ~default:at in
+            Some { at; count; last; told = List.assoc_opt "told" f = Some (`Bool true) }
+        | None -> None)
     | _ -> None
   in
   let bad why = log (Printf.sprintf "the recreates' file %s: %s; read as empty (a sandbox recreated within the hour may be recreated again)" file why) in
@@ -39,7 +54,9 @@ let load ~log file =
                  List.iter
                    (fun (k, v) ->
                      match entry v with
-                     | Some e when now -. e.at < day -> Hashtbl.replace tbl (sandbox, k) e
+                     (* Kept while recreated within the day: a sandbox
+                        recreated at least daily stays told. *)
+                     | Some e when now -. e.last < day -> Hashtbl.replace tbl (sandbox, k) e
                      | Some _ -> ()
                      | None -> bad (Printf.sprintf "an entry of %s is not {at, told}" sandbox))
                    kinds
@@ -60,7 +77,8 @@ let save t =
       Hashtbl.iter
         (fun (s, k) e ->
           let prev = Option.value (Hashtbl.find_opt by_sandbox s) ~default:[] in
-          Hashtbl.replace by_sandbox s ((k, `Assoc [ ("at", `Float e.at); ("told", `Bool e.told) ]) :: prev))
+          Hashtbl.replace by_sandbox s
+            ((k, `Assoc [ ("at", `Float e.at); ("count", `Int e.count); ("last", `Float e.last); ("told", `Bool e.told) ]) :: prev))
         t.tbl;
       let json = `Assoc (Hashtbl.fold (fun s kinds acc -> (s, `Assoc kinds) :: acc) by_sandbox []) in
       let tmp = file ^ ".tmp" in
@@ -72,15 +90,39 @@ let save t =
 
 let find t ~sandbox k = Hashtbl.find_opt t.tbl (sandbox, kind k)
 
-let recreated t ~sandbox k ~at =
-  Hashtbl.replace t.tbl (sandbox, kind k) { at; told = false };
-  save t
+let allowed t ~sandbox k ~now =
+  match find t ~sandbox k with
+  | None -> true
+  | Some e -> now -. e.at >= period || e.count < budget k
 
-let forget t ~sandbox k =
-  if Hashtbl.mem t.tbl (sandbox, kind k) then begin
-    Hashtbl.remove t.tbl (sandbox, kind k);
-    save t
-  end
+type recorded = { r_sandbox : string; r_cause : cause }
+
+let recreated t ~sandbox k ~at =
+  let e =
+    match find t ~sandbox k with
+    (* Within the window: one more. *)
+    | Some e when at -. e.at < period -> { e with count = e.count + 1; last = at }
+    (* A new window: told kept, unless the sandbox recovered: the window
+       just ended did not use up its budget (it was never left down in
+       it: being left down is not running, coalesce-52) and a whole period
+       went by since its last recreate. A window that ended exhausted
+       hands its told on. *)
+    | Some e -> { at; count = 1; last = at; told = e.told && not (e.count < budget k && at -. e.last >= period) }
+    | None -> { at; count = 1; last = at; told = false }
+  in
+  Hashtbl.replace t.tbl (sandbox, kind k) e;
+  save t;
+  { r_sandbox = sandbox; r_cause = k }
+
+let forget t { r_sandbox = sandbox; r_cause = k } =
+  match find t ~sandbox k with
+  | Some e when e.count > 1 ->
+      Hashtbl.replace t.tbl (sandbox, kind k) { e with count = e.count - 1 };
+      save t
+  | Some _ ->
+      Hashtbl.remove t.tbl (sandbox, kind k);
+      save t
+  | None -> ()
 
 let told t ~sandbox k =
   match Hashtbl.find_opt t.tbl (sandbox, kind k) with
