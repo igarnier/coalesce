@@ -287,6 +287,51 @@ let contains ~sub s =
   let rec go i = i + n <= m && (String.sub s i n = sub || go (i + 1)) in
   go 0
 
+(* jarb2423: a leave goes through the same post-rules as an operation,
+   and its events come from the same diff: a task that settles to done
+   when a reviewer leaves has its question closed, and the asker is told
+   (closed). Its asker being the leaver: what is told, said below. *)
+let test_leave_closes () =
+  with_store @@ fun store ->
+  let carol = h "carol" in
+  let review l name = apply store (Op.Edit { task = id name; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list l) } }) in
+  let closed_to (r : Store.revision option) =
+    match r with
+    | None -> []
+    | Some r ->
+        List.concat_map
+          (fun (e : Event.t) -> match e.kind with Event.Closed _ -> Handle.Set.elements e.recipients | _ -> [])
+          r.events
+  in
+  (* a: ilias's, reviewed by bob and carol; carol approves; a question
+     by ilias waits on carol; bob leaves: done, closed, ilias told. *)
+  let _ = create store "aaaaaaaa" "A" in
+  let _ = review [ bob; carol ] "aaaaaaaa" in
+  let _ = apply store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
+  let _ = apply ~actor:carol store (Op.Review { task = id "aaaaaaaa"; approve = true }) in
+  let _ = ok (Store.post store ~actor:ilias ~now (Entry.Task (id "aaaaaaaa")) Question "@carol which colour?") in
+  (* Done by another than the asker (an admin's removal): an actor's own
+     doing is not told to it. *)
+  let admin = h "root" in
+  let _, r = ok (Store.leave store ~ctx:(ctx ~actor:admin ()) bob) in
+  let a = State.get (Store.snapshot store).state (id "aaaaaaaa") in
+  Alcotest.(check bool) "done" true (Task.status a = Task.Done);
+  Alcotest.(check bool) "its question closed" true (a.waiting = None);
+  Alcotest.(check (list string)) "its asker told" [ "ilias" ] (List.map Handle.to_string (closed_to r));
+  (* b: the leaver is the asker (bob asked carol; carol approved, bob the
+     reviewer still pending): closed all the same; told, as the code does,
+     to its asker, the one who left. *)
+  let _ = create store "bbbbbbbb" "B" in
+  let _ = review [ bob; carol ] "bbbbbbbb" in
+  let _ = apply store (Op.Complete { task = id "bbbbbbbb"; force = false; reason = None }) in
+  let _ = apply ~actor:carol store (Op.Review { task = id "bbbbbbbb"; approve = true }) in
+  let _ = ok (Store.post store ~actor:bob ~now (Entry.Task (id "bbbbbbbb")) Question "@carol ready?") in
+  let _, r = ok (Store.leave store ~ctx:(ctx ~actor:admin ()) bob) in
+  let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
+  Alcotest.(check bool) "b done" true (Task.status b = Task.Done);
+  Alcotest.(check bool) "b's question closed" true (b.waiting = None);
+  Alcotest.(check (list string)) "told: the asker who left" [ "bob" ] (List.map Handle.to_string (closed_to r))
+
 (* A revision's reason (ba0yx3ht), the property: for every reason the
    operations accept, the timeline shows that reason, its surrounding
    whitespace trimmed; through Store.apply and Git.log_path. *)
@@ -950,6 +995,7 @@ let () =
           Alcotest.test_case "hook installation" `Quick test_hook_install;
           Alcotest.test_case "concurrent writers" `Quick test_concurrent_writers;
           Alcotest.test_case "concurrent claims" `Quick test_concurrent_claims;
+          Alcotest.test_case "a leave closes an ended task's question" `Quick test_leave_closes;
           Alcotest.test_case "a revision's reason, as given" `Quick test_revision_reasons;
           Alcotest.test_case "the log's records, whatever their bytes" `Quick test_log_path_parse ] );
     ]

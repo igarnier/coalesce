@@ -449,6 +449,32 @@ let test_leave () =
   (match leave st bob with
   | Ok (st', _) -> check_status st' "v" Done
   | Error _ -> Alcotest.fail "a reviewer's leaving refused");
+  (* jarb2423: the same, with a question open on the task (asked by
+     ilias of agent-1): the task ends, so the question is closed, as after
+     any operation, and said. *)
+  let st = build [ create ~owner:agent "w"; reviewers "w" [ ilias; bob ] ] in
+  let st = apply ~actor:agent st (complete "w") in
+  let st = apply ~actor:ilias st (Op.Review { task = id "w"; approve = true }) in
+  let w = State.get st (id "w") in
+  let st = State.add st { w with waiting = Some { Task.on = Handle.Set.singleton agent; by = ilias; since = now; entry = test_key 1; turn = Task.On; choices = [] } } in
+  (match leave st bob with
+  | Ok (st', changed) ->
+      check_status st' "w" Done;
+      Alcotest.(check bool) "its question closed" true ((State.get st' (id "w")).waiting = None);
+      Alcotest.(check bool) "said" true (List.mem "its question closed: the task ended" (notes_of changed "w"))
+  | Error _ -> Alcotest.fail "leaving refused");
+  (* A leave that no post-rule touches: as before (the export half of the
+     rules never applies to a leave today: it only settles tasks into
+     done, never out of it). *)
+  let st = build [ create "x"; create "y" ] in
+  let y = State.get st (id "y") in
+  let st = State.add st { y with watchers = Handle.Set.singleton bob } in
+  (match leave st bob with
+  | Ok (st', changed) ->
+      Alcotest.(check (list string)) "only its own change" [ "no longer a watcher" ] (notes_of changed "y");
+      Alcotest.(check int) "one task changed" 1 (List.length changed);
+      Alcotest.(check bool) "x untouched" true (Task.equal (State.get st (id "x")) (State.get st' (id "x")))
+  | Error _ -> Alcotest.fail "leaving refused");
   (* A question waiting only on the leaver: back to its asker. *)
   let st = build [ create "q" ] in
   let q = State.get st (id "q") in

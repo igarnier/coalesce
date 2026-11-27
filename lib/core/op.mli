@@ -135,7 +135,11 @@ type change = { upserted : Id.Set.t; deleted : Id.Set.t }
 
 val is_noop : change -> bool
 
-(** The new state and what changed; a no-op leaves the state as it was. *)
+(** The new state and what changed; a no-op leaves the state as it was.
+    Every state [apply] and {!leave} hand back has been through the same
+    post-rules, then checked (jarb2423): no task leaves done with its
+    export state, no task ends with an open question. Nothing else here
+    returns a state. *)
 val apply : ctx -> State.t -> t -> (State.t * change, error) result
 
 (** {1 Leaving (SPEC §1.3)} *)

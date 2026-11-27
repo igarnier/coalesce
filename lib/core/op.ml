@@ -704,16 +704,22 @@ let ending_closes_its_question before tx =
 
 let keep before tx = List.fold_left (fun tx property -> property before tx) tx [ leaving_done; ending_closes_its_question ]
 
+(* The one exit of every state the core hands back (jarb2423): the
+   post-rules ([keep]: no task leaves done with its export state, no task
+   ends with an open question), then the check. [apply] and [leave] go
+   through it; nothing else here returns a state. *)
+let finish before tx ~check =
+  let tx = if is_noop tx.change then tx else keep before tx in
+  if is_noop tx.change then Ok { st = before; change = no_change }
+  else match check tx.st with [] -> Ok tx | vs -> Error vs
+
 let apply ctx st op =
   let* tx = run ctx st op in
-  let tx = if is_noop tx.change then tx else keep st tx in
-  if is_noop tx.change then Ok (st, no_change)
-  else
-    match (* [cycles:false] skips the constraint-graph check (I4), only needed
-       when parent or dependency edges, or the set of leaves, changed. *)
-    Invariants.violations ~cycles:(may_create_cycle op) tx.st with
-    | [] -> Ok (tx.st, tx.change)
-    | vs -> Error (Invariant vs)
+  (* [cycles:false] skips the constraint-graph check (I4), only needed when
+     parent or dependency edges, or the set of leaves, changed. *)
+  match finish st tx ~check:(Invariants.violations ~cycles:(may_create_cycle op)) with
+  | Ok tx -> Ok (tx.st, tx.change)
+  | Error vs -> Error (Invariant vs)
 
 (** [h] leaves the project, or may no longer work on it (SPEC §1.3: removed,
     made a viewer, disabled): the tasks that change, each with what changed
@@ -784,7 +790,32 @@ let leave ctx st ?reassign_to ~keep_tasks h =
               if Task.equal x x' && !said = [] then None else Some (x', List.rev !said))
             (List.map snd (Id.Map.bindings (State.tasks st)))
         in
-        let state = List.fold_left (fun st (x, _) -> State.add st x) st changed in
-        match Validate.violations state with
-        | [] -> Ok (state, changed)
-        | vs -> Error (`Invalid vs)
+        (* Through the one exit (jarb2423): [keep]'s rules may change more
+           tasks (an ended task's question closed; the export state of one
+           no longer done dropped, which a leave never does today: it only
+           settles tasks into done); each of those said too. *)
+        let tx = List.fold_left (fun tx (x, _) -> put tx x) { st; change = no_change } changed in
+        match finish st tx ~check:Validate.violations with
+        | Error vs -> Error (`Invalid vs)
+        | Ok tx ->
+        let said_of id = match List.find_opt (fun ((x : Task.t), _) -> Id.equal x.id id) changed with Some (_, s) -> s | None -> [] in
+        (* What keep changed, against leave's own version of the task (or
+           the task as it was, if leave did not change it): an owner change's
+           dropped fields are leave's, said by it. *)
+        let by_keep id =
+          let base =
+            match List.find_opt (fun ((x : Task.t), _) -> Id.equal x.id id) changed with
+            | Some (x, _) -> Some x
+            | None -> State.find st id
+          in
+          let after = State.get tx.st id in
+          match base with
+          | None -> []
+          | Some b ->
+              (if b.waiting <> None && after.waiting = None then [ "its question closed: the task ended" ] else [])
+              @
+              if Task.Host.has_export_state b.fields && not (Task.Host.has_export_state after.fields) then
+                [ "its export state dropped: no longer done" ]
+              else []
+        in
+        Ok (tx.st, List.map (fun id -> (State.get tx.st id, said_of id @ by_keep id)) (Id.Set.elements tx.change.upserted))

@@ -128,6 +128,11 @@ Principals belong to the server, not to a project. A principal has:
     goes back to its owner.
   - A question waiting only on H turns back to its asker, who asks someone
     else or closes it. One that also waits on others no longer waits on H.
+  - Then the rules every operation goes through (jarb2423): a task that
+    ends (done by the settling above) has its open question closed, its
+    asker told (`closed`), said in the task's note; the export state of a
+    task no longer done is dropped (a leave never takes a task out of
+    done today: it only settles tasks into done).
 
   H also leaves the project's `reviewers` setting, and its notifications of
   the project are dropped. An agent whose sponsor cannot answer in a
