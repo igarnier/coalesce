@@ -75,6 +75,7 @@ type action =
   | Stop_after of int * int
   | Stop_in_export of int * int  (** principal, the j-th step inside an export (F1 in X3, X5) *)
   | During_pass of int * int * action list
+  | During_collection of int * action list  (** principal; acts right after a collection's first read (R3) *)
   | Fail_next of int * call * outcome
   | Lose_mirror
   | Wipe  (** the switch (C1): every value and mark emptied *)
@@ -107,6 +108,7 @@ let rec show_action = function
   | Stop_after (p, k) -> Printf.sprintf "Stop_after (%d, %d)" p k
   | Stop_in_export (p, j) -> Printf.sprintf "Stop_in_export (%d, %d)" p j
   | During_pass (p, k, l) -> Printf.sprintf "During_pass (%d, %d, [ %s ])" p k (String.concat "; " (List.map show_action l))
+  | During_collection (p, l) -> Printf.sprintf "During_collection (%d, [ %s ])" p (String.concat "; " (List.map show_action l))
   | Fail_next (p, c, o) -> Printf.sprintf "Fail_next (%d, %s, %s)" p (call_s c) (outcome_s o)
   | Lose_mirror -> "Lose_mirror"
   | Wipe -> "Wipe"
@@ -138,6 +140,7 @@ module World (U : Under_test) = struct
     mutable stop : (int * int) list;  (** principal, steps *)
     mutable stop_export : (int * int) list;  (** principal, steps inside exports *)
     mutable during : (int * int * action list) list;
+    mutable during_collection : (int * action list) list;  (** armed until a pass of its host reads a slot to collect *)
     mutable fails : (int * call * outcome) list;
     order : order;
     (* Counts, for the generator's minimums. *)
@@ -409,6 +412,13 @@ module World (U : Under_test) = struct
             end
           in
           let so = read () in
+          (* What falls between the judgement and the collection (R3). *)
+          (if Id.Map.mem r w.volumes && U.collectable so then
+             match List.assoc_opt p w.during_collection with
+             | Some l ->
+                 w.during_collection <- List.remove_assoc p w.during_collection;
+                 List.iter act l
+             | None -> ());
           let mark_turn = match so.root.task.hosted.slot with Some sl -> sl.turn | None -> 0 in
           let collected =
             match records so with
@@ -517,8 +527,11 @@ module World (U : Under_test) = struct
     | Stop_after (pi, k) -> w.stop <- (principal w pi, k) :: List.remove_assoc (principal w pi) w.stop
     | Stop_in_export (pi, j) -> w.stop_export <- (principal w pi, j) :: List.remove_assoc (principal w pi) w.stop_export
     | During_pass (pi, k, l) ->
-        let l = List.filter (function During_pass _ | Pass _ -> false | _ -> true) l in
+        let l = List.filter (function During_pass _ | During_collection _ | Pass _ -> false | _ -> true) l in
         w.during <- (principal w pi, k, l) :: w.during
+    | During_collection (pi, l) ->
+        let l = List.filter (function During_pass _ | During_collection _ | Pass _ -> false | _ -> true) l in
+        w.during_collection <- (principal w pi, l) :: List.remove_assoc (principal w pi) w.during_collection
     | Fail_next (pi, c, o) -> w.fails <- (principal w pi, c, o) :: w.fails
     | Lose_mirror -> w.mirror <- Id.Map.empty
     | Wipe -> w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
@@ -540,7 +553,7 @@ module World (U : Under_test) = struct
       {
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
         turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
-        clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; fails = [];
+        clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0;
       }
     in
@@ -594,6 +607,7 @@ module World (U : Under_test) = struct
     w.turn <- Id.Set.empty;
     w.stop <- [];
     w.stop_export <- [];
+    w.during_collection <- [];
     w.during <- [];
     w.fails <- [];
     for _ = 1 to rounds do
@@ -634,13 +648,23 @@ module World (U : Under_test) = struct
              new owner's host compares it. A P1 failure on a reassigned
              member would be U6's to name. *)
           (* A task in review is recorded for its round, else its review
-             is held for ever (S3). *)
+             is held for ever (S3); unless the forge lost or moved its
+             head by a person's act and F-3 or F-4 said it: then the work
+             is nowhere the host can reach (no volume has it, or another
+             head is at the forge), and the review waits on a person
+             (model 1.4's F-4). *)
+          let outcome_said =
+            match (v.task.hosted.work, forge_head w id) with
+            | At_forge { head; _ }, None -> Hosted.Told.mem (Forge_outcome head) v.task.hosted.told
+            | At_forge { head; _ }, Some h when h <> head -> Hosted.Told.mem (Forge_outcome h) v.task.hosted.told
+            | _ -> false
+          in
           let ok =
             ok
             &&
             match (v.effective_status, v.task.hosted.work) with
-            | Eff.In_review, At_forge { round = Some r; _ } -> (r :> int) = v.task.round
-            | Eff.In_review, At_forge { round = None; _ } -> false
+            | Eff.In_review, At_forge { round = Some r; _ } -> (r :> int) = v.task.round || outcome_said
+            | Eff.In_review, At_forge { round = None; _ } -> outcome_said
             | _ -> true
           in
           if not ok then

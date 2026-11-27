@@ -9,7 +9,8 @@
    g028244k is decided.
 
    COALESCE_DEEP=n (the alias @model-deep, by hand) draws n runs from a
-   random base seed, printed, instead of the suite's fixed 300.
+   random base, instead of the suite's fixed seeds. A failure prints its
+   seed; COALESCE_SEED=that seed replays it first.
 
    Hedgehog gives the generators and their integrated shrinking. The
    runner is ours, a few lines over [Gen.t]: Hedgehog seeds from the
@@ -75,7 +76,13 @@ let action : action Gen.t =
       (3, Gen.map (fun ((p, k), l) -> During_pass (p, k, l))
             (Gen.pair (Gen.pair pidx (Gen.int (Range.constant 1 8)))
                (Gen.list (Range.constant 1 3)
-                  (Gen.frequency [ (3, map2' (fun r p -> Turn_start (r, p)) idx pidx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, plain_action) ])))) ]
+                  (Gen.frequency [ (3, map2' (fun r p -> Turn_start (r, p)) idx pidx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, plain_action) ]))));
+      (* What falls between a collection's judgement and the collection
+         (R3): a turn and its commits, mostly. *)
+      (2, Gen.map (fun (p, l) -> During_collection (p, l))
+            (Gen.pair pidx
+               (Gen.list (Range.constant 1 3)
+                  (Gen.frequency [ (3, map2' (fun r p -> Turn_start (r, p)) idx pidx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, plain_action) ])))) ]
 
 (* The topology: 1 to 3 roots, each an owner and 0 to 3 members' owners;
    sometimes a member pinned to a root it is not under. *)
@@ -99,21 +106,26 @@ let size = 100
 (* The suite's fixed seeds, or a deep run's random base. *)
 let deep = match Sys.getenv_opt "COALESCE_DEEP" with Some n -> int_of_string_opt n | None -> None
 
+(* Seeds base + 1 to base + count; a failure names its seed, which
+   COALESCE_SEED replays first. *)
 let base =
-  match deep with
-  | None -> 0
-  | Some n ->
-      Random.self_init ();
-      let b = Random.bits () in
-      Printf.printf "deep run: %d runs from base seed %d (a failure's seed is base + i)\n%!" n b;
-      b
+  match Option.bind (Sys.getenv_opt "COALESCE_SEED") int_of_string_opt with
+  | Some s -> s - 1
+  | None -> (
+      match deep with
+      | None -> 0
+      | Some n ->
+          Random.self_init ();
+          let b = Random.bits () in
+          Printf.printf "deep run: %d runs from seed %d (COALESCE_SEED=%d replays it)\n%!" n (b + 1) (b + 1);
+          b)
 
-let search ?(count = Option.value deep ~default:300) gen fails =
+let search ?(count = Option.value deep ~default:3000) gen fails =
   let rec go i =
     if i > count then None
     else
       match gen size (Seed.from (Int64.of_int (base + i))) with
-      | Some tree when fails (Tree.value tree) -> Some (i, smallest fails tree)
+      | Some tree when fails (Tree.value tree) -> Some (base + i, smallest fails tree)
       | _ -> go (i + 1)
   in
   go 1
@@ -160,7 +172,7 @@ module Real_run = Run (Real)
 let test_properties () =
   match search case (fun c -> (Real_run.run c).broke <> None) with
   | None -> ()
-  | Some (seed, c) -> Alcotest.failf "seed %d: %s\n  %s" seed (Option.get (Real_run.run c).broke) (show_case c)
+  | Some (seed, c) -> Alcotest.failf "seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
 
 (* The counts: S1 is not passed by never collecting. *)
 let test_counts () =
@@ -252,9 +264,9 @@ let must_fail name ?order (module U : Under_test) () =
     (match (R.run ?order c).broke with Some m -> String.starts_with ~prefix:"S1" m | None -> false)
     && (Real_run.run c).broke = None
   in
-  match search ~count:10000 case s1 with
+  match search ~count:(max 10000 (Option.value deep ~default:0)) case s1 with
   | Some _ -> ()
-  | None -> Alcotest.failf "the variant %S passed 10000 runs: the generator is too weak for it" name
+  | None -> Alcotest.failf "the variant %S passed its runs (10000, or a deep run's): the generator is too weak for it" name
 
 let () =
   Alcotest.run "coalesce.runs"

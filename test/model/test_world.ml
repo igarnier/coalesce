@@ -286,6 +286,21 @@ let test_resubmitted_unchanged () =
   settles "P1: round 2" w ~rounds:4;
   Alcotest.(check (pair int bool)) "round 2, the same head" (2, true) (round_of w 0, head_of_work w 0 = first)
 
+(* coalesce-52's deep run (base 204824006, seed 3718): pushed, done, the
+   volume rightly collected; reopened; a person deletes the forge's
+   branch; submitted for review. The work is nowhere, by a person's act:
+   F-4 says it once, and the round waits on a person (P1 accepts it,
+   model 1.4's F-4). *)
+let test_forge_gone_in_review () =
+  let w = W.make [ (0, []) ] in
+  no_break "the deep run" w
+    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Pass 0; Complete 0; Pass 0; Reopen 0; Forge_delete 0; Ask_review 0; Complete 0 ];
+  settles "P1: the round waits on a person" w ~rounds:4;
+  let t = State.get w.W.state (W.task w 0) in
+  Alcotest.(check bool) "F-4 said once" true
+    (match t.hosted.work with At_forge { head; _ } -> Hosted.Told.mem (Forge_outcome head) t.hosted.told | _ -> false);
+  Alcotest.(check bool) "the round not recorded" true (round_of w 0 <> t.round)
+
 (* A cancelled member whose tip moved: unknown (core's edge allows it on a
    task without export work), the mark written: not compared for ever. *)
 let test_cancelled_moved () =
@@ -321,5 +336,6 @@ let () =
         [ Alcotest.test_case "reopened, compared while open, completed" `Quick test_reopen_compared;
           Alcotest.test_case "a cancelled member, its tip moved" `Quick test_cancelled_moved;
           Alcotest.test_case "sent back, a turn commits, submitted again" `Quick test_sent_back;
-          Alcotest.test_case "sent back, submitted again unchanged" `Quick test_resubmitted_unchanged ] );
+          Alcotest.test_case "sent back, submitted again unchanged" `Quick test_resubmitted_unchanged;
+          Alcotest.test_case "in review, its pushed head gone from the forge" `Quick test_forge_gone_in_review ] );
     ]
