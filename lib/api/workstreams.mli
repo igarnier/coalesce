@@ -44,7 +44,9 @@ val members : t -> Id.t -> V1.Task_view.t list
 
 (** Whether some done task of [me]'s whose root is [r] has no
     [host.export]: work to export from [r]'s sandbox, kept for it
-    (0s9a39pm). *)
+    (0s9a39pm). Not one whose push waits from the host's mirror
+    ([host.export_pending] at stage [Mirror], t56b6ag3): its work is out
+    of the sandbox, whose volume stays. *)
 val holds : t -> Id.t -> bool
 
 (** [me]'s tasks whose pin is no task's id: (task, its text). Read as no

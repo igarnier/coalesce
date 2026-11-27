@@ -225,6 +225,7 @@ module Host = struct
   let sandbox_problems = "host.sandbox.problems"
   let workspace = "host.workspace"  (** the root whose sandbox holds the task's work (twfe5hap) *)
   let earlier_work = "host.earlier_work"  (** the earlier work's head its agent was told of (76bc52rg) *)
+  let export_pending = "host.export_pending"  (** a push not done yet, tried again (t56b6ag3) *)
 
   (** The names before the prefix (renamed once in the live stores at the
       upgrade, 2026-11-23): only the agent's edit tool still refuses them,
@@ -255,7 +256,50 @@ module Host = struct
   (* What says the task's work was pushed, and what became of its pull
      request: true of the work as it was when done, so not after it leaves
      done (22he4gt9). *)
-  let export_state = [ export; export_round; pr; pr_outcome ]
+  let export_state = [ export; export_round; export_pending; pr; pr_outcome ]
+
+  (* "since=<time> stage=sandbox" or "since=<time> stage=mirror
+     head=<sha> [round=<n>]", then " told" once said: one line a person
+     can read on the board, parsed strictly. *)
+  module Export_pending = struct
+    type stage = Sandbox | Mirror of { head : string; round : int option }
+    type t = { since : Timestamp.t; stage : stage; told : bool }
+
+    let is_hex s = s <> "" && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
+
+    let to_string t =
+      String.concat " "
+        (("since=" ^ Timestamp.to_string t.since)
+         ::
+         (match t.stage with
+         | Sandbox -> [ "stage=sandbox" ]
+         | Mirror { head; round } ->
+             [ "stage=mirror"; "head=" ^ head ] @ match round with Some n -> [ "round=" ^ string_of_int n ] | None -> [])
+        @ if t.told then [ "told" ] else [])
+
+    let of_string s =
+      let value prefix w = if String.starts_with ~prefix w then Some (String.sub w (String.length prefix) (String.length w - String.length prefix)) else None in
+      let words = String.split_on_char ' ' s in
+      let told, words =
+        match List.rev words with "told" :: rest -> (true, List.rev rest) | _ -> (false, words)
+      in
+      let since w = Option.bind (value "since=" w) (fun t -> Result.to_option (Timestamp.of_string t)) in
+      let head w = Option.bind (value "head=" w) (fun h -> if String.length h >= 12 && is_hex h then Some h else None) in
+      let round w =
+        Option.bind (value "round=" w) (fun r -> match int_of_string_opt r with Some n when n >= 0 && string_of_int n = r -> Some n | _ -> None)
+      in
+      match words with
+      | [ s; "stage=sandbox" ] -> Option.map (fun since -> { since; stage = Sandbox; told }) (since s)
+      | [ s; "stage=mirror"; h ] -> (
+          match (since s, head h) with Some since, Some head -> Some { since; stage = Mirror { head; round = None }; told } | _ -> None)
+      | [ s; "stage=mirror"; h; r ] -> (
+          match (since s, head h, round r) with
+          | Some since, Some head, Some n -> Some { since; stage = Mirror { head; round = Some n }; told }
+          | _ -> None)
+      | _ -> None
+
+    let get fields = Option.bind (String_map.find_opt export_pending fields) of_string
+  end
 
   let has_export_state fields = List.exists (fun k -> String_map.mem k fields) export_state
 

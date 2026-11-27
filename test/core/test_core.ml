@@ -657,6 +657,37 @@ let test_rights () =
   ignore (apply st (edit "m"));
   ignore (apply st (Op.Cancel { task = id "k"; reason = "no" }))
 
+(* host.export_pending's value (t56b6ag3), both ways, and strictly. *)
+let test_export_pending () =
+  let module P = Task.Host.Export_pending in
+  let since = Timestamp.of_string_exn "2026-11-27T10:00:00Z" in
+  let head = "0123456789abcdef0123456789abcdef01234567" in
+  List.iter
+    (fun (t, text) ->
+      Alcotest.(check string) ("written: " ^ text) text (P.to_string t);
+      Alcotest.(check bool) ("read: " ^ text) true (P.of_string text = Some t))
+    [
+      ({ P.since; stage = Sandbox; told = false }, "since=2026-11-27T10:00:00Z stage=sandbox");
+      ({ P.since; stage = Mirror { head; round = None }; told = false }, "since=2026-11-27T10:00:00Z stage=mirror head=" ^ head);
+      ({ P.since; stage = Mirror { head; round = Some 2 }; told = true }, "since=2026-11-27T10:00:00Z stage=mirror head=" ^ head ^ " round=2 told");
+      ({ P.since; stage = Sandbox; told = true }, "since=2026-11-27T10:00:00Z stage=sandbox told");
+    ];
+  List.iter
+    (fun text -> Alcotest.(check bool) ("not read: " ^ text) true (P.of_string text = None))
+    [
+      "";
+      "stage=sandbox";
+      "since=yesterday stage=sandbox";
+      "since=2026-11-27T10:00:00Z stage=mirror";
+      "since=2026-11-27T10:00:00Z stage=mirror head=xyz";
+      "since=2026-11-27T10:00:00Z stage=mirror head=0123456789ABCDEF";
+      "since=2026-11-27T10:00:00Z stage=mirror head=" ^ head ^ " round=-1";
+      "since=2026-11-27T10:00:00Z stage=sandbox head=" ^ head;
+      "since=2026-11-27T10:00:00Z stage=other";
+      "since=2026-11-27T10:00:00Z  stage=sandbox";
+    ];
+  Alcotest.(check bool) "export state" true (List.mem Task.Host.export_pending Task.Host.export_state)
+
 (* No exit from done keeps the host's export state (22he4gt9): a reopen,
    below too, a new child, a move in; the sandbox's own state stays; an
    owner change drops all; staying done keeps it. W5 reports one left. *)
@@ -665,6 +696,7 @@ let test_export_state () =
     [
       ("host.export", "0123456789abcdef0123456789abcdef01234567");
       ("host.export_round", "1");
+      ("host.export_pending", "since=2026-11-27T10:00:00Z stage=sandbox");
       ("host.pr", "https://github.com/o/r/pull/1");
       ("host.pr_outcome", "merged");
       ("host.sandbox", "running");
@@ -1341,6 +1373,7 @@ let () =
         [ Alcotest.test_case "malformed" `Quick test_validate_malformed; Alcotest.test_case "review state, cancelled_via" `Quick test_validate_review;
           Alcotest.test_case "W2 after reopen" `Quick test_w2;
           Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state;
+          Alcotest.test_case "host.export_pending's value (t56b6ag3)" `Quick test_export_pending;
           Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights;
           Alcotest.test_case "token buckets" `Quick test_rate;
           Alcotest.test_case "a time in seconds, as a timestamp" `Quick test_of_unix_seconds ] );

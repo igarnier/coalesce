@@ -932,12 +932,28 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
      wanted as before. Running alone starts nothing: sessions start from
      ready tasks and notifications. *)
   let wanted =
+    (* And one exception to "none is created" (t56b6ag3): a done task whose
+       push must start over from the sandbox (host.export_pending at stage
+       sandbox: the host's mirror lost its branch) has its root's sandbox
+       made again, on its kept volume, for that export. *)
+    let restart =
+      Id.Map.fold
+        (fun id (v : Task_view.t) acc ->
+          match Task.Host.Export_pending.get v.task.fields with
+          | Some { stage = Sandbox; _ }
+            when Handle.equal v.task.owner me && v.effective_status = Eff.Done
+                 && not (Task.String_map.mem Task.Host.export v.task.fields) ->
+              Sandbox_rules.work (Sandbox_rules.root_of idx id) :: acc
+          | _ -> acc)
+        views []
+    in
     let held =
       List.sort_uniq compare
-        (List.filter_map
-           (fun rec_ ->
-             match Sandbox_rules.slot_of rec_ with Some ({ purpose = Work; task = r } as s) when holds idx r -> Some s | _ -> None)
-           records)
+        (restart
+        @ List.filter_map
+            (fun rec_ ->
+              match Sandbox_rules.slot_of rec_ with Some ({ purpose = Work; task = r } as s) when holds idx r -> Some s | _ -> None)
+            records)
     in
     (* Whether the project has code: asked only when it matters. *)
     if held = [] || not (code ()) then wanted

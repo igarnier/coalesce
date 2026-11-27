@@ -325,7 +325,7 @@ These conditions are allowed but reported as **warnings**:
 - **W2** — A `done` leaf has a prerequisite that is not satisfied and not listed in `forced_over`. This can happen after a prerequisite is reopened (§4, O8).
 - **W3** — The owner, a watcher, a reviewer, or someone a question waits on, of a task that is not terminal, is not a member of the project. This can happen through a push, or when the store is imported.
 - **W4** — An open leaf lacks a reviewer of one of its ancestors (other than its own owner): its completion, and so its ancestor's, escapes that reviewer. This can happen after a move, or for subtasks created before they took their parent's reviewers.
-- **W5** — A task not effectively done, without reviewers and never submitted (`round` 0), carries the agent host's export state (`host.export`, `host.export_round`, `host.pr` or `host.pr_outcome`, §9.2): every operation that leaves done drops it, and a push may not, so it comes from a road not foreseen (or from before 22he4gt9). New work there would be taken for exported. The warning says how to remove it.
+- **W5** — A task not effectively done, without reviewers and never submitted (`round` 0), carries the agent host's export state (`host.export`, `host.export_round`, `host.export_pending`, `host.pr` or `host.pr_outcome`, §9.2): every operation that leaves done drops it, and a push may not, so it comes from a road not foreseen (or from before 22he4gt9). New work there would be taken for exported. The warning says how to remove it.
 
 The warnings are listed in the project's representation (`warnings`, beside `problems`) when asked for (`GET /api/v1/projects/{p}?warnings=true`; at most 50, then their count). W3's membership is the operations' (a role of member or admin, not disabled).
 
@@ -1986,7 +1986,13 @@ in sandboxes*), and then this command is not needed.
   exported (its `host.export` set, whatever the outcome), whether the
   workstream would otherwise be absent (nothing workable), suspended (a
   question waiting, in review: resumed for the export, suspended again
-  after it) or not one at all (a done root). The host exports it then,
+  after it) or not one at all (a done root). A done task whose push waits
+  on the forge from the host's mirror (`host.export_pending` at stage
+  `mirror`, t56b6ag3, *Code out*) holds nothing: its work is out of the
+  sandbox, whose volume is kept; one whose push must start over from the
+  sandbox (stage `sandbox`) has its root's sandbox made again, on that
+  volume, though done: the one case where a sandbox is created for held
+  work. The host exports it then,
   also when its last turn ended while the host was stopped or the sandbox
   was not running. Every outcome but a transient one sets the field (a
   turn running, the sandbox not running, the control plane unreachable):
@@ -2546,7 +2552,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   own (`coalesce/<task>`) is acted on, and merged only at the head this
   host pushed (field `host.export`): otherwise a note says why, once.
 - **The host's fields** (`host.pr`, `host.pr_outcome`, `host.export`,
-  `host.export_round`, `host.acp.session`, `host.sandbox`,
+  `host.export_round`, `host.export_pending`, `host.acp.session`, `host.sandbox`,
   `host.sandbox.problems`, `host.earlier_work`) are its state between
   runs, under the reserved prefix `host.`:
   - only the task's owner writes them (the host acts as it), by PATCH or at
@@ -2555,8 +2561,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     reassignment on leaving), and a task in review is then withdrawn from
     review in the same operation (its verdicts and force cleared): the new
     owner submits again, its host records its own push and pull request;
-  - the export state (`host.export`, `host.export_round`, `host.pr`,
-    `host.pr_outcome`), true of the work as it was when done, is dropped
+  - the export state (`host.export`, `host.export_round`,
+    `host.export_pending`, `host.pr`, `host.pr_outcome`), true of the
+    work as it was when done, is dropped
     whenever a task's effective status was done before an operation and
     is not after it, whatever the operation (22he4gt9): a reopen (O8), a
     reopen below it, a new child (O1), a move in or out (O3), a deletion

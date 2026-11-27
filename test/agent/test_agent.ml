@@ -2275,6 +2275,31 @@ let test_held_runs () =
   exported c2;
   pass ();
   Alcotest.(check int) "exported: suspended again" 2 (count ("SUSPEND " ^ id_of k2));
+  (* r5 (t56b6ag3): its push waiting from the mirror holds nothing, so
+     its sandbox goes (its volume kept); its push to start over from the
+     sandbox makes it again, though done. *)
+  let pending t v =
+    ignore
+      (ok
+         (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t
+            { Op.empty_patch with set_fields = [ (Task.Host.export_pending, v) ] }))
+  in
+  let r5 = create admin ~owner:bob "r5" in
+  let c5 = create admin ~owner:bob ~parent:r5 "c5" in
+  ignore (create admin ~owner:bob ~parent:r5 ~deps:[ x ] "d5");
+  let k5 = "demo/" ^ Id.to_string r5 in
+  pass ();
+  finish c5;
+  pass ();
+  Alcotest.(check int) "r5 held" 0 (count ("DELETE " ^ id_of k5 ^ " keep"));
+  pending c5 "since=2026-11-27T10:00:00Z stage=mirror head=0123456789abcdef0123456789abcdef01234567";
+  pass ();
+  Alcotest.(check int) "pending from the mirror: removed, its volume kept" 1 (count ("DELETE " ^ id_of k5 ^ " keep"));
+  pending c5 "since=2026-11-27T10:00:00Z stage=sandbox";
+  pass ();
+  Alcotest.(check int) "pending from the sandbox: made again" 2 (count ("PUT " ^ k5));
+  exported c5;
+  pass ();
   (* r3: its work done before any sandbox: none made for it. *)
   let r3 = create admin ~owner:bob "r3" in
   let c3 = create admin ~owner:bob ~parent:r3 "c3" in

@@ -256,10 +256,31 @@ module Host : sig
   (** The host's fields only. *)
   val only : 'a String_map.t -> 'a String_map.t
 
-  (** The fields that say the task's work was pushed and what became of its
-      pull request: [export], [export_round], [pr], [pr_outcome]. True of
-      the work as it was when done (22he4gt9). *)
+  (** A push not done yet (t56b6ag3): the work exported, its push failed
+      for a reason that may pass, tried again. Set beside no [export]. *)
+  val export_pending : string
+
+  (** The fields that say the task's work was pushed (or is being pushed)
+      and what became of its pull request: [export], [export_round],
+      [export_pending], [pr], [pr_outcome]. True of the work as it was when
+      done (22he4gt9). *)
   val export_state : string list
+
+  (** [export_pending]'s value: since when (the first failure), and what a
+      retry does. [Sandbox]: the work never reached the host's mirror, so
+      exported again from the sandbox. [Mirror]: the mirror's branch was
+      moved to [head] (for a task in review, its round [round]), so pushed
+      from there, and exactly that recorded. [told]: the sponsor was told.
+      One line, "since=… stage=… [head=… [round=…]] [told]"; a value that
+      does not read so is [None]. *)
+  module Export_pending : sig
+    type stage = Sandbox | Mirror of { head : string; round : int option }
+    type t = { since : Timestamp.t; stage : stage; told : bool }
+
+    val to_string : t -> string
+    val of_string : string -> t option
+    val get : string String_map.t -> t option
+  end
 
   val has_export_state : 'a String_map.t -> bool
 
