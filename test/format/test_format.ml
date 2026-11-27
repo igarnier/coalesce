@@ -186,7 +186,7 @@ let random_hosted rs =
   |> Hosted.with_work work
   |> Hosted.with_slot
        (opt (fun () ->
-            let rec turns s n = if n = 0 then s else turns (Hosted.slot_turn s) (n - 1) in
+            let rec turns s n = if n = 0 then s else turns (Option.get (Hosted.slot_turn s)) (n - 1) in
             let s = turns Hosted.slot_start (Random.State.int rs 5) in
             let s = Option.get (Hosted.slot_compared s ~turn:s.turn) in
             let s = turns s (Random.State.int rs 3) in

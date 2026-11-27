@@ -59,8 +59,9 @@ type slot = private { turn : int; compared : int; collecting : bool }
 (** [{0; 0}]: no turn yet. *)
 val slot_start : slot
 
-(** A turn about to start: [turn + 1]. *)
-val slot_turn : slot -> slot
+(** A turn about to start: [turn + 1]; [None] while the volume is being
+    collected (no turn starts then). *)
+val slot_turn : slot -> slot option
 
 (** A comparison that covered the turns up to [turn]: [Some] when [turn]
     is the slot's (no turn started since it was read), else [None]. *)

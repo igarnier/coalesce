@@ -1024,7 +1024,10 @@ let test_hosted () =
   Alcotest.(check bool) "a blank line refused" true (Result.is_error (Hosted.line_of_string " "));
   Alcotest.(check bool) "two lines refused" true (Result.is_error (Hosted.line_of_string "a\nb"));
   Alcotest.(check bool) "compared past turn refused" true (Result.is_error (Hosted.slot_of_ints ~turn:1 ~compared:2));
-  let s = Hosted.slot_turn (Hosted.slot_turn Hosted.slot_start) in
+  let turn s = Option.get (Hosted.slot_turn s) in
+  let s = turn (turn Hosted.slot_start) in
+  Alcotest.(check bool) "no turn on a collecting mark" true
+    (Hosted.slot_turn (Option.get (Hosted.slot_collecting (Option.get (Hosted.slot_compared s ~turn:2)))) = None);
   Alcotest.(check bool) "two turns: dirty" true (Hosted.dirty s);
   Alcotest.(check bool) "compared at a stale turn: refused" true (Hosted.slot_compared s ~turn:1 = None);
   Alcotest.(check bool) "compared at its turn: clean" false

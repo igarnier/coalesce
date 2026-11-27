@@ -42,7 +42,7 @@ type pr_verdict = Wrong_branch | Moved | Conflict
 type slot = { turn : int; compared : int; collecting : bool }
 
 let slot_start = { turn = 0; compared = 0; collecting = false }
-let slot_turn s = { s with turn = s.turn + 1 }
+let slot_turn s = if s.collecting then None else Some { s with turn = s.turn + 1 }
 let slot_compared s ~turn = if turn = s.turn then Some { s with compared = turn } else None
 
 let slot_of_ints ~turn ~compared =
@@ -401,9 +401,10 @@ let update ~round ~export_work t u =
       else Ok { t with work = next; told = prune ~round next t.told }
   | Turn { expected } -> (
       match (t.slot, expected) with
-      | None, None -> Ok { t with slot = Some (slot_turn slot_start) }
+      | None, None -> Ok { t with slot = slot_turn slot_start }
       | Some s, _ when s.collecting -> stale "the slot is being collected"
-      | Some s, Some n when s.turn = n -> Ok { t with slot = Some (slot_turn s) }
+      | Some s, Some n when s.turn = n -> (
+          match slot_turn s with Some s -> Ok { t with slot = Some s } | None -> stale "the slot is being collected")
       | None, Some n -> stale "no mark, not turn %d as read" n
       | Some s, _ -> stale "the slot is at turn %d" s.turn)
   | Compared { turn } -> (
