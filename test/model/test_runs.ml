@@ -1,7 +1,15 @@
 (* The world model's generated runs (sgqj9d7n; plan note 3c7621c8): S1
-   at every collection, P1 after a fair suffix, C2 after a wipe; wrong
-   variants of the code under test, each required to fail; counts with
-   minimums, so that S1 is not passed by never collecting.
+   at every collection, P1 after a fair suffix; wrong variants of the
+   code under test, each required to fail; counts with minimums, so that
+   S1 is not passed by never collecting.
+
+   Not checked yet: C1 and C2 over generated runs (the differential with
+   and without a wipe, and nothing at the forge exported again), since
+   Wipe and Move are out of the generator until question a0e14ad6 on
+   g028244k is decided.
+
+   COALESCE_DEEP=n (the alias @model-deep, by hand) draws n runs from a
+   random base seed, printed, instead of the suite's fixed 300.
 
    Hedgehog gives the generators and their integrated shrinking. The
    runner is ours, a few lines over [Gen.t]: Hedgehog seeds from the
@@ -88,11 +96,23 @@ let rec smallest fails (Tree.Node (x, children)) =
    and at 30 the runs were too short to reach an export. *)
 let size = 100
 
-let search ?(count = 300) gen fails =
+(* The suite's fixed seeds, or a deep run's random base. *)
+let deep = match Sys.getenv_opt "COALESCE_DEEP" with Some n -> int_of_string_opt n | None -> None
+
+let base =
+  match deep with
+  | None -> 0
+  | Some n ->
+      Random.self_init ();
+      let b = Random.bits () in
+      Printf.printf "deep run: %d runs from base seed %d (a failure's seed is base + i)\n%!" n b;
+      b
+
+let search ?(count = Option.value deep ~default:300) gen fails =
   let rec go i =
     if i > count then None
     else
-      match gen size (Seed.from (Int64.of_int i)) with
+      match gen size (Seed.from (Int64.of_int (base + i))) with
       | Some tree when fails (Tree.value tree) -> Some (i, smallest fails tree)
       | _ -> go (i + 1)
   in
@@ -106,18 +126,20 @@ let show_case ((shape, pins), run) =
 
 (* ---------- One run, under a code under test ---------- *)
 
-type outcome_of_run = { broke : string option; collected : int; stopped_in_export : int; two_owner : int }
+type outcome_of_run = { broke : string option; unbuilt : bool; collected : int; stopped_in_export : int; two_owner : int }
 
 module Run (U : Under_test) = struct
   module W = World (U)
 
-  let none = { broke = None; collected = 0; stopped_in_export = 0; two_owner = 0 }
+  let none = { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0 }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
     else
     match W.make ~order ~pins shape with
-    | exception _ -> { broke = None; collected = 0; stopped_in_export = 0; two_owner = 0 }
+    (* A shape the world cannot build: counted (test_counts), not read as
+       a run that passed. *)
+    | exception _ -> { none with unbuilt = true }
     | w ->
         let broke =
           match
@@ -128,7 +150,7 @@ module Run (U : Under_test) = struct
           | () -> None
           | exception Broken m -> Some m
         in
-        { broke; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons }
+        { broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons }
 end
 
 module Real_run = Run (Real)
@@ -143,18 +165,20 @@ let test_properties () =
 (* The counts: S1 is not passed by never collecting. *)
 let test_counts () =
   let n = 300 in
-  let collected = ref 0 and stopped = ref 0 and two = ref 0 in
+  let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 in
   for i = 1 to n do
     match case size (Seed.from (Int64.of_int i)) with
     | Some t ->
         let o = Real_run.run (Tree.value t) in
+        if o.unbuilt then incr unbuilt;
         if o.collected > 0 then incr collected;
         if o.stopped_in_export > 0 then incr stopped;
         if o.two_owner > 0 then incr two
     | None -> ()
   done;
   let pct x = 100 * x / n in
-  Printf.printf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%\n%!" n (pct !collected) (pct !stopped) (pct !two);
+  Printf.printf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d\n%!" n (pct !collected) (pct !stopped) (pct !two) !unbuilt;
+  if !unbuilt * 50 > n then Alcotest.failf "shapes the world cannot build: %d of %d runs" !unbuilt n;
   let at_least what x min = if pct x < min then Alcotest.failf "%s: %d%% of runs, under %d%%" what (pct x) min in
   at_least "runs that collect a volume" !collected 20;
   (* Few generated runs export before the fault-free suffix; every gap of

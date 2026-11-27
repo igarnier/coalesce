@@ -6,3 +6,14 @@
  (names test_needs test_world test_runs)
  (modules test_needs test_world test_runs world)
  (libraries coalesce.core coalesce.api alcotest hedgehog))
+
+; By hand: many more generated runs from a random base seed, printed
+; (the suite checks the same fixed 300 for ever).
+
+(rule
+ (alias model-deep)
+ (action
+  (setenv
+   COALESCE_DEEP
+   20000
+   (run %{exe:test_runs.exe}))))

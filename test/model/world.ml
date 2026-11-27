@@ -628,6 +628,11 @@ module World (U : Under_test) = struct
                 (not (Id.Map.mem r w.volumes)) && (match Id.Map.find_opt r w.sandbox with None | Some Absent -> true | Some _ -> false)
             | Waiting _ -> false
           in
+          (* U6 (a reassigned member's work kept in its old owner's
+             sandbox until a reset) is not reached here: the world's
+             sandbox is its root's, run by any host of the slot, so the
+             new owner's host compares it. A P1 failure on a reassigned
+             member would be U6's to name. *)
           (* A task in review is recorded for its round, else its review
              is held for ever (S3). *)
           let ok =
