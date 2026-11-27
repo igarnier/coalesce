@@ -60,6 +60,10 @@ val fetch : t -> (unit, string) result
     when it has no such branch. *)
 val tip : ?branch:Task_branch.t -> t -> (string, string) result
 
+(** How many commits [head] has over the base branch, in the mirror (0
+    when it cannot be told). *)
+val ahead : t -> head:string -> int
+
 (** Whether the mirror has [branch]: [Ok false] only when its refs are
     listed and that one is not among them; [Error] when git cannot tell. *)
 val has_branch : t -> Task_branch.t -> (bool, string) result

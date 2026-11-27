@@ -5266,6 +5266,122 @@ let test_exporter () =
   set [ ("host.export", "failed") ];
   Alcotest.(check bool) "given up: not held" false (Coalesce_api.Workstreams.holds (idx ()) pd)
 
+(* Pull requests missing after their push (57hw6q1g), against the fake
+   GitHub, the Exporter on its own (no sandbox needed): opened for a
+   branch at the forge at its recorded head; found, not opened twice, when
+   it exists; once per run; never for a branch gone, moved, or with
+   nothing over the base; a failure said once for good; in review, a
+   failure withdraws nothing. *)
+let test_missing_prs () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module E = Coalesce_agent.Exporter in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  (* A task of bob's, done, its branch pushed with [commits] over main and
+     its head recorded, as a stop after the push leaves it. *)
+  let exported ?(commits = 1) title =
+    let t = create admin title ~owner:bob in
+    ignore (ok (C.claim bob_c "demo" t ~steal:false));
+    ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+    let b = "coalesce/" ^ Id.to_string t in
+    sh (Printf.sprintf "%s checkout -q -b %s main" git_c b);
+    for i = 1 to commits do sh (Printf.sprintf "%s commit -q --allow-empty -m c%d" git_c i) done;
+    sh (Printf.sprintf "git -C %s push -q origin %s && %s checkout -q main" (q work) b git_c);
+    let head = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) b) in
+    ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t (Coalesce_agent.Host_fields.Export.patch (Head head))));
+    (t, b)
+  in
+  with_control @@ fun _fake control ->
+  let env = env () in
+  Eio.Switch.run @@ fun gsw ->
+  Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  let logged = ref [] in
+  let ws : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge =
+        Some
+          (fun ~url ->
+            if url = origin then Ok (Coalesce_forge.Github.make ~api ~insecure_http_for_tests:true ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed")
+            else Error "not the project's repository");
+      code = (fun () -> Some code);
+      views = (fun () -> List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)));
+      feedback = (fun _ _ -> ());
+      log = (fun l -> logged := l :: !logged; if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline l);
+    }
+  in
+  let exporter () =
+    E.create ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  in
+  let pulls b = List.length (List.filter (fun (p : Fake_github.pull) -> p.branch = b) github.pulls) in
+  let pr_field t = Task.String_map.find_opt "host.pr" (task admin t).task.fields in
+  let has_link t = List.exists (fun (l : Task.link) -> l.rel = Task.Pr) (task admin t).task.links in
+  (* 1. A branch at the forge at its recorded head: opened, field and link
+     set. *)
+  let a, ba = exported "Paint the shed" in
+  let ex = exporter () in
+  E.open_missing_prs ex;
+  Alcotest.(check int) "opened" 1 (pulls ba);
+  Alcotest.(check bool) "its field and link" true (pr_field a <> None && has_link a);
+  (* 2. Called again: nothing more. *)
+  let calls = List.length github.calls in
+  E.open_missing_prs ex;
+  Alcotest.(check int) "once" calls (List.length github.calls);
+  (* 3. The pull request exists at the forge, host.pr unset (X3 8-9):
+     found by a new run, not opened twice. *)
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with unset_fields = [ "host.pr" ] }));
+  E.open_missing_prs (exporter ());
+  Alcotest.(check int) "found, not opened twice" 1 (pulls ba);
+  Alcotest.(check bool) "the field again" true (pr_field a <> None);
+  (* 4. Not today's work: the branch gone, moved, or nothing over the
+     base. *)
+  let gone, bgone = exported "Gone" in
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) bgone);
+  let moved, bmoved = exported "Moved" in
+  sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m later && git -C %s push -q origin %s && %s checkout -q main" git_c bmoved git_c (q work) bmoved git_c);
+  let empty, bempty = exported ~commits:0 "Empty" in
+  E.open_missing_prs (exporter ());
+  List.iter
+    (fun (t, b, what) ->
+      Alcotest.(check int) (what ^ ": no pull request") 0 (pulls b);
+      Alcotest.(check (option string)) (what ^ ": no field") None (pr_field t))
+    [ (gone, bgone, "the branch gone"); (moved, bmoved, "moved since"); (empty, bempty, "nothing over the base") ];
+  (* 5. The creation failing: said once, not again by a later run. *)
+  let f, bf = exported "Fails" in
+  github.error_page <- true;
+  E.open_missing_prs (exporter ());
+  E.open_missing_prs (exporter ());
+  github.error_page <- false;
+  Alcotest.(check int) "the failure said once" 1 (List.length (entries_with admin f ~sub:("**Pull request failed** for branch " ^ bf)));
+  Alcotest.(check bool) "then logged" true (List.exists (fun l -> contains l ("**Pull request failed** for branch " ^ bf)) !logged);
+  (* 6. In review, its round pushed: a failure here withdraws nothing. *)
+  ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
+  let r, _ = exported "Reviewed" in
+  Alcotest.(check string) "in review" "in_review" (status admin r);
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" r (Coalesce_agent.Host_fields.Export_round.patch (task admin r).task.round)));
+  github.error_page <- true;
+  E.open_missing_prs (exporter ());
+  github.error_page <- false;
+  Alcotest.(check int) "tried" 1 (List.length (entries_with admin r ~sub:"**Pull request failed**"));
+  Alcotest.(check string) "still in review" "in_review" (status admin r)
+
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
    held) does not start a session (the link is not handed out yet); once
@@ -7765,6 +7881,7 @@ let () =
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
+          Alcotest.test_case "pull requests missing after their push" `Quick test_missing_prs;
           Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);
           Alcotest.test_case "a review under a task of its own" `Quick (test_host_review ~under_own:true);
           Alcotest.test_case "a review whose prompts fail" `Quick (test_host_review ~failing:2);

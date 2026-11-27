@@ -729,7 +729,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               | Error e -> log ("sandboxes: " ^ e));
             (* The pushes waiting from the mirror (t56b6ag3): no sandbox
                needed for them. *)
-            if Option.is_some (get_code ()) then Exporter.retry_pending exporter;
+            if Option.is_some (get_code ()) then begin
+              Exporter.retry_pending exporter;
+              Exporter.open_missing_prs exporter
+            end;
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter

@@ -2489,6 +2489,17 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - the branch's open pull request, if any, is the task's; otherwise one
     is opened against the project's branch, titled with the task's title,
     its body the task's description and a link to the task's page;
+  - a push whose pull request did not follow (the host stopped between
+    the two, or the opening failed: 57hw6q1g) gets it later, from the
+    host's loop: a task of the principal's, done or in review with its
+    round pushed, with `host.export` a head and neither `host.pr` nor
+    `host.pr_outcome`, whose branch is at the repository at that head
+    (the mirror, just fetched) with commits over the base. Only that:
+    never a task exported while the project had no forge, nor one whose
+    branch is gone, merged by hand or moved since. Once per host run,
+    not while the repository is waited for. A failure already said for
+    that branch is logged, not said again; it withdraws nothing from
+    review (its round is recorded pushed);
   - the task's field `host.pr` is set to its URL, and a note says it was
     opened; a failure is said in a note (`**Pull request failed**`), with
     the forge's reason; rate limits are waited out (twice, up to 120 s);

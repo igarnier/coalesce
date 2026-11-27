@@ -336,6 +336,7 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
       Error (Not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
 
 let push t ~ref_ ~head = locked t @@ fun () -> push_unlocked t ~ref_ ~head
+let ahead t ~head = count t head
 
 let receive ?(push = true) t ~(ref_ : Task_branch.t) file =
   locked t @@ fun () ->

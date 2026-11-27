@@ -26,6 +26,7 @@ type ctx = {
           the mirror kept its work (coalesce-52: one such task must not hold
           up the others) *)
   unreadable_said : (Id.t, unit) Hashtbl.t;  (** the pending values that do not read, logged *)
+  pr_tried : (Id.t, unit) Hashtbl.t;  (** the tasks whose pull request was asked for in this run (57hw6q1g) *)
 }
 
 module Pending = Task.Host.Export_pending
@@ -99,13 +100,16 @@ let set_review ctx (v : Task_view.t) value =
     end
   end
 
-let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
+(* [quiet]: a failure is logged, not noted again (open_missing_prs, for a
+   failure already said for that branch). *)
+let pull_request ?(quiet = false) ctx (c : Code.t) (v : Task_view.t) ~branch =
   let module F = Coalesce_forge.Forge in
   match ctx.ws.forge with
   | None -> ()
   | Some make -> (
       let id = Id.to_string v.task.id in
       let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
+      let failed body = if quiet then ctx.ws.log (id ^ ": " ^ body) else note body in
       (* The pull request, recorded twice: the host's field (host.pr, its
          state, dropped when the task leaves done) and a link on the task,
          which a reopen keeps, so that the work's later rounds can learn
@@ -185,10 +189,10 @@ let pull_request ctx (c : Code.t) (v : Task_view.t) ~branch =
                   ctx.ws.log (Printf.sprintf "%s: pull request %s opened" id ch.url)
               | Error e ->
                   set_review ctx v `Failed;
-                  note (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e))))
+                  failed (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e))))
           | Error e ->
               set_review ctx v `Failed;
-              note (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e)))))
+              failed (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e)))))
 
 (* One task's work out: exported, checked, pushed, recorded (host.export),
    said. Idempotent, which the loop below relies on to export again
@@ -228,6 +232,7 @@ let record ctx c (v : Task_view.t) ~root ~sha ~n ~round ~left_out =
        "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
        ref_ n (if n = 1 then "" else "s") (Code.branch c) short (Code.url c) (Code.url c) ref_ (Code.branch c) left_out);
   ctx.ws.log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
+  Hashtbl.replace ctx.pr_tried v.task.id ();
   pull_request ctx c v ~branch:ref_
 
 (* Refused (ours or the forge's): failed, the pending state cleared, said;
@@ -429,7 +434,7 @@ let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ws ~server ~control ~fs 
     ctx =
       {
         ws; server; control; fs; clock; sandboxes; sponsor; retry = push_retry; wait = 0.; next = 0.; outage_said = false;
-        local = Hashtbl.create 4; unreadable_said = Hashtbl.create 4;
+        local = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4;
       };
     exporting = Hashtbl.create 4;
   }
@@ -555,3 +560,55 @@ let retry_pending t =
             | _ -> ()
           end)
         vs
+
+(* A pull request missing after its push (57hw6q1g): the host stopped
+   between recording the push and opening it (or the opening failed).
+   Only today's work, the stop this is about (coalesce-52): the branch at
+   the repository at the head recorded (the mirror, just fetched), with
+   commits over the base; never a task exported while the project had no
+   forge, merged and deleted, or moved since. Once per host run (a failure
+   then costs one call a run, not one a pass), under the root's export
+   lock, and not while the repository is waited for. A failure already
+   said on the task for that branch is logged, not said again. Its round
+   is recorded pushed (host.export_round), so a failure here withdraws
+   nothing from review (set_review acts only on a submitted round, one not
+   recorded). *)
+let open_missing_prs t =
+  let ctx = t.ctx in
+  match (ctx.ws.forge, ctx.ws.code ()) with
+  | Some _, Some c when due ctx ->
+      let vs = ctx.ws.views () in
+      let idx = Workstreams.index ~me:ctx.ws.me vs in
+      let candidates =
+        Id.Map.filter
+          (fun id (v : Task_view.t) ->
+            Handle.equal v.task.owner ctx.ws.me
+            && (not (Hashtbl.mem ctx.pr_tried id))
+            && Host_fields.Export.head v <> None
+            && Host_fields.Pr.get v = None
+            && (not (Task.String_map.mem Task.Host.pr_outcome v.task.fields))
+            && (v.effective_status = Eff.Done || (Task.status v.task = Task.In_review && Host_fields.Export_round.current v)))
+          vs
+      in
+      if not (Id.Map.is_empty candidates) then begin
+        ignore (Code.fetch c);
+        Id.Map.iter
+          (fun id (v : Task_view.t) ->
+            Hashtbl.replace ctx.pr_tried id ();
+            let branch = Code.Task_branch.of_task id in
+            let ref_ = (branch :> string) in
+            match (Host_fields.Export.head v, Code.tip ~branch c) with
+            | Some head, Ok tip when Host_fields.Export.is_tip head ~tip && Code.ahead c ~head:tip > 0 ->
+                let root = Sandbox_rules.root_of idx id in
+                Eio.Mutex.use_ro (lock t root) @@ fun () ->
+                let said =
+                  match C.entries ctx.ws.client ctx.ws.project (Entry.Task id) with
+                  | Ok es -> List.exists (fun (e : Entry.t) -> Stringext.find_from e.body ~pattern:("**Pull request failed** for branch " ^ ref_) <> None) es
+                  | Error _ -> false
+                in
+                ctx.ws.log (Printf.sprintf "%s: its pull request, missing after its push: asked for" (Id.to_string id));
+                pull_request ~quiet:said ctx c v ~branch:ref_
+            | _ -> ())
+          candidates
+      end
+  | _ -> ()
