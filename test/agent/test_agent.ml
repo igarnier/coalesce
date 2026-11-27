@@ -5002,7 +5002,36 @@ let test_exporter () =
   E.export_root ex c;
   Alcotest.(check bool) "exported from the workstream's sandbox" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string c)) = 0);
-  Alcotest.(check bool) "recorded" true (Task.String_map.mem "host.export" (task admin c).task.fields)
+  Alcotest.(check bool) "recorded" true (Task.String_map.mem "host.export" (task admin c).task.fields);
+  (* 4. t56b6ag3, coalesce-52's point 1: two done tasks of one workstream,
+     the first one's bundle failing in the mirror at every try (an object
+     fetch.fsckObjects refuses): the second is pushed all the same, in the
+     same pass; the first waits alone, pending from the sandbox. *)
+  let r = create admin "Fence" ~owner:bob in
+  let x = create admin ~parent:r "Posts" ~owner:bob and y = create admin ~parent:r "Rails" ~owner:bob in
+  let bad, good = if Id.compare x y < 0 then (x, y) else (y, x) in
+  List.iter
+    (fun t ->
+      ignore (ok (C.claim bob_c "demo" t ~steal:false));
+      ignore (ok (C.complete bob_c "demo" t ~force:false ())))
+    [ bad; good ];
+  sandbox r ~commits:0;
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string r) in
+  sh
+    (Printf.sprintf
+       "cd %s && blob=$(git hash-object -w /dev/null) && printf \"100644 a\\0$(echo $blob | xxd -r -p)100644 a\\0$(echo $blob | xxd -r -p)\" > ../tree.bin && tree=$(git hash-object -t tree --literally -w ../tree.bin) && c=$(git -c user.name=t -c user.email=t@t commit-tree -p origin/main -m bad $tree) && git update-ref refs/heads/coalesce/%s $c"
+       (q dir) (Id.to_string bad));
+  sh
+    (Printf.sprintf "cd %s && git checkout -q -b coalesce/%s origin/main && echo ok > rails && git add rails && git -c user.name=bob -c user.email=bob@coalesce commit -q -m rails"
+       (q dir) (Id.to_string good));
+  E.export_root ex r;
+  Alcotest.(check bool) "the second pushed" true
+    (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string good)) = 0);
+  Alcotest.(check bool) "and recorded" true (Task.String_map.mem "host.export" (task admin good).task.fields);
+  let bv = task admin bad in
+  Alcotest.(check (option string)) "the first not failed" None (Task.String_map.find_opt "host.export" bv.task.fields);
+  Alcotest.(check bool) "the first pending, from the sandbox" true
+    (match Task.Host.Export_pending.get bv.task.fields with Some { stage = Sandbox; _ } -> true | _ -> false)
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
@@ -6346,12 +6375,12 @@ let test_attach () =
    Code): a bundle that carries another branch, or more than its own, is
    refused, and nothing reaches the repository. *)
 (* The forge's refusal from git push --porcelain (t56b6ag3), by its
-   status line's flag and ref only. Captured from git 2.56.0 with
-   LC_ALL=C (the runner's error: stderr, then stdout). *)
+   status line's flag and ref only, in the stdout section of the runner's
+   error. Captured from git 2.56.0 with LC_ALL=C. *)
 let test_push_refusal () =
   let module Code = Coalesce_agent.Code in
   let ref_ = Code.Task_branch.of_task (Id.of_string_exn "t1aaaaaa") in
-  let error stderr stdout = "exited (code 1), running command: git push --porcelain\n" ^ stderr ^ "\n" ^ stdout in
+  let error stderr stdout = "exited (code 1), running command: git push --porcelain\n" ^ stderr ^ "\n[stdout]\n" ^ stdout in
   let non_ff =
     error
       "error: failed to push some refs to '../origin.git'\nhint: Updates were rejected because a pushed branch tip is behind its remote"
@@ -6371,7 +6400,16 @@ let test_push_refusal () =
   Alcotest.(check (option string)) "a hook" (Some "[remote rejected] (pre-receive hook declined)") (Code.refusal ~ref_ hook);
   Alcotest.(check (option string)) "no repository: no status line" None (Code.refusal ~ref_ gone);
   Alcotest.(check (option string)) "another ref's" None (Code.refusal ~ref_ other);
-  Alcotest.(check (option string)) "words alone" None (Code.refusal ~ref_ "! [rejected] coalesce/t1aaaaaa (non-fast-forward)")
+  Alcotest.(check (option string)) "words alone" None (Code.refusal ~ref_ "! [rejected] coalesce/t1aaaaaa (non-fast-forward)");
+  (* Only from the stdout section: a status line in stderr (or in the
+     command line) is not one. *)
+  Alcotest.(check (option string)) "not in stdout" None
+    (Code.refusal ~ref_ ("exited (code 1), running command: git push\n!\trefs/coalesce-pending/coalesce/t1aaaaaa:refs/heads/coalesce/t1aaaaaa\t[rejected]"));
+  (* How git ended, from the runner's own first line. *)
+  Alcotest.(check bool) "exited" true (Code.ended non_ff = Code.Exited 1);
+  Alcotest.(check bool) "killed" true (Code.ended "killed (signal 9), running command: git bundle verify\n" = Code.Killed);
+  Alcotest.(check bool) "cut by the ceiling" true (Code.ended "no end within 3600 s, running command: git bundle verify" = Code.Killed);
+  Alcotest.(check bool) "another runner's" true (Code.ended "Failure(\"x\")" = Code.Other)
 
 let test_code_receive_refusals () =
   Eio.Switch.run @@ fun _ ->
@@ -6390,8 +6428,9 @@ let test_code_receive_refusals () =
   let git = Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
   let failure = function
     | Code.Refused e -> "refused: " ^ e
+    | Rejected e -> "rejected: " ^ e
     | Not_in_mirror e -> "not in the mirror: " ^ e
-    | In_mirror { head; error } -> Printf.sprintf "in the mirror at %s: %s" head error
+    | In_mirror { head; error; tried } -> Printf.sprintf "in the mirror at %s (%s): %s" head (if tried then "tried" else "not tried") error
   in
   let mirror_dir = Filename.concat tmp "mirror.git" in
   let c = match Code.mirror ~git ~dir:mirror_dir ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
@@ -6454,7 +6493,7 @@ let test_code_receive_refusals () =
   Unix.chmod hook 0o755;
   commit "declined";
   (match Code.receive c ~ref_ (bundle "declined" "main..coalesce/aaaa0001") with
-  | Error (Code.Refused e) -> Alcotest.(check bool) ("the hook's refusal: " ^ e) true (contains e "pre-receive hook declined")
+  | Error (Code.Rejected e) -> Alcotest.(check bool) ("the hook's refusal: " ^ e) true (contains e "pre-receive hook declined")
   | Ok _ -> Alcotest.fail "pushed past the hook"
   | Error f -> Alcotest.fail (failure f));
   Alcotest.(check bool) "nothing kept for it" false (pending_kept ());
@@ -6463,7 +6502,7 @@ let test_code_receive_refusals () =
   let other = Filename.concat tmp "other" in
   sh (Printf.sprintf "git clone -q %s %s && cd %s && git checkout -q coalesce/aaaa0001 && git -c user.name=o -c user.email=o@o commit -q --allow-empty -m theirs && git push -q origin coalesce/aaaa0001" (q origin) (q other) (q other));
   (match Code.receive c ~ref_ (bundle "declined2" "main..coalesce/aaaa0001") with
-  | Error (Code.Refused e) -> Alcotest.(check bool) ("the forge's refusal: " ^ e) true (contains e "rejected")
+  | Error (Code.Rejected e) -> Alcotest.(check bool) ("the forge's refusal: " ^ e) true (contains e "rejected")
   | Ok _ -> Alcotest.fail "pushed over another's push"
   | Error f -> Alcotest.fail (failure f));
   (* Back to what the forge has, then the forge away: kept, at its head. *)
@@ -6474,7 +6513,7 @@ let test_code_receive_refusals () =
   Sys.rename origin away;
   let head =
     match Code.receive c ~ref_ (bundle "away" "main..coalesce/aaaa0001") with
-    | Error (Code.In_mirror { head; error }) ->
+    | Error (Code.In_mirror { head; error; tried = true }) ->
         Alcotest.(check bool) ("git's error kept: " ^ error) true (contains error "pushing it");
         head
     | Ok _ -> Alcotest.fail "pushed to no repository"

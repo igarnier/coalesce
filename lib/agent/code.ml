@@ -67,6 +67,25 @@ let network_options ~git ~dir ~stall =
     let interval = max 1 (int_of_float stall / 4) in
     http @ [ "-c"; Printf.sprintf "core.sshCommand=ssh -o ServerAliveInterval=%d -o ServerAliveCountMax=4" interval ]
 
+(* The runner's error, in its own form (t56b6ag3): its first line says how
+   git ended ("exited (code N)", "killed (signal N)", "no end within S
+   s"), then git's stderr, then, after [stdout_mark], its stdout. Read by
+   [ended] and [stdout_of] only: never git's own wording. *)
+let stdout_mark = "\n[stdout]\n"
+
+type ended = Exited of int | Killed | Other
+
+let ended e =
+  let first = match String.index_opt e '\n' with Some i -> String.sub e 0 i | None -> e in
+  match Scanf.sscanf_opt first "exited (code %d), running command:%_s" (fun n -> n) with
+  | Some n -> Exited n
+  | None -> if String.starts_with ~prefix:"killed (signal " first || String.starts_with ~prefix:"no end within " first then Killed else Other
+
+let stdout_of e =
+  match Stringext.find_from e ~pattern:stdout_mark with
+  | Some i -> Some (String.sub e (i + String.length stdout_mark) (String.length e - i - String.length stdout_mark))
+  | None -> None
+
 (** A process runner for git, with the environment as it is, or
     [isolated]: no global or system configuration. *)
 let process_runner ?(ceiling = Coalesce_request.Deadline.git_ceiling) ~process_mgr ~isolated args =
@@ -91,7 +110,9 @@ let process_runner ?(ceiling = Coalesce_request.Deadline.git_ceiling) ~process_m
   (* Its output too, when it gave one: a push's status lines
      (--porcelain) are on stdout. *)
   | Some (`Exited n, out, err) ->
-      Error (Printf.sprintf "exited (code %d), running command: %s\n%s%s" n command err (if String.trim out = "" then "" else "\n" ^ out))
+      Error
+        (Printf.sprintf "exited (code %d), running command: %s\n%s%s" n command err
+           (if String.trim out = "" then "" else stdout_mark ^ out))
   | Some (`Signaled n, _, err) -> Error (Printf.sprintf "killed (signal %d), running command: %s\n%s" n command err)
 
 (** The mirror in [dir], created if needed, its remote set to [url]. *)
@@ -254,8 +275,9 @@ let import_branch t ~(import : branch:string -> ?start:string -> string -> (unit
     over the base branch. *)
 type failure =
   | Refused of string
+  | Rejected of string
   | Not_in_mirror of string
-  | In_mirror of { head : string; error : string }
+  | In_mirror of { head : string; error : string; tried : bool }
 
 (* Where the mirror keeps a branch moved for a push not done yet: out of
    refs/heads, which [fetch] resets to the forge's and prunes. *)
@@ -267,12 +289,15 @@ let pending_ref (ref_ : Task_branch.t) = "refs/coalesce-pending/" ^ (ref_ :> str
    never its wording. *)
 let refusal ~(ref_ : Task_branch.t) error =
   let dst = ":refs/heads/" ^ (ref_ :> string) in
-  List.find_map
-    (fun line ->
-      match String.split_on_char '\t' line with
-      | "!" :: spec :: rest when String.ends_with ~suffix:dst spec -> Some (String.trim (String.concat "\t" rest))
-      | _ -> None)
-    (String.split_on_char '\n' error)
+  match stdout_of error with
+  | None -> None
+  | Some out ->
+      List.find_map
+        (fun line ->
+          match String.split_on_char '\t' line with
+          | "!" :: spec :: rest when String.ends_with ~suffix:dst spec -> Some (String.trim (String.concat "\t" rest))
+          | _ -> None)
+        (String.split_on_char '\n' out)
 
 let count t head =
   match git t [ "rev-list"; "--count"; "--end-of-options"; "refs/heads/" ^ t.branch ^ ".." ^ head ] with
@@ -295,19 +320,27 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
           match refusal ~ref_ e with
           | Some why ->
               ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending ]);
-              Error (Refused ("the repository refused it: " ^ why))
-          | None -> Error (In_mirror { head; error = "pushing it: " ^ e })))
+              Error (Rejected ("the repository refused it: " ^ why))
+          | None -> Error (In_mirror { head; error = "pushing it: " ^ e; tried = true })))
   | Ok _ | Error _ ->
       Error (Not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
 
 let push t ~ref_ ~head = locked t @@ fun () -> push_unlocked t ~ref_ ~head
 
-let receive t ~(ref_ : Task_branch.t) file =
+let receive ?(push = true) t ~(ref_ : Task_branch.t) file =
   locked t @@ fun () ->
   let full = "refs/heads/" ^ (ref_ :> string) in
-  (* Our decisions are refusals; any other step's failure may pass. *)
-  let refused r = Result.map_error (fun e -> Refused e) r and passing r = Result.map_error (fun e -> Not_in_mirror e) r in
-  let* _ = refused (Result.map_error (fun e -> "the bundle does not check out: " ^ e) (isolated t [ "bundle"; "verify"; "--quiet"; "--end-of-options"; file ])) in
+  (* Our decisions are refusals, on git's plain answer only (a non-zero
+     exit): git killed or cut by the ceiling decided nothing, and may
+     pass. Any other step's failure may pass. *)
+  let passing r = Result.map_error (fun e -> Not_in_mirror e) r in
+  let* _ =
+    match isolated t [ "bundle"; "verify"; "--quiet"; "--end-of-options"; file ] with
+    | Ok _ as r -> r
+    | Error e -> (
+        let e' = "the bundle does not check out: " ^ e in
+        match ended e with Exited _ -> Error (Refused e') | Killed | Other -> Error (Not_in_mirror e'))
+  in
   let* heads = passing (isolated t [ "bundle"; "list-heads"; "--end-of-options"; file ]) in
   let heads =
     String.split_on_char '\n' heads
@@ -336,8 +369,13 @@ let receive t ~(ref_ : Task_branch.t) file =
     let* pushed = passing (has_branch t ref_) in
     let* old = if pushed then passing (tip ~branch:ref_ t) else Ok "" in
     let* () =
-      if (not pushed) || Result.is_ok (git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; old; incoming ]) then Ok ()
+      if not pushed then Ok ()
       else
+        match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; old; incoming ] with
+        | Ok _ -> Ok ()
+        (* Its answer "no" is exit 1; anything else decided nothing. *)
+        | Error e when ended e <> Exited 1 -> Error (Not_in_mirror ("comparing it with what was pushed: " ^ e))
+        | Error _ ->
         Error
           (Refused
              (Printf.sprintf
@@ -351,4 +389,5 @@ let receive t ~(ref_ : Task_branch.t) file =
     let* _ = passing (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; head ]) in
     Ok head
   in
-  push_unlocked t ~ref_ ~head
+  if push then push_unlocked t ~ref_ ~head
+  else Error (In_mirror { head; error = "not pushed yet: the repository did not answer a moment ago"; tried = false })

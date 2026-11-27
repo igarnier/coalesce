@@ -110,21 +110,26 @@ val import_branch :
   t -> import:(branch:string -> ?start:string -> string -> (unit, string) result) -> branch:Task_branch.t -> (unit, string) result
 
 (** Why a push did not happen (t56b6ag3):
-    - [Refused]: a decision, ours (the bundle does not verify, carries
-      other refs, or is not a fast-forward of what was pushed) or the
-      forge's (a status line "!" for the ref in [git push --porcelain]):
-      trying again changes nothing;
+    - [Refused]: a decision of ours, on git's plain answer (a non-zero
+      exit; git killed or cut by its ceiling decided nothing): the bundle
+      does not verify, carries other refs, or is not a fast-forward of what
+      was pushed;
+    - [Rejected]: the repository's (a status line "!" for the ref in
+      [git push --porcelain]);
     - [Not_in_mirror]: a failure that may pass before the mirror kept the
       work (the fetch from the bundle, the mirror's own git): exported
       again from the sandbox;
-    - [In_mirror]: a failure that may pass once the mirror keeps the work
-      at [head] (the push: a connection, an authentication, the forge's
-      server, the git ceiling): pushed again by {!push}, from the mirror
-      alone. *)
+    - [In_mirror]: the mirror keeps the work at [head], not pushed: the
+      push failed for a reason that may pass ([tried]: a connection, an
+      authentication, the forge's server, the git ceiling), or was not
+      tried ([receive ~push:false]); pushed again by {!push}, from the
+      mirror alone.
+    Trying again changes nothing for the first two. *)
 type failure =
   | Refused of string
+  | Rejected of string
   | Not_in_mirror of string
-  | In_mirror of { head : string; error : string }
+  | In_mirror of { head : string; error : string; tried : bool }
 
 (** Take a bundle a sandbox exported for branch [ref_] (e.g.
     coalesce/<task>), and push it: [git bundle verify] in the mirror (its
@@ -132,15 +137,24 @@ type failure =
     be refs/heads/[ref_], then a fetch into the mirror, taken only as a
     fast-forward of the branch already pushed (the agent never rewrites
     what it exported), kept under refs/coalesce-pending/[ref_] (out of
-    the refs a fetch resets), and {!push}. The branch's new tip, and how
-    many commits it has over the base branch. *)
-val receive : t -> ref_:Task_branch.t -> string -> (string * int, failure) result
+    the refs a fetch resets), and {!push} unless [push] is false (the
+    repository is waited for: then [In_mirror], not tried). The branch's
+    new tip, and how many commits it has over the base branch. *)
+val receive : ?push:bool -> t -> ref_:Task_branch.t -> string -> (string * int, failure) result
 
 (** Push what the mirror keeps for [ref_], if it keeps it at [head]
     (otherwise [Not_in_mirror]: the mirror was made again, or lost it), to
     the repository, not forced; kept until it is pushed or refused. *)
 val push : t -> ref_:Task_branch.t -> head:string -> (string * int, failure) result
 
-(** The forge's refusal of [ref_] in an error of [push] (its porcelain
-    status line), with git's summary: for the tests. *)
+(** How git ended, from {!process_runner}'s error (its own first line):
+    a plain non-zero exit, killed or cut by the ceiling, or another
+    runner's error. *)
+type ended = Exited of int | Killed | Other
+
+val ended : string -> ended
+
+(** The forge's refusal of [ref_] in an error of [push]: its porcelain
+    status line, read from the stdout section of {!process_runner}'s
+    error only, with git's summary: for the tests. *)
 val refusal : ref_:Task_branch.t -> string -> string option
