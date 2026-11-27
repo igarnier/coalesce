@@ -52,6 +52,8 @@ let store_error (e : Store.error) =
   | Op_error (Op.Not_owner { owner; _ }) -> conflict "not_owner" ~details:[ ("owner", J.handle owner) ] msg
   | Op_error (Op.Host_fields_by_host _) -> Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "host_fields") ] msg
   | Op_error (Op.Not_yours _) -> Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "not_yours") ] msg
+  | Op_error (Op.Hosted_right _) -> Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "hosted") ] msg
+  | Op_error (Op.Hosted_stale _) -> conflict "stale" msg
   | Op_error (Op.Steal_required { owner; _ }) ->
       conflict "steal_required" ~details:[ ("owner", J.handle owner) ] msg
   | Op_error (Op.Not_ready { unsatisfied; _ }) ->

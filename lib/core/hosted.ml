@@ -318,3 +318,80 @@ let check ~round t =
   match List.find_opt (fun r -> r > round) (rounds t) with
   | Some r -> Error (Printf.sprintf "names round %d, past the task's round %d" r round)
   | None -> Ok ()
+
+type update =
+  | Set_work of { expected : work; next : work }
+  | Turn of { expected : int option }
+  | Compared of { turn : int }
+  | Add_told of Told.key
+  | Set_session of line option
+  | Set_pin of Id.t option
+  | Set_verdict of round * pr_verdict
+
+let update_name = function
+  | Set_work _ -> "set_work"
+  | Turn _ -> "turn"
+  | Compared _ -> "compared"
+  | Add_told _ -> "add_told"
+  | Set_session _ -> "set_session"
+  | Set_pin _ -> "set_pin"
+  | Set_verdict _ -> "set_verdict"
+
+let work_name = function
+  | Unknown -> "unknown"
+  | Nothing_to_push _ -> "nothing_to_push"
+  | Waiting _ -> "waiting"
+  | At_forge _ -> "at_forge"
+  | Refused { refusal = Given_up _; _ } -> "given_up"
+  | Refused _ -> "refused"
+
+let host_edge from next =
+  match (from, next) with
+  | Refused { refusal = Given_up _; _ }, _ -> false
+  | _, (Unknown | Refused { refusal = Given_up _; _ }) -> false
+  | _, (Nothing_to_push _ | Waiting _ | At_forge _ | Refused { refusal = Ours _ | Repositorys _; _ }) -> true
+
+let work_head = function
+  | Waiting { head; _ } | At_forge { head; _ } -> Some head
+  | Nothing_to_push { tip } -> tip
+  | Refused { head; _ } -> head
+  | Unknown -> None
+
+let prune ~round next told =
+  let head = work_head next in
+  let keep : Told.key -> bool = function
+    | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h -> head = Some h
+    | Push_awaited r | Visit_given_up r -> r >= round
+    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ -> true
+  in
+  Told.S.filter keep told
+
+let update ~round t u =
+  let stale fmt = Printf.ksprintf (fun s -> Error (`Stale s)) fmt in
+  let refused fmt = Printf.ksprintf (fun s -> Error (`Refused s)) fmt in
+  match u with
+  | Set_work { expected; next } ->
+      if expected <> t.work then stale "the work is %s, not %s as read" (work_name t.work) (work_name expected)
+      else if not (host_edge expected next) then
+        refused "%s -> %s is not a host's edge" (work_name expected) (work_name next)
+      else if next = t.work then Ok t
+      else Ok { t with work = next; told = prune ~round next t.told }
+  | Turn { expected } -> (
+      match (t.slot, expected) with
+      | None, None -> Ok { t with slot = Some (slot_turn slot_start) }
+      | Some s, Some n when s.turn = n -> Ok { t with slot = Some (slot_turn s) }
+      | None, Some n -> stale "no mark, not turn %d as read" n
+      | Some s, _ -> stale "the slot is at turn %d" s.turn)
+  | Compared { turn } -> (
+      match t.slot with
+      | None -> stale "no mark to compare"
+      | Some s -> (
+          match slot_compared s ~turn with
+          | Some s -> Ok { t with slot = Some s }
+          | None -> stale "the slot is at turn %d, not %d" s.turn turn))
+  | Add_told k -> Ok { t with told = Told.add k t.told }
+  | Set_session session -> Ok { t with session }
+  | Set_pin pin -> Ok { t with pin }
+  | Set_verdict (r, v) -> Ok { t with verdicts = Round_map.add r v t.verdicts }
+
+let owner_changed t = { empty with pin = t.pin; slot = t.slot }

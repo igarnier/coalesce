@@ -379,6 +379,9 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
 | **O11 post**(target, kind, body) | `target` is a task or the project. | Appends an entry (§5.1). |
 | **O12 artifact_put**(target, path, content) / **artifact_rm** | Size within the server's artifact size, 10 MiB by default (§10.4, Bounds; a push too). | Creates, replaces or removes an artifact (§5.2). |
+| **O14 host**(id, updates) | Only through an agent host's marked client (`X-Coalesce-Via: host`): a person has no host (`403 forbidden`, `reason: hosted`), an agent unmarked gets `reason: host_fields`. Each update is the actor's to write (below), else `403`, `reason: hosted`. A sandbox's mark (`turn`, `compared`) goes on a root only, and a pin names an existing task, else `409 precondition`. | Applies the agent host's typed writes of `hosted` (§3.1) in order, all or none: `set_work` (a compare-and-set of the work, from what was read to the next case: stale, `409`, `reason: stale`, when the work changed since; refused, `409 precondition`, when it is not a host's edge: from any case but a person's give-up, into nothing to push, waiting, at the forge, or refused by the host or the repository), `turn` (the root's sandbox starts a turn: a compare-and-set of the turn read), `compared` (a comparison covered that turn: stale if one started since), `add_told`, `set_session`, `set_pin`, `set_verdict`. A `set_work` that changes the work drops the told marks about another head and the visitors' marks of earlier rounds. |
+
+**Who writes what of `hosted`** (O14): the task's owner's host, any update; the host of one of the task's reviewers, or of someone its open question waits on (a visitor), only the told marks `push_awaited` and `visit_given_up`; on a root, the host of a principal who owns the root, or a task under it or pinned to it (whoever runs its sandbox: its key is the root's), only `turn` and `compared`. An owner change (O6, a steal, a reassignment on leaving) sets the work to `unknown` and drops the session, the verdicts and the told marks, the previous owner's; it keeps the pin and the mark, which say where the work is, not whose. Leaving done drops nothing of it.
 
 An operation that changes nothing (e.g. assigning a task to its current owner)
 succeeds without creating a revision.
@@ -410,6 +413,7 @@ operation names; refused, `403 forbidden`, `reason: not_yours`.
 | O11 post | anywhere, as before; a question's closing, as before (its asker, those it waits on, the task's owner) |
 | O12 artifact_put, artifact_rm | on a task of its own, anything; on another's, add a new artifact (as posting: a review visit's transcript) but neither replace nor remove one; on the project, anything |
 | O13 review | as before: a reviewer's |
+| O14 host | as above (its own rights, through its host only) |
 
 What an operation on its own task changes on others' is allowed: a
 parent's derived status, the export state dropped from an ancestor no

@@ -85,6 +85,7 @@ type t =
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t
+  | Host of { task : Id.t; updates : Hosted.update list }
 
 let name = function
   | Create _ -> "create"
@@ -101,6 +102,7 @@ let name = function
   | Reopen _ -> "reopen"
   | Cancel _ -> "cancel"
   | Delete _ -> "delete"
+  | Host _ -> "host"
 
 (** The task the operation is about. *)
 let subject = function
@@ -112,7 +114,8 @@ let subject = function
   | Complete { task; _ }
   | Review { task; _ }
   | Reopen { task; _ }
-  | Cancel { task; _ } ->
+  | Cancel { task; _ }
+  | Host { task; _ } ->
       task
   | Dep_add { dependent; _ } | Dep_rm { dependent; _ } -> dependent
   | Start id | Release id | Delete id -> id
@@ -123,6 +126,8 @@ type error =
   | Not_member of Handle.t
   | Not_owner of { task : Id.t; owner : Handle.t }
   | Host_fields_by_host of Id.t
+  | Hosted_right of { task : Id.t; reason : string }
+  | Hosted_stale of { task : Id.t; reason : string }
   | Not_yours of { task : Id.t; op : string }
       (** an agent's operation on a task outside the subtrees it owns
           (qcx8sb59) *)
@@ -154,6 +159,8 @@ let pp_error ppf e =
            (fun ppf (id, s) -> Format.fprintf ppf "%a (%s)" Id.pp id (State.Prereq.to_string s)))
         unsatisfied
   | Precondition { task; reason; _ } -> f "%a: %s" Id.pp task reason
+  | Hosted_right { task; reason } -> f "%a: the host's value: %s" Id.pp task reason
+  | Hosted_stale { task; reason } -> f "%a: the host's value changed: %s" Id.pp task reason
   | Invariant vs ->
       f "rejected, invariants would break: %a"
         (Format.pp_print_list
@@ -274,7 +281,9 @@ let review_settled ctx (t : Task.t) =
 let change_owner ctx (t : Task.t) owner =
   if Handle.equal t.owner owner then t
   else
-    let t = { t with owner; fields = Task.Host.dropped_by Owner_change t.fields } in
+    let t =
+      { t with owner; fields = Task.Host.dropped_by Owner_change t.fields; hosted = Hosted.owner_changed t.hosted }
+    in
     if (Task.status t) = In_review then
       { t with state = In_progress; verdicts = [] }
     else review_settled ctx t
@@ -359,7 +368,68 @@ let rights ctx st op =
             | _ -> need task)
       (* Owner-only already (start, release, complete), or a reviewer's
          (review). *)
-      | Start _ | Release _ | Complete _ | Review _ -> Ok ())
+      | Start _ | Release _ | Complete _ | Review _ -> Ok ()
+      (* Its own rights, per update (run). *)
+      | Host _ -> Ok ())
+
+(* O14 (g028244k's model 1.7): the host's typed writes. Who may write
+   what, then what an operation could break and so is checked here, not
+   by I11 (the pin's target, the mark on a root), then each update in
+   order: a stale compare-and-set is [Hosted_stale], a step that is not an
+   edge a precondition. *)
+let host ctx st tx task updates =
+  let* t = get st task in
+  let* () =
+    match ctx.kind with
+    | Human -> Error (Hosted_right { task; reason = "a person has no host (give up and lift are operations of their own)" })
+    | Agent { via_host = false } -> Error (Host_fields_by_host task)
+    | Agent { via_host = true } -> Ok ()
+  in
+  let me = ctx.actor in
+  let owner = Handle.equal t.owner me in
+  let visitor =
+    Handle.Set.mem me t.reviewers || match t.waiting with Some w -> Handle.Set.mem me w.on | None -> false
+  in
+  let rec root_of id = match State.find st id with Some (x : Task.t) -> (match x.parent with Some p -> root_of p | None -> id) | None -> id in
+  let sandbox_host =
+    t.parent = None
+    && (owner
+       || Id.Map.exists
+            (fun id (x : Task.t) ->
+              Handle.equal x.owner me && (Id.equal (root_of id) task || x.hosted.pin = Some task))
+            (State.tasks st))
+  in
+  let allowed : Hosted.update -> bool = function
+    | Add_told k when Hosted.Told.visitor_key k -> owner || visitor
+    | Turn _ | Compared _ -> owner || sandbox_host
+    | _ -> owner
+  in
+  let* () =
+    match List.find_opt (fun u -> not (allowed u)) updates with
+    | Some u -> Error (Hosted_right { task; reason = Hosted.update_name u ^ ": not this host's to write" })
+    | None -> Ok ()
+  in
+  let* () =
+    if t.parent <> None && List.exists (function Hosted.Turn _ | Hosted.Compared _ -> true | _ -> false) updates then
+      precondition task "a sandbox's mark goes on its root"
+    else Ok ()
+  in
+  let* () =
+    match List.find_map (function Hosted.Set_pin (Some p) when not (State.mem st p) -> Some p | _ -> None) updates with
+    | Some p -> precondition task (Printf.sprintf "pinned to %s, which does not exist" (Id.to_string p))
+    | None -> Ok ()
+  in
+  let* hosted =
+    List.fold_left
+      (fun acc u ->
+        let* h = acc in
+        match Hosted.update ~round:t.round h u with
+        | Ok h -> Ok h
+        | Error (`Stale reason) -> Error (Hosted_stale { task; reason })
+        | Error (`Refused reason) -> precondition task reason)
+      (Ok t.hosted) updates
+  in
+  Ok (if Hosted.equal hosted t.hosted then tx else put tx { t with hosted })
 
 let run ctx st op =
   let* () = rights ctx st op in
@@ -639,6 +709,7 @@ let run ctx st op =
              if Eff.is_terminal (State.eff st d) then tx
              else put tx (cancel (State.get st d) (Some task)))
            tx (State.descendants st task))
+  | Host { task; updates } -> host ctx st tx task updates
   | Delete id ->
       let* t = get st id in
       let* () = check_leaf st t in
@@ -661,7 +732,7 @@ let run ctx st op =
 let may_create_cycle = function
   | Create { task = { parent = None; depends_on; _ }; _ } -> not (Id.Set.is_empty depends_on)
   | Create _ | Move _ | Dep_add _ | Delete _ -> true
-  | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ -> false
+  | Edit _ | Dep_rm _ | Start _ | Release _ | Assign _ | Claim _ | Complete _ | Review _ | Reopen _ | Cancel _ | Host _ -> false
 
 (* The properties every operation's result keeps, whatever the operation:
    each a sentence, applied in one place ([keep]) to every task carrying

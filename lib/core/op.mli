@@ -1,4 +1,4 @@
-(** Task operations (SPEC §4, O1–O13, O5b). Each operation is a pure
+(** Task operations (SPEC §4, O1–O14, O5b). Each operation is a pure
     function from a state to a new state plus the set of tasks it changed.
     The result is always checked against the invariants; an operation that
     would break one is rejected. *)
@@ -104,6 +104,16 @@ type t =
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t
+  | Host of { task : Id.t; updates : Hosted.update list }
+      (** O14: the agent host's typed writes of its own value (Hosted), in
+          order, all or none. Only through a host's marked client: the
+          task's owner's host writes anything; a reviewer's or a question's
+          answerer's host only the visitor's told keys; on a root, the host
+          of a principal owning it or a task under it or pinned to it, the
+          sandbox's turn and comparison. Nothing else builds a task's
+          [Hosted.t] but this and the owner change ({!Hosted.owner_changed}):
+          the setters are the type's, the rights and the edges this
+          operation's. *)
 
 (** Its name in revisions and logs ("create", "edit", …). *)
 val name : t -> string
@@ -117,6 +127,11 @@ type error =
   | Not_member of Handle.t
   | Not_owner of { task : Id.t; owner : Handle.t }
   | Host_fields_by_host of Id.t
+  | Hosted_right of { task : Id.t; reason : string }
+      (** O14: an update the actor's host may not write *)
+  | Hosted_stale of { task : Id.t; reason : string }
+      (** O14: a compare-and-set whose expected value is no longer the
+          value: read again *)
   | Not_yours of { task : Id.t; op : string }
       (** an agent's operation on a task outside the subtrees it owns
           (qcx8sb59) *)

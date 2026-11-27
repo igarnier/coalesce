@@ -785,6 +785,121 @@ let test_export_state () =
 
 (* I11 and the host's value (g028244k, model 1.2): its told keys' stored
    form, the visitor's keys, and what it names against the task. *)
+(* O14, the host's typed writes (g028244k's model 1.7, 2.2). *)
+let test_op_host () =
+  let agent2 = h "agent-2" in
+  let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
+  let r n = Result.get_ok (Hosted.round_of_int n) in
+  let line s = Result.get_ok (Hosted.line_of_string s) in
+  let host ?(via_host = true) actor = { (ctx ~actor ()) with kind = Agent { via_host } } in
+  (* The agent's root r with its child c (agent-2's); s, ilias's, reviewed
+     by agent-2 in round 1. *)
+  let st = build [ create ~owner:agent "r"; create ~owner:agent2 ~parent:"r" "c"; create "s" ] in
+  let st = State.add st { (State.get st (id "s")) with reviewers = Handle.Set.singleton agent2; round = 1 } in
+  let run c st task updates = Op.apply c st (Op.Host { task = id task; updates }) in
+  let ok c st task updates =
+    match run c st task updates with Ok (st, _) -> st | Error e -> Alcotest.failf "refused: %a" Op.pp_error e
+  in
+  let hosted st task = (State.get st (id task)).hosted in
+  let err name expect c st task updates =
+    match run c st task updates with
+    | Ok _ -> Alcotest.failf "%s: allowed" name
+    | Error e -> if not (expect e) then Alcotest.failf "%s: refused otherwise: %a" name Op.pp_error e
+  in
+  let right = function Op.Hosted_right _ -> true | _ -> false in
+  let stale = function Op.Hosted_stale _ -> true | _ -> false in
+  let pre = function Op.Precondition _ -> true | _ -> false in
+  let at c = Hosted.At_forge { head = hd c; round = None } in
+  (* The owner's host writes; a compare-and-set read again. *)
+  let st1 = ok (host agent) st "r" [ Set_work { expected = Unknown; next = at 'a' } ] in
+  Alcotest.(check bool) "written" true ((hosted st1 "r").work = at 'a');
+  err "stale" stale (host agent) st1 "r" [ Set_work { expected = Unknown; next = at 'b' } ];
+  err "into unknown: a person's" pre (host agent) st1 "r" [ Set_work { expected = at 'a'; next = Unknown } ];
+  (* Only a host's marked client; never a person, nor another's host. *)
+  err "a person" right (ctx ~actor:ilias ()) st "r" [ Add_told (Pushed (hd 'a')) ];
+  err "the agent's tools" (function Op.Host_fields_by_host _ -> true | _ -> false) (host ~via_host:false agent) st "r"
+    [ Add_told (Pushed (hd 'a')) ];
+  err "another's host" right (host agent2) st "r" [ Set_session (Some (line "x")) ];
+  (* A reviewer's host: the visitor's keys only. *)
+  let st2 = ok (host agent2) st "s" [ Add_told (Push_awaited (r 1)) ] in
+  Alcotest.(check bool) "visitor's key" true (Hosted.Told.mem (Push_awaited (r 1)) (hosted st2 "s").told);
+  err "a visitor, another key" right (host agent2) st "s" [ Add_told (Pushed (hd 'a')) ];
+  err "a visitor, the work" right (host agent2) st "s" [ Set_work { expected = Unknown; next = at 'a' } ];
+  (* The sandbox's mark: on the root, by a host owning a task under it. *)
+  let st3 = ok (host agent2) st "r" [ Turn { expected = None } ] in
+  err "a turn read stale" stale (host agent2) st3 "r" [ Turn { expected = None } ];
+  let st3 = ok (host agent2) st3 "r" [ Turn { expected = Some 1 } ] in
+  err "compared a stale turn" stale (host agent2) st3 "r" [ Compared { turn = 1 } ];
+  let st3 = ok (host agent2) st3 "r" [ Compared { turn = 2 } ] in
+  Alcotest.(check bool) "clean" false (Hosted.dirty (Option.get (hosted st3 "r").slot));
+  err "a mark on a non-root" pre (host agent2) st "c" [ Turn { expected = None } ];
+  err "a mark by a stranger" right (host agent2) st "s" [ Turn { expected = None } ];
+  err "a pin to nothing" pre (host agent) st "r" [ Set_pin (Some (id "zz")) ];
+  (* All or none. *)
+  err "all or none" stale (host agent) st "r"
+    [ Set_session (Some (line "x")); Set_work { expected = at 'e'; next = at 'a' } ];
+  (* Changing the work prunes the marks of another head. *)
+  let st4 = ok (host agent) st1 "r" [ Add_told (Pushed (hd 'a')); Add_told (Sandbox (Result.get_ok (Hosted.kind_of_string "egress"))) ] in
+  let st4 = ok (host agent) st4 "r" [ Set_work { expected = at 'a'; next = at 'b' } ] in
+  Alcotest.(check (list string)) "pruned" [ "sandbox:egress" ]
+    (List.map Hosted.Told.key_to_string (Hosted.Told.elements (hosted st4 "r").told));
+  (* An owner change: the work unknown, the rest dropped but pin and mark. *)
+  let st5 =
+    ok (host agent) st3 "r"
+      [ Set_work { expected = Unknown; next = at 'a' }; Set_pin (Some (id "r")); Add_told (Pushed (hd 'a')) ]
+  in
+  let st5 = apply st5 (Op.Assign { task = id "r"; owner = bob; steal = true }) in
+  let v = hosted st5 "r" in
+  Alcotest.(check bool) "owner change: unknown" true (v.work = Unknown);
+  Alcotest.(check bool) "owner change: told dropped" true (Hosted.Told.is_empty v.told);
+  Alcotest.(check bool) "owner change: pin and mark kept" true (v.pin = Some (id "r") && v.slot <> None);
+  (* Leaving done drops nothing of it. *)
+  let st6 = build [ create ~owner:agent "d" ] in
+  let st6 = ok (host agent) st6 "d" [ Set_work { expected = Unknown; next = at 'a' } ] in
+  let st6 = apply ~actor:agent st6 (Op.Start (id "d")) in
+  let st6 = apply ~actor:agent st6 (Op.Complete { task = id "d"; force = false; reason = None }) in
+  let st6 = apply st6 (Op.Reopen { task = id "d"; reason = "again" }) in
+  Alcotest.(check bool) "leaving done keeps it" true ((hosted st6 "d").work = at 'a')
+
+(* The host's edges, every case against every case (model 2.2), from the
+   type: [name]'s match has no wildcard, so a case added to [work] does
+   not compile here until the table has it. *)
+let test_hosted_edges () =
+  let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
+  let line s = Result.get_ok (Hosted.line_of_string s) in
+  let name : Hosted.work -> string = function
+    | Unknown -> "unknown"
+    | Nothing_to_push _ -> "nothing_to_push"
+    | Waiting _ -> "waiting"
+    | At_forge _ -> "at_forge"
+    | Refused { refusal = Ours _; _ } -> "ours"
+    | Refused { refusal = Repositorys _; _ } -> "repository"
+    | Refused { refusal = Given_up _; _ } -> "given_up"
+  in
+  let samples : Hosted.work list =
+    List.concat_map
+      (fun c ->
+        [ Hosted.Unknown; Nothing_to_push { tip = None }; Nothing_to_push { tip = Some (hd c) };
+          Waiting { head = hd c; round = None; since = now };
+          Waiting { head = hd c; round = Some (Result.get_ok (Hosted.round_of_int 1)); since = now };
+          At_forge { head = hd c; round = None }; Refused { head = Some (hd c); refusal = Ours (line "x") };
+          Refused { head = None; refusal = Repositorys (line "y") }; Refused { head = None; refusal = Given_up bob } ])
+      [ 'a'; 'b' ]
+  in
+  (* Model 2.2: a host's edges go into its own settled cases, from any
+     case but a person's give-up. *)
+  let host_targets = [ "nothing_to_push"; "waiting"; "at_forge"; "ours"; "repository" ] in
+  let expected from next = name from <> "given_up" && List.mem (name next) host_targets in
+  List.iter
+    (fun from ->
+      List.iter
+        (fun next ->
+          let v = Hosted.with_work from Hosted.empty in
+          let got = Result.is_ok (Hosted.update ~round:1 v (Set_work { expected = from; next })) in
+          if got <> expected from next then Alcotest.failf "%s -> %s: %b" (name from) (name next) got)
+        samples)
+    samples
+
 let test_hosted () =
   let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
   let r n = Result.get_ok (Hosted.round_of_int n) and kind s = Result.get_ok (Hosted.kind_of_string s) in
@@ -1465,6 +1580,8 @@ let () =
           Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state;
           Alcotest.test_case "host.export_pending's value (t56b6ag3)" `Quick test_export_pending;
           Alcotest.test_case "the host's value and I11 (g028244k)" `Quick test_hosted;
+          Alcotest.test_case "O14: the host's writes, their rights" `Quick test_op_host;
+          Alcotest.test_case "O14: the host's edges, every pair" `Quick test_hosted_edges;
           Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights;
           Alcotest.test_case "token buckets" `Quick test_rate;
           Alcotest.test_case "a time in seconds, as a timestamp" `Quick test_of_unix_seconds ] );

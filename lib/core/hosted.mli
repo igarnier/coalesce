@@ -166,3 +166,41 @@ val pr_verdict_of_string : string -> (pr_verdict, string) result
     pushed round, a verdict's, a told key's) is at most the task's round.
     [Error reason] names the first one past it. *)
 val check : round:int -> t -> (unit, string) result
+
+(** {1 Updates (model 1.7)}
+
+    The host's typed writes, applied by [Op.Host] in order, all or none. *)
+
+type update =
+  | Set_work of { expected : work; next : work }
+      (** a compare-and-set: refused as stale if the work is no longer
+          [expected], and refused if [expected -> next] is not a host's
+          edge ({!host_edge}) *)
+  | Turn of { expected : int option }
+      (** a turn about to start in the root's sandbox: [expected] is the
+          slot's turn as read ([None]: no mark yet), stale otherwise *)
+  | Compared of { turn : int }  (** a comparison that covered [turn]: stale if a turn started since *)
+  | Add_told of Told.key
+  | Set_session of line option
+  | Set_pin of Id.t option
+  | Set_verdict of round * pr_verdict
+
+(** Its name, for messages and the rights' refusals. *)
+val update_name : update -> string
+
+(** The edges a host may fire (model 2.2): from any case but a person's
+    give-up, to a settled case of the host's own (nothing to push,
+    waiting, at the forge, refused by itself or the repository). Into
+    [Unknown] and into [Given_up] only a person's operations go. *)
+val host_edge : work -> work -> bool
+
+(** One update on a value, for a task at review [round]. A [Set_work]
+    that changes the work prunes the told marks about another head
+    (pushed, push waiting, pull request failed, forge outcome) and the
+    visitor's marks of earlier rounds. *)
+val update : round:int -> t -> update -> (t, [ `Stale of string | `Refused of string ]) result
+
+(** What an owner change leaves (model 2.2): the work unknown; the
+    session, verdicts and told marks dropped, the previous owner's; the
+    pin and the slot kept, which say where the work is. *)
+val owner_changed : t -> t
