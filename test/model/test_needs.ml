@@ -221,7 +221,10 @@ let test_sh0 () =
   let o = obs ~sandbox:(absent true) (view ()) in
   check "U-2 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } });
   let o = obs ~sandbox:live (view ()) in
-  check "U-1 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } })
+  check "U-1 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } });
+  (* W-3 while collecting: no export with no sandbox asked. *)
+  let o = obs ~pending_ref:(N.Seen None) (view ~hosted:(with_work (Waiting { head = hd 'a'; round = None; since = now })) ()) in
+  check "W-3 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } })
 
 (* ---------- The comparison as a whole, and collectable ---------- *)
 

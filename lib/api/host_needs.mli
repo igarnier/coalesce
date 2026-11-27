@@ -111,7 +111,8 @@ val push_notice_after : float
 
 (** A task's needs (model 1.4): a match on its work alone, rows U-1 to
     R-1. [[]] for a task without export work (its holds are its slot's).
-    While its slot is being collected, no [Make_sandbox] and no [Compare]:
+    While its slot is being collected, nothing that needs the sandbox (no
+    [Make_sandbox], [Compare], [Export], [Work_in_sandbox] or [Session]):
     the collection is finished or given up first (model 2.3). *)
 val needs : observed -> need list
 

@@ -165,12 +165,17 @@ let task_rows (o : observed) =
        a person's lift a give-up. *)
     | Refused _ -> []
 
-(* While its slot is collected, no sandbox is made on the volume about to
-   go, and nothing compared: the collection is finished or given up first
-   (model 2.3; SH-0a). *)
+(* While its slot is collected, nothing that needs the sandbox: none made
+   on the volume about to go, nothing compared or exported from it, no
+   session; the collection is finished or given up first (model 2.3;
+   SH-0a). *)
+let needs_sandbox = function
+  | Make_sandbox | Compare | Export | Work_in_sandbox | Session _ -> true
+  | Keep_volume | Push _ | Pull_request | Record _ | Say _ -> false
+
 let needs (o : observed) =
   let n = task_rows o in
-  if collecting_at o.slot = None then n else List.filter (function Make_sandbox | Compare -> false | _ -> true) n
+  if collecting_at o.slot = None then n else List.filter (fun x -> not (needs_sandbox x)) n
 
 let settled (w : Hosted.work) (f : member_forge) =
   match w with
@@ -231,7 +236,7 @@ let slot_needs (s : slot_observed) =
          member unsettled (a reopen, a reassign, the forge): given up, the
          mark clean again. Otherwise collectable: the destroy, then
          [Collected]. *)
-      | _ ->
+      | Seen (Absent { volume = true } | Live _ | Suspended _ | Ended _) | Not_known _ | Not_asked ->
           if sh5 <> [] then [ Keep_volume ]
           else if sh4 <> [] then [ Keep_volume; Record (Hosted.Not_collected { turn }) ]
           else [])
