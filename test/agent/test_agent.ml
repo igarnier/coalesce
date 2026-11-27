@@ -452,7 +452,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?profile_interval ?stale_timeout ?push_wait ?legacy_state_file ~sw ~client config stop =
+let run_host ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -462,7 +462,7 @@ let run_host ?profile_interval ?stale_timeout ?push_wait ?legacy_state_file ~sw 
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ?legacy_state_file ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -2228,6 +2228,49 @@ let test_problem_recreate () =
   Alcotest.(check bool) "read as empty" true (RL.find unreadable ~sandbox:ka (RL.Problem CP.Problem_kind.Token_lost) = None);
   Alcotest.(check int) "said once" 1 (List.length (List.filter (fun m -> contains m "the recreates' file") !said))
 
+(* A leaf in review is set aside (its sandbox suspended) once its round
+   is pushed, and still runs until then, as before; and now also once its
+   push waits from the host's mirror for that round (t56b6ag3): its work
+   is out of the sandbox. *)
+let test_held_review () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  ignore (ok (C.set_reviewers admin "demo" [ Handle.of_string_exn "ilias" ]));
+  let pass () = S.run ~code:(fun () -> true) ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
+  let count c = List.length (List.filter (( = ) c) fake.calls) in
+  let host_edit t fields =
+    ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = fields }))
+  in
+  let submit t =
+    ignore (ok (C.claim bob_c "demo" t ~steal:false));
+    ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+    Alcotest.(check string) "in review" "in_review" (status admin t)
+  in
+  (* a: its sandbox made, then in review with its round not pushed: kept
+     running, not suspended. *)
+  let a = create admin ~owner:bob "a" in
+  let ka = "demo/" ^ Id.to_string a in
+  pass ();
+  Alcotest.(check bool) "a's sandbox" true (List.mem ka (keys fake));
+  submit a;
+  pass ();
+  Alcotest.(check int) "its round not pushed: not suspended" 0 (count ("SUSPEND " ^ id_of ka));
+  (* Its round recorded: suspended, as any workstream in review. *)
+  host_edit a [ (Task.Host.export_round, string_of_int (task admin a).task.round) ];
+  pass ();
+  Alcotest.(check int) "its round recorded: suspended" 1 (count ("SUSPEND " ^ id_of ka));
+  (* b: in review, its push waiting from the mirror: holds nothing. *)
+  let b = create admin ~owner:bob "b" in
+  let kb = "demo/" ^ Id.to_string b in
+  pass ();
+  Alcotest.(check bool) "b's sandbox" true (List.mem kb (keys fake));
+  submit b;
+  host_edit b [ (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=mirror head=0123456789abcdef0123456789abcdef01234567 round=1") ];
+  pass ();
+  Alcotest.(check int) "pending from the mirror: suspended" 1 (count ("SUSPEND " ^ id_of kb))
+
 (* An existing workstream sandbox whose root holds unexported done work
    runs until the export is tried (kx9s2vhk), whatever the workstream is
    otherwise wanted as: absent (nothing workable: kept, then removed once
@@ -3261,6 +3304,102 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
   eventually "the review sandbox gone, volumes too" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
   Eio.Promise.resolve stopper ()
   end
+
+(* A push that fails for a reason that may pass (t56b6ag3): the repository
+   away while the agent's round is pushed. Kept in the mirror, pending
+   (not failed, nothing said at once); said once past the delay, across a
+   restart too; the task sent back and submitted again meanwhile, its new
+   round not exported while the old one waits; the repository back: the
+   old round pushed from the mirror and recorded as that round, then the
+   new one exported from the sandbox. *)
+let test_host_push_pending () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  ignore (ok (C.set_reviewers admin "demo" [ Handle.of_string_exn "ilias" ]));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, has = fake_host ~tmp () in
+  let exports = ref 0 in
+  let gate, open_gate = Eio.Promise.create () in
+  Eio.Promise.resolve open_gate ();
+  with_control ~export_gate:(exports, gate) ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let push_retry = (0.2, 0.4, 1.5) in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~push_retry ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let field k = Task.String_map.find_opt k (task admin a).task.fields in
+  let notes sub = List.length (entries_with admin a ~sub) in
+  let on_log sub = List.length (List.filter (fun (e : Entry.t) -> contains e.body sub) (ok (C.entries admin "demo" Entry.Project))) in
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
+  eventually "the agent's question" (fun () -> has "begin");
+  eventually "suspended" (fun () -> is_suspended fake ("demo/" ^ Id.to_string a));
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () ->
+      List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))));
+  sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
+  (* The repository away as the round is pushed. *)
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "pending, from the mirror, round 1" (fun () ->
+      match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with
+      | Some { stage = Mirror { round = Some 1; _ }; _ } -> true
+      | _ -> false);
+  Alcotest.(check (option string)) "not failed" None (field Task.Host.export);
+  Alcotest.(check (option string)) "its round not recorded" None (field Task.Host.export_round);
+  Alcotest.(check int) "nothing said at once" 0 (notes "**Push failed**");
+  (* Past the delay: said once, on the task and to the sponsor. *)
+  eventually "said" (fun () -> notes "**Push not done yet**" = 1);
+  eventually "and to the sponsor" (fun () -> on_log "**Pushes not done yet**" = 1);
+  Alcotest.(check bool) "told, on the field" true
+    (match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with Some p -> p.told | None -> false);
+  (* A restart: not said again. *)
+  Eio.Promise.resolve stopper ();
+  released admin bob;
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~push_retry ~sw ~client:bob_c config stop2;
+  Eio.Time.sleep (clock ()) 3.;
+  Alcotest.(check int) "not said again after a restart" 1 (notes "**Push not done yet**");
+  (* Sent back and submitted again: round 2, not exported while round 1
+     waits in the mirror. *)
+  let permissions () =
+    List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
+  in
+  let asked = permissions () in
+  ignore (ok (C.review admin "demo" a ~approve:false ~body:"Darker." ()));
+  (* Its agent's turn on the feedback: allowed, it commits more and
+     submits again. *)
+  eventually "the agent asks again" (fun () -> permissions () > asked);
+  let exported_before = !exports in
+  sh (Printf.sprintf "cd %s && echo navy > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am Darker" (q dir));
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  eventually "round 2 in review" (fun () -> status admin a = "in_review" && (task admin a).task.round = 2);
+  Eio.Time.sleep (clock ()) 2.;
+  Alcotest.(check int) "round 2 not exported meanwhile" exported_before !exports;
+  (* The repository back: round 1 pushed from the mirror, recorded as
+     round 1, then round 2 exported from the sandbox. *)
+  let pending_head =
+    match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with
+    | Some { stage = Mirror { head; _ }; _ } -> head
+    | _ -> Alcotest.fail "no longer pending from the mirror"
+  in
+  Sys.rename away origin;
+  let m = Watchdog.mark () in
+  eventually "round 1 pushed, as round 1" (fun () -> Watchdog.said_since m ("pushed coalesce/" ^ Id.to_string a ^ " (" ^ String.sub pending_head 0 12));
+  eventually "then round 2" (fun () -> field Task.Host.export_round = Some "2");
+  Alcotest.(check (option string)) "no longer pending" None (field Task.Host.export_pending);
+  Alcotest.(check bool) "round 2 exported from the sandbox" true (!exports > exported_before);
+  Alcotest.(check int) "never failed" 0 (notes "**Push failed**");
+  Eio.Promise.resolve stopper2 ()
 
 let host_code ~forge ?(reviewers = true) () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -6206,6 +6345,34 @@ let test_attach () =
 (* What a sandbox exports is checked before it is pushed (SPEC §10.4,
    Code): a bundle that carries another branch, or more than its own, is
    refused, and nothing reaches the repository. *)
+(* The forge's refusal from git push --porcelain (t56b6ag3), by its
+   status line's flag and ref only. Captured from git 2.56.0 with
+   LC_ALL=C (the runner's error: stderr, then stdout). *)
+let test_push_refusal () =
+  let module Code = Coalesce_agent.Code in
+  let ref_ = Code.Task_branch.of_task (Id.of_string_exn "t1aaaaaa") in
+  let error stderr stdout = "exited (code 1), running command: git push --porcelain\n" ^ stderr ^ "\n" ^ stdout in
+  let non_ff =
+    error
+      "error: failed to push some refs to '../origin.git'\nhint: Updates were rejected because a pushed branch tip is behind its remote"
+      "To ../origin.git\n!\trefs/coalesce-pending/coalesce/t1aaaaaa:refs/heads/coalesce/t1aaaaaa\t[rejected] (non-fast-forward)\nDone"
+  in
+  let hook =
+    error "remote: denied by policy        \nerror: failed to push some refs to '../origin.git'"
+      "To ../origin.git\n!\trefs/coalesce-pending/coalesce/t1aaaaaa:refs/heads/coalesce/t1aaaaaa\t[remote rejected] (pre-receive hook declined)\nDone"
+  in
+  let gone =
+    "exited (code 128), running command: git push --porcelain\nfatal: '/nonexistent/x.git' does not appear to be a git repository\nfatal: Could not read from remote repository."
+  in
+  let other =
+    error "" "To ../origin.git\n!\trefs/coalesce-pending/coalesce/t2bbbbbb:refs/heads/coalesce/t2bbbbbb\t[rejected] (non-fast-forward)\nDone"
+  in
+  Alcotest.(check (option string)) "non-fast-forward" (Some "[rejected] (non-fast-forward)") (Code.refusal ~ref_ non_ff);
+  Alcotest.(check (option string)) "a hook" (Some "[remote rejected] (pre-receive hook declined)") (Code.refusal ~ref_ hook);
+  Alcotest.(check (option string)) "no repository: no status line" None (Code.refusal ~ref_ gone);
+  Alcotest.(check (option string)) "another ref's" None (Code.refusal ~ref_ other);
+  Alcotest.(check (option string)) "words alone" None (Code.refusal ~ref_ "! [rejected] coalesce/t1aaaaaa (non-fast-forward)")
+
 let test_code_receive_refusals () =
   Eio.Switch.run @@ fun _ ->
   let env = env () in
@@ -6217,14 +6384,17 @@ let test_code_receive_refusals () =
   let commit msg = sh (Printf.sprintf "cd %s && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m %s" (q work) (q msg)) in
   commit "init";
   sh (Printf.sprintf "cd %s && git push -q %s main" (q work) (q origin));
-  let git args =
-    let out = Buffer.create 64 in
-    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink out) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
-    | () -> Ok (Buffer.contents out)
-    | exception e -> Error (Printexc.to_string e)
-  in
   let module Code = Coalesce_agent.Code in
-  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (* The host's own runner: its errors keep git's output (a push's status
+     lines, t56b6ag3). *)
+  let git = Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let failure = function
+    | Code.Refused e -> "refused: " ^ e
+    | Not_in_mirror e -> "not in the mirror: " ^ e
+    | In_mirror { head; error } -> Printf.sprintf "in the mirror at %s: %s" head error
+  in
+  let mirror_dir = Filename.concat tmp "mirror.git" in
+  let c = match Code.mirror ~git ~dir:mirror_dir ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
   let bundle name refs =
     let f = Filename.concat tmp (name ^ ".bundle") in
@@ -6237,7 +6407,8 @@ let test_code_receive_refusals () =
   let refused what file =
     match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) file with
     | Ok _ -> Alcotest.failf "%s: accepted" what
-    | Error _ -> ()
+    | Error (Code.Refused _) -> ()
+    | Error f -> Alcotest.failf "%s: not refused but %s" what (failure f)
   in
   refused "another branch" (bundle "other" "main..other");
   refused "more than its branch" (bundle "two" "main..coalesce/aaaa0001 main..other");
@@ -6247,7 +6418,7 @@ let test_code_receive_refusals () =
   let ref_ = Code.Task_branch.of_task (Id.of_string_exn "aaaa0001") in
   (match Code.receive c ~ref_ (bundle "own" "main..coalesce/aaaa0001") with
   | Ok (_, n) -> Alcotest.(check int) "one commit over main" 1 n
-  | Error e -> Alcotest.fail e);
+  | Error f -> Alcotest.fail (failure f));
   let pushed () =
     let f = Filename.temp_file "tip" "" in
     if Sys.command (Printf.sprintf "git -C %s rev-parse refs/heads/coalesce/aaaa0001 > %s 2>/dev/null" (q origin) (q f)) <> 0 then
@@ -6259,7 +6430,7 @@ let test_code_receive_refusals () =
   commit "more";
   (match Code.receive c ~ref_ (bundle "more" "main..coalesce/aaaa0001") with
   | Ok (_, n) -> Alcotest.(check int) "two commits over main" 2 n
-  | Error e -> Alcotest.fail e);
+  | Error f -> Alcotest.fail (failure f));
   let second = pushed () in
   Alcotest.(check bool) "moved forward" true (second <> first);
   (* The pushed work rewritten (reset to main, another commit): refused,
@@ -6268,15 +6439,71 @@ let test_code_receive_refusals () =
   commit "afresh";
   (match Code.receive c ~ref_ (bundle "afresh" "main..coalesce/aaaa0001") with
   | Ok _ -> Alcotest.fail "a rewrite pushed"
-  | Error e -> Alcotest.(check bool) ("refused: " ^ e) true (contains e "not a fast-forward" && contains e "pushed work is kept"));
+  | Error (Code.Refused e) -> Alcotest.(check bool) ("refused: " ^ e) true (contains e "not a fast-forward" && contains e "pushed work is kept")
+  | Error f -> Alcotest.fail (failure f));
   Alcotest.(check string) "the repository's branch kept" second (pushed ());
   Alcotest.(check (result string string)) "the mirror's kept" (Ok second) (Code.tip ~branch:ref_ c);
+  (* t56b6ag3: the forge's refusals, by its status line; a failure that
+     may pass once the mirror keeps the work, pushed again from there
+     alone, a pruning fetch meanwhile. *)
+  sh (Printf.sprintf "cd %s && git reset -q --hard %s" (q work) second);
+  let pending_kept () = Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/coalesce-pending/coalesce/aaaa0001 >/dev/null 2>&1" (q mirror_dir)) = 0 in
+  (* A hook that declines. *)
+  let hook = Filename.concat origin "hooks/pre-receive" in
+  Out_channel.with_open_bin hook (fun oc -> output_string oc "#!/bin/sh\necho 'denied by policy' >&2\nexit 1\n");
+  Unix.chmod hook 0o755;
+  commit "declined";
+  (match Code.receive c ~ref_ (bundle "declined" "main..coalesce/aaaa0001") with
+  | Error (Code.Refused e) -> Alcotest.(check bool) ("the hook's refusal: " ^ e) true (contains e "pre-receive hook declined")
+  | Ok _ -> Alcotest.fail "pushed past the hook"
+  | Error f -> Alcotest.fail (failure f));
+  Alcotest.(check bool) "nothing kept for it" false (pending_kept ());
+  Sys.remove hook;
+  (* Someone else pushed the branch at the forge: not a fast-forward there. *)
+  let other = Filename.concat tmp "other" in
+  sh (Printf.sprintf "git clone -q %s %s && cd %s && git checkout -q coalesce/aaaa0001 && git -c user.name=o -c user.email=o@o commit -q --allow-empty -m theirs && git push -q origin coalesce/aaaa0001" (q origin) (q other) (q other));
+  (match Code.receive c ~ref_ (bundle "declined2" "main..coalesce/aaaa0001") with
+  | Error (Code.Refused e) -> Alcotest.(check bool) ("the forge's refusal: " ^ e) true (contains e "rejected")
+  | Ok _ -> Alcotest.fail "pushed over another's push"
+  | Error f -> Alcotest.fail (failure f));
+  (* Back to what the forge has, then the forge away: kept, at its head. *)
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  sh (Printf.sprintf "cd %s && git fetch -q %s coalesce/aaaa0001 && git reset -q --hard FETCH_HEAD" (q work) (q origin));
+  commit "while away";
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  let head =
+    match Code.receive c ~ref_ (bundle "away" "main..coalesce/aaaa0001") with
+    | Error (Code.In_mirror { head; error }) ->
+        Alcotest.(check bool) ("git's error kept: " ^ error) true (contains error "pushing it");
+        head
+    | Ok _ -> Alcotest.fail "pushed to no repository"
+    | Error f -> Alcotest.fail (failure f)
+  in
+  Alcotest.(check bool) "kept for the push" true (pending_kept ());
+  (match Code.push c ~ref_ ~head with
+  | Error (Code.In_mirror _) -> ()
+  | Ok _ -> Alcotest.fail "pushed to no repository"
+  | Error f -> Alcotest.fail (failure f));
+  Sys.rename away origin;
+  (* A pruning fetch (before every export) leaves what is kept. *)
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  (match Code.push c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) ~head:"0123456789abcdef0123456789abcdef01234567" with
+  | Error (Code.Not_in_mirror _) -> ()
+  | _ -> Alcotest.fail "another head: not taken for kept");
+  (match Code.push c ~ref_ ~head with
+  | Ok (sha, n) ->
+      Alcotest.(check string) "pushed from the mirror" head sha;
+      Alcotest.(check int) "four commits over main" 4 n
+  | Error f -> Alcotest.fail (failure f));
+  Alcotest.(check string) "at the forge" head (pushed ());
+  Alcotest.(check bool) "nothing kept after" false (pending_kept ());
   (* Whether the mirror has a branch, positively (d9v64j5b). *)
   Alcotest.(check (result bool string)) "a branch there" (Ok true) (Code.has_branch c ref_);
   Alcotest.(check (result bool string)) "a branch not there" (Ok false) (Code.has_branch c (Code.Task_branch.of_task (Id.of_string_exn "bbbb0002")));
   (* The mirror broken (last: git can no longer read it): its branch is
      not taken for absent. *)
-  let mirror = Filename.concat tmp "mirror.git" in
+  let mirror = mirror_dir in
   sh (Printf.sprintf "rm -rf %s/objects %s/refs && echo garbage > %s/HEAD" (q mirror) (q mirror) (q mirror));
   match Code.has_branch c ref_ with
   | Error _ -> ()
@@ -6434,7 +6661,8 @@ let test_code_refs () =
   sh (Printf.sprintf "cd %s && git bundle create -q %s 'refs/heads/--upload-pack=x'" (q work) (q f));
   (match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) f with
   | Ok _ -> Alcotest.fail "an option-looking head: accepted"
-  | Error _ -> ());
+  | Error (Code.Refused _) -> ()
+  | Error _ -> Alcotest.fail "an option-looking head: not refused");
   (* A mirror left half-made (step 4): initialized, no remote yet. Made
      whole by the next start, then fetched. *)
   let half = Filename.concat tmp "half.git" in
@@ -6503,7 +6731,10 @@ let test_code_sandbox_data () =
        (q work) (q bad));
   (match Code.receive c ~ref_:(Code.Task_branch.of_task (Id.of_string_exn "aaaa0001")) bad with
   | Ok _ -> Alcotest.fail "a malformed object: accepted"
-  | Error e -> Alcotest.(check bool) ("refused: " ^ e) true (String.length e > 0));
+  (* Its fetch fails, before the mirror keeps anything: exported again
+     later (t56b6ag3), never pushed. *)
+  | Error (Code.Not_in_mirror e) -> Alcotest.(check bool) ("not taken: " ^ e) true (String.length e > 0)
+  | Error _ -> Alcotest.fail "a malformed object: not a failure of the fetch");
   Alcotest.(check bool) "not pushed" false
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/aaaa0001 >/dev/null 2>&1" (q origin)) = 0);
   (* The isolated runner reads no global configuration. *)
@@ -7191,7 +7422,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "a local host's command" `Quick test_local_command;
@@ -7212,13 +7443,14 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a recorded head behind its tip" `Quick test_export_moved_past; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
           Alcotest.test_case "the code in, following main" `Quick (host_code ~forge:true);
           Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
+          Alcotest.test_case "a push that may pass, pending" `Quick test_host_push_pending;
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;

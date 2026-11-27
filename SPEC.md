@@ -1974,8 +1974,10 @@ in sandboxes*), and then this command is not needed.
     included, not in review;
   - *suspended* while some member's open question (§5.1) waits on someone
     other than the caller, or, when nothing is workable, while some member
-    is `in_review` with its round pushed (*Pull requests*), even with its
-    session open;
+    is `in_review` with its round pushed (*Pull requests*), or its round's
+    push waiting from the host's mirror (`host.export_pending` at stage
+    `mirror` for that round, t56b6ag3: its work is out of the sandbox),
+    even with its session open;
   - *absent* when nothing in it is workable.
 
   With the agent host, a turn in progress prevents suspension, and an open
@@ -2399,8 +2401,50 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 
   Other outcomes:
   - *nothing to export*: `export = none`, and a note;
-  - a failure: `export = failed`, and a note with the error;
+  - a refusal: `export = failed`, and a note with the error (**Push
+    failed**). A refusal is a decision, ours (the bundle does not
+    verify, carries other refs, or is not a fast-forward of what was
+    pushed) or the repository's (its status line `!` for the branch in
+    `git push --porcelain`: rejected, a hook's refusal, someone else's
+    push), which trying again does not change;
+  - a failure that may pass (t56b6ag3; every other one: the repository
+    unreachable, an authentication, the forge's server, git's ceiling or
+    stall, a fetch from the bundle, the mirror's own git): `host.export`
+    stays unset and the field `host.export_pending` says since when and
+    what a retry does: `stage=mirror head=… [round=…]` once the mirror
+    keeps the work (under `refs/coalesce-pending/coalesce/<task>`, which
+    the mirror's pruning fetch leaves alone), pushed again from there
+    alone, no sandbox needed, and recorded as exactly that head and round
+    (a task sent back and submitted again meanwhile has its new round
+    exported after it); `stage=sandbox` before it (or once the mirror no
+    longer keeps it at that head: made again, say), exported again from
+    the sandbox, which is made again on its volume for it (*Sandboxes*).
+    The retries follow one backoff for the mirror (a forge down fails
+    every push): 1 minute, doubled each time, at most 30 minutes; reset
+    by a push that goes through, and at the host's start, which tries at
+    once. Past 20 minutes since the first failure it is said once: a note
+    on the task with git's last error (bounded), what to fix (the
+    repository, the network, the credential in the host's git
+    environment), that the host goes on trying, how to try at once
+    (restart the host) and how to give the work up (`coalesce task edit
+    TASK --set host.export=failed --as-host`; a pending state beside a set
+    `host.export` is removed); and one message on the project log to the
+    sponsor for the outage. The field's `told` mark keeps a restart from
+    saying it again; `since` and `told` carry over when the stage changes.
+    The notice comes with an attempt: while the sandbox of a
+    `stage=sandbox` export cannot be made (a refused image, an egress
+    refused), what is said is that refusal (*Sandboxes*), not the push. A
+    value that does not read is logged once and taken as no push pending
+    (the task exported as if never tried), and replaced at its next
+    write. Git runs with `LC_ALL=C`;
   - a turn in progress: tried again after the next turn.
+
+  An export marked `failed` (a refusal, or by this host before t56b6ag3
+  for a failure that may have passed) is tried again by removing the
+  mark: `coalesce task edit TASK --unset host.export --as-host`; the next
+  pass exports it from its sandbox if it still runs, or from its sandbox
+  made again (the work is in its kept volume) once its workstream wants
+  one.
 
 - **Pull requests** (design: task z3zamx3c). With `--forge-token-file`
   (a GitHub token, the bot account's: read at start, kept in the host's

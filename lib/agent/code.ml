@@ -74,14 +74,24 @@ let process_runner ?(ceiling = Coalesce_request.Deadline.git_ceiling) ~process_m
      without coalesce's credentials, which git has no use for; isolated
      (a bundle an agent made), without the operator's git configuration
      either. *)
-  let env = if not isolated then Child_env.make [] else Child_env.make [ ("GIT_CONFIG_GLOBAL", "/dev/null"); ("GIT_CONFIG_NOSYSTEM", "1") ] in
+  (* LC_ALL=C (t56b6ag3): what the host reads of git's output, and the
+     errors it quotes, in one language; the machine outputs it parses
+     (rev-parse, for-each-ref, rev-list, list-heads, push --porcelain) do
+     not depend on the locale anyway. *)
+  let env =
+    if not isolated then Child_env.make [ ("LC_ALL", "C") ]
+    else Child_env.make [ ("GIT_CONFIG_GLOBAL", "/dev/null"); ("GIT_CONFIG_NOSYSTEM", "1"); ("LC_ALL", "C") ]
+  in
   (* In a process group of its own (28c7mr40): cancelled, or past the
      ceiling, git goes with its helpers (git-remote-https, ssh). *)
   let command = String.concat " " ("git" :: args) in
   match Coalesce_request.Deadline.within ceiling (fun () -> Process_group.run ~process_mgr ~env ("git" :: args)) with
   | None -> Error (Printf.sprintf "no end within %.0f s, running command: %s" ceiling command)
   | Some (`Exited 0, out, _) -> Ok out
-  | Some (`Exited n, _, err) -> Error (Printf.sprintf "exited (code %d), running command: %s\n%s" n command err)
+  (* Its output too, when it gave one: a push's status lines
+     (--porcelain) are on stdout. *)
+  | Some (`Exited n, out, err) ->
+      Error (Printf.sprintf "exited (code %d), running command: %s\n%s%s" n command err (if String.trim out = "" then "" else "\n" ^ out))
   | Some (`Signaled n, _, err) -> Error (Printf.sprintf "killed (signal %d), running command: %s\n%s" n command err)
 
 (** The mirror in [dir], created if needed, its remote set to [url]. *)
@@ -242,18 +252,70 @@ let import_branch t ~(import : branch:string -> ?start:string -> string -> (unit
     agent never rewrites what it exported) and a push to the repository
     (not forced either). The branch's new tip, and how many commits it has
     over the base branch. *)
+type failure =
+  | Refused of string
+  | Not_in_mirror of string
+  | In_mirror of { head : string; error : string }
+
+(* Where the mirror keeps a branch moved for a push not done yet: out of
+   refs/heads, which [fetch] resets to the forge's and prunes. *)
+let pending_ref (ref_ : Task_branch.t) = "refs/coalesce-pending/" ^ (ref_ :> string)
+
+(* The forge's refusal of [ref_], from git push --porcelain's status
+   lines (kept in the error by [process_runner]): a line "!", tab, the
+   refspec ending in our ref, tab, the summary. Its flag and ref only,
+   never its wording. *)
+let refusal ~(ref_ : Task_branch.t) error =
+  let dst = ":refs/heads/" ^ (ref_ :> string) in
+  List.find_map
+    (fun line ->
+      match String.split_on_char '\t' line with
+      | "!" :: spec :: rest when String.ends_with ~suffix:dst spec -> Some (String.trim (String.concat "\t" rest))
+      | _ -> None)
+    (String.split_on_char '\n' error)
+
+let count t head =
+  match git t [ "rev-list"; "--count"; "--end-of-options"; "refs/heads/" ^ t.branch ^ ".." ^ head ] with
+  | Ok n -> Option.value (int_of_string_opt (String.trim n)) ~default:0
+  | Error _ -> 0
+
+(* The push of what the mirror keeps for [ref_], at [head]: not forced. *)
+let push_unlocked t ~(ref_ : Task_branch.t) ~head =
+  let full = "refs/heads/" ^ (ref_ :> string) and pending = pending_ref ref_ in
+  match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; pending ^ "^{commit}" ] with
+  | Ok kept when String.trim kept = head -> (
+      match forge t [ "push"; "--porcelain"; "--quiet"; "--end-of-options"; "origin"; pending ^ ":" ^ full ] with
+      | Ok _ ->
+          (* Pushed: nothing after it can fail the export. The mirror's
+             branch follows (the next fetch sets it anyway). *)
+          ignore (git t [ "update-ref"; "--end-of-options"; full; head ]);
+          ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending ]);
+          Ok (head, count t head)
+      | Error e -> (
+          match refusal ~ref_ e with
+          | Some why ->
+              ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending ]);
+              Error (Refused ("the repository refused it: " ^ why))
+          | None -> Error (In_mirror { head; error = "pushing it: " ^ e })))
+  | Ok _ | Error _ ->
+      Error (Not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
+
+let push t ~ref_ ~head = locked t @@ fun () -> push_unlocked t ~ref_ ~head
+
 let receive t ~(ref_ : Task_branch.t) file =
   locked t @@ fun () ->
   let full = "refs/heads/" ^ (ref_ :> string) in
-  let* _ = Result.map_error (fun e -> "the bundle does not check out: " ^ e) (isolated t [ "bundle"; "verify"; "--quiet"; "--end-of-options"; file ]) in
-  let* heads = isolated t [ "bundle"; "list-heads"; "--end-of-options"; file ] in
+  (* Our decisions are refusals; any other step's failure may pass. *)
+  let refused r = Result.map_error (fun e -> Refused e) r and passing r = Result.map_error (fun e -> Not_in_mirror e) r in
+  let* _ = refused (Result.map_error (fun e -> "the bundle does not check out: " ^ e) (isolated t [ "bundle"; "verify"; "--quiet"; "--end-of-options"; file ])) in
+  let* heads = passing (isolated t [ "bundle"; "list-heads"; "--end-of-options"; file ]) in
   let heads =
     String.split_on_char '\n' heads
     |> List.filter_map (fun l -> match String.split_on_char ' ' (String.trim l) with [ _; r ] -> Some r | _ -> None)
   in
   let* () =
     if heads = [ full ] then Ok ()
-    else Error (Printf.sprintf "the bundle carries %s, not only %s" (String.concat ", " heads) full)
+    else Error (Refused (Printf.sprintf "the bundle carries %s, not only %s" (String.concat ", " heads) full))
   in
   (* Its objects checked as they come (fetch.fsckObjects): a malformed one
      never reaches the mirror, nor the forge. *)
@@ -265,26 +327,28 @@ let receive t ~(ref_ : Task_branch.t) file =
   let incoming = "refs/coalesce-incoming/" ^ (ref_ :> string) in
   let drop () = ignore (git t [ "update-ref"; "-d"; "--end-of-options"; incoming ]) in
   let* _ =
-    Result.map_error (fun e -> "fetching it: " ^ e)
-      (isolated t [ "-c"; "fetch.fsckObjects=true"; "fetch"; "--quiet"; "--end-of-options"; file; "+" ^ full ^ ":" ^ incoming ])
+    passing
+      (Result.map_error (fun e -> "fetching it: " ^ e)
+         (isolated t [ "-c"; "fetch.fsckObjects=true"; "fetch"; "--quiet"; "--end-of-options"; file; "+" ^ full ^ ":" ^ incoming ]))
   in
-  let* () =
+  let* head =
     Fun.protect ~finally:drop @@ fun () ->
-    let* pushed = has_branch t ref_ in
-    let* old = if pushed then tip ~branch:ref_ t else Ok "" in
+    let* pushed = passing (has_branch t ref_) in
+    let* old = if pushed then passing (tip ~branch:ref_ t) else Ok "" in
     let* () =
       if (not pushed) || Result.is_ok (git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; old; incoming ]) then Ok ()
       else
         Error
-          (Printf.sprintf
-             "not a fast-forward of %s as already pushed (%s): that work was rewritten. Nothing is pushed and the \
-              pushed work is kept; new commits go on top of it"
-             (ref_ :> string) (String.sub old 0 (min 12 (String.length old))))
+          (Refused
+             (Printf.sprintf
+                "not a fast-forward of %s as already pushed (%s): that work was rewritten. Nothing is pushed and the \
+                 pushed work is kept; new commits go on top of it"
+                (ref_ :> string) (String.sub old 0 (min 12 (String.length old)))))
     in
-    (* Moved only from the tip just compared (or created). *)
-    Result.map ignore (git t [ "update-ref"; "--end-of-options"; full; incoming; old ])
+    let* head = passing (Result.map String.trim (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; incoming ^ "^{commit}" ])) in
+    (* Kept for the push out of refs/heads (a fetch resets those), and
+       only from the tip just compared. *)
+    let* _ = passing (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; head ]) in
+    Ok head
   in
-  let* _ = Result.map_error (fun e -> "pushing it: " ^ e) (forge t [ "push"; "--quiet"; "--end-of-options"; "origin"; full ^ ":" ^ full ]) in
-  let* sha = tip ~branch:ref_ t in
-  let* count = git t [ "rev-list"; "--count"; "--end-of-options"; "refs/heads/" ^ t.branch ^ ".." ^ full ] in
-  Ok (sha, Option.value (int_of_string_opt (String.trim count)) ~default:0)
+  push_unlocked t ~ref_ ~head

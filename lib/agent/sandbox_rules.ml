@@ -45,9 +45,16 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
   let waiting_on_others (v : Task_view.t) =
     match v.task.waiting with Some w -> not (Handle.Set.mem me (Task.waiting_for w)) | None -> false
   in
-  (* In review, and its round's work pushed: nothing to do but wait. *)
+  (* In review, and its round's work pushed: nothing to do but wait. Or
+     its push waiting from the host's mirror, for this round (t56b6ag3):
+     its work is out of the sandbox, which would run for nothing. *)
   let in_review (v : Task_view.t) =
-    (Task.status v.task) = Task.In_review && Host_fields.Export_round.current v
+    (Task.status v.task) = Task.In_review
+    && (Host_fields.Export_round.current v
+       ||
+       match Task.Host.Export_pending.get v.task.fields with
+       | Some { stage = Mirror { round = Some r; _ }; _ } -> r = v.task.round
+       | _ -> false)
   in
   let workable (v : Task_view.t) = v.leaf && Task_view.is_ready v.readiness && not (in_review v) in
   if not (List.exists workable members) then

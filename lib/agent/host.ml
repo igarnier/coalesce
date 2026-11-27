@@ -106,6 +106,11 @@ let agents t = (Eio.Promise.await t.stack).agents
 
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
+
+(* A done task whose push waits from the mirror (t56b6ag3): not exported
+   again from its sandbox. *)
+let pending_from_mirror (v : Task_view.t) =
+  match Task.Host.Export_pending.get v.task.fields with Some { stage = Mirror _; _ } -> true | _ -> false
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
 
 let ask_permission ?task t = Permissions.ask ?task t.asking
@@ -172,7 +177,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
      taken before anything else, renewed every third of its lifetime, and
@@ -573,11 +578,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               | Some m, Some p -> Some (Shown.concat (Shown.literal "\n\n") [ m; p ], told));
         };
       let submitted = Exporter.submitted in
-      let export_root =
-        Exporter.export_root
-          (Exporter.create ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
-             ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~sandboxes)
+      let exporter =
+        Exporter.create ?sponsor:me.sponsor ?push_retry ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
+          ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~sandboxes
       in
+      let export_root = Exporter.export_root exporter in
       let following = Forge_follow.create ws in
       let follow_reviews () = Forge_follow.follow_reviews following in
       (* The workstreams' agents (Attach_links): what happens to sessions
@@ -673,7 +678,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                       Handle.equal v.task.owner me.handle
                       && Id.equal (Sandbox_rules.root_of idx id) root
                       && ((v.leaf && submitted v)
-                         || (v.effective_status = Eff.Done && Host_fields.Export.get v = None)))
+                         || (v.effective_status = Eff.Done && Host_fields.Export.get v = None && not (pending_from_mirror v))))
                     vs
                 in
                 let in_turn =
@@ -691,7 +696,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                 (fun _ (v : Task_view.t) ->
                   Handle.equal v.task.owner me.handle
                   && v.effective_status = Eff.Done
-                  && Host_fields.Export.get v = None)
+                  && Host_fields.Export.get v = None
+                  && not (pending_from_mirror v))
                 vs
             in
             if any_unexported && Option.is_some (get_code ()) then (
@@ -721,6 +727,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                       | _ -> ())
                     records
               | Error e -> log ("sandboxes: " ^ e));
+            (* The pushes waiting from the mirror (t56b6ag3): no sandbox
+               needed for them. *)
+            if Option.is_some (get_code ()) then Exporter.retry_pending exporter;
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter

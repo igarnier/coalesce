@@ -12,8 +12,14 @@ type t
 
 (** Over the workstreams' context, with what exports need besides: the
     coalesce server's URL (links back to a task), the control plane, the
-    filesystem and clock, a workstream's sandboxes this server may use. *)
+    filesystem and clock, a workstream's sandboxes this server may use.
+    [sponsor]: told when pushes wait too long. [push_retry] (t56b6ag3):
+    the mirror's backoff after a push that may pass, its first wait and
+    its longest, and the delay before it is said (default 60 s, 30 min,
+    20 min). *)
 val create :
+  ?sponsor:Handle.t ->
+  ?push_retry:float * float * float ->
   Workstream.t ->
   server:string ->
   control:Control_plane.control ->
@@ -39,3 +45,9 @@ val moved_past : head:string option -> tip:string option -> bool
     workstream (after a turn, and from the loop: never the same work twice
     at once). *)
 val export_root : t -> Id.t -> unit
+
+(** The pushes waiting from the mirror ([host.export_pending] at stage
+    [mirror], t56b6ag3): each pushed again, when the mirror's backoff
+    allows, from the mirror alone, and recorded as exactly what was
+    pushed; a pending state beside a set [host.export] removed. *)
+val retry_pending : t -> unit

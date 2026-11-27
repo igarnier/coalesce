@@ -81,7 +81,9 @@ val migrate_state : log:(string -> unit) -> legacy:string -> sandboxes -> unit
     left running is awaited (default 30 minutes). [push_wait]: how long a
     review waits for its round's push before the host says so (default 30
     minutes, e576j2md). [git_ceiling]: the longest a git command of the
-    mirror may run (default an hour, 28c7mr40). [legacy_state_file]: the
+    mirror may run (default an hour, 28c7mr40). [push_retry]: the backoff
+    of a push that may pass and the delay before it is said (t56b6ag3,
+    {!Exporter.create}). [legacy_state_file]: the
     state file's name before 6wfv0g6f (after the token, not the
     principal), renamed once to [state_file], with its mirror, once the
     lease is taken, if the new one is absent. *)
@@ -93,6 +95,7 @@ val run :
   ?stale_timeout:float ->
   ?push_wait:float ->
   ?git_ceiling:float ->
+  ?push_retry:float * float * float ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->
