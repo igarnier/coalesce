@@ -22,7 +22,7 @@ module V = Coalesce_api.V1
 module type Under_test = sig
   val needs : N.observed -> N.need list
   val slot_needs : N.slot_observed -> N.need list
-  val comparison : me:Handle.t -> N.slot_observed -> forge:(Id.t -> N.head option) -> N.comparison
+  val comparison : me:Handle.t -> N.slot_observed -> N.comparison
   val collectable : N.slot_observed -> bool
 end
 
@@ -41,7 +41,7 @@ let head_of c : Hosted.head = Result.get_ok (Hosted.head_of_string (Printf.sprin
    with the observation, before the status (right), or after it. *)
 type order = Turn_before_status | Turn_after_status
 
-type call = Value | Mirror | Push | Status | Create | Delete | Collect
+type call = Value | Mirror | Push | Status | Create | Delete | Collect | Listing | Fetch
 type outcome = Refused | Not_known_not_done | Not_known_done
 
 type action =
@@ -65,11 +65,14 @@ type action =
   (* The host's, and faults *)
   | Pass of int  (** principal index *)
   | Stop_after of int * int
-  | During_pass of int * int * action
+  | During_pass of int * int * action list
   | Fail_next of int * call * outcome
   | Lose_mirror
+  | Wipe  (** the switch (C1): every value and mark emptied *)
 
-let call_s = function Value -> "Value" | Mirror -> "Mirror" | Push -> "Push" | Status -> "Status" | Create -> "Create" | Delete -> "Delete" | Collect -> "Collect"
+let call_s = function
+  | Value -> "Value" | Mirror -> "Mirror" | Push -> "Push" | Status -> "Status" | Create -> "Create" | Delete -> "Delete"
+  | Collect -> "Collect" | Listing -> "Listing" | Fetch -> "Fetch"
 let outcome_s = function Refused -> "Refused" | Not_known_not_done -> "Not_known_not_done" | Not_known_done -> "Not_known_done"
 
 let rec show_action = function
@@ -90,9 +93,10 @@ let rec show_action = function
   | Merge_and_delete t -> Printf.sprintf "Merge_and_delete %d" t
   | Pass p -> Printf.sprintf "Pass %d" p
   | Stop_after (p, k) -> Printf.sprintf "Stop_after (%d, %d)" p k
-  | During_pass (p, k, a) -> Printf.sprintf "During_pass (%d, %d, %s)" p k (show_action a)
+  | During_pass (p, k, l) -> Printf.sprintf "During_pass (%d, %d, [ %s ])" p k (String.concat "; " (List.map show_action l))
   | Fail_next (p, c, o) -> Printf.sprintf "Fail_next (%d, %s, %s)" p (call_s c) (outcome_s o)
   | Lose_mirror -> "Lose_mirror"
+  | Wipe -> "Wipe"
 
 let show_run run = "[ " ^ String.concat "; " (List.map show_action run) ^ " ]"
 
@@ -119,7 +123,7 @@ module World (U : Under_test) = struct
     mutable next : commit;
     mutable clock : float;
     mutable stop : (int * int) list;  (** principal, steps *)
-    mutable during : (int * int * action) list;
+    mutable during : (int * int * action list) list;
     mutable fails : (int * call * outcome) list;
     order : order;
     (* Counts, for the generator's minimums. *)
@@ -196,7 +200,9 @@ module World (U : Under_test) = struct
 
   let forge_head w task = match Id.Map.find_opt task w.forge with Some (c :: _) -> Some (head_of c) | _ -> None
 
-  let slot_obs w r ~status : N.slot_observed =
+  (* [listed]: the control plane's listing answered; [fetched]: the
+     mirror's fetch did (R5): else those inputs are not known. *)
+  let slot_obs ?(listed = true) ?(fetched = true) w r ~status : N.slot_observed =
     let ms = members w r in
     let sandbox : N.Sandbox_obs.t =
       match Id.Map.find_opt r w.sandbox with
@@ -208,9 +214,12 @@ module World (U : Under_test) = struct
     {
       root = view w r;
       members = Id.Map.mapi (fun id _ -> view w id) ms;
-      sandbox = Seen sandbox;
+      sandbox = (if listed then Seen sandbox else Not_known "listing failed");
       status;
-      forges = Id.Map.mapi (fun id _ -> { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged }) ms;
+      forges =
+        Id.Map.mapi
+          (fun id _ -> { N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed"); merged = Id.Map.find_opt id w.merged })
+          ms;
     }
 
   let status w r : N.status N.seen =
@@ -218,12 +227,13 @@ module World (U : Under_test) = struct
     | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w v id) (members w r); turn_running = Id.Set.mem r w.turn }
     | _ -> Not_known "no running sandbox"
 
-  let obs w r id : N.observed =
+  let obs ?(listed = true) ?(fetched = true) w r id : N.observed =
+    let fetched_or v = if fetched then N.Seen v else N.Not_known "fetch failed" in
     {
       task = view w id;
-      slot = slot_obs w r ~status:Not_asked;
-      forge_branch = Seen (forge_head w id);
-      pending_ref = Seen (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
+      slot = slot_obs ~listed ~fetched w r ~status:Not_asked;
+      forge_branch = fetched_or (forge_head w id);
+      pending_ref = fetched_or (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
       pr = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open);
       forge = `Answering;
       has_forge = false;
@@ -278,7 +288,7 @@ module World (U : Under_test) = struct
     let step () =
       incr steps;
       (match budget with Some k when !steps > k -> raise Stopped | _ -> ());
-      List.iter (fun (_, k, a) -> if k = !steps then act a) during
+      List.iter (fun (_, k, l) -> if k = !steps then List.iter act l) during
     in
     let in_export = ref false in
     try
@@ -288,7 +298,12 @@ module World (U : Under_test) = struct
         List.sort_uniq Id.compare
           (Id.Map.fold (fun id (t : Task.t) acc -> if Handle.equal t.owner me then root_of w id :: acc else acc) (State.tasks w.state) [])
       in
-      let seen = List.map (fun r -> (r, slot_obs w r ~status:Not_asked, Id.Map.mapi (fun id _ -> obs w r id) (members w r))) roots in
+      (* The listing and the fetch, once a pass (R5). *)
+      let listed = call w p Listing (fun () -> ()) in
+      let fetched = call w p Fetch (fun () -> ()) in
+      let seen =
+        List.map (fun r -> (r, slot_obs ~listed ~fetched w r ~status:Not_asked, Id.Map.mapi (fun id _ -> obs ~listed ~fetched w r id) (members w r))) roots
+      in
       List.iter
         (fun (r, (so : N.slot_observed), task_obs) ->
           let mine = Id.Map.filter (fun _ (o : N.observed) -> Handle.equal o.task.task.owner me) task_obs in
@@ -306,17 +321,20 @@ module World (U : Under_test) = struct
             step ();
             (* The status, read now; the mark's turn read with the
                observation (right), or after the status (variant 4). *)
+            (* The pass's observation, with a fresh status (R4); the root
+               re-read only by variant 4's order. *)
             let st = if call w p Status (fun () -> ()) then status w r else Not_known "status failed" in
             let root = match w.order with Turn_before_status -> so.root | Turn_after_status -> view w r in
-            let so_now = { (slot_obs w r ~status:st) with root } in
+            let so_now = { so with status = st; root } in
             let owners =
               Id.Map.fold (fun _ (v : V.Task_view.t) acc -> if List.exists (Handle.equal v.task.owner) acc then acc else v.task.owner :: acc) so_now.members []
             in
             if List.length owners >= 2 then w.two_owner_comparisons <- w.two_owner_comparisons + 1;
-            let c = U.comparison ~me so_now ~forge:(forge_head w) in
-            List.iter (fun (id, u) -> step (); ignore (write w p id [ u ])) c.updates;
+            let c = U.comparison ~me so_now in
+            (* The mark only after every update was written (S1). *)
+            let all_written = List.for_all (fun (id, u) -> step (); write_ok w p id [ u ]) c.updates in
             List.iter (fun (id, s) -> step (); ignore (write w p id [ Add_told (N.told_key s) ])) c.unsettled;
-            (match c.mark with `Compared n -> step (); ignore (write w p r [ Compared { turn = n } ]) | `Stays_dirty -> ());
+            (match c.mark with `Compared n when all_written -> step (); ignore (write w p r [ Compared { turn = n } ]) | `Compared _ | `Stays_dirty -> ());
             List.iter (fun id -> export w p r id step in_export) c.exports
           end;
           List.iter
@@ -332,9 +350,14 @@ module World (U : Under_test) = struct
                   ignore (write w p id [ u ])
               | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox | Pull_request -> ())
             task_needs;
-          (* Collect as soon as it may, or delete the sandbox when nothing
-             needs it (R6): judged on the world as it is now. *)
-          if Id.Map.mem r w.volumes && (not (Id.Set.mem r w.turn)) && U.collectable (slot_obs w r ~status:Not_asked) then begin
+          (* Collect as soon as it may (R6): a step of its own, re-reading
+             the slot (a real host must make that read: the listing and
+             the values again), then the destroy. No rule of the world's
+             between [collectable] and the collection (R3). *)
+          step ();
+          if Id.Map.mem r w.volumes && U.collectable (slot_obs w r ~status:Not_asked) then begin
+            (* The destroy, a step after the re-read: a real host has that
+               gap too. *)
             step ();
             let v = Id.Map.find r w.volumes in
             ignore
@@ -344,6 +367,9 @@ module World (U : Under_test) = struct
                    w.sandbox <- Id.Map.remove r w.sandbox;
                    w.collected <- w.collected + 1))
           end
+          (* Delete the sandbox when nothing needs it, the volume kept. The
+             turn's guard stands for the session's need, which the world
+             does not model (a running session wants its sandbox). *)
           else if (not (Id.Set.mem r w.turn)) && Id.Map.find_opt r w.sandbox = Some Live && not (wants N.Compare || wants N.Export || wants N.Make_sandbox) then begin
             step ();
             ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox))
@@ -418,9 +444,12 @@ module World (U : Under_test) = struct
         w.forge <- Id.Map.remove id w.forge
     | Pass pi -> pass w (principal w pi) ~act:(act w)
     | Stop_after (pi, k) -> w.stop <- (principal w pi, k) :: List.remove_assoc (principal w pi) w.stop
-    | During_pass (pi, k, a) -> ( match a with During_pass _ | Pass _ -> () | _ -> w.during <- (principal w pi, k, a) :: w.during)
+    | During_pass (pi, k, l) ->
+        let l = List.filter (function During_pass _ | Pass _ -> false | _ -> true) l in
+        w.during <- (principal w pi, k, l) :: w.during
     | Fail_next (pi, c, o) -> w.fails <- (principal w pi, c, o) :: w.fails
     | Lose_mirror -> w.mirror <- Id.Map.empty
+    | Wipe -> w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
 
   (* ---------- Building a world ---------- *)
 
@@ -484,6 +513,7 @@ module World (U : Under_test) = struct
 
   (* ---------- P1 after a fair suffix (R10) ---------- *)
 
+  (* The turns end, then passes of every host, no faults (R10). *)
   let fair_suffix w ~rounds =
     w.turn <- Id.Set.empty;
     w.stop <- [];
@@ -511,8 +541,12 @@ module World (U : Under_test) = struct
                 | Some h when h <> head -> Hosted.Told.mem (Forge_outcome h) v.task.hosted.told
                 | None -> Hosted.Told.mem (Forge_outcome head) v.task.hosted.told
                 | Some _ -> false)
-            | Refused _ -> true
-            | Unknown | Waiting _ -> false
+            (* A person's give-up; no refusal for good is generated (S2). *)
+            | Refused { refusal = Given_up _; _ } -> true
+            | Refused { refusal = Ours _ | Repositorys _; _ } -> false
+            (* No work made anywhere: nothing to settle (C2). *)
+            | Unknown -> ghost = []
+            | Waiting _ -> false
           in
           (* A task in review is recorded for its round, else its review
              is held for ever (S3). *)

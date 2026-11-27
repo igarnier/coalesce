@@ -40,7 +40,7 @@ let test_turn_during_comparison () =
   let w = one () in
   no_break "status read, then a turn and a commit, then the mark" w
     [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0;
-      During_pass (0, 3, Turn_start (0, 0)); During_pass (0, 3, Commit (0, 0)); Pass 0 ];
+      During_pass (0, 3, [ Turn_start (0, 0); Commit (0, 0) ]); Pass 0 ];
   (match W.mark w 0 with
   | Some s -> Alcotest.(check bool) "dirty after it" true (Hosted.dirty s)
   | None -> Alcotest.fail "no mark");

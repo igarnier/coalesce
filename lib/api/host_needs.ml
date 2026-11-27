@@ -251,7 +251,7 @@ type comparison = {
 
 let nothing = { updates = []; exports = []; unsettled = []; mark = `Stays_dirty }
 
-let comparison ~me (s : slot_observed) ~forge =
+let comparison ~me (s : slot_observed) =
   match s.status with
   | Not_asked | Not_known _ | Seen { turn_running = true; _ } -> nothing
   | Seen { tips; turn_running = false } -> (
@@ -264,13 +264,16 @@ let comparison ~me (s : slot_observed) ~forge =
             match acc with
             | None -> None
             | Some (c, clean) when has_export_work m -> (
-                match Id.Map.find_opt id tips with
-                | None -> None (* its tip not read: judge nothing *)
-                | Some tip -> (
+                match (Id.Map.find_opt id tips, Option.map (fun (f : member_forge) -> f.branch) (Id.Map.find_opt id s.forges)) with
+                (* Its tip not read, or its forge branch not seen (a failed
+                   fetch): judge nothing (an unknown member at the forge
+                   would be exported again). *)
+                | None, _ | _, (None | Some (Not_known _ | Not_asked)) -> None
+                | Some tip, Some (Seen forge_branch) -> (
                     let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
                     let w = m.task.hosted.work in
                     let mine = Handle.equal m.task.owner me in
-                    match compare w ~tip ~forge_branch:(forge id) ~round with
+                    match compare w ~tip ~forge_branch ~round with
                     | `Same -> Some (c, clean)
                     | `Update next when mine ->
                         Some ({ c with updates = (id, Hosted.Set_work { expected = w; next }) :: c.updates }, clean)

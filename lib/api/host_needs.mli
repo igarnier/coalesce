@@ -152,12 +152,13 @@ type comparison = {
 }
 
 (** The slot's comparison by host [me] (model 1.4), from the status read
-    ([slot.status]) and each member's forge branch ([forge]). Judges every
-    member with export work, whoever owns it; writes only [me]'s. A turn
-    running, the status not read, or a member's tip missing from it:
-    nothing, and the slot stays dirty. The mark's turn is the one read
-    before the status (the slot's mark as given). *)
-val comparison : me:Handle.t -> slot_observed -> forge:(Id.t -> head option) -> comparison
+    ([slot.status]) and each member's forge branch ([slot.forges]). Judges
+    every member with export work, whoever owns it; writes only [me]'s. A
+    turn running, the status not read, a member's tip missing from it, or
+    its forge branch not seen: nothing, and the slot stays dirty. The
+    mark's turn is the one read before the status (the slot's mark as
+    given). *)
+val comparison : me:Handle.t -> slot_observed -> comparison
 
 (** Whether the slot's volume may be collected (model 2.3): no hold among
     its needs (not dirty, every member settled at the forge, nothing not

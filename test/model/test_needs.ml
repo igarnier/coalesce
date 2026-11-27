@@ -202,12 +202,18 @@ let test_comparison () =
     { v with task = { v.task with owner } }
   in
   let status ?(running = false) tips = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) tips); turn_running = running } in
-  let run ?(members = []) st = N.comparison ~me (slot ~root ~members ~status:st ()) ~forge:(fun _ -> Some (hd 'a')) in
+  let at_a (v : Coalesce_api.V1.Task_view.t) = (String.sub (Id.to_string v.task.id) 0 1, { N.branch = N.Seen (Some (hd 'a')); merged = None }) in
+  let run ?(members = []) ?forges st =
+    let forges = match forges with Some f -> f | None -> List.map at_a members in
+    N.comparison ~me (slot ~root ~members ~forges ~status:st ())
+  in
   let mark (c : N.comparison) = match c.mark with `Compared n -> "compared " ^ string_of_int n | `Stays_dirty -> "dirty" in
   let at = Hosted.At_forge { head = hd 'a'; round = None } in
   Alcotest.(check string) "a turn running: nothing, dirty" "dirty" (mark (run ~members:[ member "m" ] (status ~running:true [])));
   Alcotest.(check string) "the status not read: dirty" "dirty" (mark (run ~members:[ member "m" ] N.Not_asked));
   Alcotest.(check string) "a tip missing: dirty" "dirty" (mark (run ~members:[ member "m" ] (status [])));
+  Alcotest.(check string) "its forge branch not known: dirty" "dirty"
+    (mark (run ~members:[ member "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None }) ] (status [ ("m", tip ~head:(hd 'a') 2) ])));
   let c = run ~members:[ member "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]) in
   Alcotest.(check (pair string int)) "own, adopted (K-4): written, clean at the turn read" ("compared 3", 1) (mark c, List.length c.updates);
   let c = run ~members:[ member ~work:at "m" ] (status [ ("m", tip ~head:(hd 'b') 2) ]) in
@@ -220,7 +226,8 @@ let test_comparison () =
   let c = run ~members:[ member ~work:at "m"; { (member "p") with effective_status = Eff.In_progress } ] (status [ ("m", tip ~head:(hd 'a') 2) ]) in
   Alcotest.(check string) "an open member: not judged" "compared 3" (mark c);
   let root0 = view ~i:"r" () in
-  let c = N.comparison ~me (slot ~root:root0 ~members:[ member ~work:at "m" ] ~status:(status [ ("m", tip ~head:(hd 'a') 2) ]) ()) ~forge:(fun _ -> Some (hd 'a')) in
+  let m = member ~work:at "m" in
+  let c = N.comparison ~me (slot ~root:root0 ~members:[ m ] ~forges:[ at_a m ] ~status:(status [ ("m", tip ~head:(hd 'a') 2) ]) ()) in
   Alcotest.(check string) "no mark yet: compared from 0" "compared 0" (mark c)
 
 let test_collectable () =
