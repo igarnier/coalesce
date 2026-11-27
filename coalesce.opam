@@ -31,6 +31,7 @@ depends: [
   "conf-libargon2"
   "vdom" {>= "0.4"}
   "alcotest" {with-test}
+  "hedgehog" {with-test & >= "0.1"}
   "js_of_ocaml-compiler" {with-test}
   "odoc" {with-doc}
 ]

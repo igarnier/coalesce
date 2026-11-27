@@ -1,7 +1,8 @@
 ; The model's functions (g028244k): one test per row of its tables
-; (test_needs), and the world model's runs (test_world).
+; (test_needs), the world model's required runs (test_world), and its
+; generated runs (test_runs, with Hedgehog's generators and shrinking).
 
 (tests
- (names test_needs test_world)
- (modules test_needs test_world world)
- (libraries coalesce.core coalesce.api alcotest))
+ (names test_needs test_world test_runs)
+ (modules test_needs test_world test_runs world)
+ (libraries coalesce.core coalesce.api alcotest hedgehog))

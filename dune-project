@@ -58,6 +58,8 @@
   (vdom
    (>= 0.4))
   (alcotest :with-test)
+  (hedgehog
+   (and :with-test (>= 0.1)))
   (js_of_ocaml-compiler :with-test)))
 
 ; See the complete stanza docs at https://dune.readthedocs.io/en/stable/reference/dune-project/index.html

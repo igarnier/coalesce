@@ -73,6 +73,7 @@ type action =
   (* The host's, and faults *)
   | Pass of int  (** principal index *)
   | Stop_after of int * int
+  | Stop_in_export of int * int  (** principal, the j-th step inside an export (F1 in X3, X5) *)
   | During_pass of int * int * action list
   | Fail_next of int * call * outcome
   | Lose_mirror
@@ -104,6 +105,7 @@ let rec show_action = function
   | Merge_and_delete t -> Printf.sprintf "Merge_and_delete %d" t
   | Pass p -> Printf.sprintf "Pass %d" p
   | Stop_after (p, k) -> Printf.sprintf "Stop_after (%d, %d)" p k
+  | Stop_in_export (p, j) -> Printf.sprintf "Stop_in_export (%d, %d)" p j
   | During_pass (p, k, l) -> Printf.sprintf "During_pass (%d, %d, [ %s ])" p k (String.concat "; " (List.map show_action l))
   | Fail_next (p, c, o) -> Printf.sprintf "Fail_next (%d, %s, %s)" p (call_s c) (outcome_s o)
   | Lose_mirror -> "Lose_mirror"
@@ -134,6 +136,7 @@ module World (U : Under_test) = struct
     mutable next : commit;
     mutable clock : float;
     mutable stop : (int * int) list;  (** principal, steps *)
+    mutable stop_export : (int * int) list;  (** principal, steps inside exports *)
     mutable during : (int * int * action list) list;
     mutable fails : (int * call * outcome) list;
     order : order;
@@ -294,12 +297,20 @@ module World (U : Under_test) = struct
     let steps = ref 0 in
     let budget = List.assoc_opt p w.stop in
     w.stop <- List.remove_assoc p w.stop;
+    (* Armed until a pass of [p] enters an export, then spent. *)
+    let export_budget = List.assoc_opt p w.stop_export in
+    let export_steps = ref 0 in
     let during = List.filter (fun (q, _, _) -> q = p) w.during in
     w.during <- List.filter (fun (q, _, _) -> q <> p) w.during;
     let in_export = ref false in
     let step () =
       incr steps;
       (match budget with Some k when !steps > k -> raise Stopped | _ -> ());
+      if !in_export then begin
+        if !export_steps = 0 then w.stop_export <- List.remove_assoc p w.stop_export;
+        incr export_steps;
+        match export_budget with Some j when !export_steps > j -> raise Stopped | _ -> ()
+      end;
       List.iter (fun (_, k, l) -> if k = !steps then List.iter act l) during
     in
     try
@@ -504,6 +515,7 @@ module World (U : Under_test) = struct
         w.forge <- Id.Map.remove id w.forge
     | Pass pi -> pass w (principal w pi) ~act:(act w)
     | Stop_after (pi, k) -> w.stop <- (principal w pi, k) :: List.remove_assoc (principal w pi) w.stop
+    | Stop_in_export (pi, j) -> w.stop_export <- (principal w pi, j) :: List.remove_assoc (principal w pi) w.stop_export
     | During_pass (pi, k, l) ->
         let l = List.filter (function During_pass _ | Pass _ -> false | _ -> true) l in
         w.during <- (principal w pi, k, l) :: w.during
@@ -528,7 +540,7 @@ module World (U : Under_test) = struct
       {
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
         turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
-        clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; during = []; fails = [];
+        clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; fails = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0;
       }
     in
@@ -581,6 +593,7 @@ module World (U : Under_test) = struct
   let fair_suffix w ~rounds =
     w.turn <- Id.Set.empty;
     w.stop <- [];
+    w.stop_export <- [];
     w.during <- [];
     w.fails <- [];
     for _ = 1 to rounds do
