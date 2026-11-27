@@ -1991,7 +1991,8 @@ in sandboxes*), and then this command is not needed.
   session prevents removal (*Sessions in sandboxes*). And when the project has a
   repository, one rule (kx9s2vhk): an existing workstream sandbox whose
   root holds unexported done work of the caller's (a done task under it,
-  or the root itself done, without `host.export`) runs until that work is
+  or the root itself done, without `host.export`, or with a push to start
+  over from the sandbox beside a previous head, g37xypk7) runs until that work is
   exported (its `host.export` set, whatever the outcome), whether the
   workstream would otherwise be absent (nothing workable), suspended (a
   question waiting, in review: resumed for the export, suspended again
@@ -2442,8 +2443,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     environment, or the host's mirror for `stage=sandbox`; that the host
     goes on trying; how to try at once, restart the host, and how to give
     the work up, `coalesce task edit TASK --set host.export=failed
-    --as-host`, a pending state beside a set `host.export` being
-    removed), posted before the field's `told` mark is set (a crash
+    --as-host`, a pending state beside `host.export` = `failed` or `none`
+    being removed; beside a head, a previous round's as a pushed round in
+    review has, it is pushed as any other, g37xypk7), posted before the field's `told` mark is set (a crash
     between them says it twice, never not at all); and one message on
     the project log to the sponsor for the outage. `since` and `told`
     carry over when the stage changes. While the sandbox of a

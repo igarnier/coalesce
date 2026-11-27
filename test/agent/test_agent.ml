@@ -5084,7 +5084,111 @@ let test_exporter () =
   Alcotest.(check bool) "B pushed" true (at_forge pb);
   Alcotest.(check bool) "no longer pending" true (pending_of pa = None && pending_of pb = None);
   Alcotest.(check bool) "recorded" true
-    (Task.String_map.mem "host.export" (task admin pa).task.fields && Task.String_map.mem "host.export" (task admin pb).task.fields)
+    (Task.String_map.mem "host.export" (task admin pa).task.fields && Task.String_map.mem "host.export" (task admin pb).task.fields);
+  (* 6. g37xypk7: a round in review whose push is pending, beside the
+     previous round's head: kept, told once, pushed from the mirror once
+     the repository answers, recorded as that round. Only failed or none
+     beside a pending state count as given up. *)
+  ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
+  let ex3 =
+    E.create ~push_retry:(0.2, 0.4, 0.5) ws ~server:"http://coalesce.test" ~control
+      ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  in
+  let pr = create admin "Paint the door" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" pr ~steal:false));
+  ignore (ok (C.complete bob_c "demo" pr ~force:false ()));
+  sandbox pr ~commits:1;
+  E.export_root ex3 pr;
+  let fields () = (task admin pr).task.fields in
+  let head1 = Task.String_map.find_opt "host.export" (fields ()) in
+  Alcotest.(check (option string)) "round 1 recorded" (Some "1") (Task.String_map.find_opt "host.export_round" (fields ()));
+  ignore (ok (C.review admin "demo" pr ~approve:false ~body:"Darker." ()));
+  ignore (ok (C.complete bob_c "demo" pr ~force:false ()));
+  Alcotest.(check int) "round 2" 2 (task admin pr).task.round;
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string pr) in
+  sh (Printf.sprintf "cd %s && echo navy > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am darker" (q dir));
+  Sys.rename origin away;
+  E.export_root ex3 pr;
+  let pending () = Task.Host.Export_pending.get (fields ()) in
+  (match pending () with
+  | Some { stage = Mirror { round = Some 2; _ }; _ } -> ()
+  | _ -> Alcotest.fail "round 2 not pending from the mirror");
+  Alcotest.(check (option string)) "beside round 1's head" head1 (Task.String_map.find_opt "host.export" (fields ()));
+  let since = Option.map (fun (p : Task.Host.Export_pending.t) -> p.since) (pending ()) in
+  for _ = 1 to 3 do
+    Eio.Time.sleep (clock ()) 0.4;
+    E.retry_pending ex3
+  done;
+  Alcotest.(check bool) "still pending, since the same" true (Option.map (fun (p : Task.Host.Export_pending.t) -> p.since) (pending ()) = since && since <> None);
+  Alcotest.(check int) "told once" 1 (List.length (entries_with admin pr ~sub:"**Push not done yet**"));
+  Sys.rename away origin;
+  Eio.Time.sleep (clock ()) 0.5;
+  E.retry_pending ex3;
+  Alcotest.(check (option string)) "round 2 recorded" (Some "2") (Task.String_map.find_opt "host.export_round" (fields ()));
+  Alcotest.(check bool) "its own head" true (Task.String_map.find_opt "host.export" (fields ()) <> head1);
+  Alcotest.(check bool) "no longer pending" true (pending () = None);
+  (* Given up: failed beside a pending state, removed. *)
+  ignore
+    (ok
+       (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" pr
+          {
+            Op.empty_patch with
+            set_fields = [ ("host.export", "failed"); (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=mirror head=0123456789abcdef0123456789abcdef01234567") ];
+          }));
+  E.retry_pending ex3;
+  Alcotest.(check bool) "given up: removed" true (pending () = None);
+  (* none beside a pending state: removed as well. *)
+  ignore
+    (ok
+       (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" pr
+          {
+            Op.empty_patch with
+            set_fields = [ ("host.export", "none"); (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=sandbox") ];
+          }));
+  E.retry_pending ex3;
+  Alcotest.(check bool) "none: removed" true (pending () = None);
+  (* 7. The done-task form: its head recorded, its branch moved past it,
+     the new push pending from the mirror beside the old head: retried,
+     told once, then recorded with the new head. *)
+  ignore (ok (C.set_reviewers admin "demo" []));
+  let pd = create admin "Oil the lock" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" pd ~steal:false));
+  ignore (ok (C.complete bob_c "demo" pd ~force:false ()));
+  sandbox pd ~commits:1;
+  E.export_root ex3 pd;
+  let fields () = (task admin pd).task.fields in
+  let old_head = Task.String_map.find_opt "host.export" (fields ()) in
+  Alcotest.(check bool) "done, pushed" true (old_head <> None);
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string pd) in
+  sh (Printf.sprintf "cd %s && echo more > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am more" (q dir));
+  Sys.rename origin away;
+  E.export_root ex3 pd;
+  let pending () = Task.Host.Export_pending.get (fields ()) in
+  Alcotest.(check bool) "pending from the mirror beside the old head" true
+    ((match pending () with Some { stage = Mirror _; _ } -> true | _ -> false) && Task.String_map.find_opt "host.export" (fields ()) = old_head);
+  for _ = 1 to 3 do
+    Eio.Time.sleep (clock ()) 0.4;
+    E.retry_pending ex3
+  done;
+  Alcotest.(check bool) "still pending" true (pending () <> None);
+  Alcotest.(check int) "told once" 1 (List.length (entries_with admin pd ~sub:"**Push not done yet**"));
+  Sys.rename away origin;
+  Eio.Time.sleep (clock ()) 0.5;
+  E.retry_pending ex3;
+  Alcotest.(check bool) "the new head recorded" true (Task.String_map.find_opt "host.export" (fields ()) <> old_head);
+  Alcotest.(check bool) "no longer pending" true (pending () = None);
+  (* coalesce-52's point 2: a push to start over from the sandbox beside
+     the old head holds its sandbox (holds, and the restart rule's
+     condition); given up (failed), it no longer does. *)
+  let set fs = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" pd { Op.empty_patch with set_fields = fs })) in
+  set [ (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=sandbox") ];
+  let idx () = Coalesce_api.Workstreams.index ~me:bob (ws.views ()) in
+  Alcotest.(check bool) "pending from the sandbox beside a head: held" true (Coalesce_api.Workstreams.holds (idx ()) pd);
+  Alcotest.(check bool) "and to start over from the sandbox" true (Coalesce_api.Workstreams.export_from_sandbox (task admin pd));
+  set [ ("host.export", "failed") ];
+  Alcotest.(check bool) "given up: not held" false (Coalesce_api.Workstreams.holds (idx ()) pd)
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not

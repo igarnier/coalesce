@@ -343,7 +343,20 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
   let branch = Code.Task_branch.of_task v.task.id in
   let id = Id.to_string v.task.id in
-  let mark value = ignore (errors ctx "export field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id (Host_fields.Export.patch value))) in
+  (* host.export and host.export_pending, one rule (g37xypk7): every write
+     of the host's to host.export clears the pending state in the same
+     patch (here, in [record] and in [refused]). The pair's states that
+     remain: a pending state beside no host.export (a first push waiting),
+     beside a head (a later push waiting: a new round, or a branch moved
+     past its head), beside failed (a person's give-up, which
+     retry_pending removes); beside none, never by the host. *)
+  let mark value =
+    let patch = Host_fields.Export.patch value in
+    let patch =
+      if Task.String_map.mem Task.Host.export_pending v.task.fields then { patch with unset_fields = Task.Host.export_pending :: patch.unset_fields } else patch
+    in
+    ignore (errors ctx "export field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id patch))
+  in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
@@ -478,7 +491,8 @@ let export_root t root =
                   && under id
                   && (not (from_mirror v))
                   && task_due ctx v
-                  && ((v.effective_status = Eff.Done && (Host_fields.Export.get v = None || moved_past v))
+                  && ((v.effective_status = Eff.Done
+                      && (Host_fields.Export.get v = None || moved_past v || Workstreams.export_from_sandbox v))
                      || (v.leaf && submitted v))
                 then (
                   ignore (Code.fetch c);
@@ -512,13 +526,17 @@ let retry_pending t =
                   (Printf.sprintf "%s: host.export_pending does not read (%S): taken as no push pending, replaced at its next write"
                      (Id.to_string id) (if String.length text > 200 then String.sub text 0 200 else text))
             | _ -> ());
+            (* Beside no host.export, or beside a head: a previous round's,
+               as a pushed round in review always has (g37xypk7). Only the
+               give-up spelling, failed or none, ends a pending state. *)
+            let not_given_up = function None | Some (Host_fields.Export.Head _) -> true | Some (Failed | Nothing) -> false in
             match (Pending.get v.task.fields, Host_fields.Export.get v) with
-            | Some _, Some _ ->
+            | Some _, Some (Failed | Nothing) ->
                 ignore
                   (errors ctx "export_pending field"
                      (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
                         { Op.empty_patch with unset_fields = [ Task.Host.export_pending ] }))
-            | Some { stage = Mirror { head; round }; _ }, None when due ctx ->
+            | Some { stage = Mirror { head; round }; _ }, export when not_given_up export && due ctx ->
                 let root = Sandbox_rules.root_of idx id in
                 Eio.Mutex.use_ro (lock t root) @@ fun () -> (
                   match Code.push c ~ref_:(Code.Task_branch.of_task id) ~head with
@@ -532,7 +550,7 @@ let retry_pending t =
                       pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried))
             (* Waiting for the forge's backoff, overdue: said all the
                same, each such task (only one makes the attempt). *)
-            | Some ({ stage = Mirror _; told = false; _ } as p), None when overdue ctx p ->
+            | Some ({ stage = Mirror _; told = false; _ } as p), export when not_given_up export && overdue ctx p ->
                 tell ctx c v p ~error:"another push to the repository failed a moment ago; this one waits for it"
             | _ -> ()
           end)

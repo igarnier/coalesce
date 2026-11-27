@@ -49,6 +49,11 @@ val members : t -> Id.t -> V1.Task_view.t list
     of the sandbox, whose volume stays. *)
 val holds : t -> Id.t -> bool
 
+(** A push to start over from the sandbox ([host.export_pending] at stage
+    [sandbox]), not given up ([host.export] [failed] or [none]): beside
+    no [host.export] or beside a head (g37xypk7). *)
+val export_from_sandbox : V1.Task_view.t -> bool
+
 (** [me]'s tasks whose pin is no task's id: (task, its text). Read as no
     pin (the tree decides), the one case where it would for a task already
     worked; only the host writes the field, so it is a corrupted value, for

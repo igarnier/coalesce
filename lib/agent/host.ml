@@ -678,7 +678,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                       Handle.equal v.task.owner me.handle
                       && Id.equal (Sandbox_rules.root_of idx id) root
                       && ((v.leaf && submitted v)
-                         || (v.effective_status = Eff.Done && Host_fields.Export.get v = None && not (pending_from_mirror v))))
+                         || (v.effective_status = Eff.Done && Host_fields.Export.get v = None && not (pending_from_mirror v))
+                         || (v.effective_status = Eff.Done && Workstreams.export_from_sandbox v)))
                     vs
                 in
                 let in_turn =
@@ -696,8 +697,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                 (fun _ (v : Task_view.t) ->
                   Handle.equal v.task.owner me.handle
                   && v.effective_status = Eff.Done
-                  && Host_fields.Export.get v = None
-                  && not (pending_from_mirror v))
+                  && ((Host_fields.Export.get v = None && not (pending_from_mirror v)) || Workstreams.export_from_sandbox v))
                 vs
             in
             if any_unexported && Option.is_some (get_code ()) then (

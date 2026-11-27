@@ -939,12 +939,9 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
     let restart =
       Id.Map.fold
         (fun id (v : Task_view.t) acc ->
-          match Task.Host.Export_pending.get v.task.fields with
-          | Some { stage = Sandbox; _ }
-            when Handle.equal v.task.owner me && v.effective_status = Eff.Done
-                 && not (Task.String_map.mem Task.Host.export v.task.fields) ->
-              Sandbox_rules.work (Sandbox_rules.root_of idx id) :: acc
-          | _ -> acc)
+          if Handle.equal v.task.owner me && v.effective_status = Eff.Done && Workstreams.export_from_sandbox v then
+            Sandbox_rules.work (Sandbox_rules.root_of idx id) :: acc
+          else acc)
         views []
     in
     let held =

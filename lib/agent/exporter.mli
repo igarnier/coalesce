@@ -49,5 +49,7 @@ val export_root : t -> Id.t -> unit
 (** The pushes waiting from the mirror ([host.export_pending] at stage
     [mirror], t56b6ag3): each pushed again, when the mirror's backoff
     allows, from the mirror alone, and recorded as exactly what was
-    pushed; a pending state beside a set [host.export] removed. *)
+    pushed (beside no [host.export], or a previous round's head); a
+    pending state beside [host.export] = [failed] or [none], the work
+    given up, removed. *)
 val retry_pending : t -> unit
