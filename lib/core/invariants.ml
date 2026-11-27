@@ -14,6 +14,7 @@ type violation =
   | Missing_close_reason of Id.t  (** I8 *)
   | Review_state of { task : Id.t; reason : string }  (** I9 *)
   | Bad_cancelled_via of { task : Id.t; via : Id.t }  (** I10 *)
+  | Hosted_state of { task : Id.t; reason : string }  (** I11 *)
 
 type warning =
   | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)
@@ -33,6 +34,7 @@ let invariant = function
   | Missing_close_reason _ -> "I8"
   | Review_state _ -> "I9"
   | Bad_cancelled_via _ -> "I10"
+  | Hosted_state _ -> "I11"
 
 let code = function
   | Malformed _ -> "malformed"
@@ -48,6 +50,7 @@ let code = function
   | Missing_close_reason _ -> "missing_close_reason"
   | Review_state _ -> "review_state"
   | Bad_cancelled_via _ -> "bad_cancelled_via"
+  | Hosted_state _ -> "hosted_state"
 
 let pp_ids = Format.pp_print_list ~pp_sep:(fun ppf () -> Format.pp_print_string ppf ", ") Id.pp
 
@@ -71,6 +74,7 @@ let pp_violation ppf v =
   | Missing_close_reason t -> f "%a: close_reason is required" Id.pp t
   | Review_state { task; reason } -> f "%a: review: %s" Id.pp task reason
   | Bad_cancelled_via { task; via } -> f "%a: cancelled via %a, but not cancelled" Id.pp task Id.pp via
+  | Hosted_state { task; reason } -> f "%a: hosted: %s" Id.pp task reason
 
 let pp_warning ppf = function
   | Unknown_principal { task; field; handle } ->
@@ -229,6 +233,10 @@ let violations ?(cycles = true) st =
     (fun id (t : Task.t) ->
       List.iter v (check_fields t);
       List.iter v (check_review t);
+      (* I11: what the host's value names against the task (its round). *)
+      (match Hosted.check ~round:t.round t.hosted with
+      | Ok () -> ()
+      | Error reason -> v (Hosted_state { task = id; reason }));
       (* I10: [cancelled_via] only on a cancelled task: the state's type
          (fn442ta6). (It names the ancestor whose cancellation cascaded, as
          it was then: the task may have moved since, or that ancestor been

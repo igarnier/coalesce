@@ -46,7 +46,7 @@ val parse_push_input : string -> (string * string * string) list
 (** Reasons to reject a push made of [updates] (empty: accept it). Only the
     store branch may be pushed; it must move forward (no deletion, no
     forced update); its new head must have no problems (no unparseable
-    file, no broken invariant I1–I10, entries added valid); entries are
+    file, no broken invariant I1–I11, entries added valid); entries are
     append-only; and it may not change what has an operation of its own
     (reviewers, verdicts, rounds, a task with reviewers in or out of review
     or done, the host's fields, a subtask under a task with reviewers).

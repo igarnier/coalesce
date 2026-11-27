@@ -137,6 +137,7 @@ type t = {
   reviewers : Handle.Set.t;  (** with reviewers, done once they all approve *)
   verdicts : verdict list;  (** of the current round: one per reviewer at most *)
   round : int;  (** submissions for review so far *)
+  hosted : Hosted.t;  (** the agent host's own state ({!Hosted}): written by [Op.Host] alone *)
 }
 
 (** The reviewers whose approval it needs: never its owner (SPEC §3.2), who
@@ -329,11 +330,11 @@ let make ~id ~title ~description ~owner ~created_at ~created_by ?parent
     ?(depends_on = Id.Set.empty) ?(state = Stored.Todo) ?(priority = default_priority)
     ?(labels = String_set.empty) ?due ?(links = []) ?acceptance
     ?(watchers = Handle.Set.empty) ?(fields = String_map.empty) ?waiting
-    ?(reviewers = Handle.Set.empty) ?(verdicts = []) ?(round = 0) () =
+    ?(reviewers = Handle.Set.empty) ?(verdicts = []) ?(round = 0) ?(hosted = Hosted.empty) () =
   {
     id; title; description; owner; parent; depends_on; state; priority; labels;
     due; links; acceptance; watchers; fields; created_at; created_by; waiting;
-    reviewers; verdicts; round;
+    reviewers; verdicts; round; hosted;
   }
 
 let is_label_char = function
@@ -388,3 +389,4 @@ let equal (a : t) (b : t) =
   && Handle.Set.equal a.reviewers b.reviewers
   && List.equal equal_verdict a.verdicts b.verdicts
   && a.round = b.round
+  && Hosted.equal a.hosted b.hosted

@@ -783,6 +783,48 @@ let test_export_state () =
   Alcotest.(check bool) "no W5: a review round's" false
     (w5 { t with state = In_progress; parent = None; reviewers = Handle.Set.singleton bob; round = 1 })
 
+(* I11 and the host's value (g028244k, model 1.2): its told keys' stored
+   form, the visitor's keys, and what it names against the task. *)
+let test_hosted () =
+  let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
+  let keys : Hosted.Told.key list =
+    [ Pushed (hd 'a'); Push_waiting (hd 'b'); Pr_failed (hd 'c'); Forge_outcome (hd 'd'); Earlier_work (hd 'e');
+      Start_held "seed"; Lost None; Lost (Some (hd 'f')); Unsettled_member None; Unsettled_member (Some (hd '1'));
+      Sandbox "egress"; Push_awaited 2; Visit_given_up 3 ]
+  in
+  List.iter
+    (fun k ->
+      let s = Hosted.Told.key_to_string k in
+      match Hosted.Told.key_of_string s with
+      | Ok k' -> Alcotest.(check bool) ("key " ^ s) true (Hosted.Told.compare_key k k' = 0)
+      | Error e -> Alcotest.failf "key %s: %s" s e)
+    keys;
+  List.iter
+    (fun s -> Alcotest.(check bool) ("refused: " ^ s) true (Result.is_error (Hosted.Told.key_of_string s)))
+    [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said" ];
+  Alcotest.(check (list bool)) "visitor keys" [ true; true; false ]
+    (List.map Hosted.Told.visitor_key [ Push_awaited 1; Visit_given_up 1; Pushed (hd 'a') ]);
+  Alcotest.(check bool) "a short head refused" true (Result.is_error (Hosted.head_of_string "abc123"));
+  (* I11, through Validate: rounds at most the task's; a slot's compared
+     at most its turn. *)
+  let codes ?(round = 1) hosted =
+    let t = Task.make ~id:(id "a") ~title:"t" ~description:"d" ~owner:ilias ~created_at:now ~created_by:ilias ~round ~hosted () in
+    List.map Validate.invariant (fst (Validate.check (State.of_tasks [ t ])))
+  in
+  let at r = { Hosted.empty with work = At_forge { head = hd 'a'; round = Some r } } in
+  Alcotest.(check (list string)) "empty" [] (codes Hosted.empty);
+  Alcotest.(check (list string)) "its round" [] (codes (at 1));
+  Alcotest.(check (list string)) "a round past the task's" [ "I11" ] (codes (at 2));
+  Alcotest.(check (list string)) "a verdict past it" [ "I11" ]
+    (codes { Hosted.empty with verdicts = Hosted.Int_map.singleton 3 Hosted.Moved });
+  Alcotest.(check (list string)) "a told round past it" [ "I11" ]
+    (codes { Hosted.empty with told = Hosted.Told.of_list [ Push_awaited 2 ] });
+  Alcotest.(check (list string)) "a slot clean" [] (codes { Hosted.empty with slot = Some { turn = 2; compared = 2 } });
+  Alcotest.(check (list string)) "compared past turn" [ "I11" ]
+    (codes { Hosted.empty with slot = Some { turn = 1; compared = 2 } });
+  Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
+  Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))
+
 let test_validate_malformed () =
   let t =
     Task.make ~id:(id "a") ~title:"two\nlines" ~description:" " ~owner:ilias ~created_at:now
@@ -1288,6 +1330,14 @@ let test_sizes () =
   check "a long description" [ "description: longer than 64 KiB" ]
     (Sizes.task_changes d ~before:None (mk ~description:(String.make (64 * 1024 + 1) 'x') "a"));
   check "a long field" [ "field \"k\": longer than 4 KiB" ] (Sizes.task_changes d ~before:None (mk ~fields:[ ("k", String.make 4097 'x') ] "a"));
+  (* The host's value: its texts as field values, its marks and verdicts
+     counted as fields. *)
+  let hosted h = { (mk "a") with hosted = h } in
+  check "a long session" [ "hosted session: longer than 4 KiB" ]
+    (Sizes.task_changes d ~before:None (hosted { Hosted.empty with session = Some (String.make 4097 'x') }));
+  check "too many marks" [ "hosted marks and verdicts: more than 64" ]
+    (Sizes.task_changes d ~before:None
+       (hosted { Hosted.empty with told = Hosted.Told.of_list (List.init 65 (fun i -> Hosted.Told.Push_awaited (i + 1))) }));
   let old = mk ~labels:(many 40) "a" in
   check "over before, unchanged: other edits taken" [] (Sizes.task_changes d ~before:(Some old) { old with title = "new" });
   check "over before, raised: refused" [ "labels: more than 32" ]
@@ -1400,6 +1450,7 @@ let () =
           Alcotest.test_case "W2 after reopen" `Quick test_w2;
           Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state;
           Alcotest.test_case "host.export_pending's value (t56b6ag3)" `Quick test_export_pending;
+          Alcotest.test_case "the host's value and I11 (g028244k)" `Quick test_hosted;
           Alcotest.test_case "an agent's rights (qcx8sb59)" `Quick test_rights;
           Alcotest.test_case "token buckets" `Quick test_rate;
           Alcotest.test_case "a time in seconds, as a timestamp" `Quick test_of_unix_seconds ] );

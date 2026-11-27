@@ -55,6 +55,24 @@ let print (t : Task.t) =
     section b "fields";
     Task.String_map.iter (fun k v -> str b k v) t.fields
   end;
+  if not (Hosted.is_empty t.hosted) then begin
+    let f = Hosted.to_flat t.hosted in
+    let int k = Option.iter (fun n -> raw b k (string_of_int n)) in
+    section b "hosted";
+    str b "work" f.f_work;
+    str_opt b "head" f.f_head;
+    int "round" f.f_round;
+    Option.iter (fun s -> raw b "since" (Timestamp.to_string s)) f.f_since;
+    str_opt b "refusal" f.f_refusal;
+    str_opt b "refusal_text" f.f_refusal_text;
+    str_opt b "given_up_by" (Option.map Handle.to_string f.f_given_up_by);
+    int "turn" f.f_turn;
+    int "compared" f.f_compared;
+    str_opt b "session" f.f_session;
+    str_opt b "pin" (Option.map Id.to_string f.f_pin);
+    str_list b "verdicts" f.f_verdicts;
+    str_list b "told" f.f_told
+  end;
   Front_matter.join ~toml:(contents b) ~body:t.description
 
 (* Flat fields that make no state (fn442ta6): refused with the violations
@@ -136,6 +154,32 @@ let decode ~resolve_waiting ~id toml body : Task.t =
           (fun m (k, v) -> Task.String_map.add k (string_value ("fields." ^ k) v) m)
           Task.String_map.empty (sub_table "fields" v)
   in
+  let hosted =
+    match find t "hosted" with
+    | None -> Hosted.empty
+    | Some v ->
+        let h = table "hosted" (sub_table "hosted" v) in
+        let nat k = function Otoml.TomlInteger n when n >= 0 -> n | _ -> fail "hosted.%s must be a natural number" k in
+        let f : Hosted.flat =
+          {
+            f_work = string h "work";
+            f_head = string_opt h "head";
+            f_round = opt h "round" nat;
+            f_since = opt h "since" timestamp;
+            f_refusal = string_opt h "refusal";
+            f_refusal_text = string_opt h "refusal_text";
+            f_given_up_by = opt h "given_up_by" handle;
+            f_turn = opt h "turn" nat;
+            f_compared = opt h "compared" nat;
+            f_session = string_opt h "session";
+            f_pin = opt h "pin" task_id;
+            f_verdicts = list h "verdicts" string_value;
+            f_told = list h "told" string_value;
+          }
+        in
+        finish h;
+        (match Hosted.of_flat f with Ok v -> v | Error e -> fail "hosted: %s" e)
+  in
   finish t;
   let state =
     match Task.state_of_flat ~status ~closed ~close_reason ~cancelled_via ~forced_over with
@@ -144,7 +188,7 @@ let decode ~resolve_waiting ~id toml body : Task.t =
   in
   Task.make ~id ~title ~description:(Text.normalize_body body) ~owner ~created_at ~created_by
     ?parent ~depends_on ~state ~priority ~labels ?due ~links ?acceptance ~watchers ~fields
-    ?waiting ~reviewers ~verdicts ~round ()
+    ?waiting ~reviewers ~verdicts ~round ~hosted ()
 
 (* By default a waiting must name its question's entry. *)
 let named ~by:_ ~since:_ = function Some k -> Ok k | None -> Error "missing (the question's entry)"

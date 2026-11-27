@@ -1,4 +1,4 @@
-(** Store invariants I1–I10 and warnings W1–W5 (SPEC §3.6): private to
+(** Store invariants I1–I11 and warnings W1–W5 (SPEC §3.6): private to
     the library; the rest of the code sees them through {!Validate}, whose
     [violations] is always complete (only {!Op} skips the constraint
     graph's check, with [~cycles:false], when an operation cannot have
@@ -18,6 +18,7 @@ type violation =
   | Missing_close_reason of Id.t  (** I8 *)
   | Review_state of { task : Id.t; reason : string }  (** I9 *)
   | Bad_cancelled_via of { task : Id.t; via : Id.t }  (** I10 *)
+  | Hosted_state of { task : Id.t; reason : string }  (** I11 *)
 
 type warning =
   | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)
@@ -26,7 +27,7 @@ type warning =
   | Reviewer_missing of { task : Id.t; ancestor : Id.t; reviewers : Handle.t list }  (** W4 *)
   | Stale_export of Id.t  (** W5 *)
 
-(** ["I1"] … ["I10"]. *)
+(** ["I1"] … ["I11"]. *)
 val invariant : violation -> string
 
 (** Its code in the API (["malformed"], …). *)

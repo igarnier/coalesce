@@ -1,4 +1,4 @@
-(** Store invariants I1–I10 and warnings W1–W5 (SPEC §3.6). *)
+(** Store invariants I1–I11 and warnings W1–W5 (SPEC §3.6). *)
 
 type violation = Invariants.violation =
   | Malformed of { task : Id.t; field : string; reason : string }  (** I1 *)
@@ -14,6 +14,7 @@ type violation = Invariants.violation =
   | Missing_close_reason of Id.t  (** I8 *)
   | Review_state of { task : Id.t; reason : string }  (** I9 *)
   | Bad_cancelled_via of { task : Id.t; via : Id.t }  (** I10 *)
+  | Hosted_state of { task : Id.t; reason : string }  (** I11 *)
 
 type warning = Invariants.warning =
   | Unknown_principal of { task : Id.t; field : string; handle : Handle.t }  (** W1 *)

@@ -176,6 +176,14 @@ let task_changes t ~before (task : Task.t) =
             task.links);
       (if changed Task.close_reason (Option.equal String.equal) then Option.bind (Task.close_reason task) (too_long "the reason" max_body) else None);
       count_up "dependencies" (get t Dependencies) (fun (x : Task.t) -> Id.Set.cardinal x.depends_on);
+      (* The host's value (I11's table): its texts as field values, its
+         marks and verdicts as fields, when it changed. *)
+      (if changed (fun (x : Task.t) -> x.hosted) Hosted.equal then
+         let f = Hosted.to_flat task.hosted in
+         match List.find_map (fun (k, v) -> Option.bind v (too_long ("hosted " ^ k) (get t Field_value))) [ ("refusal_text", f.f_refusal_text); ("session", f.f_session) ] with
+         | Some m -> Some m
+         | None -> too_many "hosted marks and verdicts" (get t Fields) (List.length f.f_told + List.length f.f_verdicts)
+       else None);
     ]
 
 let body t s = match too_long "the entry" (get t Body) s with Some m -> Error m | None -> Ok ()

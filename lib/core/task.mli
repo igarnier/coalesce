@@ -127,6 +127,7 @@ type t = {
   reviewers : Handle.Set.t;  (** with reviewers, done once they all approve *)
   verdicts : verdict list;  (** of the current round: one per reviewer at most *)
   round : int;  (** submissions for review so far *)
+  hosted : Hosted.t;  (** the agent host's own state ({!Hosted}): written by [Op.Host] alone *)
 }
 
 val make :
@@ -150,6 +151,7 @@ val make :
   ?reviewers:Handle.Set.t ->
   ?verdicts:verdict list ->
   ?round:int ->
+  ?hosted:Hosted.t ->
   unit ->
   t
 

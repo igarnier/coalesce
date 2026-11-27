@@ -1,0 +1,129 @@
+(** The agent host's own state of a task (g028244k's model, SPEC §3.1
+    [hosted]): what cannot be observed again, as one typed value. It sits
+    beside the [host.] fields until the model's step 5 removes them; until
+    a consumer moves to it (step 3), nothing writes it.
+
+    Only well-formed values exist past {!of_flat}: heads are full object
+    ids, kinds are words. What depends on the task (its round) is
+    invariant I11 ({!check}). *)
+
+(** A full git object id ({!Object_id.is_valid}). *)
+type head = private string
+
+val head_of_string : string -> (head, string) result
+val head_to_string : head -> string
+
+(** A decision that ends the host's attempts on the work: the host's own
+    ([Ours]: the bundle does not verify, other refs, not a fast-forward),
+    the repository's ([Repositorys]: the forge's "!" status line), or a
+    person's ([Given_up]). *)
+type refusal = Ours of string | Repositorys of string | Given_up of Handle.t
+
+(** Where the task's work is, as of its slot's last comparison (model
+    1.2): settled cases only. *)
+type work =
+  | Unknown  (** nothing known: acted on only with evidence *)
+  | Nothing_to_push of { tip : head option }  (** no commits over the base at [tip]; [None]: no such branch *)
+  | Waiting of { head : head; round : int option; since : Timestamp.t }
+      (** exported into the mirror at [head], the push not done yet *)
+  | At_forge of { head : head; round : int option }  (** this host pushed [head], for review [round] *)
+  | Refused of { head : head option; refusal : refusal }
+
+(** The host's verdict on a pushed round's pull request. *)
+type pr_verdict = Wrong_branch | Moved | Conflict
+
+(** A root's work sandbox's mark (model 1.2): [turn] counts the turns
+    started in it, [compared] the last turn a comparison covered. Dirty
+    while [turn > compared]. *)
+type slot = { turn : int; compared : int }
+
+(** A said-once mark: what was said, on the thing it is about. *)
+module Told : sig
+  type key =
+    | Pushed of head
+    | Push_waiting of head
+    | Pr_failed of head
+    | Forge_outcome of head  (** merged by hand, closed, moved by another *)
+    | Earlier_work of head
+    | Start_held of string  (** by its reason's kind *)
+    | Lost of head option  (** a dirty slot's volume gone outside the host *)
+    | Unsettled_member of head option  (** another owner's member, unsettled in a sandbox *)
+    | Sandbox of string  (** a sandbox's problem, or its staying down, by kind *)
+    | Push_awaited of int  (** a review round's push awaited: a visitor's key *)
+    | Visit_given_up of int  (** a review or answer given up, by round: a visitor's key *)
+
+  val compare_key : key -> key -> int
+
+  (** "pushed:<head>", "start_held:<kind>", "lost", "push_awaited:3", …:
+      the stored form. A kind is a word of [a-z0-9_-], 1 to 64 long. *)
+  val key_to_string : key -> string
+
+  val key_of_string : string -> (key, string) result
+
+  (** The keys a visitor's host may add (model 1.7). *)
+  val visitor_key : key -> bool
+
+  (** The round a key is about, if any. *)
+  val round : key -> int option
+
+  type t
+
+  val empty : t
+  val is_empty : t -> bool
+  val mem : key -> t -> bool
+  val add : key -> t -> t
+  val elements : t -> key list
+  val of_list : key list -> t
+end
+
+module Int_map : Map.S with type key = int
+
+type t = {
+  work : work;
+  slot : slot option;  (** on a root only: its sandbox's mark; [None]: never compared *)
+  verdicts : pr_verdict Int_map.t;  (** by round *)
+  session : string option;  (** the agent's session, to resume *)
+  pin : Id.t option;  (** the root whose sandbox holds the work *)
+  told : Told.t;
+}
+
+val empty : t
+val is_empty : t -> bool
+val equal : t -> t -> bool
+
+(** {1 The stored form}
+
+    A flat record of strings and integers, the [[hosted]] table of a task
+    file (SPEC §7): what {!to_flat} gives and {!of_flat} reads back. *)
+
+type flat = {
+  f_work : string;  (** unknown, nothing_to_push, waiting, at_forge, refused *)
+  f_head : string option;  (** waiting, at_forge, refused; nothing_to_push's tip *)
+  f_round : int option;  (** waiting, at_forge *)
+  f_since : Timestamp.t option;  (** waiting *)
+  f_refusal : string option;  (** refused: ours, repository, given_up *)
+  f_refusal_text : string option;  (** ours, repository: why *)
+  f_given_up_by : Handle.t option;  (** given_up: by whom *)
+  f_turn : int option;
+  f_compared : int option;  (** both or neither: the slot *)
+  f_session : string option;
+  f_pin : Id.t option;
+  f_verdicts : string list;  (** "<round>:<verdict>", verdict wrong_branch, moved, conflict *)
+  f_told : string list;  (** {!Told.key_to_string}, sorted *)
+}
+
+val to_flat : t -> flat
+
+(** A value, or what is wrong with the record (one message). *)
+val of_flat : flat -> (t, string) result
+
+val pr_verdict_to_string : pr_verdict -> string
+val pr_verdict_of_string : string -> (pr_verdict, string) result
+
+(** {1 Invariant I11}
+
+    What depends on the task: every round the value names (a waiting or
+    pushed round, a verdict's, a told key's) is at most the task's round;
+    a slot's [compared] is at most its [turn], and both are natural.
+    [Error reason] names the first broken one. *)
+val check : round:int -> t -> (unit, string) result
