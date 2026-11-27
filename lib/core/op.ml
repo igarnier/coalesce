@@ -85,7 +85,7 @@ type t =
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t
-  | Give_up of Id.t
+  | Give_up of { task : Id.t; reason : string }
   | Lift of Id.t
   | Host of { task : Id.t; updates : Hosted.update list }
 
@@ -119,10 +119,11 @@ let subject = function
   | Review { task; _ }
   | Reopen { task; _ }
   | Cancel { task; _ }
+  | Give_up { task; _ }
   | Host { task; _ } ->
       task
   | Dep_add { dependent; _ } | Dep_rm { dependent; _ } -> dependent
-  | Start id | Release id | Delete id | Give_up id | Lift id -> id
+  | Start id | Release id | Delete id | Lift id -> id
 
 type error =
   | Not_found of Id.t
@@ -375,12 +376,9 @@ let rights ctx st op =
       | Start _ | Release _ | Complete _ | Review _ -> Ok ()
       (* Its own rights, per update (run). *)
       | Host _ -> Ok ()
-      (* The owner's (an agent giving its own work up), else a person's. *)
-      | Give_up task | Lift task -> (
-          match State.find st task with
-          | Some t when Handle.equal t.owner ctx.actor -> Ok ()
-          | Some _ -> Error (Not_yours { task; op = name op })
-          | None -> Ok ()))
+      (* A person's decision about the host's work (S6): never an agent's,
+         its own task's included. *)
+      | Give_up { task; _ } | Lift task -> Error (Not_yours { task; op = name op }))
 
 (* O14 (g028244k's model 1.7): the host's typed writes. Who may write
    what, then what an operation could break and so is checked here, not
@@ -725,7 +723,8 @@ let run ctx st op =
              else put tx (cancel (State.get st d) (Some task)))
            tx (State.descendants st task))
   | Host { task; updates } -> host ctx st tx task updates
-  | Give_up task ->
+  | Give_up { task; reason } ->
+      let* () = check_reason task "giving the work up" reason in
       let* t = get st task in
       let hosted = Hosted.given_up ~by:ctx.actor t.hosted in
       Ok (if Hosted.equal hosted t.hosted then tx else put tx { t with hosted })

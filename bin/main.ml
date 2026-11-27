@@ -1077,8 +1077,8 @@ let task_delete = task_write "delete" ~doc:"Delete a task created by mistake (O1
 
 let task_give_up =
   task_write "give-up"
-    ~doc:"Give the agent host's work on a task up: it stops trying to push it until lifted (O15; the owner or a project admin)."
-    unit_t (fun client p ?etag id () -> C.give_up ?etag client p id)
+    ~doc:"Give the agent host's work on a task up, saying why: it stops trying to push it until lifted (O15; a person: the task's owner, an agent's sponsor, or a project admin)."
+    (reason_t ~required:true) (fun client p ?etag id reason -> C.give_up ?etag client p id ~reason)
 
 let task_lift =
   task_write "lift"

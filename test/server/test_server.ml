@@ -1758,13 +1758,32 @@ let test_hosted_road () =
   refused "a work with a turn"
     {|{"updates":[{"op":"set_work","expected":{"work":"unknown","turn":1,"compared":0},"next":{"work":"unknown"}}]}|};
   refused "an unknown key" {|{"updates":[{"op":"turn","expected":1,"force":true}]}|};
-  (* O15, O16: the owner or a project admin. *)
-  ignore (ok (C.give_up admin "demo" mine));
-  Alcotest.(check bool) "given up by an admin" true
-    (match (ok (C.task admin "demo" mine)).task.hosted.work with Refused { refusal = Given_up _; _ } -> true | _ -> false);
-  ignore (ok (C.lift bob_c "demo" mine));
-  Alcotest.(check bool) "lifted by its owner" true ((ok (C.task admin "demo" mine)).task.hosted.work = Unknown);
-  expect_api 403 (C.give_up bob_c "demo" ilias_own);
+  (* O15, O16: a person's. An agent is refused on its own task; the
+     person behind it (its sponsor) may, as may a project admin; another
+     member may not. Carol, a member, sponsors dave. *)
+  let carol = h "carol" and dave = h "dave" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ()));
+  ignore (ok (C.add_principal admin ~handle:dave ~kind:Agent ~sponsor:carol ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  ignore (ok (C.set_member admin "demo" dave V1.Role.Member));
+  let as_ who = client ~sw ~server (snd (ok (C.create_token admin who ~name:"o15" ()))) in
+  let carol_c = as_ carol and dave_c = as_ dave in
+  let daves = create admin "Dave's" ~owner:dave in
+  let why = "Not worth pushing." in
+  expect_api 403 (C.give_up dave_c "demo" daves ~reason:why);
+  expect_api 403 (C.give_up bob_c "demo" daves ~reason:why);
+  ignore (ok (C.give_up carol_c "demo" daves ~reason:why));
+  Alcotest.(check bool) "given up by its sponsor" true
+    (match (ok (C.task admin "demo" daves)).task.hosted.work with Refused { refusal = Given_up _; _ } -> true | _ -> false);
+  Alcotest.(check (list (pair string (option string)))) "the reason under its revision"
+    [ ("give_up", Some why) ]
+    (List.filter_map
+       (function V1.Timeline.Revision r when r.op = Some "give_up" -> Some ("give_up", r.reason) | _ -> None)
+       (ok (C.timeline admin "demo" daves)));
+  expect_api 403 (C.lift dave_c "demo" daves);
+  ignore (ok (C.lift admin "demo" daves));
+  Alcotest.(check bool) "lifted by an admin" true ((ok (C.task admin "demo" daves)).task.hosted.work = Unknown);
+  expect_api 403 (C.give_up carol_c "demo" ilias_own ~reason:why);
   status_is "over the road: 400" 400
     (request ~sw ~meth:`POST
        ~headers:[ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host"); ("content-type", "application/json") ]

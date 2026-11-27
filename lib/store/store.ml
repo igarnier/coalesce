@@ -861,7 +861,7 @@ let message ~summary ?body ~op ~actor () =
   Printf.sprintf "%s\n\n%s%s" summary body (trailers ~op ~actor)
 
 let op_body = function
-  | Op.Complete { reason = Some r; _ } | Reopen { reason = r; _ } | Cancel { reason = r; _ } -> Some r
+  | Op.Complete { reason = Some r; _ } | Reopen { reason = r; _ } | Cancel { reason = r; _ } | Give_up { reason = r; _ } -> Some r
   | _ -> None
 
 (* All files of a task directory (entries and artifacts included). *)
@@ -1213,7 +1213,7 @@ let task_history t id = Git.log_path t.git t.snap.commit (Layout.task_file id)
    a paragraph of trailer-like lines), then the surrounding whitespace.
    Cut at the server's bound for a body, marked: a pushed commit can carry
    the trailer and any body. *)
-let reasoned_ops = [ "complete"; "reopen"; "cancel" ]
+let reasoned_ops = [ "complete"; "reopen"; "cancel"; "give_up" ]
 
 let revision_reason t (l : Git.log_entry) =
   match l.op with

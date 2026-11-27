@@ -129,9 +129,9 @@ val move : ?etag:string -> t -> string -> Id.t -> Id.t option -> (Write_result.t
 val start : ?etag:string -> t -> string -> Id.t -> (Write_result.t, error) result
 val release : ?etag:string -> t -> string -> Id.t -> (Write_result.t, error) result
 
-(** O15: the host's work on the task given up (the owner, or a project
-    admin). *)
-val give_up : ?etag:string -> t -> string -> Id.t -> (Write_result.t, error) result
+(** O15: the host's work on the task given up, saying why (a person: the
+    owner, an agent's sponsor, or a project admin). *)
+val give_up : ?etag:string -> t -> string -> Id.t -> reason:string -> (Write_result.t, error) result
 
 (** O16: a refusal of the host's work lifted (as O15). *)
 val lift : ?etag:string -> t -> string -> Id.t -> (Write_result.t, error) result

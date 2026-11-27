@@ -469,12 +469,17 @@ let task_action t (req : request) caller ~role project store id action =
         in
         Op.Review { task = id; approve }
     | ("give_up" | "lift"), `POST ->
-        (* O15, O16: the owner, or a project admin (a person; an agent may
-           only give up its own task's work, core's rule). *)
-        let owner = match State.find (Store.snapshot store).state id with Some x -> x.owner | None -> Caller.handle caller in
-        if (not (Handle.equal owner (Caller.handle caller))) && not (role = Role.Admin || Caller.server_admin caller) then
-          fail (Api_error.forbidden "the task's owner or a project admin, to give its work up or lift a refusal");
-        if action = "give_up" then Op.Give_up id else Op.Lift id
+        (* O15, O16: a person's (core refuses an agent). Which person: the
+           one behind the task's owner (its sponsor, for an agent's task;
+           the owner, for a person's), or a project admin. *)
+        let me = Caller.handle caller in
+        let owner = match State.find (Store.snapshot store).state id with Some x -> x.owner | None -> me in
+        let behind = match Registry.sponsor t.registry owner with Some s -> s | None -> owner in
+        if (not (Handle.equal behind me)) && not (role = Role.Admin || Caller.server_admin caller) then
+          fail
+            (Api_error.forbidden
+               "the person behind the task (its owner, or an agent's sponsor) or a project admin, to give its work up or lift a refusal");
+        if action = "give_up" then Op.Give_up { task = id; reason = body (required_text "reason") } else Op.Lift id
     | "hosted", `POST ->
         (* O14: guarded by its own compare-and-sets, never by an etag, so
            that no caller takes one for the guard of a set_work. *)
