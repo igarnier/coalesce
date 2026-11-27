@@ -109,8 +109,10 @@ let test_ops_and_reload () =
   let a = State.get snap.state (id "aaaaaaaa") in
   Alcotest.(check (option string)) "file content" (Some (Task_file.print a))
     (Git.show (store_git store) (head store) (Layout.task_file a.id));
-  Alcotest.(check string) "etag" (git_out store [ "rev-parse"; (head store :> string) ^ ":" ^ Layout.task_file a.id ])
-    ((Id.Map.find a.id snap.etags) :> string);
+  (* The etag (SPEC §8.3): the file printed without the host's value,
+     digested. *)
+  Alcotest.(check string) "etag" (Digest.to_hex (Digest.string (Task_file.print { a with hosted = Hosted.empty })))
+    (Id.Map.find a.id snap.etags);
   (* A fresh load from git gives the same state. *)
   let reloaded = reopen store in
   let s1 = (Store.snapshot store).state and s2 = (Store.snapshot reloaded).state in
@@ -118,7 +120,7 @@ let test_ops_and_reload () =
   Id.Map.iter
     (fun i t -> Alcotest.(check bool) ("same " ^ Id.to_string i) true (Task.equal t (State.get s2 i)))
     (State.tasks s1);
-  Alcotest.(check bool) "same etags" true (Id.Map.equal (fun (a : Git.oid) b -> a = b) snap.etags (Store.snapshot reloaded).etags);
+  Alcotest.(check bool) "same etags" true (Id.Map.equal String.equal snap.etags (Store.snapshot reloaded).etags);
   (* Events recomputed from git after a "restart" match. *)
   let revs = Store.events_since reloaded ~from:c0 in
   Alcotest.(check int) "revisions since init" 5 (List.length revs);
@@ -141,7 +143,19 @@ let test_noop_and_errors () =
   Alcotest.(check string) "errors: no commit" (c :> string) ((head store) :> string);
   let etag = Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags in
   let _ = apply ~if_match:(etag :> string) store (Op.Start (id "aaaaaaaa")) in
-  Alcotest.(check bool) "etag changed" true (etag <> Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags)
+  Alcotest.(check bool) "etag changed" true (etag <> Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags);
+  (* The host's writes (O14) leave the etag people's edits are checked
+     against: an edit with an etag read before a turn's mark succeeds
+     after it; one read before another edit does not. And the etag of a
+     reloaded store is the same. *)
+  let etag = Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags in
+  let as_host = { (ctx ()) with kind = Agent { via_host = true } } in
+  let _ = ok (Store.apply store ~ctx:as_host (Op.Host { task = id "aaaaaaaa"; updates = [ Turn { expected = None } ] })) in
+  Alcotest.(check string) "a host's write: the etag stands" etag (Id.Map.find (id "aaaaaaaa") (Store.snapshot store).etags);
+  let _ = apply ~if_match:etag store (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with title = Some "A2" } }) in
+  (match Store.apply store ~ctx:(ctx ()) ~if_match:etag (Op.Edit { task = id "aaaaaaaa"; patch = { Op.empty_patch with title = Some "A3" } }) with
+  | Error (Precondition_failed _) -> ()
+  | _ -> Alcotest.fail "an etag read before an edit: expected Precondition_failed")
 
 let test_entries_and_artifacts () =
   with_store @@ fun store ->

@@ -728,7 +728,7 @@ on the store branch:
 - If the CAS fails because of a concurrent push, the server reloads the store and re-applies the **operation**, not a diff, re-checking every precondition.
 
 ### 8.3 Optimistic concurrency
-- A task's etag is the git blob hash of its `task.md`.
+- A task's etag is a digest of its `task.md` printed without the host's value (`[hosted]`, O14), so that an agent host's writes (a turn's mark, twice a turn) do not fail the `if_match` of people's and agents' edits. A file that does not parse has its blob hash. The etag is opaque: clients compare it, never compute it. O14 itself takes no `if_match` (its compare-and-sets are its guard).
 - If a request carries `if_match` and the etag no longer matches, it fails with `conflict`.
 
 ### 8.4 External changes
@@ -876,7 +876,7 @@ fills an optional parameter with `""` as a matter of course (7qc1qcd7).
 
 **Entry**: `{"key", "author", "at", "kind", "body"}`, with `choices`, `resolves` and `via_host` (§5.1) when set. `key` is its key in its log (§7). `kind` is extensible.
 
-**Timeline item**: either `{"type": "entry", "entry": Entry}` or
+**Timeline item** (an agent host's own writes of its value, `op` `host`, are not items: they are its bookkeeping, on no one's timeline or context): either `{"type": "entry", "entry": Entry}` or
 `{"type": "revision", "revision", "at", "actor", "op", "summary"}`, with
 `reason` (ba0yx3ht, Ilias's choice) for a revision of `complete`,
 `reopen` or `cancel` given one: the reason in the revision's author's
@@ -926,7 +926,7 @@ and keeps the response open: a stream of server-sent events (the WHATWG
   |---|---|---|
   | `hello` | First event of every stream | `{"projects": [{"project", "revision"}]}`: the current head of each project in scope |
   | `notification` | After `hello`: one per unread notification of the caller (oldest first). Then each notification as it is delivered | Notification, as in the inbox |
-  | `revision` | A project in scope has a new revision (an operation, or an accepted push) | `{"project", "revision", "actor", "tasks": [id], "project_changed"}` |
+  | `revision` | A project in scope has a new revision (an operation, or an accepted push) | `{"project", "revision", "actor", "op"?, "tasks": [id], "project_changed"}`: `op`, the server's operation, absent for a push; an agent host skips its own principal's `host` revisions (O14) |
 
   In a `revision` event, `actor` is the commit author's handle (absent if
   it is not a handle). `tasks` lists, sorted, the tasks whose files changed

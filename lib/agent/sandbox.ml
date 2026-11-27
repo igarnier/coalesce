@@ -37,6 +37,13 @@ type config = {
 
 (** The spec sent for [task]'s sandbox. It is the same on every pass (the
     control plane compares specs as sent). *)
+(* Whether a revision wakes the reconciler: this host's own writes of its
+   value (O14, op "host" by its principal) change nothing it acts on, and
+   a turn's mark and its comparison would wake two passes for nothing.
+   Others' writes, people's operations and pushes do wake it. *)
+let wakes ~me (r : Live.revision) =
+  match (r.op, r.actor) with Some "host", Some a when Handle.equal a me -> false | _ -> true
+
 let spec ?server config ~me task : Yojson.Safe.t =
   let s x = `String x and h = Handle.to_string me in
   `Assoc
@@ -1202,7 +1209,7 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = 
         let rec follow () =
           (match
              C.events ~projects:[ config.project ] client (function
-               | Live.Revision _ ->
+               | Live.Revision r when wakes ~me r ->
                    poke ();
                    `Continue
                | _ -> `Continue)

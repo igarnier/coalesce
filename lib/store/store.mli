@@ -18,7 +18,11 @@ type snapshot = {
   commit : Git.oid;
   project : Project_file.t;
   state : State.t;
-  etags : Git.oid Id.Map.t;  (** blob of each task.md (SPEC §8.3) *)
+  etags : string Id.Map.t;
+      (** each task's etag (SPEC §8.3): a digest of its task.md printed
+          without the host's value, so that the host's writes (O14) do
+          not fail the If-Match of people's and agents' edits; a file
+          that does not parse: its blob *)
   parse_errors : (string * string) list;  (** path, message *)
   refused : (string * Validate.violation list) list;
       (** path, and why its task's fields make no state (fn442ta6): the
@@ -62,7 +66,13 @@ type t
 
 (** Events of one revision; notification ids are [<commit>-<index>].
     [paths] are the files the commit changed (added, modified or deleted). *)
-type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list; paths : string list }
+type revision = {
+  commit : Git.oid;
+  actor : Handle.t option;
+  op : string option;  (** the server's own writes: its operation's name (Coalesce-Op); a push's: none *)
+  events : Event.t list;
+  paths : string list;
+}
 
 (** The branch moved in a way the store cannot follow, or a head that does
     not load. *)

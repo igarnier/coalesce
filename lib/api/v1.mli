@@ -182,6 +182,10 @@ module Live : sig
     project : string;
     revision : string;  (** the new head *)
     actor : Handle.t option;  (** commit author, when it is a handle *)
+    op : string option;
+        (** the server's operation (["host"]: an agent host's own writes,
+            O14), absent for a push; a host skips its own principal's
+            ["host"] revisions *)
     tasks : Id.t list;  (** tasks whose files (task.md, entries, artifacts) changed, sorted *)
     project_changed : bool;  (** coalesce.toml or the project log changed *)
   }

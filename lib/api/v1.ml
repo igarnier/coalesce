@@ -598,6 +598,10 @@ module Live = struct
     project : string;
     revision : string;  (** the new head *)
     actor : Handle.t option;  (** commit author, when it is a handle *)
+    op : string option;
+        (** the server's operation (["host"]: an agent host's own writes,
+            O14), absent for a push; a host skips its own principal's
+            ["host"] revisions *)
     tasks : Id.t list;  (** tasks whose files (task.md, entries, artifacts) changed, sorted *)
     project_changed : bool;  (** coalesce.toml or the project log changed *)
   }
@@ -622,6 +626,7 @@ module Live = struct
           "project" @: string r.project;
           "revision" @: string r.revision;
           opt "actor" handle r.actor;
+          opt "op" string r.op;
           "tasks" @: list id r.tasks;
           "project_changed" @: bool r.project_changed;
         ]
@@ -631,6 +636,7 @@ module Live = struct
       project = J.req "project" J.get_string j;
       revision = J.req "revision" J.get_string j;
       actor = J.opt_field "actor" J.get_handle j;
+      op = J.opt_field "op" J.get_string j;
       tasks = J.list_field "tasks" J.get_id j;
       project_changed = J.default "project_changed" J.get_bool false j;
     }

@@ -1709,6 +1709,10 @@ let test_hosted_road () =
   let set_work expected next = [ Hosted.Set_work { expected; next } ] in
   ignore (ok (C.As_host.update_hosted host "demo" mine (set_work Unknown (at 'a'))));
   Alcotest.(check bool) "shown on the task" true ((ok (C.task admin "demo" mine)).task.hosted.work = at 'a');
+  (* Not an item of the task's timeline (nor so of its context), and no
+     notification. *)
+  Alcotest.(check (list string)) "no host revision on the timeline" [ "create" ]
+    (List.filter_map (function V1.Timeline.Revision r -> r.op | Entry _ -> None) (ok (C.timeline admin "demo" mine)));
   expect_api ~reason:"stale" 409 (C.As_host.update_hosted host "demo" mine (set_work Unknown (at 'b')));
   (* A person: the mark is refused from a person (400); another's task:
      not this host's to write (403 hosted). *)

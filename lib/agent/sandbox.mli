@@ -112,3 +112,8 @@ module For_tests : sig
   (** The tasks a plan acts on. *)
   val acted : Sandbox_rules.action list -> Id.Set.t
 end
+
+(** Whether a revision of the project wakes a pass: not this host's own
+    writes of its value (O14: op ["host"], by [me]); anything else does
+    (another host's, a person's operation, a push). *)
+val wakes : me:Coalesce_core.Handle.t -> Coalesce_api.V1.Live.revision -> bool

@@ -7960,6 +7960,19 @@ let test_client_closes_connections () =
   let grown = fds () - before in
   if grown > 10 then Alcotest.failf "%d descriptors more after 100 requests" grown
 
+(* What wakes the reconciler (yyh9dynr): not this host's own writes of its
+   value (O14), which change nothing it acts on; another host's, a
+   person's operation (a give-up or lift is not a "host" revision) and a
+   push do. *)
+let test_wakes () =
+  let me = Handle.of_string_exn "agent-1" and other = Handle.of_string_exn "agent-2" in
+  let rev ?op actor : V1.Live.revision =
+    { project = "demo"; revision = "x"; actor = Some actor; op; tasks = []; project_changed = false }
+  in
+  let w = Coalesce_agent.Sandbox.wakes ~me in
+  Alcotest.(check (list bool)) "wakes" [ false; true; true; true; true ]
+    [ w (rev ~op:"host" me); w (rev ~op:"host" other); w (rev ~op:"give_up" (Handle.of_string_exn "ilias")); w (rev ~op:"edit" me); w (rev me) ]
+
 let () =
   Eio_main.run @@ fun env ->
   env_ref := Some env;
@@ -8001,6 +8014,7 @@ let () =
           Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "held work keeps its sandbox running" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
+          Alcotest.test_case "what wakes a pass: not its own writes of its value" `Quick test_wakes;
           Alcotest.test_case "a local host's command" `Quick test_local_command;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "volumes, listed" `Quick test_volumes;

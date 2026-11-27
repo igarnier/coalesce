@@ -18,7 +18,11 @@ type snapshot = {
   commit : Git.oid;
   project : Project_file.t;
   state : State.t;
-  etags : Git.oid Id.Map.t;  (** blob of each task.md (SPEC §8.3) *)
+  etags : string Id.Map.t;
+      (** each task's etag (SPEC §8.3): a digest of its task.md printed
+          without the host's value, so that the host's writes (O14) do
+          not fail the If-Match of people's and agents' edits; a file
+          that does not parse: its blob *)
   parse_errors : (string * string) list;  (** path, message *)
   refused : (string * Validate.violation list) list;
       (** path, and why its task's fields make no state (fn442ta6): the
@@ -101,6 +105,10 @@ let resolve_waiting git commit id ~by ~since given =
       | Some key -> Ok key
       | None -> Error "no question of this task by its asker at that time")
 
+(* A task's etag (SPEC §8.3): its file printed without the host's value,
+   digested, so that a host's write leaves people's If-Match standing. *)
+let task_etag (t : Task.t) = Digest.to_hex (Digest.string (Task_file.print { t with hosted = Hosted.empty }))
+
 let parse_task git commit path id content =
   match Task_file.parse ~resolve_waiting:(resolve_waiting git commit id) ~id content with
   | Ok t -> Ok t
@@ -148,6 +156,7 @@ let load_snapshot git commit =
   in
   let contents = Git.cat_blobs git (List.map (fun ((e : Git.entry), _) -> e.oid) wanted) in
   let project = ref None and tasks = ref [] and etags = ref Id.Map.empty and errors = ref [] and refused = ref [] in
+  let etag_of id oid = function Ok t -> etags := Id.Map.add id (task_etag t) !etags | Error _ -> etags := Id.Map.add id (oid : Git.oid :> string) !etags in
   List.iter2
     (fun ((e : Git.entry), kind) content ->
       match kind with
@@ -156,8 +165,9 @@ let load_snapshot git commit =
           | Ok p -> project := Some p
           | Error msg -> errors := (e.path, msg) :: !errors)
       | `Task id -> (
-          etags := Id.Map.add id e.oid !etags;
-          match parse_task git commit e.path id content with
+          let parsed = parse_task git commit e.path id content in
+          etag_of id e.oid parsed;
+          match parsed with
           | Ok t -> tasks := t :: !tasks
           | Error (path, Task_file.Syntax msg) -> errors := (path, msg) :: !errors
           | Error (path, Task_file.Refused vs) -> refused := (path, vs) :: !refused))
@@ -208,8 +218,10 @@ let advance git snap commit =
         | Task_file id, Deleted ->
             ({ snap with state = State.remove snap.state id; etags = Id.Map.remove id snap.etags }, added)
         | Task_file id, _ -> (
-            let etags = Id.Map.add id d.new_oid snap.etags in
-            match parse_task git commit d.path id (Hashtbl.find contents d.new_oid) with
+            let parsed = parse_task git commit d.path id (Hashtbl.find contents d.new_oid) in
+            let etag = match parsed with Ok t -> task_etag t | Error _ -> (d.new_oid :> string) in
+            let etags = Id.Map.add id etag snap.etags in
+            match parsed with
             | Ok t -> ({ snap with state = State.add snap.state t; etags }, added)
             | Error err ->
                 let parse_errors, refused = file_error (snap.parse_errors, snap.refused) err in
@@ -567,7 +579,19 @@ let check_push ~sizes git ~branch updates =
 
 (* ---------- Stores ---------- *)
 
-type revision = { commit : Git.oid; actor : Handle.t option; events : Event.t list; paths : string list }
+type revision = {
+  commit : Git.oid;
+  actor : Handle.t option;
+  op : string option;
+  events : Event.t list;
+  paths : string list;
+}
+
+(* A message's operation, from its Coalesce-Op trailer. *)
+let op_of_message m =
+  List.find_map
+    (fun l -> if String.starts_with ~prefix:"Coalesce-Op: " l then Some (String.sub l 13 (String.length l - 13)) else None)
+    (String.split_on_char '\n' m)
 
 (** What the store needs to know of principals, from the server (it knows
     none itself): given at construction. *)
@@ -660,7 +684,7 @@ let sync_unlocked t =
           let before = t.snap in
           let after, added, paths = advance t.git before commit in
           let actor = actor_of_commit t.git commit in
-          let rev = { commit; actor; events = events_of_step t ~actor before after added; paths } in
+          let rev = { commit; actor; op = None; events = events_of_step t ~actor before after added; paths } in
           t.snap <- after;
           t.carried <- t.carried @ [ rev ])
         commits;
@@ -699,7 +723,7 @@ let events_since t ~from =
           (fun (snap, acc) commit ->
             let after, added, paths = advance t.git snap commit in
             let actor = actor_of_commit t.git commit in
-            (after, { commit; actor; events = events_of_step t ~actor snap after added; paths } :: acc))
+            (after, { commit; actor; op = None; events = events_of_step t ~actor snap after added; paths } :: acc))
           (start, []) commits
       in
       List.rev revs
@@ -776,12 +800,16 @@ let write t ~actor ~prepare =
                   retry_count := !retry_count + 1;
                   attempt (n + 1)
               | Ok () ->
-                  (* Etags of rewritten task files. *)
+                  (* Etags of rewritten task files: of their tasks, as
+                     written (no git process). *)
                   let etags =
                     List.fold_left
                       (fun etags (path, content) ->
                         match (Layout.classify path, content) with
-                        | Task_file id, Some c -> Id.Map.add id (Git.hash_object t.git c) etags
+                        | Task_file id, Some c ->
+                            Id.Map.add id
+                              (match State.find state id with Some x -> task_etag x | None -> Digest.to_hex (Digest.string c))
+                              etags
                         | Task_file id, None -> Id.Map.remove id etags
                         | _ -> etags)
                       snap.etags changes
@@ -804,6 +832,7 @@ let write t ~actor ~prepare =
                     {
                       commit;
                       actor = Some actor;
+                      op = op_of_message message;
                       events = events_of_step t ~actor:(Some actor) snap after added;
                       paths = List.map fst changes;
                     }
@@ -850,7 +879,7 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
   let prepare (snap : snapshot) =
     let subject = Op.subject op in
     (* A request's If-Match is any string: compared, never used as an oid. *)
-    let etag = Option.map (fun (o : Git.oid) -> (o :> string)) (Id.Map.find_opt subject snap.etags) in
+    let etag = Id.Map.find_opt subject snap.etags in
     match if_match with
     | Some expected when Some expected <> etag ->
         Error (Precondition_failed { task = subject; expected; actual = etag })

@@ -1212,7 +1212,7 @@ let fire_timers h =
   List.iter (fun (_, msg) -> send h msg) t
 
 let revision ?(project = "demo") rev =
-  V1.Live.Revision { project; revision = rev; actor = None; tasks = [ a ]; project_changed = false }
+  V1.Live.Revision { project; revision = rev; actor = None; op = None; tasks = [ a ]; project_changed = false }
 
 let hello heads = V1.Live.Hello (List.map (fun (project, revision) -> { V1.Live.project; revision }) heads)
 

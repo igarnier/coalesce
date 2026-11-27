@@ -135,6 +135,9 @@ let timeline_items store id =
     List.filter_map
       (fun (l : Git.log_entry) ->
         match Timestamp.of_string l.date with
+        (* The host's own bookkeeping (O14) is not an item: the timeline,
+           the context bundle and the web all read it from here. *)
+        | Ok _ when l.op = Some "host" -> None
         | Ok at ->
             Some
               ( "r:" ^ (l.commit :> string),
