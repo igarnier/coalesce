@@ -1,0 +1,518 @@
+(* The world of g028244k's model, for its checks (sgqj9d7n; plan note
+   3c7621c8). A functor over the code under test (Host_needs), so that the
+   world's facts cannot read the host's value but through it.
+
+   The facts, written only by world actions: commits (integers); each
+   root's volume (a task's branch, newest first) and its ghost sets (every
+   commit ever made there, per task, never removed); the sandbox and
+   whether a turn runs; the forge's branches; the mirror's pending refs;
+   the base (what a merge brought in). The tasks are core's State, every
+   operation through Op.apply with its actor's rights, every write of the
+   host's value through O14 (P-4): a refused write did nothing.
+
+   A host is an interpreter of needs, the most eager the model allows: it
+   collects as soon as [collectable] holds and deletes a sandbox as soon
+   as nothing needs it (R6). A pass is a list of steps; a stop drops the
+   rest, a world action may fall between two (R1, R3). *)
+
+open Coalesce_core
+module N = Coalesce_api.Host_needs
+module V = Coalesce_api.V1
+
+module type Under_test = sig
+  val needs : N.observed -> N.need list
+  val slot_needs : N.slot_observed -> N.need list
+  val comparison : me:Handle.t -> N.slot_observed -> forge:(Id.t -> N.head option) -> N.comparison
+  val collectable : N.slot_observed -> bool
+end
+
+module Real : Under_test = struct
+  let needs = N.needs
+  let slot_needs = N.slot_needs
+  let comparison = N.comparison
+  let collectable = N.collectable
+end
+
+type commit = int
+
+let head_of c : Hosted.head = Result.get_ok (Hosted.head_of_string (Printf.sprintf "%040x" (c + 1)))
+
+(* The interpreter's one parameter (P-3): whether the slot's turn is read
+   with the observation, before the status (right), or after it. *)
+type order = Turn_before_status | Turn_after_status
+
+type call = Value | Mirror | Push | Status | Create | Delete | Collect
+type outcome = Refused | Not_known_not_done | Not_known_done
+
+type action =
+  (* The agent's *)
+  | Turn_start of int * int  (** root index, principal index *)
+  | Commit of int * int  (** root index, task index *)
+  | Turn_end of int
+  | Complete of int
+  (* A person's *)
+  | Reassign of int * int
+  | Reopen of int
+  | Cancel of int
+  | Move of int * int option
+  | Give_up of int
+  | Lift of int
+  (* At the forge *)
+  | Forge_push of int
+  | Forge_delete of int
+  | Forge_replace of int
+  | Merge_and_delete of int
+  (* The host's, and faults *)
+  | Pass of int  (** principal index *)
+  | Stop_after of int * int
+  | During_pass of int * int * action
+  | Fail_next of int * call * outcome
+  | Lose_mirror
+
+let call_s = function Value -> "Value" | Mirror -> "Mirror" | Push -> "Push" | Status -> "Status" | Create -> "Create" | Delete -> "Delete" | Collect -> "Collect"
+let outcome_s = function Refused -> "Refused" | Not_known_not_done -> "Not_known_not_done" | Not_known_done -> "Not_known_done"
+
+let rec show_action = function
+  | Turn_start (r, p) -> Printf.sprintf "Turn_start (%d, %d)" r p
+  | Commit (r, t) -> Printf.sprintf "Commit (%d, %d)" r t
+  | Turn_end r -> Printf.sprintf "Turn_end %d" r
+  | Complete t -> Printf.sprintf "Complete %d" t
+  | Reassign (t, p) -> Printf.sprintf "Reassign (%d, %d)" t p
+  | Reopen t -> Printf.sprintf "Reopen %d" t
+  | Cancel t -> Printf.sprintf "Cancel %d" t
+  | Move (t, None) -> Printf.sprintf "Move (%d, None)" t
+  | Move (t, Some p) -> Printf.sprintf "Move (%d, Some %d)" t p
+  | Give_up t -> Printf.sprintf "Give_up %d" t
+  | Lift t -> Printf.sprintf "Lift %d" t
+  | Forge_push t -> Printf.sprintf "Forge_push %d" t
+  | Forge_delete t -> Printf.sprintf "Forge_delete %d" t
+  | Forge_replace t -> Printf.sprintf "Forge_replace %d" t
+  | Merge_and_delete t -> Printf.sprintf "Merge_and_delete %d" t
+  | Pass p -> Printf.sprintf "Pass %d" p
+  | Stop_after (p, k) -> Printf.sprintf "Stop_after (%d, %d)" p k
+  | During_pass (p, k, a) -> Printf.sprintf "During_pass (%d, %d, %s)" p k (show_action a)
+  | Fail_next (p, c, o) -> Printf.sprintf "Fail_next (%d, %s, %s)" p (call_s c) (outcome_s o)
+  | Lose_mirror -> "Lose_mirror"
+
+let show_run run = "[ " ^ String.concat "; " (List.map show_action run) ^ " ]"
+
+(* A violation of a property, with where. *)
+exception Broken of string
+
+module World (U : Under_test) = struct
+  type volume = { branches : commit list Id.Map.t; ghost : commit list Id.Map.t }
+  type sandbox = Absent | Live | Suspended | Ended
+
+  type t = {
+    mutable state : State.t;
+    roots : Id.t array;  (** the slots, by index *)
+    tasks : Id.t array;  (** every task, by index *)
+    principals : Handle.t array;
+    person : Handle.t;
+    mutable volumes : volume Id.Map.t;  (** by root *)
+    mutable sandbox : sandbox Id.Map.t;
+    mutable turn : Id.Set.t;  (** roots whose sandbox has a turn running *)
+    mutable forge : commit list Id.Map.t;
+    mutable mirror : commit list Id.Map.t;
+    mutable base : commit list;
+    mutable merged : Id.Set.t;
+    mutable next : commit;
+    mutable clock : float;
+    mutable stop : (int * int) list;  (** principal, steps *)
+    mutable during : (int * int * action) list;
+    mutable fails : (int * call * outcome) list;
+    order : order;
+    (* Counts, for the generator's minimums. *)
+    mutable collected : int;
+    mutable stopped_in_export : int;
+    mutable two_owner_comparisons : int;
+  }
+
+  let now w = Timestamp.of_unix_seconds w.clock
+  let ctx w actor kind = { Op.actor; now = now w; is_member = (fun _ -> true); kind }
+
+  (* A task's slot: its pin, else its tree's root. *)
+  let root_of w id =
+    let t = State.get w.state id in
+    match t.hosted.pin with
+    | Some p when State.mem w.state p -> p
+    | _ -> ( match List.rev (State.ancestors w.state id) with r :: _ -> r | [] -> id)
+
+  let members w r =
+    Id.Map.filter (fun id _ -> Id.equal (root_of w id) r) (State.tasks w.state)
+
+  let view w id = V.Task_view.of_state w.state ~etag:"" id
+
+  (* ---------- Calls, and their failures (R4) ---------- *)
+
+  (* [true]: done; [`Stop]: the host must not go on with this need. *)
+  let call w p c (f : unit -> unit) =
+    match List.partition (fun (q, c', _) -> q = p && c' = c) w.fails with
+    | (_, _, o) :: rest, others -> (
+        w.fails <- rest @ others;
+        match o with
+        | Refused | Not_known_not_done -> false
+        | Not_known_done ->
+            f ();
+            false)
+    | [], _ ->
+        f ();
+        true
+
+  (* A write of the host's value, through O14, as host [p]. *)
+  let write w p task updates =
+    call w p Value (fun () ->
+        match Op.apply (ctx w w.principals.(p) (Agent { via_host = true })) w.state (Op.Host { task; updates }) with
+        | Ok (st, _) -> w.state <- st
+        | Error _ -> ())
+
+
+  let write_ok w p task updates =
+    let before = (State.get w.state task).hosted in
+    ignore (write w p task updates);
+    not (Hosted.equal before (State.get w.state task).hosted) || updates = []
+
+  (* ---------- S1 (R5, P-1, P-2) ---------- *)
+
+  let s1_at_collection w r (v : volume) =
+    Id.Map.iter
+      (fun task ghost ->
+        let at_forge = Option.value (Id.Map.find_opt task w.forge) ~default:[] in
+        List.iter
+          (fun c ->
+            if not (List.mem c at_forge || List.mem c w.base) then
+              raise
+                (Broken
+                   (Printf.sprintf "S1: the volume of %s collected with commit %d of %s at neither the forge nor the base"
+                      (Id.to_string r) c (Id.to_string task))))
+          ghost)
+      v.ghost
+
+  (* ---------- The observation ---------- *)
+
+  let tip_of w v task : N.tip =
+    let b = Option.value (Id.Map.find_opt task v.branches) ~default:[] in
+    { head = (match b with c :: _ -> Some (head_of c) | [] -> None); ahead = List.length (List.filter (fun c -> not (List.mem c w.base)) b) }
+
+  let forge_head w task = match Id.Map.find_opt task w.forge with Some (c :: _) -> Some (head_of c) | _ -> None
+
+  let slot_obs w r ~status : N.slot_observed =
+    let ms = members w r in
+    let sandbox : N.Sandbox_obs.t =
+      match Id.Map.find_opt r w.sandbox with
+      | Some Live -> Live { problems = [] }
+      | Some Suspended -> Suspended { problems = [] }
+      | Some Ended -> Ended { problems = [] }
+      | Some Absent | None -> Absent { volume = Id.Map.mem r w.volumes }
+    in
+    {
+      root = view w r;
+      members = Id.Map.mapi (fun id _ -> view w id) ms;
+      sandbox = Seen sandbox;
+      status;
+      forges = Id.Map.mapi (fun id _ -> { N.branch = Seen (forge_head w id); merged = Id.Set.mem id w.merged }) ms;
+    }
+
+  let status w r : N.status N.seen =
+    match (Id.Map.find_opt r w.sandbox, Id.Map.find_opt r w.volumes) with
+    | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w v id) (members w r); turn_running = Id.Set.mem r w.turn }
+    | _ -> Not_known "no running sandbox"
+
+  let obs w r id : N.observed =
+    {
+      task = view w id;
+      slot = slot_obs w r ~status:Not_asked;
+      forge_branch = Seen (forge_head w id);
+      pending_ref = Seen (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
+      pr = Seen (if Id.Set.mem id w.merged then Merged { url = ""; head = None } else None_open);
+      forge = `Answering;
+      has_forge = false;
+      now = now w;
+    }
+
+  (* ---------- A pass of host [p], as steps (R1, R3, R6) ---------- *)
+
+  exception Stopped
+
+  (* X5: push the pending ref, then record (model 4.3). *)
+  let push w p id h step =
+    match Id.Map.find_opt id w.mirror with
+    | Some (c :: _ as branch) when head_of c = h ->
+        step ();
+        if call w p Push (fun () -> w.forge <- Id.Map.add id branch w.forge) then begin
+          w.mirror <- Id.Map.remove id w.mirror;
+          let t = State.get w.state id in
+          let round = match t.hosted.work with Waiting { round; _ } -> round | _ -> None in
+          step ();
+          ignore (write w p id [ Set_work { expected = t.hosted.work; next = At_forge { head = h; round } } ])
+        end
+    | _ -> ()
+
+  (* X3: the pending ref, Waiting, the push, At_forge. *)
+  let export w p r id step in_export =
+    match Id.Map.find_opt r w.volumes with
+    | None -> ()
+    | Some v -> (
+        match Option.value (Id.Map.find_opt id v.branches) ~default:[] with
+        | [] -> ()
+        | c :: _ as branch ->
+            in_export := true;
+            step ();
+            if call w p Mirror (fun () -> w.mirror <- Id.Map.add id branch w.mirror) then begin
+              let t = State.get w.state id in
+              let round = if State.eff w.state id = Eff.In_review then Result.to_option (Hosted.round_of_int t.round) else None in
+              step ();
+              ignore (write w p id [ Set_work { expected = t.hosted.work; next = Waiting { head = head_of c; round; since = now w } } ]);
+              push w p id (head_of c) step
+            end;
+            in_export := false)
+
+  (* [act]: a world action, for those that fall during the pass. *)
+  let pass w p ~act =
+    let me = w.principals.(p) in
+    let steps = ref 0 in
+    let budget = List.assoc_opt p w.stop in
+    w.stop <- List.remove_assoc p w.stop;
+    let during = List.filter (fun (q, _, _) -> q = p) w.during in
+    w.during <- List.filter (fun (q, _, _) -> q <> p) w.during;
+    let step () =
+      incr steps;
+      (match budget with Some k when !steps > k -> raise Stopped | _ -> ());
+      List.iter (fun (_, k, a) -> if k = !steps then act a) during
+    in
+    let in_export = ref false in
+    try
+      step ();
+      (* The observation, once: stale for the rest of the pass (R1). *)
+      let roots =
+        List.sort_uniq Id.compare
+          (Id.Map.fold (fun id (t : Task.t) acc -> if Handle.equal t.owner me then root_of w id :: acc else acc) (State.tasks w.state) [])
+      in
+      let seen = List.map (fun r -> (r, slot_obs w r ~status:Not_asked, Id.Map.mapi (fun id _ -> obs w r id) (members w r))) roots in
+      List.iter
+        (fun (r, (so : N.slot_observed), task_obs) ->
+          let mine = Id.Map.filter (fun _ (o : N.observed) -> Handle.equal o.task.task.owner me) task_obs in
+          let task_needs = Id.Map.fold (fun id o acc -> acc @ List.map (fun n -> (id, n)) (U.needs o)) mine [] in
+          let slot_n = U.slot_needs so in
+          let wants n = List.exists (fun (_, x) -> x = n) task_needs || List.mem n slot_n in
+          if wants N.Make_sandbox && Id.Map.find_opt r w.sandbox <> Some Live then begin
+            step ();
+            ignore
+              (call w p Create (fun () ->
+                   if not (Id.Map.mem r w.volumes) then w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
+                   w.sandbox <- Id.Map.add r Live w.sandbox))
+          end;
+          if wants N.Compare then begin
+            step ();
+            (* The status, read now; the mark's turn read with the
+               observation (right), or after the status (variant 4). *)
+            let st = if call w p Status (fun () -> ()) then status w r else Not_known "status failed" in
+            let root = match w.order with Turn_before_status -> so.root | Turn_after_status -> view w r in
+            let so_now = { (slot_obs w r ~status:st) with root } in
+            let owners =
+              Id.Map.fold (fun _ (v : V.Task_view.t) acc -> if List.exists (Handle.equal v.task.owner) acc then acc else v.task.owner :: acc) so_now.members []
+            in
+            if List.length owners >= 2 then w.two_owner_comparisons <- w.two_owner_comparisons + 1;
+            let c = U.comparison ~me so_now ~forge:(forge_head w) in
+            List.iter (fun (id, u) -> step (); ignore (write w p id [ u ])) c.updates;
+            List.iter (fun (id, s) -> step (); ignore (write w p id [ Add_told (N.told_key s) ])) c.unsettled;
+            (match c.mark with `Compared n -> step (); ignore (write w p r [ Compared { turn = n } ]) | `Stays_dirty -> ());
+            List.iter (fun id -> export w p r id step in_export) c.exports
+          end;
+          List.iter
+            (fun (id, (n : N.need)) ->
+              match n with
+              | Export -> export w p r id step in_export
+              | Push h -> push w p id h step
+              | Say s ->
+                  step ();
+                  ignore (write w p id [ Add_told (N.told_key s) ])
+              | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox | Pull_request | Record _ -> ())
+            task_needs;
+          (* Collect as soon as it may, or delete the sandbox when nothing
+             needs it (R6): judged on the world as it is now. *)
+          if Id.Map.mem r w.volumes && (not (Id.Set.mem r w.turn)) && U.collectable (slot_obs w r ~status:Not_asked) then begin
+            step ();
+            let v = Id.Map.find r w.volumes in
+            ignore
+              (call w p Collect (fun () ->
+                   s1_at_collection w r v;
+                   w.volumes <- Id.Map.remove r w.volumes;
+                   w.sandbox <- Id.Map.remove r w.sandbox;
+                   w.collected <- w.collected + 1))
+          end
+          else if (not (Id.Set.mem r w.turn)) && Id.Map.find_opt r w.sandbox = Some Live && not (wants N.Compare || wants N.Export || wants N.Make_sandbox) then begin
+            step ();
+            ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox))
+          end)
+        seen
+    with Stopped -> if !in_export then w.stopped_in_export <- w.stopped_in_export + 1
+
+  (* ---------- The world's actions ---------- *)
+
+  let task w i = w.tasks.(i mod Array.length w.tasks)
+  let root w i = w.roots.(i mod Array.length w.roots)
+  let principal w i = i mod Array.length w.principals
+  let person_op w op = match Op.apply (ctx w w.person Human) w.state op with Ok (st, _) -> w.state <- st | Error _ -> ()
+
+  let new_commit w =
+    let c = w.next in
+    w.next <- w.next + 1;
+    c
+
+  let rec act w a =
+    w.clock <- w.clock +. 60.;
+    match a with
+    | Turn_start (ri, pi) ->
+        let r = root w ri and p = principal w pi in
+        if not (Id.Set.mem r w.turn) then begin
+          (* The host starts a session: the sandbox made if absent, on its
+             kept volume; then the write-ahead mark, and no turn without it. *)
+          if Id.Map.find_opt r w.sandbox <> Some Live then begin
+            if not (Id.Map.mem r w.volumes) then w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
+            w.sandbox <- Id.Map.add r Live w.sandbox
+          end;
+          let expected = Option.map (fun (s : Hosted.slot) -> s.turn) (State.get w.state r).hosted.slot in
+          if write_ok w p r [ Turn { expected } ] then w.turn <- Id.Set.add r w.turn
+        end
+    | Commit (ri, ti) -> (
+        let r = root w ri and id = task w ti in
+        (* A4: only during a turn; any member of the slot. *)
+        match Id.Map.find_opt r w.volumes with
+        | Some v when Id.Set.mem r w.turn && Id.equal (root_of w id) r ->
+            let c = new_commit w in
+            let add m = Id.Map.update id (fun l -> Some (c :: Option.value l ~default:[])) m in
+            w.volumes <- Id.Map.add r { branches = add v.branches; ghost = add v.ghost } w.volumes
+        | _ -> ())
+    | Turn_end ri -> w.turn <- Id.Set.remove (root w ri) w.turn
+    | Complete ti ->
+        let id = task w ti in
+        let t = State.get w.state id in
+        if State.is_leaf w.state id then
+          ignore
+            (match Op.apply (ctx w t.owner (Agent { via_host = false })) w.state (Op.Complete { task = id; force = true; reason = Some "done" }) with
+            | Ok (st, _) -> w.state <- st
+            | Error _ -> ())
+    | Reassign (ti, pi) -> person_op w (Op.Assign { task = task w ti; owner = w.principals.(principal w pi); steal = true })
+    | Reopen ti -> person_op w (Op.Reopen { task = task w ti; reason = "again" })
+    | Cancel ti -> person_op w (Op.Cancel { task = task w ti; reason = "not needed" })
+    | Move (ti, pi) -> person_op w (Op.Move { task = task w ti; parent = Option.map (task w) pi })
+    | Give_up ti -> person_op w (Op.Give_up { task = task w ti; reason = "not worth it" })
+    | Lift ti -> person_op w (Op.Lift (task w ti))
+    | Forge_push ti ->
+        let id = task w ti in
+        let c = new_commit w in
+        w.forge <- Id.Map.add id (c :: Option.value (Id.Map.find_opt id w.forge) ~default:[]) w.forge
+    | Forge_delete ti -> w.forge <- Id.Map.remove (task w ti) w.forge
+    | Forge_replace ti -> w.forge <- Id.Map.add (task w ti) [ new_commit w ] w.forge
+    | Merge_and_delete ti ->
+        let id = task w ti in
+        (match Id.Map.find_opt id w.forge with Some b -> w.base <- b @ w.base | None -> ());
+        w.forge <- Id.Map.remove id w.forge;
+        w.merged <- Id.Set.add id w.merged
+    | Pass pi -> pass w (principal w pi) ~act:(act w)
+    | Stop_after (pi, k) -> w.stop <- (principal w pi, k) :: List.remove_assoc (principal w pi) w.stop
+    | During_pass (pi, k, a) -> ( match a with During_pass _ | Pass _ -> () | _ -> w.during <- (principal w pi, k, a) :: w.during)
+    | Fail_next (pi, c, o) -> w.fails <- (principal w pi, c, o) :: w.fails
+    | Lose_mirror -> w.mirror <- Id.Map.empty
+
+  (* ---------- Building a world ---------- *)
+
+  (* [shape]: for each root, its owner's index and its members' owners'
+     (by principal index); [pins]: (task index, root index) pins of a
+     member to a root it is not under. *)
+  let make ?(order = Turn_before_status) ?(pins = []) shape =
+    let person = Handle.of_string_exn "ilias" in
+    let principals = [| Handle.of_string_exn "agent-a"; Handle.of_string_exn "agent-b" |] in
+    let n = ref 0 in
+    let fresh () =
+      incr n;
+      Id.of_string_exn (Printf.sprintf "t%07d" !n)
+    in
+    let w =
+      {
+        state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
+        turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Set.empty; next = 0;
+        clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; during = []; fails = [];
+        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0;
+      }
+    in
+    let roots = ref [] and tasks = ref [] in
+    let create ?parent owner =
+      let id = fresh () in
+      (match
+         Op.apply (ctx w person Human) w.state
+           (Op.Create { id; task = Op.create ~title:"t" ~description:"d" ~owner:principals.(owner) ?parent () })
+       with
+      | Ok (st, _) -> w.state <- st
+      | Error e -> failwith (Format.asprintf "%a" Op.pp_error e));
+      (match Op.apply (ctx w principals.(owner) (Agent { via_host = false })) w.state (Op.Start id) with
+      | Ok (st, _) -> w.state <- st
+      | Error _ -> ());
+      id
+    in
+    List.iter
+      (fun (owner, member_owners) ->
+        let r = create owner in
+        roots := r :: !roots;
+        if member_owners = [] then tasks := r :: !tasks;
+        List.iter (fun o -> tasks := create ~parent:r o :: !tasks) member_owners)
+      shape;
+    let w = { w with roots = Array.of_list (List.rev !roots); tasks = Array.of_list (List.rev !tasks) } in
+    List.iter
+      (fun (ti, ri) ->
+        let id = task w ti and r = root w ri in
+        let t = State.get w.state id in
+        ignore (write w (Array.find_index (Handle.equal t.owner) principals |> Option.get) id [ Set_pin (Some r) ]))
+      pins;
+    w
+
+  let run w actions = List.iter (act w) actions
+
+  (* The switch (C1): every value and mark emptied, the world kept. *)
+  let wipe w =
+    w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
+
+  let work w i = (State.get w.state (task w i)).hosted.work
+  let mark w i = (State.get w.state (root w i)).hosted.slot
+
+  (* ---------- P1 after a fair suffix (R10) ---------- *)
+
+  let fair_suffix w ~rounds =
+    w.turn <- Id.Set.empty;
+    w.stop <- [];
+    w.during <- [];
+    w.fails <- [];
+    for _ = 1 to rounds do
+      Array.iteri (fun p _ -> act w (Pass p)) w.principals
+    done
+
+  (* The end condition per case (R10, P-5); [Error] names the task. *)
+  let p1 w =
+    Array.iter
+      (fun id ->
+        let v = view w id in
+        if N.has_export_work v then
+          let ghost = Id.Map.fold (fun _ vol acc -> match Id.Map.find_opt id vol.ghost with Some g -> g @ acc | None -> acc) w.volumes [] in
+          let forge = Option.value (Id.Map.find_opt id w.forge) ~default:[] in
+          let ok =
+            match v.task.hosted.work with
+            | Nothing_to_push _ -> true
+            | At_forge { head; _ } -> (
+                (forge_head w id = Some head && List.for_all (fun c -> List.mem c forge || List.mem c w.base) ghost)
+                || (* the forge moved, deleted or merged by a person: said once *)
+                match forge_head w id with
+                | Some h when h <> head -> Hosted.Told.mem (Forge_outcome h) v.task.hosted.told
+                | None -> Hosted.Told.mem (Forge_outcome head) v.task.hosted.told
+                | Some _ -> false)
+            | Refused _ -> true
+            | Unknown | Waiting _ -> false
+          in
+          if not ok then
+            raise
+              (Broken
+                 (Printf.sprintf "P1: %s (%s) did not settle: %s" (Id.to_string id)
+                    (Handle.to_string v.task.owner)
+                    (Hosted.to_flat v.task.hosted).f_work)))
+      w.tasks
+end

@@ -117,7 +117,8 @@ val dirty : slot_observed -> bool
 val settled : Hosted.work -> member_forge -> bool
 
 (** A slot's needs (model 1.4, SH-1 to SH-6), from its mark, its sandbox
-    and every member's work, whoever owns it. *)
+    and every member's work, whoever owns it. A member without export
+    work (open, reopened, cancelled) always holds the volume (SH-4). *)
 val slot_needs : slot_observed -> need list
 
 (** {1 One comparison (model 1.4, K rows)} *)
@@ -142,3 +143,16 @@ type comparison = {
   unsettled : (Id.t * saying) list;
   mark : [ `Compared of int | `Stays_dirty ];
 }
+
+(** The slot's comparison by host [me] (model 1.4), from the status read
+    ([slot.status]) and each member's forge branch ([forge]). Judges every
+    member with export work, whoever owns it; writes only [me]'s. A turn
+    running, the status not read, or a member's tip missing from it:
+    nothing, and the slot stays dirty. The mark's turn is the one read
+    before the status (the slot's mark as given). *)
+val comparison : me:Handle.t -> slot_observed -> forge:(Id.t -> head option) -> comparison
+
+(** Whether the slot's volume may be collected (model 2.3): no hold among
+    its needs (not dirty, every member settled at the forge, nothing not
+    known). *)
+val collectable : slot_observed -> bool

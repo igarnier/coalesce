@@ -179,7 +179,9 @@ type update =
   | Turn of { expected : int option }
       (** a turn about to start in the root's sandbox: [expected] is the
           slot's turn as read ([None]: no mark yet), stale otherwise *)
-  | Compared of { turn : int }  (** a comparison that covered [turn]: stale if a turn started since *)
+  | Compared of { turn : int }
+      (** a comparison that covered [turn]: stale if a turn started since;
+          on no mark, [turn = 0] starts it clean (a slot never compared) *)
   | Add_told of Told.key
   | Remove_told of Told.key
       (** a condition's mark taken back when it ended (a start no longer

@@ -1002,6 +1002,13 @@ let test_hosted () =
     (codes (Hosted.with_verdict (r 3) Hosted.Moved Hosted.empty));
   Alcotest.(check (list string)) "a told round past it" [ "I11" ]
     (codes (Hosted.with_told (Hosted.Told.of_list [ Push_awaited (r 2) ]) Hosted.empty));
+  (* A first comparison, on no mark (a slot never compared): from turn 0
+     only. *)
+  (match Hosted.update ~round:0 Hosted.empty (Compared { turn = 0 }) with
+  | Ok v -> Alcotest.(check bool) "compared on no mark: clean" false (Hosted.dirty (Option.get v.slot))
+  | Error _ -> Alcotest.fail "compared 0 on no mark: refused");
+  Alcotest.(check bool) "compared 1 on no mark: stale" true
+    (match Hosted.update ~round:0 Hosted.empty (Compared { turn = 1 }) with Error (`Stale _) -> true | _ -> false);
   Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
   Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))
 

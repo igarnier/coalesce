@@ -162,7 +162,10 @@ let slot_needs (s : slot_observed) =
     Id.Map.exists
       (fun id (m : V1.Task_view.t) ->
         let f = Option.value (Id.Map.find_opt id s.forges) ~default:{ branch = Not_asked; merged = false } in
-        not (settled m.task.hosted.work f))
+        (* An open member (no export work: reopened, a new round's work
+           going on) is not compared, so never settled: its work may be
+           newer than any value (model 4.1, "open, not compared"). *)
+        (not (has_export_work m)) || not (settled m.task.hosted.work f))
       s.members
   in
   let dirty_rows =
@@ -229,3 +232,48 @@ type comparison = {
   unsettled : (Id.t * saying) list;
   mark : [ `Compared of int | `Stays_dirty ];
 }
+
+let nothing = { updates = []; exports = []; unsettled = []; mark = `Stays_dirty }
+
+let comparison ~me (s : slot_observed) ~forge =
+  match s.status with
+  | Not_asked | Not_known _ | Seen { turn_running = true; _ } -> nothing
+  | Seen { tips; turn_running = false } -> (
+      (* The turn as read with the mark, before the status: a turn started
+         meanwhile keeps the slot dirty (the compare-and-set). *)
+      let turn = match s.root.task.hosted.slot with Some sl -> sl.turn | None -> 0 in
+      let judged =
+        Id.Map.fold
+          (fun id (m : V1.Task_view.t) acc ->
+            match acc with
+            | None -> None
+            | Some (c, clean) when has_export_work m -> (
+                match Id.Map.find_opt id tips with
+                | None -> None (* its tip not read: judge nothing *)
+                | Some tip -> (
+                    let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
+                    let w = m.task.hosted.work in
+                    let mine = Handle.equal m.task.owner me in
+                    match compare w ~tip ~forge_branch:(forge id) ~round with
+                    | `Same -> Some (c, clean)
+                    | `Update next when mine ->
+                        Some ({ c with updates = (id, Hosted.Set_work { expected = w; next }) :: c.updates }, clean)
+                    | `Export when mine -> Some ({ c with exports = id :: c.exports }, false)
+                    (* Another owner's: not this host's to settle. *)
+                    | `Update _ | `Export ->
+                        let said = if told m (Unsettled_member tip.head) then [] else [ (id, Unsettled_member tip.head) ] in
+                        Some ({ c with unsettled = said @ c.unsettled }, false)))
+            | Some _ as acc -> acc)
+          s.members (Some (nothing, true))
+      in
+      match judged with
+      | None -> nothing
+      | Some (c, clean) ->
+          {
+            updates = List.rev c.updates;
+            exports = List.rev c.exports;
+            unsettled = List.rev c.unsettled;
+            mark = (if clean then `Compared turn else `Stays_dirty);
+          })
+
+let collectable s = not (List.exists is_hold (slot_needs s))

@@ -1,6 +1,7 @@
-; The model's functions (g028244k): one test per row of its tables, and
-; (later) the world model's generated runs.
+; The model's functions (g028244k): one test per row of its tables
+; (test_needs), and the world model's runs (test_world).
 
-(test
- (name test_needs)
+(tests
+ (names test_needs test_world)
+ (modules test_needs test_world world)
  (libraries coalesce.core coalesce.api alcotest))

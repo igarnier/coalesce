@@ -386,6 +386,9 @@ let update ~round t u =
       | Some s, _ -> stale "the slot is at turn %d" s.turn)
   | Compared { turn } -> (
       match t.slot with
+      (* No mark yet (a slot never compared, as at the switch): a
+         comparison that covered no turn starts it clean. *)
+      | None when turn = 0 -> Ok { t with slot = Some slot_start }
       | None -> stale "no mark to compare"
       | Some s -> (
           match slot_compared s ~turn with
