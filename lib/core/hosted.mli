@@ -181,6 +181,11 @@ type update =
           slot's turn as read ([None]: no mark yet), stale otherwise *)
   | Compared of { turn : int }  (** a comparison that covered [turn]: stale if a turn started since *)
   | Add_told of Told.key
+  | Remove_told of Told.key
+      (** a condition's mark taken back when it ended (a start no longer
+          held, a sandbox recovered), so that it is said again if it comes
+          back; the marks tied to a head or a round go by themselves
+          (pruned at a change of work) *)
   | Set_session of line option
   | Set_pin of Id.t option
   | Set_verdict of round * pr_verdict

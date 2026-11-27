@@ -391,8 +391,13 @@ let host ctx st tx task updates =
     Handle.Set.mem me t.reviewers || match t.waiting with Some w -> Handle.Set.mem me w.on | None -> false
   in
   let rec root_of id = match State.find st id with Some (x : Task.t) -> (match x.parent with Some p -> root_of p | None -> id) | None -> id in
+  (* A slot's root: a tree root, or a task some task is pinned to (a
+     root its members keep after it was moved under another: its
+     sandbox's key is still its own). *)
+  let pinned_to = Id.Map.exists (fun _ (x : Task.t) -> x.hosted.pin = Some task) (State.tasks st) in
+  let slot_root = t.parent = None || pinned_to in
   let sandbox_host =
-    t.parent = None
+    slot_root
     && (owner
        || Id.Map.exists
             (fun id (x : Task.t) ->
@@ -410,8 +415,8 @@ let host ctx st tx task updates =
     | None -> Ok ()
   in
   let* () =
-    if t.parent <> None && List.exists (function Hosted.Turn _ | Hosted.Compared _ -> true | _ -> false) updates then
-      precondition task "a sandbox's mark goes on its root"
+    if (not slot_root) && List.exists (function Hosted.Turn _ | Hosted.Compared _ -> true | _ -> false) updates then
+      precondition task "a sandbox's mark goes on its root (a tree root, or a task others are pinned to)"
     else Ok ()
   in
   let* () =

@@ -108,9 +108,10 @@ type t =
       (** O14: the agent host's typed writes of its own value (Hosted), in
           order, all or none. Only through a host's marked client: the
           task's owner's host writes anything; a reviewer's or a question's
-          answerer's host only the visitor's told keys; on a root, the host
-          of a principal owning it or a task under it or pinned to it, the
-          sandbox's turn and comparison. Nothing else builds a task's
+          answerer's host only the visitor's told keys (adding them); on a
+          slot's root (a tree root, or a task others are pinned to), the
+          host of a principal owning it or a task under it or pinned to it,
+          the sandbox's turn and comparison. Nothing else builds a task's
           [Hosted.t] but this and the owner change ({!Hosted.owner_changed}):
           the setters are the type's, the rights and the edges this
           operation's. *)

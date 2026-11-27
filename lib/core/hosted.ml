@@ -324,6 +324,7 @@ type update =
   | Turn of { expected : int option }
   | Compared of { turn : int }
   | Add_told of Told.key
+  | Remove_told of Told.key
   | Set_session of line option
   | Set_pin of Id.t option
   | Set_verdict of round * pr_verdict
@@ -333,6 +334,7 @@ let update_name = function
   | Turn _ -> "turn"
   | Compared _ -> "compared"
   | Add_told _ -> "add_told"
+  | Remove_told _ -> "remove_told"
   | Set_session _ -> "set_session"
   | Set_pin _ -> "set_pin"
   | Set_verdict _ -> "set_verdict"
@@ -390,6 +392,7 @@ let update ~round t u =
           | Some s -> Ok { t with slot = Some s }
           | None -> stale "the slot is at turn %d, not %d" s.turn turn))
   | Add_told k -> Ok { t with told = Told.add k t.told }
+  | Remove_told k -> Ok { t with told = Told.S.remove k t.told }
   | Set_session session -> Ok { t with session }
   | Set_pin pin -> Ok { t with pin }
   | Set_verdict (r, v) -> Ok { t with verdicts = Round_map.add r v t.verdicts }

@@ -835,6 +835,21 @@ let test_op_host () =
   err "a mark on a non-root" pre (host agent2) st "c" [ Turn { expected = None } ];
   err "a mark by a stranger" right (host agent2) st "s" [ Turn { expected = None } ];
   err "a pin to nothing" pre (host agent) st "r" [ Set_pin (Some (id "zz")) ];
+  (* A slot's root moved under another task: its pinned members' hosts
+     still write its mark (the sandbox's key is still its own). *)
+  let st7 = build [ create ~owner:agent "p"; create ~owner:agent2 "m"; create "q" ] in
+  let st7 = ok (host agent2) st7 "m" [ Set_pin (Some (id "p")) ] in
+  let st7 = apply st7 (Op.Move { task = id "p"; parent = Some (id "q") }) in
+  let st7 = ok (host agent2) st7 "p" [ Turn { expected = None } ] in
+  let st7 = ok (host agent2) st7 "p" [ Compared { turn = 1 } ] in
+  Alcotest.(check bool) "a moved slot root: clean" false (Hosted.dirty (Option.get (hosted st7 "p").slot));
+  (* A condition's mark: taken back when it ends, said again if it comes
+     back; the owner's host only. *)
+  let held = Hosted.Told.Start_held (Result.get_ok (Hosted.kind_of_string "seed")) in
+  let st8 = ok (host agent) st "r" [ Add_told held ] in
+  err "another's host takes a mark back" right (host agent2) st8 "r" [ Remove_told held ];
+  let st8 = ok (host agent) st8 "r" [ Remove_told held ] in
+  Alcotest.(check bool) "taken back" false (Hosted.Told.mem held (hosted st8 "r").told);
   (* All or none. *)
   err "all or none" stale (host agent) st "r"
     [ Set_session (Some (line "x")); Set_work { expected = at 'e'; next = at 'a' } ];
