@@ -4930,6 +4930,7 @@ let test_exporter () =
     | Error e -> Alcotest.failf "mirror: %s" e
   in
   let told = ref [] in
+  let logged = ref [] in
   let ws : Coalesce_agent.Workstream.t =
     {
       client = bob_c;
@@ -4942,7 +4943,10 @@ let test_exporter () =
         (fun () ->
           List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)));
       feedback = (fun v text -> told := (v.task.id, Coalesce_core.Shown.to_string text) :: !told);
-      log = (if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else ignore);
+      log =
+        (fun l ->
+          logged := l :: !logged;
+          if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline l);
     }
   in
   let ex =
@@ -5031,7 +5035,56 @@ let test_exporter () =
   let bv = task admin bad in
   Alcotest.(check (option string)) "the first not failed" None (Task.String_map.find_opt "host.export" bv.task.fields);
   Alcotest.(check bool) "the first pending, from the sandbox" true
-    (match Task.Host.Export_pending.get bv.task.fields with Some { stage = Sandbox; _ } -> true | _ -> false)
+    (match Task.Host.Export_pending.get bv.task.fields with Some { stage = Sandbox; _ } -> true | _ -> false);
+  (* 5. The repository away (coalesce-52): A's push fails, and the
+     repository's wait starts (5 s here); B, done meanwhile, goes into the
+     mirror without a push tried (the wait not grown for it); both told
+     once overdue (0.5 s) while they wait; the repository back, both
+     pushed from the mirror. *)
+  let ex2 =
+    E.create ~push_retry:(5., 10., 0.5) ws ~server:"http://coalesce.test" ~control
+      ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  in
+  let done_with_work title =
+    let t = create admin title ~owner:bob in
+    ignore (ok (C.claim bob_c "demo" t ~steal:false));
+    ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+    sandbox t ~commits:1;
+    t
+  in
+  let pending_of t = Task.Host.Export_pending.get (task admin t).task.fields in
+  let at_forge t = Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string t)) = 0 in
+  let pa = done_with_work "Prune the hedge" in
+  (* B's sandbox made now (its workspace is a clone of the repository);
+     B is exported only after A's push has failed. *)
+  let pb = done_with_work "Sweep the path" in
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  E.export_root ex2 pa;
+  Alcotest.(check bool) "A pending from the mirror" true (match pending_of pa with Some { stage = Mirror _; _ } -> true | _ -> false);
+  let tries () = List.length (List.filter (fun l -> contains l "the repository tried again in") !logged) in
+  Alcotest.(check int) "A's push tried" 1 (tries ());
+  E.export_root ex2 pb;
+  Alcotest.(check bool) "B into the mirror" true (match pending_of pb with Some { stage = Mirror _; _ } -> true | _ -> false);
+  Alcotest.(check int) "no push tried for B" 1 (tries ());
+  Alcotest.(check bool) "said kept, not pushed" true
+    (List.exists (fun l -> contains l (Id.to_string pb ^ ": coalesce/" ^ Id.to_string pb ^ " kept in the mirror")) !logged);
+  Eio.Time.sleep (clock ()) 0.7;
+  E.retry_pending ex2;
+  E.retry_pending ex2;
+  Alcotest.(check int) "no push tried while the repository is waited for" 1 (tries ());
+  Alcotest.(check int) "A told once" 1 (List.length (entries_with admin pa ~sub:"**Push not done yet**"));
+  Alcotest.(check int) "B told once, waiting" 1 (List.length (entries_with admin pb ~sub:"**Push not done yet**"));
+  Sys.rename away origin;
+  Eio.Time.sleep (clock ()) 4.5;
+  E.retry_pending ex2;
+  Alcotest.(check bool) "A pushed" true (at_forge pa);
+  Alcotest.(check bool) "B pushed" true (at_forge pb);
+  Alcotest.(check bool) "no longer pending" true (pending_of pa = None && pending_of pb = None);
+  Alcotest.(check bool) "recorded" true
+    (Task.String_map.mem "host.export" (task admin pa).task.fields && Task.String_map.mem "host.export" (task admin pb).task.fields)
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not

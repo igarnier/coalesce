@@ -42,7 +42,15 @@ let reached ctx =
 
 (* A task's own export may be tried now (its failures before the mirror
    kept the work delay it alone). *)
-let task_due ctx id = match Hashtbl.find_opt ctx.local id with Some (_, next) -> Eio.Time.now ctx.clock >= next | None -> true
+let task_due ctx (v : Task_view.t) =
+  match Hashtbl.find_opt ctx.local v.task.id with
+  (* Its pending state gone (reopened, reassigned, given up): so is its
+     wait. *)
+  | Some _ when not (Task.String_map.mem Task.Host.export_pending v.task.fields) ->
+      Hashtbl.remove ctx.local v.task.id;
+      true
+  | Some (_, next) -> Eio.Time.now ctx.clock >= next
+  | None -> true
 
 let grow (first, cap) wait = if wait <= 0. then first else Float.min cap (2. *. wait)
 
@@ -469,7 +477,7 @@ let export_root t root =
                   Handle.equal v.task.owner ctx.ws.me
                   && under id
                   && (not (from_mirror v))
-                  && task_due ctx id
+                  && task_due ctx v
                   && ((v.effective_status = Eff.Done && (Host_fields.Export.get v = None || moved_past v))
                      || (v.leaf && submitted v))
                 then (
