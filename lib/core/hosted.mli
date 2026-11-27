@@ -3,9 +3,12 @@
     beside the [host.] fields until the model's step 5 removes them; until
     a consumer moves to it (step 3), nothing writes it.
 
-    Only well-formed values exist past {!of_flat}: heads are full object
-    ids, kinds are words. What depends on the task (its round) is
-    invariant I11 ({!check}). *)
+    Every rule of the stored form is the types': a head is a full object
+    id, a round at least 1, a kind a word, a text one non-blank line, a
+    slot's [compared] at most its [turn]. So however a value is made, it
+    prints into a table that reads back ({!of_flat} parses strings into
+    these types). What depends on the task, its round, is invariant I11
+    ({!check}). *)
 
 (** A full git object id ({!Object_id.is_valid}). *)
 type head = private string
@@ -13,20 +16,35 @@ type head = private string
 val head_of_string : string -> (head, string) result
 val head_to_string : head -> string
 
+(** A review round: at least 1. *)
+type round = private int
+
+val round_of_int : int -> (round, string) result
+
+(** A kind: a word of [a-z0-9_-], 1 to 64 long. *)
+type kind = private string
+
+val kind_of_string : string -> (kind, string) result
+
+(** One non-blank line of UTF-8. *)
+type line = private string
+
+val line_of_string : string -> (line, string) result
+
 (** A decision that ends the host's attempts on the work: the host's own
     ([Ours]: the bundle does not verify, other refs, not a fast-forward),
     the repository's ([Repositorys]: the forge's "!" status line), or a
     person's ([Given_up]). *)
-type refusal = Ours of string | Repositorys of string | Given_up of Handle.t
+type refusal = Ours of line | Repositorys of line | Given_up of Handle.t
 
 (** Where the task's work is, as of its slot's last comparison (model
     1.2): settled cases only. *)
 type work =
   | Unknown  (** nothing known: acted on only with evidence *)
   | Nothing_to_push of { tip : head option }  (** no commits over the base at [tip]; [None]: no such branch *)
-  | Waiting of { head : head; round : int option; since : Timestamp.t }
+  | Waiting of { head : head; round : round option; since : Timestamp.t }
       (** exported into the mirror at [head], the push not done yet *)
-  | At_forge of { head : head; round : int option }  (** this host pushed [head], for review [round] *)
+  | At_forge of { head : head; round : round option }  (** this host pushed [head], for review [round] *)
   | Refused of { head : head option; refusal : refusal }
 
 (** The host's verdict on a pushed round's pull request. *)
@@ -34,8 +52,22 @@ type pr_verdict = Wrong_branch | Moved | Conflict
 
 (** A root's work sandbox's mark (model 1.2): [turn] counts the turns
     started in it, [compared] the last turn a comparison covered. Dirty
-    while [turn > compared]. *)
-type slot = { turn : int; compared : int }
+    while [turn > compared]. Private: [0 <= compared <= turn] by
+    construction. *)
+type slot = private { turn : int; compared : int }
+
+(** [{0; 0}]: no turn yet. *)
+val slot_start : slot
+
+(** A turn about to start: [turn + 1]. *)
+val slot_turn : slot -> slot
+
+(** A comparison that covered the turns up to [turn]: [Some] when [turn]
+    is the slot's (no turn started since it was read), else [None]. *)
+val slot_compared : slot -> turn:int -> slot option
+
+val slot_of_ints : turn:int -> compared:int -> (slot, string) result
+val dirty : slot -> bool
 
 (** A said-once mark: what was said, on the thing it is about. *)
 module Told : sig
@@ -45,12 +77,12 @@ module Told : sig
     | Pr_failed of head
     | Forge_outcome of head  (** merged by hand, closed, moved by another *)
     | Earlier_work of head
-    | Start_held of string  (** by its reason's kind *)
+    | Start_held of kind  (** by its reason's kind *)
     | Lost of head option  (** a dirty slot's volume gone outside the host *)
     | Unsettled_member of head option  (** another owner's member, unsettled in a sandbox *)
-    | Sandbox of string  (** a sandbox's problem, or its staying down, by kind *)
-    | Push_awaited of int  (** a review round's push awaited: a visitor's key *)
-    | Visit_given_up of int  (** a review or answer given up, by round: a visitor's key *)
+    | Sandbox of kind  (** a sandbox's problem, or its staying down, by kind *)
+    | Push_awaited of round  (** a review round's push awaited: a visitor's key *)
+    | Visit_given_up of round  (** a review or answer given up, by round: a visitor's key *)
 
   val compare_key : key -> key -> int
 
@@ -64,7 +96,7 @@ module Told : sig
   val visitor_key : key -> bool
 
   (** The round a key is about, if any. *)
-  val round : key -> int option
+  val round : key -> round option
 
   type t
 
@@ -76,18 +108,26 @@ module Told : sig
   val of_list : key list -> t
 end
 
-module Int_map : Map.S with type key = int
+module Round_map : Map.S with type key = round
 
-type t = {
+(** Private: made from {!empty} with the setters below. *)
+type t = private {
   work : work;
   slot : slot option;  (** on a root only: its sandbox's mark; [None]: never compared *)
-  verdicts : pr_verdict Int_map.t;  (** by round *)
-  session : string option;  (** the agent's session, to resume *)
+  verdicts : pr_verdict Round_map.t;  (** by round *)
+  session : line option;  (** the agent's session, to resume *)
   pin : Id.t option;  (** the root whose sandbox holds the work *)
   told : Told.t;
 }
 
 val empty : t
+val with_work : work -> t -> t
+val with_slot : slot option -> t -> t
+val with_verdict : round -> pr_verdict -> t -> t
+val with_verdicts : pr_verdict Round_map.t -> t -> t
+val with_session : line option -> t -> t
+val with_pin : Id.t option -> t -> t
+val with_told : Told.t -> t -> t
 val is_empty : t -> bool
 val equal : t -> t -> bool
 
@@ -123,7 +163,6 @@ val pr_verdict_of_string : string -> (pr_verdict, string) result
 (** {1 Invariant I11}
 
     What depends on the task: every round the value names (a waiting or
-    pushed round, a verdict's, a told key's) is at most the task's round;
-    a slot's [compared] is at most its [turn], and both are natural.
-    [Error reason] names the first broken one. *)
+    pushed round, a verdict's, a told key's) is at most the task's round.
+    [Error reason] names the first one past it. *)
 val check : round:int -> t -> (unit, string) result

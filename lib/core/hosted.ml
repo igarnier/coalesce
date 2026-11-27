@@ -1,24 +1,56 @@
+let ( let* ) = Result.bind
+
 type head = string
 
 let head_of_string s = if Object_id.is_valid s then Ok s else Error (Printf.sprintf "%S is not a full object id" s)
 let head_to_string h = h
 
-type refusal = Ours of string | Repositorys of string | Given_up of Handle.t
+type round = int
+
+let round_of_int n = if n >= 1 then Ok n else Error (Printf.sprintf "round %d: at least 1" n)
+
+(* A round written as digits, canonically (no sign, no leading zero). *)
+let round_of_digits s =
+  match int_of_string_opt s with
+  | Some n when n >= 1 && string_of_int n = s -> Ok n
+  | _ -> Error (Printf.sprintf "%S: a round of at least 1 is required" s)
+
+type kind = string
+
+let kind_of_string s =
+  let n = String.length s in
+  if n >= 1 && n <= 64 && String.for_all (function 'a' .. 'z' | '0' .. '9' | '_' | '-' -> true | _ -> false) s then Ok s
+  else Error (Printf.sprintf "%S: a kind of [a-z0-9_-], 1 to 64 long, is required" s)
+
+type line = string
+
+let line_of_string s =
+  if Text.is_blank s || (not (Text.is_single_line s)) || not (Text.is_valid_utf8 s) then
+    Error "must be one non-blank line of UTF-8"
+  else Ok s
+
+type refusal = Ours of line | Repositorys of line | Given_up of Handle.t
 
 type work =
   | Unknown
   | Nothing_to_push of { tip : head option }
-  | Waiting of { head : head; round : int option; since : Timestamp.t }
-  | At_forge of { head : head; round : int option }
+  | Waiting of { head : head; round : round option; since : Timestamp.t }
+  | At_forge of { head : head; round : round option }
   | Refused of { head : head option; refusal : refusal }
 
 type pr_verdict = Wrong_branch | Moved | Conflict
 type slot = { turn : int; compared : int }
 
-let is_kind s =
-  let n = String.length s in
-  n >= 1 && n <= 64
-  && String.for_all (function 'a' .. 'z' | '0' .. '9' | '_' | '-' -> true | _ -> false) s
+let slot_start = { turn = 0; compared = 0 }
+let slot_turn s = { s with turn = s.turn + 1 }
+let slot_compared s ~turn = if turn = s.turn then Some { s with compared = turn } else None
+
+let slot_of_ints ~turn ~compared =
+  if compared < 0 || turn < compared then
+    Error (Printf.sprintf "compared %d must be natural and at most turn %d" compared turn)
+  else Ok { turn; compared }
+
+let dirty s = s.turn > s.compared
 
 module Told = struct
   type key =
@@ -27,12 +59,12 @@ module Told = struct
     | Pr_failed of head
     | Forge_outcome of head
     | Earlier_work of head
-    | Start_held of string
+    | Start_held of kind
     | Lost of head option
     | Unsettled_member of head option
-    | Sandbox of string
-    | Push_awaited of int
-    | Visit_given_up of int
+    | Sandbox of kind
+    | Push_awaited of round
+    | Visit_given_up of round
 
   let compare_key = Stdlib.compare
 
@@ -57,31 +89,27 @@ module Told = struct
       | None -> (s, None)
       | Some i -> (String.sub s 0 i, Some (String.sub s (i + 1) (String.length s - i - 1)))
     in
-    let head k = match arg with Some a -> Result.map k (head_of_string a) | None -> Error (name ^ ": a head is required") in
+    let need () = match arg with Some a -> Ok a | None -> Error (name ^ ": an argument is required") in
+    let head k = let* a = need () in Result.map k (head_of_string a) in
     let head_opt k = match arg with None -> Ok (k None) | Some a -> Result.map (fun h -> k (Some h)) (head_of_string a) in
-    let kind k =
-      match arg with
-      | Some a when is_kind a -> Ok (k a)
-      | _ -> Error (name ^ ": a kind of [a-z0-9_-] is required")
+    let kind k = let* a = need () in Result.map k (kind_of_string a) in
+    let round k = let* a = need () in Result.map k (round_of_digits a) in
+    let r =
+      match name with
+      | "pushed" -> head (fun h -> Pushed h)
+      | "push_waiting" -> head (fun h -> Push_waiting h)
+      | "pr_failed" -> head (fun h -> Pr_failed h)
+      | "forge_outcome" -> head (fun h -> Forge_outcome h)
+      | "earlier_work" -> head (fun h -> Earlier_work h)
+      | "start_held" -> kind (fun k -> Start_held k)
+      | "lost" -> head_opt (fun h -> Lost h)
+      | "unsettled_member" -> head_opt (fun h -> Unsettled_member h)
+      | "sandbox" -> kind (fun k -> Sandbox k)
+      | "push_awaited" -> round (fun n -> Push_awaited n)
+      | "visit_given_up" -> round (fun n -> Visit_given_up n)
+      | _ -> Error "not a told key"
     in
-    let round k =
-      match Option.bind arg int_of_string_opt with
-      | Some n when n >= 1 && arg = Some (string_of_int n) -> Ok (k n)
-      | _ -> Error (name ^ ": a round of at least 1 is required")
-    in
-    match name with
-    | "pushed" -> head (fun h -> Pushed h)
-    | "push_waiting" -> head (fun h -> Push_waiting h)
-    | "pr_failed" -> head (fun h -> Pr_failed h)
-    | "forge_outcome" -> head (fun h -> Forge_outcome h)
-    | "earlier_work" -> head (fun h -> Earlier_work h)
-    | "start_held" -> kind (fun k -> Start_held k)
-    | "lost" -> head_opt (fun h -> Lost h)
-    | "unsettled_member" -> head_opt (fun h -> Unsettled_member h)
-    | "sandbox" -> kind (fun k -> Sandbox k)
-    | "push_awaited" -> round (fun n -> Push_awaited n)
-    | "visit_given_up" -> round (fun n -> Visit_given_up n)
-    | _ -> Error (Printf.sprintf "%S is not a told key" s)
+    Result.map_error (fun e -> Printf.sprintf "told key %S: %s" s e) r
 
   let visitor_key = function Push_awaited _ | Visit_given_up _ -> true | _ -> false
   let round = function Push_awaited n | Visit_given_up n -> Some n | _ -> None
@@ -102,22 +130,29 @@ module Told = struct
   let of_list = S.of_list
 end
 
-module Int_map = Map.Make (Int)
+module Round_map = Map.Make (Int)
 
 type t = {
   work : work;
   slot : slot option;
-  verdicts : pr_verdict Int_map.t;
-  session : string option;
+  verdicts : pr_verdict Round_map.t;
+  session : line option;
   pin : Id.t option;
   told : Told.t;
 }
 
-let empty = { work = Unknown; slot = None; verdicts = Int_map.empty; session = None; pin = None; told = Told.empty }
+let empty = { work = Unknown; slot = None; verdicts = Round_map.empty; session = None; pin = None; told = Told.empty }
+let with_work work t = { t with work }
+let with_slot slot t = { t with slot }
+let with_verdict r v t = { t with verdicts = Round_map.add r v t.verdicts }
+let with_verdicts verdicts t = { t with verdicts }
+let with_session session t = { t with session }
+let with_pin pin t = { t with pin }
+let with_told told t = { t with told }
 
 let equal a b =
   a.work = b.work && a.slot = b.slot
-  && Int_map.equal ( = ) a.verdicts b.verdicts
+  && Round_map.equal ( = ) a.verdicts b.verdicts
   && a.session = b.session
   && Option.equal Id.equal a.pin b.pin
   && Told.S.equal a.told b.told
@@ -163,7 +198,7 @@ let to_flat t =
       f_session = t.session;
       f_pin = t.pin;
       f_verdicts =
-        List.map (fun (r, v) -> string_of_int r ^ ":" ^ pr_verdict_to_string v) (Int_map.bindings t.verdicts);
+        List.map (fun (r, v) -> string_of_int r ^ ":" ^ pr_verdict_to_string v) (Round_map.bindings t.verdicts);
       f_told = List.map Told.key_to_string (Told.elements t.told);
     }
   in
@@ -185,17 +220,13 @@ let to_flat t =
   | None -> f
   | Some { turn; compared } -> { f with f_turn = Some turn; f_compared = Some compared }
 
-let ( let* ) = Result.bind
-
 let of_flat f =
   let fail fmt = Printf.ksprintf (fun s -> Error s) fmt in
-  let head_opt = function None -> Ok None | Some h -> Result.map Option.some (head_of_string h) in
+  let opt conv = function None -> Ok None | Some x -> Result.map Option.some (conv x) in
   let only what present = if present then fail "%s does not go with work = %S" what f.f_work else Ok () in
-  let* head = head_opt f.f_head in
+  let* head = opt head_of_string f.f_head in
+  let* round = opt round_of_int f.f_round in
   let need_head () = match head with Some h -> Ok h | None -> fail "work = %S needs a head" f.f_work in
-  let* () =
-    match f.f_round with Some n when n < 1 -> fail "round must be at least 1" | _ -> Ok ()
-  in
   let no_refusal () =
     let* () = only "refusal" (f.f_refusal <> None) in
     let* () = only "refusal_text" (f.f_refusal_text <> None) in
@@ -205,12 +236,12 @@ let of_flat f =
     match f.f_work with
     | "unknown" ->
         let* () = only "head" (head <> None) in
-        let* () = only "round" (f.f_round <> None) in
+        let* () = only "round" (round <> None) in
         let* () = only "since" (f.f_since <> None) in
         let* () = no_refusal () in
         Ok Unknown
     | "nothing_to_push" ->
-        let* () = only "round" (f.f_round <> None) in
+        let* () = only "round" (round <> None) in
         let* () = only "since" (f.f_since <> None) in
         let* () = no_refusal () in
         Ok (Nothing_to_push { tip = head })
@@ -218,19 +249,18 @@ let of_flat f =
         let* head = need_head () in
         let* since = match f.f_since with Some s -> Ok s | None -> fail "work = \"waiting\" needs since" in
         let* () = no_refusal () in
-        Ok (Waiting { head; round = f.f_round; since })
+        Ok (Waiting { head; round; since })
     | "at_forge" ->
         let* head = need_head () in
         let* () = only "since" (f.f_since <> None) in
         let* () = no_refusal () in
-        Ok (At_forge { head; round = f.f_round })
+        Ok (At_forge { head; round })
     | "refused" ->
-        let* () = only "round" (f.f_round <> None) in
+        let* () = only "round" (round <> None) in
         let* () = only "since" (f.f_since <> None) in
         let text () =
           match f.f_refusal_text with
-          | Some s when Text.is_valid_utf8 s && not (Text.is_blank s) -> Ok s
-          | Some _ -> fail "refusal_text must be valid UTF-8, not blank"
+          | Some s -> Result.map_error (fun e -> "refusal_text " ^ e) (line_of_string s)
           | None -> fail "refusal %S needs refusal_text" (Option.value ~default:"" f.f_refusal)
         in
         let* refusal =
@@ -253,29 +283,21 @@ let of_flat f =
   let* slot =
     match (f.f_turn, f.f_compared) with
     | None, None -> Ok None
-    | Some turn, Some compared -> Ok (Some { turn; compared })
+    | Some turn, Some compared -> Result.map Option.some (slot_of_ints ~turn ~compared)
     | _ -> fail "turn and compared go together"
   in
-  let* () =
-    match f.f_session with
-    | Some s when Text.is_blank s || (not (Text.is_single_line s)) || not (Text.is_valid_utf8 s) ->
-        fail "session must be one non-blank line of UTF-8"
-    | _ -> Ok ()
-  in
+  let* session = Result.map_error (fun e -> "session " ^ e) (opt line_of_string f.f_session) in
   let* verdicts =
     List.fold_left
       (fun acc s ->
         let* m = acc in
         match String.index_opt s ':' with
         | None -> fail "verdict %S is not <round>:<verdict>" s
-        | Some i -> (
-            let r = String.sub s 0 i and v = String.sub s (i + 1) (String.length s - i - 1) in
-            match int_of_string_opt r with
-            | Some n when n >= 1 && string_of_int n = r ->
-                let* v = pr_verdict_of_string v in
-                if Int_map.mem n m then fail "two verdicts for round %d" n else Ok (Int_map.add n v m)
-            | _ -> fail "verdict %S: a round of at least 1 is required" s))
-      (Ok Int_map.empty) f.f_verdicts
+        | Some i ->
+            let* n = Result.map_error (fun e -> "verdict " ^ e) (round_of_digits (String.sub s 0 i)) in
+            let* v = pr_verdict_of_string (String.sub s (i + 1) (String.length s - i - 1)) in
+            if Round_map.mem n m then fail "two verdicts for round %d" n else Ok (Round_map.add n v m))
+      (Ok Round_map.empty) f.f_verdicts
   in
   let* told =
     List.fold_left
@@ -285,18 +307,14 @@ let of_flat f =
         if Told.mem k t then fail "told key %S twice" s else Ok (Told.add k t))
       (Ok Told.empty) f.f_told
   in
-  Ok { work; slot; verdicts; session = f.f_session; pin = f.f_pin; told }
+  Ok { work; slot; verdicts; session; pin = f.f_pin; told }
 
 let rounds t =
   (match t.work with Waiting { round; _ } | At_forge { round; _ } -> Option.to_list round | _ -> [])
-  @ List.map fst (Int_map.bindings t.verdicts)
+  @ List.map fst (Round_map.bindings t.verdicts)
   @ List.filter_map Told.round (Told.elements t.told)
 
 let check ~round t =
   match List.find_opt (fun r -> r > round) (rounds t) with
   | Some r -> Error (Printf.sprintf "names round %d, past the task's round %d" r round)
-  | None -> (
-      match t.slot with
-      | Some { turn; compared } when compared < 0 || turn < compared ->
-          Error (Printf.sprintf "slot: compared %d must be natural and at most turn %d" compared turn)
-      | _ -> Ok ())
+  | None -> Ok ()

@@ -787,10 +787,11 @@ let test_export_state () =
    form, the visitor's keys, and what it names against the task. *)
 let test_hosted () =
   let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
+  let r n = Result.get_ok (Hosted.round_of_int n) and kind s = Result.get_ok (Hosted.kind_of_string s) in
   let keys : Hosted.Told.key list =
     [ Pushed (hd 'a'); Push_waiting (hd 'b'); Pr_failed (hd 'c'); Forge_outcome (hd 'd'); Earlier_work (hd 'e');
-      Start_held "seed"; Lost None; Lost (Some (hd 'f')); Unsettled_member None; Unsettled_member (Some (hd '1'));
-      Sandbox "egress"; Push_awaited 2; Visit_given_up 3 ]
+      Start_held (kind "seed"); Lost None; Lost (Some (hd 'f')); Unsettled_member None; Unsettled_member (Some (hd '1'));
+      Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3) ]
   in
   List.iter
     (fun k ->
@@ -803,7 +804,18 @@ let test_hosted () =
     (fun s -> Alcotest.(check bool) ("refused: " ^ s) true (Result.is_error (Hosted.Told.key_of_string s)))
     [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said" ];
   Alcotest.(check (list bool)) "visitor keys" [ true; true; false ]
-    (List.map Hosted.Told.visitor_key [ Push_awaited 1; Visit_given_up 1; Pushed (hd 'a') ]);
+    (List.map Hosted.Told.visitor_key [ Push_awaited (r 1); Visit_given_up (r 1); Pushed (hd 'a') ]);
+  (* The types' rules, however a value is made. *)
+  Alcotest.(check bool) "round 0 refused" true (Result.is_error (Hosted.round_of_int 0));
+  Alcotest.(check bool) "a kind with a colon refused" true (Result.is_error (Hosted.kind_of_string "two:words"));
+  Alcotest.(check bool) "a blank line refused" true (Result.is_error (Hosted.line_of_string " "));
+  Alcotest.(check bool) "two lines refused" true (Result.is_error (Hosted.line_of_string "a\nb"));
+  Alcotest.(check bool) "compared past turn refused" true (Result.is_error (Hosted.slot_of_ints ~turn:1 ~compared:2));
+  let s = Hosted.slot_turn (Hosted.slot_turn Hosted.slot_start) in
+  Alcotest.(check bool) "two turns: dirty" true (Hosted.dirty s);
+  Alcotest.(check bool) "compared at a stale turn: refused" true (Hosted.slot_compared s ~turn:1 = None);
+  Alcotest.(check bool) "compared at its turn: clean" false
+    (Hosted.dirty (Option.get (Hosted.slot_compared s ~turn:2)));
   Alcotest.(check bool) "a short head refused" true (Result.is_error (Hosted.head_of_string "abc123"));
   (* I11, through Validate: rounds at most the task's; a slot's compared
      at most its turn. *)
@@ -811,17 +823,14 @@ let test_hosted () =
     let t = Task.make ~id:(id "a") ~title:"t" ~description:"d" ~owner:ilias ~created_at:now ~created_by:ilias ~round ~hosted () in
     List.map Validate.invariant (fst (Validate.check (State.of_tasks [ t ])))
   in
-  let at r = { Hosted.empty with work = At_forge { head = hd 'a'; round = Some r } } in
+  let at n = Hosted.with_work (At_forge { head = hd 'a'; round = Some (r n) }) Hosted.empty in
   Alcotest.(check (list string)) "empty" [] (codes Hosted.empty);
   Alcotest.(check (list string)) "its round" [] (codes (at 1));
   Alcotest.(check (list string)) "a round past the task's" [ "I11" ] (codes (at 2));
   Alcotest.(check (list string)) "a verdict past it" [ "I11" ]
-    (codes { Hosted.empty with verdicts = Hosted.Int_map.singleton 3 Hosted.Moved });
+    (codes (Hosted.with_verdict (r 3) Hosted.Moved Hosted.empty));
   Alcotest.(check (list string)) "a told round past it" [ "I11" ]
-    (codes { Hosted.empty with told = Hosted.Told.of_list [ Push_awaited 2 ] });
-  Alcotest.(check (list string)) "a slot clean" [] (codes { Hosted.empty with slot = Some { turn = 2; compared = 2 } });
-  Alcotest.(check (list string)) "compared past turn" [ "I11" ]
-    (codes { Hosted.empty with slot = Some { turn = 1; compared = 2 } });
+    (codes (Hosted.with_told (Hosted.Told.of_list [ Push_awaited (r 2) ]) Hosted.empty));
   Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
   Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))
 
@@ -1334,10 +1343,15 @@ let test_sizes () =
      counted as fields. *)
   let hosted h = { (mk "a") with hosted = h } in
   check "a long session" [ "hosted session: longer than 4 KiB" ]
-    (Sizes.task_changes d ~before:None (hosted { Hosted.empty with session = Some (String.make 4097 'x') }));
+    (Sizes.task_changes d ~before:None
+       (hosted (Hosted.with_session (Some (Result.get_ok (Hosted.line_of_string (String.make 4097 'x')))) Hosted.empty)));
   check "too many marks" [ "hosted marks and verdicts: more than 64" ]
     (Sizes.task_changes d ~before:None
-       (hosted { Hosted.empty with told = Hosted.Told.of_list (List.init 65 (fun i -> Hosted.Told.Push_awaited (i + 1))) }));
+       (hosted
+          (Hosted.with_told
+             (Hosted.Told.of_list
+                (List.init 65 (fun i -> Hosted.Told.Push_awaited (Result.get_ok (Hosted.round_of_int (i + 1))))))
+             Hosted.empty)));
   let old = mk ~labels:(many 40) "a" in
   check "over before, unchanged: other edits taken" [] (Sizes.task_changes d ~before:(Some old) { old with title = "new" });
   check "over before, raised: refused" [ "labels: more than 32" ]

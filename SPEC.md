@@ -227,7 +227,7 @@ The `[hosted]` table's keys:
   - `waiting`: exported into the host's mirror, the push not done yet, with `head`, `since`, and `round` for a review round;
   - `at_forge`: this host pushed `head`, for review `round` if any;
   - `refused`: with `refusal` (`ours` or `repository`, with `refusal_text`; or `given_up`, with `given_up_by`), and the `head` refused if any.
-- `turn` and `compared`, together, on a workstream's root only: the turns started in its sandbox, and the last one a comparison covered.
+- `turn` and `compared`, together, on a workstream's root only: the turns started in its sandbox, and the last one a comparison covered (`compared` at most `turn`).
 - `session`: the agent's session, to resume.
 - `pin`: the root whose sandbox holds the work.
 - `verdicts`: the host's verdicts on pushed rounds' pull requests, as `<round>:<verdict>`, with verdict `wrong_branch`, `moved` or `conflict`; at most one per round.
@@ -338,7 +338,7 @@ are rejected (§8.4).
 - **I8** — Every stored-`cancelled` task has a `close_reason`. So does every task with a non-empty `forced_over`.
 - **I9** — Review state (§3.2): `round` is never negative. A task `in_review` has reviewers other than its owner and has been submitted (`round` ≥ 1), and its verdicts are by its reviewers. No reviewer has two verdicts.
 - **I10** — `cancelled_via` is set only on a stored-`cancelled` task. It names the ancestor whose cancellation cascaded, as it was then; the task may have moved since, or that ancestor been deleted.
-- **I11** — The host's value (`hosted`) names no round past the task's `round`: not a waiting or pushed round, a verdict's, or a told mark's. Its `compared` is at most its `turn`. No operation breaks it, since only the host's own writes change the value and the round only grows. What an operation can break (the pin's target deleted, a root moved under a parent) is checked when the host writes, not here.
+- **I11** — The host's value (`hosted`) names no round past the task's `round`: not a waiting or pushed round, a verdict's, or a told mark's. No operation breaks it, since only the host's own writes change the value and the round only grows. What an operation can break (the pin's target deleted, a root moved under a parent) is checked when the host writes, not here.
 
 Four of these rules are on the fields of a task's closed state: I1's last sentence, I7, I8 and I10. They are enforced when a task file is read, not checked afterwards. A file that breaks one is reported as its file's problem, with the same invariant, code and text, and its task is left out of the state. A dangling parent or prerequisite naming that task is not reported again, since its file's problem is the cause. A reference to a task that never existed is still I2. Either way the store is read-only until the file is repaired (§8.4).
 

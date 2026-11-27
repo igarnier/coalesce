@@ -125,7 +125,7 @@ let test_errors () =
   expect "needs a refusal" (minimal "[hosted]\nwork = \"refused\"\n");
   expect "given_up needs given_up_by" (minimal "[hosted]\nwork = \"refused\"\nrefusal = \"given_up\"\n");
   expect "turn and compared go together" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\n");
-  expect "is not a told key" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"said\"]\n");
+  expect "told key \"said\": not a told key" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"said\"]\n");
   expect "a round of at least 1" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"push_awaited:0\"]\n");
   expect "two verdicts for round 2" (minimal "[hosted]\nwork = \"unknown\"\nverdicts = [\"2:moved\", \"2:conflict\"]\n");
   expect "unknown key \"heads\"" (minimal "[hosted]\nwork = \"unknown\"\nheads = \"x\"\n");
@@ -153,15 +153,16 @@ let random_hosted rs =
   let head () =
     Result.get_ok (Hosted.head_of_string (String.init 40 (fun _ -> "0123456789abcdef".[Random.State.int rs 16])))
   in
-  let round () = 1 + Random.State.int rs 3 in
+  let round () = Result.get_ok (Hosted.round_of_int (1 + Random.State.int rs 3)) in
+  let kind s = Result.get_ok (Hosted.kind_of_string s) and line s = Result.get_ok (Hosted.line_of_string s) in
   let work : Hosted.work =
     match Random.State.int rs 7 with
     | 0 -> Unknown
     | 1 -> Nothing_to_push { tip = opt head }
     | 2 -> Waiting { head = head (); round = opt round; since = pick rs stamps }
     | 3 -> At_forge { head = head (); round = opt round }
-    | 4 -> Refused { head = opt head; refusal = Ours "not a fast-forward" }
-    | 5 -> Refused { head = opt head; refusal = Repositorys "! [remote rejected] (\"protected\")" }
+    | 4 -> Refused { head = opt head; refusal = Ours (line "not a fast-forward") }
+    | 5 -> Refused { head = opt head; refusal = Repositorys (line "! [remote rejected] (\"protected\")") }
     | _ -> Refused { head = None; refusal = Given_up (pick rs handles) }
   in
   let key () : Hosted.Told.key =
@@ -171,25 +172,29 @@ let random_hosted rs =
     | 2 -> Pr_failed (head ())
     | 3 -> Forge_outcome (head ())
     | 4 -> Earlier_work (head ())
-    | 5 -> Start_held "seed-failed"
+    | 5 -> Start_held (kind "seed-failed")
     | 6 -> Lost (opt head)
     | 7 -> Unsettled_member (opt head)
-    | 8 -> Sandbox "egress_not_accepted"
+    | 8 -> Sandbox (kind "egress_not_accepted")
     | 9 -> Push_awaited (round ())
     | _ -> Visit_given_up (round ())
   in
-  {
-    Hosted.work;
-    slot = opt (fun () -> let compared = Random.State.int rs 5 in { Hosted.turn = compared + Random.State.int rs 3; compared });
-    verdicts =
-      List.fold_left
-        (fun m r -> Hosted.Int_map.add r (pick rs [| Hosted.Wrong_branch; Moved; Conflict |]) m)
-        Hosted.Int_map.empty
-        (List.init (Random.State.int rs 3) (fun _ -> round ()));
-    session = opt (fun () -> "sess-" ^ string_of_int (Random.State.int rs 1000));
-    pin = opt (fun () -> pick rs ids);
-    told = Hosted.Told.of_list (List.init (Random.State.int rs 4) (fun _ -> key ()));
-  }
+  Hosted.empty
+  |> Hosted.with_work work
+  |> Hosted.with_slot
+       (opt (fun () ->
+            let rec turns s n = if n = 0 then s else turns (Hosted.slot_turn s) (n - 1) in
+            let s = turns Hosted.slot_start (Random.State.int rs 5) in
+            let s = Option.get (Hosted.slot_compared s ~turn:s.turn) in
+            turns s (Random.State.int rs 3)))
+  |> Hosted.with_verdicts
+       (List.fold_left
+          (fun m r -> Hosted.Round_map.add r (pick rs [| Hosted.Wrong_branch; Moved; Conflict |]) m)
+          Hosted.Round_map.empty
+          (List.init (Random.State.int rs 3) (fun _ -> round ())))
+  |> Hosted.with_session (opt (fun () -> line ("sess-" ^ string_of_int (Random.State.int rs 1000))))
+  |> Hosted.with_pin (opt (fun () -> pick rs ids))
+  |> Hosted.with_told (Hosted.Told.of_list (List.init (Random.State.int rs 4) (fun _ -> key ())))
 
 let random_task rs =
   let opt f = if Random.State.bool rs then Some (f ()) else None in
