@@ -125,6 +125,9 @@ let test_errors () =
   expect "needs a refusal" (minimal "[hosted]\nwork = \"refused\"\n");
   expect "given_up needs given_up_by" (minimal "[hosted]\nwork = \"refused\"\nrefusal = \"given_up\"\n");
   expect "turn and compared go together" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\n");
+  expect "collecting needs a clean mark" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 1\ncollecting = true\n");
+  expect "collecting needs turn and compared" (minimal "[hosted]\nwork = \"unknown\"\ncollecting = true\n");
+  expect "hosted.collecting must be a boolean" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\ncollecting = 1\n");
   expect "told key \"said\": not a told key" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"said\"]\n");
   expect "a round of at least 1" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"push_awaited:0\"]\n");
   expect "two verdicts for round 2" (minimal "[hosted]\nwork = \"unknown\"\nverdicts = [\"2:moved\", \"2:conflict\"]\n");
@@ -186,7 +189,9 @@ let random_hosted rs =
             let rec turns s n = if n = 0 then s else turns (Hosted.slot_turn s) (n - 1) in
             let s = turns Hosted.slot_start (Random.State.int rs 5) in
             let s = Option.get (Hosted.slot_compared s ~turn:s.turn) in
-            turns s (Random.State.int rs 3)))
+            let s = turns s (Random.State.int rs 3) in
+            (* Collecting, only ever on a clean mark. *)
+            if (not (Hosted.dirty s)) && Random.State.bool rs then Option.get (Hosted.slot_collecting s) else s))
   |> Hosted.with_verdicts
        (List.fold_left
           (fun m r -> Hosted.Round_map.add r (pick rs [| Hosted.Wrong_branch; Moved; Conflict |]) m)

@@ -54,7 +54,7 @@ type pr_verdict = Wrong_branch | Moved | Conflict
     started in it, [compared] the last turn a comparison covered. Dirty
     while [turn > compared]. Private: [0 <= compared <= turn] by
     construction. *)
-type slot = private { turn : int; compared : int }
+type slot = private { turn : int; compared : int; collecting : bool }
 
 (** [{0; 0}]: no turn yet. *)
 val slot_start : slot
@@ -67,7 +67,15 @@ val slot_turn : slot -> slot
 val slot_compared : slot -> turn:int -> slot option
 
 val slot_of_ints : turn:int -> compared:int -> (slot, string) result
+
+(** The mark, its volume being collected: [Some] on a clean mark only. *)
+val slot_collecting : slot -> slot option
+
 val dirty : slot -> bool
+
+(** Its volume being collected (model 2.3): set on a clean mark only, and
+    no turn starts while it stands. *)
+val collecting : slot -> bool
 
 (** A said-once mark: what was said, on the thing it is about. *)
 module Told : sig
@@ -146,6 +154,7 @@ type flat = {
   f_given_up_by : Handle.t option;  (** given_up: by whom *)
   f_turn : int option;
   f_compared : int option;  (** both or neither: the slot *)
+  f_collecting : bool;  (** only with the slot, clean *)
   f_session : string option;
   f_pin : Id.t option;
   f_verdicts : string list;  (** "<round>:<verdict>", verdict wrong_branch, moved, conflict *)
@@ -178,10 +187,23 @@ type update =
           edge ({!host_edge}) *)
   | Turn of { expected : int option }
       (** a turn about to start in the root's sandbox: [expected] is the
-          slot's turn as read ([None]: no mark yet), stale otherwise *)
+          slot's turn as read ([None]: no mark yet), stale otherwise, and
+          stale while the slot is being collected *)
   | Compared of { turn : int }
-      (** a comparison that covered [turn]: stale if a turn started since;
-          on no mark, [turn = 0] starts it clean (a slot never compared) *)
+      (** a comparison that covered [turn]: stale if a turn started since,
+          or while the slot is being collected; on no mark, [turn = 0]
+          starts it clean (a slot never compared) *)
+  | Collecting of { turn : int }
+      (** the volume's collection begun: stale unless the mark is clean at
+          [turn]; written again by any slot host to finish it. While it
+          stands, [Turn] and [Compared] are stale. *)
+  | Collected of { turn : int }
+      (** the volume destroyed, known done: the mark goes (no mark, no
+          volume: a fresh slot at the next start). Stale unless collecting
+          at [turn]. *)
+  | Not_collected of { turn : int }
+      (** the collection given up (its re-read found a hold): the mark
+          clean at [turn] again. Stale unless collecting at [turn]. *)
   | Add_told of Told.key
   | Remove_told of Told.key
       (** a condition's mark taken back when it ended (a start no longer

@@ -44,6 +44,7 @@ module Hosted_json = struct
           opt "given_up_by" handle f.f_given_up_by;
           opt "turn" int f.f_turn;
           opt "compared" int f.f_compared;
+          (if f.f_collecting then "collecting" @: bool true else opt "collecting" bool None);
           opt "session" string f.f_session;
           opt "pin" id f.f_pin;
           nonempty "verdicts" string f.f_verdicts;
@@ -66,7 +67,7 @@ module Hosted_json = struct
     | None -> ()
 
   let work_keys = [ "work"; "head"; "round"; "since"; "refusal"; "refusal_text"; "given_up_by" ]
-  let value_keys = work_keys @ [ "turn"; "compared"; "session"; "pin"; "verdicts"; "told" ]
+  let value_keys = work_keys @ [ "turn"; "compared"; "collecting"; "session"; "pin"; "verdicts"; "told" ]
 
   let flat_of_json j : Hosted.flat =
     let open J in
@@ -81,6 +82,7 @@ module Hosted_json = struct
       f_given_up_by = opt_field "given_up_by" get_handle j;
       f_turn = opt_field "turn" get_int j;
       f_compared = opt_field "compared" get_int j;
+      f_collecting = Option.value ~default:false (opt_field "collecting" get_bool j);
       f_session = opt_field "session" get_string j;
       f_pin = opt_field "pin" get_id j;
       f_verdicts = list_field "verdicts" get_string j;
@@ -108,7 +110,7 @@ module Hosted_json = struct
         (match u with
         | Set_work { expected; next } -> [ "expected" @: work_to_json expected; "next" @: work_to_json next ]
         | Turn { expected } -> [ opt "expected" int expected ]
-        | Compared { turn } -> [ "turn" @: int turn ]
+        | Compared { turn } | Collecting { turn } | Collected { turn } | Not_collected { turn } -> [ "turn" @: int turn ]
         | Add_told k | Remove_told k -> [ "key" @: told_to_json k ]
         | Set_session s -> [ opt "session" string (Option.map (fun (l : Hosted.line) -> (l :> string)) s) ]
         | Set_pin p -> [ opt "pin" id p ]
@@ -121,7 +123,7 @@ module Hosted_json = struct
       match opt_field "op" get_string j with
       | Some "set_work" -> [ "expected"; "next" ]
       | Some "turn" -> [ "expected" ]
-      | Some "compared" -> [ "turn" ]
+      | Some ("compared" | "collecting" | "collected" | "not_collected") -> [ "turn" ]
       | Some ("add_told" | "remove_told") -> [ "key" ]
       | Some "set_session" -> [ "session" ]
       | Some "set_pin" -> [ "pin" ]
@@ -133,6 +135,9 @@ module Hosted_json = struct
     | "set_work" -> Set_work { expected = req "expected" work_of_json j; next = req "next" work_of_json j }
     | "turn" -> Turn { expected = opt_field "expected" get_int j }
     | "compared" -> Compared { turn = req "turn" get_int j }
+    | "collecting" -> Collecting { turn = req "turn" get_int j }
+    | "collected" -> Collected { turn = req "turn" get_int j }
+    | "not_collected" -> Not_collected { turn = req "turn" get_int j }
     | "add_told" -> Add_told (req "key" told_of_json j)
     | "remove_told" -> Remove_told (req "key" told_of_json j)
     | "set_session" ->

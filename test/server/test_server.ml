@@ -1745,9 +1745,16 @@ let test_hosted_road () =
     [ Set_work { expected = Unknown; next = at 'a' };
       Set_work { expected = Waiting { head = hd 'c'; round = Some (r 2); since = Timestamp.of_string_exn "2026-11-27T12:00:00Z" };
                  next = Refused { head = Some (hd 'c'); refusal = Repositorys (Result.get_ok (Hosted.line_of_string "! no")) } };
-      Turn { expected = None }; Turn { expected = Some 3 }; Compared { turn = 3 }; Add_told k; Remove_told k;
+      Turn { expected = None }; Turn { expected = Some 3 }; Compared { turn = 3 };
+      Collecting { turn = 3 }; Collected { turn = 3 }; Not_collected { turn = 3 }; Add_told k; Remove_told k;
       Set_session (Some (Result.get_ok (Hosted.line_of_string "sess"))); Set_session None; Set_pin (Some mine); Set_pin None;
       Set_verdict (r 1, Moved) ];
+  (* A collecting mark, on the wire and back. *)
+  let collecting =
+    Hosted.with_slot (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:2))) Hosted.empty
+  in
+  Alcotest.(check bool) "a collecting mark's wire form" true
+    (V1.Hosted_json.of_json (Yojson.Safe.from_string (J.to_string (V1.Hosted_json.to_json collecting))) = collecting);
   (* What drives a compare-and-set refuses what it does not understand: a
      work with other keys, an update with an unknown key. *)
   let refused what body =

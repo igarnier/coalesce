@@ -836,6 +836,29 @@ let test_op_host () =
   err "compared a stale turn" stale (host agent2) st3 "r" [ Compared { turn = 1 } ];
   let st3 = ok (host agent2) st3 "r" [ Compared { turn = 2 } ] in
   Alcotest.(check bool) "clean" false (Hosted.dirty (Option.get (hosted st3 "r").slot));
+  (* The collection (model 2.3): begun on a clean mark at its turn, by
+     any slot host, again to finish it; no turn and no comparison while
+     it stands; ended by the destroy (no mark) or given up (clean). *)
+  err "collecting at another turn" stale (host agent2) st3 "r" [ Collecting { turn = 1 } ];
+  err "collecting by a stranger" right (host agent2) st "s" [ Collecting { turn = 0 } ];
+  err "collecting a non-root" pre (host agent2) st "c" [ Collecting { turn = 0 } ];
+  err "collected, not collecting" stale (host agent2) st3 "r" [ Collected { turn = 2 } ];
+  let st4 = ok (host agent2) st3 "r" [ Collecting { turn = 2 } ] in
+  let st4 = ok (host agent) st4 "r" [ Collecting { turn = 2 } ] in
+  Alcotest.(check bool) "collecting" true (Hosted.collecting (Option.get (hosted st4 "r").slot));
+  err "a turn while collecting" stale (host agent) st4 "r" [ Turn { expected = Some 2 } ];
+  err "compared while collecting" stale (host agent2) st4 "r" [ Compared { turn = 2 } ];
+  err "collected at another turn" stale (host agent2) st4 "r" [ Collected { turn = 1 } ];
+  let st5 = ok (host agent2) st4 "r" [ Not_collected { turn = 2 } ] in
+  let s5 = Option.get (hosted st5 "r").slot in
+  Alcotest.(check (pair bool bool)) "not collected: clean again" (false, false) (Hosted.collecting s5, Hosted.dirty s5);
+  ignore (ok (host agent) st5 "r" [ Turn { expected = Some 2 } ]);
+  let st6 = ok (host agent) st4 "r" [ Collected { turn = 2 } ] in
+  Alcotest.(check bool) "collected: no mark" true ((hosted st6 "r").slot = None);
+  err "collected twice" stale (host agent) st6 "r" [ Collected { turn = 2 } ];
+  let st6 = ok (host agent2) st6 "r" [ Turn { expected = None } ] in
+  Alcotest.(check (option int)) "a fresh slot" (Some 1) (Option.map (fun (s : Hosted.slot) -> s.turn) (hosted st6 "r").slot);
+  err "collecting a dirty mark" stale (host agent2) st6 "r" [ Collecting { turn = 1 } ];
   err "a mark on a non-root" pre (host agent2) st "c" [ Turn { expected = None } ];
   err "a mark by a stranger" right (host agent2) st "s" [ Turn { expected = None } ];
   err "a pin to nothing" pre (host agent) st "r" [ Set_pin (Some (id "zz")) ];
@@ -1009,6 +1032,16 @@ let test_hosted () =
   | Error _ -> Alcotest.fail "compared 0 on no mark: refused");
   Alcotest.(check bool) "compared 1 on no mark: stale" true
     (match Hosted.update ~round:0 Hosted.empty (Compared { turn = 1 }) with Error (`Stale _) -> true | _ -> false);
+  (* Collecting only on a clean mark, in the stored form too. *)
+  let flat = Hosted.to_flat Hosted.empty in
+  let collecting turn compared = Hosted.of_flat { flat with f_turn = turn; f_compared = compared; f_collecting = true } in
+  Alcotest.(check bool) "collecting on a dirty mark: refused" true (Result.is_error (collecting (Some 2) (Some 1)));
+  Alcotest.(check bool) "collecting on no mark: refused" true (Result.is_error (collecting None None));
+  (match collecting (Some 2) (Some 2) with
+  | Ok v ->
+      Alcotest.(check bool) "collecting on a clean mark" true (Hosted.collecting (Option.get v.slot));
+      Alcotest.(check bool) "its flat form again" true ((Hosted.to_flat v).f_collecting)
+  | Error e -> Alcotest.failf "collecting on a clean mark: %s" e);
   Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
   Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))
 

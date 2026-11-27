@@ -414,7 +414,7 @@ let host ctx st tx task updates =
   in
   let allowed : Hosted.update -> bool = function
     | Add_told k when Hosted.Told.visitor_key k -> owner || visitor
-    | Turn _ | Compared _ -> owner || sandbox_host
+    | Turn _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> owner || sandbox_host
     | _ -> owner
   in
   let* () =
@@ -423,7 +423,7 @@ let host ctx st tx task updates =
     | None -> Ok ()
   in
   let* () =
-    if (not slot_root) && List.exists (function Hosted.Turn _ | Hosted.Compared _ -> true | _ -> false) updates then
+    if (not slot_root) && List.exists (function Hosted.Turn _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> true | _ -> false) updates then
       precondition task "a sandbox's mark goes on its root (a tree root, or a task others are pinned to)"
     else Ok ()
   in
