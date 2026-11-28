@@ -34,8 +34,11 @@ val merged_of : Coalesce_api.V1.Task_view.t -> Hosted.head option
     task's rule gives any more. [code]: the mirror ([None]: none, nothing
     compared); [fetch] fetches it, called at most once a pass and only if
     a forge branch is read; failed, every forge branch is not known.
-    Never raises; what fails is logged. *)
+    [after_status]: a test's hook, called with a slot's root once its
+    status is read, before its writes. Never raises; what fails is
+    logged. *)
 val pass :
+  ?after_status:(Id.t -> unit) ->
   t ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->

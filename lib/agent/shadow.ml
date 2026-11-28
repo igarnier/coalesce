@@ -47,7 +47,7 @@ let merged_of (v : Task_view.t) =
   | Some Merged -> Option.bind (Host_fields.Export.head v) (fun h -> Result.to_option (Hosted.head_of_string h))
   | Some (Closed | Wrong_branch | Moved _ | Conflict _) | None -> None
 
-let pass_exn t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
@@ -188,6 +188,7 @@ let pass_exn t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
                   match Status_read.of_git ~code:c ~turn_running g with Ok st -> N.Seen st | Error e -> N.Not_known e))
         | _ -> N.Not_asked
       in
+      (match status with N.Seen _ -> after_status r | _ -> ());
       match observe ~unswept ~status r with
       | None -> ()
       | Some so ->
@@ -215,8 +216,8 @@ let pass_exn t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
     roots;
   Ok ()
 
-let pass t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
-  match pass_exn t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
+let pass ?after_status t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  match pass_exn ?after_status t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception e -> t.log ("shadow: pass failed: " ^ Printexc.to_string e)

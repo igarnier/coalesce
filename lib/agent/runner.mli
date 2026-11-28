@@ -42,6 +42,10 @@ type ctx = {
   model : unit -> string option;  (** the profile's model now *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   take_feedback : Id.t -> Coalesce_core.Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
+  shadow : bool;
+      (** step 3.0's shadow (g028244k's model §6): before each prompt of a
+          task's own session, its pin (if it has none) and the root's
+          [Turn], binding: not taken, the prompt is held *)
 }
 
 type t
@@ -101,3 +105,6 @@ val stale_turn : t -> Id.t -> unit Eio.Promise.t option
 
 (** Such a turn in the workstream of [root], still awaited. *)
 val stale_turn_in : t -> root_of:(Id.t -> Id.t) -> Id.t -> bool
+
+(** Any such turn still awaited, wherever it is. *)
+val any_stale_turn : t -> bool

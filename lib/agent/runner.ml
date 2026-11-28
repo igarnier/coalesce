@@ -23,6 +23,7 @@ type ctx = {
   model : unit -> string option;  (** the profile's model now *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   take_feedback : Id.t -> Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
+  shadow : bool;
 }
 
 type t = {
@@ -152,6 +153,80 @@ let turn_over t s outcome =
           | Some _, (`Failed | `Earlier) -> true
           | Some _, `Gone -> false))
 
+(* Step 3.0's shadow (g028244k's model §6; 80f2dfbq, commit 4): before a
+   task's own prompt, its pin if the typed one is none (today's root), then
+   the root's [Turn], binding. A visit's session (A6: no mark, no work)
+   writes neither. [true]: taken, the prompt goes; [false]: held. *)
+let collecting_kind = Result.get_ok (Hosted.kind_of_string "collecting")
+
+let turn_gate t s =
+  match (s.kind, s.link.root) with
+  | (Review | Answer), _ | Own, None -> true
+  | Own, Some root -> (
+      let base = t.ctx.base in
+      let host = C.As_host.of_client base.client in
+      let log m = base.log (Printf.sprintf "%s: shadow: %s" (Id.to_string s.task) m) in
+      let write id us = C.As_host.update_hosted host base.project id us in
+      let stale = function
+        | Error (C.Api { status = 409; details; _ }) -> List.assoc_opt "reason" details = Some (`String "stale")
+        | _ -> false
+      in
+      let pinned =
+        match C.task base.client base.project s.task with
+        | Error e -> log (Format.asprintf "its view: %a" C.pp_error e); false
+        | Ok v -> (
+            match v.task.hosted.pin with
+            | Some p when Id.equal p root -> true
+            | Some p -> log (Printf.sprintf "its typed pin %s, not today's root %s: the turn on today's" (Id.to_string p) (Id.to_string root)); true
+            | None -> (
+                match write s.task [ Set_pin (Some root) ] with
+                | Ok _ -> true
+                | Error e -> log (Format.asprintf "its pin refused: %a" C.pp_error e); false))
+      in
+      let said_collecting (v : Task_view.t) = Hosted.Told.mem (Start_held collecting_kind) v.task.hosted.told in
+      let rec turn tries =
+        match C.task base.client base.project root with
+        | Error e -> log (Format.asprintf "its root's view: %a" C.pp_error e); `Held
+        | Ok rv -> (
+            match rv.task.hosted.slot with
+            | Some sl when Hosted.collecting sl -> `Collecting
+            | slot -> (
+                let expected = Option.map (fun (sl : Hosted.slot) -> sl.turn) slot in
+                match write root [ Turn { expected } ] with
+                | Ok _ -> `Go
+                | r when stale r && tries > 0 -> turn (tries - 1)
+                | Error e -> log (Format.asprintf "the sandbox's mark refused: %a" C.pp_error e); `Held))
+      in
+      if not pinned then false
+      else
+        let own () = Result.to_option (C.task base.client base.project s.task) in
+        match turn 1 with
+        | `Go ->
+            (* The held start taken back, so that it is said again. *)
+            (match own () with
+            | Some v when said_collecting v -> ignore (write s.task [ Remove_told (Start_held collecting_kind) ])
+            | _ -> ());
+            true
+        | `Held -> false
+        | `Collecting ->
+            (match own () with
+            | Some v when not (said_collecting v) ->
+                (match
+                   C.As_host.post host base.project (Entry.Task s.task) Entry.Note
+                     "**Start held**: the sandbox's volume is being collected; the prompt goes once that is finished or given up."
+                 with
+                | Ok _ -> ignore (write s.task [ Add_told (Start_held collecting_kind) ])
+                | Error e -> log (Format.asprintf "the held start's note: %a" C.pp_error e))
+            | _ -> ());
+            false)
+
+(* Held items back on the session's queue, after a while: delivered again
+   at its next try. *)
+let requeue t s items =
+  Eio.Fiber.fork ~sw:t.ctx.sw (fun () ->
+      Eio.Time.sleep t.ctx.clock 5.;
+      List.iter (Eio.Stream.add s.queue) items)
+
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
 let run_session t s =
@@ -180,10 +255,19 @@ let run_session t s =
     else
     let text = Shown.to_string (Shown.concat (Shown.literal "\n\n---\n\n") (List.map (fun i -> i.text) items)) in
     let acks = List.concat_map (fun i -> i.acks) items in
-    Sessions.Transcript.add s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
     (* While a turn runs, its sandbox is not suspended (the agent may be
-       waiting for a permission). *)
+       waiting for a permission). In the turn before its [Turn] is written
+       (step 3.0's shadow): a comparison that reads the mark after the
+       [Turn] then finds this run busy; one that read it before finds its
+       [Compared] stale. *)
     Sessions.begin_turn t.ctx.sessions s acks;
+    if t.ctx.shadow && not (turn_gate t s) then begin
+      ignore (Sessions.end_turn s);
+      requeue t s items;
+      loop ()
+    end
+    else begin
+    Sessions.Transcript.add s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
     let on_id id = Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (* How the turn went: the agent ended it (its stop reason), the prompt
        failed (an error it answered), or the agent went. *)
@@ -210,6 +294,7 @@ let run_session t s =
        (the acknowledgement itself) finds them in the turn, held. *)
     let finished = turn_over t s (outcome :> [ `Ended | `Failed | `Gone | `Earlier ]) in
     if finished || List.exists (fun i -> i.close) items then close () else loop ()
+    end
   in
   (* A turn an earlier run of the host started and did not see end: the
      agent is still in it. Nothing is prompted until it ends (its response
@@ -344,6 +429,8 @@ let on_stale t ~task id (msg : Yojson.Safe.t) =
    awaited. *)
 let stale_turn_in t ~root_of root =
   Hashtbl.fold (fun _ (task, p, _) acc -> acc || ((not (Eio.Promise.is_resolved p)) && Id.equal (root_of task) root)) t.stale false
+
+let any_stale_turn t = Hashtbl.fold (fun _ (_, p, _) acc -> acc || not (Eio.Promise.is_resolved p)) t.stale false
 
 let saved t task = Host_state.find t.ctx.state task
 let saved_tasks t = Host_state.tasks t.ctx.state

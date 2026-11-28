@@ -4080,6 +4080,18 @@ let test_shadow_pass () =
   | _ -> Alcotest.fail "no occupants or mark written");
   (* The disagreement, logged once: r open holds its volume by the typed
      rules (SH-4), not by today's (nothing done to export). *)
+  (* A prompt between the status read and Compared (its Turn landing
+     there): Compared stale, the slot left dirty. *)
+  let hostc = C.As_host.of_client bob_c in
+  let rr = create admin ~owner:bob "rr" in
+  pass ();
+  let wsrr = Filename.concat workspaces (id_of (key rr)) in
+  sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string rr) (q wsrr) (q wsrr));
+  Sh.pass t1 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
+    ~after_status:(fun x -> if Id.equal x rr then ignore (ok (C.As_host.update_hosted hostc "demo" rr [ Turn { expected = None } ])));
+  (match (ok (C.task bob_c "demo" rr)).task.hosted.slot with
+  | Some s -> Alcotest.(check bool) "a Turn between the read and Compared: dirty" true (Hosted.dirty s)
+  | None -> Alcotest.fail "rr: no mark");
   (* The next pass, on the mark it wrote: (b) logged, not written (r
      recorded on its own mark, today unpinned); and the disagreement. *)
   run t1 ~busy:false;
@@ -4141,7 +4153,19 @@ let test_shadow_pass () =
   lines := [];
   run t2' ~busy:false;
   Alcotest.(check bool) "refused: a log line" true (List.exists (fun l -> contains l "refused") !lines);
-  Alcotest.(check bool) "R's mark untouched" true ((ok (C.task bob_c "demo" big_r)).task.hosted.slot = None)
+  Alcotest.(check bool) "R's mark untouched" true ((ok (C.task bob_c "demo" big_r)).task.hosted.slot = None);
+  (* Q1: another principal's host never compares a sandbox ours runs: its
+     listing does not hold it. carol's task pinned to r (by today's
+     field), carol's pass: r's mark as it was. *)
+  let server, _ = !last_server in
+  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
+  let carol_c = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token:carol_token () in
+  let cm = create admin ~owner:carol "cm" in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client carol_c) "demo" cm { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r) ] }));
+  let before = (ok (C.task bob_c "demo" r)).task.hosted.slot in
+  Sh.pass (shadow ()) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
+  Alcotest.(check bool) "another host's pass: r's mark as it was" true
+    (Option.equal Hosted.slot_equal before (ok (C.task bob_c "demo" r)).task.hosted.slot)
 
 (* Merged by a person, as today's fields say it (80f2dfbq's review of
    1bec2e9, R4): at the head pushed. *)
@@ -4968,6 +4992,102 @@ let test_shadow_restart () =
   eventually "the shadow pass sees the earlier run's turn" (fun () -> Watchdog.said_since since "a turn running: not compared");
   Alcotest.(check bool) "an earlier run's turn awaited: no mark" true (mark () = None);
   Eio.Promise.resolve stopper2 ()
+
+(* Step 3.0's commit 4: the pin and the root's Turn written before a
+   prompt, binding. A prompt while the volume is being collected: held,
+   said once, sent after the collection is given up (its said mark taken
+   back). *)
+let test_shadow_turn () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
+  let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None } in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~shadow:true ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let waiting_on_ilias () = List.map (fun (v : V1.Task_view.t) -> v.task.id) (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias })) in
+  eventually "the agent's question" (fun () -> List.mem a (waiting_on_ilias ()));
+  let hosted () = (task admin a).task.hosted in
+  Alcotest.(check bool) "the typed pin, to its root" true ((hosted ()).pin = Some a);
+  let turn () = match (hosted ()).slot with Some s -> s.turn | None -> 0 in
+  Alcotest.(check bool) "the root's Turn before the prompt" true (turn () >= 1);
+  (* The volume being collected: the next prompt held, said once. *)
+  let host = C.As_host.of_client bob_c in
+  let n = turn () in
+  ignore (ok (C.As_host.update_hosted host "demo" a [ Occupants { turn = n; occupants = Id.Set.empty }; Compared { turn = n }; Collecting { turn = n } ]));
+  answer admin a "Blue.";
+  let held_said () = List.exists (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task a))) in
+  eventually "held, said" held_said;
+  Alcotest.(check int) "no Turn while collecting" n (turn ());
+  Alcotest.(check bool) "its mark said" true (List.exists (fun k -> Hosted.Told.key_to_string k = "start_held:collecting") (Hosted.Told.elements (hosted ()).told));
+  ignore (ok (C.As_host.update_hosted host "demo" a [ Not_collected { turn = n } ]));
+  eventually "sent after: a Turn" (fun () -> turn () > n);
+  eventually "the said mark taken back" (fun () -> not (List.exists (fun k -> Hosted.Told.key_to_string k = "start_held:collecting") (Hosted.Told.elements (hosted ()).told)));
+  Alcotest.(check int) "said once" 1 (List.length (List.filter (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task a)))));
+  Eio.Promise.resolve stopper ()
+
+(* Q2: a review's session (A6: no mark, no work) under shadow writes
+   nothing typed: no pin, no Turn on the reviewed task. *)
+let test_shadow_review () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:(Handle.of_string_exn "ilias") ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin "Paint the shed" ~owner:bob in
+  let branch = "coalesce/" ^ Id.to_string a in
+  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
+        git_c branch (q work) git_c git_c (q work) branch);
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. }; repo = None } in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~shadow:true ~sw ~client:rev_c config stop;
+  let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
+  eventually "its verdict" (fun () -> (task admin a).task.verdicts <> []);
+  let h = (task admin a).task.hosted in
+  Alcotest.(check bool) "no typed pin" true (h.pin = None);
+  Alcotest.(check bool) "no mark" true (h.slot = None);
+  Eio.Promise.resolve stopper ()
+
+(* A3's moved root: R moved under Q, its member m pinned to R by today's
+   field only (R is a root today only by that pin). m's prompt writes the
+   typed pin first, so R takes the Turn. *)
+let test_shadow_moved_root () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
+  let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None } in
+  let big_r = create admin ~owner:bob "R" in
+  let m = create admin ~owner:bob ~parent:big_r "m" in
+  let q = create admin ~owner:bob "Q" in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" m { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string big_r) ] }));
+  ignore (ok (C.move admin "demo" big_r (Some q)));
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~shadow:true ~sw ~client:bob_c config stop;
+  eventually "m's prompt" (fun () -> has "begin");
+  eventually "R's Turn taken" (fun () -> match (task admin big_r).task.hosted.slot with Some s -> s.turn >= 1 | None -> false);
+  Alcotest.(check bool) "m's typed pin, R" true ((task admin m).task.hosted.pin = Some big_r);
+  Eio.Promise.resolve stopper ()
 
 (* The table of notifications (Dispatch.decide), row by row, from data
    only; and the ancestors read only for the rows that ask. *)
@@ -8408,6 +8528,9 @@ let () =
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
           Alcotest.test_case "the shadow: merged, as today's fields say" `Quick test_shadow_merged;
+          Alcotest.test_case "the shadow: Turn before a prompt, held while collecting" `Quick test_shadow_turn;
+          Alcotest.test_case "the shadow: a moved root's Turn" `Quick test_shadow_moved_root;
+          Alcotest.test_case "the shadow: a review writes nothing typed" `Quick test_shadow_review;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;

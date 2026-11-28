@@ -294,6 +294,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         model = (fun () -> !model);
         poke;
         take_feedback = Waiting.take waiting;
+        shadow;
       }
   in
   (* What tells of a task's earlier work: nothing until the workstreams'
@@ -523,7 +524,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               let code = get_code () in
               let fetch () = match code with Some c -> Code.fetch c | None -> Error "no mirror" in
               (* Any earlier run's turn still awaited, whatever its root. *)
-              let earlier_turn () = Runner.stale_turn_in t.runner ~root_of:(fun _ -> Id.of_string_exn "00000000") (Id.of_string_exn "00000000") in
+              let earlier_turn () = Runner.any_stale_turn t.runner in
               Shadow.pass sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
               Eio.Time.sleep clock profile_interval;
               loop ()
