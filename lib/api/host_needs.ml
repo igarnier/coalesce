@@ -512,7 +512,7 @@ module Testing = struct
     }
 end
 
-let releasable ?(due = fun _ -> true) ~me:_ (s : slot_observed) (c : comparison) =
+let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
   let exports = List.filter due c.exports in
   let dropped = List.length exports < List.length c.exports in
   match s.status with

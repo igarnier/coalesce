@@ -4436,7 +4436,39 @@ let test_shadow_pass () =
   let first = Sh.sweep sh8 in
   Alcotest.(check bool) "one swept" true (first = Some y1 || first = Some y2 || first <> None);
   for _ = 1 to 6 do p8 () done;
-  Alcotest.(check bool) "  never read: the sweep moved on" true (Sh.sweep sh8 <> first && Sh.sweep sh8 <> None)
+  Alcotest.(check bool) "  never read: the sweep moved on" true (Sh.sweep sh8 <> first && Sh.sweep sh8 <> None);
+  (* R1 of the review of e414b6a: a release that came from no read (its
+     turns not known) does not outlive its sandbox, and the sweep keeps a
+     root whose sandbox is being made, then reads it. *)
+  let z = create admin ~owner:bob "z" in
+  pass ();
+  let wsz = Filename.concat workspaces (id_of (key z)) in
+  sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string z) (q wsz) (q wsz));
+  let z_spec, z_fields = List.assoc (key z) fake.sandboxes in
+  let sh9 = Sh.create ~file:None ~state_read:false ~log in
+  let p9 () = Sh.pass sh9 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let z_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" z)).task.hosted.slot in
+  p9 ();
+  Alcotest.(check bool) "turns not known: not held" false (Sh.keep sh9 ~root:z ~turn:(z_turn ()));
+  (* Today's rule stops it: gone, its volume kept. The other kept
+     volumes of this test out of the listing, so that z is the sweep's
+     one candidate. *)
+  fake.sandboxes <- List.filter (fun (k, _) -> k <> key z) fake.sandboxes;
+  let kept_before = fake.kept in
+  fake.kept <- List.filter (fun (k, _) -> k = key z) fake.kept;
+  p9 ();
+  Alcotest.(check bool) "  gone: the release gone with it" true (Sh.keep sh9 ~root:z ~turn:(z_turn ()));
+  Alcotest.(check bool) "  swept" true (Sh.sweep sh9 = Some z);
+  (* The sweep's sandbox being made: still the sweep's, kept. *)
+  let with_state st = List.map (function "state", _ -> ("state", `String st) | x -> x) z_fields in
+  fake.sandboxes <- (key z, (z_spec, with_state "creating")) :: fake.sandboxes;
+  p9 ();
+  Alcotest.(check bool) "  being made: still swept, kept" true (Sh.sweep sh9 = Some z && Sh.keep sh9 ~root:z ~turn:(z_turn ()));
+  (* Running: read, its mark written. *)
+  fake.sandboxes <- (key z, (z_spec, with_state "running")) :: List.filter (fun (k, _) -> k <> key z) fake.sandboxes;
+  p9 ();
+  Alcotest.(check bool) "  then read: its mark" true (z_turn () <> None);
+  fake.kept <- kept_before
 
 (* Merged by a person, as today's fields say it (80f2dfbq's review of
    1bec2e9, R4): at the head pushed. *)

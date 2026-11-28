@@ -9,7 +9,10 @@ open Control_plane
 
 (* A root's last verdict: at the mark's turn then; whether its sandbox may
    go (SH-1); whether only another owner's member keeps it dirty. *)
-type last = { at : int; releasable : bool; others_unsettled : bool }
+type last = { at : int; releasable : bool; read : bool; others_unsettled : bool }
+(* [read]: the verdict came from a status read of a running sandbox; the
+   releases that come from none (its turns not known, its status unread)
+   say so, so that the sweep never takes a slot nobody read for read. *)
 
 type t = {
   file : string option;
@@ -295,7 +298,13 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
               if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
           | _ -> ());
           let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
-          let release ?(others = false) ok = Hashtbl.replace t.last r { at = mark_turn; releasable = ok; others_unsettled = others } in
+          (* The memory of another owner's member outlives the sandbox (the
+             sweep needs it); a release does not (the review of e414b6a,
+             R1). *)
+          let release ?others ?(read = true) ok =
+            let others = match others with Some o -> o | None -> (match Hashtbl.find_opt t.last r with Some l -> l.others_unsettled | None -> false) in
+            Hashtbl.replace t.last r { at = mark_turn; releasable = ok; read = read && ok; others_unsettled = others }
+          in
           let unknown_turns = match key with Some k -> List.mem k t.unknown | None -> false in
           (match status with
           | N.Seen _ -> Hashtbl.remove t.unreadable r
@@ -308,7 +317,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
              stop is what makes them known again. *)
           | N.Not_known _ when unknown_turns ->
               once t (Printf.sprintf "%s: its turns not known: not held (today's rule stops it, which makes them known)" (Id.to_string r));
-              release true
+              release ~read:false true
           (* A status not read three passes in a row: not held, so that
              today's handling (its problems, a recreate) is not stood in
              the way of. *)
@@ -317,7 +326,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
               Hashtbl.replace t.unreadable r n;
               if n >= 3 then begin
                 once t (Printf.sprintf "%s: its status not read %d passes (%s): not held" (Id.to_string r) n why);
-                release true
+                release ~read:false true
               end
               else release false
           | _ -> release false);
@@ -358,7 +367,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
             (* Host_needs' rule, on the exports due, and only with this
                comparison's writes taken. *)
             release ~others:(fresh && c.unsettled <> [])
-              (N.releasable ~due:today_exports ~me so c
+              (N.releasable ~due:today_exports so c
               && fresh
               && match c.mark with `Compared _ -> clean | `Stays_dirty -> true);
             if c.exports <> [] then once t (Printf.sprintf "%s: the typed rules would export %s" (Id.to_string r) (String.concat "," (List.map Id.to_string c.exports)))
@@ -399,7 +408,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
     && (not (others_unsettled r))
     && (match Hashtbl.find_opt t.last r with Some l -> not l.others_unsettled | None -> true)
   in
-  let read r = match Hashtbl.find_opt t.last r with Some l -> l.releasable | None -> false in
+  let read r = match Hashtbl.find_opt t.last r with Some l -> l.read | None -> false in
   let being_swept r = List.mem r roots && record_of r <> None && not (read r) in
   (* A root swept and never read (its sandbox refused, its budget spent,
      a broken volume; the review of fb209d8, R3): given up after five
