@@ -508,7 +508,13 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
       mark (Nothing_to_export { tip = sandbox_tip });
       set_review ctx v `Failed;
       note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ (Code.branch c) left_out)
-  | Error (("not_running" | "unreachable"), e) -> ctx.ws.log (Printf.sprintf "%s: export: %s" id e)
+  (* Answers that pass (abscind 86901f8): another transfer on the same
+     sandbox, the in-sandbox part past its deadline, agentd's turn status
+     not read, and a 404 (also what a sandbox recreated mid-transfer
+     answers). Tried again at the next turn's end or pass; never failed,
+     which only a person undoes. *)
+  | Error (("not_running" | "unreachable" | "transfer_in_progress" | "sandbox_timeout" | "502" | "504" | "404"), e) ->
+      ctx.ws.log (Printf.sprintf "%s: export: %s (tried again later)" id e)
   | Error (_, e) ->
       mark (Failed (Export_failed { error = e; tip = sandbox_tip }));
       set_review ctx v `Failed;

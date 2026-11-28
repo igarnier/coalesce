@@ -1212,6 +1212,9 @@ type fake = {
           deletion with keepVolume, removed by one without, the sandbox gone
           or not *)
   mutable refuse_import : string list;  (** branches whose next imports are refused (once per occurrence) *)
+  mutable refuse_export : (int * string option) list;
+      (** the next exports' answers instead of a bundle, in order: a status
+          and its reason (abscind 86901f8's transient ones among them) *)
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
   mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
 }
@@ -1241,7 +1244,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = []; refuse_delete = []; refuse_status = [] } in
+  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1553,6 +1556,14 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           end
           else if import id ~branch ~start file then respond 200 (Some (`Assoc []))
           else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
+      | `GET, [ "v1"; "sandboxes"; id; "export" ] when workspaces <> None && fake.refuse_export <> [] -> (
+          match fake.refuse_export with
+          | (status, reason) :: rest ->
+              fake.refuse_export <- rest;
+              fake.calls <- ("EXPORT refused " ^ id) :: fake.calls;
+              respond status
+                (Some (`Assoc (("error", `String "refused by the test") :: (match reason with Some r -> [ ("reason", `String r) ] | None -> []))))
+          | [] -> respond 500 None)
       | `GET, [ "v1"; "sandboxes"; id; "export" ] when workspaces <> None -> (
           (* Exports counted, and held until the test opens the gate
              ([export_gate]): a slow export, deterministically. *)
@@ -6220,6 +6231,31 @@ let test_exporter () =
   Alcotest.(check bool) "on the repository" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string a)) = 0);
   Alcotest.(check bool) "nobody told" true (!told = []);
+  (* 1b. abscind 86901f8's transient answers: never failed, tried again,
+     then pushed. *)
+  let a2 = create admin "Paint the gate" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a2 ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a2 ~force:false ()));
+  sandbox a2 ~commits:1;
+  List.iter
+    (fun (status, reason) ->
+      fake.refuse_export <- [ (status, reason) ];
+      E.export_root ex a2;
+      Alcotest.(check (option string))
+        (Printf.sprintf "%d %s: not failed, nothing recorded" status (Option.value reason ~default:"(no reason)"))
+        None (Task.String_map.find_opt "host.export" (task admin a2).task.fields))
+    [ (409, Some "transfer_in_progress"); (504, Some "sandbox_timeout"); (502, None); (404, None) ];
+  Alcotest.(check bool) "  no failure said" true (entries_with admin a2 ~sub:"**Export failed**" = []);
+  E.export_root ex a2;
+  Alcotest.(check bool) "  then pushed" true (Task.String_map.mem "host.export" (task admin a2).task.fields);
+  (* 413 too_large: final, as before. *)
+  let a3 = create admin "Paint the barn" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a3 ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a3 ~force:false ()));
+  sandbox a3 ~commits:1;
+  fake.refuse_export <- [ (413, Some "too_large") ];
+  E.export_root ex a3;
+  Alcotest.(check (option string)) "too large: failed" (Some "failed") (Task.String_map.find_opt "host.export" (task admin a3).task.fields);
   (* 2. Submitted for review, nothing to push: withdrawn, its agent told. *)
   ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
   let b = create admin "Fix the gate" ~owner:bob in
