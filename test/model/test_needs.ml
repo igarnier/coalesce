@@ -292,6 +292,36 @@ let test_comparison () =
   let c = N.comparison ~me (slot ~root:root0 ~members:[ m ] ~forges:[ at_a m ] ~status:(status [ ("m", tip ~head:(hd 'a') 2) ]) ()) in
   Alcotest.(check string) "no mark yet: compared from 0" "compared 0" (mark c)
 
+(* SH-1's release (7a, H1): when a running sandbox may go. *)
+let test_releasable () =
+  let me = ilias and other = Handle.of_string_exn "bob" in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
+  let root t c = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl t c)) Hosted.empty) () in
+  let member ?(owner = me) ?(work = Hosted.Unknown) i : Coalesce_api.V1.Task_view.t =
+    let v = view ~i ~hosted:(with_work work) () in
+    { v with task = { v.task with owner } }
+  in
+  let status ?(running = false) tips = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) tips); turn_running = running } in
+  let at_a i = (i, { N.branch = N.Seen (Some (hd 'a')); merged = None }) in
+  let at = Hosted.At_forge { head = hd 'a'; round = None } in
+  let rel ?(root = root 3 2) ~members ?forges st =
+    let forges = match forges with Some f -> f | None -> List.map (fun (v : Coalesce_api.V1.Task_view.t) -> at_a (String.sub (Id.to_string v.task.id) 0 1)) members in
+    let so = slot ~root ~members ~forges ~status:st () in
+    N.releasable ~me so (N.comparison ~me so)
+  in
+  Alcotest.(check bool) "read clean: released" true (rel ~root:(root 3 3) ~members:[ member ~work:at "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
+  Alcotest.(check bool) "a turn running: held" false (rel ~root:(root 3 3) ~members:[ member ~work:at "m" ] (status ~running:true []));
+  Alcotest.(check bool) "the status not read: held" false (rel ~members:[ member ~work:at "m" ] N.Not_asked);
+  Alcotest.(check bool) "marked clean by this comparison: released" true (rel ~members:[ member ~work:at "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
+  Alcotest.(check bool) "  with an update written first (K-4): released" true (rel ~members:[ member "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
+  Alcotest.(check bool) "an export of its own due (K-5): held" false (rel ~members:[ member ~work:at "m" ] (status [ ("m", tip ~head:(hd 'b') 2) ]));
+  Alcotest.(check bool) "only another's member unsettled: released" true
+    (rel ~members:[ member ~owner:other ~work:at "m" ] (status [ ("m", tip ~head:(hd 'b') 2) ]));
+  Alcotest.(check bool) "another's unsettled, and an export of its own: held" false
+    (rel ~members:[ member ~owner:other ~work:at "m"; member ~work:at "n" ] (status [ ("m", tip ~head:(hd 'b') 2); ("n", tip ~head:(hd 'c') 2) ]));
+  Alcotest.(check bool) "a forge branch not known: held" false
+    (rel ~members:[ member ~work:at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]))
+
 let test_collectable () =
   let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
   let clean = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 2 2)) Hosted.empty) () in
@@ -456,6 +486,7 @@ let () =
       ("slot_needs", [ Alcotest.test_case "SH rows" `Quick test_sh; Alcotest.test_case "SH-0: the collection" `Quick test_sh0 ]);
       ( "comparison",
         [ Alcotest.test_case "the comparison as a whole" `Quick test_comparison;
+          Alcotest.test_case "releasable (7a)" `Quick test_releasable;
           Alcotest.test_case "collectable" `Quick test_collectable;
           Alcotest.test_case "the occupants" `Quick test_occupants;
           Alcotest.test_case "occupancy, held, pins, the hold" `Quick test_occupancy ] );

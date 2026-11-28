@@ -279,6 +279,17 @@ val comparison : me:Handle.t -> slot_observed -> comparison
     only, the same holds). *)
 val collectable : slot_observed -> bool
 
+(** SH-1's release (80f2dfbq, 7a; H1 of coalesce-61's review): whether a
+    running sandbox of host [me] may go, from the slot as read and its
+    comparison [c] by [me] at that read. Not while a turn runs or the
+    status was not read. Yes when the slot was read clean; or when the
+    comparison marks it clean with nothing to export (its updates written
+    first, as every caller does); or when nothing of [me]'s is left to write, export or
+    mark and only another owner's unsettled member keeps it dirty. Else
+    no: something of [me]'s is due, or an input is not known. Pure: the
+    caller adds what only it knows (its writes taken). *)
+val releasable : me:Handle.t -> slot_observed -> comparison -> bool
+
 (** {1 For tests only} *)
 
 module Testing : sig

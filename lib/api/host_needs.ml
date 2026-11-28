@@ -511,3 +511,13 @@ module Testing = struct
       unswept = unswept |? s.unswept;
     }
 end
+
+let releasable ~me:_ (s : slot_observed) (c : comparison) =
+  match s.status with
+  | Seen { turn_running = false; _ } -> (
+      (* A mark the comparison makes clean has its updates written
+         first (the caller's order, S1): released with them. *)
+      (not (dirty s))
+      || c.exports = []
+         && match c.mark with `Compared _ -> true | `Stays_dirty -> c.updates = [] && c.unsettled <> [])
+  | Seen { turn_running = true; _ } | Not_known _ | Not_asked -> false

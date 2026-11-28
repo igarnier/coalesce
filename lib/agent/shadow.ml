@@ -318,11 +318,12 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
             List.iter
               (fun id -> if given_up id then once t (Printf.sprintf "%s: the typed rules would export it; today's exporter gave it up (failed)" (Id.to_string id)))
               c.exports;
+            (* Host_needs' rule, on the exports due (the given-up ones
+               dropped), and only with this comparison's writes taken. *)
             release
-              (match status with
-              | N.Seen { turn_running = false; _ } ->
-                  clean || (fresh && c.updates = [] && due = [] && c.mark = `Stays_dirty && c.unsettled <> [])
-              | _ -> false);
+              (N.releasable ~me so { c with exports = due }
+              && fresh
+              && match c.mark with `Compared _ -> clean | `Stays_dirty -> true);
             if c.exports <> [] then once t (Printf.sprintf "%s: the typed rules would export %s" (Id.to_string r) (String.concat "," (List.map Id.to_string c.exports)))
           end;
           (* The disagreement on the volume (the log only, today decides). *)
