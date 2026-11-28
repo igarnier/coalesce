@@ -926,6 +926,18 @@ let test_op_host () =
   err "  no other key" right (host agent3) st11 "m" [ Add_told (Pushed (hd 'a')) ];
   let st11 = ok (host agent3) st11 "m" [ Remove_told said ] in
   Alcotest.(check bool) "taken back by it" false (Hosted.Told.mem said (hosted st11 "m").told);
+  (* A member by today's rule through its parent's pin (seed 1123): m
+     under a, a pinned to b; b's host may say m unsettled. *)
+  let st12 = build [ create ~owner:agent "a"; create ~owner:agent ~parent:"a" "m"; create ~owner:agent2 "b" ] in
+  let st12 = ok (host agent) st12 "a" [ Set_pin (Some (id "b")) ] in
+  let st12 = ok (host agent2) st12 "b" [ Occupants { turn = 0; occupants = Id.Set.empty } ] in
+  ignore (ok (host agent2) st12 "m" [ Add_told said ]);
+  (* The climb's root (Climb.root, Workstreams' and core's): the first pin
+     met, as it is; else the topmost reached. *)
+  let node ?parent ?pin ?(owner = agent) ?(open_ = true) () = { Climb.owner; open_; parent = Option.map id parent; pin = Option.map id pin } in
+  let tree = [ ("a", node ~pin:"b" ()); ("m", node ~parent:"a" ()); ("x", node ~parent:"m" ()); ("y", node ~parent:"m" ~owner:agent2 ()) ] in
+  let root i = Id.to_string (Climb.root ~find:(fun k -> List.assoc_opt (Id.to_string k) (List.map (fun (n, v) -> (Id.to_string (id n), v)) tree)) (id i)) in
+  Alcotest.(check (list string)) "Climb.root" (List.map (fun i -> Id.to_string (id i)) [ "b"; "b"; "b"; "y" ]) (List.map root [ "a"; "m"; "x"; "y" ]);
   (* A condition's mark: taken back when it ends, said again if it comes
      back; the owner's host only. *)
   let held = Hosted.Told.Start_held (Result.get_ok (Hosted.kind_of_string "seed")) in

@@ -407,8 +407,24 @@ let slot_host st me (r : Task.t) =
 (* A member of a marked slot [r]'s, for the slot's hosts' narrow right on
    [Unsettled_member] (coalesce-61's N1): under [r]'s tree top, pinned to
    [r], or recorded on its stored mark. *)
-let slot_member st (r : Task.t) (t : Task.t) =
-  Id.equal (tree_top st t.id) (tree_top st r.id) || t.hosted.pin = Some r.id || recorded r t.id
+(* The marked roots [t] is a member of, without a scan of every root for
+   each: its slot by today's rule (a pin reached through the climb, as
+   Workstreams), its own pin, the marks recording it, and any marked root
+   in its tree. *)
+let member_of st (t : Task.t) =
+  let find id =
+    Option.map
+      (fun (x : Task.t) -> { Climb.owner = x.owner; open_ = Climb.open_ (State.eff st x.id); parent = x.parent; pin = x.hosted.pin })
+      (State.find st id)
+  in
+  let top = tree_top st t.id in
+  let direct = List.filter_map (State.find st) (Climb.root ~find t.id :: Option.to_list t.hosted.pin) in
+  let others =
+    Id.Map.fold
+      (fun _ (r : Task.t) acc -> if r.hosted.slot <> None && (recorded r t.id || Id.equal (tree_top st r.id) top) then r :: acc else acc)
+      (State.tasks st) []
+  in
+  List.filter (fun (r : Task.t) -> r.hosted.slot <> None) (direct @ others)
 
 let host ctx st tx task updates =
   let* t = get st task in
@@ -445,12 +461,7 @@ let host ctx st tx task updates =
   let sandbox_host = slot_host st me t in
   (* "Another's member, unsettled in this sandbox": said by a host of a
      marked slot it is a member of (the same [slot_host] as the mark's). *)
-  let member_host =
-    lazy
-      (Id.Map.exists
-         (fun _ (r : Task.t) -> r.hosted.slot <> None && slot_member st r t && slot_host st me r)
-         (State.tasks st))
-  in
+  let member_host = lazy (List.exists (slot_host st me) (member_of st t)) in
   let allowed : Hosted.update -> bool = function
     | Add_told k when Hosted.Told.visitor_key k -> owner || visitor
     | Add_told (Unsettled_member _) | Remove_told (Unsettled_member _) -> owner || Lazy.force member_host

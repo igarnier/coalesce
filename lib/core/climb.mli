@@ -12,3 +12,12 @@ val open_ : Eff.t -> bool
     too, and open, or the climb started at a closed task (its export, kept
     for it). Otherwise it stops: the task reached is the root. *)
 val continues : owner:Handle.t -> start_open:bool -> parent_owner:Handle.t -> parent_open:bool -> bool
+
+(** A task as the climb reads it. *)
+type node = { owner : Handle.t; open_ : bool; parent : Id.t option; pin : Id.t option }
+
+(** The root whose sandbox a task is in by today's rule, climbing as its
+    owner: from the task through {!continues}'s parents, the first pin met
+    given as it is (never followed); otherwise the topmost reached. A task
+    [find] does not know is its own root. *)
+val root : find:(Id.t -> node option) -> Id.t -> Id.t

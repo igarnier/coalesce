@@ -30,24 +30,16 @@ let index ~pin:source ~me (views : Task_view.t Id.Map.t) =
     match Id.Map.find_opt id views with
     | None -> id
     | Some v when not (mine v) -> id
-    | Some v ->
-        (* A closed task climbs through closed ones too (its export, kept
-           for it); an open one through open ones only. *)
-        let start_open = open_ v in
-        let rec up (x : Task_view.t) =
-          (* Taken as it is: a pinned root may pin elsewhere itself (its own
-             work began elsewhere), which is not climbed. *)
-          match pin x with
-          | Some p -> p
-          | None -> (
-              match x.task.parent with
-              | Some pid -> (
-                  match Id.Map.find_opt pid views with
-                  | Some pv when Climb.continues ~owner:me ~start_open ~parent_owner:pv.task.owner ~parent_open:(open_ pv) -> up pv
-                  | _ -> x.task.id)
-              | None -> x.task.id)
-        in
-        up v
+    | Some _ ->
+        (* Today's climb, the one in core (Climb): a closed task through
+           closed ones too, an open one through open ones only; a pin
+           taken as it is (a pinned root may pin elsewhere itself). *)
+        Climb.root
+          ~find:(fun id ->
+            Option.map
+              (fun (x : Task_view.t) -> { Climb.owner = x.task.owner; open_ = open_ x; parent = x.task.parent; pin = pin x })
+              (Id.Map.find_opt id views))
+          id
   in
   let roots = Id.Map.mapi (fun id _ -> root_of id) views in
   let unreadable =
