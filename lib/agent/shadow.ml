@@ -182,7 +182,10 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
      file, every sandbox running is not compared until seen stopped. *)
   if t.mark_first then begin
     t.mark_first <- false;
-    let running = List.filter_map (fun r -> if State.is_running r.state then r.key else None) records in
+    (* This host's own (the listing is the project's): the turns it may
+       not know of are its own sandboxes'. *)
+    let own (r : record) = List.assoc_opt Control_plane.label_principal r.labels = Some (Handle.to_string me) in
+    let running = List.filter_map (fun r -> if State.is_running r.state && own r then r.key else None) records in
     t.unknown <- List.sort_uniq compare (running @ t.unknown);
     if running <> [] then t.log (Printf.sprintf "shadow: state file not read at start: %d sandboxes not compared until stopped once" (List.length running));
     save t

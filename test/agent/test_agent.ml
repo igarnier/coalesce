@@ -4189,9 +4189,16 @@ let test_shadow_pass () =
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string u) (q wsu) (q wsu));
   let mark_u () = (ok (C.task bob_c "demo" u)).task.hosted.slot in
   (try Sys.remove (Filename.concat tmp "unknown") with Sys_error _ -> ());
+  (* Another principal's sandbox running then (the listing is the
+     project's): not this host's turns, not in its list. *)
+  let other = create admin ~owner:bob "carol's sandbox" in
+  let other_spec = `Assoc [ ("labels", `Assoc [ (CP.label_project, `String "demo"); (CP.label_principal, `String "carol"); (CP.label_task, `String (Id.to_string other)) ]) ] in
+  fake.sandboxes <- (key other, (other_spec, [ ("id", `String (id_of (key other))); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
   let t2 = shadow ~state_read:false () in
   run t2 ~busy:false;
   Alcotest.(check bool) "turns not known: u not compared" true (mark_u () = None && List.mem (key u) (Sh.unknown_turns t2));
+  Alcotest.(check bool) "  another principal's sandbox not in the list" false (List.mem (key other) (Sh.unknown_turns t2));
+  fake.sandboxes <- List.filter (fun (k, _) -> k <> key other) fake.sandboxes;
   let t2' = shadow () in
   run t2' ~busy:false;
   Alcotest.(check bool) "kept across a start" true (mark_u () = None);
