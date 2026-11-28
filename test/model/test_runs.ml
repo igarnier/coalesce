@@ -6,7 +6,8 @@
    Not checked yet: C1 and C2 over generated runs (the differential with
    and without a wipe, and nothing at the forge exported again), since
    Wipe and Move are out of the generator until question a0e14ad6 on
-   g028244k is decided.
+   g028244k is decided. Nor does the generator draw Stray_commit (F4) or
+   Delete_branch (a person's, as a reset): fixed runs only.
 
    COALESCE_DEEP=n (the alias @model-deep, by hand) draws n runs from a
    random base, instead of the suite's fixed seeds. A failure prints its
@@ -39,7 +40,7 @@ let plain_action : action Gen.t =
       (6, map2' (fun r p -> Turn_start (r, p)) idx pidx);
       (10, map2' (fun r t -> Commit (r, t)) idx idx);
       (5, map (fun r -> Turn_end r) idx);
-      (14, map (fun t -> Complete t) idx);
+      (18, map (fun t -> Complete t) idx);
       (1, map2' (fun t p -> Reassign (t, p)) idx pidx);
       (1, map (fun t -> Reopen t) idx);
       (2, map (fun t -> Ask_review t) idx);
@@ -85,10 +86,11 @@ let action : action Gen.t =
                   (Gen.frequency [ (3, map2' (fun r p -> Turn_start (r, p)) idx pidx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, plain_action) ])))) ]
 
 (* The topology: 1 to 3 roots, each an owner and 0 to 3 members' owners;
-   sometimes a member pinned to a root it is not under. *)
+   up to two pins of a task to a root. By today's rule another owner's
+   task under a root is its own slot, so a two-owner slot needs a pin. *)
 let shape : ((int * int list) list * (int * int) list) Gen.t =
   let open Gen in
-  pair (list (Range.constant 1 3) (pair pidx (list (Range.constant 0 3) pidx))) (list (Range.constant 0 1) (pair idx idx))
+  pair (list (Range.constant 1 3) (pair pidx (list (Range.constant 0 3) pidx))) (list (Range.constant 0 2) (pair idx idx))
 
 let case = Gen.pair shape (Gen.list (Range.linear 0 60) action)
 

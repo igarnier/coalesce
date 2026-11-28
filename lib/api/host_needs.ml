@@ -37,7 +37,9 @@ let occupants_of (st : status) = Id.Map.fold (fun id (t : tip) acc -> if t.ahead
 let recorded_occupants (root : V1.Task_view.t) =
   match root.task.hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> tasks | _ -> Id.Set.empty
 
-(* The roots whose mark records [id] as an occupant. *)
+(* The roots whose mark records [id] as an occupant: the one reading of
+   the marks for occupancy, in [slot_of]'s classify, [first_prompt] and
+   [pins]. *)
 let recorded_on views id =
   Id.Map.fold (fun r (v : V1.Task_view.t) acc -> if Id.Set.mem id (recorded_occupants v) then r :: acc else acc) views []
 
@@ -88,10 +90,21 @@ let unswept slots = List.fold_left (fun acc s -> if unswept_slot s then Id.Set.a
    the slot is named in the saying's text. *)
 let unswept_kind = Result.get_ok (Hosted.kind_of_string "unswept")
 
-let first_prompt ~unswept (v : V1.Task_view.t) =
-  match (v.task.hosted.pin, Id.Set.min_elt_opt unswept) with
-  | None, Some r -> `Unswept r
-  | Some _, _ | None, None -> `Go
+let first_prompt ~unswept ~views (v : V1.Task_view.t) =
+  match v.task.hosted.pin with
+  | Some _ -> `Go
+  | None -> (
+      (* Occupancy first (b): recorded in one volume, its pin goes there
+         and so does the turn; in two, held (the comparisons say it). *)
+      match recorded_on views v.task.id with
+      | [ r ] -> `Pin r
+      | _ :: _ :: _ -> `Occupant
+      | [] -> ( match Id.Set.min_elt_opt unswept with Some r -> `Unswept r | None -> `Go))
+
+(* The hold said, and ended for this task: its "unswept" mark to take
+   back (a condition's mark), so that it is said again if it returns. *)
+let unswept_ended ~unswept (v : V1.Task_view.t) =
+  Hosted.Told.mem (Start_held unswept_kind) v.task.hosted.told && (v.task.hosted.pin <> None || Id.Set.is_empty unswept)
 
 (* (b): a task of [me]'s with no pin, recorded as an occupant on exactly
    one mark, pinned there: the durable form of its membership. *)

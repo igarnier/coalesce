@@ -24,6 +24,8 @@ module type Under_test = sig
   val slot_needs : N.slot_observed -> N.need list
   val comparison : me:Handle.t -> N.slot_observed -> N.comparison
   val collectable : N.slot_observed -> bool
+  val first_prompt :
+    unswept:Id.Set.t -> views:V.Task_view.t Id.Map.t -> V.Task_view.t -> [ `Go | `Pin of Id.t | `Occupant | `Unswept of Id.t ]
 
   (** The collection through [Collecting] and [Collected] (model 2.3); a
       variant goes without them. *)
@@ -35,6 +37,7 @@ module Real : Under_test = struct
   let slot_needs = N.slot_needs
   let comparison = N.comparison
   let collectable = N.collectable
+  let first_prompt = N.first_prompt
   let collect_guarded = true
 end
 
@@ -51,11 +54,18 @@ type outcome = Refused | Not_known_not_done | Not_known_done
 
 type action =
   (* The agent's *)
-  | Turn_start of int * int  (** root index, principal index *)
-  | Commit of int * int  (** root index, task index *)
+  | Turn_start of int * int  (** a task's index, naming its slot (today's rule); principal index *)
+  | Commit of int * int  (** a task's index, naming the slot; the committing task's index *)
   | Turn_end of int
   | Complete of int
+  | Stray_commit of int * int
+      (** F4: during a turn in the slot a task's index names, a commit on
+          another task's branch, member or not (fixed runs only) *)
   (* A person's *)
+  | Delete_branch of int * int
+      (** a person deletes a task's branch in the volume of the slot a
+          task's index names, its commits with it (as a reset, F5: S1's
+          stated exception; fixed runs only) *)
   | Reassign of int * int
   | Reopen of int
   | Ask_review of int  (** the person made its reviewer: its next Complete submits it *)
@@ -90,6 +100,8 @@ let rec show_action = function
   | Commit (r, t) -> Printf.sprintf "Commit (%d, %d)" r t
   | Turn_end r -> Printf.sprintf "Turn_end %d" r
   | Complete t -> Printf.sprintf "Complete %d" t
+  | Stray_commit (r, t) -> Printf.sprintf "Stray_commit (%d, %d)" r t
+  | Delete_branch (r, t) -> Printf.sprintf "Delete_branch (%d, %d)" r t
   | Reassign (t, p) -> Printf.sprintf "Reassign (%d, %d)" t p
   | Reopen t -> Printf.sprintf "Reopen %d" t
   | Cancel t -> Printf.sprintf "Cancel %d" t
@@ -124,7 +136,7 @@ module World (U : Under_test) = struct
 
   type t = {
     mutable state : State.t;
-    roots : Id.t array;  (** the slots, by index *)
+    roots : Id.t array;  (** the shape's roots, by index *)
     tasks : Id.t array;  (** every task, by index *)
     principals : Handle.t array;
     person : Handle.t;
@@ -147,22 +159,39 @@ module World (U : Under_test) = struct
     mutable collected : int;
     mutable stopped_in_export : int;
     mutable two_owner_comparisons : int;
+    mutable rule : (State.t * Id.t Id.Map.t) option;  (** today's rule over one state, each task's root *)
   }
 
   let now w = Timestamp.of_unix_seconds w.clock
   let ctx w actor kind = { Op.actor; now = now w; is_member = (fun _ -> true); kind }
 
-  (* A task's slot: its pin, else its tree's root. *)
+  let view w id = V.Task_view.of_state w.state ~etag:"" id
+
+  (* A task's slot: today's rule (Workstreams, SPEC §10.4), by its owner's
+     index, over the typed pin. Computed once per state. *)
   let root_of w id =
-    let t = State.get w.state id in
-    match t.hosted.pin with
-    | Some p when State.mem w.state p -> p
-    | _ -> ( match List.rev (State.ancestors w.state id) with r :: _ -> r | [] -> id)
+    let roots =
+      match w.rule with
+      | Some (st, m) when st == w.state -> m
+      | _ ->
+          let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
+          let idx = Array.map (fun p -> Coalesce_api.Workstreams.index ~pin:Hosted_pin ~me:p views) w.principals in
+          let m =
+            Id.Map.mapi
+              (fun id (t : Task.t) ->
+                match Array.find_index (Handle.equal t.owner) w.principals with
+                | Some i -> Coalesce_api.Workstreams.root_of idx.(i) id
+                | None -> id)
+              (State.tasks w.state)
+          in
+          w.rule <- Some (w.state, m);
+          m
+    in
+    match Id.Map.find_opt id roots with Some r -> r | None -> id
 
   let members w r =
     Id.Map.filter (fun id _ -> Id.equal (root_of w id) r) (State.tasks w.state)
 
-  let view w id = V.Task_view.of_state w.state ~etag:"" id
 
   (* ---------- Calls, and their failures (R4) ---------- *)
 
@@ -248,6 +277,23 @@ module World (U : Under_test) = struct
       ~status
       ~forge:(fun id -> { N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed"); merged = Id.Map.find_opt id w.merged })
       ()
+
+  (* A host's scope (model 1.4): its tasks' roots by the rule (a pin
+     included), and the roots whose mark records one of its tasks as an
+     occupant (R1: found through the mark). *)
+  let host_roots w me =
+    let mine id = match State.find w.state id with Some (t : Task.t) -> Handle.equal t.owner me | None -> false in
+    List.sort_uniq Id.compare
+      (Id.Map.fold
+         (fun id (t : Task.t) acc ->
+           let acc = if Handle.equal t.owner me then root_of w id :: acc else acc in
+           match t.hosted.slot with Some { occupants = Some { tasks = o; _ }; _ } when Id.Set.exists mine o -> id :: acc | _ -> acc)
+         (State.tasks w.state) [])
+
+  (* Its unswept slots: what is unswept does not depend on the hold, so
+     read without it. *)
+  let host_unswept ?(listed = true) ?(fetched = true) w me =
+    N.unswept (List.map (fun r -> slot_obs ~listed ~fetched ~unswept:Id.Set.empty w r ~status:Not_asked) (host_roots w me))
 
   let status w r : N.status N.seen =
     match (Id.Map.find_opt r w.sandbox, Id.Map.find_opt r w.volumes) with
@@ -337,23 +383,20 @@ module World (U : Under_test) = struct
           ignore (write w p id [ u ]))
         (N.pins ~me (Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state)));
       (* The observation, once: stale for the rest of the pass (R1). *)
-      (* Its tasks' roots, and the roots whose mark records one of its
-         tasks as an occupant (R1: found through the mark). *)
-      let mine id = match State.find w.state id with Some (t : Task.t) -> Handle.equal t.owner me | None -> false in
-      let roots =
-        List.sort_uniq Id.compare
-          (Id.Map.fold
-             (fun id (t : Task.t) acc ->
-               let acc = if Handle.equal t.owner me then root_of w id :: acc else acc in
-               match t.hosted.slot with Some { occupants = Some { tasks = o; _ }; _ } when Id.Set.exists mine o -> id :: acc | _ -> acc)
-             (State.tasks w.state) [])
-      in
+      let roots = host_roots w me in
       (* The listing and the fetch, once a pass (R5). *)
       let listed = call w p Listing (fun () -> ()) in
       let fetched = call w p Fetch (fun () -> ()) in
       (* The hold after a switch: its slots unswept, read once. *)
-      (* What is unswept does not depend on the hold: read without it. *)
-      let unswept = N.unswept (List.map (fun r -> slot_obs ~listed ~fetched ~unswept:Id.Set.empty w r ~status:Not_asked) roots) in
+      let unswept = host_unswept ~listed ~fetched w me in
+      (* The hold ended for a task of its own: its mark taken back. *)
+      Id.Map.iter
+        (fun id (t : Task.t) ->
+          if Handle.equal t.owner me && N.unswept_ended ~unswept (view w id) then begin
+            step ();
+            ignore (write w p id [ Remove_told (Start_held N.unswept_kind) ])
+          end)
+        (State.tasks w.state);
       let seen =
         List.map
           (fun r ->
@@ -498,6 +541,9 @@ module World (U : Under_test) = struct
 
   let task w i = w.tasks.(i mod Array.length w.tasks)
   let root w i = w.roots.(i mod Array.length w.roots)
+  (* A turn's slot, named by a task: a session of that task, in its
+     sandbox by today's rule (any task may be a slot's root). *)
+  let slot w i = root_of w (task w i)
   let principal w i = i mod Array.length w.principals
   let person_op w op = match Op.apply (ctx w w.person Human) w.state op with Ok (st, _) -> w.state <- st | Error _ -> ()
 
@@ -510,8 +556,29 @@ module World (U : Under_test) = struct
     w.clock <- w.clock +. 60.;
     match a with
     | Turn_start (ri, pi) ->
-        let r = root w ri and p = principal w pi in
-        if not (Id.Set.mem r w.turn) then begin
+        let p = principal w pi in
+        let id = task w ri in
+        let t = State.get w.state id in
+        (* A first prompt of the host's own unpinned task (model 1.4):
+           occupancy first, its pin where a mark records it; held in two
+           volumes, or while a slot of its scope is unswept (said once);
+           else its pin to its root by the rule (a). Then the turn, in the
+           slot its pin now gives. *)
+        let first = Handle.equal t.owner w.principals.(p) && t.hosted.pin = None in
+        let go =
+          (not first)
+          ||
+          let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
+          match U.first_prompt ~unswept:(host_unswept w w.principals.(p)) ~views (view w id) with
+          | `Unswept s ->
+              if not (Hosted.Told.mem (Start_held N.unswept_kind) t.hosted.told) then say w p id (N.Unswept s);
+              false
+          | `Occupant -> false
+          | `Pin r' -> write_ok w p id [ Set_pin (Some r') ]
+          | `Go -> write_ok w p id [ Set_pin (Some (slot w ri)) ]
+        in
+        let r = slot w ri in
+        if go && not (Id.Set.mem r w.turn) then begin
           (* The host starts a session: the write-ahead mark first (stale
              while the volume is being collected: no turn, nothing made on
              a volume about to go, model 2.3); then the sandbox, made if
@@ -526,7 +593,7 @@ module World (U : Under_test) = struct
           end
         end
     | Commit (ri, ti) -> (
-        let r = root w ri and id = task w ti in
+        let r = slot w ri and id = task w ti in
         (* A4: only during a turn; any member of the slot. *)
         match Id.Map.find_opt r w.volumes with
         | Some v when Id.Set.mem r w.turn && Id.equal (root_of w id) r ->
@@ -534,7 +601,20 @@ module World (U : Under_test) = struct
             let add m = Id.Map.update id (fun l -> Some (c :: Option.value l ~default:[])) m in
             w.volumes <- Id.Map.add r { branches = add v.branches; ghost = add v.ghost } w.volumes
         | _ -> ())
-    | Turn_end ri -> w.turn <- Id.Set.remove (root w ri) w.turn
+    | Turn_end ri -> w.turn <- Id.Set.remove (slot w ri) w.turn
+    | Stray_commit (ri, ti) -> (
+        let r = slot w ri and id = task w ti in
+        match Id.Map.find_opt r w.volumes with
+        | Some v when Id.Set.mem r w.turn ->
+            let c = new_commit w in
+            let add m = Id.Map.update id (fun l -> Some (c :: Option.value l ~default:[])) m in
+            w.volumes <- Id.Map.add r { branches = add v.branches; ghost = add v.ghost } w.volumes
+        | _ -> ())
+    | Delete_branch (ri, ti) -> (
+        let r = slot w ri and id = task w ti in
+        match Id.Map.find_opt r w.volumes with
+        | Some v -> w.volumes <- Id.Map.add r { branches = Id.Map.remove id v.branches; ghost = Id.Map.remove id v.ghost } w.volumes
+        | None -> ())
     | Complete ti ->
         let id = task w ti in
         let t = State.get w.state id in
@@ -598,7 +678,7 @@ module World (U : Under_test) = struct
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
         turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = [];
-        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0;
+        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; rule = None;
       }
     in
     let roots = ref [] and tasks = ref [] in

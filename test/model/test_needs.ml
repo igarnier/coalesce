@@ -411,9 +411,11 @@ let test_occupancy () =
     (Id.Set.is_empty (unswept_of (N.Seen (N.Sandbox_obs.Live { problems = [] })) fresh));
   Alcotest.(check bool) "no volume, no sandbox: not" true (Id.Set.is_empty (unswept_of (N.Seen (N.Sandbox_obs.Absent { volume = false })) Hosted.empty));
   let held = Id.Set.singleton (id "r1") in
-  Alcotest.(check bool) "first prompt, unpinned, a slot unswept: held" true (match N.first_prompt ~unswept:held c with `Unswept _ -> true | `Go -> false);
-  Alcotest.(check bool) "  pinned: go" true (N.first_prompt ~unswept:held (task ~pin:"r2" "c") = `Go);
-  Alcotest.(check bool) "  nothing unswept: go" true (N.first_prompt ~unswept:Id.Set.empty c = `Go);
+  Alcotest.(check bool) "first prompt, unpinned, a slot unswept: held" true (match N.first_prompt ~unswept:held ~views:Id.Map.empty c with `Unswept _ -> true | _ -> false);
+  Alcotest.(check bool) "  pinned: go" true (N.first_prompt ~unswept:held ~views:Id.Map.empty (task ~pin:"r2" "c") = `Go);
+  Alcotest.(check bool) "  nothing unswept: go" true (N.first_prompt ~unswept:Id.Set.empty ~views:Id.Map.empty c = `Go);
+  Alcotest.(check bool) "  recorded on one mark: pinned there first" true (N.first_prompt ~unswept:held ~views:(views all) c = `Pin (id "r1"));
+  Alcotest.(check bool) "  on two: held" true (N.first_prompt ~unswept:Id.Set.empty ~views:(views all2) c = `Occupant);
   (* R2: K-3 held for an unpinned unknown member with no branch here. *)
   let d = task "d" in
   let s = slot ~unswept:held ~root:r2 ~by_rule:[ d ] ~all:[ r2; d ] (tips []) in
