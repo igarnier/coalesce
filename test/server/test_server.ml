@@ -1741,20 +1741,33 @@ let test_hosted_road () =
     (fun u ->
       let j = V1.Hosted_json.update_to_json u in
       let u' = V1.Hosted_json.update_of_json (Yojson.Safe.from_string (J.to_string j)) in
-      Alcotest.(check bool) ("wire form of " ^ Hosted.update_name u) true (u = u'))
+      let same =
+        match (u, u') with
+        | Occupants a, Occupants b -> a.turn = b.turn && Id.Set.equal a.occupants b.occupants
+        | _ -> u = u'
+      in
+      Alcotest.(check bool) ("wire form of " ^ Hosted.update_name u) true same)
     [ Set_work { expected = Unknown; next = at 'a' };
       Set_work { expected = Waiting { head = hd 'c'; round = Some (r 2); since = Timestamp.of_string_exn "2026-11-27T12:00:00Z" };
                  next = Refused { head = Some (hd 'c'); refusal = Repositorys (Result.get_ok (Hosted.line_of_string "! no")) } };
       Turn { expected = None }; Turn { expected = Some 3 }; Compared { turn = 3 };
+      Occupants { turn = 3; occupants = Id.Set.of_list [ mine; Id.of_string_exn "zz000000" ] }; Occupants { turn = 0; occupants = Id.Set.empty };
       Collecting { turn = 3 }; Collected { turn = 3 }; Not_collected { turn = 3 }; Add_told k; Remove_told k;
       Set_session (Some (Result.get_ok (Hosted.line_of_string "sess"))); Set_session None; Set_pin (Some mine); Set_pin None;
       Set_verdict (r 1, Moved) ];
   (* A collecting mark, on the wire and back. *)
   let collecting =
-    Hosted.with_slot (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:2))) Hosted.empty
+    Hosted.with_slot (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2)))) Hosted.empty
   in
   Alcotest.(check bool) "a collecting mark's wire form" true
     (V1.Hosted_json.of_json (Yojson.Safe.from_string (J.to_string (V1.Hosted_json.to_json collecting))) = collecting);
+  (* Occupants never recorded, recorded empty, some; a mark never compared. *)
+  List.iter
+    (fun (name, occ) ->
+      let v = Hosted.with_slot (Some (Hosted.with_occupants occ (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:None)))) Hosted.empty in
+      Alcotest.(check bool) ("occupants " ^ name ^ ": wire form") true
+        (Hosted.equal (V1.Hosted_json.of_json (Yojson.Safe.from_string (J.to_string (V1.Hosted_json.to_json v)))) v))
+    [ ("never recorded", None); ("recorded empty", Some Id.Set.empty); ("some", Some (Id.Set.of_list [ mine; Id.of_string_exn "zz000000" ])) ];
   (* What drives a compare-and-set refuses what it does not understand: a
      work with other keys, an update with an unknown key. *)
   let refused what body =

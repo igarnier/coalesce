@@ -404,9 +404,17 @@ let host ctx st tx task updates =
      sandbox's key is still its own). *)
   let pinned_to = Id.Map.exists (fun _ (x : Task.t) -> x.hosted.pin = Some task) (State.tasks st) in
   let slot_root = t.parent = None || pinned_to in
+  (* An occupant recorded on the stored mark (model 1.7): its owner's
+     host has the mark's rights too, once an entitled host recorded it. *)
+  let occupant_host =
+    match t.hosted.slot with
+    | Some { occupants = Some o; _ } ->
+        Id.Set.exists (fun id -> match State.find st id with Some (x : Task.t) -> Handle.equal x.owner me | None -> false) o
+    | _ -> false
+  in
   let sandbox_host =
     slot_root
-    && (owner
+    && (owner || occupant_host
        || Id.Map.exists
             (fun id (x : Task.t) ->
               Handle.equal x.owner me && (Id.equal (root_of id) task || x.hosted.pin = Some task))
@@ -414,7 +422,7 @@ let host ctx st tx task updates =
   in
   let allowed : Hosted.update -> bool = function
     | Add_told k when Hosted.Told.visitor_key k -> owner || visitor
-    | Turn _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> owner || sandbox_host
+    | Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> owner || sandbox_host
     | _ -> owner
   in
   let* () =
@@ -423,7 +431,7 @@ let host ctx st tx task updates =
     | None -> Ok ()
   in
   let* () =
-    if (not slot_root) && List.exists (function Hosted.Turn _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> true | _ -> false) updates then
+    if (not slot_root) && List.exists (function Hosted.Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> true | _ -> false) updates then
       precondition task "a sandbox's mark goes on its root (a tree root, or a task others are pinned to)"
     else Ok ()
   in

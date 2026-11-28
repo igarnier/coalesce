@@ -219,8 +219,8 @@ module World (U : Under_test) = struct
 
   (* [listed]: the control plane's listing answered; [fetched]: the
      mirror's fetch did (R5): else those inputs are not known. *)
-  let slot_obs ?(listed = true) ?(fetched = true) w r ~status : N.slot_observed =
-    let ms = members w r in
+  let slot_obs ?(listed = true) ?(fetched = true) ?root w r ~status : N.slot_observed =
+    let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
     let sandbox : N.Sandbox_obs.t =
       match Id.Map.find_opt r w.sandbox with
       | Some Live -> Live { problems = [] }
@@ -228,27 +228,26 @@ module World (U : Under_test) = struct
       | Some Ended -> Ended { problems = [] }
       | Some Absent | None -> Absent { volume = Id.Map.mem r w.volumes }
     in
-    {
-      root = view w r;
-      members = Id.Map.mapi (fun id _ -> view w id) ms;
-      sandbox = (if listed then Seen sandbox else Not_known "listing failed");
-      status;
-      forges =
-        Id.Map.mapi
-          (fun id _ -> { N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed"); merged = Id.Map.find_opt id w.merged })
-          ms;
-    }
+    (* The members by the rule, and the occupants: Host_needs adds them. *)
+    N.slot_of
+      ~root:(match root with Some v -> v | None -> view w r)
+      ~by_rule:(Id.Map.mapi (fun id _ -> view w id) (members w r))
+      ~views
+      ~sandbox:(if listed then Seen sandbox else Not_known "listing failed")
+      ~status
+      ~forge:(fun id -> { N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed"); merged = Id.Map.find_opt id w.merged })
 
   let status w r : N.status N.seen =
     match (Id.Map.find_opt r w.sandbox, Id.Map.find_opt r w.volumes) with
-    | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w v id) (members w r); turn_running = Id.Set.mem r w.turn }
+    (* Every branch in the volume, a member's or not. *)
+    | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w v id) v.branches; turn_running = Id.Set.mem r w.turn }
     | _ -> Not_known "no running sandbox"
 
-  let obs ?(listed = true) ?(fetched = true) w r id : N.observed =
+  let obs ?(listed = true) ?(fetched = true) ?slot w r id : N.observed =
     let fetched_or v = if fetched then N.Seen v else N.Not_known "fetch failed" in
     {
       task = view w id;
-      slot = slot_obs ~listed ~fetched w r ~status:Not_asked;
+      slot = (match slot with Some s -> s | None -> slot_obs ~listed ~fetched w r ~status:Not_asked);
       forge_branch = fetched_or (forge_head w id);
       pending_ref = fetched_or (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
       pr = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open);
@@ -319,15 +318,26 @@ module World (U : Under_test) = struct
     try
       step ();
       (* The observation, once: stale for the rest of the pass (R1). *)
+      (* Its tasks' roots, and the roots whose mark records one of its
+         tasks as an occupant (R1: found through the mark). *)
+      let mine id = match State.find w.state id with Some (t : Task.t) -> Handle.equal t.owner me | None -> false in
       let roots =
         List.sort_uniq Id.compare
-          (Id.Map.fold (fun id (t : Task.t) acc -> if Handle.equal t.owner me then root_of w id :: acc else acc) (State.tasks w.state) [])
+          (Id.Map.fold
+             (fun id (t : Task.t) acc ->
+               let acc = if Handle.equal t.owner me then root_of w id :: acc else acc in
+               match t.hosted.slot with Some { occupants = Some o; _ } when Id.Set.exists mine o -> id :: acc | _ -> acc)
+             (State.tasks w.state) [])
       in
       (* The listing and the fetch, once a pass (R5). *)
       let listed = call w p Listing (fun () -> ()) in
       let fetched = call w p Fetch (fun () -> ()) in
       let seen =
-        List.map (fun r -> (r, slot_obs ~listed ~fetched w r ~status:Not_asked, Id.Map.mapi (fun id _ -> obs ~listed ~fetched w r id) (members w r))) roots
+        List.map
+          (fun r ->
+            let so = slot_obs ~listed ~fetched w r ~status:Not_asked in
+            (r, so, Id.Map.mapi (fun id _ -> obs ~listed ~fetched ~slot:so w r id) so.members))
+          roots
       in
       List.iter
         (fun (r, (so : N.slot_observed), task_obs) ->
@@ -353,7 +363,7 @@ module World (U : Under_test) = struct
                has that gap, where variant 4 reads the mark. *)
             step ();
             let root = match w.order with Turn_before_status -> so.root | Turn_after_status -> view w r in
-            let so_now = { so with status = st; root } in
+            let so_now = slot_obs ~listed ~fetched ~root w r ~status:st in
             let owners =
               Id.Map.fold (fun _ (v : V.Task_view.t) acc -> if List.exists (Handle.equal v.task.owner) acc then acc else v.task.owner :: acc) so_now.members []
             in
@@ -362,7 +372,14 @@ module World (U : Under_test) = struct
             (* The mark only after every update was written (S1). *)
             let all_written = List.for_all (fun (id, u) -> step (); write_ok w p id [ u ]) c.updates in
             List.iter (fun (id, s) -> step (); ignore (write w p id [ Add_told (N.told_key s) ])) c.unsettled;
-            (match c.mark with `Compared n when all_written -> step (); ignore (write w p r [ Compared { turn = n } ]) | `Compared _ | `Stays_dirty -> ());
+            (* The occupants, whatever the judgement; the mark with them,
+               in one batch, only after every update was written. *)
+            let occupants = match c.occupants with Some (turn, occupants) -> [ Hosted.Occupants { turn; occupants } ] | None -> [] in
+            let mark = match c.mark with `Compared n when all_written -> [ Hosted.Compared { turn = n } ] | `Compared _ | `Stays_dirty -> [] in
+            if occupants @ mark <> [] then begin
+              step ();
+              ignore (write w p r (occupants @ mark))
+            end;
             List.iter (fun id -> export w p r id step in_export) c.exports
           end;
           List.iter

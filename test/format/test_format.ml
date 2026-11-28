@@ -124,9 +124,12 @@ let test_errors () =
   expect "since does not go with" (minimal (Printf.sprintf "[hosted]\nwork = \"at_forge\"\nhead = %S\nsince = 2026-11-11T15:37:00Z\n" a40));
   expect "needs a refusal" (minimal "[hosted]\nwork = \"refused\"\n");
   expect "given_up needs given_up_by" (minimal "[hosted]\nwork = \"refused\"\nrefusal = \"given_up\"\n");
-  expect "turn and compared go together" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\n");
+  expect "compared needs turn" (minimal "[hosted]\nwork = \"unknown\"\ncompared = 2\n");
+  expect "occupants need turn" (minimal "[hosted]\nwork = \"unknown\"\noccupants = []\n");
+  expect "an occupant twice" (minimal "[hosted]\nwork = \"unknown\"\nturn = 1\noccupants = [\"t0000001\", \"t0000001\"]\n");
+  expect "collecting needs a clean mark, not turn 2 compared none" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncollecting = true\n");
   expect "collecting needs a clean mark" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 1\ncollecting = true\n");
-  expect "collecting needs turn and compared" (minimal "[hosted]\nwork = \"unknown\"\ncollecting = true\n");
+  expect "collecting needs a mark (turn)" (minimal "[hosted]\nwork = \"unknown\"\ncollecting = true\n");
   expect "hosted.collecting must be a boolean" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\ncollecting = 1\n");
   expect "told key \"said\": not a told key" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"said\"]\n");
   expect "a round of at least 1" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"push_awaited:0\"]\n");
@@ -190,6 +193,18 @@ let random_hosted rs =
             let s = turns Hosted.slot_start (Random.State.int rs 5) in
             let s = Option.get (Hosted.slot_compared s ~turn:s.turn) in
             let s = turns s (Random.State.int rs 3) in
+            (* A mark never compared (a turn, or occupants, on no mark). *)
+            let s = if Random.State.int rs 4 = 0 then Result.get_ok (Hosted.slot_of_ints ~turn:s.turn ~compared:None) else s in
+            (* Occupants: never recorded, recorded empty, or some. *)
+            let s =
+              match Random.State.int rs 3 with
+              | 0 -> s
+              | 1 -> Hosted.with_occupants (Some Id.Set.empty) s
+              | _ ->
+                  Hosted.with_occupants
+                    (Some (Id.Set.of_list (List.init (1 + Random.State.int rs 3) (fun _ -> Id.of_string_exn (Printf.sprintf "t%07d" (Random.State.int rs 100))))))
+                    s
+            in
             (* Collecting, only ever on a clean mark. *)
             if (not (Hosted.dirty s)) && Random.State.bool rs then Option.get (Hosted.slot_collecting s) else s))
   |> Hosted.with_verdicts

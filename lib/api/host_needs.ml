@@ -26,6 +26,21 @@ type slot_observed = {
 
 and member_forge = { branch : head option seen; merged : head option }
 
+let no_branch = { head = None; ahead = 0 }
+let tip_of (st : status) id = Option.value (Id.Map.find_opt id st.tips) ~default:no_branch
+
+(* The branches with commits ahead: what a status read records. *)
+let occupants_of (st : status) = Id.Map.fold (fun id (t : tip) acc -> if t.ahead > 0 then Id.Set.add id acc else acc) st.tips Id.Set.empty
+
+let recorded_occupants (root : V1.Task_view.t) =
+  match root.task.hosted.slot with Some { occupants = Some o; _ } -> o | _ -> Id.Set.empty
+
+let slot_of ~root ~by_rule ~views ~sandbox ~status ~forge =
+  let add id m = match Id.Map.find_opt id views with Some v -> Id.Map.add id v m | None -> m in
+  let members = Id.Set.fold add (recorded_occupants root) by_rule in
+  let members = match status with Seen st -> Id.Set.fold add (occupants_of st) members | Not_asked | Not_known _ -> members in
+  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> forge id) members }
+
 type observed = {
   task : V1.Task_view.t;
   slot : slot_observed;
@@ -294,15 +309,16 @@ type comparison = {
   updates : (Id.t * Hosted.update) list;
   exports : Id.t list;
   unsettled : (Id.t * saying) list;
+  occupants : (int * Id.Set.t) option;
   mark : [ `Compared of int | `Stays_dirty ];
 }
 
-let nothing = { updates = []; exports = []; unsettled = []; mark = `Stays_dirty }
+let nothing = { updates = []; exports = []; unsettled = []; occupants = None; mark = `Stays_dirty }
 
 let comparison ~me (s : slot_observed) =
   match s.status with
   | Not_asked | Not_known _ | Seen { turn_running = true; _ } -> nothing
-  | Seen { tips; turn_running = false } -> (
+  | Seen ({ turn_running = false; _ } as st) -> (
       (* The turn as read with the mark, before the status: a turn started
          meanwhile keeps the slot dirty (the compare-and-set). *)
       let turn = match s.root.task.hosted.slot with Some sl -> sl.turn | None -> 0 in
@@ -312,12 +328,13 @@ let comparison ~me (s : slot_observed) =
             match acc with
             | None -> None
             | Some (c, clean) when has_export_work m -> (
-                match (Id.Map.find_opt id tips, Option.map (fun (f : member_forge) -> f.branch) (Id.Map.find_opt id s.forges)) with
-                (* Its tip not read, or its forge branch not seen (a failed
-                   fetch): judge nothing (an unknown member at the forge
-                   would be exported again). *)
-                | None, _ | _, (None | Some (Not_known _ | Not_asked)) -> None
-                | Some tip, Some (Seen forge_branch) -> (
+                let tip = tip_of st id in
+                match Option.map (fun (f : member_forge) -> f.branch) (Id.Map.find_opt id s.forges) with
+                (* Its forge branch not seen (a failed fetch): judge nothing
+                   (an unknown member at the forge would be exported
+                   again). *)
+                | None | Some (Not_known _ | Not_asked) -> None
+                | Some (Seen forge_branch) -> (
                     let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
                     let w = m.task.hosted.work in
                     let mine = Handle.equal m.task.owner me in
@@ -340,12 +357,9 @@ let comparison ~me (s : slot_observed) =
                 match recorded_head w with
                 | None -> Some (c, clean)
                 | Some _ -> (
-                    match Id.Map.find_opt id tips with
-                    (* Its tip not read: judge nothing, as for one with
-                       export work. *)
-                    | None -> None
-                    | Some tip when not (left w tip) -> Some (c, clean)
-                    | Some tip ->
+                    match tip_of st id with
+                    | tip when not (left w tip) -> Some (c, clean)
+                    | tip ->
                         if Handle.equal m.task.owner me then
                           Some ({ c with updates = (id, Hosted.Set_work { expected = w; next = Unknown }) :: c.updates }, clean)
                         else
@@ -353,13 +367,18 @@ let comparison ~me (s : slot_observed) =
                           Some ({ c with unsettled = said @ c.unsettled }, false))))
           s.members (Some (nothing, true))
       in
+      (* The occupants, from the status alone: recorded whatever the
+         judgement (R1 of the review: another owner's occupant is found
+         through them). *)
+      let occupants = Some (turn, occupants_of st) in
       match judged with
-      | None -> nothing
+      | None -> { nothing with occupants }
       | Some (c, clean) ->
           {
             updates = List.rev c.updates;
             exports = List.rev c.exports;
             unsettled = List.rev c.unsettled;
+            occupants;
             mark = (if clean then `Compared turn else `Stays_dirty);
           })
 

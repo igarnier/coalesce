@@ -146,7 +146,7 @@ let test_f () =
      round, no sandbox to compare in): recorded here. *)
   let clean_obs v =
     let o = obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) v in
-    let sl = Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:2) in
+    let sl = Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2)) in
     { o with slot = { o.slot with root = view ~i:"r" ~hosted:(Hosted.with_slot (Some sl) Hosted.empty) (); sandbox = N.Seen (N.Sandbox_obs.Absent { volume = false }) } }
   in
   check "F-5: a new round, the slot clean, the forge at its head: recorded" [ "record set_work" ]
@@ -159,7 +159,7 @@ let test_n_r () =
   check "R-1: refused: nothing" [] (N.needs (obs (view ~hosted:(with_work (Refused { head = None; refusal = Ours (line "x") })) ())))
 
 let test_sh () =
-  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared) in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
   let root ?mark () = view ~i:"r" ~hosted:(Hosted.with_slot mark Hosted.empty) () in
   let dirty = root ~mark:(sl 2 1) () and clean = root ~mark:(sl 2 2) () in
   let at i = view ~i ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
@@ -194,7 +194,7 @@ let test_sh () =
 (* The collection (model 2.3, SH-0): on a collecting mark, never dirty, so
    SH-1 to SH-3 do not fire; the re-read is SH-4 and SH-5. *)
 let test_sh0 () =
-  let collecting = Option.get (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:2))) in
+  let collecting = Option.get (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2)))) in
   let root = view ~i:"r" ~hosted:(Hosted.with_slot (Some collecting) Hosted.empty) () in
   let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
   let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
@@ -230,7 +230,7 @@ let test_sh0 () =
 
 let test_comparison () =
   let me = ilias and other = Handle.of_string_exn "bob" in
-  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared) in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
   let root = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 3 2)) Hosted.empty) () in
   let member ?(owner = me) ?(work = Hosted.Unknown) i : Coalesce_api.V1.Task_view.t =
     let v = view ~i ~hosted:(with_work work) () in
@@ -246,7 +246,10 @@ let test_comparison () =
   let at = Hosted.At_forge { head = hd 'a'; round = None } in
   Alcotest.(check string) "a turn running: nothing, dirty" "dirty" (mark (run ~members:[ member "m" ] (status ~running:true [])));
   Alcotest.(check string) "the status not read: dirty" "dirty" (mark (run ~members:[ member "m" ] N.Not_asked));
-  Alcotest.(check string) "a tip missing: dirty" "dirty" (mark (run ~members:[ member "m" ] (status [])));
+  (* A member absent from the status has no branch there: K-3. *)
+  let c = run ~members:[ member "m" ] (status []) in
+  Alcotest.(check bool) "absent from the status: no branch, nothing to push" true
+    (c.updates = [ (id "m", Hosted.Set_work { expected = Unknown; next = Nothing_to_push { tip = None } }) ]);
   Alcotest.(check string) "its forge branch not known: dirty" "dirty"
     (mark (run ~members:[ member "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None }) ] (status [ ("m", tip ~head:(hd 'a') 2) ])));
   let c = run ~members:[ member "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]) in
@@ -276,7 +279,10 @@ let test_comparison () =
   let c = run ~members:[ opened ~owner:other "p" ] (status [ ("p", tip ~head:(hd 'b') 2) ]) in
   Alcotest.(check (triple string int int)) "another's, open, moved: unsettled, dirty" ("dirty", 0, 1)
     (mark c, List.length c.updates, List.length c.unsettled);
-  Alcotest.(check string) "open, its tip missing: nothing, dirty" "dirty" (mark (run ~members:[ opened "p" ] (status [])));
+  (* Absent from the status: no branch there, so it left its head. *)
+  let c = run ~members:[ opened "p" ] (status []) in
+  Alcotest.(check bool) "open, absent from the status: left, unknown" true
+    (c.updates = [ (id "p", Hosted.Set_work { expected = at; next = Unknown }) ]);
   List.iter
     (fun (name, work) ->
       let c = run ~members:[ opened ~work "p" ] (status []) in
@@ -288,7 +294,7 @@ let test_comparison () =
   Alcotest.(check string) "no mark yet: compared from 0" "compared 0" (mark c)
 
 let test_collectable () =
-  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared) in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
   let clean = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 2 2)) Hosted.empty) () in
   let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
   let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
@@ -299,6 +305,47 @@ let test_collectable () =
     (N.collectable (slot ~root:clean ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "not known: not" false
     (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "x"; merged = None }) ] ()))
+
+(* The occupants (model 1.2, 1.3): recorded by every comparison that read
+   the status with no turn running, the slot clean or not; members made by
+   [slot_of] from the rule, the mark and the status. *)
+let test_occupants () =
+  let me = ilias and other = Handle.of_string_exn "bob" in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
+  let root = view ~i:"r" ~eff:Eff.In_progress ~hosted:(Hosted.with_slot (Some (sl 3 2)) Hosted.empty) () in
+  let views l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in
+  let tips l = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) l); turn_running = false } in
+  let seen_a _ = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
+  let theirs = let v = view ~i:"c" () in { v with task = { v.task with owner = other } } in
+  let sh = N.slot_of ~root ~views:(views [ root; theirs ]) ~sandbox:(N.Seen (N.Sandbox_obs.Live { problems = [] })) ~forge:seen_a in
+  (* Another owner's task, not a member by the rule, with commits in the
+     volume: a member through the status, unsettled, and recorded. *)
+  let so = sh ~by_rule:(views [ root ]) ~status:(tips [ ("c", tip ~head:(hd 'b') 2); ("e", tip ~head:(hd 'e') 0) ]) in
+  Alcotest.(check bool) "the status's occupant: a member" true (Id.Map.mem (id "c") so.members);
+  Alcotest.(check bool) "a branch with nothing ahead: not one" false (Id.Map.mem (id "e") so.members);
+  let c = N.comparison ~me so in
+  Alcotest.(check bool) "recorded on a slot that stays dirty" true
+    (c.mark = `Stays_dirty && (match c.occupants with Some (3, o) -> Id.Set.equal o (Id.Set.singleton (id "c")) | _ -> false));
+  Alcotest.(check bool) "a turn running: nothing recorded" true
+    ((N.comparison ~me (sh ~by_rule:(views [ root ]) ~status:(N.Seen { N.tips = Id.Map.empty; turn_running = true }))).occupants = None);
+  (* Recorded on the mark, read back as a member, the sandbox down: it
+     holds the volume (SH-4) on a clean mark. *)
+  let marked = Hosted.with_slot (Some (Hosted.with_occupants (Some (Id.Set.of_list [ id "c"; id "z" ])) (sl 3 3))) Hosted.empty in
+  let root' = { root with task = { root.task with hosted = marked } } in
+  (* The root itself left out of the members: open, it would hold the
+     volume by itself. *)
+  let so = N.slot_of ~root:root' ~by_rule:Id.Map.empty ~views:(views [ root'; theirs ]) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked ~forge:seen_a in
+  Alcotest.(check bool) "the mark's occupant: a member" true (Id.Map.mem (id "c") so.members);
+  Alcotest.(check bool) "a deleted occupant: dropped" false (Id.Map.mem (id "z") so.members);
+  Alcotest.(check bool) "unsettled: the volume held" false (N.collectable so);
+  Alcotest.(check bool) "settled: collectable" true
+    (N.collectable { so with members = Id.Map.map (fun (v : Coalesce_api.V1.Task_view.t) -> if Id.equal v.task.id (id "c") then { v with task = { v.task with hosted = with_work (At_forge { head = hd 'a'; round = None }) } } else v) so.members });
+  (* No mark, occupants recorded: dirty, compared again (SH-2). *)
+  let never = Hosted.with_slot (Some (Hosted.with_occupants (Some Id.Set.empty) (Result.get_ok (Hosted.slot_of_ints ~turn:0 ~compared:None)))) Hosted.empty in
+  let root'' = { root with task = { root.task with hosted = never } } in
+  let so = N.slot_of ~root:root'' ~by_rule:(views [ root'' ]) ~views:(views [ root'' ]) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked ~forge:seen_a in
+  Alcotest.(check bool) "never compared, occupants recorded: dirty" true (N.dirty so);
+  Alcotest.(check bool) "  made and compared (SH-2)" true (List.mem N.Compare (N.slot_needs so) && List.mem N.Make_sandbox (N.slot_needs so))
 
 let () =
   Alcotest.run "coalesce.model"
@@ -315,5 +362,6 @@ let () =
       ("slot_needs", [ Alcotest.test_case "SH rows" `Quick test_sh; Alcotest.test_case "SH-0: the collection" `Quick test_sh0 ]);
       ( "comparison",
         [ Alcotest.test_case "the comparison as a whole" `Quick test_comparison;
-          Alcotest.test_case "collectable" `Quick test_collectable ] );
+          Alcotest.test_case "collectable" `Quick test_collectable;
+          Alcotest.test_case "the occupants" `Quick test_occupants ] );
     ]

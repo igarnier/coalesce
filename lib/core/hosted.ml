@@ -39,20 +39,23 @@ type work =
   | Refused of { head : head option; refusal : refusal }
 
 type pr_verdict = Wrong_branch | Moved | Conflict
-type slot = { turn : int; compared : int; collecting : bool }
+type slot = { turn : int; compared : int option; collecting : bool; occupants : Id.Set.t option }
 
-let slot_start = { turn = 0; compared = 0; collecting = false }
+let slot_start = { turn = 0; compared = Some 0; collecting = false; occupants = None }
+let dirty s = match s.compared with None -> true | Some c -> s.turn > c
 let slot_turn s = if s.collecting then None else Some { s with turn = s.turn + 1 }
-let slot_compared s ~turn = if turn = s.turn then Some { s with compared = turn } else None
+let slot_compared s ~turn = if turn = s.turn && not s.collecting then Some { s with compared = Some turn } else None
+let slot_occupied s ~turn occupants = if turn = s.turn && not s.collecting then Some { s with occupants = Some occupants } else None
 
 let slot_of_ints ~turn ~compared =
-  if compared < 0 || turn < compared then
-    Error (Printf.sprintf "compared %d must be natural and at most turn %d" compared turn)
-  else Ok { turn; compared; collecting = false }
+  if turn < 0 then Error (Printf.sprintf "turn %d must be natural" turn)
+  else
+    match compared with
+    | Some c when c < 0 || turn < c -> Error (Printf.sprintf "compared %d must be natural and at most turn %d" c turn)
+    | _ -> Ok { turn; compared; collecting = false; occupants = None }
 
-let slot_collecting s = if s.turn = s.compared then Some { s with collecting = true } else None
-
-let dirty s = s.turn > s.compared
+let with_occupants occupants s = { s with occupants }
+let slot_collecting s = if not (dirty s) then Some { s with collecting = true } else None
 let collecting s = s.collecting
 
 module Told = struct
@@ -153,8 +156,11 @@ let with_session session t = { t with session }
 let with_pin pin t = { t with pin }
 let with_told told t = { t with told }
 
+let slot_equal a b =
+  a.turn = b.turn && a.compared = b.compared && a.collecting = b.collecting && Option.equal Id.Set.equal a.occupants b.occupants
+
 let equal a b =
-  a.work = b.work && a.slot = b.slot
+  a.work = b.work && Option.equal slot_equal a.slot b.slot
   && Round_map.equal ( = ) a.verdicts b.verdicts
   && a.session = b.session
   && Option.equal Id.equal a.pin b.pin
@@ -181,6 +187,7 @@ type flat = {
   f_turn : int option;
   f_compared : int option;
   f_collecting : bool;
+  f_occupants : Id.t list option;
   f_session : string option;
   f_pin : Id.t option;
   f_verdicts : string list;
@@ -200,6 +207,7 @@ let to_flat t =
       f_turn = None;
       f_compared = None;
       f_collecting = false;
+      f_occupants = None;
       f_session = t.session;
       f_pin = t.pin;
       f_verdicts =
@@ -223,7 +231,8 @@ let to_flat t =
   in
   match t.slot with
   | None -> f
-  | Some { turn; compared; collecting } -> { f with f_turn = Some turn; f_compared = Some compared; f_collecting = collecting }
+  | Some { turn; compared; collecting; occupants } ->
+      { f with f_turn = Some turn; f_compared = compared; f_collecting = collecting; f_occupants = Option.map Id.Set.elements occupants }
 
 let of_flat f =
   let fail fmt = Printf.ksprintf (fun s -> Error s) fmt in
@@ -286,14 +295,27 @@ let of_flat f =
     | w -> fail "%S is not a work state (unknown, nothing_to_push, waiting, at_forge, refused)" w
   in
   let* slot =
-    match (f.f_turn, f.f_compared) with
-    | None, None when f.f_collecting -> fail "collecting needs turn and compared"
-    | None, None -> Ok None
-    | Some turn, Some compared -> (
-        let* s = slot_of_ints ~turn ~compared in
+    match f.f_turn with
+    | None when f.f_collecting -> fail "collecting needs a mark (turn)"
+    | None when f.f_compared <> None -> fail "compared needs turn"
+    | None when f.f_occupants <> None -> fail "occupants need turn"
+    | None -> Ok None
+    | Some turn -> (
+        let* s = slot_of_ints ~turn ~compared:f.f_compared in
+        let* s =
+          match f.f_occupants with
+          | None -> Ok s
+          | Some l ->
+              let o = Id.Set.of_list l in
+              if Id.Set.cardinal o <> List.length l then fail "an occupant twice" else Ok (with_occupants (Some o) s)
+        in
         if not f.f_collecting then Ok (Some s)
-        else match slot_collecting s with Some s -> Ok (Some s) | None -> fail "collecting needs a clean mark, not turn %d compared %d" turn compared)
-    | _ -> fail "turn and compared go together"
+        else
+          match slot_collecting s with
+          | Some s -> Ok (Some s)
+          | None ->
+              fail "collecting needs a clean mark, not turn %d compared %s" turn
+                (match f.f_compared with Some c -> string_of_int c | None -> "none"))
   in
   let* session = Result.map_error (fun e -> "session " ^ e) (opt line_of_string f.f_session) in
   let* verdicts =
@@ -331,6 +353,7 @@ let check ~round t =
 type update =
   | Set_work of { expected : work; next : work }
   | Turn of { expected : int option }
+  | Occupants of { turn : int; occupants : Id.Set.t }
   | Compared of { turn : int }
   | Collecting of { turn : int }
   | Collected of { turn : int }
@@ -344,6 +367,7 @@ type update =
 let update_name = function
   | Set_work _ -> "set_work"
   | Turn _ -> "turn"
+  | Occupants _ -> "occupants"
   | Compared _ -> "compared"
   | Collecting _ -> "collecting"
   | Collected _ -> "collected"
@@ -401,12 +425,27 @@ let update ~round ~export_work t u =
       else Ok { t with work = next; told = prune ~round next t.told }
   | Turn { expected } -> (
       match (t.slot, expected) with
-      | None, None -> Ok { t with slot = slot_turn slot_start }
+      (* No mark (never compared, as at the switch): a mark that says no
+         comparison covered it. *)
+      | None, None -> Ok { t with slot = Some { turn = 1; compared = None; collecting = false; occupants = None } }
       | Some s, _ when s.collecting -> stale "the slot is being collected"
       | Some s, Some n when s.turn = n -> (
           match slot_turn s with Some s -> Ok { t with slot = Some s } | None -> stale "the slot is being collected")
       | None, Some n -> stale "no mark, not turn %d as read" n
       | Some s, _ -> stale "the slot is at turn %d" s.turn)
+  (* The volume's branches with commits ahead, as a status read saw them
+     with no turn running: recorded whether or not the slot is then marked
+     clean (model 1.2). On no mark, a mark at turn 0 never compared: still
+     dirty. *)
+  | Occupants { turn; occupants } -> (
+      match t.slot with
+      | None when turn = 0 -> Ok { t with slot = Some { turn = 0; compared = None; collecting = false; occupants = Some occupants } }
+      | None -> stale "no mark, not turn %d as read" turn
+      | Some s when s.collecting -> stale "the slot is being collected"
+      | Some s -> (
+          match slot_occupied s ~turn occupants with
+          | Some s -> Ok { t with slot = Some s }
+          | None -> stale "the slot is at turn %d, not %d" s.turn turn))
   | Compared { turn } -> (
       match t.slot with
       (* No mark yet (a slot never compared, as at the switch): a
@@ -423,7 +462,7 @@ let update ~round ~export_work t u =
      volume, a fresh slot at the next start) or given up (clean again). *)
   | Collecting { turn } -> (
       match t.slot with
-      | Some s when s.turn = turn && s.compared = turn -> Ok { t with slot = slot_collecting s }
+      | Some s when s.turn = turn && s.compared = Some turn -> Ok { t with slot = slot_collecting s }
       | Some s -> stale "the slot is at turn %d%s, not clean at %d" s.turn (if dirty s then " (dirty)" else "") turn
       | None -> stale "no mark: never compared")
   | Collected { turn } -> (

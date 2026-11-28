@@ -40,13 +40,18 @@ end
     its commits over the base. *)
 type tip = { head : head option; ahead : int }
 
-(** One status read of a running sandbox. [turn_running]: the control
-    plane's [turn_in_progress], or a turn this host, or an earlier run of
-    it, still awaits; a comparison is made only when it is false. *)
+(** One status read of a running sandbox: [tips], every [coalesce/<task>]
+    branch in its volume, a member's or not (a task absent has no branch
+    there). [turn_running]: the control plane's [turn_in_progress], or a
+    turn this host, or an earlier run of it, still awaits; a comparison is
+    made only when it is false. *)
 type status = { tips : tip Id.Map.t; turn_running : bool }
 
 (** A slot: a root's work sandbox (whichever principal's host runs it), and
-    every task under the root or pinned to it, whoever owns them. *)
+    its members: the tasks whose root it is by today's rule (Workstreams,
+    per owner), the occupants recorded on its mark, and the branches with
+    commits ahead that its status read found. Built with {!slot_of}; the
+    record stays open for the tests' wrong variants. *)
 type slot_observed = {
   root : V1.Task_view.t;  (** holds the slot's mark *)
   members : V1.Task_view.t Id.Map.t;  (** the root included when it is a task of the slot *)
@@ -59,6 +64,26 @@ and member_forge = {
   branch : head option seen;
   merged : head option;  (** its pull request merged, at that head (the forge's word for it); [None]: not merged, or at a head not said *)
 }
+
+(** No branch: no head, nothing ahead. *)
+val no_branch : tip
+
+(** The tasks with commits ahead in a status read: its occupants. *)
+val occupants_of : status -> Id.Set.t
+
+(** A slot's observation, its members made here (model 1.3): [by_rule], the
+    tasks whose root it is by today's rule; to them, the occupants on the
+    root's mark and those of the status read, taken from [views] (an
+    occupant not in the views, a task deleted, is dropped: nothing to
+    export it to); [forge] gives each member's forge branch. *)
+val slot_of :
+  root:V1.Task_view.t ->
+  by_rule:V1.Task_view.t Id.Map.t ->
+  views:V1.Task_view.t Id.Map.t ->
+  sandbox:Sandbox_obs.t seen ->
+  status:status seen ->
+  forge:(Id.t -> member_forge) ->
+  slot_observed
 
 (** One task's observation, in its slot. *)
 type observed = {
@@ -162,6 +187,10 @@ type comparison = {
   updates : (Id.t * Hosted.update) list;
   exports : Id.t list;
   unsettled : (Id.t * saying) list;
+  occupants : (int * Id.Set.t) option;
+      (** [Hosted.Occupants] to write, at the mark's turn as read: whenever
+          the status was read with no turn running, clean or not, before
+          [Compared] in the same batch *)
   mark : [ `Compared of int | `Stays_dirty ];
 }
 
@@ -172,11 +201,11 @@ type comparison = {
     names a head (nothing to push, waiting, at the forge, refused by the
     host or the repository at a head) is held to it: its branch left it,
     [me]'s is written [Unknown], another's is unsettled (said once, the
-    slot dirty). A turn running, the status not read, a judged member's
-    tip missing from it, or its forge branch not seen: nothing, and the
-    slot stays dirty. The
-    mark's turn is the one read before the status (the slot's mark as
-    given). *)
+    slot dirty). A member absent from the status has no branch there. A
+    turn running or the status not read: nothing at all. A judged
+    member's forge branch not seen: nothing judged, the slot dirty, the
+    occupants still recorded. The mark's turn is the one read before the
+    status (the slot's mark as given). *)
 val comparison : me:Handle.t -> slot_observed -> comparison
 
 (** Whether the slot's volume may be collected (model 2.3): no hold among
