@@ -86,11 +86,9 @@ let told keys h = Hosted.with_told (Hosted.Told.of_list keys) h
 
 let slot ?(sandbox = N.Seen (N.Sandbox_obs.Live { problems = [] })) ?(status = N.Not_asked) ?(root = view ()) ?(members = []) ?(forges = []) () :
     N.slot_observed =
-  {
-    root; sandbox; status;
-    members = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) members);
-    forges = Id.Map.of_list (List.map (fun (i, f) -> (id i, f)) forges);
-  }
+  N.Testing.unchecked_slot ~root ~sandbox ~status
+    ~members:(Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) members))
+    ~forges:(Id.Map.of_list (List.map (fun (i, f) -> (id i, f)) forges))
 
 let obs ?sandbox ?(forge_branch = N.Not_asked) ?(pending_ref = N.Not_asked) ?(pr = N.Not_asked) ?(forge = `Answering) ?(has_forge = true) task : N.observed =
   { task; slot = slot ?sandbox (); forge_branch; pending_ref; pr; forge; has_forge; now }
@@ -146,8 +144,8 @@ let test_f () =
      round, no sandbox to compare in): recorded here. *)
   let clean_obs v =
     let o = obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) v in
-    let sl = Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2)) in
-    { o with slot = { o.slot with root = view ~i:"r" ~hosted:(Hosted.with_slot (Some sl) Hosted.empty) (); sandbox = N.Seen (N.Sandbox_obs.Absent { volume = false }) } }
+    let sl = Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2) ~occupants:(Some { at = 2; tasks = Id.Set.empty })) in
+    { o with slot = N.Testing.unchecked ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some sl) Hosted.empty) ()) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = false })) o.slot }
   in
   check "F-5: a new round, the slot clean, the forge at its head: recorded" [ "record set_work" ]
     (N.needs (clean_obs (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())));
@@ -159,7 +157,7 @@ let test_n_r () =
   check "R-1: refused: nothing" [] (N.needs (obs (view ~hosted:(with_work (Refused { head = None; refusal = Ours (line "x") })) ())))
 
 let test_sh () =
-  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
   let root ?mark () = view ~i:"r" ~hosted:(Hosted.with_slot mark Hosted.empty) () in
   let dirty = root ~mark:(sl 2 1) () and clean = root ~mark:(sl 2 2) () in
   let at i = view ~i ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
@@ -194,7 +192,7 @@ let test_sh () =
 (* The collection (model 2.3, SH-0): on a collecting mark, never dirty, so
    SH-1 to SH-3 do not fire; the re-read is SH-4 and SH-5. *)
 let test_sh0 () =
-  let collecting = Option.get (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2)))) in
+  let collecting = Option.get (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2) ~occupants:(Some { at = 2; tasks = Id.Set.empty })))) in
   let root = view ~i:"r" ~hosted:(Hosted.with_slot (Some collecting) Hosted.empty) () in
   let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
   let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
@@ -219,18 +217,18 @@ let test_sh0 () =
     (N.slot_needs (settled ~status:(N.Seen { N.tips = Id.Map.empty; turn_running = false }) ()));
   (* A task's U-2 on it: no sandbox made on a volume about to go. *)
   let o = obs ~sandbox:(absent true) (view ()) in
-  check "U-2 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } });
+  check "U-2 while collecting: nothing" [] (N.needs { o with slot = N.Testing.unchecked ~root o.slot });
   let o = obs ~sandbox:live (view ()) in
-  check "U-1 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } });
+  check "U-1 while collecting: nothing" [] (N.needs { o with slot = N.Testing.unchecked ~root o.slot });
   (* W-3 while collecting: no export with no sandbox asked. *)
   let o = obs ~pending_ref:(N.Seen None) (view ~hosted:(with_work (Waiting { head = hd 'a'; round = None; since = now })) ()) in
-  check "W-3 while collecting: nothing" [] (N.needs { o with slot = { o.slot with root } })
+  check "W-3 while collecting: nothing" [] (N.needs { o with slot = N.Testing.unchecked ~root o.slot })
 
 (* ---------- The comparison as a whole, and collectable ---------- *)
 
 let test_comparison () =
   let me = ilias and other = Handle.of_string_exn "bob" in
-  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
   let root = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 3 2)) Hosted.empty) () in
   let member ?(owner = me) ?(work = Hosted.Unknown) i : Coalesce_api.V1.Task_view.t =
     let v = view ~i ~hosted:(with_work work) () in
@@ -294,7 +292,7 @@ let test_comparison () =
   Alcotest.(check string) "no mark yet: compared from 0" "compared 0" (mark c)
 
 let test_collectable () =
-  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
   let clean = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 2 2)) Hosted.empty) () in
   let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
   let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
@@ -311,7 +309,7 @@ let test_collectable () =
    [slot_of] from the rule, the mark and the status. *)
 let test_occupants () =
   let me = ilias and other = Handle.of_string_exn "bob" in
-  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared)) in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
   let root = view ~i:"r" ~eff:Eff.In_progress ~hosted:(Hosted.with_slot (Some (sl 3 2)) Hosted.empty) () in
   let views l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in
   let tips l = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) l); turn_running = false } in
@@ -330,7 +328,9 @@ let test_occupants () =
     ((N.comparison ~me (sh ~by_rule:(views [ root ]) ~status:(N.Seen { N.tips = Id.Map.empty; turn_running = true }))).occupants = None);
   (* Recorded on the mark, read back as a member, the sandbox down: it
      holds the volume (SH-4) on a clean mark. *)
-  let marked = Hosted.with_slot (Some (Hosted.with_occupants (Some (Id.Set.of_list [ id "c"; id "z" ])) (sl 3 3))) Hosted.empty in
+  let marked =
+    Hosted.with_slot (Some (Result.get_ok (Hosted.slot_of_ints ~turn:3 ~compared:(Some 3) ~occupants:(Some { at = 3; tasks = Id.Set.of_list [ id "c"; id "z" ] })))) Hosted.empty
+  in
   let root' = { root with task = { root.task with hosted = marked } } in
   (* The root itself left out of the members: open, it would hold the
      volume by itself. *)
@@ -339,9 +339,9 @@ let test_occupants () =
   Alcotest.(check bool) "a deleted occupant: dropped" false (Id.Map.mem (id "z") so.members);
   Alcotest.(check bool) "unsettled: the volume held" false (N.collectable so);
   Alcotest.(check bool) "settled: collectable" true
-    (N.collectable { so with members = Id.Map.map (fun (v : Coalesce_api.V1.Task_view.t) -> if Id.equal v.task.id (id "c") then { v with task = { v.task with hosted = with_work (At_forge { head = hd 'a'; round = None }) } } else v) so.members });
+    (N.collectable (N.Testing.unchecked so ~members:(Id.Map.map (fun (v : Coalesce_api.V1.Task_view.t) -> if Id.equal v.task.id (id "c") then { v with task = { v.task with hosted = with_work (At_forge { head = hd 'a'; round = None }) } } else v) so.members)));
   (* No mark, occupants recorded: dirty, compared again (SH-2). *)
-  let never = Hosted.with_slot (Some (Hosted.with_occupants (Some Id.Set.empty) (Result.get_ok (Hosted.slot_of_ints ~turn:0 ~compared:None)))) Hosted.empty in
+  let never = Hosted.with_slot (Some (Result.get_ok (Hosted.slot_of_ints ~turn:0 ~compared:None ~occupants:(Some { at = 0; tasks = Id.Set.empty })))) Hosted.empty in
   let root'' = { root with task = { root.task with hosted = never } } in
   let so = N.slot_of ~root:root'' ~by_rule:(views [ root'' ]) ~views:(views [ root'' ]) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked ~forge:seen_a in
   Alcotest.(check bool) "never compared, occupants recorded: dirty" true (N.dirty so);

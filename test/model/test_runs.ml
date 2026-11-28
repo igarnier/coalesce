@@ -203,7 +203,7 @@ let test_counts () =
 
 module Sh4_dropped : Under_test = struct
   include Real
-  let strip (s : N.slot_observed) = { s with members = Id.Map.empty; forges = Id.Map.empty }
+  let strip (s : N.slot_observed) = N.Testing.unchecked ~members:Id.Map.empty ~forges:Id.Map.empty s
   let slot_needs s = N.slot_needs (strip s)
   let collectable s = N.collectable (strip s)
 end
@@ -226,7 +226,8 @@ module Missing_mark_clean : Under_test = struct
     | Some _ -> s
     | None ->
         let t = s.root.task in
-        { s with root = { s.root with task = { t with hosted = Hosted.with_slot (Some Hosted.slot_start) t.hosted } } }
+        let clean = Result.get_ok (Hosted.slot_of_ints ~turn:0 ~compared:(Some 0) ~occupants:(Some { at = 0; tasks = Id.Set.empty })) in
+        N.Testing.unchecked ~root:{ s.root with task = { t with hosted = Hosted.with_slot (Some clean) t.hosted } } s
   let slot_needs s = N.slot_needs (marked s)
   let collectable s = N.collectable (marked s)
 end
@@ -234,7 +235,7 @@ end
 module Compared_during_turn : Under_test = struct
   include Real
   let comparison ~me (s : N.slot_observed) =
-    let s = match s.status with Seen st -> { s with status = Seen { st with turn_running = false } } | _ -> s in
+    let s = match s.status with Seen st -> N.Testing.unchecked ~status:(Seen { st with turn_running = false }) s | _ -> s in
     N.comparison ~me s
 end
 

@@ -74,6 +74,7 @@ let print (t : Task.t) =
     | None -> ()
     | Some [] -> raw b "occupants" "[]"
     | Some l -> str_list b "occupants" l);
+    int "occupants_at" f.f_occupants_at;
     str_opt b "session" f.f_session;
     str_opt b "pin" (Option.map Id.to_string f.f_pin);
     str_list b "verdicts" f.f_verdicts;
@@ -182,6 +183,7 @@ let decode ~resolve_waiting ~id toml body : Task.t =
               opt h "occupants" (fun k -> function
                 | Otoml.TomlArray l -> List.map (task_id k) l
                 | _ -> fail "hosted.%s must be an array" k);
+            f_occupants_at = opt h "occupants_at" nat;
             f_session = string_opt h "session";
             f_pin = opt h "pin" task_id;
             f_verdicts = list h "verdicts" string_value;

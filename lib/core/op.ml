@@ -408,7 +408,7 @@ let host ctx st tx task updates =
      host has the mark's rights too, once an entitled host recorded it. *)
   let occupant_host =
     match t.hosted.slot with
-    | Some { occupants = Some o; _ } ->
+    | Some { occupants = Some { tasks = o; _ }; _ } ->
         Id.Set.exists (fun id -> match State.find st id with Some (x : Task.t) -> Handle.equal x.owner me | None -> false) o
     | _ -> false
   in

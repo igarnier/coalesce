@@ -326,7 +326,7 @@ module World (U : Under_test) = struct
           (Id.Map.fold
              (fun id (t : Task.t) acc ->
                let acc = if Handle.equal t.owner me then root_of w id :: acc else acc in
-               match t.hosted.slot with Some { occupants = Some o; _ } when Id.Set.exists mine o -> id :: acc | _ -> acc)
+               match t.hosted.slot with Some { occupants = Some { tasks = o; _ }; _ } when Id.Set.exists mine o -> id :: acc | _ -> acc)
              (State.tasks w.state) [])
       in
       (* The listing and the fetch, once a pass (R5). *)

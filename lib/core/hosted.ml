@@ -39,22 +39,28 @@ type work =
   | Refused of { head : head option; refusal : refusal }
 
 type pr_verdict = Wrong_branch | Moved | Conflict
-type slot = { turn : int; compared : int option; collecting : bool; occupants : Id.Set.t option }
+type occupants = { at : int; tasks : Id.Set.t }
+type slot = { turn : int; compared : int option; collecting : bool; occupants : occupants option }
 
-let slot_start = { turn = 0; compared = Some 0; collecting = false; occupants = None }
 let dirty s = match s.compared with None -> true | Some c -> s.turn > c
-let slot_turn s = if s.collecting then None else Some { s with turn = s.turn + 1 }
-let slot_compared s ~turn = if turn = s.turn && not s.collecting then Some { s with compared = Some turn } else None
-let slot_occupied s ~turn occupants = if turn = s.turn && not s.collecting then Some { s with occupants = Some occupants } else None
 
-let slot_of_ints ~turn ~compared =
-  if turn < 0 then Error (Printf.sprintf "turn %d must be natural" turn)
+(* The mark's rules (R1 of coalesce-61's review of 7586056): a comparison
+   at c recorded the occupants at c, so occupants are recorded at or after
+   it; a clean mark's are at its turn, so that S1's "exact while clean"
+   (A4) is kept by the type, not by its writers. *)
+let slot_check s =
+  let fail fmt = Printf.ksprintf (fun e -> Error e) fmt in
+  if s.turn < 0 then fail "turn %d must be natural" s.turn
   else
-    match compared with
-    | Some c when c < 0 || turn < c -> Error (Printf.sprintf "compared %d must be natural and at most turn %d" c turn)
-    | _ -> Ok { turn; compared; collecting = false; occupants = None }
+    match (s.compared, s.occupants) with
+    | Some c, _ when c < 0 || s.turn < c -> fail "compared %d must be natural and at most turn %d" c s.turn
+    | _, Some { at; _ } when at < 0 || s.turn < at -> fail "occupants_at %d must be natural and at most turn %d" at s.turn
+    | Some c, None -> fail "compared %d needs the occupants recorded at it" c
+    | Some c, Some { at; _ } when at < c -> fail "compared %d needs the occupants recorded at it, not at %d" c at
+    | _ when s.collecting && dirty s -> fail "collecting needs a clean mark"
+    | _ -> Ok s
 
-let with_occupants occupants s = { s with occupants }
+let slot_of_ints ~turn ~compared ~occupants = slot_check { turn; compared; collecting = false; occupants }
 let slot_collecting s = if not (dirty s) then Some { s with collecting = true } else None
 let collecting s = s.collecting
 
@@ -157,7 +163,8 @@ let with_pin pin t = { t with pin }
 let with_told told t = { t with told }
 
 let slot_equal a b =
-  a.turn = b.turn && a.compared = b.compared && a.collecting = b.collecting && Option.equal Id.Set.equal a.occupants b.occupants
+  a.turn = b.turn && a.compared = b.compared && a.collecting = b.collecting
+  && Option.equal (fun x y -> x.at = y.at && Id.Set.equal x.tasks y.tasks) a.occupants b.occupants
 
 let equal a b =
   a.work = b.work && Option.equal slot_equal a.slot b.slot
@@ -188,6 +195,7 @@ type flat = {
   f_compared : int option;
   f_collecting : bool;
   f_occupants : Id.t list option;
+  f_occupants_at : int option;
   f_session : string option;
   f_pin : Id.t option;
   f_verdicts : string list;
@@ -208,6 +216,7 @@ let to_flat t =
       f_compared = None;
       f_collecting = false;
       f_occupants = None;
+      f_occupants_at = None;
       f_session = t.session;
       f_pin = t.pin;
       f_verdicts =
@@ -232,7 +241,14 @@ let to_flat t =
   match t.slot with
   | None -> f
   | Some { turn; compared; collecting; occupants } ->
-      { f with f_turn = Some turn; f_compared = compared; f_collecting = collecting; f_occupants = Option.map Id.Set.elements occupants }
+      {
+        f with
+        f_turn = Some turn;
+        f_compared = compared;
+        f_collecting = collecting;
+        f_occupants = Option.map (fun o -> Id.Set.elements o.tasks) occupants;
+        f_occupants_at = Option.map (fun o -> o.at) occupants;
+      }
 
 let of_flat f =
   let fail fmt = Printf.ksprintf (fun s -> Error s) fmt in
@@ -298,17 +314,18 @@ let of_flat f =
     match f.f_turn with
     | None when f.f_collecting -> fail "collecting needs a mark (turn)"
     | None when f.f_compared <> None -> fail "compared needs turn"
-    | None when f.f_occupants <> None -> fail "occupants need turn"
+    | None when f.f_occupants <> None || f.f_occupants_at <> None -> fail "occupants need turn"
     | None -> Ok None
     | Some turn -> (
-        let* s = slot_of_ints ~turn ~compared:f.f_compared in
-        let* s =
-          match f.f_occupants with
-          | None -> Ok s
-          | Some l ->
-              let o = Id.Set.of_list l in
-              if Id.Set.cardinal o <> List.length l then fail "an occupant twice" else Ok (with_occupants (Some o) s)
+        let* occupants =
+          match (f.f_occupants, f.f_occupants_at) with
+          | None, None -> Ok None
+          | Some l, Some at ->
+              let tasks = Id.Set.of_list l in
+              if Id.Set.cardinal tasks <> List.length l then fail "an occupant twice" else Ok (Some { at; tasks })
+          | _ -> fail "occupants and occupants_at go together"
         in
+        let* s = slot_of_ints ~turn ~compared:f.f_compared ~occupants in
         if not f.f_collecting then Ok (Some s)
         else
           match slot_collecting s with
@@ -429,34 +446,31 @@ let update ~round ~export_work t u =
          comparison covered it. *)
       | None, None -> Ok { t with slot = Some { turn = 1; compared = None; collecting = false; occupants = None } }
       | Some s, _ when s.collecting -> stale "the slot is being collected"
-      | Some s, Some n when s.turn = n -> (
-          match slot_turn s with Some s -> Ok { t with slot = Some s } | None -> stale "the slot is being collected")
+      | Some s, Some n when s.turn = n -> Ok { t with slot = Some { s with turn = s.turn + 1 } }
       | None, Some n -> stale "no mark, not turn %d as read" n
       | Some s, _ -> stale "the slot is at turn %d" s.turn)
   (* The volume's branches with commits ahead, as a status read saw them
      with no turn running: recorded whether or not the slot is then marked
      clean (model 1.2). On no mark, a mark at turn 0 never compared: still
      dirty. *)
-  | Occupants { turn; occupants } -> (
+  | Occupants { turn; occupants = tasks } -> (
       match t.slot with
-      | None when turn = 0 -> Ok { t with slot = Some { turn = 0; compared = None; collecting = false; occupants = Some occupants } }
+      | None when turn = 0 -> Ok { t with slot = Some { turn = 0; compared = None; collecting = false; occupants = Some { at = 0; tasks } } }
       | None -> stale "no mark, not turn %d as read" turn
       | Some s when s.collecting -> stale "the slot is being collected"
-      | Some s -> (
-          match slot_occupied s ~turn occupants with
-          | Some s -> Ok { t with slot = Some s }
-          | None -> stale "the slot is at turn %d, not %d" s.turn turn))
+      | Some s when s.turn = turn -> Ok { t with slot = Some { s with occupants = Some { at = turn; tasks } } }
+      | Some s -> stale "the slot is at turn %d, not %d" s.turn turn)
+  (* A clean mark only with the occupants recorded at its turn (written
+     first, in the same batch): what S1 reads of a clean mark. *)
   | Compared { turn } -> (
       match t.slot with
-      (* No mark yet (a slot never compared, as at the switch): a
-         comparison that covered no turn starts it clean. *)
-      | None when turn = 0 -> Ok { t with slot = Some slot_start }
+      | None when turn = 0 -> refused "compared on no mark: the occupants first, at turn 0"
       | None -> stale "no mark to compare"
       | Some s when s.collecting -> stale "the slot is being collected"
-      | Some s -> (
-          match slot_compared s ~turn with
-          | Some s -> Ok { t with slot = Some s }
-          | None -> stale "the slot is at turn %d, not %d" s.turn turn))
+      | Some s when s.turn <> turn -> stale "the slot is at turn %d, not %d" s.turn turn
+      | Some { occupants = Some { at; _ }; _ } when at = turn -> Ok { t with slot = Option.map (fun s -> { s with compared = Some turn }) t.slot }
+      | Some { occupants = Some { at; _ }; _ } -> refused "compared at turn %d: the occupants were recorded at %d" turn at
+      | Some { occupants = None; _ } -> refused "compared at turn %d: no occupants recorded" turn)
   (* The collection (model 2.3): begun on a clean mark at [turn] (again
      by any slot host, to finish it), ended by the destroy (no mark: no
      volume, a fresh slot at the next start) or given up (clean again). *)

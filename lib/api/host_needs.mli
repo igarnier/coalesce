@@ -50,9 +50,10 @@ type status = { tips : tip Id.Map.t; turn_running : bool }
 (** A slot: a root's work sandbox (whichever principal's host runs it), and
     its members: the tasks whose root it is by today's rule (Workstreams,
     per owner), the occupants recorded on its mark, and the branches with
-    commits ahead that its status read found. Built with {!slot_of}; the
-    record stays open for the tests' wrong variants. *)
-type slot_observed = {
+    commits ahead that its status read found. Private: built with
+    {!slot_of} alone, so that no slot misses an occupant ({!Testing} for
+    the tests' rows and wrong variants). *)
+type slot_observed = private {
   root : V1.Task_view.t;  (** holds the slot's mark *)
   members : V1.Task_view.t Id.Map.t;  (** the root included when it is a task of the slot *)
   sandbox : Sandbox_obs.t seen;
@@ -214,3 +215,27 @@ val comparison : me:Handle.t -> slot_observed -> comparison
     one, the re-read after it: may the volume be destroyed (SH-4 and SH-5
     only, the same holds). *)
 val collectable : slot_observed -> bool
+
+(** {1 For tests only} *)
+
+module Testing : sig
+  (** A slot as given, its members not made by {!slot_of}: for the rows'
+      unit tests and the world model's wrong variants. Never in a host. *)
+  val unchecked_slot :
+    root:V1.Task_view.t ->
+    members:V1.Task_view.t Id.Map.t ->
+    sandbox:Sandbox_obs.t seen ->
+    status:status seen ->
+    forges:member_forge Id.Map.t ->
+    slot_observed
+
+  (** That slot with some of its parts replaced, unchecked. *)
+  val unchecked :
+    ?root:V1.Task_view.t ->
+    ?members:V1.Task_view.t Id.Map.t ->
+    ?sandbox:Sandbox_obs.t seen ->
+    ?status:status seen ->
+    ?forges:member_forge Id.Map.t ->
+    slot_observed ->
+    slot_observed
+end

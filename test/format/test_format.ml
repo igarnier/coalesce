@@ -126,9 +126,13 @@ let test_errors () =
   expect "given_up needs given_up_by" (minimal "[hosted]\nwork = \"refused\"\nrefusal = \"given_up\"\n");
   expect "compared needs turn" (minimal "[hosted]\nwork = \"unknown\"\ncompared = 2\n");
   expect "occupants need turn" (minimal "[hosted]\nwork = \"unknown\"\noccupants = []\n");
-  expect "an occupant twice" (minimal "[hosted]\nwork = \"unknown\"\nturn = 1\noccupants = [\"t0000001\", \"t0000001\"]\n");
+  expect "an occupant twice" (minimal "[hosted]\nwork = \"unknown\"\nturn = 1\noccupants = [\"t0000001\", \"t0000001\"]\noccupants_at = 1\n");
   expect "collecting needs a clean mark, not turn 2 compared none" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncollecting = true\n");
-  expect "collecting needs a clean mark" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 1\ncollecting = true\n");
+  expect "collecting needs a clean mark" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 1\noccupants = []\noccupants_at = 1\ncollecting = true\n");
+  (* A clean mark only with the occupants read at its turn (S1 reads it). *)
+  expect "compared 2 needs the occupants recorded at it" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\n");
+  expect "compared 2 needs the occupants recorded at it, not at 1" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\noccupants = []\noccupants_at = 1\n");
+  expect "occupants and occupants_at go together" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\noccupants = []\n");
   expect "collecting needs a mark (turn)" (minimal "[hosted]\nwork = \"unknown\"\ncollecting = true\n");
   expect "hosted.collecting must be a boolean" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\ncollecting = 1\n");
   expect "told key \"said\": not a told key" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"said\"]\n");
@@ -189,22 +193,23 @@ let random_hosted rs =
   |> Hosted.with_work work
   |> Hosted.with_slot
        (opt (fun () ->
-            let rec turns s n = if n = 0 then s else turns (Option.get (Hosted.slot_turn s)) (n - 1) in
-            let s = turns Hosted.slot_start (Random.State.int rs 5) in
-            let s = Option.get (Hosted.slot_compared s ~turn:s.turn) in
-            let s = turns s (Random.State.int rs 3) in
-            (* A mark never compared (a turn, or occupants, on no mark). *)
-            let s = if Random.State.int rs 4 = 0 then Result.get_ok (Hosted.slot_of_ints ~turn:s.turn ~compared:None) else s in
-            (* Occupants: never recorded, recorded empty, or some. *)
-            let s =
-              match Random.State.int rs 3 with
-              | 0 -> s
-              | 1 -> Hosted.with_occupants (Some Id.Set.empty) s
-              | _ ->
-                  Hosted.with_occupants
-                    (Some (Id.Set.of_list (List.init (1 + Random.State.int rs 3) (fun _ -> Id.of_string_exn (Printf.sprintf "t%07d" (Random.State.int rs 100))))))
-                    s
+            (* Any mark its rules allow: compared <= occupants.at <= turn,
+               compared absent or not, occupants absent (only when never
+               compared), empty or some. *)
+            let int n = Random.State.int rs n in
+            let turn = int 6 in
+            let compared = if int 4 = 0 then None else Some (int (turn + 1)) in
+            let tasks () =
+              match int 3 with
+              | 0 -> Id.Set.empty
+              | _ -> Id.Set.of_list (List.init (1 + int 3) (fun _ -> Id.of_string_exn (Printf.sprintf "t%07d" (int 100))))
             in
+            let occupants =
+              match compared with
+              | Some c -> Some { Hosted.at = c + int (turn - c + 1); tasks = tasks () }
+              | None -> if int 2 = 0 then None else Some { Hosted.at = int (turn + 1); tasks = tasks () }
+            in
+            let s = Result.get_ok (Hosted.slot_of_ints ~turn ~compared ~occupants) in
             (* Collecting, only ever on a clean mark. *)
             if (not (Hosted.dirty s)) && Random.State.bool rs then Option.get (Hosted.slot_collecting s) else s))
   |> Hosted.with_verdicts

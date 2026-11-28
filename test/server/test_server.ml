@@ -1757,14 +1757,15 @@ let test_hosted_road () =
       Set_verdict (r 1, Moved) ];
   (* A collecting mark, on the wire and back. *)
   let collecting =
-    Hosted.with_slot (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2)))) Hosted.empty
+    Hosted.with_slot (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2) ~occupants:(Some { at = 2; tasks = Id.Set.empty })))) Hosted.empty
   in
   Alcotest.(check bool) "a collecting mark's wire form" true
     (V1.Hosted_json.of_json (Yojson.Safe.from_string (J.to_string (V1.Hosted_json.to_json collecting))) = collecting);
   (* Occupants never recorded, recorded empty, some; a mark never compared. *)
   List.iter
     (fun (name, occ) ->
-      let v = Hosted.with_slot (Some (Hosted.with_occupants occ (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:None)))) Hosted.empty in
+      let occ = Option.map (fun tasks -> { Hosted.at = 1; tasks }) occ in
+      let v = Hosted.with_slot (Some (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:None ~occupants:occ))) Hosted.empty in
       Alcotest.(check bool) ("occupants " ^ name ^ ": wire form") true
         (Hosted.equal (V1.Hosted_json.of_json (Yojson.Safe.from_string (J.to_string (V1.Hosted_json.to_json v)))) v))
     [ ("never recorded", None); ("recorded empty", Some Id.Set.empty); ("some", Some (Id.Set.of_list [ mine; Id.of_string_exn "zz000000" ])) ];

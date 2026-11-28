@@ -33,7 +33,7 @@ let tip_of (st : status) id = Option.value (Id.Map.find_opt id st.tips) ~default
 let occupants_of (st : status) = Id.Map.fold (fun id (t : tip) acc -> if t.ahead > 0 then Id.Set.add id acc else acc) st.tips Id.Set.empty
 
 let recorded_occupants (root : V1.Task_view.t) =
-  match root.task.hosted.slot with Some { occupants = Some o; _ } -> o | _ -> Id.Set.empty
+  match root.task.hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> tasks | _ -> Id.Set.empty
 
 let slot_of ~root ~by_rule ~views ~sandbox ~status ~forge =
   let add id m = match Id.Map.find_opt id views with Some v -> Id.Map.add id v m | None -> m in
@@ -383,3 +383,11 @@ let comparison ~me (s : slot_observed) =
           })
 
 let collectable s = not (List.exists is_hold (slot_needs s))
+
+module Testing = struct
+  let unchecked_slot ~root ~members ~sandbox ~status ~forges = { root; members; sandbox; status; forges }
+
+  let unchecked ?root ?members ?sandbox ?status ?forges (s : slot_observed) =
+    let ( |? ) o d = Option.value o ~default:d in
+    { root = root |? s.root; members = members |? s.members; sandbox = sandbox |? s.sandbox; status = status |? s.status; forges = forges |? s.forges }
+end

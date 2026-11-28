@@ -844,7 +844,8 @@ let test_op_host () =
   err "a turn read stale" stale (host agent2) st3 "r" [ Turn { expected = None } ];
   let st3 = ok (host agent2) st3 "r" [ Turn { expected = Some 1 } ] in
   err "compared a stale turn" stale (host agent2) st3 "r" [ Compared { turn = 1 } ];
-  let st3 = ok (host agent2) st3 "r" [ Compared { turn = 2 } ] in
+  err "compared with no occupants: refused" pre (host agent2) st3 "r" [ Compared { turn = 2 } ];
+  let st3 = ok (host agent2) st3 "r" [ Occupants { turn = 2; occupants = Id.Set.empty }; Compared { turn = 2 } ] in
   Alcotest.(check bool) "clean" false (Hosted.dirty (Option.get (hosted st3 "r").slot));
   (* The collection (model 2.3): begun on a clean mark at its turn, by
      any slot host, again to finish it; no turn and no comparison while
@@ -878,7 +879,7 @@ let test_op_host () =
   let st7 = ok (host agent2) st7 "m" [ Set_pin (Some (id "p")) ] in
   let st7 = apply st7 (Op.Move { task = id "p"; parent = Some (id "q") }) in
   let st7 = ok (host agent2) st7 "p" [ Turn { expected = None } ] in
-  let st7 = ok (host agent2) st7 "p" [ Compared { turn = 1 } ] in
+  let st7 = ok (host agent2) st7 "p" [ Occupants { turn = 1; occupants = Id.Set.empty }; Compared { turn = 1 } ] in
   Alcotest.(check bool) "a moved slot root: clean" false (Hosted.dirty (Option.get (hosted st7 "p").slot));
   (* An occupant's host (model 1.7): no right on a root it is neither
      under nor pinned to, until an entitled host records its task as an
@@ -1032,15 +1033,19 @@ let test_hosted () =
   Alcotest.(check bool) "a kind with a colon refused" true (Result.is_error (Hosted.kind_of_string "two:words"));
   Alcotest.(check bool) "a blank line refused" true (Result.is_error (Hosted.line_of_string " "));
   Alcotest.(check bool) "two lines refused" true (Result.is_error (Hosted.line_of_string "a\nb"));
-  Alcotest.(check bool) "compared past turn refused" true (Result.is_error (Hosted.slot_of_ints ~turn:1 ~compared:(Some 2)));
-  let turn s = Option.get (Hosted.slot_turn s) in
-  let s = turn (turn Hosted.slot_start) in
-  Alcotest.(check bool) "no turn on a collecting mark" true
-    (Hosted.slot_turn (Option.get (Hosted.slot_collecting (Option.get (Hosted.slot_compared s ~turn:2)))) = None);
-  Alcotest.(check bool) "two turns: dirty" true (Hosted.dirty s);
-  Alcotest.(check bool) "compared at a stale turn: refused" true (Hosted.slot_compared s ~turn:1 = None);
-  Alcotest.(check bool) "compared at its turn: clean" false
-    (Hosted.dirty (Option.get (Hosted.slot_compared s ~turn:2)));
+  let occ_at at = Some { Hosted.at; tasks = Id.Set.empty } in
+  Alcotest.(check bool) "compared past turn refused" true
+    (Result.is_error (Hosted.slot_of_ints ~turn:1 ~compared:(Some 2) ~occupants:(occ_at 2)));
+  Alcotest.(check bool) "a clean mark without occupants refused" true (Result.is_error (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2) ~occupants:None));
+  Alcotest.(check bool) "a clean mark, occupants before its turn: refused" true
+    (Result.is_error (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2) ~occupants:(occ_at 1)));
+  Alcotest.(check bool) "occupants past the turn refused" true (Result.is_error (Hosted.slot_of_ints ~turn:1 ~compared:None ~occupants:(occ_at 2)));
+  Alcotest.(check bool) "a dirty mark, occupants since its comparison" true
+    (Result.is_ok (Hosted.slot_of_ints ~turn:3 ~compared:(Some 1) ~occupants:(occ_at 2)));
+  let clean = Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2) ~occupants:(occ_at 2)) in
+  Alcotest.(check bool) "occupants at its turn: clean" false (Hosted.dirty clean);
+  Alcotest.(check bool) "collecting a dirty mark: none" true
+    (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:3 ~compared:(Some 2) ~occupants:(occ_at 2))) = None);
   Alcotest.(check bool) "a short head refused" true (Result.is_error (Hosted.head_of_string "abc123"));
   (* I11, through Validate: rounds at most the task's; a slot's compared
      at most its turn. *)
@@ -1058,14 +1063,14 @@ let test_hosted () =
     (codes (Hosted.with_told (Hosted.Told.of_list [ Push_awaited (r 2) ]) Hosted.empty));
   (* A first comparison, on no mark (a slot never compared): from turn 0
      only. *)
-  (match Hosted.update ~round:0 ~export_work:false Hosted.empty (Compared { turn = 0 }) with
-  | Ok v -> Alcotest.(check bool) "compared on no mark: clean" false (Hosted.dirty (Option.get v.slot))
-  | Error _ -> Alcotest.fail "compared 0 on no mark: refused");
+  Alcotest.(check bool) "compared on no mark, no occupants: refused" true
+    (match Hosted.update ~round:0 ~export_work:false Hosted.empty (Compared { turn = 0 }) with Error (`Refused _) -> true | _ -> false);
   Alcotest.(check bool) "compared 1 on no mark: stale" true
     (match Hosted.update ~round:0 ~export_work:false Hosted.empty (Compared { turn = 1 }) with Error (`Stale _) -> true | _ -> false);
   (* Collecting only on a clean mark, in the stored form too. *)
   let flat = Hosted.to_flat Hosted.empty in
-  let collecting turn compared = Hosted.of_flat { flat with f_turn = turn; f_compared = compared; f_collecting = true } in
+  let collecting turn compared =
+    Hosted.of_flat { flat with f_turn = turn; f_compared = compared; f_collecting = true; f_occupants = Option.map (fun _ -> []) turn; f_occupants_at = turn } in
   Alcotest.(check bool) "collecting on a dirty mark: refused" true (Result.is_error (collecting (Some 2) (Some 1)));
   Alcotest.(check bool) "collecting on no mark: refused" true (Result.is_error (collecting None None));
   (match collecting (Some 2) (Some 2) with
@@ -1083,26 +1088,31 @@ let test_hosted () =
   let v = get (up Hosted.empty (Occupants { turn = 0; occupants = occ })) in
   Alcotest.(check bool) "occupants on no mark: still dirty" true (Hosted.dirty (slot_of v));
   Alcotest.(check bool) "  never compared" true ((slot_of v).compared = None);
-  Alcotest.(check bool) "  recorded" true (Option.equal Id.Set.equal (slot_of v).occupants (Some occ));
+  let tasks_of v = Option.map (fun (o : Hosted.occupants) -> o.tasks) (slot_of v).occupants in
+  Alcotest.(check bool) "  recorded" true (Option.equal Id.Set.equal (tasks_of v) (Some occ));
   Alcotest.(check bool) "occupants 1 on no mark: stale" true (stale (up Hosted.empty (Occupants { turn = 1; occupants = occ })));
   Alcotest.(check bool) "collecting a mark never compared: stale" true (stale (up v (Collecting { turn = 0 })));
   let v = get (up v (Compared { turn = 0 })) in
   Alcotest.(check bool) "then compared: clean, occupants kept" true
-    ((not (Hosted.dirty (slot_of v))) && Option.equal Id.Set.equal (slot_of v).occupants (Some occ));
+    ((not (Hosted.dirty (slot_of v))) && Option.equal Id.Set.equal (tasks_of v) (Some occ));
   let t1 = get (up Hosted.empty (Turn { expected = None })) in
   Alcotest.(check bool) "a turn on no mark: dirty, never compared" true (Hosted.dirty (slot_of t1) && (slot_of t1).compared = None);
   let v = get (up v (Turn { expected = Some 0 })) in
-  Alcotest.(check bool) "a turn keeps the occupants" true (Option.equal Id.Set.equal (slot_of v).occupants (Some occ));
+  Alcotest.(check bool) "a turn keeps the occupants, read at 0" true
+    (Option.equal Id.Set.equal (tasks_of v) (Some occ) && Option.map (fun (o : Hosted.occupants) -> o.at) (slot_of v).occupants = Some 0);
+  (* R1: a clean mark only with the occupants read at its turn. *)
+  Alcotest.(check bool) "compared after a turn, the occupants older: refused" true
+    (match up v (Compared { turn = 1 }) with Error (`Refused _) -> true | _ -> false);
   Alcotest.(check bool) "occupants at a turn past: stale" true (stale (up v (Occupants { turn = 0; occupants = Id.Set.empty })));
   Alcotest.(check bool) "collecting a dirty mark: stale" true (stale (up v (Collecting { turn = 1 })));
   let v = get (up v (Occupants { turn = 1; occupants = Id.Set.empty })) in
-  Alcotest.(check bool) "recorded empty, apart from never" true (Option.equal Id.Set.equal (slot_of v).occupants (Some Id.Set.empty));
+  Alcotest.(check bool) "recorded empty, apart from never" true (Option.equal Id.Set.equal (tasks_of v) (Some Id.Set.empty));
   let v = get (up v (Compared { turn = 1 })) in
   let v = get (up v (Collecting { turn = 1 })) in
   Alcotest.(check bool) "occupants while collecting: stale" true (stale (up v (Occupants { turn = 1; occupants = occ })));
   Alcotest.(check bool) "a turn while collecting: stale" true (stale (up v (Turn { expected = Some 1 })));
   let back = get (up v (Not_collected { turn = 1 })) in
-  Alcotest.(check bool) "given up: the occupants kept" true (Option.equal Id.Set.equal (slot_of back).occupants (Some Id.Set.empty));
+  Alcotest.(check bool) "given up: the occupants kept" true (Option.equal Id.Set.equal (tasks_of back) (Some Id.Set.empty));
   Alcotest.(check bool) "collected: the mark, and its occupants, gone" true ((get (up v (Collected { turn = 1 }))).slot = None);
   Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
   Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))

@@ -46,6 +46,7 @@ module Hosted_json = struct
           opt "compared" int f.f_compared;
           (if f.f_collecting then "collecting" @: bool true else opt "collecting" bool None);
           opt "occupants" (list id) f.f_occupants;
+          opt "occupants_at" int f.f_occupants_at;
           opt "session" string f.f_session;
           opt "pin" id f.f_pin;
           nonempty "verdicts" string f.f_verdicts;
@@ -68,7 +69,7 @@ module Hosted_json = struct
     | None -> ()
 
   let work_keys = [ "work"; "head"; "round"; "since"; "refusal"; "refusal_text"; "given_up_by" ]
-  let value_keys = work_keys @ [ "turn"; "compared"; "collecting"; "occupants"; "session"; "pin"; "verdicts"; "told" ]
+  let value_keys = work_keys @ [ "turn"; "compared"; "collecting"; "occupants"; "occupants_at"; "session"; "pin"; "verdicts"; "told" ]
 
   let flat_of_json j : Hosted.flat =
     let open J in
@@ -85,6 +86,7 @@ module Hosted_json = struct
       f_compared = opt_field "compared" get_int j;
       f_collecting = Option.value ~default:false (opt_field "collecting" get_bool j);
       f_occupants = opt_field "occupants" (get_list get_id) j;
+      f_occupants_at = opt_field "occupants_at" get_int j;
       f_session = opt_field "session" get_string j;
       f_pin = opt_field "pin" get_id j;
       f_verdicts = list_field "verdicts" get_string j;

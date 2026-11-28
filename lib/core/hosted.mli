@@ -50,33 +50,22 @@ type work =
 (** The host's verdict on a pushed round's pull request. *)
 type pr_verdict = Wrong_branch | Moved | Conflict
 
+(** The occupants a status read found: the tasks with commits ahead in
+    the volume, and the slot's turn [at] which they were read. *)
+type occupants = { at : int; tasks : Id.Set.t }
+
 (** A root's work sandbox's mark (model 1.2): [turn] counts the turns
     started in it, [compared] the last turn a comparison covered ([None]:
     none since the mark was made, by a turn or by occupants recorded on no
-    mark), [occupants] the tasks with commits ahead in its volume as the
-    last status read saw them ([None]: never recorded). Dirty while
-    [compared] is [None] or below [turn]. Private: [0 <= compared <= turn]
-    by construction, and [collecting] only on a clean mark. *)
-type slot = private { turn : int; compared : int option; collecting : bool; occupants : Id.Set.t option }
+    mark), [occupants] the last recorded ([None]: never). Dirty while
+    [compared] is [None] or below [turn]. Private, its rules kept by
+    construction: [0 <= compared <= occupants.at <= turn] (a comparison
+    records the occupants at its turn, so a clean mark's are at its turn:
+    exact while clean, under A4), and [collecting] only on a clean mark. *)
+type slot = private { turn : int; compared : int option; collecting : bool; occupants : occupants option }
 
-(** [{0; Some 0}]: no turn yet, clean. *)
-val slot_start : slot
-
-(** A turn about to start: [turn + 1]; [None] while the volume is being
-    collected (no turn starts then). *)
-val slot_turn : slot -> slot option
-
-(** A comparison that covered the turns up to [turn]: [Some] when [turn]
-    is the slot's (no turn started since it was read), else [None]. *)
-val slot_compared : slot -> turn:int -> slot option
-
-(** The occupants recorded at [turn]: [Some] when [turn] is the slot's and
-    it is not being collected. *)
-val slot_occupied : slot -> turn:int -> Id.Set.t -> slot option
-
-val slot_of_ints : turn:int -> compared:int option -> (slot, string) result
-
-val with_occupants : Id.Set.t option -> slot -> slot
+(** A mark from its parts, its rules checked. Not collecting. *)
+val slot_of_ints : turn:int -> compared:int option -> occupants:occupants option -> (slot, string) result
 
 (** The mark, its volume being collected: [Some] on a clean mark only. *)
 val slot_collecting : slot -> slot option
@@ -169,6 +158,7 @@ type flat = {
   f_compared : int option;  (** only with [f_turn]; absent beside it: never compared *)
   f_collecting : bool;  (** only with the slot, clean *)
   f_occupants : Id.t list option;  (** only with the slot; absent: never recorded, [[]]: recorded empty *)
+  f_occupants_at : int option;  (** with [f_occupants] *)
   f_session : string option;
   f_pin : Id.t option;
   f_verdicts : string list;  (** "<round>:<verdict>", verdict wrong_branch, moved, conflict *)
@@ -205,14 +195,16 @@ type update =
           stale while the slot is being collected *)
   | Occupants of { turn : int; occupants : Id.Set.t }
       (** the tasks with commits ahead in the volume, as a status read saw
-          them with no turn running, recorded whether or not the slot is
-          then marked clean (model 1.2): stale if a turn started since
-          [turn], or while the slot is being collected; on no mark, [turn =
-          0] makes a mark never compared (dirty) *)
+          them with no turn running, recorded at [turn] whether or not the
+          slot is then marked clean (model 1.2): stale if a turn started
+          since [turn], or while the slot is being collected; on no mark,
+          [turn = 0] makes a mark never compared (dirty). It carries a set:
+          compare such updates with {!Id.Set.equal}, never [=]. *)
   | Compared of { turn : int }
       (** a comparison that covered [turn]: stale if a turn started since,
-          or while the slot is being collected; on no mark, [turn = 0]
-          starts it clean (a slot never compared) *)
+          or while the slot is being collected; refused unless the
+          occupants were recorded at [turn] ([Occupants] first, in the same
+          batch), on no mark too *)
   | Collecting of { turn : int }
       (** the volume's collection begun: stale unless the mark is clean at
           [turn]; written again by any slot host to finish it. While it
