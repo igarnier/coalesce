@@ -163,6 +163,8 @@ module World (U : Under_test) = struct
     mutable stopped_in_export : int;
     mutable two_owner_comparisons : int;
     mutable held : Id.Set.t;  (** at P1: the tasks it excused, held occupants said (1.4) *)
+    mutable pushes : (Id.t * Hosted.head) list;  (** every push done, newest first (C1's "nothing exported again") *)
+    mutable gone : (Id.t * Hosted.head) list;  (** heads a person took off the forge: deleted, replaced, merged and deleted *)
     mutable rule : (State.t * Id.t Id.Map.t) option;  (** today's rule over one state, each task's root *)
   }
 
@@ -349,7 +351,9 @@ module World (U : Under_test) = struct
     match Id.Map.find_opt id w.mirror with
     | Some (c :: _ as branch) when head_of c = h ->
         step ();
-        if call w p Push (fun () -> w.forge <- Id.Map.add id branch w.forge) then begin
+        if call w p Push (fun () ->
+               w.forge <- Id.Map.add id branch w.forge;
+               w.pushes <- (id, h) :: w.pushes) then begin
           w.mirror <- Id.Map.remove id w.mirror;
           let t = State.get w.state id in
           let round = match t.hosted.work with Waiting { round; _ } -> round | _ -> None in
@@ -685,11 +689,20 @@ module World (U : Under_test) = struct
     | Forge_push ti ->
         let id = task w ti in
         let c = new_commit w in
+        (* Another's push over the branch (F-3): its head moved off. *)
+        Option.iter (fun h -> w.gone <- (id, h) :: w.gone) (forge_head w id);
         w.forge <- Id.Map.add id (c :: Option.value (Id.Map.find_opt id w.forge) ~default:[]) w.forge
-    | Forge_delete ti -> w.forge <- Id.Map.remove (task w ti) w.forge
-    | Forge_replace ti -> w.forge <- Id.Map.add (task w ti) [ new_commit w ] w.forge
+    | Forge_delete ti ->
+        let id = task w ti in
+        Option.iter (fun h -> w.gone <- (id, h) :: w.gone) (forge_head w id);
+        w.forge <- Id.Map.remove id w.forge
+    | Forge_replace ti ->
+        let id = task w ti in
+        Option.iter (fun h -> w.gone <- (id, h) :: w.gone) (forge_head w id);
+        w.forge <- Id.Map.add id [ new_commit w ] w.forge
     | Merge_and_delete ti ->
         let id = task w ti in
+        Option.iter (fun h -> w.gone <- (id, h) :: w.gone) (forge_head w id);
         (match Id.Map.find_opt id w.forge with
         | Some (c :: _ as b) ->
             w.base <- b @ w.base;
@@ -727,7 +740,7 @@ module World (U : Under_test) = struct
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
         turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = [];
-        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; rule = None;
+        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; pushes = []; gone = []; rule = None;
       }
     in
     let roots = ref [] and tasks = ref [] in
@@ -776,6 +789,10 @@ module World (U : Under_test) = struct
   (* ---------- P1 after a fair suffix (R10) ---------- *)
 
   (* The turns end, then passes of every host, no faults (R10). *)
+  (* An independent copy: every field holds immutable data (the arrays are
+     never written after [make]). *)
+  let copy w = { w with state = w.state }
+
   let fair_suffix w ~rounds =
     w.turn <- Id.Set.empty;
     w.stop <- [];
@@ -810,7 +827,9 @@ module World (U : Under_test) = struct
           let forge = Option.value (Id.Map.find_opt id w.forge) ~default:[] in
           let ok =
             match v.task.hosted.work with
-            | Nothing_to_push _ -> true
+            (* No work: its commits, if any, all in the base or at the
+               forge (a merge by hand), outside a held volume. *)
+            | Nothing_to_push _ -> List.for_all (fun c -> List.mem c w.base || List.mem c forge) ghost
             | At_forge { head; _ } -> (
                 (forge_head w id = Some head && List.for_all (fun c -> List.mem c forge || List.mem c w.base) ghost)
                 || (* the forge moved, deleted or merged by a person: said once *)
@@ -823,6 +842,8 @@ module World (U : Under_test) = struct
             | Refused { refusal = Ours _ | Repositorys _; _ } -> false
             (* No evidence: its slot has neither a volume nor a sandbox (C2);
                with one, U-2 and K-3 should have settled it. *)
+            (* Held, and said, in a volume: waiting on a person (1.4). *)
+            | Unknown when Id.Map.exists (fun r _ -> held_said r) w.volumes -> true
             | Unknown ->
                 let r = root_of w id in
                 (not (Id.Map.mem r w.volumes)) && (match Id.Map.find_opt r w.sandbox with None | Some Absent -> true | Some _ -> false)

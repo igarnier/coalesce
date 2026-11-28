@@ -227,6 +227,125 @@ let test_counts () =
   at_least "runs stopped in the middle of an export" !stopped 2;
   at_least "runs that compare a two-owner slot" !two 10
 
+(* ---------- C1 and C2: the switch at the end, against no switch ---------- *)
+
+(* Forked at the end (R6 of the review of ba335cde): the case's actions
+   (Wipes inside included), then (a) the fair suffix, (b) a Wipe then the
+   fair suffix. Each task's work in (b) is (a)'s; or Unknown with no
+   evidence (C2: no volume, no sandbox); or not re-derived (a refusal, a
+   round the sandbox moved past); or a held occupant, said (1.4's way in
+   after a switch). Anything else fails, with both. And (b) pushes again
+   nothing (a)'s prefix pushed, nor a head a person took off the forge. *)
+module CW = World (Real)
+
+type c_class = Equal | No_evidence | Not_rederived | Held | Repushed | Noop_push
+
+let no_evidence (b : CW.t) id =
+  let r = CW.root_of b id in
+  (not (Id.Map.mem r b.volumes)) && match Id.Map.find_opt r b.sandbox with None | Some CW.Absent -> true | Some _ -> false
+
+let classify (a : CW.t) (b : CW.t) id =
+  let wa = (State.get a.state id).hosted.work and wb = (State.get b.state id).hosted.work in
+  let name w = (Hosted.to_flat (Hosted.with_work w Hosted.empty)).f_work in
+  if wa = wb then Ok Equal
+  else
+    match (wa, wb) with
+    | _, Unknown when no_evidence b id -> Ok No_evidence
+    (* (a) has no evidence (its pinned slot's volume gone); (b), its pin
+       gone, reads its rule's slot, where it has no branch: nothing to
+       push at no tip. Both say there is no work. *)
+    | Unknown, Nothing_to_push { tip = None } when no_evidence a id -> Ok No_evidence
+    (* Its volume collected before the switch, its work at the forge: (b)
+       finds no branch of it in any volume, and records nothing to push at
+       no tip; no evidence of the work but the forge's. *)
+    | At_forge _, Nothing_to_push { tip = None } when not (Id.Map.exists (fun _ (v : CW.volume) -> Id.Map.mem id v.branches) b.volumes) ->
+        Ok No_evidence
+    | Refused _, _ -> Ok Not_rederived
+    | At_forge { head = h; _ }, At_forge { head = h'; _ } when h = h' -> Ok Not_rederived
+    (* A person merged it by hand (its head in the base): (a) keeps what it
+       pushed, said; (b) reads the volume, nothing over the base. *)
+    | At_forge { head; _ }, Nothing_to_push _ when Id.Map.find_opt id b.merged = Some head -> Ok Not_rederived
+    | _ when Id.Set.mem id a.held || Id.Set.mem id b.held -> Ok Held
+    | _ -> Error (Printf.sprintf "%s: %s in (a), %s in (b)" (Id.to_string id) (name wa) (name wb))
+
+let settled x =
+  match
+    CW.fair_suffix x ~rounds:5;
+    CW.p1 x
+  with
+  | () -> Ok ()
+  | exception Broken m -> Error m
+
+let c1_case ((shape, pins), actions) =
+  if shape = [] then None
+  else
+  match CW.make ~pins shape with
+  | exception _ -> None
+  | w -> (
+      match CW.run w actions with
+      | exception Broken _ -> None
+      | () -> (
+          let prefix = w.pushes and gone = w.gone and forge_then = w.forge in
+          let a = CW.copy w and b = CW.copy w in
+          match settled a with
+          | Error _ -> None
+          | Ok () -> (
+              CW.wipe b;
+              match settled b with
+              | Error m -> Some (Error ("(b) broke: " ^ m))
+              | Ok () -> (
+                  let since = List.filteri (fun i _ -> i < List.length b.pushes - List.length prefix) b.pushes in
+                  (* A head a person took off the forge, pushed back after the
+                     switch: its F-3/F-4 mark is not re-derived (question
+                     5eb22795 on g028244k, open): counted, not failed. Any
+                     other head pushed before, pushed again: fails. *)
+                  let repushed = List.filter (fun p -> List.mem p gone) since in
+                  (* A head the forge still had at the switch, pushed again:
+                     changes nothing there (a task judged in the order the
+                     scope allows, then exported again); counted. *)
+                  let at_forge_then (id, h) =
+                    match Id.Map.find_opt id forge_then with Some (c :: _) -> Hosted.head_to_string h = Hosted.head_to_string (head_of c) | _ -> false
+                  in
+                  let noop = List.filter (fun p -> List.mem p prefix && (not (List.mem p gone)) && at_forge_then p) since in
+                  match List.find_opt (fun p -> List.mem p prefix && (not (List.mem p gone)) && not (at_forge_then p)) since with
+                  | Some (id, h) -> Some (Error (Printf.sprintf "(b) pushed %s at %s again" (Id.to_string id) (Hosted.head_to_string h)))
+                  | None ->
+                      (* The tasks with export work (done, in review): what
+                         C1 is about; an open task's value is its own
+                         session's business (A1). *)
+                      let judged = Array.to_list w.tasks |> List.filter (fun id -> N.has_export_work (CW.view b id)) in
+                      Some
+                        (List.fold_left
+                           (fun acc id -> match (acc, classify a b id) with Error e, _ | _, Error e -> Error e | Ok l, Ok c -> Ok (c :: l))
+                           (Ok (List.map (fun _ -> Repushed) repushed @ List.map (fun _ -> Noop_push) noop)) judged)))))
+
+let test_c1_c2 () =
+  (match search ~count:(Option.value deep ~default:300) case (fun c -> match c1_case c with Some (Error _) -> true | _ -> false) with
+  | Some (seed, c) ->
+      Alcotest.failf "C1/C2, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed
+        (match c1_case c with Some (Error e) -> e | _ -> "") (show_case c)
+  | None -> ());
+  let n = 300 in
+  let count = Hashtbl.create 4 in
+  for i = 1 to n do
+    match case size (Seed.from (Int64.of_int (base + i))) with
+    | Some t -> (
+        let c = Tree.value t in
+        match c1_case c with
+        | None -> ()
+        | Some (Error e) -> Alcotest.failf "C1/C2, seed %d: %s\n  %s" (base + i) e (show_case c)
+        | Some (Ok classes) -> List.iter (fun k -> Hashtbl.replace count k (1 + Option.value (Hashtbl.find_opt count k) ~default:0)) classes)
+    | None -> ()
+  done;
+  let get k = Option.value (Hashtbl.find_opt count k) ~default:0 in
+  let total = get Equal + get No_evidence + get Not_rederived + get Held in
+  Printf.printf "C1/C2 over %d runs, %d tasks: equal %d, unknown with no evidence %d, not re-derived %d, held %d; heads a person removed, pushed back %d; heads at the forge pushed again %d\n%!" n total (get Equal) (get No_evidence) (get Not_rederived) (get Held) (get Repushed) (get Noop_push);
+  if get Noop_push * 20 > total then Alcotest.failf "heads at the forge pushed again over a twentieth (%d of %d)" (get Noop_push) total;
+  if get Equal * 2 < total then Alcotest.failf "C1: under half the tasks equal (%d of %d)" (get Equal) total;
+  if get No_evidence = 0 then Alcotest.fail "C2: no task left Unknown with no evidence";
+  if get Not_rederived * 10 > total then Alcotest.failf "not re-derived over a tenth (%d of %d)" (get Not_rederived) total;
+  if get Held * 10 > total then Alcotest.failf "held over a tenth (%d of %d)" (get Held) total
+
 (* ---------- Wrong variants: each must fail (R9) ---------- *)
 
 module Sh4_dropped : Under_test = struct
@@ -330,7 +449,8 @@ let () =
     [
       ( "properties",
         [ Alcotest.test_case "S1, P1 over generated runs" `Quick test_properties;
-          Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts ] );
+          Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts;
+          Alcotest.test_case "C1, C2: the switch at the end" `Quick test_c1_c2 ] );
       ( "wrong variants fail",
         [ Alcotest.test_case "SH-4 dropped" `Quick (must_fail "SH-4 dropped" (module Sh4_dropped));
           Alcotest.test_case "Compared while a turn runs" `Quick (must_fail "compared during a turn" (module Compared_during_turn));
