@@ -25,7 +25,7 @@ type agent_state = {
           restart of the host keeps it *)
 }
 
-type t = { file : string option; tbl : (Id.t, agent_state) Hashtbl.t; log : string -> unit }
+type t = { file : string option; tbl : (Id.t, agent_state) Hashtbl.t; log : string -> unit; read : bool }
 
 (* The saved permission. An earlier form (the request id alone, saved
    before the question was posted; or without whom it was asked) is none:
@@ -47,6 +47,7 @@ let permission v =
 
 let load file =
   let tbl = Hashtbl.create 8 in
+  let read = ref false in
   (match Yojson.Safe.from_file file with
   | `Assoc tasks ->
       List.iter
@@ -64,12 +65,17 @@ let load file =
               in
               Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = permission v; tools_name = str "tools_name" }
           | _ -> ())
-        tasks
+        tasks;
+      read := true
   | _ -> ()
   | exception (Sys_error _ | Yojson.Json_error _) -> ());
-  tbl
+  (tbl, !read)
 
-let create ~file ~log = { file; tbl = (match file with Some f -> load f | None -> Hashtbl.create 8); log }
+let create ~file ~log =
+  let tbl, read = match file with Some f -> load f | None -> (Hashtbl.create 8, true) in
+  { file; tbl; log; read }
+
+let read t = t.read
 
 let save t =
   match t.file with

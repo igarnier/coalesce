@@ -177,7 +177,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(shadow = false) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* One host per principal (SPEC §9.2, "Leases and presence"): its lease,
      taken before anything else, renewed every third of its lifetime, and
@@ -510,6 +510,24 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             | None -> None)
       in
       (has_code := fun () -> Option.is_some (get_code ()));
+      (* Step 3.0's shadow (g028244k's model §6): the typed value written
+         beside today's fields, which decide everything. A test's argument
+         only until step 3.0's commit 7, which adds its config key. *)
+      if shadow then begin
+        let sh =
+          Shadow.create ~file:(Some (Filename.concat (Filename.dirname sb.state_file) "shadow-unknown-turns")) ~state_read:(Host_state.read state)
+            ~log
+        in
+        Eio.Fiber.fork_daemon ~sw (fun () ->
+            let rec loop () =
+              let code = get_code () in
+              Option.iter (fun c -> ignore (Code.fetch c)) code;
+              Shadow.pass sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~busy:may_be_in_turn;
+              Eio.Time.sleep clock profile_interval;
+              loop ()
+            in
+            loop ())
+      end;
       (* A done task's work out: export coalesce/<task> from the sandbox,
          check it, fetch it into the mirror and push it; then link it from
          the task and say so. The task's field [export] records it (the

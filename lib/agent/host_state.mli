@@ -30,6 +30,11 @@ type t
 (** Loaded from [file] if any (a missing or unreadable file: empty). *)
 val create : file:string option -> log:(string -> unit) -> t
 
+(** Whether its file was read at {!create} (or there is none to read): a
+    missing or unreadable one is [false], its turns not known (A9's second
+    case in g028244k's model). *)
+val read : t -> bool
+
 val find : t -> Id.t -> agent_state option
 
 (** Change a task's state ([None]: none), saved at once. Without a file,
