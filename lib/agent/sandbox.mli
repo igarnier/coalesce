@@ -74,7 +74,14 @@ val collecting : unit -> collecting
     when they change. [collecting]: for a caller that runs single passes
     and wants the memory kept across them (tests); a run otherwise keeps
     its own. *)
+(** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
+    the host's reads. *)
+type gate = {
+  collect : root:Id.t -> today:(unit -> bool) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+}
+
 val run :
+  ?gate:gate ->
   ?collect:collect_mode ->
   ?collect_hold:float ->
   ?collecting:collecting ->

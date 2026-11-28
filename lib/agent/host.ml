@@ -453,12 +453,24 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       (* Whether the project has code to push: known once the mirror is set
          up (below). *)
       let has_code = ref (fun () -> false) in
+      (* The shadow's gate on a destroy, set once the shadow is made below. *)
+      let shadow_collect = ref None in
+      let gate =
+        if shadow then
+          Some
+            {
+              Sandbox.collect =
+                (fun ~root ~today ~destroy ->
+                  match !shadow_collect with Some f -> f ~root ~today ~destroy | None -> `Kept "the shadow is not started yet");
+            }
+        else None
+      in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           (* By workstream root: a session of the workstream in a turn, or open. *)
           let on_root r f = Sessions.exists sessions (fun s -> s.link.root = Some r && f s) in
           (* It keeps itself going (each pass guarded); called once, as
              it forks its event streams. *)
-          Sandbox.run ~collect:(if sb.spec.collect_volumes then `On else `Report)
+          Sandbox.run ?gate ~collect:(if sb.spec.collect_volumes then `On else `Report)
             ~recreates:(Recreate_log.create ~file:(Some (Recreate_log.file_for ~state_file:sb.state_file)) ~log)
             ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
@@ -519,6 +531,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
           Shadow.create ~file:(Some (Filename.concat (Filename.dirname sb.state_file) "shadow-unknown-turns")) ~state_read:(Host_state.read state)
             ~log
         in
+        (shadow_collect :=
+           Some
+             (fun ~root ~today ~destroy ->
+               let code = get_code () in
+               let fetch () = match code with Some c -> Code.fetch c | None -> Error "no mirror" in
+               Shadow.collect sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~root ~today ~destroy));
         Eio.Fiber.fork_daemon ~sw (fun () ->
             let rec loop () =
               let code = get_code () in

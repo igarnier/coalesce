@@ -5033,6 +5033,154 @@ let test_shadow_turn () =
   Alcotest.(check int) "said once" 1 (List.length (List.filter (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task a)))));
   Eio.Promise.resolve stopper ()
 
+(* Step 3.0's commit 5a: the collection's protocol around a destroy
+   (model 2.3), both records needed; a stop after each step; the re-read. *)
+let test_shadow_collect () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let module Code = Coalesce_agent.Code in
+  let module Sh = Coalesce_agent.Shadow in
+  let code = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  let lines = ref [] in
+  let log l = lines := l :: !lines in
+  let shadow = Sh.create ~file:None ~state_read:true ~log in
+  let stop = ref 0 and fetch_fails = ref false in
+  let fetch () = if !fetch_fails then Error "the forge is away" else Code.fetch code in
+  let gate = { S.collect = (fun ~root ~today ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch ~root ~today ~destroy) } in
+  let collecting = S.collecting () in
+  let pass () = S.run ~gate ~collect:`On ~collect_hold:0.2 ~collecting ~log ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let shadow_pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let host = C.As_host.of_client bob_c in
+  let key x = "demo/" ^ Id.to_string x in
+  let id_of x = "abscind-" ^ String.map (function '/' -> '-' | c -> c) (key x) in
+  let destroyed x = List.mem ("DELETE " ^ id_of x) fake.calls in
+  let kept x = List.mem_assoc (key x) fake.kept in
+  let mark x = (ok (C.task bob_c "demo" x)).task.hosted.slot in
+  let clean_at n x = match mark x with Some s -> s.turn = n && s.compared = Some n && not (Hosted.collecting s) | None -> false in
+  let collecting_mark x = match mark x with Some s -> Hosted.collecting s | None -> false in
+  (* A done task, its work at the forge (today's field and the typed
+     value), its sandbox gone and its volume kept, its mark clean at 0. *)
+  let exported title =
+    let a = create admin ~owner:bob title in
+    pass ();
+    let branch = "coalesce/" ^ Id.to_string a in
+    sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m %s && git -C %s push -q origin %s" git_c branch git_c (q title) (q work) branch);
+    let head = out (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
+    ignore (ok (C.claim bob_c "demo" a ~steal:false));
+    ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+    ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = [ (Task.Host.export, head) ] }));
+    let h = Result.get_ok (Hosted.head_of_string head) in
+    ignore
+      (ok
+         (C.As_host.update_hosted host "demo" a
+            [ Set_work { expected = Unknown; next = At_forge { head = h; round = None } }; Occupants { turn = 0; occupants = Id.Set.singleton a }; Compared { turn = 0 } ]));
+    pass ();
+    Alcotest.(check bool) (title ^ ": its volume kept") true (kept a && not (List.mem_assoc (key a) fake.sandboxes));
+    a
+  in
+  (* Ripe: the hold started at one pass, served by the next. *)
+  let ripen () = pass (); Eio.Time.sleep (clock ()) 0.3 in
+  (* The protocol whole: destroyed, the mark clean at 1, no occupants. *)
+  let a = exported "whole" in
+  ripen ();
+  pass ();
+  Alcotest.(check bool) "destroyed" true (destroyed a && not (kept a));
+  Alcotest.(check bool) "clean at 1" true (clean_at 1 a);
+  Alcotest.(check bool) "no occupants" true (match mark a with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.is_empty tasks | _ -> false);
+  (* A stop after steps 1 and 2: the next collector pass finishes it,
+     with no hold. *)
+  List.iter
+    (fun k ->
+      let b = exported (Printf.sprintf "stop-%d" k) in
+      stop := k;
+      ripen ();
+      pass ();
+      Alcotest.(check bool) (Printf.sprintf "stopped after %d: collecting, kept" k) true (collecting_mark b && kept b);
+      stop := 0;
+      pass ();
+      Alcotest.(check bool) (Printf.sprintf "stopped after %d: finished at the next pass" k) true (destroyed b && clean_at 1 b))
+    [ 1; 2 ];
+  (* After step 3: the volume gone, the mark collecting; the shadow pass
+     writes Collected (SH-0b). *)
+  let c = exported "stop-3" in
+  stop := 3;
+  ripen ();
+  pass ();
+  stop := 0;
+  Alcotest.(check bool) "stopped after 3: destroyed, collecting" true (destroyed c && collecting_mark c);
+  shadow_pass ();
+  Alcotest.(check bool) "SH-0b: Collected by the pass" true (clean_at 1 c);
+  (* The re-read: a member reopened after Collecting: given up, kept. *)
+  let d = exported "reopened" in
+  stop := 1;
+  ripen ();
+  pass ();
+  stop := 0;
+  ignore (ok (C.reopen admin "demo" d ~reason:"one more coat"));
+  pass ();
+  Alcotest.(check bool) "reopened: given up, kept" true (clean_at 0 d && kept d && not (destroyed d));
+  (* The fetch failing at the re-read: left collecting, finished after. *)
+  let e = exported "fetch" in
+  stop := 1;
+  ripen ();
+  pass ();
+  stop := 0;
+  fetch_fails := true;
+  pass ();
+  Alcotest.(check bool) "the fetch failing: still collecting, kept" true (collecting_mark e && kept e);
+  fetch_fails := false;
+  pass ();
+  Alcotest.(check bool) "then finished" true (destroyed e && clean_at 1 e);
+  (* A sandbox on the volume while collecting: given up. *)
+  let f = exported "in use" in
+  stop := 1;
+  ripen ();
+  pass ();
+  stop := 0;
+  let spec, _ = (`Assoc [], ()) in
+  fake.sandboxes <- (key f, (spec, [ ("id", `String (id_of f)); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
+  pass ();
+  Alcotest.(check bool) "in use: given up" true (clean_at 0 f && not (destroyed f));
+  fake.sandboxes <- List.filter (fun (k, _) -> k <> key f) fake.sandboxes;
+  (* Typed holds, today allows: the mark dirty (a turn since), nothing
+     destroyed (both records). *)
+  let g = exported "dirty" in
+  ignore (ok (C.As_host.update_hosted host "demo" g [ Turn { expected = Some 0 } ]));
+  ripen ();
+  pass ();
+  Alcotest.(check bool) "dirty: not collected" true (kept g && not (destroyed g) && not (collecting_mark g));
+  Alcotest.(check bool) "  said why" true (List.exists (fun l -> contains l "held by the typed rules") !lines);
+  (* Every reason a volume is destroyed for, by a match with no wildcard:
+     a fourth one fails to compile here, and this table says where each
+     goes (the protocol, or none: a visit has no mark, a deleted root's
+     mark went with it, a reset is S1's exception). *)
+  let where : Coalesce_agent.Control_plane.reason -> string = function
+    | Exported _ -> "the protocol"
+    | Visit_over -> "no mark"
+    | Task_gone _ -> "today's verdict alone"
+    | Reset_by _ -> "reset"
+  in
+  ignore where
+
 (* R1 of 3bf59b4's review: the local runtime's sessions (A2: no sandbox,
    no volume, no mark; their link has no root) write nothing typed under
    shadow, and their prompts go. *)
@@ -8553,6 +8701,7 @@ let () =
           Alcotest.test_case "the shadow: a moved root's Turn" `Quick test_shadow_moved_root;
           Alcotest.test_case "the shadow: a review writes nothing typed" `Quick test_shadow_review;
           Alcotest.test_case "the shadow: the local runtime writes nothing typed" `Quick test_shadow_local;
+          Alcotest.test_case "the shadow: the collection's protocol" `Quick test_shadow_collect;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;

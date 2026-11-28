@@ -77,6 +77,12 @@ let spec ?server config ~me task : Yojson.Safe.t =
 (* What the reconciler does with kept volumes (xjqryv5a). *)
 type collect_mode = [ `Off | `Report | `On ]
 
+(* Step 3.0's shadow's gate on a destroy (Shadow.collect, closed over the
+   host's reads). *)
+type gate = {
+  collect : root:Id.t -> today:(unit -> bool) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+}
+
 type t = {
   mutable config : config;
   server : string option;
@@ -121,6 +127,9 @@ type t = {
           without one (the CLI's) does not recreate for problems: each run
           would forget the last one's recreates *)
   log : string -> unit;
+  gate : gate option;
+      (** step 3.0's shadow: the collection's protocol around a destroy
+          (model 2.3), both records needed *)
 }
 
 (* The task fields, by name (for log lines): Host_fields's. *)
@@ -742,25 +751,49 @@ let judge_of t =
     j_busy = t.busy;
   }
 
+(* The root's mark, collecting at its turn (step 3.0's shadow). *)
+let collecting_mark idx (r : record) =
+  match task_of r with
+  | None -> None
+  | Some root -> (
+      match Id.Map.find_opt root (Workstreams.views idx) with
+      | Some v -> ( match v.task.hosted.slot with Some s when Hosted.collecting s -> Some (root, s.turn) | _ -> None)
+      | None -> None)
+
 let collect ~mode t idx ~acted =
   if mode = `Off then ()
   else
     match volumes t.control ~labels:(labels ~project:t.config.project ~me:t.me ()) with
     | Error e -> t.log ("volumes: " ^ e)
     | Ok vs -> (
+        (* A collecting mark no one will finish (today's verdict keeps its
+           volume, or a sandbox is on it): given up, so that its prompts
+           are not held (the finish is the collector's alone). *)
+        let give_up (r : record) why =
+          match (t.gate, mode, collecting_mark idx r) with
+          | Some _, `On, Some (root, turn) -> (
+              match Shadow.give_up_collection ~client:t.client ~project:t.config.project ~root ~turn with
+              | Ok () -> t.log (Printf.sprintf "%s: the collection given up: %s" (Id.to_string root) why)
+              | Error e -> t.log (Printf.sprintf "%s: the collection's give-up refused: %s" (Id.to_string root) e))
+          | _ -> ()
+        in
         let candidates =
           List.fold_left
             (fun acc (v : volume) ->
               match acc with
               | Error () -> acc
               | Ok l -> (
-                  if v.in_use then acc
+                  if v.in_use then (
+                    give_up (record_of_volume v) "its volume is in use";
+                    acc)
                   else
                     match Owned.classify ~server:t.server ~own_key:(fun _ -> false) (record_of_volume v) with
                     | `Ours o -> (
                         match verdict (judge_of t) idx ~acted (Owned.record o) with
                         | Error () -> Error ()
-                        | Ok (Keep _) -> acc
+                        | Ok (Keep why) ->
+                            give_up (Owned.record o) ("today's verdict keeps it: " ^ why);
+                            acc
                         | Ok (Collect reason) -> Ok ((v.vid, o, reason) :: l))
                     | `Adoptable _ | `Not_ours _ -> acc))
             (Ok []) vs
@@ -779,7 +812,12 @@ let collect ~mode t idx ~acted =
             let ripe =
               List.filter
                 (fun c ->
-                  match Hashtbl.find_opt t.collecting (key c) with
+                  (* A collecting mark (a stop's) served its hold before
+                   [Collecting] was written. *)
+                let _, o, _ = c in
+                if t.gate <> None && collecting_mark idx (Owned.record o) <> None then true
+                else
+                match Hashtbl.find_opt t.collecting (key c) with
                   | Some since -> now -. since >= t.collect_hold
                   | None ->
                       Hashtbl.replace t.collecting (key c) now;
@@ -792,9 +830,33 @@ let collect ~mode t idx ~acted =
                 else if mode = `Report then
                   t.log (Printf.sprintf "would destroy %s's volumes (collection reports only): %s" id (reason_to_string reason))
                 else
+                  match (t.gate, reason, task_of (Owned.record o)) with
+                  | Some g, Exported _, Some root -> (
+                      (* Today's verdict again, on a fresh read, for the
+                         re-read (both records). *)
+                      let today () =
+                        match C.tasks t.client t.config.project C.no_filter with
+                        | Error _ -> false
+                        | Ok l -> (
+                            let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
+                            let idx' = Workstreams.index ~pin:Workstreams.Workspace_field ~me:t.me views in
+                            match verdict (judge_of t) idx' ~acted:Id.Set.empty (Owned.record o) with
+                            | Ok (Collect _) -> true
+                            | Ok (Keep _) | Error () -> false)
+                      in
+                      match g.collect ~root ~today ~destroy:(fun () -> destroy t.control ~log:t.log reason o) with
+                      | `Destroyed -> Hashtbl.remove t.collecting (key c)
+                      | `Kept why -> t.log (Printf.sprintf "%s: kept: %s" id why)
+                      | `Unfinished why -> t.log (Printf.sprintf "%s: the collection unfinished: %s" id why))
+                  | Some _, _, _ -> (
+                      t.log (Printf.sprintf "%s: no mark: today's verdict alone (%s)" id (reason_to_string reason));
+                      match destroy t.control ~log:t.log reason o with
+                      | Ok () -> Hashtbl.remove t.collecting (key c)
+                      | Error e -> t.log (Printf.sprintf "%s: %s" id e))
+                  | None, _, _ -> (
                   match destroy t.control ~log:t.log reason o with
                   | Ok () -> Hashtbl.remove t.collecting (key c)
-                  | Error e -> t.log (Printf.sprintf "%s: %s" id e))
+                  | Error e -> t.log (Printf.sprintf "%s: %s" id e)))
               ripe)
 
 (** One pass: read both states, compare, act. With [dry_run], only says
@@ -1176,7 +1238,7 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1198,7 +1260,7 @@ let run ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = 
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

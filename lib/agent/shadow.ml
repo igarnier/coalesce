@@ -47,35 +47,22 @@ let merged_of (v : Task_view.t) =
   | Some Merged -> Option.bind (Host_fields.Export.head v) (fun h -> Result.to_option (Hosted.head_of_string h))
   | Some (Closed | Wrong_branch | Moved _ | Conflict _) | None -> None
 
-let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
-  let* l = api "tasks" (C.tasks client project C.no_filter) in
-  let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
-  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
-  let* volumes = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
-  (* A9's second case: at the first pass after a start without the state
-     file, every sandbox running is not compared until seen stopped. *)
-  if t.mark_first then begin
-    t.mark_first <- false;
-    let running = List.filter_map (fun r -> if State.is_running r.state then r.key else None) records in
-    t.unknown <- List.sort_uniq compare (running @ t.unknown);
-    if running <> [] then t.log (Printf.sprintf "shadow: state file not read at start: %d sandboxes not compared until stopped once" (List.length running));
-    save t
-  end;
-  (* Lifted only when its processes are known gone: exited (abscind's
-     stop, or died: agentd starts afresh after) or no sandbox. A pause
-     freezes the processes and a resume thaws them, the turn going on
-     (abscind's README, suspend): not lifted. *)
-  let stopped k =
-    match List.find_opt (fun r -> r.key = Some k) records with
-    | None -> true
-    | Some r -> (
-        match r.state with
-        | State.Exited | State.Gone -> true
-        | State.Running | State.Paused | State.Creating | State.Deleting | State.Unknown _ -> false)
-  in
-  let before = t.unknown in
-  t.unknown <- List.filter (fun k -> not (stopped k)) t.unknown;
-  if t.unknown <> before then save t;
+(* What a pass, or the collector's gate, reads of the slots: from the
+   views, the listing and its volumes, and the mirror's fetch (once, lazily,
+   only if a forge branch is read). *)
+type world = {
+  views : Task_view.t Id.Map.t;
+  records : record list;
+  volumes : volume list;
+  roots : Id.t list;  (** the slots in this host's scope *)
+  record_of : Id.t -> record option;
+  has_volume : Id.t -> bool;
+  by_rule : Id.t -> Task_view.t Id.Map.t;
+  observe : unswept:Id.Set.t -> status:N.status N.seen -> Id.t -> N.slot_observed option;
+  unswept : Id.Set.t;
+}
+
+let world ~views ~records ~volumes ~me ~code ~fetch =
   (* Today's rule, per owner (the scope and the members by it). *)
   let index = Hashtbl.create 4 in
   let root_of (v : Task_view.t) =
@@ -150,6 +137,46 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
         Some (N.slot_of ~unswept ~root ~by_rule:(by_rule r) ~views ~sandbox:(sandbox_obs r) ~status ~forge ())
   in
   let unswept = N.unswept (List.filter_map (observe ~unswept:Id.Set.empty ~status:N.Not_asked) roots) in
+  { views; records; volumes; roots; record_of; has_volume; by_rule; observe; unswept }
+
+let read_world ~client ~control ~project ~me ~code ~fetch =
+  let* l = api "tasks" (C.tasks client project C.no_filter) in
+  let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
+  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
+  let* volumes = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
+  Ok (world ~views ~records ~volumes ~me ~code ~fetch)
+
+let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  let* l = api "tasks" (C.tasks client project C.no_filter) in
+  let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
+  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
+  let* volumes = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
+  (* A9's second case: at the first pass after a start without the state
+     file, every sandbox running is not compared until seen stopped. *)
+  if t.mark_first then begin
+    t.mark_first <- false;
+    let running = List.filter_map (fun r -> if State.is_running r.state then r.key else None) records in
+    t.unknown <- List.sort_uniq compare (running @ t.unknown);
+    if running <> [] then t.log (Printf.sprintf "shadow: state file not read at start: %d sandboxes not compared until stopped once" (List.length running));
+    save t
+  end;
+  (* Lifted only when its processes are known gone: exited (abscind's
+     stop, or died: agentd starts afresh after) or no sandbox. A pause
+     freezes the processes and a resume thaws them, the turn going on
+     (abscind's README, suspend): not lifted. *)
+  let stopped k =
+    match List.find_opt (fun r -> r.key = Some k) records with
+    | None -> true
+    | Some r -> (
+        match r.state with
+        | State.Exited | State.Gone -> true
+        | State.Running | State.Paused | State.Creating | State.Deleting | State.Unknown _ -> false)
+  in
+  let before = t.unknown in
+  t.unknown <- List.filter (fun k -> not (stopped k)) t.unknown;
+  if t.unknown <> before then save t;
+  let w = world ~views ~records ~volumes ~me ~code ~fetch in
+  let { roots; record_of; by_rule; observe; unswept; _ } = w in
   (* (b), the pin from the occupants: computed and logged where it differs
      from today's, never written until the session start moves (3.5). *)
   List.iter
@@ -195,6 +222,14 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
           (match status with
           | N.Seen { turn_running = true; _ } -> once t (Printf.sprintf "%s: a turn running: not compared" (Id.to_string r))
           | _ -> ());
+          (* SH-0b: a collecting mark with neither volume nor sandbox, the
+             destroy done and its record not (a stop between them): the
+             one write of the collection the pass makes (the rest is the
+             collector's). *)
+          (match N.collecting_at so with
+          | Some n when List.mem (N.Record (Hosted.Collected { turn = n })) (N.slot_needs so) ->
+              if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
+          | _ -> ());
           if N.dirty so && (match status with N.Seen _ -> true | _ -> false) then begin
             let c = N.comparison ~me so in
             (* The world's order (c62bbe1b point 3): the occupants first;
@@ -221,3 +256,72 @@ let pass ?after_status t ~client ~control ~project ~me ~code ~fetch ~busy ~earli
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception e -> t.log ("shadow: pass failed: " ^ Printexc.to_string e)
+
+(* ---------- The collection's protocol (model 2.3; 80f2dfbq, commit 5a) ---------- *)
+
+type collected = [ `Destroyed | `Kept of string | `Unfinished of string ]
+
+let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root ~today ~destroy : collected =
+  let write us =
+    match C.As_host.update_hosted (C.As_host.of_client client) project root us with
+    | Ok _ -> Ok ()
+    | Error e -> Error (Format.asprintf "%s refused: %a" (String.concat "," (List.map Hosted.update_name us)) C.pp_error e)
+  in
+  let log m = t.log (Printf.sprintf "%s: the collection: %s" (Id.to_string root) m) in
+  let observed w = w.observe ~unswept:w.unswept ~status:N.Not_asked root in
+  let give_up n why =
+    (match write [ Hosted.Not_collected { turn = n } ] with Ok () -> () | Error e -> log e);
+    log ("given up: " ^ why);
+    `Kept why
+  in
+  (* Steps 2 to 4, on a collecting mark at [n]. *)
+  let finish n : collected =
+    match read_world ~client ~control ~project ~me ~code ~fetch with
+    | Error e -> `Unfinished ("the re-read: " ^ e)
+    | Ok w -> (
+        let sandbox_there = match w.record_of root with Some r -> r.state <> State.Gone | None -> false in
+        if sandbox_there then give_up n "a sandbox was made on its volume"
+        else
+          match observed w with
+          | None -> `Unfinished "the root is not in the views"
+          | Some so ->
+              let needs = N.slot_needs so in
+              if List.mem (N.Record (Hosted.Collected { turn = n })) needs then (
+                (* SH-0b: the destroy done, its record not. *)
+                (match write [ Hosted.Collected { turn = n } ] with Ok () -> () | Error e -> log e);
+                `Destroyed)
+              else if List.mem (N.Record (Hosted.Not_collected { turn = n })) needs then give_up n "a member is unsettled"
+              else if List.exists N.is_hold needs || not (N.collectable so) then `Unfinished "an input is not known: read again at the next pass"
+              else if not (today ()) then give_up n "today's verdict keeps it"
+              else if stop_after = 2 then `Unfinished "stopped (a test's)"
+              else (
+                log "destroying its volumes (with its sandbox, if one was made since the re-read)";
+                match destroy () with
+                | Error e -> `Unfinished ("the destroy: " ^ e)
+                | Ok () -> (
+                    if stop_after = 3 then `Unfinished "stopped (a test's)"
+                    else
+                      match write [ Hosted.Collected { turn = n } ] with
+                      | Ok () -> `Destroyed
+                      | Error e ->
+                          log (e ^ " (the pass's SH-0b writes it)");
+                          `Destroyed)))
+  in
+  match read_world ~client ~control ~project ~me ~code ~fetch with
+  | Error e -> `Kept e
+  | Ok w -> (
+      match Option.bind (Id.Map.find_opt root w.views) (fun (v : Task_view.t) -> v.task.hosted.slot) with
+      | None -> `Kept "no mark: the typed rules know nothing of it (both records needed)"
+      | Some sl when Hosted.collecting sl -> finish sl.turn
+      | Some sl -> (
+          match observed w with
+          | Some so when N.collectable so -> (
+              match write [ Hosted.Collecting { turn = sl.turn } ] with
+              | Error e -> `Kept e
+              | Ok () -> if stop_after = 1 then `Unfinished "stopped (a test's)" else finish sl.turn)
+          | _ -> `Kept "held by the typed rules"))
+
+let give_up_collection ~client ~project ~root ~turn =
+  match C.As_host.update_hosted (C.As_host.of_client client) project root [ Hosted.Not_collected { turn } ] with
+  | Ok _ -> Ok ()
+  | Error e -> Error (Format.asprintf "%a" C.pp_error e)
