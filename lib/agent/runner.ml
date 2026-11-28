@@ -28,12 +28,16 @@ type ctx = {
 
 type t = {
   ctx : ctx;
+  held_said : (Id.t, unit) Hashtbl.t;
+      (** the tasks this run said "start held" on: said once a run, whatever
+          becomes of its told mark (S5) *)
+  pin_logged : (Id.t, unit) Hashtbl.t;  (** a typed pin other than today's root, logged once *)
   stale : (string, Id.t * unit Eio.Promise.t * unit Eio.Promise.u) Hashtbl.t;
       (** turns an earlier run of the host started and did not see end, by
           prompt id: resolved when their response comes (as stale) *)
 }
 
-let create ctx = { ctx; stale = Hashtbl.create 4 }
+let create ctx = { ctx; stale = Hashtbl.create 4; held_said = Hashtbl.create 4; pin_logged = Hashtbl.create 4 }
 
 let hold t id = Delivery.hold t.ctx.delivery id
 let ack t ids = Delivery.ack t.ctx.delivery ids
@@ -161,6 +165,8 @@ let collecting_kind = Result.get_ok (Hosted.kind_of_string "collecting")
 
 let turn_gate t s =
   match (s.kind, s.link.root) with
+  (* A visit's (A6), and the local runtime's one link, with no root (A2:
+     no sandbox, no volume, no mark): neither written. *)
   | (Review | Answer), _ | Own, None -> true
   | Own, Some root -> (
       let base = t.ctx.base in
@@ -177,7 +183,12 @@ let turn_gate t s =
         | Ok v -> (
             match v.task.hosted.pin with
             | Some p when Id.equal p root -> true
-            | Some p -> log (Printf.sprintf "its typed pin %s, not today's root %s: the turn on today's" (Id.to_string p) (Id.to_string root)); true
+            | Some p ->
+                if not (Hashtbl.mem t.pin_logged s.task) then begin
+                  Hashtbl.replace t.pin_logged s.task ();
+                  log (Printf.sprintf "its typed pin %s, not today's root %s: the turn on today's" (Id.to_string p) (Id.to_string root))
+                end;
+                true
             | None -> (
                 match write s.task [ Set_pin (Some root) ] with
                 | Ok _ -> true
@@ -202,30 +213,44 @@ let turn_gate t s =
         let own () = Result.to_option (C.task base.client base.project s.task) in
         match turn 1 with
         | `Go ->
-            (* The held start taken back, so that it is said again. *)
+            (* The held start taken back, so that it is said again; a
+               failure logged, tried again at the next prompt. *)
+            Hashtbl.remove t.held_said s.task;
             (match own () with
-            | Some v when said_collecting v -> ignore (write s.task [ Remove_told (Start_held collecting_kind) ])
+            | Some v when said_collecting v -> (
+                match write s.task [ Remove_told (Start_held collecting_kind) ] with
+                | Ok _ -> ()
+                | Error e -> log (Format.asprintf "the held start's mark not taken back: %a" C.pp_error e))
             | _ -> ());
             true
         | `Held -> false
         | `Collecting ->
+            (* Said once: by its told mark across runs, and by this run's
+               own record whatever becomes of the mark's write. *)
             (match own () with
-            | Some v when not (said_collecting v) ->
-                (match
-                   C.As_host.post host base.project (Entry.Task s.task) Entry.Note
-                     "**Start held**: the sandbox's volume is being collected; the prompt goes once that is finished or given up."
-                 with
-                | Ok _ -> ignore (write s.task [ Add_told (Start_held collecting_kind) ])
+            | Some v when (not (said_collecting v)) && not (Hashtbl.mem t.held_said s.task) -> (
+                match
+                  C.As_host.post host base.project (Entry.Task s.task) Entry.Note
+                    "**Start held**: the sandbox's volume is being collected; the prompt goes once that is finished or given up."
+                with
+                | Ok _ -> (
+                    Hashtbl.replace t.held_said s.task ();
+                    match write s.task [ Add_told (Start_held collecting_kind) ] with
+                    | Ok _ -> ()
+                    | Error e -> log (Format.asprintf "the held start's mark: %a" C.pp_error e))
                 | Error e -> log (Format.asprintf "the held start's note: %a" C.pp_error e))
             | _ -> ());
             false)
 
-(* Held items back on the session's queue, after a while: delivered again
-   at its next try. *)
+(* Held items back on the session's queue, after a while, in front of
+   whatever arrived meanwhile (the session's order kept): the queue drained
+   and refilled with no yield between. *)
 let requeue t s items =
   Eio.Fiber.fork ~sw:t.ctx.sw (fun () ->
       Eio.Time.sleep t.ctx.clock 5.;
-      List.iter (Eio.Stream.add s.queue) items)
+      let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
+      let meanwhile = drain [] in
+      List.iter (Eio.Stream.add s.queue) (items @ meanwhile))
 
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)

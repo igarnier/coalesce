@@ -5027,6 +5027,21 @@ let test_shadow_turn () =
   Alcotest.(check int) "said once" 1 (List.length (List.filter (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task a)))));
   Eio.Promise.resolve stopper ()
 
+(* R1 of 3bf59b4's review: the local runtime's sessions (A2: no sandbox,
+   no volume, no mark; their link has no root) write nothing typed under
+   shadow, and their prompts go. *)
+let test_shadow_local () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, has = fake_host ~tmp () in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~shadow:true ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "the prompt goes" (fun () -> has "begin");
+  let h = (task admin a).task.hosted in
+  Alcotest.(check bool) "no pin, no mark" true (h.pin = None && h.slot = None);
+  Eio.Promise.resolve stopper ()
+
 (* Q2: a review's session (A6: no mark, no work) under shadow writes
    nothing typed: no pin, no Turn on the reviewed task. *)
 let test_shadow_review () =
@@ -8531,6 +8546,7 @@ let () =
           Alcotest.test_case "the shadow: Turn before a prompt, held while collecting" `Quick test_shadow_turn;
           Alcotest.test_case "the shadow: a moved root's Turn" `Quick test_shadow_moved_root;
           Alcotest.test_case "the shadow: a review writes nothing typed" `Quick test_shadow_review;
+          Alcotest.test_case "the shadow: the local runtime writes nothing typed" `Quick test_shadow_local;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;
