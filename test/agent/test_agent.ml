@@ -5863,6 +5863,150 @@ let test_own_tool () =
    server, the fake control plane, a real mirror; no host. Two exports of
    one workstream at once push its work once (the second finds it pushed);
    a submitted round with nothing to push is withdrawn, its agent told. *)
+(* Step 3.0's commit 6: each export outcome also in the typed value
+   (Set_work), from Unknown and from what the previous outcome left; a
+   stale view retried; no refused edge (a FINDING) in any of it; and the
+   lag a stop leaves closed by the next shadow pass. *)
+let test_exporter_typed () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module E = Coalesce_agent.Exporter in
+  let module Sh = Coalesce_agent.Shadow in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun fake control ->
+  let env = env () in
+  let labels task = CP.labels ~project:"demo" ~me:bob ~task () in
+  let sandbox task ~commits =
+    let key = "demo/" ^ Id.to_string task in
+    let id = "abscind-demo-" ^ Id.to_string task in
+    let spec = `Assoc [ ("labels", `Assoc (List.map (fun (k, v) -> (k, `String v)) (labels task))) ] in
+    fake.sandboxes <- (key, (spec, [ ("id", `String id); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
+    let dir = Filename.concat workspaces id in
+    sh (Printf.sprintf "git clone -q %s %s && git -C %s update-ref refs/remotes/upstream/main origin/main && git -C %s checkout -q -b coalesce/%s"
+          (q origin) (q dir) (q dir) (q dir) (Id.to_string task));
+    for i = 1 to commits do
+      sh (Printf.sprintf "cd %s && echo %d > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m c%d" (q dir) i i)
+    done;
+    dir
+  in
+  (* The host's own runner: a push's status lines kept apart, which the
+     repository's refusal is read from. *)
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let code =
+    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with
+    | Ok c -> c
+    | Error e -> Alcotest.failf "mirror: %s" e
+  in
+  let logged = ref [] in
+  let views () = List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)) in
+  let ws ?(views = views) () : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge = None;
+      code = (fun () -> Some code);
+      views;
+      feedback = (fun _ _ -> ());
+      log = (fun l -> logged := l :: !logged);
+    }
+  in
+  let exporter ?views ~typed () =
+    E.create ~typed ~push_retry:(0.2, 0.4, 0.5) (ws ?views ()) ~server:"http://coalesce.test" ~control
+      ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  in
+  let ex = exporter ~typed:true () in
+  let work t = (task admin t).task.hosted.work in
+  let export_field t = Task.String_map.find_opt "host.export" (task admin t).task.fields in
+  let done_ title ~commits =
+    let t = create admin title ~owner:bob in
+    ignore (ok (C.claim bob_c "demo" t ~steal:false));
+    ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+    let dir = sandbox t ~commits in
+    (t, dir)
+  in
+  let at_forge_at t =
+    match (work t, export_field t) with At_forge { head; round = None }, Some h -> Hosted.head_to_string head = h | _ -> false
+  in
+  (* Pushed, from Unknown: At_forge at the head today's field records. *)
+  let a, _ = done_ "pushed" ~commits:1 in
+  E.export_root ex a;
+  Alcotest.(check bool) "pushed: At_forge at host.export's head" true (at_forge_at a);
+  (* Nothing to export, from Unknown: Nothing_to_push at the branch's tip. *)
+  let b, _ = done_ "nothing" ~commits:0 in
+  E.export_root ex b;
+  Alcotest.(check bool) "nothing: Nothing_to_push at a tip" true (match work b with Nothing_to_push { tip = Some _ } -> export_field b = Some "none" | _ -> false);
+  (* Waiting, from Unknown; then At_forge, from Waiting. *)
+  let c, _ = done_ "waiting" ~commits:1 in
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  E.export_root ex c;
+  Alcotest.(check bool) "waiting: Waiting" true (match work c with Waiting _ -> true | _ -> false);
+  Sys.rename away origin;
+  Eio.Time.sleep (clock ()) 1.;
+  E.retry_pending ex;
+  Alcotest.(check bool) "then pushed: At_forge, from Waiting" true (at_forge_at c);
+  (* The repository's refusal, from Unknown: Refused (Repositorys). *)
+  let d, _ = done_ "rejected" ~commits:1 in
+  let hook = Filename.concat origin "hooks/pre-receive" in
+  Out_channel.with_open_bin hook (fun oc -> output_string oc "#!/bin/sh\nexit 1\n");
+  Unix.chmod hook 0o755;
+  E.export_root ex d;
+  Sys.remove hook;
+  Alcotest.(check bool) "rejected: Refused by the repository" true
+    (match work d with Refused { refusal = Repositorys _; _ } -> export_field d = Some "failed" | _ -> false);
+  (* Ours, from At_forge: the branch rewritten after its push. *)
+  let e, dir = done_ "rewritten" ~commits:1 in
+  E.export_root ex e;
+  Alcotest.(check bool) "e pushed" true (at_forge_at e);
+  sh (Printf.sprintf "cd %s && echo other > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q --amend -m rewritten" (q dir));
+  E.export_root ex e;
+  Alcotest.(check bool) "rewritten: Refused (ours), from At_forge" true (match work e with Refused { refusal = Ours _; _ } -> true | _ -> false);
+  (* A stale view: the typed work changed after the view was read; read
+     again, retried, recorded. *)
+  let f, _ = done_ "stale" ~commits:1 in
+  let snapshot = views () in
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" f [ Set_work { expected = Unknown; next = Nothing_to_push { tip = None } } ]));
+  E.export_root (exporter ~views:(fun () -> snapshot) ~typed:true ()) f;
+  Alcotest.(check bool) "stale: retried, At_forge" true (at_forge_at f);
+  (* With the setting off: today's field, no typed write. *)
+  let g, _ = done_ "off" ~commits:1 in
+  E.export_root (exporter ~typed:false ()) g;
+  Alcotest.(check bool) "off: today's field, the typed work Unknown" true (export_field g <> None && work g = Unknown);
+  (* The lag a stop leaves (pushed, the typed value still Unknown, as g):
+     the next shadow pass brings it to At_forge with no export. *)
+  let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> logged := l :: !logged) in
+  let shadow_pass () =
+    Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
+      ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
+  in
+  shadow_pass ();
+  Alcotest.(check bool) "the lag closed by the pass: At_forge" true (at_forge_at g);
+  Alcotest.(check bool) "  with no export" false (List.exists (fun l -> contains l (Id.to_string g) && contains l "would export") !logged);
+  (* Waiting in the mirror, the typed value Unknown: the comparison would
+     export (logged, not acted on); the later push's Set_work lands on
+     whatever it then is. *)
+  let h, _ = done_ "lagging push" ~commits:1 in
+  Sys.rename origin away;
+  E.export_root (exporter ~typed:false ()) h;
+  Sys.rename away origin;
+  Alcotest.(check bool) "h waiting today, Unknown typed" true (work h = Unknown);
+  shadow_pass ();
+  Alcotest.(check bool) "  the comparison would export it" true (List.exists (fun l -> contains l (Id.to_string h) && contains l "would export") !logged);
+  Eio.Time.sleep (clock ()) 1.;
+  E.retry_pending ex;
+  Alcotest.(check bool) "  then pushed: At_forge" true (at_forge_at h);
+  Alcotest.(check (list string)) "no refused edge" [] (List.filter (fun l -> contains l "FINDING") !logged)
+
 let test_exporter () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let module E = Coalesce_agent.Exporter in
@@ -8835,6 +8979,7 @@ let () =
           Alcotest.test_case "the shadow: the local runtime writes nothing typed" `Quick test_shadow_local;
           Alcotest.test_case "the shadow: the collection's protocol" `Quick test_shadow_collect;
           Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark;
+          Alcotest.test_case "the shadow: the export outcomes, typed" `Quick test_exporter_typed;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;

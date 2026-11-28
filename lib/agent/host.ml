@@ -618,7 +618,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         };
       let submitted = Exporter.submitted in
       let exporter =
-        Exporter.create ?sponsor:me.sponsor ?push_retry ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
+        Exporter.create ?sponsor:me.sponsor ?push_retry ~typed:shadow ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
           ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~sandboxes
       in
       let export_root = Exporter.export_root exporter in

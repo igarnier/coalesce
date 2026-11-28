@@ -20,6 +20,7 @@ type t
 val create :
   ?sponsor:Handle.t ->
   ?push_retry:float * float * float ->
+  ?typed:bool ->
   Workstream.t ->
   server:string ->
   control:Control_plane.control ->
