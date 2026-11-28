@@ -24,6 +24,7 @@ type ctx = {
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   take_feedback : Id.t -> Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
   shadow : bool;
+  turn_ended : unit -> unit;  (** a turn over: the shadow asked for a pass (7a) *)
 }
 
 type t = {
@@ -130,6 +131,7 @@ let after_turn t s what f =
    after its agent went, it ends with its link. *)
 let turn_over t s outcome =
   ignore (Sessions.end_turn s);
+  t.ctx.turn_ended ();
   Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }));
   after_turn t s "saving the transcript" (fun () -> save_transcript t s);
   after_turn t s "exporting" (fun () -> (t.ctx.agents ()).after_turn s);

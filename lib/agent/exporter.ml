@@ -28,6 +28,7 @@ type ctx = {
   unreadable_said : (Id.t, unit) Hashtbl.t;  (** the pending values that do not read, logged *)
   pr_tried : (Id.t, unit) Hashtbl.t;  (** the tasks whose pull request was asked for in this run (57hw6q1g) *)
   typed : bool;  (** step 3.0's shadow: each outcome also written in the typed value (commit 6) *)
+  on_outcome : unit -> unit;  (** after the typed write: the shadow asked for a pass (7a) *)
 }
 
 module Pending = Task.Host.Export_pending
@@ -125,7 +126,8 @@ let typed ctx (v : Task_view.t) o =
               | Refused { refusal = Given_up _; _ } -> log "given up by a person: the outcome not recorded"
               | _ -> log (Format.asprintf "FINDING: %s -> %s refused: %a" (work_name expected) (work_name next) C.pp_error e))
         in
-        go v.task.hosted.work 1
+        go v.task.hosted.work 1;
+        ctx.on_outcome ()
 
 (* A push may be tried now: one backoff for the forge, since a forge down
    fails every push (coalesce-52); grown only by a push that failed to
@@ -535,12 +537,12 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
    finds the work pushed. *)
 type t = { ctx : ctx; exporting : (Id.t, Eio.Mutex.t) Hashtbl.t  (** one export at a time per workstream *) }
 
-let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(typed = false) ws ~server ~control ~fs ~clock ~sandboxes =
+let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(typed = false) ?(on_outcome = ignore) ws ~server ~control ~fs ~clock ~sandboxes =
   {
     ctx =
       {
         ws; server; control; fs; clock; sandboxes; sponsor; retry = push_retry; wait = 0.; next = 0.; outage_said = false;
-        local = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; typed;
+        local = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; typed; on_outcome;
       };
     exporting = Hashtbl.create 4;
   }

@@ -81,6 +81,8 @@ type collect_mode = [ `Off | `Report | `On ]
    host's reads). *)
 type gate = {
   collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+  keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept *)
+  sweep : unit -> Id.t option;  (** SH-2: the slot to make, to be read *)
 }
 
 type t = {
@@ -981,7 +983,7 @@ type desired_state = {
 (* Desired (pure, given its predicates): the tasks wanted, and how. [code]
    is asked only when a done task's unexported work would keep a
    sandbox. *)
-let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
+let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~expects_push ~code idx records =
   (* The pass's index: every workstream question over its views. *)
   let views = Workstreams.views idx in
   (* One sandbox per workstream, keyed by its root; a sandbox whose
@@ -1059,6 +1061,26 @@ let desired ~me ~busy ~attached ~ended ~expects_push ~code idx records =
           | Some s when attached s.task && not (List.mem_assoc s wanted) -> Some (s, Running)
           | _ -> None)
         records
+  in
+  (* Step 3.0's shadow (7a). SH-1: a workstream's sandbox that exists is
+     kept running while its slot is not releasable (not read since its
+     last turn with nothing of this host's left to write, export or mark),
+     whatever today's rule wants of it. SH-2: the sweep's slot is made, on
+     its kept volume, to be read. *)
+  let exists s = List.exists (fun r -> Sandbox_rules.slot_of r = Some s) records in
+  let tasks =
+    List.map (fun ((s : Sandbox_rules.slot), d) -> if s.purpose = Work && shadow_hold s.task && exists s then (s, Running) else (s, d)) tasks
+    @ List.filter_map
+        (fun rec_ ->
+          match Sandbox_rules.slot_of rec_ with
+          | Some ({ purpose = Work; task } as s) when shadow_hold task && not (List.mem_assoc s tasks) -> Some (s, Running)
+          | _ -> None)
+        records
+  in
+  let tasks =
+    match sweep with
+    | Some r when not (List.mem_assoc (Sandbox_rules.work r) tasks) -> tasks @ [ (Sandbox_rules.work r, Running) ]
+    | _ -> tasks
   in
   { tasks; reviews; answers }
 
@@ -1212,7 +1234,10 @@ let pass ?(dry_run = false) t =
           end)
         (Workstreams.unreadable_pins idx);
       let d =
-        desired ~me:t.me ~busy:t.busy ~attached:t.attached ~ended:t.ended ~expects_push:(Push_expected.expects t.push)
+        let mark_turn r = Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> Option.map (fun (s : Hosted.slot) -> s.turn) v.task.hosted.slot) in
+        let shadow_hold r = match t.gate with Some g -> g.keep ~root:r ~turn:(mark_turn r) | None -> false in
+        let sweep = Option.bind t.gate (fun g -> g.sweep ()) in
+        desired ~shadow_hold ?sweep ~me:t.me ~busy:t.busy ~attached:t.attached ~ended:t.ended ~expects_push:(Push_expected.expects t.push)
           ~code:t.code idx records
       in
       (* The reconciler's state, set here only. *)

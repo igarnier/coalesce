@@ -78,6 +78,8 @@ val collecting : unit -> collecting
     the host's reads. *)
 type gate = {
   collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+  keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept, its slot not releasable *)
+  sweep : unit -> Id.t option;  (** SH-2: the slot whose sandbox is made on its kept volume, to be read *)
 }
 
 val run :

@@ -212,6 +212,11 @@ let check_lines c =
     "Conditions of the switch (3.0's deploy):";
     Printf.sprintf "  1. sandboxes the switch would make, resume or recreate once, to read their volumes: %d"
       (List.length c.sweep + List.length c.resumed + List.length c.recreated + List.length c.other);
+    (* One at a time (7a's sweep): each a sandbox made, about 30 s, then
+       one status read, about 5 s. *)
+    (let n = List.length c.sweep + List.length c.resumed + List.length c.recreated + List.length c.other in
+     Printf.sprintf "     about %d minute%s for the sweep, one at a time (about 35 s each: a sandbox made, then read)"
+       ((n * 35 + 59) / 60) (if (n * 35 + 59) / 60 = 1 then "" else "s"));
     Printf.sprintf "     made, on a kept volume with no sandbox: %s" (n c.sweep) ]
   @ List.map (fun k -> "       " ^ k) c.sweep
   @ [ Printf.sprintf "     resumed, paused: %s" (n c.resumed) ]

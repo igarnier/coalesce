@@ -7,7 +7,22 @@ module C = Coalesce_client.Client
 module N = Host_needs
 open Control_plane
 
-type t = { file : string option; mutable unknown : string list; mutable mark_first : bool; log : string -> unit; said : (string, unit) Hashtbl.t }
+type t = {
+  file : string option;
+  mutable unknown : string list;
+  mutable mark_first : bool;
+  log : string -> unit;
+  said : (string, unit) Hashtbl.t;
+  released : (Id.t, int) Hashtbl.t;
+      (** the roots whose last comparison found them releasable, at that
+          mark's turn (7a, SH-1); absent: not releasable (no comparison of
+          this run yet, among others) *)
+  mutable sweep : Id.t option;  (** the slot the sweep wants made (SH-2), one at a time *)
+  unsettled : (Id.t, unit) Hashtbl.t;
+      (** the roots whose last comparison found another owner's member
+          unsettled there: not swept (its read would change nothing) *)
+  wake : unit Eio.Stream.t;  (** a pass asked for (a turn's end, an export's outcome) *)
+}
 
 let save t =
   match t.file with
@@ -25,7 +40,16 @@ let create ~file ~state_read ~log =
   in
   (* The running sandboxes are only known at the first pass: [state_read]
      false marks them there. *)
-  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16 }
+  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; released = Hashtbl.create 8; sweep = None; unsettled = Hashtbl.create 4; wake = Eio.Stream.create 1 }
+
+(* SH-1's hold (7a): kept unless the last comparison found it releasable
+   at the mark's turn now; a turn since makes it not releasable at once. *)
+let keep t ~root ~turn = match (Hashtbl.find_opt t.released root, turn) with Some n, Some m -> n <> m | _ -> true
+let sweep t = t.sweep
+let poke t = ignore (Eio.Stream.take_nonblocking t.wake); Eio.Stream.add t.wake ()
+
+let wait t ~clock ~interval =
+  Eio.Fiber.first (fun () -> Eio.Time.sleep clock interval) (fun () -> Eio.Stream.take t.wake)
 
 let unknown_turns t = t.unknown
 
@@ -173,7 +197,7 @@ let read_world ~client ~control ~project ~me ~code ~fetch =
   let* volumes = Control_plane.volumes control ~labels:[ (Control_plane.label_project, project) ] in
   Ok (world ~views ~records ~volumes ~me ~code ~fetch)
 
-let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
@@ -202,6 +226,8 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
         | State.Exited | State.Gone -> true
         | State.Running | State.Paused | State.Creating | State.Deleting | State.Unknown _ -> false)
   in
+  let released_before = Hashtbl.fold (fun r n acc -> (r, n) :: acc) t.released [] |> List.sort compare in
+  let sweep_before = t.sweep in
   let before = t.unknown in
   t.unknown <- List.filter (fun k -> not (stopped k)) t.unknown;
   if t.unknown <> before then save t;
@@ -260,6 +286,12 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
           | Some n when List.mem (N.Record (Hosted.Collected { turn = n })) (N.slot_needs so) ->
               if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
           | _ -> ());
+          let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
+          let release ok = if ok then Hashtbl.replace t.released r mark_turn else Hashtbl.remove t.released r in
+          (match status with
+          | N.Seen { turn_running = false; _ } when not (N.dirty so) -> release true
+          | N.Seen { turn_running = false; _ } -> ()
+          | _ -> release false);
           if N.dirty so && (match status with N.Seen _ -> true | _ -> false) then begin
             let c = N.comparison ~me so in
             (* The world's order (c62bbe1b point 3): the occupants first;
@@ -270,7 +302,27 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
             let fresh = match c.occupants with Some (turn, occupants) -> write r [ Hosted.Occupants { turn; occupants } ] | None -> true in
             let all = List.for_all (fun (id, u) -> write id [ u ]) c.updates in
             if fresh then List.iter (fun (id, _) -> once t (Printf.sprintf "%s: would say (on %s's slot)" (Id.to_string id) (Id.to_string r))) c.unsettled;
-            (match c.mark with `Compared n when all && fresh -> ignore (write r [ Hosted.Compared { turn = n } ]) | _ -> ());
+            let clean = match c.mark with `Compared n when all && fresh -> write r [ Hosted.Compared { turn = n } ] | _ -> false in
+            (* Releasable (7a, H1): clean now, or nothing of this host's to
+               write, export or mark, only another owner's unsettled member
+               left. An export today's exporter gave up on (host.export
+               failed, not pending: final until a person acts) is no export
+               due: a disagreement, logged. *)
+            let given_up id =
+              match Id.Map.find_opt id views with
+              | Some v -> Host_fields.Export.get v = Some Host_fields.Export.Failed && not (Task.String_map.mem Task.Host.export_pending v.task.fields)
+              | None -> false
+            in
+            let due = List.filter (fun id -> not (given_up id)) c.exports in
+            if fresh then (if c.unsettled <> [] then Hashtbl.replace t.unsettled r () else Hashtbl.remove t.unsettled r);
+            List.iter
+              (fun id -> if given_up id then once t (Printf.sprintf "%s: the typed rules would export it; today's exporter gave it up (failed)" (Id.to_string id)))
+              c.exports;
+            release
+              (match status with
+              | N.Seen { turn_running = false; _ } ->
+                  clean || (fresh && c.updates = [] && due = [] && c.mark = `Stays_dirty && c.unsettled <> [])
+              | _ -> false);
             if c.exports <> [] then once t (Printf.sprintf "%s: the typed rules would export %s" (Id.to_string r) (String.concat "," (List.map Id.to_string c.exports)))
           end;
           (* The disagreement on the volume (the log only, today decides). *)
@@ -279,10 +331,52 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
           if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
           if (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
     roots;
+  (* SH-2, the sweep (7a): this host's own slot with a kept volume of its
+     own and no sandbox (seen absent: never another principal's or one not
+     known), its mark dirty or none, and no other owner's member
+     unsettled by its typed work: one at a time, the same while it is not
+     released. *)
+  let not_mine id = match Id.Map.find_opt id views with Some (v : Task_view.t) -> not (Handle.equal v.task.owner me) | None -> true in
+  let others_unsettled r =
+    let occupants =
+      match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with
+      | Some { occupants = Some { tasks; _ }; _ } -> Id.Set.elements tasks
+      | _ -> []
+    in
+    List.exists
+      (fun id ->
+        not_mine id
+        &&
+        match Id.Map.find_opt id views with
+        | Some v -> ( match v.task.hosted.work with Nothing_to_push _ | At_forge _ | Refused _ -> false | Unknown | Waiting _ -> true)
+        | None -> true)
+      (List.map fst (Id.Map.bindings (by_rule r)) @ occupants)
+  in
+  let candidate r =
+    (not (not_mine r))
+    && (match w.observe ~unswept:Id.Set.empty ~status:N.Not_asked r with
+       | Some so -> ( match so.N.sandbox with N.Seen (Absent { volume = true }) -> true | _ -> false)
+       | None -> false)
+    && (match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with None -> true | Some s -> Hosted.dirty s)
+    && (not (others_unsettled r))
+    && not (Hashtbl.mem t.unsettled r)
+  in
+  let being_swept r = List.mem r roots && record_of r <> None && not (Hashtbl.mem t.released r) in
+  let next =
+    match t.sweep with
+    | Some r when being_swept r || candidate r -> Some r
+    | _ -> List.find_opt candidate roots
+  in
+  if next <> t.sweep then Option.iter (fun r -> t.log (Printf.sprintf "shadow: sweeping %s's volume (made to be read)" (Id.to_string r))) next;
+  t.sweep <- next;
+  (* The reconciler asked for a pass when what it reads of this changed:
+     the host's own writes raise no event it would wake on. *)
+  let released_after = Hashtbl.fold (fun r n acc -> (r, n) :: acc) t.released [] |> List.sort compare in
+  if released_after <> released_before || t.sweep <> sweep_before then changed ();
   Ok ()
 
-let pass ?after_status t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
-  match pass_exn ?after_status t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
+let pass ?after_status ?changed t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  match pass_exn ?after_status ?changed t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception e -> t.log ("shadow: pass failed: " ^ Printexc.to_string e)

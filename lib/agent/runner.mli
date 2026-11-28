@@ -46,6 +46,7 @@ type ctx = {
       (** step 3.0's shadow (g028244k's model §6): before each prompt of a
           task's own session, its pin (if it has none) and the root's
           [Turn], binding: not taken, the prompt is held *)
+  turn_ended : unit -> unit;  (** a turn over: the shadow asked for a pass (7a) *)
 }
 
 type t

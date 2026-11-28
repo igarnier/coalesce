@@ -99,6 +99,7 @@ val run :
   ?git_ceiling:float ->
   ?push_retry:float * float * float ->
   ?shadow:bool ->
+  ?collect_hold:float ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->

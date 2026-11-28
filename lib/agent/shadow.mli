@@ -37,8 +37,26 @@ val merged_of : Coalesce_api.V1.Task_view.t -> Hosted.head option
     [after_status]: a test's hook, called with a slot's root once its
     status is read, before its writes. Never raises; what fails is
     logged. *)
+(** SH-1's hold (7a): a running sandbox of this host's, on [root] whose
+    mark is now at [turn] ([None]: no mark), is kept unless the last
+    comparison of this run found the slot releasable at that very turn:
+    clean, or nothing of this host's to write, export or mark, only
+    another owner's unsettled member left. Before any comparison: kept. *)
+val keep : t -> root:Id.t -> turn:int option -> bool
+
+(** SH-2, the sweep: the root whose sandbox should be made, on its kept
+    volume, to be read; one at a time. *)
+val sweep : t -> Id.t option
+
+(** Ask for a pass now (a turn's end, an export's outcome). *)
+val poke : t -> unit
+
+(** Until the next pass is due: [interval], or a poke. *)
+val wait : t -> clock:_ Eio.Time.clock -> interval:float -> unit
+
 val pass :
   ?after_status:(Id.t -> unit) ->
+  ?changed:(unit -> unit) ->
   t ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->

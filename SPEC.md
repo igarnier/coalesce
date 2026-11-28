@@ -1918,7 +1918,8 @@ in sandboxes*), and then this command is not needed.
     Its conditions are the sandboxes the switch would make (a kept volume
     with no sandbox), resume (paused) or recreate (exited) once to read
     their volumes, visits' left out and said, and the sandboxes or volumes
-    without this server's label. Its previews, each the condition of a
+    without this server's label, with the sweep's duration estimated (one
+    sandbox at a time, about 35 s each: made, then read). Its previews, each the condition of a
     later move and counted again then: task branches in a running sandbox
     of another root than today's rule gives (what cannot be read listed
     with why: kept volumes, a failed status), and, with `--with-forge`

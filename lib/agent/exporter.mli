@@ -21,6 +21,7 @@ val create :
   ?sponsor:Handle.t ->
   ?push_retry:float * float * float ->
   ?typed:bool ->
+  ?on_outcome:(unit -> unit) ->
   Workstream.t ->
   server:string ->
   control:Control_plane.control ->
