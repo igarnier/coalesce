@@ -162,6 +162,7 @@ module World (U : Under_test) = struct
     mutable collected : int;
     mutable stopped_in_export : int;
     mutable two_owner_comparisons : int;
+    mutable held : Id.Set.t;  (** at P1: the tasks it excused, held occupants said (1.4) *)
     mutable rule : (State.t * Id.t Id.Map.t) option;  (** today's rule over one state, each task's root *)
   }
 
@@ -300,21 +301,25 @@ module World (U : Under_test) = struct
       ()
 
   (* A host's scope (model 1.4): its tasks' roots by the rule (a pin
-     included), and the roots whose mark records one of its tasks as an
-     occupant (R1: found through the mark). *)
-  let host_roots w me =
+     included), the roots whose mark records one of its tasks as an
+     occupant (R1: found through the mark), and its own tasks with a volume
+     or a sandbox (the listing: a volume no rule gives any more, moved or
+     its pin dropped at the switch, is still compared). *)
+  let host_roots ?(listed = true) w me =
     let mine id = match State.find w.state id with Some (t : Task.t) -> Handle.equal t.owner me | None -> false in
     List.sort_uniq Id.compare
       (Id.Map.fold
          (fun id (t : Task.t) acc ->
            let acc = if Handle.equal t.owner me then root_of w id :: acc else acc in
+           (* Known through the listing only. *)
+           let acc = if listed && Handle.equal t.owner me && (Id.Map.mem id w.volumes || Id.Map.mem id w.sandbox) then id :: acc else acc in
            match t.hosted.slot with Some { occupants = Some { tasks = o; _ }; _ } when Id.Set.exists mine o -> id :: acc | _ -> acc)
          (State.tasks w.state) [])
 
   (* Its unswept slots: what is unswept does not depend on the hold, so
      read without it. *)
   let host_unswept ?(listed = true) ?(fetched = true) w me =
-    N.unswept (List.map (fun r -> slot_obs ~listed ~fetched ~unswept:Id.Set.empty w r ~status:Not_asked) (host_roots w me))
+    N.unswept (List.map (fun r -> slot_obs ~listed ~fetched ~unswept:Id.Set.empty w r ~status:Not_asked) (host_roots ~listed w me))
 
   let status w r : N.status N.seen =
     match (Id.Map.find_opt r w.sandbox, Id.Map.find_opt r w.volumes) with
@@ -404,10 +409,11 @@ module World (U : Under_test) = struct
           ignore (write w p id [ u ]))
         (N.pins ~me (Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state)));
       (* The observation, once: stale for the rest of the pass (R1). *)
-      let roots = host_roots w me in
-      (* The listing and the fetch, once a pass (R5). *)
+      (* The listing and the fetch, once a pass (R5); the scope's own
+         volumes known through the listing. *)
       let listed = call w p Listing (fun () -> ()) in
       let fetched = call w p Fetch (fun () -> ()) in
+      let roots = host_roots ~listed w me in
       (* The hold after a switch: its slots unswept, read once. *)
       let unswept = host_unswept ~listed ~fetched w me in
       (* The hold ended for a task of its own: its mark taken back. *)
@@ -475,6 +481,9 @@ module World (U : Under_test) = struct
                check: would it say this now? *)
             let again id () =
               List.mem r (host_roots w me)
+              (* A fresh pass would write its Occupants first: with the mark
+                 gone (the switch, a collection), the refusal is not its. *)
+              && (State.get w.state r).hosted.slot <> None
               &&
               let so = slot_obs ~unswept:(host_unswept w me) w r ~status:(status w r) in
               List.mem_assoc id (U.comparison ~me so).unsettled
@@ -603,7 +612,12 @@ module World (U : Under_test) = struct
            slot its pin now gives. *)
         let go =
           let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
-          match U.first_prompt ~unswept:(host_unswept w w.principals.(p)) ~views (view w id) with
+          (* Its scope needs the listing (its own tasks' volumes): not
+             known, a first prompt is held for now (as SH-5 holds). *)
+          let listed = t.hosted.pin <> None || call w p Listing (fun () -> ()) in
+          if not listed then false
+          else
+          match U.first_prompt ~unswept:(host_unswept ~listed w w.principals.(p)) ~views (view w id) with
           | `Pinned -> true
           | `Unswept s ->
               if not (Hosted.Told.mem (Start_held N.unswept_kind) t.hosted.told) then say w p id (N.Unswept s) ~fresh:(fun () -> true);
@@ -713,7 +727,7 @@ module World (U : Under_test) = struct
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
         turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = [];
-        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; rule = None;
+        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; rule = None;
       }
     in
     let roots = ref [] and tasks = ref [] in
@@ -786,8 +800,12 @@ module World (U : Under_test) = struct
           let held_said r =
             let recorded = Id.Map.fold (fun rid (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> ignore rid; n + 1 | _ -> n) (State.tasks w.state) 0 in
             (match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2)
-            && List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements v.task.hosted.told)
+            &&
+            (* Said at that volume's tip: an older say does not excuse it. *)
+            let tip = match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some (c :: _) -> Some (head_of c) | _ -> None) | None -> None in
+            Hosted.Told.mem (Unsettled_member tip) v.task.hosted.told
           in
+          if Id.Map.exists (fun r _ -> held_said r) w.volumes then w.held <- Id.Set.add id w.held;
           let ghost = Id.Map.fold (fun r vol acc -> if held_said r then acc else match Id.Map.find_opt id vol.ghost with Some g -> g @ acc | None -> acc) w.volumes [] in
           let forge = Option.value (Id.Map.find_opt id w.forge) ~default:[] in
           let ok =

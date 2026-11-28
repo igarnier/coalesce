@@ -453,11 +453,17 @@ let host ctx st tx task updates =
         let start_open = Climb.open_ (State.eff st task) in
         not (Climb.continues ~owner:t.owner ~start_open ~parent_owner:p.owner ~parent_open:(Climb.open_ (State.eff st p.id)))
   in
-  (* A task that has a mark keeps it for every update but a turn: a slot
-     whose tree changed can still be compared and collected. *)
-  let marked = t.hosted.slot <> None in
+  (* Only a turn needs a slot root (it makes a sandbox). A volume that
+     exists is compared wherever its key's task now sits (moved, its pin
+     dropped at the switch: no rule gives it, but its owner's host lists
+     it): [Occupants] makes its mark, and a task with a mark (or this
+     batch's [Occupants]) takes every update but a turn, so it can still be
+     compared and collected. *)
+  let marked = t.hosted.slot <> None || List.exists (function Hosted.Occupants _ -> true | _ -> false) updates in
   let slot_root = pinned_to || climb_stops (* a tree root included: no parent *) in
-  let slot_root_for (u : Hosted.update) = slot_root || (marked && match u with Turn _ -> false | _ -> true) in
+  let slot_root_for (u : Hosted.update) =
+    slot_root || match u with Turn _ -> false | Occupants _ -> true | _ -> marked
+  in
   let sandbox_host = slot_host st me t in
   (* "Another's member, unsettled in this sandbox": said by a host of a
      marked slot it is a member of (the same [slot_host] as the mark's). *)
@@ -475,7 +481,7 @@ let host ctx st tx task updates =
   in
   let* () =
     if List.exists (function (Hosted.Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _) as u -> not (slot_root_for u) | _ -> false) updates then
-      precondition task "a sandbox's mark goes on a slot's root (a tree root, a task others are pinned to, or one where today's rule stops a climb; a task with a mark, for all but a turn)"
+      precondition task "a turn goes on a slot's root (a tree root, a task others are pinned to, or one where today's rule stops a climb); the rest of a mark on a task with one"
     else Ok ()
   in
   let* () =

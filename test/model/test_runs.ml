@@ -4,10 +4,10 @@
    S1 is not passed by never collecting.
 
    Not checked yet: C1 and C2 over generated runs (the differential with
-   and without a wipe, and nothing at the forge exported again), since
-   Wipe and Move are out of the generator until question a0e14ad6 on
-   g028244k is decided. Nor does the generator draw Stray_commit (F4) or
-   Delete_branch (a person's, as a reset): fixed runs only.
+   and without a wipe, and nothing at the forge exported again): commit 5
+   of plan note 7d60cd0f. Wipe (the switch) and Move are drawn. The
+   generator does not draw Stray_commit (F4) or Delete_branch (a person's,
+   as a reset): fixed runs only.
 
    COALESCE_DEEP=n (the alias @model-deep, by hand) draws n runs from a
    random base, instead of the suite's fixed seeds. A failure prints its
@@ -47,10 +47,9 @@ let plain_action : action Gen.t =
       (1, map (fun t -> Send_back t) idx);
       (1, map (fun t -> Approve t) idx);
       (1, map (fun t -> Cancel t) idx);
-      (* A move out of a tree (or into another) changes the members while
-         the work is still in the old volume: S1 and P1 fail, the same
-         hole as Wipe's (question a0e14ad6). Out until it is decided. *)
-      (0, map2' (fun t p -> Move (t, p)) idx (option idx));
+      (* A move out of a tree (or into another): the work still in the old
+         volume, held by its occupants and its pin (Ilias's 1a, 2a). *)
+      (1, map2' (fun t p -> Move (t, p)) idx (option idx));
       (1, map (fun t -> Give_up t) idx);
       (1, map (fun t -> Lift t) idx);
       (1, map (fun t -> Forge_push t) idx);
@@ -59,14 +58,12 @@ let plain_action : action Gen.t =
       (1, map (fun t -> Merge_and_delete t) idx);
       (10, map (fun p -> Pass p) pidx);
       (4, map2' (fun p k -> Stop_after (p, k)) pidx (int (Range.constant 1 8)));
-      (8, map2' (fun p j -> Stop_in_export (p, j)) pidx (int (Range.constant 0 3)));
+      (10, map2' (fun p j -> Stop_in_export (p, j)) pidx (int (Range.constant 0 1)));
       (2, map2' (fun p (c, o) -> Fail_next (p, c, o)) pidx (pair call_g outcome_g));
       (1, return Lose_mirror);
-      (* The switch (C1) drops the pins, and with them the members a
-         volume holds: S1 fails (g028244k, question a0e14ad6, the
-         occupants). Out until that is decided; its fixed run comes with
-         the fix. *)
-      (0, return Wipe);
+      (* The switch (C1): every value and mark emptied; the volumes'
+         occupants and the hold carry the work over (Ilias's 1a, 2a). *)
+      (1, return Wipe);
     ]
 
 let action : action Gen.t =
@@ -140,12 +137,12 @@ let show_case ((shape, pins), run) =
 
 (* ---------- One run, under a code under test ---------- *)
 
-type outcome_of_run = { broke : string option; unbuilt : bool; collected : int; stopped_in_export : int; two_owner : int }
+type outcome_of_run = { broke : string option; unbuilt : bool; collected : int; stopped_in_export : int; two_owner : int; held : int }
 
 module Run (U : Under_test) = struct
   module W = World (U)
 
-  let none = { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0 }
+  let none = { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0 }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
@@ -164,7 +161,7 @@ module Run (U : Under_test) = struct
           | () -> None
           | exception Broken m -> Some m
         in
-        { broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons }
+        { broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons; held = Id.Set.cardinal w.held }
 end
 
 module Real_run = Run (Real)
@@ -210,17 +207,14 @@ module Sh4_dropped : Under_test = struct
   let collectable s = N.collectable (strip s)
 end
 
-(* Parked, not run. Today a mark is missing only where every value is
-   empty too (the switch, C1), so SH-4 holds the volume whatever the mark
-   reads (it was caught, before, only through the real code's own move
-   hole). It matters again with the occupants (question a0e14ad6 on
-   g028244k): a task with a branch in the volume but not a member by the
-   tree (its pin emptied at the switch: shape [ (0, []); (0, [ 0 ]) ],
-   pins [ (2, 0) ], run [ Complete 0; Turn_start 0; Commit (0, 2);
-   Wipe ]) is found only by the first comparison, asked only because the
-   missing mark reads dirty. Back in the required list when occupants
-   land, with the switch's fixed run catching it; if they are refused,
-   what replaces them says what becomes of it. *)
+(* Parked, not run, and why (coalesce-61's item, the parked variant): a
+   missing mark read clean cannot lose a commit any more. At the switch
+   every value is empty, so every member is Unknown, which holds its slot's
+   volume (SH-4) until a comparison of it, and that comparison records
+   the volume's occupants first; a task no rule gives the volume any more
+   is then an occupant, and holds it too. What the missing mark's dirty
+   reading still buys is progress (the comparison asked at once), which
+   the fixed run "the switch, a missing mark read dirty" shows settling. *)
 module Missing_mark_clean : Under_test = struct
   include Real
   let marked (s : N.slot_observed) =
@@ -251,6 +245,14 @@ module Compared_with_export : Under_test = struct
     | _ -> c
 end
 
+(* No hold after the switch (model 1.4, "unswept"): a progress rule, so
+   it must fail on P1 (or S3), never on S1. *)
+module No_hold : Under_test = struct
+  include Real
+  let first_prompt ~unswept:_ ~views v = match N.first_prompt ~unswept:Id.Set.empty ~views v with `Unswept _ -> `Go | x -> x
+  let comparison ~me s = N.comparison ~me (N.Testing.unchecked ~unswept:Id.Set.empty s)
+end
+
 (* The collection decided, then destroyed, with no mark between: a turn
    started meanwhile commits into a volume about to go (model 2.3). *)
 module Collects_without_collecting : Under_test = struct
@@ -271,6 +273,28 @@ let must_fail name ?order (module U : Under_test) () =
   | Some _ -> ()
   | None -> Alcotest.failf "the variant %S passed its runs (10000, or a deep run's): the generator is too weak for it" name
 
+(* A progress variant: never caught by S1 over the suite's runs (it loses
+   no commit); caught on a case the real code settles fully, by P1, or by
+   ending with a task held (a held occupant, waiting on a person: what
+   P1 excuses, 1.4) where the real code holds none. *)
+let must_fail_progress name (module U : Under_test) () =
+  let module R = Run (U) in
+  let p1 c =
+    let real = Real_run.run c in
+    real.broke = None && real.held = 0
+    &&
+    let v = R.run c in
+    match v.broke with
+    | Some m -> String.starts_with ~prefix:"P1" m
+    | None -> v.held > 0
+  in
+  (match search case (fun c -> match (R.run c).broke with Some m -> String.starts_with ~prefix:"S1" m | None -> false) with
+  | Some (seed, c) -> Alcotest.failf "the variant %S broke S1 (seed %d): %s\n  %s" name seed (Option.get (R.run c).broke) (show_case c)
+  | None -> ());
+  match search ~count:(max 10000 (Option.value deep ~default:0)) case p1 with
+  | Some _ -> ()
+  | None -> Alcotest.failf "the variant %S passed its runs (10000, or a deep run's): the generator is too weak for it" name
+
 let () =
   Alcotest.run "coalesce.runs"
     [
@@ -283,5 +307,6 @@ let () =
           Alcotest.test_case "Compared with the turn read after the status" `Quick
             (must_fail "turn read after the status" ~order:Turn_after_status (module Real));
           Alcotest.test_case "Compared with a member exported" `Quick (must_fail "compared with an export" (module Compared_with_export));
-          Alcotest.test_case "collected without Collecting" `Quick (must_fail "collects without collecting" (module Collects_without_collecting)) ] );
+          Alcotest.test_case "collected without Collecting" `Quick (must_fail "collects without collecting" (module Collects_without_collecting));
+          Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold)) ] );
     ]

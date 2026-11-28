@@ -873,6 +873,10 @@ let test_op_host () =
   Alcotest.(check (option int)) "a fresh slot" (Some 1) (Option.map (fun (s : Hosted.slot) -> s.turn) (hosted st6 "r").slot);
   err "collecting a dirty mark" stale (host agent2) st6 "r" [ Collecting { turn = 1 } ];
   err "a mark on a non-root" pre (host agent) stn "n" [ Turn { expected = None } ];
+  (* A volume that exists, its task no slot root (moved, or its pin
+     dropped): its occupants, then the rest of its mark, but no turn. *)
+  let stn' = ok (host agent) stn "n" [ Occupants { turn = 0; occupants = Id.Set.empty }; Compared { turn = 0 } ] in
+  err "  no turn there" pre (host agent) stn' "n" [ Turn { expected = Some 0 } ];
   (* Where today's rule stops a climb (R2 of 7586056's review), the same
      Climb as Workstreams': another's task under a root (c, agent-2's
      under the agent's r), an open task under a closed parent. *)

@@ -493,6 +493,65 @@ let test_held_outside_scope () =
     (List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements (State.get w.W.state (W.task w 0)).hosted.told));
   settles "P1 (held, said)" w ~rounds:4
 
+(* ---------- The switch and moves in the generated runs (commit 4) ---------- *)
+
+(* A volume no rule gives (its root moved under another), the switch, and
+   the listing failing at a first prompt: held for now (the scope's own
+   volumes are known through the listing); then a pass reads that volume,
+   and the first prompt pins the task there and turns there. *)
+let test_listing_unknown_at_first_prompt () =
+  let w = W.make [ (0, [ 0 ]); (0, []) ] in
+  no_break "m worked in R, R moved under Q" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Move (2, Some 1) ];
+  let r = W.task w 2 in
+  Alcotest.(check bool) "no rule gives R" false (Id.equal (W.root_of w r) r);
+  W.wipe w;
+  no_break "the listing fails, a first prompt" w [ Fail_next (0, Listing, Refused); Turn_start 0 ];
+  Alcotest.(check bool) "held: no turn" true (Id.Set.is_empty w.W.turn);
+  no_break "a pass, then the first prompt" w [ Pass 0; Turn_start 0 ];
+  Alcotest.(check bool) "pinned to R" true (pin_of w 0 = Some r);
+  Alcotest.(check bool) "its turn in R" true (Id.Set.mem r w.W.turn);
+  no_break "done" w [ Commit (0, 0); Turn_end 0; Complete 0 ];
+  settles "P1" w ~rounds:5;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+
+(* The parked variant's switch run: R1 pinned to R0, worked there, the
+   switch; R0's volume holds R1's commits, its rule now elsewhere: found
+   only by the first comparison, asked only because the missing mark
+   reads dirty. *)
+let test_switch_missing_mark () =
+  let w = W.make ~pins:[ (2, 0) ] [ (0, []); (0, [ 0 ]) ] in
+  no_break "R1 worked in R0's" w [ Complete 0; Turn_start 0; Commit (0, 2); Turn_end 0 ];
+  W.wipe w;
+  settles "P1" w ~rounds:5
+
+(* A member commits, then is moved out of the tree: its pin keeps it. *)
+let test_move () =
+  let w = W.make [ (0, [ 0 ]); (0, []) ] in
+  no_break "worked, moved out, done" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Move (0, Some 1); Complete 0 ];
+  settles "P1" w ~rounds:4;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+
+(* A move after a clean comparison, the sandbox down: the volume's
+   occupants are on its mark, and the moved task, done, is exported from
+   the kept volume. *)
+let test_move_after_clean () =
+  let w = W.make [ (0, [ 0; 0 ]); (0, []) ] in
+  no_break "worked, compared clean while open, the sandbox down" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "clean" true (match W.mark w 0 with Some s -> not (Hosted.dirty s) | None -> false);
+  no_break "moved out, done" w [ Move (0, Some 2); Complete 0 ];
+  settles "P1" w ~rounds:4;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+
+(* A parent closed while its child has work: m1 under m0, m1 done with
+   commits, m0 done by it; m1 climbs through closed ones to R. *)
+let test_parent_closed () =
+  let w = W.make [ (0, [ 0; 0 ]) ] in
+  no_break "m1 under m0, worked, done" w [ Move (1, Some 0); Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1 ];
+  settles "P1" w ~rounds:4;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 1));
+  W.wipe w;
+  settles "P1 after the switch" w ~rounds:4
+
 let () =
   Alcotest.run "coalesce.world"
     [
@@ -534,4 +593,10 @@ let () =
           Alcotest.test_case "D1b: a right taken away mid-pass" `Quick test_d1b;
           Alcotest.test_case "D2: a reassign, the next start" `Quick test_d2;
           Alcotest.test_case "held outside the scope (seed 2771)" `Quick test_held_outside_scope ] );
+      ( "the switch and moves (commit 4)",
+        [ Alcotest.test_case "the listing not known at a first prompt" `Quick test_listing_unknown_at_first_prompt;
+          Alcotest.test_case "the switch, a missing mark read dirty" `Quick test_switch_missing_mark;
+          Alcotest.test_case "a member moved out after its commit" `Quick test_move;
+          Alcotest.test_case "a move after a clean comparison, the sandbox down" `Quick test_move_after_clean;
+          Alcotest.test_case "a parent closed while its child has work" `Quick test_parent_closed ] );
     ]

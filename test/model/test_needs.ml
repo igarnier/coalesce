@@ -409,6 +409,14 @@ let test_occupancy () =
   let fresh = Hosted.with_slot (Some (Result.get_ok (Hosted.slot_of_ints ~turn:1 ~compared:None ~occupants:None))) Hosted.empty in
   Alcotest.(check bool) "a fresh slot's first turn, nothing recorded: not unswept" true
     (Id.Set.is_empty (unswept_of (N.Seen (N.Sandbox_obs.Live { problems = [] })) fresh));
+  (* A mark on a task with no volume (its volume gone, or a mark left on
+     a task that moved): clean, nothing; dirty, the volume said lost. *)
+  let clean_mark = Hosted.with_slot (Some (Result.get_ok (Hosted.slot_of_ints ~turn:1 ~compared:(Some 1) ~occupants:(Some { at = 1; tasks = Id.Set.empty })))) Hosted.empty in
+  let none_sb = N.Seen (N.Sandbox_obs.Absent { volume = false }) in
+  let lone h = N.slot_of ~unswept:Id.Set.empty ~root:(root "r" h) ~by_rule:Id.Map.empty ~views:Id.Map.empty ~sandbox:none_sb ~status:N.Not_asked ~forge:seen_none () in
+  Alcotest.(check bool) "a clean mark, no volume: nothing" true (N.slot_needs (lone clean_mark) = [] && Id.Set.is_empty (N.unswept [ lone clean_mark ]));
+  Alcotest.(check bool) "  dirty: the volume said lost (SH-3)" true
+    (List.exists (function N.Say (N.Lost _) -> true | _ -> false) (N.slot_needs (lone fresh)));
   Alcotest.(check bool) "no volume, no sandbox: not" true (Id.Set.is_empty (unswept_of (N.Seen (N.Sandbox_obs.Absent { volume = false })) Hosted.empty));
   let held = Id.Set.singleton (id "r1") in
   Alcotest.(check bool) "first prompt, unpinned, a slot unswept: held" true (match N.first_prompt ~unswept:held ~views:Id.Map.empty c with `Unswept _ -> true | _ -> false);
