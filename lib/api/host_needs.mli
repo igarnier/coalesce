@@ -210,6 +210,10 @@ val dirty : slot_observed -> bool
     (model 2.3): its mark clean, no turn may start. *)
 val collecting_at : slot_observed -> int option
 
+(** The turn at which a person's reset of the slot's volume is under way,
+    if it is (model 2.3): held, only a reset ends it. *)
+val resetting_at : slot_observed -> int option
+
 (** Whether a member is settled at the forge (SH-4): nothing to push, or
     at the forge with the forge's branch seen at its head, or merged at
     that very head. *)

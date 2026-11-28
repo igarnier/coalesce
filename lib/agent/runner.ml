@@ -28,7 +28,7 @@ type ctx = {
 
 type t = {
   ctx : ctx;
-  held_said : (Id.t, unit) Hashtbl.t;
+  held_said : (Id.t * Hosted.kind, unit) Hashtbl.t;
       (** the tasks this run said "start held" on: said once a run, whatever
           becomes of its told mark (S5) *)
   pin_logged : (Id.t, unit) Hashtbl.t;  (** a typed pin other than today's root, logged once *)
@@ -162,6 +162,14 @@ let turn_over t s outcome =
    the root's [Turn], binding. A visit's session (A6: no mark, no work)
    writes neither. [true]: taken, the prompt goes; [false]: held. *)
 let collecting_kind = Result.get_ok (Hosted.kind_of_string "collecting")
+let resetting_kind = Result.get_ok (Hosted.kind_of_string "resetting")
+
+(* A held start's kind, and what it says. *)
+let held_start = function
+  | `Collecting -> (collecting_kind, "**Start held**: the sandbox's volume is being collected; the prompt goes once that is finished or given up.")
+  | `Resetting ->
+      ( resetting_kind,
+        "**Start held**: a reset of this workstream's volume was begun and not finished. Run `coalesce agent reset` on this task again: it finishes the reset, or, refused, gives it up; the prompt goes after either." )
 
 let turn_gate t s =
   match (s.kind, s.link.root) with
@@ -194,13 +202,14 @@ let turn_gate t s =
                 | Ok _ -> true
                 | Error e -> log (Format.asprintf "its pin refused: %a" C.pp_error e); false))
       in
-      let said_collecting (v : Task_view.t) = Hosted.Told.mem (Start_held collecting_kind) v.task.hosted.told in
+      let said (v : Task_view.t) = List.filter (fun k -> Hosted.Told.mem (Start_held k) v.task.hosted.told) [ collecting_kind; resetting_kind ] in
       let rec turn tries =
         match C.task base.client base.project root with
         | Error e -> log (Format.asprintf "its root's view: %a" C.pp_error e); `Held
         | Ok rv -> (
             match rv.task.hosted.slot with
-            | Some sl when Hosted.collecting sl -> `Collecting
+            | Some sl when Hosted.collecting sl -> `Held_start `Collecting
+            | Some sl when Hosted.resetting sl -> `Held_start `Resetting
             | slot -> (
                 let expected = Option.map (fun (sl : Hosted.slot) -> sl.turn) slot in
                 match write root [ Turn { expected } ] with
@@ -215,27 +224,29 @@ let turn_gate t s =
         | `Go ->
             (* The held start taken back, so that it is said again; a
                failure logged, tried again at the next prompt. *)
-            Hashtbl.remove t.held_said s.task;
+            Hashtbl.remove t.held_said (s.task, collecting_kind);
+            Hashtbl.remove t.held_said (s.task, resetting_kind);
             (match own () with
-            | Some v when said_collecting v -> (
-                match write s.task [ Remove_told (Start_held collecting_kind) ] with
-                | Ok _ -> ()
-                | Error e -> log (Format.asprintf "the held start's mark not taken back: %a" C.pp_error e))
-            | _ -> ());
+            | Some v ->
+                List.iter
+                  (fun k ->
+                    match write s.task [ Remove_told (Start_held k) ] with
+                    | Ok _ -> ()
+                    | Error e -> log (Format.asprintf "the held start's mark not taken back: %a" C.pp_error e))
+                  (said v)
+            | None -> ());
             true
         | `Held -> false
-        | `Collecting ->
+        | `Held_start why ->
             (* Said once: by its told mark across runs, and by this run's
                own record whatever becomes of the mark's write. *)
+            let kind, text = held_start why in
             (match own () with
-            | Some v when (not (said_collecting v)) && not (Hashtbl.mem t.held_said s.task) -> (
-                match
-                  C.As_host.post host base.project (Entry.Task s.task) Entry.Note
-                    "**Start held**: the sandbox's volume is being collected; the prompt goes once that is finished or given up."
-                with
+            | Some v when (not (List.mem kind (said v))) && not (Hashtbl.mem t.held_said (s.task, kind)) -> (
+                match C.As_host.post host base.project (Entry.Task s.task) Entry.Note text with
                 | Ok _ -> (
-                    Hashtbl.replace t.held_said s.task ();
-                    match write s.task [ Add_told (Start_held collecting_kind) ] with
+                    Hashtbl.replace t.held_said (s.task, kind) ();
+                    match write s.task [ Add_told (Start_held kind) ] with
                     | Ok _ -> ()
                     | Error e -> log (Format.asprintf "the held start's mark: %a" C.pp_error e))
                 | Error e -> log (Format.asprintf "the held start's note: %a" C.pp_error e))

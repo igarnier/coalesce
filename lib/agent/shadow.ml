@@ -226,7 +226,7 @@ let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fet
              destroy done and its record not (a stop between them): the
              one write of the collection the pass makes (the rest is the
              collector's). *)
-          (match N.collecting_at so with
+          (match (match N.collecting_at so with Some n -> Some n | None -> N.resetting_at so) with
           | Some n when List.mem (N.Record (Hosted.Collected { turn = n })) (N.slot_needs so) ->
               if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
           | _ -> ());

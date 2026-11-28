@@ -92,6 +92,7 @@ val at_risk_to_string : at_risk -> string
     afterwards (the note, a session field: the reset happened all the
     same). *)
 val reset :
+  ?before_mark:(unit -> unit) ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->
   project:string ->

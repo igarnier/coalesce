@@ -183,6 +183,11 @@ let dirty (s : slot_observed) =
 let collecting_at (s : slot_observed) =
   match s.root.task.hosted.slot with Some sl when Hosted.collecting sl -> Some sl.turn | _ -> None
 
+(* A person's reset under way (model 2.3): only a reset ends it; no
+   sandbox, no comparison meanwhile. *)
+let resetting_at (s : slot_observed) =
+  match s.root.task.hosted.slot with Some sl when Hosted.resetting sl -> Some sl.turn | _ -> None
+
 (* The task's rows (model 1.4): one group per case of the work; a hold
    adds up with everything, actions add up unless marked alone. *)
 let task_rows (o : observed) =
@@ -268,7 +273,7 @@ let needs_sandbox = function
 
 let needs (o : observed) =
   let n = task_rows o in
-  if collecting_at o.slot = None then n else List.filter (fun x -> not (needs_sandbox x)) n
+  if collecting_at o.slot = None && resetting_at o.slot = None then n else List.filter (fun x -> not (needs_sandbox x)) n
 
 let settled (w : Hosted.work) (f : member_forge) =
   match w with
@@ -316,8 +321,15 @@ let slot_needs (s : slot_observed) =
   let sh5 =
     if not_known s.sandbox || Id.Map.exists (fun _ (f : member_forge) -> not_known f.branch) s.forges then [ Keep_volume ] else []
   in
-  match collecting_at s with
-  | Some turn -> (
+  match (resetting_at s, collecting_at s) with
+  | Some turn, _ -> (
+      match s.sandbox with
+      (* SH-0b, for a reset: its destroy done, its record not. *)
+      | Seen (Absent { volume = false }) -> [ Record (Hosted.Collected { turn }) ]
+      (* Otherwise held, whatever the members: a reset is a person's,
+         S1's stated exception; only reset itself goes on or gives up. *)
+      | Seen (Absent { volume = true } | Live _ | Suspended _ | Ended _) | Not_known _ | Not_asked -> [ Keep_volume ])
+  | None, Some turn -> (
       (* Collecting: never dirty, so SH-1 to SH-3 do not fire. *)
       match s.sandbox with
       (* SH-0b: neither volume nor sandbox: the destroy was done, its
@@ -333,7 +345,7 @@ let slot_needs (s : slot_observed) =
           if sh5 <> [] then [ Keep_volume ]
           else if sh4 <> [] then [ Keep_volume; Record (Hosted.Not_collected { turn }) ]
           else [])
-  | None ->
+  | None, None ->
       (* SH-6: otherwise, nothing: collectable. One hold is enough. *)
       let holds = if List.mem Keep_volume (dirty_rows @ sh4 @ sh5) then [ Keep_volume ] else [] in
       holds @ List.filter (fun n -> not (is_hold n)) dirty_rows

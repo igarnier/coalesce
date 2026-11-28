@@ -1177,6 +1177,36 @@ let test_hosted () =
     (match (get (up v (Collected { turn = 1 }))).slot with
     | Some s -> s.turn = 2 && (not (Hosted.dirty s)) && Option.map (fun (o : Hosted.occupants) -> Id.Set.is_empty o.tasks) s.occupants = Some true
     | None -> false);
+  (* A person's reset (5b of 80f2dfbq): on a dirty mark, all of it kept;
+     given up, exactly as it was. *)
+  let d = get (up Hosted.empty (Occupants { turn = 0; occupants = occ })) in
+  let d = get (up d (Compared { turn = 0 })) in
+  let d = get (up d (Turn { expected = Some 0 })) in
+  let dirty_slot = slot_of d in
+  Alcotest.(check bool) "resetting at another turn: stale" true (stale (up d (Resetting { turn = 0 })));
+  Alcotest.(check bool) "resetting no mark: stale" true (stale (up Hosted.empty (Resetting { turn = 0 })));
+  let r = get (up d (Resetting { turn = 1 })) in
+  Alcotest.(check bool) "resetting a dirty mark: still dirty, occupants kept" true
+    (Hosted.resetting (slot_of r) && Hosted.dirty (slot_of r) && Option.equal Id.Set.equal (tasks_of r) (Some occ));
+  List.iter
+    (fun (what, u) -> Alcotest.(check bool) (what ^ " while resetting: stale") true (stale (up r u)))
+    [
+      ("a turn", Hosted.Turn { expected = Some 1 });
+      ("occupants", Occupants { turn = 1; occupants = Id.Set.empty });
+      ("compared", Compared { turn = 1 });
+      ("collecting", Collecting { turn = 1 });
+    ];
+  Alcotest.(check bool) "given up: exactly as it was" true (Hosted.slot_equal (slot_of (get (up r (Not_collected { turn = 1 })))) dirty_slot);
+  (match (get (up r (Collected { turn = 1 }))).slot with
+  | Some s -> Alcotest.(check bool) "reset done: clean at 2, no occupants, open" true (s.turn = 2 && (not (Hosted.dirty s)) && s.phase = Open)
+  | None -> Alcotest.fail "reset done: no mark");
+  let c = get (up v (Resetting { turn = 1 })) in
+  Alcotest.(check bool) "resetting a collecting mark: resetting" true (Hosted.resetting (slot_of c) && not (Hosted.collecting (slot_of c)));
+  (* Its flat form, both ways; never with collecting. *)
+  let f = Hosted.to_flat r in
+  Alcotest.(check bool) "flat: resetting" true (f.f_resetting && not f.f_collecting);
+  Alcotest.(check bool) "flat and back" true (match Hosted.of_flat f with Ok r' -> Hosted.equal r r' | Error _ -> false);
+  Alcotest.(check bool) "flat: both, refused" true (Result.is_error (Hosted.of_flat { f with f_collecting = true }));
   Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
   Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))
 

@@ -69,6 +69,7 @@ let print (t : Task.t) =
     int "turn" f.f_turn;
     int "compared" f.f_compared;
     if f.f_collecting then raw b "collecting" "true";
+    if f.f_resetting then raw b "resetting" "true";
     (* Absent: never recorded; [] recorded empty (kept apart). *)
     (match Option.map (List.map Id.to_string) f.f_occupants with
     | None -> ()
@@ -179,6 +180,7 @@ let decode ~resolve_waiting ~id toml body : Task.t =
             f_turn = opt h "turn" nat;
             f_compared = opt h "compared" nat;
             f_collecting = Option.value ~default:false (opt h "collecting" (fun k -> function Otoml.TomlBoolean b -> b | _ -> fail "hosted.%s must be a boolean" k));
+            f_resetting = Option.value ~default:false (opt h "resetting" (fun k -> function Otoml.TomlBoolean b -> b | _ -> fail "hosted.%s must be a boolean" k));
             f_occupants =
               opt h "occupants" (fun k -> function
                 | Otoml.TomlArray l -> List.map (task_id k) l

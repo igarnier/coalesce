@@ -296,7 +296,7 @@ let at_risk control (r : record) ~pushed =
           cannot_tell = None;
         }
 
-let reset ~client ~control ~project ~force ~log task =
+let reset ?(before_mark = ignore) ~client ~control ~project ~force ~log task =
   let* me, server = who client in
   (* The principal's lease: no agent host acts meanwhile (one holder at a
      time); a host started now fails to take it, and says so. *)
@@ -317,15 +317,45 @@ let reset ~client ~control ~project ~force ~log task =
       let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me views in
       let root = Sandbox_rules.root_of idx task in
       let key = Control_plane.key ~project root in
-      let* records = list control ~labels:(labels ~project ~me ()) in
-      let* vols = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
+      (* The root's mark (step 3.0's shadow: marks exist only where a
+         shadow host wrote them). A reset under way is said on it
+         ([Resetting]), so that no turn starts and no comparison is written
+         meanwhile; one left by a stop is finished by the next reset, or,
+         that one refused, given up (A1 of coalesce-61's review). *)
+      let mark = Option.bind (Id.Map.find_opt root views) (fun (v : Task_view.t) -> v.task.hosted.slot) in
+      let earlier = match mark with Some s when Hosted.resetting s -> Some s.turn | _ -> None in
+      let hosted us =
+        match C.As_host.update_hosted (C.As_host.of_client client) project root us with
+        | Ok _ -> Ok ()
+        | Error e -> Error (Format.asprintf "%a" C.pp_error e)
+      in
+      let refused why =
+        match earlier with
+        | None -> Error why
+        | Some n -> (
+            match hosted [ Not_collected { turn = n } ] with
+            | Ok () -> Error (why ^ ". The earlier reset, left unfinished, is given up: the mark is as it was, and the prompts go again")
+            | Error e -> Error (why ^ ". Giving up the earlier unfinished reset was refused: " ^ e))
+      in
+      let ( let+ ) r f = match r with Ok x -> f x | Error why -> refused why in
+      let+ records = list control ~labels:(labels ~project ~me ()) in
+      let+ vols = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
       let found =
         match List.find_opt (fun (r : record) -> r.key = Some key) records with
         | Some r -> Some r
         | None -> Option.map record_of_volume (List.find_opt (fun (v : volume) -> v.vkey = key) vols)
       in
-      let* r = match found with Some r -> Ok r | None -> Error ("no sandbox or volume for " ^ Id.to_string root ^ "'s workstream") in
-      let* owned =
+      match (found, earlier) with
+      | None, Some n -> (
+          (* The earlier reset's destroy was done, its record not. *)
+          match hosted [ Collected { turn = n } ] with
+          | Ok () ->
+              log "the earlier reset had deleted the sandbox and its volumes; its record is written now";
+              Ok ({ dirty = Some false; modified = Some 0; untracked = []; untracked_truncated = false; unpushed = []; cannot_tell = None }, [])
+          | Error e -> Error ("the earlier reset's record (its destroy done) was refused: " ^ e))
+      | _ ->
+      let+ r = match found with Some r -> Ok r | None -> Error ("no sandbox or volume for " ^ Id.to_string root ^ "'s workstream") in
+      let+ owned =
         match Owned.classify ~server ~own_key:(own_key ~project ~me views) r with
         | `Ours o -> Ok o
         | `Adoptable a -> Ok (Owned.for_reset a)
@@ -338,12 +368,38 @@ let reset ~client ~control ~project ~force ~log task =
       let pushed = List.filter_map Host_fields.Export.head members in
       let risk = at_risk control r ~pushed in
       if (not (nothing_at_risk risk)) && not force then
-        Error ("would lose: " ^ at_risk_to_string risk ^ ". Push it first, or give --force to reset anyway")
+        refused ("would lose: " ^ at_risk_to_string risk ^ ". Push it first, or give --force to reset anyway")
       else
-        let* () = destroy control ~log (Reset_by me) owned in
+        (* Said on the mark before the destroy: a Turn landed since the
+           read refuses it, and nothing is destroyed. *)
+        let+ () =
+          match (mark, earlier) with
+          | None, _ | _, Some _ -> Ok ()
+          | Some s, None -> (
+              before_mark ();
+              match hosted [ Resetting { turn = s.turn } ] with
+              | Ok () -> Ok ()
+              | Error e -> Error ("a turn started in this workstream meanwhile (" ^ e ^ "): try again"))
+        in
+        let turn = match mark with Some s -> Some s.turn | None -> None in
+        match destroy control ~log (Reset_by me) owned with
+        | Error e -> (
+            match turn with
+            | Some n -> (
+                match hosted [ Not_collected { turn = n } ] with
+                | Ok () -> Error (e ^ " (the reset given up: the mark is as it was)")
+                | Error e' -> Error (e ^ "; giving the reset up on its mark was refused: " ^ e'))
+            | None -> Error e)
+        | Ok () ->
+        let unrecorded = ref [] in
+        (match turn with
+        | Some n -> (
+            match hosted [ Collected { turn = n } ] with
+            | Ok () -> ()
+            | Error e -> unrecorded := ("the mark's Collected (" ^ e ^ "); the host's next pass writes it") :: !unrecorded)
+        | None -> ());
         (* The reset happened: what records it is said if it fails, never
            a failure of the command (the person can write it by hand). *)
-        let unrecorded = ref [] in
         let note_failed what e = unrecorded := Format.asprintf "%s: %a" what C.pp_error e :: !unrecorded in
         (* The sessions it recorded are in the deleted volumes. *)
         List.iter

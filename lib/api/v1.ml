@@ -45,6 +45,7 @@ module Hosted_json = struct
           opt "turn" int f.f_turn;
           opt "compared" int f.f_compared;
           (if f.f_collecting then "collecting" @: bool true else opt "collecting" bool None);
+          (if f.f_resetting then "resetting" @: bool true else opt "resetting" bool None);
           opt "occupants" (list id) f.f_occupants;
           opt "occupants_at" int f.f_occupants_at;
           opt "session" string f.f_session;
@@ -69,7 +70,7 @@ module Hosted_json = struct
     | None -> ()
 
   let work_keys = [ "work"; "head"; "round"; "since"; "refusal"; "refusal_text"; "given_up_by" ]
-  let value_keys = work_keys @ [ "turn"; "compared"; "collecting"; "occupants"; "occupants_at"; "session"; "pin"; "verdicts"; "told" ]
+  let value_keys = work_keys @ [ "turn"; "compared"; "collecting"; "resetting"; "occupants"; "occupants_at"; "session"; "pin"; "verdicts"; "told" ]
 
   let flat_of_json j : Hosted.flat =
     let open J in
@@ -85,6 +86,7 @@ module Hosted_json = struct
       f_turn = opt_field "turn" get_int j;
       f_compared = opt_field "compared" get_int j;
       f_collecting = Option.value ~default:false (opt_field "collecting" get_bool j);
+      f_resetting = Option.value ~default:false (opt_field "resetting" get_bool j);
       f_occupants = opt_field "occupants" (get_list get_id) j;
       f_occupants_at = opt_field "occupants_at" get_int j;
       f_session = opt_field "session" get_string j;
@@ -115,7 +117,7 @@ module Hosted_json = struct
         | Set_work { expected; next } -> [ "expected" @: work_to_json expected; "next" @: work_to_json next ]
         | Turn { expected } -> [ opt "expected" int expected ]
         | Occupants { turn; occupants } -> [ "turn" @: int turn; "occupants" @: list id (Id.Set.elements occupants) ]
-        | Compared { turn } | Collecting { turn } | Collected { turn } | Not_collected { turn } -> [ "turn" @: int turn ]
+        | Compared { turn } | Collecting { turn } | Resetting { turn } | Collected { turn } | Not_collected { turn } -> [ "turn" @: int turn ]
         | Add_told k | Remove_told k -> [ "key" @: told_to_json k ]
         | Set_session s -> [ opt "session" string (Option.map (fun (l : Hosted.line) -> (l :> string)) s) ]
         | Set_pin p -> [ opt "pin" id p ]
@@ -129,7 +131,7 @@ module Hosted_json = struct
       | Some "set_work" -> [ "expected"; "next" ]
       | Some "turn" -> [ "expected" ]
       | Some "occupants" -> [ "turn"; "occupants" ]
-      | Some ("compared" | "collecting" | "collected" | "not_collected") -> [ "turn" ]
+      | Some ("compared" | "collecting" | "resetting" | "collected" | "not_collected") -> [ "turn" ]
       | Some ("add_told" | "remove_told") -> [ "key" ]
       | Some "set_session" -> [ "session" ]
       | Some "set_pin" -> [ "pin" ]
@@ -143,6 +145,7 @@ module Hosted_json = struct
     | "occupants" -> Occupants { turn = req "turn" get_int j; occupants = Id.Set.of_list (req "occupants" (get_list get_id) j) }
     | "compared" -> Compared { turn = req "turn" get_int j }
     | "collecting" -> Collecting { turn = req "turn" get_int j }
+    | "resetting" -> Resetting { turn = req "turn" get_int j }
     | "collected" -> Collected { turn = req "turn" get_int j }
     | "not_collected" -> Not_collected { turn = req "turn" get_int j }
     | "add_told" -> Add_told (req "key" told_of_json j)

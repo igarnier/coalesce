@@ -1743,6 +1743,74 @@ let test_visit_recreate () =
    another server's sandbox, refused when it cannot tell or would lose
    unpushed work unless forced; a reset done (volumes destroyed, the note
    posted), and an adoptable sandbox reset and made again with our label. *)
+(* 5b of 80f2dfbq: reset's mark. A reset under way said on it
+   (Resetting), so that nothing starts or compares meanwhile; a stopped
+   one finished or given up by the next reset (A1); never a mark that
+   says compared. *)
+let test_reset_mark () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent.Sandbox_admin in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let host = C.As_host.of_client bob_c in
+  let key t = "demo/" ^ Id.to_string t in
+  let id_of t = "abscind-" ^ String.map (function '/' -> '-' | c -> c) (key t) in
+  let reset ?(force = false) ?before_mark t = A.reset ?before_mark ~client:bob_c ~control ~project:"demo" ~force ~log:ignore t in
+  let mark t = (ok (C.task bob_c "demo" t)).task.hosted.slot in
+  let occ_of = function Some (s : Hosted.slot) -> Option.map (fun (o : Hosted.occupants) -> o.tasks) s.occupants | None -> None in
+  (* m: its sandbox, unpushed work in it, a dirty mark with m as occupant. *)
+  let workstream title =
+    let m = create admin ~owner:bob title in
+    pass ();
+    let ws = Filename.concat workspaces (id_of m) in
+    let sh c = if Sys.command (c ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" c in
+    sh (Printf.sprintf "git init -q -b work %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Filename.quote ws) (Filename.quote ws));
+    ignore (ok (C.As_host.update_hosted host "demo" m [ Occupants { turn = 0; occupants = Id.Set.singleton m }; Compared { turn = 0 }; Turn { expected = Some 0 } ]));
+    m
+  in
+  let m = workstream "m" in
+  let dirty = Option.get (mark m) in
+  (* A reset stopped before its destroy (its Resetting written, as a
+     stopped run leaves it): the mark kept, dirty, occupants and all. *)
+  ignore (ok (C.As_host.update_hosted host "demo" m [ Resetting { turn = 1 } ]));
+  (match mark m with
+  | Some s -> Alcotest.(check bool) "resetting: dirty, its occupants kept" true (Hosted.resetting s && Hosted.dirty s && occ_of (Some s) = occ_of (Some dirty))
+  | None -> Alcotest.fail "no mark");
+  (* A1: the next reset refused (unpushed work, no --force): the earlier
+     one given up, the mark exactly as it was, the volume there. *)
+  (match reset m with
+  | Error e -> Alcotest.(check bool) ("refused, the earlier given up: " ^ e) true (contains e "would lose" && contains e "is given up")
+  | Ok _ -> Alcotest.fail "reset without --force");
+  Alcotest.(check bool) "the mark as it was" true (match mark m with Some s -> Hosted.slot_equal s dirty | None -> false);
+  Alcotest.(check bool) "nothing destroyed" false (List.mem ("DELETE " ^ id_of m) fake.calls);
+  (* A Turn landing between reset's read and its Resetting: refused,
+     nothing destroyed. *)
+  (match reset ~force:true ~before_mark:(fun () -> ignore (ok (C.As_host.update_hosted host "demo" m [ Turn { expected = Some 1 } ]))) m with
+  | Error e -> Alcotest.(check bool) ("a turn meanwhile: " ^ e) true (contains e "a turn started")
+  | Ok _ -> Alcotest.fail "reset over a turn");
+  Alcotest.(check bool) "  nothing destroyed" false (List.mem ("DELETE " ^ id_of m) fake.calls);
+  (* Its destroy refused: the mark as it was. *)
+  let before = Option.get (mark m) in
+  fake.refuse_delete <- [ id_of m ];
+  (match reset ~force:true m with Error _ -> () | Ok _ -> Alcotest.fail "the destroy refused, yet done");
+  Alcotest.(check bool) "the destroy refused: the mark as it was" true (match mark m with Some s -> Hosted.slot_equal s before | None -> false);
+  (* Forced, done: clean at turn + 1, no occupants; never "lost". *)
+  (match reset ~force:true m with Ok _ -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "destroyed" true (List.mem ("DELETE " ^ id_of m) fake.calls);
+  (match mark m with
+  | Some s -> Alcotest.(check bool) "clean at 3, no occupants" true (s.turn = 3 && (not (Hosted.dirty s)) && s.phase = Open && occ_of (Some s) = Some Id.Set.empty)
+  | None -> Alcotest.fail "no mark");
+  (* Stopped after its destroy: the next reset writes Collected. *)
+  let n = workstream "n" in
+  ignore (ok (C.As_host.update_hosted host "demo" n [ Resetting { turn = 1 } ]));
+  fake.sandboxes <- List.filter (fun (k, _) -> k <> key n) fake.sandboxes;
+  fake.kept <- List.filter (fun (k, _) -> k <> key n) fake.kept;
+  (match reset n with Ok _ -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "the earlier reset's record written" true (match mark n with Some s -> s.turn = 2 && s.phase = Open && not (Hosted.dirty s) | None -> false)
+
 let test_reset () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let workspaces = Filename.concat tmp "workspaces" in
@@ -5031,6 +5099,18 @@ let test_shadow_turn () =
       List.exists (fun l -> match (index_of "Blue." l, index_of "Green, after all." l) with Some i, Some j -> i < j | _ -> false) (lines ()));
   eventually "the said mark taken back" (fun () -> not (List.exists (fun k -> Hosted.Told.key_to_string k = "start_held:collecting") (Hosted.Told.elements (hosted ()).told)));
   Alcotest.(check int) "said once" 1 (List.length (List.filter (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task a)))));
+  (* A reset left unfinished (5b): held, said with the command that ends
+     it; sent once it is given up. *)
+  let b = create admin "Paint the fence" ~owner:bob in
+  eventually "b's question" (fun () -> List.mem b (waiting_on_ilias ()));
+  let turn_b () = match (task admin b).task.hosted.slot with Some s -> s.turn | None -> 0 in
+  let n2 = turn_b () in
+  ignore (ok (C.As_host.update_hosted host "demo" b [ Resetting { turn = n2 } ]));
+  answer admin b "Green.";
+  eventually "held on the reset, said" (fun () -> List.exists (fun (e : Entry.t) -> contains e.body "coalesce agent reset") (ok (C.entries admin "demo" (Entry.Task b))));
+  Alcotest.(check int) "no Turn while resetting" n2 (turn_b ());
+  ignore (ok (C.As_host.update_hosted host "demo" b [ Not_collected { turn = n2 } ]));
+  eventually "sent after the reset given up" (fun () -> turn_b () > n2);
   Eio.Promise.resolve stopper ()
 
 (* Step 3.0's commit 5a: the collection's protocol around a destroy
@@ -8702,6 +8782,7 @@ let () =
           Alcotest.test_case "the shadow: a review writes nothing typed" `Quick test_shadow_review;
           Alcotest.test_case "the shadow: the local runtime writes nothing typed" `Quick test_shadow_local;
           Alcotest.test_case "the shadow: the collection's protocol" `Quick test_shadow_collect;
+          Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;

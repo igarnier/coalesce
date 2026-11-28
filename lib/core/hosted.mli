@@ -61,14 +61,21 @@ type occupants = { at : int; tasks : Id.Set.t }
     [compared] is [None] or below [turn]. Private, its rules kept by
     construction: [0 <= compared <= occupants.at <= turn] (a comparison
     records the occupants at its turn, so a clean mark's are at its turn:
-    exact while clean, under A4), and [collecting] only on a clean mark. *)
-type slot = private { turn : int; compared : int option; collecting : bool; occupants : occupants option }
+    exact while clean, under A4), and [Being_collected] only on a clean
+    mark. [Being_reset]: a person's reset under way, on a mark dirty or
+    clean, the rest kept as it was. *)
+type phase = Open | Being_collected | Being_reset
+
+type slot = private { turn : int; compared : int option; phase : phase; occupants : occupants option }
 
 (** A mark from its parts, its rules checked. Not collecting. *)
 val slot_of_ints : turn:int -> compared:int option -> occupants:occupants option -> (slot, string) result
 
 (** The mark, its volume being collected: [Some] on a clean mark only. *)
 val slot_collecting : slot -> slot option
+
+(** The mark, a reset of its volume under way. *)
+val slot_resetting : slot -> slot
 
 val dirty : slot -> bool
 
@@ -78,6 +85,10 @@ val slot_equal : slot -> slot -> bool
 (** Its volume being collected (model 2.3): set on a clean mark only, and
     no turn starts while it stands. *)
 val collecting : slot -> bool
+
+(** A reset of its volume under way (model 2.3): no turn starts and no
+    comparison is written while it stands. *)
+val resetting : slot -> bool
 
 (** A said-once mark: what was said, on the thing it is about. *)
 module Told : sig
@@ -157,6 +168,7 @@ type flat = {
   f_turn : int option;
   f_compared : int option;  (** only with [f_turn]; absent beside it: never compared *)
   f_collecting : bool;  (** only with the slot, clean *)
+  f_resetting : bool;  (** only with the slot; never with [f_collecting] *)
   f_occupants : Id.t list option;  (** only with the slot; absent: never recorded, [[]]: recorded empty *)
   f_occupants_at : int option;  (** with [f_occupants] *)
   f_session : string option;
@@ -209,15 +221,23 @@ type update =
       (** the volume's collection begun: stale unless the mark is clean at
           [turn]; written again by any slot host to finish it. While it
           stands, [Turn] and [Compared] are stale. *)
+  | Resetting of { turn : int }
+      (** a person's reset begun (coalesce agent reset): stale unless the
+          mark is at [turn], dirty or clean; the rest of the mark kept as
+          it is. While it stands, [Turn], [Occupants], [Compared] and
+          [Collecting] are stale. Ended by [Collected] (the destroy done)
+          or [Not_collected] (given up: the mark exactly as it was). *)
   | Collected of { turn : int }
       (** the volume destroyed, known done: the mark kept, its turn moved
           on to [turn + 1], clean with no occupants, so that the next turn
           goes on from it, no turn number is reused for a root, and every
           write read before (at [turn]) is stale after it. Stale unless
-          collecting at [turn]. *)
+          collecting or resetting at [turn]. *)
   | Not_collected of { turn : int }
-      (** the collection given up (its re-read found a hold): the mark
-          clean at [turn] again. Stale unless collecting at [turn]. *)
+      (** the collection given up (its re-read found a hold), or a reset:
+          the mark as it was at [turn] (clean after a collection; dirty or
+          clean, its occupants kept, after a reset). Stale unless
+          collecting or resetting at [turn]. *)
   | Add_told of Told.key
   | Remove_told of Told.key
       (** a condition's mark taken back when it ended (a start no longer

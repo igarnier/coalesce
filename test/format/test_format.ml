@@ -134,6 +134,8 @@ let test_errors () =
   expect "compared 2 needs the occupants recorded at it, not at 1" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\noccupants = []\noccupants_at = 1\n");
   expect "occupants and occupants_at go together" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\noccupants = []\n");
   expect "collecting needs a mark (turn)" (minimal "[hosted]\nwork = \"unknown\"\ncollecting = true\n");
+  expect "resetting needs a mark (turn)" (minimal "[hosted]\nwork = \"unknown\"\nresetting = true\n");
+  expect "collecting and resetting together" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\noccupants = []\noccupants_at = 2\ncollecting = true\nresetting = true\n");
   expect "hosted.collecting must be a boolean" (minimal "[hosted]\nwork = \"unknown\"\nturn = 2\ncompared = 2\ncollecting = 1\n");
   expect "told key \"said\": not a told key" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"said\"]\n");
   expect "a round of at least 1" (minimal "[hosted]\nwork = \"unknown\"\ntold = [\"push_awaited:0\"]\n");

@@ -40,7 +40,8 @@ type work =
 
 type pr_verdict = Wrong_branch | Moved | Conflict
 type occupants = { at : int; tasks : Id.Set.t }
-type slot = { turn : int; compared : int option; collecting : bool; occupants : occupants option }
+type phase = Open | Being_collected | Being_reset
+type slot = { turn : int; compared : int option; phase : phase; occupants : occupants option }
 
 let dirty s = match s.compared with None -> true | Some c -> s.turn > c
 
@@ -57,12 +58,17 @@ let slot_check s =
     | _, Some { at; _ } when at < 0 || s.turn < at -> fail "occupants_at %d must be natural and at most turn %d" at s.turn
     | Some c, None -> fail "compared %d needs the occupants recorded at it" c
     | Some c, Some { at; _ } when at < c -> fail "compared %d needs the occupants recorded at it, not at %d" c at
-    | _ when s.collecting && dirty s -> fail "collecting needs a clean mark"
+    | _ when s.phase = Being_collected && dirty s -> fail "collecting needs a clean mark"
     | _ -> Ok s
 
-let slot_of_ints ~turn ~compared ~occupants = slot_check { turn; compared; collecting = false; occupants }
-let slot_collecting s = if not (dirty s) then Some { s with collecting = true } else None
-let collecting s = s.collecting
+let slot_of_ints ~turn ~compared ~occupants = slot_check { turn; compared; phase = Open; occupants }
+let slot_collecting s = if not (dirty s) then Some { s with phase = Being_collected } else None
+let slot_resetting s = { s with phase = Being_reset }
+let collecting s = s.phase = Being_collected
+let resetting s = s.phase = Being_reset
+
+(* While a collection or a reset stands: no turn, no comparison. *)
+let settling_stale s = match s.phase with Open -> None | Being_collected -> Some "the slot is being collected" | Being_reset -> Some "the slot is being reset"
 
 module Told = struct
   type key =
@@ -163,7 +169,7 @@ let with_pin pin t = { t with pin }
 let with_told told t = { t with told }
 
 let slot_equal a b =
-  a.turn = b.turn && a.compared = b.compared && a.collecting = b.collecting
+  a.turn = b.turn && a.compared = b.compared && a.phase = b.phase
   && Option.equal (fun x y -> x.at = y.at && Id.Set.equal x.tasks y.tasks) a.occupants b.occupants
 
 let equal a b =
@@ -194,6 +200,7 @@ type flat = {
   f_turn : int option;
   f_compared : int option;
   f_collecting : bool;
+  f_resetting : bool;
   f_occupants : Id.t list option;
   f_occupants_at : int option;
   f_session : string option;
@@ -215,6 +222,7 @@ let to_flat t =
       f_turn = None;
       f_compared = None;
       f_collecting = false;
+      f_resetting = false;
       f_occupants = None;
       f_occupants_at = None;
       f_session = t.session;
@@ -240,12 +248,13 @@ let to_flat t =
   in
   match t.slot with
   | None -> f
-  | Some { turn; compared; collecting; occupants } ->
+  | Some { turn; compared; phase; occupants } ->
       {
         f with
         f_turn = Some turn;
         f_compared = compared;
-        f_collecting = collecting;
+        f_collecting = phase = Being_collected;
+        f_resetting = phase = Being_reset;
         f_occupants = Option.map (fun o -> Id.Set.elements o.tasks) occupants;
         f_occupants_at = Option.map (fun o -> o.at) occupants;
       }
@@ -312,7 +321,9 @@ let of_flat f =
   in
   let* slot =
     match f.f_turn with
+    | _ when f.f_collecting && f.f_resetting -> fail "collecting and resetting together"
     | None when f.f_collecting -> fail "collecting needs a mark (turn)"
+    | None when f.f_resetting -> fail "resetting needs a mark (turn)"
     | None when f.f_compared <> None -> fail "compared needs turn"
     | None when f.f_occupants <> None || f.f_occupants_at <> None -> fail "occupants need turn"
     | None -> Ok None
@@ -326,7 +337,8 @@ let of_flat f =
           | _ -> fail "occupants and occupants_at go together"
         in
         let* s = slot_of_ints ~turn ~compared:f.f_compared ~occupants in
-        if not f.f_collecting then Ok (Some s)
+        if f.f_resetting then Ok (Some (slot_resetting s))
+        else if not f.f_collecting then Ok (Some s)
         else
           match slot_collecting s with
           | Some s -> Ok (Some s)
@@ -373,6 +385,7 @@ type update =
   | Occupants of { turn : int; occupants : Id.Set.t }
   | Compared of { turn : int }
   | Collecting of { turn : int }
+  | Resetting of { turn : int }
   | Collected of { turn : int }
   | Not_collected of { turn : int }
   | Add_told of Told.key
@@ -387,6 +400,7 @@ let update_name = function
   | Occupants _ -> "occupants"
   | Compared _ -> "compared"
   | Collecting _ -> "collecting"
+  | Resetting _ -> "resetting"
   | Collected _ -> "collected"
   | Not_collected _ -> "not_collected"
   | Add_told _ -> "add_told"
@@ -444,8 +458,8 @@ let update ~round ~export_work t u =
       match (t.slot, expected) with
       (* No mark (never compared, as at the switch): a mark that says no
          comparison covered it. *)
-      | None, None -> Ok { t with slot = Some { turn = 1; compared = None; collecting = false; occupants = None } }
-      | Some s, _ when s.collecting -> stale "the slot is being collected"
+      | None, None -> Ok { t with slot = Some { turn = 1; compared = None; phase = Open; occupants = None } }
+      | Some s, _ when settling_stale s <> None -> stale "%s" (Option.get (settling_stale s))
       | Some s, Some n when s.turn = n -> Ok { t with slot = Some { s with turn = s.turn + 1 } }
       | None, Some n -> stale "no mark, not turn %d as read" n
       | Some s, _ -> stale "the slot is at turn %d" s.turn)
@@ -455,9 +469,9 @@ let update ~round ~export_work t u =
      dirty. *)
   | Occupants { turn; occupants = tasks } -> (
       match t.slot with
-      | None when turn = 0 -> Ok { t with slot = Some { turn = 0; compared = None; collecting = false; occupants = Some { at = 0; tasks } } }
+      | None when turn = 0 -> Ok { t with slot = Some { turn = 0; compared = None; phase = Open; occupants = Some { at = 0; tasks } } }
       | None -> stale "no mark, not turn %d as read" turn
-      | Some s when s.collecting -> stale "the slot is being collected"
+      | Some s when settling_stale s <> None -> stale "%s" (Option.get (settling_stale s))
       | Some s when s.turn = turn -> Ok { t with slot = Some { s with occupants = Some { at = turn; tasks } } }
       | Some s -> stale "the slot is at turn %d, not %d" s.turn turn)
   (* A clean mark only with the occupants recorded at its turn (written
@@ -466,7 +480,7 @@ let update ~round ~export_work t u =
       match t.slot with
       | None when turn = 0 -> refused "compared on no mark: the occupants first, at turn 0"
       | None -> stale "no mark to compare"
-      | Some s when s.collecting -> stale "the slot is being collected"
+      | Some s when settling_stale s <> None -> stale "%s" (Option.get (settling_stale s))
       | Some s when s.turn <> turn -> stale "the slot is at turn %d, not %d" s.turn turn
       | Some { occupants = Some { at; _ }; _ } when at = turn -> Ok { t with slot = Option.map (fun s -> { s with compared = Some turn }) t.slot }
       | Some { occupants = Some { at; _ }; _ } -> refused "compared at turn %d: the occupants were recorded at %d" turn at
@@ -476,6 +490,7 @@ let update ~round ~export_work t u =
      volume, a fresh slot at the next start) or given up (clean again). *)
   | Collecting { turn } -> (
       match t.slot with
+      | Some s when resetting s -> stale "the slot is being reset"
       | Some s when s.turn = turn && s.compared = Some turn -> Ok { t with slot = slot_collecting s }
       | Some s -> stale "the slot is at turn %d%s, not clean at %d" s.turn (if dirty s then " (dirty)" else "") turn
       | None -> stale "no mark: never compared")
@@ -486,14 +501,22 @@ let update ~round ~export_work t u =
          reused for a root, and every write read before the collection is
          stale after it, an Occupants or a Compared at [turn] straight
          after included (T1 and R1 of the reviews of c9861df, 3ba6271). *)
-      | Some s when s.collecting && s.turn = turn ->
+      | Some s when s.phase <> Open && s.turn = turn ->
           let n = turn + 1 in
-          Ok { t with slot = Some { turn = n; compared = Some n; collecting = false; occupants = Some { at = n; tasks = Id.Set.empty } } }
-      | _ -> stale "the slot is not being collected at turn %d" turn)
+          Ok { t with slot = Some { turn = n; compared = Some n; phase = Open; occupants = Some { at = n; tasks = Id.Set.empty } } }
+      | _ -> stale "the slot is not being collected or reset at turn %d" turn)
+  (* A person's reset (model 2.3; 5b of 80f2dfbq): on a mark at [turn],
+     dirty or clean, all else kept as it is, so that a reset given up
+     leaves it exactly as it was. *)
+  | Resetting { turn } -> (
+      match t.slot with
+      | Some s when s.turn = turn -> Ok { t with slot = Some (slot_resetting s) }
+      | Some s -> stale "the slot is at turn %d, not %d" s.turn turn
+      | None -> stale "no mark to reset")
   | Not_collected { turn } -> (
       match t.slot with
-      | Some s when s.collecting && s.turn = turn -> Ok { t with slot = Some { s with collecting = false } }
-      | _ -> stale "the slot is not being collected at turn %d" turn)
+      | Some s when s.phase <> Open && s.turn = turn -> Ok { t with slot = Some { s with phase = Open } }
+      | _ -> stale "the slot is not being collected or reset at turn %d" turn)
   | Add_told k -> Ok { t with told = Told.add k t.told }
   | Remove_told k -> Ok { t with told = Told.S.remove k t.told }
   | Set_session session -> Ok { t with session }
