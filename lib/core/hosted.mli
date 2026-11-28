@@ -74,9 +74,6 @@ val slot_of_ints : turn:int -> compared:int option -> occupants:occupants option
 (** The mark, its volume being collected: [Some] on a clean mark only. *)
 val slot_collecting : slot -> slot option
 
-(** The mark, a reset of its volume under way. *)
-val slot_resetting : slot -> slot
-
 val dirty : slot -> bool
 
 (** Equal marks (the occupants as sets: never compare marks with [=]). *)

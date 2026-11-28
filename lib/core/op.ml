@@ -461,8 +461,21 @@ let host ctx st tx task updates =
      compared and collected. *)
   let marked = t.hosted.slot <> None || List.exists (function Hosted.Occupants _ -> true | _ -> false) updates in
   let slot_root = pinned_to || climb_stops (* a tree root included: no parent *) in
+  (* The sandbox's mark: its updates, one list for the right and the
+     precondition, with no wildcard (the review of 9b19ad7: [Resetting]
+     slipped through one), so that the next update is placed by hand. *)
+  let mark_update : Hosted.update -> bool = function
+    | Turn _ | Occupants _ | Compared _ | Collecting _ | Resetting _ | Collected _ | Not_collected _ -> true
+    | Set_work _ | Add_told _ | Remove_told _ | Set_session _ | Set_pin _ | Set_verdict _ -> false
+  in
   let slot_root_for (u : Hosted.update) =
-    slot_root || match u with Turn _ -> false | Occupants _ -> true | _ -> marked
+    slot_root
+    ||
+    match u with
+    | Turn _ -> false
+    | Occupants _ -> true
+    | Compared _ | Collecting _ | Resetting _ | Collected _ | Not_collected _ -> marked
+    | Set_work _ | Add_told _ | Remove_told _ | Set_session _ | Set_pin _ | Set_verdict _ -> true
   in
   let sandbox_host = slot_host st me t in
   (* "Another's member, unsettled in this sandbox": said by a host of a
@@ -471,8 +484,8 @@ let host ctx st tx task updates =
   let allowed : Hosted.update -> bool = function
     | Add_told k when Hosted.Told.visitor_key k -> owner || visitor
     | Add_told (Unsettled_member _) | Remove_told (Unsettled_member _) -> owner || Lazy.force member_host
-    | Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> owner || sandbox_host
-    | _ -> owner
+    | Turn _ | Occupants _ | Compared _ | Collecting _ | Resetting _ | Collected _ | Not_collected _ -> owner || sandbox_host
+    | Set_work _ | Add_told _ | Remove_told _ | Set_session _ | Set_pin _ | Set_verdict _ -> owner
   in
   let* () =
     match List.find_opt (fun u -> not (allowed u)) updates with
@@ -480,7 +493,7 @@ let host ctx st tx task updates =
     | None -> Ok ()
   in
   let* () =
-    if List.exists (function (Hosted.Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _) as u -> not (slot_root_for u) | _ -> false) updates then
+    if List.exists (fun u -> mark_update u && not (slot_root_for u)) updates then
       precondition task "a turn goes on a slot's root (a tree root, a task others are pinned to, or one where today's rule stops a climb); the rest of a mark on a task with one"
     else Ok ()
   in

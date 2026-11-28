@@ -377,9 +377,11 @@ let reset ?(before_mark = ignore) ~client ~control ~project ~force ~log task =
           | None, _ | _, Some _ -> Ok ()
           | Some s, None -> (
               before_mark ();
-              match hosted [ Resetting { turn = s.turn } ] with
-              | Ok () -> Ok ()
-              | Error e -> Error ("a turn started in this workstream meanwhile (" ^ e ^ "): try again"))
+              match C.As_host.update_hosted (C.As_host.of_client client) project root [ Resetting { turn = s.turn } ] with
+              | Ok _ -> Ok ()
+              | Error (C.Api { status = 409; details; _ } as e) when List.assoc_opt "reason" details = Some (`String "stale") ->
+                  Error (Format.asprintf "a turn started in this workstream meanwhile (%a): try again" C.pp_error e)
+              | Error e -> Error (Format.asprintf "the workstream's mark refused the reset: %a" C.pp_error e))
         in
         let turn = match mark with Some s -> Some s.turn | None -> None in
         match destroy control ~log (Reset_by me) owned with

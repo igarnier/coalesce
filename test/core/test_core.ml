@@ -852,6 +852,12 @@ let test_op_host () =
      it stands; ended by the destroy (no mark) or given up (clean). *)
   err "collecting at another turn" stale (host agent2) st3 "r" [ Collecting { turn = 1 } ];
   err "collecting by a stranger" right (host agent2) st "s" [ Collecting { turn = 0 } ];
+  (* A reset (the review of 9b19ad7, R1): any slot host's, as the rest of
+     the mark, the root's owner's or not; never a stranger's. *)
+  let str = ok (host agent2) st3 "r" [ Resetting { turn = 2 } ] in
+  Alcotest.(check bool) "resetting by a slot host not the root's owner" true (Hosted.resetting (Option.get (hosted str "r").slot));
+  ignore (ok (host agent2) str "r" [ Not_collected { turn = 2 } ]);
+  err "resetting by a stranger" right (host agent2) st "s" [ Resetting { turn = 0 } ];
   (* n: the agent's open child of its open root, where no climb stops. *)
   let stn = build [ create ~owner:agent "r"; create ~owner:agent ~parent:"r" "n" ] in
   err "collecting a non-root" pre (host agent) stn "n" [ Collecting { turn = 0 } ];

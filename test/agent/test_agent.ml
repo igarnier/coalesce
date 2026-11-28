@@ -1809,7 +1809,22 @@ let test_reset_mark () =
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key n) fake.sandboxes;
   fake.kept <- List.filter (fun (k, _) -> k <> key n) fake.kept;
   (match reset n with Ok _ -> () | Error e -> Alcotest.fail e);
-  Alcotest.(check bool) "the earlier reset's record written" true (match mark n with Some s -> s.turn = 2 && s.phase = Open && not (Hosted.dirty s) | None -> false)
+  Alcotest.(check bool) "the earlier reset's record written" true (match mark n with Some s -> s.turn = 2 && s.phase = Open && not (Hosted.dirty s) | None -> false);
+  (* A workstream whose root is another principal's (the review of
+     9b19ad7, R1): bob's task pinned to carol's root; bob's reset writes
+     its mark there as a slot host. *)
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let cr = create admin ~owner:carol "carol's root" in
+  let bm = create admin ~owner:bob "bob's, pinned" in
+  ignore (ok (C.As_host.edit_task host "demo" bm { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string cr) ] }));
+  ignore (ok (C.As_host.update_hosted host "demo" bm [ Set_pin (Some cr) ]));
+  pass ();
+  Alcotest.(check bool) "bob's sandbox on carol's root" true (List.mem_assoc (key cr) fake.sandboxes);
+  ignore (ok (C.As_host.update_hosted host "demo" cr [ Occupants { turn = 0; occupants = Id.Set.singleton bm }; Compared { turn = 0 }; Turn { expected = Some 0 } ]));
+  (match reset ~force:true bm with Ok _ -> () | Error e -> Alcotest.fail ("reset on another's root: " ^ e));
+  Alcotest.(check bool) "carol's root's mark: clean at 2, open" true (match mark cr with Some s -> s.turn = 2 && s.phase = Open && not (Hosted.dirty s) | None -> false)
 
 let test_reset () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
