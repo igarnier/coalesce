@@ -188,6 +188,17 @@ module World (U : Under_test) = struct
         | Error _ -> ())
 
 
+  (* A saying's mark: a refusal of its right fails the run (Q1 of the
+     review of 34d2864), so that a say no one may write cannot hide. *)
+  let say w p task (s : N.saying) =
+    ignore
+      (call w p Value (fun () ->
+           match Op.apply (ctx w w.principals.(p) (Agent { via_host = true })) w.state (Op.Host { task; updates = [ Add_told (N.told_key s) ] }) with
+           | Ok (st, _) -> w.state <- st
+           | Error (Op.Hosted_right { reason; _ }) ->
+               raise (Broken (Printf.sprintf "a say refused: %s on %s by %s: %s" (Hosted.Told.key_to_string (N.told_key s)) (Id.to_string task) (Handle.to_string w.principals.(p)) reason))
+           | Error _ -> ()))
+
   let write_ok w p task updates =
     let before = (State.get w.state task).hosted in
     ignore (write w p task updates);
@@ -244,11 +255,11 @@ module World (U : Under_test) = struct
     | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w v id) v.branches; turn_running = Id.Set.mem r w.turn }
     | _ -> Not_known "no running sandbox"
 
-  let obs ?(listed = true) ?(fetched = true) ?slot w r id : N.observed =
+  let obs ?(listed = true) ?(fetched = true) ~slot w id : N.observed =
     let fetched_or v = if fetched then N.Seen v else N.Not_known "fetch failed" in
     {
       task = view w id;
-      slot = (match slot with Some s -> s | None -> slot_obs ~listed ~fetched ~unswept:Id.Set.empty w r ~status:Not_asked);
+      slot;
       forge_branch = fetched_or (forge_head w id);
       pending_ref = fetched_or (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
       pr = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open);
@@ -347,7 +358,7 @@ module World (U : Under_test) = struct
         List.map
           (fun r ->
             let so = slot_obs ~listed ~fetched ~unswept w r ~status:Not_asked in
-            (r, so, Id.Map.mapi (fun id _ -> obs ~listed ~fetched ~slot:so w r id) so.members))
+            (r, so, Id.Map.mapi (fun id _ -> obs ~listed ~fetched ~slot:so w id) so.members))
           roots
       in
       List.iter
@@ -380,17 +391,22 @@ module World (U : Under_test) = struct
             in
             if List.length owners >= 2 then w.two_owner_comparisons <- w.two_owner_comparisons + 1;
             let c = U.comparison ~me so_now in
+            (* The occupants first, whatever the judgement: they make the
+               members the says below are about (the slot hosts' right
+               reads them on the stored mark, N1). *)
+            (match c.occupants with
+            | Some (turn, occupants) ->
+                step ();
+                ignore (write w p r [ Hosted.Occupants { turn; occupants } ])
+            | None -> ());
             (* The mark only after every update was written (S1). *)
             let all_written = List.for_all (fun (id, u) -> step (); write_ok w p id [ u ]) c.updates in
-            List.iter (fun (id, s) -> step (); ignore (write w p id [ Add_told (N.told_key s) ])) c.unsettled;
-            (* The occupants, whatever the judgement; the mark with them,
-               in one batch, only after every update was written. *)
-            let occupants = match c.occupants with Some (turn, occupants) -> [ Hosted.Occupants { turn; occupants } ] | None -> [] in
-            let mark = match c.mark with `Compared n when all_written -> [ Hosted.Compared { turn = n } ] | `Compared _ | `Stays_dirty -> [] in
-            if occupants @ mark <> [] then begin
-              step ();
-              ignore (write w p r (occupants @ mark))
-            end;
+            List.iter (fun (id, s) -> step (); say w p id s) c.unsettled;
+            (match c.mark with
+            | `Compared n when all_written ->
+                step ();
+                ignore (write w p r [ Hosted.Compared { turn = n } ])
+            | `Compared _ | `Stays_dirty -> ());
             List.iter (fun id -> export w p r id step in_export) c.exports
           end;
           List.iter
@@ -400,7 +416,7 @@ module World (U : Under_test) = struct
               | Push h -> push w p id h step
               | Say s ->
                   step ();
-                  ignore (write w p id [ Add_told (N.told_key s) ])
+                  say w p id s
               | Record u ->
                   step ();
                   ignore (write w p id [ u ])

@@ -911,6 +911,21 @@ let test_op_host () =
   let st10 = ok (host agent2) st10 "g" [ Turn { expected = Some 0 } ] in
   ignore (ok (host agent2) st10 "g" [ Occupants { turn = 1; occupants = Id.Set.singleton (id "h") }; Compared { turn = 1 } ]);
   err "  not the root's own fields" right (host agent2) st10 "g" [ Set_session (Some (line "x")) ];
+  (* The slot's hosts' narrow right (N1): R the agent's, M agent-2's and N
+     agent-3's, both occupants on R's mark. agent-3's host compares R and
+     says M unsettled: allowed, once the occupants are on the mark (the
+     say comes after Occupants); a stranger, never; no other key. *)
+  let agent3 = h "agent-3" and agent4 = h "agent-4" in
+  let st11 = build [ create ~owner:agent "r"; create ~owner:agent2 "m"; create ~owner:agent3 "n" ] in
+  let said = Hosted.Told.Unsettled_member (Some (hd 'a')) in
+  err "unsettled, before the occupants are recorded" right (host agent3) st11 "m" [ Add_told said ];
+  let st11 = ok (host agent) st11 "r" [ Occupants { turn = 0; occupants = Id.Set.of_list [ id "m"; id "n" ] } ] in
+  let st11 = ok (host agent3) st11 "m" [ Add_told said ] in
+  Alcotest.(check bool) "said by another slot host" true (Hosted.Told.mem said (hosted st11 "m").told);
+  err "  a stranger" right (host agent4) st11 "m" [ Remove_told said ];
+  err "  no other key" right (host agent3) st11 "m" [ Add_told (Pushed (hd 'a')) ];
+  let st11 = ok (host agent3) st11 "m" [ Remove_told said ] in
+  Alcotest.(check bool) "taken back by it" false (Hosted.Told.mem said (hosted st11 "m").told);
   (* A condition's mark: taken back when it ends, said again if it comes
      back; the owner's host only. *)
   let held = Hosted.Told.Start_held (Result.get_ok (Hosted.kind_of_string "seed")) in

@@ -385,6 +385,31 @@ let rights ctx st op =
    by I11 (the pin's target, the mark on a root), then each update in
    order: a stale compare-and-set is [Hosted_stale], a step that is not an
    edge a precondition. *)
+(* A slot's hosts (model 1.7): who may write the mark of root [r],
+   wherever it goes (where it may go is a precondition of [host]). By the
+   tree's top, on purpose wider than today's rule (another's task under a
+   root gives its host that root's mark): a host may need to compare a
+   slot its rule does not give it. And an occupant recorded on the stored
+   mark: its owner's host, once an entitled host recorded it. *)
+let rec tree_top st id = match State.find st id with Some (x : Task.t) -> (match x.parent with Some p -> tree_top st p | None -> id) | None -> id
+
+let owns st me id = match State.find st id with Some (x : Task.t) -> Handle.equal x.owner me | None -> false
+
+let recorded (r : Task.t) id = match r.hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.mem id tasks | _ -> false
+
+let slot_host st me (r : Task.t) =
+  Handle.equal r.owner me
+  || (match r.hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.exists (owns st me) tasks | _ -> false)
+  || Id.Map.exists
+       (fun id (x : Task.t) -> Handle.equal x.owner me && (Id.equal (tree_top st id) r.id || x.hosted.pin = Some r.id))
+       (State.tasks st)
+
+(* A member of a marked slot [r]'s, for the slot's hosts' narrow right on
+   [Unsettled_member] (coalesce-61's N1): under [r]'s tree top, pinned to
+   [r], or recorded on its stored mark. *)
+let slot_member st (r : Task.t) (t : Task.t) =
+  Id.equal (tree_top st t.id) (tree_top st r.id) || t.hosted.pin = Some r.id || recorded r t.id
+
 let host ctx st tx task updates =
   let* t = get st task in
   let* () =
@@ -398,7 +423,6 @@ let host ctx st tx task updates =
   let visitor =
     Handle.Set.mem me t.reviewers || match t.waiting with Some w -> Handle.Set.mem me w.on | None -> false
   in
-  let rec root_of id = match State.find st id with Some (x : Task.t) -> (match x.parent with Some p -> root_of p | None -> id) | None -> id in
   (* A slot's root: a tree root, or a task some task is pinned to (a
      root its members keep after it was moved under another: its
      sandbox's key is still its own). *)
@@ -418,27 +442,18 @@ let host ctx st tx task updates =
   let marked = t.hosted.slot <> None in
   let slot_root = pinned_to || climb_stops (* a tree root included: no parent *) in
   let slot_root_for (u : Hosted.update) = slot_root || (marked && match u with Turn _ -> false | _ -> true) in
-  (* An occupant recorded on the stored mark (model 1.7): its owner's
-     host has the mark's rights too, once an entitled host recorded it. *)
-  let occupant_host =
-    match t.hosted.slot with
-    | Some { occupants = Some { tasks = o; _ }; _ } ->
-        Id.Set.exists (fun id -> match State.find st id with Some (x : Task.t) -> Handle.equal x.owner me | None -> false) o
-    | _ -> false
-  in
-  (* Who may write a mark, wherever it goes; where it may go is the
-     precondition below. By the tree's top, on purpose wider than today's
-     rule (another's task under a root gives its host that root's mark):
-     a host may need to compare a slot its rule does not give it. *)
-  let sandbox_host =
-    (owner || occupant_host
-       || Id.Map.exists
-            (fun id (x : Task.t) ->
-              Handle.equal x.owner me && (Id.equal (root_of id) task || x.hosted.pin = Some task))
-            (State.tasks st))
+  let sandbox_host = slot_host st me t in
+  (* "Another's member, unsettled in this sandbox": said by a host of a
+     marked slot it is a member of (the same [slot_host] as the mark's). *)
+  let member_host =
+    lazy
+      (Id.Map.exists
+         (fun _ (r : Task.t) -> r.hosted.slot <> None && slot_member st r t && slot_host st me r)
+         (State.tasks st))
   in
   let allowed : Hosted.update -> bool = function
     | Add_told k when Hosted.Told.visitor_key k -> owner || visitor
+    | Add_told (Unsettled_member _) | Remove_told (Unsettled_member _) -> owner || Lazy.force member_host
     | Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> owner || sandbox_host
     | _ -> owner
   in
