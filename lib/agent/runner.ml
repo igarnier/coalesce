@@ -242,16 +242,6 @@ let turn_gate t s =
             | _ -> ());
             false)
 
-(* Held items back on the session's queue, after a while, in front of
-   whatever arrived meanwhile (the session's order kept): the queue drained
-   and refilled with no yield between. *)
-let requeue t s items =
-  Eio.Fiber.fork ~sw:t.ctx.sw (fun () ->
-      Eio.Time.sleep t.ctx.clock 5.;
-      let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
-      let meanwhile = drain [] in
-      List.iter (Eio.Stream.add s.queue) (items @ meanwhile))
-
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
 let run_session t s =
@@ -266,10 +256,19 @@ let run_session t s =
     ack t (List.concat_map (fun i -> i.acks) (drain_rest ()));
     t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
   in
-  let rec loop () =
-    let first = Eio.Stream.take s.queue in
+  (* [held]: the items of a prompt held (step 3.0's shadow), kept by the
+     loop itself: after a while, prompted again in front of whatever
+     arrived meanwhile, so the session's order is kept. *)
+  let held_delay = 5. in
+  let rec loop held =
     let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
-    let items = drain [ first ] in
+    let items =
+      match held with
+      | [] -> drain [ Eio.Stream.take s.queue ]
+      | _ ->
+          Eio.Time.sleep t.ctx.clock held_delay;
+          held @ drain []
+    in
     if not s.link.alive then begin
       (* The agent is gone (its sandbox stopped or was suspended): what was
          queued is not delivered: held, it is handled again later, which
@@ -288,8 +287,7 @@ let run_session t s =
     Sessions.begin_turn t.ctx.sessions s acks;
     if t.ctx.shadow && not (turn_gate t s) then begin
       ignore (Sessions.end_turn s);
-      requeue t s items;
-      loop ()
+      loop items
     end
     else begin
     Sessions.Transcript.add s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
@@ -318,7 +316,7 @@ let run_session t s =
     (* Out of its turn only once that is recorded: an exception before
        (the acknowledgement itself) finds them in the turn, held. *)
     let finished = turn_over t s (outcome :> [ `Ended | `Failed | `Gone | `Earlier ]) in
-    if finished || List.exists (fun i -> i.close) items then close () else loop ()
+    if finished || List.exists (fun i -> i.close) items then close () else loop []
     end
   in
   (* A turn an earlier run of the host started and did not see end: the
@@ -326,13 +324,13 @@ let run_session t s =
      comes, as stale) or the agent goes, or its owner (started with the
      host) gives up on it. *)
   match stale_turn t s.task with
-  | None -> loop ()
+  | None -> loop []
   | Some ended ->
       t.ctx.base.log (Printf.sprintf "%s: waiting for the turn an earlier run started" (Id.to_string s.task));
       Sessions.begin_stale t.ctx.sessions s;
       Eio.Promise.await ended;
       end_stale t s.task;
-      if turn_over t s `Earlier then close () else loop ()
+      if turn_over t s `Earlier then close () else loop []
 
 
 

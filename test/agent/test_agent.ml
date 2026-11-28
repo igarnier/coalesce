@@ -4999,7 +4999,7 @@ let test_shadow_restart () =
    back). *)
 let test_shadow_turn () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let base, _, _ = fake_host ~tmp () in
+  let base, lines, _ = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
   let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None } in
   Eio.Switch.run @@ fun sw ->
@@ -5019,10 +5019,16 @@ let test_shadow_turn () =
   answer admin a "Blue.";
   let held_said () = List.exists (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task a))) in
   eventually "held, said" held_said;
+  (* Another batch while the first is held: delivered after it, the
+     session's order kept (the review of bb012d1). *)
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Green, after all."));
   Alcotest.(check int) "no Turn while collecting" n (turn ());
   Alcotest.(check bool) "its mark said" true (List.exists (fun k -> Hosted.Told.key_to_string k = "start_held:collecting") (Hosted.Told.elements (hosted ()).told));
   ignore (ok (C.As_host.update_hosted host "demo" a [ Not_collected { turn = n } ]));
   eventually "sent after: a Turn" (fun () -> turn () > n);
+  let index_of sub l = let n = String.length sub in let rec go i = if i + n > String.length l then None else if String.sub l i n = sub then Some i else go (i + 1) in go 0 in
+  eventually "the held answer, then the message" (fun () ->
+      List.exists (fun l -> match (index_of "Blue." l, index_of "Green, after all." l) with Some i, Some j -> i < j | _ -> false) (lines ()));
   eventually "the said mark taken back" (fun () -> not (List.exists (fun k -> Hosted.Told.key_to_string k = "start_held:collecting") (Hosted.Told.elements (hosted ()).told)));
   Alcotest.(check int) "said once" 1 (List.length (List.filter (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task a)))));
   Eio.Promise.resolve stopper ()
