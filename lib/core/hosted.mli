@@ -210,9 +210,10 @@ type update =
           [turn]; written again by any slot host to finish it. While it
           stands, [Turn] and [Compared] are stale. *)
   | Collected of { turn : int }
-      (** the volume destroyed, known done: the mark goes (no mark, no
-          volume: a fresh slot at the next start). Stale unless collecting
-          at [turn]. *)
+      (** the volume destroyed, known done: the mark kept, clean at [turn]
+          with no occupants, so that the next turn goes on from it and no
+          turn number is reused for a root (a late write read before
+          stays stale). Stale unless collecting at [turn]. *)
   | Not_collected of { turn : int }
       (** the collection given up (its re-read found a hold): the mark
           clean at [turn] again. Stale unless collecting at [turn]. *)

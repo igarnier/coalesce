@@ -30,6 +30,10 @@ module type Under_test = sig
   (** The collection through [Collecting] and [Collected] (model 2.3); a
       variant goes without them. *)
   val collect_guarded : bool
+
+  (** A variant's: the mark dropped at [Collected] (as before T1), so the
+      next turn on that root starts again at 1. *)
+  val turn_restarts : bool
 end
 
 module Real : Under_test = struct
@@ -39,6 +43,7 @@ module Real : Under_test = struct
   let collectable = N.collectable
   let first_prompt = N.first_prompt
   let collect_guarded = true
+  let turn_restarts = false
 end
 
 type commit = int
@@ -91,6 +96,11 @@ type action =
   | During_collection of int * action list  (** principal; acts right after a collection's first read (R3) *)
   | Fail_next of int * call * outcome
   | Lose_mirror
+  | Stall of int
+      (** F2, an answer late: the principal's next comparison sends its
+          mark's writes (Occupants, Compared) but they arrive only at its
+          [Arrive], whatever happened meanwhile *)
+  | Arrive of int
   | Wipe  (** the switch (C1): every value and mark emptied *)
 
 let call_s = function
@@ -126,6 +136,8 @@ let rec show_action = function
   | During_collection (p, l) -> Printf.sprintf "During_collection (%d, [ %s ])" p (String.concat "; " (List.map show_action l))
   | Fail_next (p, c, o) -> Printf.sprintf "Fail_next (%d, %s, %s)" p (call_s c) (outcome_s o)
   | Lose_mirror -> "Lose_mirror"
+  | Stall p -> Printf.sprintf "Stall %d" p
+  | Arrive p -> Printf.sprintf "Arrive %d" p
   | Wipe -> "Wipe"
 
 let show_run run = "[ " ^ String.concat "; " (List.map show_action run) ^ " ]"
@@ -157,6 +169,8 @@ module World (U : Under_test) = struct
     mutable during : (int * int * action list) list;
     mutable during_collection : (int * action list) list;  (** armed until a pass of its host reads a slot to collect *)
     mutable fails : (int * call * outcome) list;
+    mutable stalled : int list;  (** principals whose next comparison's mark writes arrive late *)
+    mutable late : (int * (Id.t * Hosted.update list)) list;  (** those writes, waiting *)
     order : order;
     (* Counts, for the generator's minimums. *)
     mutable collected : int;
@@ -219,7 +233,10 @@ module World (U : Under_test) = struct
   let write w p task updates =
     call w p Value (fun () ->
         match Op.apply (ctx w w.principals.(p) (Agent { via_host = true })) w.state (Op.Host { task; updates }) with
-        | Ok (st, _) -> w.state <- st
+        | Ok (st, _) ->
+            w.state <- st;
+            if U.turn_restarts && List.exists (function Hosted.Collected _ -> true | _ -> false) updates then
+              w.state <- State.add w.state { (State.get w.state task) with hosted = Hosted.with_slot None (State.get w.state task).hosted }
         | Error _ -> ())
 
 
@@ -472,8 +489,21 @@ module World (U : Under_test) = struct
                comparison was of a stale read, so its says are dropped
                (their right may rest on the mark it would have made); its
                updates are their own compare-and-sets. *)
+            (* Stalled: the mark's writes sent, arriving late (F2); the
+               rest of the comparison goes on as if they had not been
+               answered. *)
+            (* A stall waits for a comparison that would mark the slot clean
+               (no update to write first): the one whose late answer
+               matters. *)
+            let late = List.mem p w.stalled && (match c.mark with `Compared _ -> c.updates = [] | `Stays_dirty -> false) in
+            if late then begin
+              w.stalled <- List.filter (fun q -> q <> p) w.stalled;
+              let occ = match c.occupants with Some (turn, occupants) -> [ Hosted.Occupants { turn; occupants } ] | None -> [] in
+              w.late <- (p, (r, occ)) :: w.late
+            end;
             let fresh =
               match c.occupants with
+              | Some _ when late -> false
               | Some (turn, occupants) ->
                   step ();
                   accepted w p r [ Hosted.Occupants { turn; occupants } ]
@@ -494,6 +524,7 @@ module World (U : Under_test) = struct
             in
             if fresh then List.iter (fun (id, s) -> step (); say w p id s ~fresh:(again id)) c.unsettled;
             (match c.mark with
+            | `Compared n when all_written && late -> w.late <- (p, (r, [ Hosted.Compared { turn = n } ])) :: w.late
             | `Compared n when all_written ->
                 step ();
                 ignore (write w p r [ Hosted.Compared { turn = n } ])
@@ -720,7 +751,18 @@ module World (U : Under_test) = struct
         w.during_collection <- (principal w pi, l) :: List.remove_assoc (principal w pi) w.during_collection
     | Fail_next (pi, c, o) -> w.fails <- (principal w pi, c, o) :: w.fails
     | Lose_mirror -> w.mirror <- Id.Map.empty
-    | Wipe -> w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
+    | Stall pi -> if not (List.mem (principal w pi) w.stalled) then w.stalled <- principal w pi :: w.stalled
+    | Arrive pi ->
+        let p = principal w pi in
+        let mine, others = List.partition (fun (q, _) -> q = p) w.late in
+        w.late <- others;
+        List.iter (fun (_, (r, us)) -> List.iter (fun u -> ignore (write w p r [ u ])) us) (List.rev mine)
+    | Wipe ->
+        (* The hosts stopped for the switch (§6 step 4): what they had in
+           flight arrives first, nothing crosses it. *)
+        w.stalled <- [];
+        Array.iteri (fun p _ -> act w (Arrive p)) w.principals;
+        w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
 
   (* ---------- Building a world ---------- *)
 
@@ -739,7 +781,7 @@ module World (U : Under_test) = struct
       {
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
         turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
-        clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = [];
+        clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; pushes = []; gone = []; rule = None;
       }
     in
@@ -781,6 +823,8 @@ module World (U : Under_test) = struct
 
   (* The switch (C1): every value and mark emptied, the world kept. *)
   let wipe w =
+    w.stalled <- [];
+    Array.iteri (fun p _ -> act w (Arrive p)) w.principals;
     w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
 
   let work w i = (State.get w.state (task w i)).hosted.work
@@ -800,6 +844,9 @@ module World (U : Under_test) = struct
     w.during_collection <- [];
     w.during <- [];
     w.fails <- [];
+    (* Late answers arrive, at the worst time: before anything else. *)
+    w.stalled <- [];
+    Array.iteri (fun p _ -> act w (Arrive p)) w.principals;
     for _ = 1 to rounds do
       Array.iteri (fun p _ -> act w (Pass p)) w.principals
     done

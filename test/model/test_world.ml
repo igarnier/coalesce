@@ -188,13 +188,13 @@ let test_two_hosts_collect () =
   Alcotest.(check bool) "B's start refused while A collects, at some step" true (refused_at <> []);
   Alcotest.(check bool) "and started at another" true (started_at <> []);
   let w = run (List.hd refused_at) in
-  Alcotest.(check bool) "collected, no mark" true (collected w && W.mark w 0 = None);
+  Alcotest.(check bool) "collected, the mark kept clean" true (collected w && match W.mark w 0 with Some s -> not (Hosted.dirty s) | None -> false);
   no_break "B's turn on a fresh volume, a commit" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Pass 1; Pass 0; Pass 1 ];
   settles "P1: B's commit at the forge" w ~rounds:4;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
 (* A stop at every step of the collecting pass, then fair passes: never
-   lost, and the mark back to none. Among them, a stop after [Collecting]
+   lost, and the mark kept clean (no volume, the turn kept for the next). Among them, a stop after [Collecting]
    (the volume still there) and one after the destroy (gone, the mark
    still collecting): SH-0a and SH-0b finish them. *)
 let test_collect_stopped () =
@@ -209,7 +209,8 @@ let test_collect_stopped () =
       | Some s when Hosted.collecting s -> if collected w then after_destroy := true else after_collecting := true
       | _ -> ());
       settles (Printf.sprintf "P1, a stop after step %d" k) w ~rounds:4;
-      Alcotest.(check bool) (Printf.sprintf "finished, a stop after step %d" k) true (collected w && W.mark w 0 = None))
+      Alcotest.(check bool) (Printf.sprintf "finished, a stop after step %d" k) true
+        (collected w && match W.mark w 0 with Some s -> not (Hosted.dirty s || Hosted.collecting s) | None -> false))
     every_step;
   Alcotest.(check (pair bool bool)) "stopped after Collecting, and after the destroy" (true, true) (!after_collecting, !after_destroy)
 
@@ -238,7 +239,7 @@ let test_collect_fetch_not_known () =
         match W.mark w 0 with
         | Some s when Hosted.collecting s && not (collected w) ->
             no_break "the next pass" w [ Pass 0 ];
-            Alcotest.(check bool) "finished by the next pass" true (collected w && W.mark w 0 = None);
+            Alcotest.(check bool) "finished by the next pass" true (collected w && match W.mark w 0 with Some s -> not (Hosted.dirty s || Hosted.collecting s) | None -> false);
             true
         | _ -> false)
       every_step
@@ -576,6 +577,24 @@ let test_switch_between_passes () =
     [ ([ (1, []) ], [ Wipe; Turn_start 0; During_pass (1, 3, [ Turn_start 0 ]); Complete 0; Turn_end 0; During_collection (1, [ Commit (0, 0) ]); Pass 1 ]);
       ([ (0, []) ], [ Wipe; Turn_start 0; Commit (0, 0); Complete 0; Turn_start 0; Turn_end 0; Pass 0 ]) ]
 
+(* T1 of the review of c9861df: a turn number reused after a collection.
+   One host and an earlier run of it: m, worked, done, exported, the mark
+   still dirty at turn 1 (a stop). A pass reads it (m Same) and its mark's
+   writes are late (Stall, F2); a later pass compares and collects; m is
+   reopened, a turn starts in R and commits, m is done again; then the
+   late Occupants and Compared at turn 1 arrive. With the mark dropped at
+   Collected (before the fix) the new turn was turn 1 again, they were
+   taken, and the new commit went with the volume. *)
+let test_turn_reused () =
+  let run = [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Stop_after (0, 9); Pass 0; Stall 0; Pass 0; Pass 0;
+              Reopen 0; Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Arrive 0; Pass 0; Pass 0 ] in
+  let w = W.make [ (0, [ 0 ]) ] in
+  no_break "the late writes after a collection and a new turn" w run;
+  settles "P1" w ~rounds:4;
+  let module V = World (struct include Real let turn_restarts = true end) in
+  let lost = match V.run (V.make [ (0, [ 0 ]) ]) run with () -> false | exception Broken m -> String.starts_with ~prefix:"S1" m in
+  Alcotest.(check bool) "with the turn restarting at 1: lost" true lost
+
 let () =
   Alcotest.run "coalesce.world"
     [
@@ -623,5 +642,6 @@ let () =
           Alcotest.test_case "a member moved out after its commit" `Quick test_move;
           Alcotest.test_case "a move after a clean comparison, the sandbox down" `Quick test_move_after_clean;
           Alcotest.test_case "a parent closed while its child has work" `Quick test_parent_closed;
-          Alcotest.test_case "the switch between passes (D1 of eb6fc4f)" `Quick test_switch_between_passes ] );
+          Alcotest.test_case "the switch between passes (D1 of eb6fc4f)" `Quick test_switch_between_passes;
+          Alcotest.test_case "the turn not reused after a collection (T1)" `Quick test_turn_reused ] );
     ]

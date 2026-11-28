@@ -867,11 +867,15 @@ let test_op_host () =
   Alcotest.(check (pair bool bool)) "not collected: clean again" (false, false) (Hosted.collecting s5, Hosted.dirty s5);
   ignore (ok (host agent) st5 "r" [ Turn { expected = Some 2 } ]);
   let st6 = ok (host agent) st4 "r" [ Collected { turn = 2 } ] in
-  Alcotest.(check bool) "collected: no mark" true ((hosted st6 "r").slot = None);
+  Alcotest.(check bool) "collected: the mark kept, clean at its turn" true
+    (match (hosted st6 "r").slot with Some s -> s.turn = 2 && (not (Hosted.dirty s)) && not (Hosted.collecting s) | None -> false);
   err "collected twice" stale (host agent) st6 "r" [ Collected { turn = 2 } ];
-  let st6 = ok (host agent2) st6 "r" [ Turn { expected = None } ] in
-  Alcotest.(check (option int)) "a fresh slot" (Some 1) (Option.map (fun (s : Hosted.slot) -> s.turn) (hosted st6 "r").slot);
-  err "collecting a dirty mark" stale (host agent2) st6 "r" [ Collecting { turn = 1 } ];
+  (* T1: the next turn goes on from it; a late write read before stays stale. *)
+  err "a turn as on no mark" stale (host agent2) st6 "r" [ Turn { expected = None } ];
+  let st6 = ok (host agent2) st6 "r" [ Turn { expected = Some 2 } ] in
+  Alcotest.(check (option int)) "the turn goes on" (Some 3) (Option.map (fun (s : Hosted.slot) -> s.turn) (hosted st6 "r").slot);
+  err "a late comparison at the old turn" stale (host agent2) st6 "r" [ Occupants { turn = 2; occupants = Id.Set.empty } ];
+  err "collecting a dirty mark" stale (host agent2) st6 "r" [ Collecting { turn = 3 } ];
   err "a mark on a non-root" pre (host agent) stn "n" [ Turn { expected = None } ];
   (* A volume that exists, its task no slot root (moved, or its pin
      dropped): its occupants, then the rest of its mark, but no turn. *)
@@ -1165,7 +1169,10 @@ let test_hosted () =
   Alcotest.(check bool) "a turn while collecting: stale" true (stale (up v (Turn { expected = Some 1 })));
   let back = get (up v (Not_collected { turn = 1 })) in
   Alcotest.(check bool) "given up: the occupants kept" true (Option.equal Id.Set.equal (tasks_of back) (Some Id.Set.empty));
-  Alcotest.(check bool) "collected: the mark, and its occupants, gone" true ((get (up v (Collected { turn = 1 }))).slot = None);
+  Alcotest.(check bool) "collected: the mark kept clean at its turn, no occupants" true
+    (match (get (up v (Collected { turn = 1 }))).slot with
+    | Some s -> s.turn = 1 && (not (Hosted.dirty s)) && Option.map (fun (o : Hosted.occupants) -> Id.Set.is_empty o.tasks) s.occupants = Some true
+    | None -> false);
   Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
   Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))
 

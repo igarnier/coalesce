@@ -63,9 +63,13 @@ let plain ~switch : action Gen.t =
       (1, map (fun t -> Merge_and_delete t) idx);
       (10, map (fun p -> Pass p) pidx);
       (4, map2' (fun p k -> Stop_after (p, k)) pidx (int (Range.constant 1 8)));
-      (10, map2' (fun p j -> Stop_in_export (p, j)) pidx (int (Range.constant 0 1)));
+      (14, map2' (fun p j -> Stop_in_export (p, j)) pidx (int (Range.constant 0 1)));
       (2, map2' (fun p (c, o) -> Fail_next (p, c, o)) pidx (pair call_g outcome_g));
       (1, return Lose_mirror);
+      (* F2, an answer late: a comparison's mark writes held back, then
+         arriving whatever happened meanwhile (T1). *)
+      (3, map (fun p -> Stall p) pidx);
+      (0, map (fun p -> Arrive p) pidx);
       (* The switch (C1): every value and mark emptied; the volumes'
          occupants and the hold carry the work over (Ilias's 1a, 2a). *)
       ((if switch then 1 else 0), return Wipe);
@@ -81,7 +85,7 @@ let action : action Gen.t =
          committing, mostly (R1). *)
       (3, Gen.map (fun ((p, k), l) -> During_pass (p, k, l))
             (Gen.pair (Gen.pair pidx (Gen.int (Range.constant 1 8)))
-               (Gen.list (Range.constant 1 3)
+               (Gen.list (Range.constant 1 6)
                   (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, in_pass) ]))));
       (* What falls between a collection's judgement and the collection
          (R3): a turn and its commits, mostly. *)
@@ -186,10 +190,12 @@ let test_properties () =
    keeps a test's own output in its log): the suite's log shows them. *)
 let counts =
   lazy
-    (let n = 300 in
+    ((* The suite's 300 fixed seeds; in a deep run, the deep run's own
+        cases, so that its held ceiling is checked over them. *)
+     let n = Option.value deep ~default:300 in
      let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 and held_wiped = ref 0 in
      for i = 1 to n do
-       match case size (Seed.from (Int64.of_int i)) with
+       match case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
        | Some t ->
            let c = Tree.value t in
            let o = Real_run.run c in
@@ -238,7 +244,7 @@ let test_counts () =
    nothing (a)'s prefix pushed, nor a head a person took off the forge. *)
 module CW = World (Real)
 
-type c_class = Equal | No_evidence | Not_rederived | Held | Repushed | Noop_push
+type c_class = Equal | No_evidence | Forge_only | Not_rederived | Held | Repushed | Noop_push
 
 let no_evidence (b : CW.t) id =
   let r = CW.root_of b id in
@@ -255,11 +261,14 @@ let classify (a : CW.t) (b : CW.t) id =
        gone, reads its rule's slot, where it has no branch: nothing to
        push at no tip. Both say there is no work. *)
     | Unknown, Nothing_to_push { tip = None } when no_evidence a id -> Ok No_evidence
-    (* Its volume collected before the switch, its work at the forge: (b)
-       finds no branch of it in any volume, and records nothing to push at
-       no tip; no evidence of the work but the forge's. *)
+    (* Pushed and collected before the switch: (b) finds no branch of it in
+       any volume and records nothing to push at no tip (K-3), a settled
+       value other than (a)'s. The forge has the work; but F-2 (its pull
+       request) and F-3, F-4 (the forge watched) fire for At_forge only, so
+       its pull request must exist before the switch (model 1.5, C1; the
+       switch's preconditions). Its own class (the review of 85c33bf, R1). *)
     | At_forge _, Nothing_to_push { tip = None } when not (Id.Map.exists (fun _ (v : CW.volume) -> Id.Map.mem id v.branches) b.volumes) ->
-        Ok No_evidence
+        Ok Forge_only
     | Refused _, _ -> Ok Not_rederived
     | At_forge { head = h; _ }, At_forge { head = h'; _ } when h = h' -> Ok Not_rederived
     (* A person merged it by hand (its head in the base): (a) keeps what it
@@ -301,8 +310,15 @@ let c1_case ((shape, pins), actions) =
                      other head pushed before, pushed again: fails. *)
                   let repushed = List.filter (fun p -> List.mem p gone) since in
                   (* A head the forge still had at the switch, pushed again:
-                     changes nothing there (a task judged in the order the
-                     scope allows, then exported again); counted. *)
+                     changes nothing there; counted. K-4 adopts the forge's
+                     head only from Unknown, so the order is: the task's rule
+                     slot judged first, with no branch of it (K-3, nothing to
+                     push at no tip: its volume another owner's, outside the
+                     scope); then that volume's record pins it there, and
+                     its tip there is judged against "nothing to push": K-5,
+                     an export of the head the forge has. Seen at seed
+                     279515077 under 85c33bf; not in 20000 runs since the
+                     first prompt by occupancy and the late answers. *)
                   let at_forge_then (id, h) =
                     match Id.Map.find_opt id forge_then with Some (c :: _) -> Hosted.head_to_string h = Hosted.head_to_string (head_of c) | _ -> false
                   in
@@ -319,30 +335,50 @@ let c1_case ((shape, pins), actions) =
                            (fun acc id -> match (acc, classify a b id) with Error e, _ | _, Error e -> Error e | Ok l, Ok c -> Ok (c :: l))
                            (Ok (List.map (fun _ -> Repushed) repushed @ List.map (fun _ -> Noop_push) noop)) judged)))))
 
+(* The classes over the suite's 300 runs, or a deep run's own; printed on
+   stderr before the tests (as the counts), with the runs not judged. *)
+let c1_counts =
+  lazy
+    (let n = Option.value deep ~default:300 in
+     let count = Hashtbl.create 8 and skipped = ref 0 and first_noop = ref None in
+     let failure = ref None in
+     for i = 1 to n do
+       match case size (Seed.from (Int64.of_int (base + i))) with
+       | Some t -> (
+           let c = Tree.value t in
+           match c1_case c with
+           | None -> incr skipped
+           | Some (Error e) -> if !failure = None then failure := Some (base + i, e, c)
+           | Some (Ok classes) ->
+               if List.mem Noop_push classes && !first_noop = None then first_noop := Some (base + i);
+               List.iter (fun k -> Hashtbl.replace count k (1 + Option.value (Hashtbl.find_opt count k) ~default:0)) classes)
+       | None -> incr skipped
+     done;
+     (n, count, !skipped, !first_noop, !failure))
+
+let c1_get k = let _, count, _, _, _ = Lazy.force c1_counts in Option.value (Hashtbl.find_opt count k) ~default:0
+let c1_total () = c1_get Equal + c1_get No_evidence + c1_get Forge_only + c1_get Not_rederived + c1_get Held
+
+let print_c1 () =
+  let n, _, skipped, first_noop, _ = Lazy.force c1_counts in
+  Printf.eprintf
+    "C1/C2 over %d runs (%d not judged: unbuilt, broken before, or (a) not settled), %d tasks: equal %d, no evidence %d, at the forge only %d, not re-derived %d, held %d; heads a person removed, pushed back %d; heads at the forge pushed again %d%s\n%!"
+    n skipped (c1_total ()) (c1_get Equal) (c1_get No_evidence) (c1_get Forge_only) (c1_get Not_rederived) (c1_get Held) (c1_get Repushed) (c1_get Noop_push)
+    (match first_noop with Some sd -> Printf.sprintf " (first at seed %d)" sd | None -> "")
+
 let test_c1_c2 () =
   (match search ~count:(Option.value deep ~default:300) case (fun c -> match c1_case c with Some (Error _) -> true | _ -> false) with
   | Some (seed, c) ->
       Alcotest.failf "C1/C2, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed
         (match c1_case c with Some (Error e) -> e | _ -> "") (show_case c)
   | None -> ());
-  let n = 300 in
-  let count = Hashtbl.create 4 in
-  for i = 1 to n do
-    match case size (Seed.from (Int64.of_int (base + i))) with
-    | Some t -> (
-        let c = Tree.value t in
-        match c1_case c with
-        | None -> ()
-        | Some (Error e) -> Alcotest.failf "C1/C2, seed %d: %s\n  %s" (base + i) e (show_case c)
-        | Some (Ok classes) -> List.iter (fun k -> Hashtbl.replace count k (1 + Option.value (Hashtbl.find_opt count k) ~default:0)) classes)
-    | None -> ()
-  done;
-  let get k = Option.value (Hashtbl.find_opt count k) ~default:0 in
-  let total = get Equal + get No_evidence + get Not_rederived + get Held in
-  Printf.printf "C1/C2 over %d runs, %d tasks: equal %d, unknown with no evidence %d, not re-derived %d, held %d; heads a person removed, pushed back %d; heads at the forge pushed again %d\n%!" n total (get Equal) (get No_evidence) (get Not_rederived) (get Held) (get Repushed) (get Noop_push);
+  let n, _, skipped, _, _ = Lazy.force c1_counts in
+  let total = c1_total () and get = c1_get in
+  if skipped * 4 > n then Alcotest.failf "C1/C2: %d of %d runs not judged" skipped n;
   if get Noop_push * 20 > total then Alcotest.failf "heads at the forge pushed again over a twentieth (%d of %d)" (get Noop_push) total;
   if get Equal * 2 < total then Alcotest.failf "C1: under half the tasks equal (%d of %d)" (get Equal) total;
   if get No_evidence = 0 then Alcotest.fail "C2: no task left Unknown with no evidence";
+  if get Forge_only * 10 > total then Alcotest.failf "at the forge only over a tenth (%d of %d)" (get Forge_only) total;
   if get Not_rederived * 10 > total then Alcotest.failf "not re-derived over a tenth (%d of %d)" (get Not_rederived) total;
   if get Held * 10 > total then Alcotest.failf "held over a tenth (%d of %d)" (get Held) total
 
@@ -401,6 +437,14 @@ module No_hold : Under_test = struct
   let comparison ~me s = N.comparison ~me (N.Testing.unchecked ~unswept:Id.Set.empty s)
 end
 
+(* The mark dropped at Collected (as before T1 of the review of c9861df):
+   the next turn on that root starts again at 1, and a pass's late write,
+   read before the collection, covers a turn it never saw. *)
+module Turn_restarts : Under_test = struct
+  include Real
+  let turn_restarts = true
+end
+
 (* The collection decided, then destroyed, with no mark between: a turn
    started meanwhile commits into a volume about to go (model 2.3). *)
 module Collects_without_collecting : Under_test = struct
@@ -408,7 +452,26 @@ module Collects_without_collecting : Under_test = struct
   let collect_guarded = false
 end
 
-let must_fail name ?order (module U : Under_test) () =
+(* One host's late answers over a slot's turns, collections and new
+   turns (T1 of the review of c9861df): the general generator draws all of
+   it but rarely in that order; this one weights a single root's life, so
+   that a late mark write after a collection and a new turn is common. *)
+let late_case =
+  let open Gen in
+  let a =
+    frequency
+      [ (4, map (fun t -> Turn_start t) idx); (5, map2' (fun r t -> Commit (r, t)) idx idx); (3, map (fun r -> Turn_end r) idx);
+        (4, map (fun t -> Complete t) idx); (1, map (fun t -> Reopen t) idx); (7, return (Pass 0)); (3, return (Stall 0));
+        (2, return (Arrive 0)); (1, map (fun k -> Stop_after (0, k)) (int (Range.constant 1 12))) ]
+  in
+  pair (return ([ (0, [ 0 ]) ], [])) (list (Range.linear 0 30) a)
+
+let test_late_properties () =
+  match search late_case (fun c -> (Real_run.run c).broke <> None) with
+  | None -> ()
+  | Some (seed, c) -> Alcotest.failf "late answers, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
+
+let must_fail name ?order ?(gen = case) (module U : Under_test) () =
   let module R = Run (U) in
   (* Caught only by S1: a variant is a way to lose work. *)
   (* And on a case the real code passes: else the variant is caught by a
@@ -417,7 +480,7 @@ let must_fail name ?order (module U : Under_test) () =
     (match (R.run ?order c).broke with Some m -> String.starts_with ~prefix:"S1" m | None -> false)
     && (Real_run.run c).broke = None
   in
-  match search ~count:(max 10000 (Option.value deep ~default:0)) case s1 with
+  match search ~count:(max 10000 (Option.value deep ~default:0)) gen s1 with
   | Some _ -> ()
   | None -> Alcotest.failf "the variant %S passed its runs (10000, or a deep run's): the generator is too weak for it" name
 
@@ -445,12 +508,14 @@ let must_fail_progress name (module U : Under_test) () =
 
 let () =
   print_counts ();
+  print_c1 ();
   Alcotest.run "coalesce.runs"
     [
       ( "properties",
         [ Alcotest.test_case "S1, P1 over generated runs" `Quick test_properties;
           Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts;
-          Alcotest.test_case "C1, C2: the switch at the end" `Quick test_c1_c2 ] );
+          Alcotest.test_case "C1, C2: the switch at the end" `Quick test_c1_c2;
+          Alcotest.test_case "S1, P1 over late answers (T1)" `Quick test_late_properties ] );
       ( "wrong variants fail",
         [ Alcotest.test_case "SH-4 dropped" `Quick (must_fail "SH-4 dropped" (module Sh4_dropped));
           Alcotest.test_case "Compared while a turn runs" `Quick (must_fail "compared during a turn" (module Compared_during_turn));
@@ -458,5 +523,6 @@ let () =
             (must_fail "turn read after the status" ~order:Turn_after_status (module Real));
           Alcotest.test_case "Compared with a member exported" `Quick (must_fail "compared with an export" (module Compared_with_export));
           Alcotest.test_case "collected without Collecting" `Quick (must_fail "collects without collecting" (module Collects_without_collecting));
+          Alcotest.test_case "the turn restarts at 1 after a collection" `Quick (must_fail "the turn restarts" ~gen:late_case (module Turn_restarts));
           Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold)) ] );
     ]
