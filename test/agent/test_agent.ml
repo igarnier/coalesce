@@ -4011,8 +4011,12 @@ let test_status_read () =
   let br id = "coalesce/" ^ Id.to_string id in
   let g : CP.git_state =
     { upstream = []; untracked = []; untracked_truncated = false; dirty = None; modified = None;
-      branches = [ (br a, base); (br b, over); (br n, String.make 40 'e'); ("work", base); ("coalesce/nope", base); (br (Id.of_string_exn "d0000000"), "short") ] }
+      branches = [ (br a, base); (br b, over); (br n, String.make 40 'e'); ("work", base); ("coalesce/nope", base) ] }
   in
+  (* A task's branch whose tip cannot be read: the read not known. *)
+  (match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false { g with branches = (br (Id.of_string_exn "d0000000"), "short") :: g.branches } with
+  | Error _ -> ()
+  | Ok _ -> Alcotest.fail "a task branch's unreadable tip: read");
   match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:true g with
   | Error e -> Alcotest.fail e
   | Ok st ->
@@ -4020,7 +4024,7 @@ let test_status_read () =
       Alcotest.(check (option int)) "at the base: zero" (Some 0) (ahead a);
       Alcotest.(check (option int)) "a commit over it: not zero" (Some 1) (ahead b);
       Alcotest.(check (option int)) "never seen by the mirror: not zero" (Some 1) (ahead n);
-      Alcotest.(check int) "only the task branches with full ids" 3 (Id.Map.cardinal st.tips);
+      Alcotest.(check int) "only the task branches" 3 (Id.Map.cardinal st.tips);
       Alcotest.(check bool) "the turn as given" true st.turn_running
 
 let test_earlier_work () =

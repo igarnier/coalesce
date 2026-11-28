@@ -12,7 +12,11 @@
 
 (** [turn_running]: a turn this host, or an earlier run of it, still
     awaits (the record carries none). Branches that are not
-    [coalesce/<task>], or whose tip is not a full object id, are left
-    out. [Error]: the mirror has no base tip. *)
+    [coalesce/<a task id>] are left out. [Error], the status not known
+    (nothing judged, the slot dirty): the mirror has no base tip, or a
+    task's branch has a tip that is not a full object id (left out, it
+    would read as no branch: the unsafe side). A git that fails in the
+    mirror's containment test answers "not contained", so "not zero": the
+    safe side. *)
 val of_git :
   code:Code.t -> turn_running:bool -> Control_plane.git_state -> (Coalesce_api.Host_needs.status, string) result
