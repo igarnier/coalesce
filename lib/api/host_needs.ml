@@ -216,6 +216,13 @@ let task_rows (o : observed) =
               | `Answering -> [ Push w.head ]
               (* W-4: the forge waited for: nothing this pass. *)
               | `Waited_for -> [])
+          (* W-5: no longer in the mirror, and the forge has its very head,
+             or merged it: the push landed, its record lost (a stop between
+             the two);
+             recorded, with no export (its volume may be gone: the deep
+             run's seed 496071121, a reset after). *)
+          | Seen _ when o.forge_branch = Seen (Some w.head) || (match o.pr with Seen (Merged { head = Some h; _ }) -> h = w.head | _ -> false) ->
+              [ Record (Hosted.Set_work { expected = Waiting w; next = At_forge { head = w.head; round = w.round } }) ]
           (* W-3: the mirror lost it, or holds another head (F6): export
              again from the sandbox. *)
           | Seen _ -> [ Make_sandbox; Export ]

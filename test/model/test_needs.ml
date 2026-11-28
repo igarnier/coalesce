@@ -123,6 +123,14 @@ let test_w () =
        (view ~hosted:(told [ Push_waiting (hd 'a') ] (with_work (Waiting { head = hd 'a'; round = None; since = ago 30. }))) ())));
   check "W-3: the mirror lost it" [ "make"; "export" ] (N.needs (obs ~pending_ref:(N.Seen None) (w ())));
   check "W-3: the mirror at another head" [ "make"; "export" ] (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'b'))) (w ())));
+  (* W-5: the push landed, its record lost: at the forge, or merged
+     there; recorded, no export. *)
+  check "W-5: not in the mirror, the forge at its head: recorded" [ "record set_work" ]
+    (N.needs (obs ~pending_ref:(N.Seen None) ~forge_branch:(N.Seen (Some (hd 'a'))) (w ())));
+  check "W-5: merged at its head: recorded" [ "record set_work" ]
+    (N.needs (obs ~pending_ref:(N.Seen None) ~pr:(N.Seen (Merged { url = ""; head = Some (hd 'a') })) (w ())));
+  check "  the forge at another head: W-3" [ "make"; "export" ]
+    (N.needs (obs ~pending_ref:(N.Seen None) ~forge_branch:(N.Seen (Some (hd 'b'))) (w ())));
   check "W-4: the forge waited for" [] (N.needs (obs ~forge:`Waited_for ~pending_ref:(N.Seen (Some (hd 'a'))) (w ())));
   check "W-4: the ref not known" [] (N.needs (obs ~pending_ref:(N.Not_known "fetch failed") (w ())))
 
