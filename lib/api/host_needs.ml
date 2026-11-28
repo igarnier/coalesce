@@ -22,6 +22,8 @@ type slot_observed = {
   sandbox : Sandbox_obs.t seen;
   status : status seen;
   forges : member_forge Id.Map.t;
+  held : Id.Set.t;
+  unswept : Id.Set.t;
 }
 
 and member_forge = { branch : head option seen; merged : head option }
@@ -35,11 +37,67 @@ let occupants_of (st : status) = Id.Map.fold (fun id (t : tip) acc -> if t.ahead
 let recorded_occupants (root : V1.Task_view.t) =
   match root.task.hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> tasks | _ -> Id.Set.empty
 
-let slot_of ~root ~by_rule ~views ~sandbox ~status ~forge =
-  let add id m = match Id.Map.find_opt id views with Some v -> Id.Map.add id v m | None -> m in
-  let members = Id.Set.fold add (recorded_occupants root) by_rule in
-  let members = match status with Seen st -> Id.Set.fold add (occupants_of st) members | Not_asked | Not_known _ -> members in
-  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> forge id) members }
+(* The roots whose mark records [id] as an occupant. *)
+let recorded_on views id =
+  Id.Map.fold (fun r (v : V1.Task_view.t) acc -> if Id.Set.mem id (recorded_occupants v) then r :: acc else acc) views []
+
+let slot_of ?(unswept = Id.Set.empty) ~root ~by_rule ~views ~sandbox ~status ~forge () =
+  let r = root.V1.Task_view.task.id in
+  let here_set =
+    Id.Set.union (recorded_occupants root) (match status with Seen st -> occupants_of st | Not_asked | Not_known _ -> Id.Set.empty)
+  in
+  let candidates = Id.Set.union here_set (Id.Set.of_list (List.map fst (Id.Map.bindings by_rule))) in
+  (* Occupancy wins over the tree (P3): an unpinned task recorded in one
+     other volume is that slot's, not the rule's; in two volumes, or
+     pinned elsewhere with commits here, it holds every volume it is in
+     and is judged by none. *)
+  let classify id (v : V1.Task_view.t) =
+    let here = Id.Set.mem id here_set and by_rule = Id.Map.mem id by_rule in
+    let others = List.filter (fun r' -> not (Id.equal r' r)) (recorded_on views id) in
+    match v.task.hosted.pin with
+    | Some p when Id.equal p r -> `Member
+    | Some _ -> if by_rule then `Member else if here then `Held else `Out
+    | None -> if here && others <> [] then `Held else if here then `Member else if others <> [] then `Out else `Member
+  in
+  let members, held =
+    Id.Set.fold
+      (fun id (m, h) ->
+        match Id.Map.find_opt id views with
+        | None -> (m, h)
+        | Some v -> (
+            match classify id v with
+            | `Member -> (Id.Map.add id v m, h)
+            | `Held -> (Id.Map.add id v m, Id.Set.add id h)
+            | `Out -> (m, h)))
+      candidates (Id.Map.empty, Id.Set.empty)
+  in
+  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> forge id) members; held; unswept = Id.Set.remove r unswept }
+
+(* A slot unswept (the hold, after a switch or a reset): a volume or a
+   sandbox, maybe, and no occupants ever recorded. *)
+let unswept_slot (s : slot_observed) =
+  let maybe_volume = match s.sandbox with Seen (Absent { volume = false }) -> false | Seen _ | Not_known _ | Not_asked -> true in
+  maybe_volume && match s.root.task.hosted.slot with Some { occupants = Some _; _ } -> false | _ -> true
+
+let unswept slots = List.fold_left (fun acc s -> if unswept_slot s then Id.Set.add s.root.task.id acc else acc) Id.Set.empty slots
+
+let unswept_kind r = Result.get_ok (Hosted.kind_of_string ("unswept-" ^ Id.to_string r))
+
+let first_prompt ~unswept (v : V1.Task_view.t) =
+  match (v.task.hosted.pin, Id.Set.min_elt_opt unswept) with
+  | None, Some r -> `Held (unswept_kind r)
+  | Some _, _ | None, None -> `Go
+
+(* (b): a task of [me]'s with no pin, recorded as an occupant on exactly
+   one mark, pinned there: the durable form of its membership. *)
+let pins ~me (views : V1.Task_view.t Id.Map.t) =
+  Id.Map.fold
+    (fun id (v : V1.Task_view.t) acc ->
+      if Handle.equal v.task.owner me && v.task.hosted.pin = None then
+        match recorded_on views id with [ r ] -> (id, Hosted.Set_pin (Some r)) :: acc | _ -> acc
+      else acc)
+    views []
+  |> List.rev
 
 type observed = {
   task : V1.Task_view.t;
@@ -63,6 +121,7 @@ type saying =
   | Forge_outcome of head
   | Lost of head option
   | Unsettled_member of head option
+  | Held of Hosted.kind
 
 let told_key : saying -> Hosted.Told.key = function
   | Pushed h -> Pushed h
@@ -70,6 +129,7 @@ let told_key : saying -> Hosted.Told.key = function
   | Forge_outcome h -> Forge_outcome h
   | Lost h -> Lost h
   | Unsettled_member h -> Unsettled_member h
+  | Held k -> Start_held k
 
 type need =
   | Keep_volume
@@ -208,7 +268,7 @@ let slot_needs (s : slot_observed) =
         (* An open member (no export work: reopened, a new round's work
            going on) is not compared, so never settled: its work may be
            newer than any value (model 4.1, "open, not compared"). *)
-        (not (has_export_work m)) || not (settled m.task.hosted.work f))
+        (not (has_export_work m)) || Id.Set.mem id s.held || not (settled m.task.hosted.work f))
       s.members
   in
   let dirty_rows =
@@ -327,6 +387,25 @@ let comparison ~me (s : slot_observed) =
           (fun id (m : V1.Task_view.t) acc ->
             match acc with
             | None -> None
+            (* Held (P3, R4): in two volumes without a pin, or pinned
+               elsewhere with commits here. Judged by no slot: said once,
+               the slot dirty, until a person ends it; a branch with
+               nothing ahead is nothing. *)
+            | Some (c, clean) when Id.Set.mem id s.held ->
+                let tip = tip_of st id in
+                if tip.ahead = 0 then Some (c, clean)
+                else
+                  let said = if told m (Unsettled_member tip.head) then [] else [ (id, Unsettled_member tip.head) ] in
+                  Some ({ c with unsettled = said @ c.unsettled }, false)
+            (* The hold after a switch (R2): an unpinned [Unknown] member
+               with no branch here may have its work in an unswept volume;
+               not judged "nothing to push" until every slot in scope has
+               recorded its occupants. *)
+            | Some (c, _) when has_export_work m && m.task.hosted.pin = None && m.task.hosted.work = Unknown
+                               && (tip_of st id).head = None && not (Id.Set.is_empty s.unswept) ->
+                let k = unswept_kind (Id.Set.min_elt s.unswept) in
+                let said = if told m (Start_held k) then [] else [ (id, Held k) ] in
+                Some ({ c with unsettled = said @ c.unsettled }, false)
             | Some (c, clean) when has_export_work m -> (
                 let tip = tip_of st id in
                 match Option.map (fun (f : member_forge) -> f.branch) (Id.Map.find_opt id s.forges) with
@@ -385,9 +464,18 @@ let comparison ~me (s : slot_observed) =
 let collectable s = not (List.exists is_hold (slot_needs s))
 
 module Testing = struct
-  let unchecked_slot ~root ~members ~sandbox ~status ~forges = { root; members; sandbox; status; forges }
+  let unchecked_slot ?(held = Id.Set.empty) ?(unswept = Id.Set.empty) ~root ~members ~sandbox ~status ~forges () =
+    { root; members; sandbox; status; forges; held; unswept }
 
-  let unchecked ?root ?members ?sandbox ?status ?forges (s : slot_observed) =
+  let unchecked ?root ?members ?sandbox ?status ?forges ?held ?unswept (s : slot_observed) =
     let ( |? ) o d = Option.value o ~default:d in
-    { root = root |? s.root; members = members |? s.members; sandbox = sandbox |? s.sandbox; status = status |? s.status; forges = forges |? s.forges }
+    {
+      root = root |? s.root;
+      members = members |? s.members;
+      sandbox = sandbox |? s.sandbox;
+      status = status |? s.status;
+      forges = forges |? s.forges;
+      held = held |? s.held;
+      unswept = unswept |? s.unswept;
+    }
 end

@@ -219,7 +219,7 @@ module World (U : Under_test) = struct
 
   (* [listed]: the control plane's listing answered; [fetched]: the
      mirror's fetch did (R5): else those inputs are not known. *)
-  let slot_obs ?(listed = true) ?(fetched = true) ?root w r ~status : N.slot_observed =
+  let slot_obs ?(listed = true) ?(fetched = true) ?root ?unswept w r ~status : N.slot_observed =
     let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
     let sandbox : N.Sandbox_obs.t =
       match Id.Map.find_opt r w.sandbox with
@@ -229,13 +229,14 @@ module World (U : Under_test) = struct
       | Some Absent | None -> Absent { volume = Id.Map.mem r w.volumes }
     in
     (* The members by the rule, and the occupants: Host_needs adds them. *)
-    N.slot_of
+    N.slot_of ?unswept
       ~root:(match root with Some v -> v | None -> view w r)
       ~by_rule:(Id.Map.mapi (fun id _ -> view w id) (members w r))
       ~views
       ~sandbox:(if listed then Seen sandbox else Not_known "listing failed")
       ~status
       ~forge:(fun id -> { N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed"); merged = Id.Map.find_opt id w.merged })
+      ()
 
   let status w r : N.status N.seen =
     match (Id.Map.find_opt r w.sandbox, Id.Map.find_opt r w.volumes) with
@@ -317,6 +318,13 @@ module World (U : Under_test) = struct
     in
     try
       step ();
+      (* (b): its unpinned tasks recorded on one mark, pinned there, each
+         a step, before the observation. *)
+      List.iter
+        (fun (id, u) ->
+          step ();
+          ignore (write w p id [ u ]))
+        (N.pins ~me (Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state)));
       (* The observation, once: stale for the rest of the pass (R1). *)
       (* Its tasks' roots, and the roots whose mark records one of its
          tasks as an occupant (R1: found through the mark). *)
@@ -332,10 +340,12 @@ module World (U : Under_test) = struct
       (* The listing and the fetch, once a pass (R5). *)
       let listed = call w p Listing (fun () -> ()) in
       let fetched = call w p Fetch (fun () -> ()) in
+      (* The hold after a switch: its slots unswept, read once. *)
+      let unswept = N.unswept (List.map (fun r -> slot_obs ~listed ~fetched w r ~status:Not_asked) roots) in
       let seen =
         List.map
           (fun r ->
-            let so = slot_obs ~listed ~fetched w r ~status:Not_asked in
+            let so = slot_obs ~listed ~fetched ~unswept w r ~status:Not_asked in
             (r, so, Id.Map.mapi (fun id _ -> obs ~listed ~fetched ~slot:so w r id) so.members))
           roots
       in
@@ -363,7 +373,7 @@ module World (U : Under_test) = struct
                has that gap, where variant 4 reads the mark. *)
             step ();
             let root = match w.order with Turn_before_status -> so.root | Turn_after_status -> view w r in
-            let so_now = slot_obs ~listed ~fetched ~root w r ~status:st in
+            let so_now = slot_obs ~listed ~fetched ~root ~unswept w r ~status:st in
             let owners =
               Id.Map.fold (fun _ (v : V.Task_view.t) acc -> if List.exists (Handle.equal v.task.owner) acc then acc else v.task.owner :: acc) so_now.members []
             in
@@ -409,7 +419,7 @@ module World (U : Under_test) = struct
           let read () =
             step ();
             let listed = call w p Listing (fun () -> ()) and fetched = call w p Fetch (fun () -> ()) in
-            slot_obs ~listed ~fetched w r ~status:Not_asked
+            slot_obs ~listed ~fetched ~unswept w r ~status:Not_asked
           in
           let records so = List.filter_map (function N.Record u -> Some u | _ -> None) (U.slot_needs so) in
           let destroy turn =

@@ -59,6 +59,13 @@ type slot_observed = private {
   sandbox : Sandbox_obs.t seen;
   status : status seen;
   forges : member_forge Id.Map.t;  (** each member's branch at the forge (SH-4, collectable) *)
+  held : Id.Set.t;
+      (** members judged by no slot (P3, R4): an occupant in two volumes
+          without a pin, or pinned elsewhere with commits here. Unsettled
+          (SH-4), said once, the slot dirty, until a person ends it. *)
+  unswept : Id.Set.t;
+      (** the other slots in the host's scope with a volume, maybe, and no
+          occupants ever recorded: the hold after a switch ({!unswept}) *)
 }
 
 and member_forge = {
@@ -76,15 +83,45 @@ val occupants_of : status -> Id.Set.t
     tasks whose root it is by today's rule; to them, the occupants on the
     root's mark and those of the status read, taken from [views] (an
     occupant not in the views, a task deleted, is dropped: nothing to
-    export it to); [forge] gives each member's forge branch. *)
+    export it to); [forge] gives each member's forge branch.
+
+    Occupancy wins over the tree (P3): a task with no pin, recorded as an
+    occupant on one other root's mark, is that slot's member, not this
+    one's by the rule. In this volume and recorded in another, without a
+    pin, or pinned elsewhere with commits here: a member, {!held}.
+    [unswept]: the host's unswept slots ({!unswept}), this one left out. *)
 val slot_of :
+  ?unswept:Id.Set.t ->
   root:V1.Task_view.t ->
   by_rule:V1.Task_view.t Id.Map.t ->
   views:V1.Task_view.t Id.Map.t ->
   sandbox:Sandbox_obs.t seen ->
   status:status seen ->
   forge:(Id.t -> member_forge) ->
+  unit ->
   slot_observed
+
+(** {1 The hold after a switch, and the pin (model 1.4, 1.5)} *)
+
+(** The slots, among those a host may compare, with a volume or a sandbox
+    (or not known) and no occupants ever recorded: "unswept". Every one is
+    compared once after a switch or a reset, which lifts it; at no other
+    time is a slot unswept with a volume (a [Turn] is written before the
+    sandbox is made, [Collected] only after the destroy). *)
+val unswept : slot_observed list -> Id.Set.t
+
+(** The held start's kind: "unswept-<root>". *)
+val unswept_kind : Id.t -> Hosted.kind
+
+(** A first prompt of a task: held, with its kind, while the task has no
+    pin and a slot is unswept (its work may be in that volume); a
+    progress rule, not S1's. *)
+val first_prompt : unswept:Id.Set.t -> V1.Task_view.t -> [ `Go | `Held of Hosted.kind ]
+
+(** (b): [me]'s tasks with no pin, each recorded as an occupant on exactly
+    one root's mark: [Set_pin] to it, the durable form of their
+    membership. Two marks: none (held, said by the comparisons). *)
+val pins : me:Handle.t -> V1.Task_view.t Id.Map.t -> (Id.t * Hosted.update) list
 
 (** One task's observation, in its slot. *)
 type observed = {
@@ -114,6 +151,7 @@ type saying =
           said twice, by design *)
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
   | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
+  | Held of Hosted.kind  (** a start or a judgement held ("unswept-<root>"): said as [Start_held] *)
 
 val told_key : saying -> Hosted.Told.key
 
@@ -222,11 +260,14 @@ module Testing : sig
   (** A slot as given, its members not made by {!slot_of}: for the rows'
       unit tests and the world model's wrong variants. Never in a host. *)
   val unchecked_slot :
+    ?held:Id.Set.t ->
+    ?unswept:Id.Set.t ->
     root:V1.Task_view.t ->
     members:V1.Task_view.t Id.Map.t ->
     sandbox:Sandbox_obs.t seen ->
     status:status seen ->
     forges:member_forge Id.Map.t ->
+    unit ->
     slot_observed
 
   (** That slot with some of its parts replaced, unchecked. *)
@@ -236,6 +277,8 @@ module Testing : sig
     ?sandbox:Sandbox_obs.t seen ->
     ?status:status seen ->
     ?forges:member_forge Id.Map.t ->
+    ?held:Id.Set.t ->
+    ?unswept:Id.Set.t ->
     slot_observed ->
     slot_observed
 end

@@ -4,7 +4,7 @@
 open Coalesce_core
 open V1
 
-let open_ (v : Task_view.t) = not (Eff.is_terminal v.effective_status)
+let open_ (v : Task_view.t) = Climb.open_ v.effective_status
 
 type t = {
   me : Handle.t;
@@ -33,7 +33,7 @@ let index ~pin:source ~me (views : Task_view.t Id.Map.t) =
     | Some v ->
         (* A closed task climbs through closed ones too (its export, kept
            for it); an open one through open ones only. *)
-        let closed = not (open_ v) in
+        let start_open = open_ v in
         let rec up (x : Task_view.t) =
           (* Taken as it is: a pinned root may pin elsewhere itself (its own
              work began elsewhere), which is not climbed. *)
@@ -43,7 +43,7 @@ let index ~pin:source ~me (views : Task_view.t Id.Map.t) =
               match x.task.parent with
               | Some pid -> (
                   match Id.Map.find_opt pid views with
-                  | Some pv when mine pv && (open_ pv || closed) -> up pv
+                  | Some pv when Climb.continues ~owner:me ~start_open ~parent_owner:pv.task.owner ~parent_open:(open_ pv) -> up pv
                   | _ -> x.task.id)
               | None -> x.task.id)
         in

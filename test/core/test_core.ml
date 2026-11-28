@@ -852,7 +852,9 @@ let test_op_host () =
      it stands; ended by the destroy (no mark) or given up (clean). *)
   err "collecting at another turn" stale (host agent2) st3 "r" [ Collecting { turn = 1 } ];
   err "collecting by a stranger" right (host agent2) st "s" [ Collecting { turn = 0 } ];
-  err "collecting a non-root" pre (host agent2) st "c" [ Collecting { turn = 0 } ];
+  (* n: the agent's open child of its open root, where no climb stops. *)
+  let stn = build [ create ~owner:agent "r"; create ~owner:agent ~parent:"r" "n" ] in
+  err "collecting a non-root" pre (host agent) stn "n" [ Collecting { turn = 0 } ];
   err "collected, not collecting" stale (host agent2) st3 "r" [ Collected { turn = 2 } ];
   let st4 = ok (host agent2) st3 "r" [ Collecting { turn = 2 } ] in
   let st4 = ok (host agent) st4 "r" [ Collecting { turn = 2 } ] in
@@ -870,7 +872,26 @@ let test_op_host () =
   let st6 = ok (host agent2) st6 "r" [ Turn { expected = None } ] in
   Alcotest.(check (option int)) "a fresh slot" (Some 1) (Option.map (fun (s : Hosted.slot) -> s.turn) (hosted st6 "r").slot);
   err "collecting a dirty mark" stale (host agent2) st6 "r" [ Collecting { turn = 1 } ];
-  err "a mark on a non-root" pre (host agent2) st "c" [ Turn { expected = None } ];
+  err "a mark on a non-root" pre (host agent) stn "n" [ Turn { expected = None } ];
+  (* Where today's rule stops a climb (R2 of 7586056's review), the same
+     Climb as Workstreams': another's task under a root (c, agent-2's
+     under the agent's r), an open task under a closed parent. *)
+  let stc = ok (host agent2) st "c" [ Turn { expected = None } ] in
+  (* c given to the agent: the climb now goes on to r, so c is no longer a
+     root for a turn; its mark still takes the rest (compared, collected:
+     a slot whose tree changed stays comparable and collectable). *)
+  let stc = apply stc (Op.Assign { task = id "c"; owner = agent; steal = true }) in
+  err "a turn on a marked non-root" pre (host agent) stc "c" [ Turn { expected = Some 1 } ];
+  let stc = ok (host agent) stc "c" [ Occupants { turn = 1; occupants = Id.Set.empty }; Compared { turn = 1 }; Collecting { turn = 1 } ] in
+  ignore (ok (host agent) stc "c" [ Collected { turn = 1 } ]);
+  (* The climb itself, one definition (Climb) for core and Workstreams:
+     an open start only through open parents, a closed one through any;
+     never through another's. *)
+  Alcotest.(check (list bool)) "the climb" [ true; false; true; true; false ]
+    (List.map
+       (fun (start_open, parent_open, same) ->
+         Climb.continues ~owner:agent ~start_open ~parent_owner:(if same then agent else agent2) ~parent_open)
+       [ (true, true, true); (true, false, true); (false, false, true); (false, true, true); (false, true, false) ]);
   err "a mark by a stranger" right (host agent2) st "s" [ Turn { expected = None } ];
   err "a pin to nothing" pre (host agent) st "r" [ Set_pin (Some (id "zz")) ];
   (* A slot's root moved under another task: its pinned members' hosts

@@ -403,7 +403,21 @@ let host ctx st tx task updates =
      root its members keep after it was moved under another: its
      sandbox's key is still its own). *)
   let pinned_to = Id.Map.exists (fun _ (x : Task.t) -> x.hosted.pin = Some task) (State.tasks st) in
-  let slot_root = t.parent = None || pinned_to in
+  (* Where today's rule stops a climb (Climb, as Workstreams): the
+     parent another's, or the task open and its parent closed (R2 of the
+     review of 7586056). *)
+  let climb_stops =
+    match Option.bind t.parent (State.find st) with
+    | None -> true
+    | Some (p : Task.t) ->
+        let start_open = Climb.open_ (State.eff st task) in
+        not (Climb.continues ~owner:t.owner ~start_open ~parent_owner:p.owner ~parent_open:(Climb.open_ (State.eff st p.id)))
+  in
+  (* A task that has a mark keeps it for every update but a turn: a slot
+     whose tree changed can still be compared and collected. *)
+  let marked = t.hosted.slot <> None in
+  let slot_root = t.parent = None || pinned_to || climb_stops in
+  let slot_root_for (u : Hosted.update) = slot_root || (marked && match u with Turn _ -> false | _ -> true) in
   (* An occupant recorded on the stored mark (model 1.7): its owner's
      host has the mark's rights too, once an entitled host recorded it. *)
   let occupant_host =
@@ -412,9 +426,10 @@ let host ctx st tx task updates =
         Id.Set.exists (fun id -> match State.find st id with Some (x : Task.t) -> Handle.equal x.owner me | None -> false) o
     | _ -> false
   in
+  (* Who may write a mark, wherever it goes; where it may go is the
+     precondition below. *)
   let sandbox_host =
-    slot_root
-    && (owner || occupant_host
+    (owner || occupant_host
        || Id.Map.exists
             (fun id (x : Task.t) ->
               Handle.equal x.owner me && (Id.equal (root_of id) task || x.hosted.pin = Some task))
@@ -431,8 +446,8 @@ let host ctx st tx task updates =
     | None -> Ok ()
   in
   let* () =
-    if (not slot_root) && List.exists (function Hosted.Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _ -> true | _ -> false) updates then
-      precondition task "a sandbox's mark goes on its root (a tree root, or a task others are pinned to)"
+    if List.exists (function (Hosted.Turn _ | Occupants _ | Compared _ | Collecting _ | Collected _ | Not_collected _) as u -> not (slot_root_for u) | _ -> false) updates then
+      precondition task "a sandbox's mark goes on a slot's root (a tree root, a task others are pinned to, or one where today's rule stops a climb; a task with a mark, for all but a turn)"
     else Ok ()
   in
   let* () =
