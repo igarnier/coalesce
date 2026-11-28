@@ -33,7 +33,12 @@ let outcome_g = Gen.element [ Refused; Not_known_not_done; Not_known_done ]
 
 let map2' f a b = Gen.map (fun (x, y) -> f x y) (Gen.pair a b)
 
-let plain_action : action Gen.t =
+(* [~switch]: whether the switch may be drawn. Not inside a pass or a
+   collection: the switch is made with the hosts stopped (model §6 step
+   4); a Wipe under a running pass would let its stale compare-and-sets
+   on the turn number pass, the counter set back by the Wipe (the review
+   of eb6fc4f, D1). *)
+let plain ~switch : action Gen.t =
   let open Gen in
   frequency
     [
@@ -63,8 +68,11 @@ let plain_action : action Gen.t =
       (1, return Lose_mirror);
       (* The switch (C1): every value and mark emptied; the volumes'
          occupants and the hold carry the work over (Ilias's 1a, 2a). *)
-      (1, return Wipe);
+      ((if switch then 1 else 0), return Wipe);
     ]
+
+let plain_action = plain ~switch:true
+let in_pass = plain ~switch:false
 
 let action : action Gen.t =
   Gen.frequency
@@ -74,13 +82,13 @@ let action : action Gen.t =
       (3, Gen.map (fun ((p, k), l) -> During_pass (p, k, l))
             (Gen.pair (Gen.pair pidx (Gen.int (Range.constant 1 8)))
                (Gen.list (Range.constant 1 3)
-                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, plain_action) ]))));
+                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, in_pass) ]))));
       (* What falls between a collection's judgement and the collection
          (R3): a turn and its commits, mostly. *)
       (2, Gen.map (fun (p, l) -> During_collection (p, l))
             (Gen.pair pidx
                (Gen.list (Range.constant 1 3)
-                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, plain_action) ])))) ]
+                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, in_pass) ])))) ]
 
 (* The topology: 1 to 3 roots, each an owner and 0 to 3 members' owners;
    up to two pins of a task to a root. By today's rule another owner's
@@ -174,21 +182,42 @@ let test_properties () =
   | Some (seed, c) -> Alcotest.failf "seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
 
 (* The counts: S1 is not passed by never collecting. *)
-let test_counts () =
-  let n = 300 in
-  let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 in
-  for i = 1 to n do
-    match case size (Seed.from (Int64.of_int i)) with
-    | Some t ->
-        let o = Real_run.run (Tree.value t) in
-        if o.unbuilt then incr unbuilt;
-        if o.collected > 0 then incr collected;
-        if o.stopped_in_export > 0 then incr stopped;
-        if o.two_owner > 0 then incr two
-    | None -> ()
-  done;
+(* The counts, once, printed on stderr before the tests run (Alcotest
+   keeps a test's own output in its log): the suite's log shows them. *)
+let counts =
+  lazy
+    (let n = 300 in
+     let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 and held_wiped = ref 0 in
+     for i = 1 to n do
+       match case size (Seed.from (Int64.of_int i)) with
+       | Some t ->
+           let c = Tree.value t in
+           let o = Real_run.run c in
+           if o.unbuilt then incr unbuilt;
+           if o.collected > 0 then incr collected;
+           if o.stopped_in_export > 0 then incr stopped;
+           if o.two_owner > 0 then incr two;
+           if o.held > 0 then begin
+             incr held;
+             if List.mem Wipe (snd c) then incr held_wiped
+           end
+       | None -> ()
+     done;
+     (n, !collected, !stopped, !two, !unbuilt, !held, !held_wiped))
+
+let print_counts () =
+  let n, collected, stopped, two, unbuilt, held, held_wiped = Lazy.force counts in
   let pct x = 100 * x / n in
-  Printf.printf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d\n%!" n (pct !collected) (pct !stopped) (pct !two) !unbuilt;
+  Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d (%d with a switch)\n%!"
+    n (pct collected) (pct stopped) (pct two) unbuilt held held_wiped
+
+let test_counts () =
+  let n, collected, stopped, two, unbuilt, held, _ = Lazy.force counts in
+  let collected = ref collected and stopped = ref stopped and two = ref two and unbuilt = ref unbuilt in
+  let pct x = 100 * x / n in
+  (* P1's excuse, a held occupant said (1.4), bounded: a change that
+     passed P1 by holding more fails here. *)
+  if held * 50 > n then Alcotest.failf "runs ending with a task held: %d of %d, over 2%%" held n;
   if !unbuilt * 50 > n then Alcotest.failf "shapes the world cannot build: %d of %d runs" !unbuilt n;
   let at_least what x min = if pct x < min then Alcotest.failf "%s: %d%% of runs, under %d%%" what (pct x) min in
   at_least "runs that collect a volume" !collected 20;
@@ -296,6 +325,7 @@ let must_fail_progress name (module U : Under_test) () =
   | None -> Alcotest.failf "the variant %S passed its runs (10000, or a deep run's): the generator is too weak for it" name
 
 let () =
+  print_counts ();
   Alcotest.run "coalesce.runs"
     [
       ( "properties",

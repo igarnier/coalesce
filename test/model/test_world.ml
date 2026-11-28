@@ -552,6 +552,30 @@ let test_parent_closed () =
   W.wipe w;
   settles "P1 after the switch" w ~rounds:4
 
+(* The review of eb6fc4f's D1 (seeds 95309081, 728773885): a Wipe inside
+   a pass, and without the hold a commit lost. The pass's stale
+   compare-and-sets on the turn number passed after the Wipe set the
+   counter back (the mark at turn 1, the Wipe, a Turn, turn 1 again:
+   its Occupants and Compared at 1 covered a turn they never saw). The
+   switch is made with the hosts stopped (§6 step 4), so the generator
+   draws it between passes only; here, the same runs with the switch so
+   made: nothing lost, with the hold or without. *)
+let no_loss name runs =
+  let module V = World (struct include Real let first_prompt ~unswept:_ ~views v = match Coalesce_api.Host_needs.first_prompt ~unswept:Id.Set.empty ~views v with `Unswept _ -> `Go | x -> x end) in
+  List.iter
+    (fun (shape, run) ->
+      no_break name (W.make shape) run;
+      match V.run (V.make shape) run with
+      | () -> ()
+      | exception Broken m when String.starts_with ~prefix:"S1" m -> Alcotest.failf "%s, without the hold: %s" name m
+      | exception Broken _ -> ())
+    runs
+
+let test_switch_between_passes () =
+  no_loss "the switch between passes"
+    [ ([ (1, []) ], [ Wipe; Turn_start 0; During_pass (1, 3, [ Turn_start 0 ]); Complete 0; Turn_end 0; During_collection (1, [ Commit (0, 0) ]); Pass 1 ]);
+      ([ (0, []) ], [ Wipe; Turn_start 0; Commit (0, 0); Complete 0; Turn_start 0; Turn_end 0; Pass 0 ]) ]
+
 let () =
   Alcotest.run "coalesce.world"
     [
@@ -598,5 +622,6 @@ let () =
           Alcotest.test_case "the switch, a missing mark read dirty" `Quick test_switch_missing_mark;
           Alcotest.test_case "a member moved out after its commit" `Quick test_move;
           Alcotest.test_case "a move after a clean comparison, the sandbox down" `Quick test_move_after_clean;
-          Alcotest.test_case "a parent closed while its child has work" `Quick test_parent_closed ] );
+          Alcotest.test_case "a parent closed while its child has work" `Quick test_parent_closed;
+          Alcotest.test_case "the switch between passes (D1 of eb6fc4f)" `Quick test_switch_between_passes ] );
     ]
