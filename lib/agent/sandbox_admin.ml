@@ -76,13 +76,16 @@ type check = {
   principal : Handle.t;
   agents : Handle.t list;
   sweep : string list;
+  resumed : string list;
+  recreated : string list;
+  visits : string list;
   unlabelled : line list;
   foreign : foreign list;
-  unreadable : string list;
-  no_pr : Id.t list;
+  unreadable : (string * string) list;
+  no_pr : Id.t list option;
 }
 
-let switch_check ~client ~control ~project =
+let switch_check ~client ~control ~project ~forge =
   let* lines = volumes ~client ~control ~project in
   let* me, _ = who client in
   let* views = views client project in
@@ -96,7 +99,24 @@ let switch_check ~client ~control ~project =
         | _ -> None)
       members
   in
-  let kept = List.filter_map (fun (l : line) -> match l.status with Ours _ when not l.volume.in_use -> Some l.volume.vkey | _ -> None) lines in
+  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
+  (* A visit's (a review's, an answer's: A6, no work, no mark, never
+     swept): left out, by its key, and said. *)
+  let visit_key k = List.exists (fun r -> Option.value r.key ~default:"" = k && is_visit r) records
+                    || (let parts = String.split_on_char '/' k in List.mem "review" parts || List.mem "answer" parts) in
+  let ours = List.filter (fun (l : line) -> match l.status with Ours _ -> true | _ -> false) lines in
+  let visits = List.filter_map (fun (l : line) -> if visit_key l.volume.vkey then Some l.volume.vkey else None) ours in
+  let ours = List.filter (fun (l : line) -> not (visit_key l.volume.vkey)) ours in
+  (* Count 1, by what the sweep does to read each (SH-2): a kept volume
+     with no sandbox, made; a sandbox paused, resumed; one exited,
+     recreated. *)
+  let kept = List.filter_map (fun (l : line) -> if not l.volume.in_use then Some l.volume.vkey else None) ours in
+  let in_state st =
+    List.filter_map
+      (fun r -> match (r.key, task_of r) with Some k, Some _ when (not (is_visit r)) && r.state = st -> Some k | _ -> None)
+      records
+  in
+  let resumed = in_state State.Paused and recreated = in_state State.Exited in
   let unlabelled = List.filter (fun (l : line) -> match l.status with Made_before_label _ | Unknown -> true | Ours _ | Another_server _ -> false) lines in
   (* Count 3, a preview: in each running sandbox of ours, the task branches
      whose task's root by today's rule (its owner's index, today's pin) is
@@ -115,13 +135,16 @@ let switch_check ~client ~control ~project =
     in
     Workstreams.root_of idx v.task.id
   in
-  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
+  let unread = ref [] in
   let foreign =
     List.concat_map
       (fun (r : record) ->
         match task_of r with
-        | Some root when State.is_running r.state -> (
+        | Some root when State.is_running r.state && not (is_visit r) -> (
+            let k = Option.value r.key ~default:r.id in
             match git_status control r.id with
+            | Error e -> unread := (k, "its git status: " ^ e) :: !unread; []
+            | Ok None -> unread := (k, "no git repository in its workspace") :: !unread; []
             | Ok (Some g) ->
                 List.filter_map
                   (fun (name, _) ->
@@ -133,15 +156,17 @@ let switch_check ~client ~control ~project =
                             Some { task = v.task.id; volume = Option.value r.key ~default:r.id; rule_root = root_by_rule v; another_owner }
                         | _ -> None)
                     | _ -> None)
-                  g.branches
-            | Ok None | Error _ -> [])
+                  g.branches)
         | _ -> [])
       records
   in
+  let unreadable = List.map (fun k -> (k, "kept, no sandbox: read by the sweep after the switch")) kept @ List.rev !unread in
   (* Count 5, a preview: our tasks with export work whose head is pushed
      and that have no pull request. *)
   let no_pr =
-    Id.Map.fold
+    if not forge then None
+    else
+    Some (Id.Map.fold
       (fun id (v : Task_view.t) acc ->
         if
           Handle.equal v.task.owner me
@@ -151,9 +176,9 @@ let switch_check ~client ~control ~project =
         then id :: acc
         else acc)
       views []
-    |> List.rev
+    |> List.rev)
   in
-  Ok { principal = me; agents; sweep = kept; unlabelled; foreign; unreadable = kept; no_pr }
+  Ok { principal = me; agents; sweep = kept; resumed; recreated; visits; unlabelled; foreign; unreadable; no_pr }
 
 let check_lines c =
   let others = List.filter (fun h -> not (Handle.equal h c.principal)) c.agents in
@@ -161,28 +186,41 @@ let check_lines c =
   [ Printf.sprintf "The switch's counts for %s, this principal only (g028244k's model, step 4)." (Handle.to_string c.principal);
     "";
     "Conditions of the switch (3.0's deploy):";
-    Printf.sprintf "  1. sandboxes the switch would make once, to read their kept volumes: %s" (n c.sweep) ]
+    Printf.sprintf "  1. sandboxes the switch would make, resume or recreate once, to read their volumes: %d"
+      (List.length c.sweep + List.length c.resumed + List.length c.recreated);
+    Printf.sprintf "     made, on a kept volume with no sandbox: %s" (n c.sweep) ]
   @ List.map (fun k -> "       " ^ k) c.sweep
+  @ [ Printf.sprintf "     resumed, paused: %s" (n c.resumed) ]
+  @ List.map (fun k -> "       " ^ k) c.resumed
+  @ [ Printf.sprintf "     recreated, exited: %s" (n c.recreated) ]
+  @ List.map (fun k -> "       " ^ k) c.recreated
+  @ (if c.visits = [] then []
+     else Printf.sprintf "     left out: visits' volumes (a review's or an answer's: no work, never swept): %s" (n c.visits) :: List.map (fun k -> "       " ^ k) c.visits)
   @ [ Printf.sprintf "  2. sandboxes or volumes without this server's label: %s" (n c.unlabelled) ]
   @ List.map (fun (l : line) -> "       " ^ l.volume.vkey ^ ": " ^ status_to_string l.status) c.unlabelled
   @ [ "";
       "Previews (each binds a later move, and is counted again then):";
-      Printf.sprintf "  3. task branches in a running sandbox of another root than today's rule gives (binds the session start's move, 3.5): %s"
+      Printf.sprintf
+        "  3. task branches (some may hold no commits) in a running sandbox of another root than today's rule gives (binds the session start's move, 3.5): %s"
         (n c.foreign) ]
   @ List.map
       (fun f ->
         Printf.sprintf "       %s in %s (its root by today's rule: %s)%s" (Id.to_string f.task) f.volume (Id.to_string f.rule_root)
           (if f.another_owner then ", another owner's volume" else ""))
       c.foreign
-  @ [ Printf.sprintf "     not readable without making their sandbox (read by the sweep after the switch): %s" (n c.unreadable);
+  @ [ Printf.sprintf "     not readable now: %s" (n c.unreadable) ]
+  @ List.map (fun (k, why) -> "       " ^ k ^ ": " ^ why) c.unreadable
+  @ [
       "  4. forge branches a person removed or replaced after the push (binds the exporter's move, 3.2): not measured now; it needs the mirror's fetch, counted when 3.2 is planned";
-      Printf.sprintf "  5. tasks at the forge without their pull request (binds the pull requests' move, 3.3): %s" (n c.no_pr) ]
-  @ List.map (fun id -> "       " ^ Id.to_string id) c.no_pr
+      (match c.no_pr with
+      | None -> "  5. tasks at the forge without their pull request (binds the pull requests' move, 3.3): no forge (--with-forge not given): not applicable"
+      | Some l -> Printf.sprintf "  5. tasks at the forge without their pull request (binds the pull requests' move, 3.3): %s" (n l)) ]
+  @ List.map (fun id -> "       " ^ Id.to_string id) (Option.value c.no_pr ~default:[])
   @ [ "";
       (if c.unlabelled = [] then Printf.sprintf "This principal: no unlabelled sandbox; %s to make once." (n c.sweep)
        else "This principal: unlabelled sandboxes to settle first (coalesce agent reset, or the control plane).");
       (match others with
-      | [] -> "No other agent principal in the project."
+      | [] -> "No other agent principal in the project: the conditions above are the whole project's."
       | l -> "Not ready from this run alone: run it as each of " ^ String.concat ", " (List.map Handle.to_string l) ^ ".") ]
 
 type at_risk = {

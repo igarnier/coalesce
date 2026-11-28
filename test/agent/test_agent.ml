@@ -1822,6 +1822,7 @@ let test_switch_check () =
   let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let r = create admin ~owner:bob "r" and x = create admin ~owner:bob "x" and k = create admin ~owner:bob "k" in
   let d = create admin ~owner:bob "d" and a = create admin ~owner:bob "a" in
+  let p = create admin ~owner:bob "p" and q = create admin ~owner:bob "q" and u = create admin ~owner:bob "u" in
   let key t = "demo/" ^ Id.to_string t in
   let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
   ignore (CP.put control ~key:(key d)
@@ -1836,6 +1837,14 @@ let test_switch_check () =
       | `Ours o -> ignore (CP.delete control o)
       | _ -> Alcotest.fail "k's not ours")
   | _ -> Alcotest.fail "k's sandbox");
+  (* p's sandbox paused, q's exited; u's status cannot be read. *)
+  let set_state t st =
+    fake.sandboxes <-
+      List.map (fun (k, (sb, f)) -> if k = key t then (k, (sb, List.map (function "state", _ -> ("state", `String st) | x -> x) f)) else (k, (sb, f))) fake.sandboxes
+  in
+  set_state p "paused";
+  set_state q "exited";
+  fake.refuse_status <- id_of (key u) :: fake.refuse_status;
   (* x's branch in r's workspace. *)
   let ws = Filename.concat workspaces (id_of (key r)) in
   let sh c = if Sys.command (c ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" c in
@@ -1845,13 +1854,18 @@ let test_switch_check () =
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export", String.make 40 'a') ] }));
-  let c = match A.switch_check ~client:bob_c ~control ~project:"demo" with Ok c -> c | Error e -> Alcotest.fail e in
+  let check forge = match A.switch_check ~client:bob_c ~control ~project:"demo" ~forge with Ok c -> c | Error e -> Alcotest.fail e in
+  let c = check true in
   Alcotest.(check (list string)) "1: k's kept volume" [ key k ] c.sweep;
   Alcotest.(check (list string)) "2: d made before the label" [ key d ] (List.map (fun (l : A.line) -> l.volume.vkey) c.unlabelled);
   Alcotest.(check (list string)) "3: x's branch in r's sandbox" [ Id.to_string x ] (List.map (fun (f : A.foreign) -> Id.to_string f.task) c.foreign);
   Alcotest.(check bool) "  its root by today's rule: itself, the same owner" true
     (List.for_all (fun (f : A.foreign) -> Id.equal f.rule_root x && not f.another_owner) c.foreign);
-  Alcotest.(check (list string)) "5: a pushed, no pull request" [ Id.to_string a ] (List.map Id.to_string c.no_pr);
+  Alcotest.(check (list string)) "5: a pushed, no pull request" [ Id.to_string a ] (List.map Id.to_string (Option.get c.no_pr));
+  Alcotest.(check bool) "5: no forge, not applicable" true ((check false).no_pr = None);
+  Alcotest.(check bool) "3: k's kept volume not readable, with why" true (List.mem_assoc (key k) c.unreadable);
+  Alcotest.(check bool) "3: u's status failed: not readable, not empty" true (List.mem_assoc (key u) c.unreadable);
+  Alcotest.(check (pair (list string) (list string))) "1: p's paused, resumed; q's exited, recreated" ([ key p ], [ key q ]) (c.resumed, c.recreated);
   let text = String.concat "\n" (A.check_lines c) in
   Alcotest.(check bool) "never ready from one run" false (contains text "Ready");
   Alcotest.(check bool) "count 4 said not measured" true (contains text "not measured now");

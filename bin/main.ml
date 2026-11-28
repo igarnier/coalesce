@@ -1841,10 +1841,14 @@ let agent_cmds =
         "Print the switch's counts for this agent principal (g028244k's model, step 4): the sandboxes the switch would \
          make once and the unlabelled ones (its conditions), and previews of later moves' conditions. Read-only. Run \
          it as each agent principal of the project."
-    @@ let+ c = common and+ cp = control_plane in
+    @@ let+ c = common
+       and+ cp = control_plane
+       and+ forge =
+         Arg.(value & flag & info [ "with-forge" ] ~doc:"The agent host opens pull requests (it runs with --forge-token-file): count the tasks at the forge without one.")
+       in
        run @@ fun () ->
        with_control c cp (fun ~project ~client ~control ->
-           match Coalesce_agent.Sandbox_admin.switch_check ~client ~control ~project with
+           match Coalesce_agent.Sandbox_admin.switch_check ~client ~control ~project ~forge with
            | Error e -> die 1 "%s" e
            | Ok chk -> List.iter (fun l -> line [ esc l ]) (Coalesce_agent.Sandbox_admin.check_lines chk))
   in
