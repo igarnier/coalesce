@@ -78,6 +78,7 @@ type check = {
   sweep : string list;
   resumed : string list;
   recreated : string list;
+  other : (string * string) list;
   visits : string list;
   unlabelled : line list;
   foreign : foreign list;
@@ -111,12 +112,38 @@ let switch_check ~client ~control ~project ~forge =
      with no sandbox, made; a sandbox paused, resumed; one exited,
      recreated. *)
   let kept = List.filter_map (fun (l : line) -> if not l.volume.in_use then Some l.volume.vkey else None) ours in
-  let in_state st =
-    List.filter_map
-      (fun r -> match (r.key, task_of r) with Some k, Some _ when (not (is_visit r)) && r.state = st -> Some k | _ -> None)
-      records
-  in
-  let resumed = in_state State.Paused and recreated = in_state State.Exited in
+  (* Every sandbox of ours, by its state, with no wildcard: a running one
+     is read (count 3); any other lands in count 1 by what the sweep does,
+     and in count 3's "not readable", with why. *)
+  let resumed = ref [] and recreated = ref [] and other = ref [] and unread = ref [] in
+  List.iter
+    (fun r ->
+      match (r.key, task_of r) with
+      | Some k, Some _ when not (is_visit r) -> (
+          let not_read why = unread := (k, why) :: !unread in
+          match r.state with
+          | State.Running -> ()
+          | State.Paused ->
+              resumed := k :: !resumed;
+              not_read "paused: read once resumed by the sweep"
+          | State.Exited ->
+              recreated := k :: !recreated;
+              not_read "exited: read once recreated by the sweep"
+          | State.Creating ->
+              other := (k, "being made") :: !other;
+              not_read "being made: read once running"
+          | State.Deleting ->
+              other := (k, "being deleted") :: !other;
+              not_read "being deleted"
+          | State.Gone ->
+              other := (k, "gone") :: !other;
+              not_read "gone"
+          | State.Unknown st ->
+              other := (k, "in a state not known: " ^ st) :: !other;
+              not_read ("in a state not known: " ^ st))
+      | _ -> ())
+    records;
+  let resumed = List.rev !resumed and recreated = List.rev !recreated and other = List.rev !other in
   let unlabelled = List.filter (fun (l : line) -> match l.status with Made_before_label _ | Unknown -> true | Ours _ | Another_server _ -> false) lines in
   (* Count 3, a preview: in each running sandbox of ours, the task branches
      whose task's root by today's rule (its owner's index, today's pin) is
@@ -135,7 +162,6 @@ let switch_check ~client ~control ~project ~forge =
     in
     Workstreams.root_of idx v.task.id
   in
-  let unread = ref [] in
   let foreign =
     List.concat_map
       (fun (r : record) ->
@@ -178,7 +204,7 @@ let switch_check ~client ~control ~project ~forge =
       views []
     |> List.rev)
   in
-  Ok { principal = me; agents; sweep = kept; resumed; recreated; visits; unlabelled; foreign; unreadable; no_pr }
+  Ok { principal = me; agents; sweep = kept; resumed; recreated; other; visits; unlabelled; foreign; unreadable; no_pr }
 
 let check_lines c =
   let others = List.filter (fun h -> not (Handle.equal h c.principal)) c.agents in
@@ -194,6 +220,7 @@ let check_lines c =
   @ List.map (fun k -> "       " ^ k) c.resumed
   @ [ Printf.sprintf "     recreated, exited: %s" (n c.recreated) ]
   @ List.map (fun k -> "       " ^ k) c.recreated
+  @ (if c.other = [] then [] else Printf.sprintf "     in another state (read once running): %s" (n c.other) :: List.map (fun (k, st) -> "       " ^ k ^ ": " ^ st) c.other)
   @ (if c.visits = [] then []
      else Printf.sprintf "     left out: visits' volumes (a review's or an answer's: no work, never swept): %s" (n c.visits) :: List.map (fun k -> "       " ^ k) c.visits)
   @ [ Printf.sprintf "  2. sandboxes or volumes without this server's label: %s" (n c.unlabelled) ]

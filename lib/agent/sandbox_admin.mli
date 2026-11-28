@@ -44,6 +44,7 @@ type check = {
   sweep : string list;  (** 1: our kept volumes with no sandbox: made once to be read *)
   resumed : string list;  (** 1: our sandboxes paused: resumed once to be read *)
   recreated : string list;  (** 1: our sandboxes exited: recreated once to be read *)
+  other : (string * string) list;  (** 1: our sandboxes in another state (being made, deleted, gone, not known), with it *)
   visits : string list;  (** left out of 1: a visit's volumes (A6: no work, never swept) *)
   unlabelled : line list;  (** 2: made before the label, or of no task of ours *)
   foreign : foreign list;  (** 3, preview: running sandboxes only; branches, some maybe empty *)

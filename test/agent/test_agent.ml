@@ -1866,11 +1866,44 @@ let test_switch_check () =
   Alcotest.(check bool) "3: k's kept volume not readable, with why" true (List.mem_assoc (key k) c.unreadable);
   Alcotest.(check bool) "3: u's status failed: not readable, not empty" true (List.mem_assoc (key u) c.unreadable);
   Alcotest.(check (pair (list string) (list string))) "1: p's paused, resumed; q's exited, recreated" ([ key p ], [ key q ]) (c.resumed, c.recreated);
+  Alcotest.(check bool) "3: paused and exited, not readable" true (List.mem_assoc (key p) c.unreadable && List.mem_assoc (key q) c.unreadable);
   let text = String.concat "\n" (A.check_lines c) in
   Alcotest.(check bool) "never ready from one run" false (contains text "Ready");
   Alcotest.(check bool) "count 4 said not measured" true (contains text "not measured now");
   Alcotest.(check int) "read-only: nothing made or deleted by it" before
     (List.length (List.filter (fun c -> String.starts_with ~prefix:"DELETE" c || String.starts_with ~prefix:"PUT" c) fake.calls) - 1)
+
+(* A visit's volume (a review's sandbox, A6: no work, never swept) left
+   out of the switch's count 1, and said. *)
+let test_switch_check_visit () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun _fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent.Sandbox_admin in
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let server, _ = !last_server in
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin ~owner:bob "a" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config;
+  let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  (* Its sandbox gone, its volume kept. *)
+  (match CP.list control ~labels:[ (CP.label_project, "demo"); (CP.label_principal, "rev") ] with
+  | Ok [ r ] -> (
+      match CP.Owned.classify ~server:(ok (C.server_id rev_c)) ~own_key:(fun _ -> false) r with
+      | `Ours o -> ignore (CP.delete control o)
+      | _ -> Alcotest.fail "not ours")
+  | _ -> Alcotest.fail "one review sandbox");
+  let c = match A.switch_check ~client:rev_c ~control ~project:"demo" ~forge:false with Ok c -> c | Error e -> Alcotest.fail e in
+  Alcotest.(check (list string)) "the visit's volume left out of the sweep" [] c.sweep;
+  Alcotest.(check (list string)) "and said" [ key ] c.visits;
+  Alcotest.(check bool) "its line" true (List.exists (fun l -> contains l "left out: visits' volumes") (A.check_lines c))
 
 (* Kept volumes collected (xjqryv5a): only this server's, not in use, once
    their reason has held [hold] over two passes, at most three a pass;
@@ -8139,6 +8172,7 @@ let () =
           Alcotest.test_case "push_wait" `Quick test_push_wait;
           Alcotest.test_case "volumes listed; reset" `Quick test_reset;
           Alcotest.test_case "the switch's counts" `Quick test_switch_check;
+          Alcotest.test_case "the switch's counts: a visit left out" `Quick test_switch_check_visit;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;
