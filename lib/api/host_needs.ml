@@ -532,36 +532,70 @@ let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
          && match c.mark with
             | `Compared _ -> true
             | `Stays_dirty ->
-                c.updates = [] && List.length (waits_on_others c) = List.length c.unsettled && (c.unsettled <> [] || dropped))
+                (* An unswept hold says nothing on this comparison, and lifts
+                   once the other slot is read: while one stands, kept (the
+                   deep run's seed 205163449). *)
+                Id.Set.is_empty s.unswept
+                && c.updates = [] && List.length (waits_on_others c) = List.length c.unsettled && (c.unsettled <> [] || dropped))
   | Seen { turn_running = true; _ } | Not_known _ | Not_asked -> false
 
-type last_read = { at : int; unsettled : (Id.t * Hosted.work * head option seen) list }
+(* What [comparison] and [releasable] read of a slot to reach their
+   verdict, but the status, which only a read of its running sandbox gives
+   (and which changes only in a turn, A4, which moves the mark's turn):
+   the root's mark, each member's owner, typed work, pin, round and
+   effective status, its forge branch and merge, the held members and the
+   host's unswept slots (the review of the world change, C2). The sweep's
+   record is this at the read; [sweep_again] is "would they read anything
+   different now". *)
+type member_input = {
+  m_owner : Handle.t;
+  m_work : Hosted.work;
+  m_pin : Id.t option;
+  m_round : int;
+  m_eff : Eff.t;
+  m_branch : head option seen;
+  m_merged : head option;
+}
 
-let mark_turn (s : slot_observed) = match s.root.task.hosted.slot with Some sl -> sl.turn | None -> 0
-let forge_of (s : slot_observed) id = match Id.Map.find_opt id s.forges with Some f -> f.branch | None -> Not_asked
+type inputs = { mark : Hosted.slot option; members : (Id.t * member_input) list; held : Id.Set.t; unswept : Id.Set.t }
 
-let last_read (s : slot_observed) (c : comparison) =
-  match waits_on_others c with
-  | [] -> None
-  | l ->
-      Some
-        {
-          at = mark_turn s;
-          unsettled =
-            List.filter_map
-              (fun (id, _) -> Option.map (fun (v : V1.Task_view.t) -> (id, v.task.hosted.work, forge_of s id)) (Id.Map.find_opt id s.members))
-              l;
-        }
+let inputs (s : slot_observed) =
+  {
+    mark = s.root.task.hosted.slot;
+    members =
+      Id.Map.bindings s.members
+      |> List.map (fun (id, (v : V1.Task_view.t)) ->
+             let f = Id.Map.find_opt id s.forges in
+             ( id,
+               {
+                 m_owner = v.task.owner;
+                 m_work = v.task.hosted.work;
+                 m_pin = v.task.hosted.pin;
+                 m_round = v.task.round;
+                 m_eff = v.effective_status;
+                 m_branch = (match f with Some f -> f.branch | None -> Not_asked);
+                 m_merged = (match f with Some f -> f.merged | None -> None);
+               } ));
+    held = s.held;
+    unswept = s.unswept;
+  }
+
+type last_read = inputs
+
+let last_read (s : slot_observed) (c : comparison) = match waits_on_others c with [] -> None | _ -> Some (inputs s)
+
+(* A forge branch not known now counts as unchanged: nothing new is known
+   of it. *)
+let same_member (a : member_input) (b : member_input) =
+  { a with m_branch = Not_asked } = { b with m_branch = Not_asked }
+  && match (a.m_branch, b.m_branch) with Seen x, Seen y -> x = y | (Not_known _ | Not_asked), Seen _ -> false | _, (Not_known _ | Not_asked) -> true
 
 let sweep_again (s : slot_observed) = function
   | None -> true
-  | Some l ->
-      l.at <> mark_turn s
-      || List.exists
-           (fun (id, work, forge) ->
-             match Id.Map.find_opt id s.members with
-             | None -> true
-             | Some v -> (
-                 v.task.hosted.work <> work
-                 || match (forge, forge_of s id) with Seen a, Seen b -> a <> b | _, (Not_known _ | Not_asked) -> false | (Not_known _ | Not_asked), Seen _ -> true))
-           l.unsettled
+  | Some (l : inputs) ->
+      let now = inputs s in
+      (not (Option.equal Hosted.slot_equal l.mark now.mark))
+      || (not (Id.Set.equal l.held now.held))
+      || (not (Id.Set.equal l.unswept now.unswept))
+      || List.map fst l.members <> List.map fst now.members
+      || not (List.for_all2 (fun (_, a) (_, b) -> same_member a b) l.members now.members)

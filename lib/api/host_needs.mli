@@ -285,28 +285,34 @@ val collectable : slot_observed -> bool
     status was not read. Yes when the slot was read clean; or when the
     comparison marks it clean with nothing to export (its updates written
     first, as every caller does); or when nothing of [me]'s is left to write, export or
-    mark and only another owner's unsettled member keeps it dirty. [due]
+    mark and only another owner's unsettled member keeps it dirty, and no
+    unswept hold stands (it says nothing here, and lifts). [due]
     (default: every one): the exports the caller will make; one it will
     not holds nothing, and a slot kept dirty only by those is released.
     Else no: something of [me]'s is due, or an input is not known. Pure: the
     caller adds what only it knows (its writes taken). *)
 val releasable : ?due:(Id.t -> bool) -> slot_observed -> comparison -> bool
 
-(** What a comparison left unsettled, as it saw it (the review of the
-    world change, W1): the mark's turn, and each member it could not
-    settle (another owner's, or a held occupant of the host's own) with
-    its typed work and its forge branch then. *)
-type last_read
+(** What {!comparison} and {!releasable} read of a slot to reach their
+    verdict, but the status (only a read of its running sandbox gives it,
+    and it changes only in a turn, which moves the mark's turn): the
+    root's mark, each member's owner, typed work, pin, round, effective
+    status, forge branch and merge, the held members and the host's
+    unswept slots (the review of the world change, C2). *)
+type inputs
 
-(** The record of a comparison that left something unsettled; [None]
-    when it left nothing. *)
+val inputs : slot_observed -> inputs
+
+(** The sweep's record of a read that left something waiting on others:
+    its {!inputs} then; [None] when it left nothing. *)
+type last_read = inputs
+
 val last_read : slot_observed -> comparison -> last_read option
 
-(** Whether the sweep (SH-2) may make the slot's sandbox again: not while
-    nothing it was last read from has changed (the mark's turn, an
-    unsettled member's typed work, its forge branch, its being a member
-    still): a read again would change nothing. A branch not known now
-    counts as unchanged. With no record, yes. *)
+(** Whether the sweep (SH-2) may make the slot's sandbox again: whether
+    {!comparison} and {!releasable} would read anything different now
+    from the record (a forge branch not known now counting as unchanged).
+    With no record, yes. *)
 val sweep_again : slot_observed -> last_read option -> bool
 
 (** {1 For tests only} *)

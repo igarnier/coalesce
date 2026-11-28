@@ -4456,6 +4456,12 @@ let test_shadow_pass () =
   ignore (ok (C.As_host.edit_task carol_host "demo" ck { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string rb) ] }));
   let wsrb = Filename.concat workspaces (id_of (key rb)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string ck) (q wsrb) (q wsrb));
+  (* Only rb listed: no unswept slot of bob's standing (the other cases'
+     leave some), which would keep rb whatever carol's member does
+     (releasable, while an unswept hold stands). *)
+  let sandboxes_before = fake.sandboxes and kept_before7 = fake.kept in
+  fake.sandboxes <- List.filter (fun (k, _) -> k = key rb) fake.sandboxes;
+  fake.kept <- List.filter (fun (k, _) -> k = key rb) fake.kept;
   let sh7 = Sh.create ~file:None ~state_read:true ~log in
   let bob_pass () =
     Sh.pass sh7 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
@@ -4470,6 +4476,8 @@ let test_shadow_pass () =
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key rb) fake.sandboxes;
   bob_pass ();
   Alcotest.(check bool) "  not swept" true (Sh.sweep sh7 <> Some rb);
+  fake.sandboxes <- sandboxes_before;
+  fake.kept <- kept_before7;
   (* R2 of the review of fb209d8: an export the typed rules ask for and
      today's code will not make (host.export a head, the forge's branch
      deleted by a person: K-5) holds nothing. *)
@@ -4481,10 +4489,16 @@ let test_shadow_pass () =
   let wsx = Filename.concat workspaces (id_of (key x)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string x) (q wsx) (q wsx));
   let x_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" x)).task.hosted.slot in
+  (* Only x listed, as for rb above. *)
+  let sandboxes_before = fake.sandboxes and kept_before_x = fake.kept in
+  fake.sandboxes <- List.filter (fun (k, _) -> k = key x) fake.sandboxes;
+  fake.kept <- List.filter (fun (k, _) -> k = key x) fake.kept;
   bob_pass ();
   Alcotest.(check bool) "an export today's code won't make: dirty" true (match (ok (C.task bob_c "demo" x)).task.hosted.slot with Some s -> Hosted.dirty s | None -> false);
   Alcotest.(check bool) "  not held" false (Sh.keep sh7 ~root:x ~turn:(x_turn ()));
   Alcotest.(check bool) "  said" true (List.exists (fun l -> contains l "today's code does not") !lines);
+  fake.sandboxes <- sandboxes_before;
+  fake.kept <- kept_before_x;
   (* R3: the sweep goes on past a root it cannot get read (here: no
      reconciler makes the sandbox). Two kept volumes, no sandbox, no mark. *)
   let y1 = create admin ~owner:bob "y1" and y2 = create admin ~owner:bob "y2" in
