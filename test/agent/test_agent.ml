@@ -3794,8 +3794,10 @@ let test_shadow_hold () =
   eventually "a's prompt" (fun () -> has "begin");
   work_through a;
   eventually "a's volume collected" (fun () -> destroyed a);
-  Alcotest.(check bool) "a: Collected, clean past its turns" true
-    (match mark a with Some s -> (not (Hosted.dirty s)) && s.phase = Open && s.turn >= 2 | None -> false);
+  (* Collected comes just after the destroy: waited for, not read at once
+     (a race the suite's load showed). *)
+  eventually "a: Collected, clean past its turns" (fun () ->
+      match mark a with Some s -> (not (Hosted.dirty s)) && s.phase = Open && s.turn >= 2 | None -> false);
   Alcotest.(check int) "a's sandbox made once: kept until clean, never swept" 1 (puts a);
   Eio.Promise.resolve stopper ();
   released admin bob;
@@ -3814,7 +3816,7 @@ let test_shadow_hold () =
   run_host ~shadow:true ~collect_hold:0.5 ~profile_interval:1. ~sw ~client:bob_c config stop3;
   eventually "b swept: made again on its volume" (fun () -> puts b > made);
   eventually "b's volume collected" (fun () -> destroyed b);
-  Alcotest.(check bool) "b: clean, its mark there" true (match mark b with Some s -> not (Hosted.dirty s) | None -> false);
+  eventually "b: clean, its mark there" (fun () -> match mark b with Some s -> not (Hosted.dirty s) | None -> false);
   Alcotest.(check bool) "no prompt in the swept sandbox" false (List.exists (fun (e : Entry.t) -> contains e.body "**Start held**") (ok (C.entries admin "demo" (Entry.Task b))));
   Eio.Promise.resolve stopper3 ()
 
@@ -4205,6 +4207,64 @@ let test_status_read () =
    while a turn runs (busy); after a start whose state file was not read,
    a running sandbox not compared until seen stopped once (A9); an
    Occupants refused for its right, a log line, not a failed pass. *)
+(* The world's finding on a0eb41a (80f2dfbq): an empty root of bob's (no
+   sandbox, no volume, no mark) with carol's member pinned to it reads as
+   absent, not as not known: else it is unswept for ever and holds bob's
+   K-3 elsewhere. kk: bob's done task, its sandbox running, no branch of
+   it there: nothing to push. *)
+let test_shadow_empty_root () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Coalesce_agent.Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
+  let module Sh = Coalesce_agent.Shadow in
+  let key t = "demo/" ^ Id.to_string t in
+  let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let server, _ = !last_server in
+  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
+  let carol_c = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token:carol_token () in
+  let empty_root = create admin ~owner:bob "empty root" and cp = create admin ~owner:carol "cp" in
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cp [ Set_pin (Some empty_root) ]));
+  (* Today's pin too: the shadow's rule reads it. *)
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client carol_c) "demo" cp { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string empty_root) ] }));
+  let kk = create admin ~owner:bob "kk" in
+  (* kk's sandbox, made by the reconciler while kk is open (the empty
+     root's gone again: nothing listed for it); then kk done. *)
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  fake.sandboxes <- List.filter (fun (k, _) -> k = key kk) fake.sandboxes;
+  fake.kept <- List.filter (fun (k, _) -> k = key kk) fake.kept;
+  ignore (ok (C.claim bob_c "demo" kk ~steal:false));
+  ignore (ok (C.complete bob_c "demo" kk ~force:false ()));
+  let wskk = Filename.concat workspaces (id_of (key kk)) in
+  sh (Printf.sprintf "git init -q -b main %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (q wskk) (q wskk));
+  let lines = ref [] in
+  let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> lines := l :: !lines) in
+  (* Two passes: kk's own slot, with no mark, is unswept until the first
+     writes its occupants. *)
+  let pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  pass ();
+  pass ();
+  Alcotest.(check bool) "the empty root not unswept: kk not held, nothing to push" true
+    (match (task admin kk).task.hosted.work with Nothing_to_push _ -> true | _ -> false)
+
 let test_shadow_pass () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let workspaces = Filename.concat tmp "workspaces" in
@@ -9206,6 +9266,7 @@ let () =
           Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark;
           Alcotest.test_case "the shadow: the export outcomes, typed" `Quick test_exporter_typed;
           Alcotest.test_case "the shadow: kept until clean, swept, collected" `Quick test_shadow_hold;
+          Alcotest.test_case "the shadow: an empty root with another's member pinned" `Quick test_shadow_empty_root;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;

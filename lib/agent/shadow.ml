@@ -168,7 +168,12 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
         | State.Deleting -> N.Not_known "being deleted: whether its volume stays is not said"
         | State.Unknown st -> N.Not_known ("a state not known: " ^ st))
     | None when others_there r -> N.Not_known "another principal's sandbox or volume"
-    | None when others_may_run r -> N.Not_known "another principal's host may run it (on a control plane not seen here)"
+    (* Only with a mark (found by the world's runs, 80f2dfbq): what this
+       guards (SH-0b, SH-3's "lost", the sweep) all needs one, and with
+       none a slot not known reads as unswept for ever, holding this
+       host's first prompts and K-3. *)
+    | None when others_may_run r && Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) <> None ->
+        N.Not_known "another principal's host may run it (on a control plane not seen here)"
     | None -> N.Seen (Absent { volume = has_volume r })
   in
   (* The mirror's fetch, once a pass and only if a forge branch is read;
