@@ -3977,6 +3977,52 @@ let test_host_earlier_work () =
    unknown, as for a head that is no commit of the mirror's. Told once
    (the mark); the next pull request's body names it. Without a forge, a
    merge commit holding the head says merged. *)
+(* The status read (80f2dfbq, commit 2): from git status's tips and the
+   mirror, a tip the base contains is zero ahead; one with a commit over
+   the base, or one the mirror never saw, is not zero; other branches and
+   tips that are not object ids are left out. *)
+let test_status_read () =
+  let tmp = Filename.temp_dir "status" "" in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  let base = out (Printf.sprintf "git -C %s rev-parse main" (q work)) in
+  sh (Printf.sprintf "%s checkout -q -b side && %s commit -q --allow-empty -m w && git -C %s push -q origin side" git_c git_c (q work));
+  let over = out (Printf.sprintf "git -C %s rev-parse side" (q work)) in
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let module Code = Coalesce_agent.Code in
+  let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  let a = Id.of_string_exn "a0000000" and b = Id.of_string_exn "b0000000" and n = Id.of_string_exn "c0000000" in
+  let br id = "coalesce/" ^ Id.to_string id in
+  let g : CP.git_state =
+    { upstream = []; untracked = []; untracked_truncated = false; dirty = None; modified = None;
+      branches = [ (br a, base); (br b, over); (br n, String.make 40 'e'); ("work", base); ("coalesce/nope", base); (br (Id.of_string_exn "d0000000"), "short") ] }
+  in
+  match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:true g with
+  | Error e -> Alcotest.fail e
+  | Ok st ->
+      let ahead id = Option.map (fun (t : Coalesce_api.Host_needs.tip) -> t.ahead) (Id.Map.find_opt id st.tips) in
+      Alcotest.(check (option int)) "at the base: zero" (Some 0) (ahead a);
+      Alcotest.(check (option int)) "a commit over it: not zero" (Some 1) (ahead b);
+      Alcotest.(check (option int)) "never seen by the mirror: not zero" (Some 1) (ahead n);
+      Alcotest.(check int) "only the task branches with full ids" 3 (Id.Map.cardinal st.tips);
+      Alcotest.(check bool) "the turn as given" true st.turn_running
+
 let test_earlier_work () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
@@ -8173,6 +8219,7 @@ let () =
           Alcotest.test_case "volumes listed; reset" `Quick test_reset;
           Alcotest.test_case "the switch's counts" `Quick test_switch_check;
           Alcotest.test_case "the switch's counts: a visit left out" `Quick test_switch_check_visit;
+          Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;
