@@ -4233,7 +4233,37 @@ let test_shadow_pass () =
   let before = (ok (C.task bob_c "demo" r)).task.hosted.slot in
   Sh.pass (shadow ()) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
   Alcotest.(check bool) "another host's pass: r's mark as it was" true
-    (Option.equal Hosted.slot_equal before (ok (C.task bob_c "demo" r)).task.hosted.slot)
+    (Option.equal Hosted.slot_equal before (ok (C.task bob_c "demo" r)).task.hosted.slot);
+  (* R1 of the review of 5b3961c: what carol's host cannot list is not
+     known, never absent. bob's root r2, collecting, carol's task an
+     occupant on its mark (so in carol's scope). *)
+  let carol_pass () =
+    Sh.pass (Sh.create ~file:None ~state_read:true ~log) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Some code) ~fetch:(fun () -> Ok ())
+      ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
+  in
+  let r2 = create admin ~owner:bob "r2" and cx = create admin ~owner:carol "cx" in
+  pass ();
+  ignore (ok (C.As_host.update_hosted hostc "demo" r2 [ Occupants { turn = 0; occupants = Id.Set.of_list [ r2; cx ] }; Compared { turn = 0 }; Collecting { turn = 0 } ]));
+  let r2_mark () = (ok (C.task bob_c "demo" r2)).task.hosted.slot in
+  let collecting_0 () = match r2_mark () with Some s -> Hosted.collecting s && s.turn = 0 | None -> false in
+  Alcotest.(check bool) "r2: bob's sandbox listed" true (List.mem_assoc (key r2) fake.sandboxes);
+  lines := [];
+  carol_pass ();
+  Alcotest.(check bool) "bob's listed: carol writes nothing" true (collecting_0 ());
+  (* bob's sandbox and volume unlisted (on a control plane carol cannot
+     see, as far as she can tell): still nothing, r2 being bob's. *)
+  fake.sandboxes <- List.filter (fun (k, _) -> k <> key r2) fake.sandboxes;
+  fake.kept <- List.filter (fun (k, _) -> k <> key r2) fake.kept;
+  carol_pass ();
+  Alcotest.(check bool) "unlisted, bob's root: carol writes nothing" true (collecting_0 ());
+  Alcotest.(check bool) "  and says nothing lost" false (List.exists (fun l -> contains l "lost") !lines);
+  (* A root wholly carol's, nothing listed: absent, so SH-0b is hers. *)
+  let cr = create admin ~owner:carol "cr" in
+  let carol_host = C.As_host.of_client carol_c in
+  ignore (ok (C.As_host.update_hosted carol_host "demo" cr [ Occupants { turn = 0; occupants = Id.Set.singleton cr }; Compared { turn = 0 }; Collecting { turn = 0 } ]));
+  carol_pass ();
+  Alcotest.(check bool) "wholly carol's, nothing listed: absent, Collected" true
+    (match (ok (C.task carol_c "demo" cr)).task.hosted.slot with Some s -> s.turn = 1 && not (Hosted.collecting s) | None -> false)
 
 (* Merged by a person, as today's fields say it (80f2dfbq's review of
    1bec2e9, R4): at the head pushed. *)
@@ -5249,6 +5279,13 @@ let test_shadow_collect () =
   pass ();
   Alcotest.(check bool) "dirty: not collected" true (kept g && not (destroyed g) && not (collecting_mark g));
   Alcotest.(check bool) "  said why" true (List.exists (fun l -> contains l "held by the typed rules") !lines);
+  (* A resetting mark (a person's reset, stopped): never given up by the
+     collector, though today's verdict keeps the volume (5b). *)
+  let h = exported "resetting" in
+  ignore (ok (C.As_host.update_hosted host "demo" h [ Resetting { turn = 0 } ]));
+  ignore (ok (C.reopen admin "demo" h ~reason:"again"));
+  pass ();
+  Alcotest.(check bool) "resetting: left to reset" true (match mark h with Some s -> Hosted.resetting s | None -> false);
   (* Every reason a volume is destroyed for, by a match with no wildcard:
      a fourth one fails to compile here, and this table says where each
      goes (the protocol, or none: a visit has no mark, a deleted root's

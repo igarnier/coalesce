@@ -72,7 +72,7 @@ val collect :
   code:Code.t option ->
   fetch:(unit -> (unit, string) result) ->
   root:Id.t ->
-  today:(unit -> bool) ->
+  today:(unit -> (bool, string) result) ->
   destroy:(unit -> (unit, string) result) ->
   collected
 

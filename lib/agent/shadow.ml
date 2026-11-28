@@ -78,9 +78,21 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
     Workstreams.root_of idx v.task.id
   in
   let mine (v : Task_view.t) = Handle.equal v.task.owner me in
-  let record_of r = List.find_opt (fun (x : record) -> task_of x = Some r && not (is_visit x)) records in
-  let has_volume r =
-    List.exists (fun (v : volume) -> (not (is_visit_volume v)) && match task_of (record_of_volume v) with Some x -> Id.equal x r | None -> false) volumes
+  (* The listing is the project's on this control plane, whatever the
+     principal (the review of 5b3961c, R1): this host's own records and
+     volumes are read as before; another principal's are known to be
+     there, never read. *)
+  let own labels = List.assoc_opt Control_plane.label_principal labels = Some (Handle.to_string me) in
+  let record_of r = List.find_opt (fun (x : record) -> own x.labels && task_of x = Some r && not (is_visit x)) records in
+  let volume_of ~mine r =
+    List.exists
+      (fun (v : volume) ->
+        own v.vlabels = mine && (not (is_visit_volume v)) && match task_of (record_of_volume v) with Some x -> Id.equal x r | None -> false)
+      volumes
+  in
+  let has_volume r = volume_of ~mine:true r in
+  let others_there r =
+    volume_of ~mine:false r || List.exists (fun (x : record) -> (not (own x.labels)) && task_of x = Some r && not (is_visit x)) records
   in
   let roots =
     Id.Map.fold
@@ -94,6 +106,19 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
         if mine v && (has_volume id || record_of id <> None) then id :: acc else acc)
       views []
     |> List.sort_uniq Id.compare
+  in
+  (* Nothing on this control plane is absent only when no other
+     principal's host may run the slot's sandbox: the root, every member
+     by the rule (pinned ones included) and every occupant on its mark are
+     this principal's. *)
+  let others_may_run r =
+    let not_mine id = match Id.Map.find_opt id views with Some (v : Task_view.t) -> not (mine v) | None -> true in
+    not_mine r
+    || Id.Map.exists (fun _ (v : Task_view.t) -> (not (mine v)) && Id.equal (root_of v) r) views
+    ||
+    match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with
+    | Some { occupants = Some { tasks; _ }; _ } -> Id.Set.exists not_mine tasks
+    | _ -> false
   in
   (* By its state, with no wildcard: what is not known is [Not_known]
      (SH-5 holds), never "seen absent". *)
@@ -109,6 +134,8 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
         | State.Creating -> N.Not_known "being made"
         | State.Deleting -> N.Not_known "being deleted: whether its volume stays is not said"
         | State.Unknown st -> N.Not_known ("a state not known: " ^ st))
+    | None when others_there r -> N.Not_known "another principal's sandbox or volume"
+    | None when others_may_run r -> N.Not_known "another principal's host may run it (on a control plane not seen here)"
     | None -> N.Seen (Absent { volume = has_volume r })
   in
   (* The mirror's fetch, once a pass and only if a forge branch is read;
@@ -142,15 +169,15 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
 let read_world ~client ~control ~project ~me ~code ~fetch =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
-  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
-  let* volumes = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
+  let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
+  let* volumes = Control_plane.volumes control ~labels:[ (Control_plane.label_project, project) ] in
   Ok (world ~views ~records ~volumes ~me ~code ~fetch)
 
 let pass_exn ?(after_status = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
-  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
-  let* volumes = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
+  let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
+  let* volumes = Control_plane.volumes control ~labels:[ (Control_plane.label_project, project) ] in
   (* A9's second case: at the first pass after a start without the state
      file, every sandbox running is not compared until seen stopped. *)
   if t.mark_first then begin
@@ -292,8 +319,12 @@ let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root
                 `Destroyed)
               else if List.mem (N.Record (Hosted.Not_collected { turn = n })) needs then give_up n "a member is unsettled"
               else if List.exists N.is_hold needs || not (N.collectable so) then `Unfinished "an input is not known: read again at the next pass"
-              else if not (today ()) then give_up n "today's verdict keeps it"
-              else if stop_after = 2 then `Unfinished "stopped (a test's)"
+              else
+              match today () with
+              | Ok false -> give_up n "today's verdict keeps it"
+              | Error e -> give_up n ("today's verdict could not be read (" ^ e ^ ")")
+              | Ok true ->
+              if stop_after = 2 then `Unfinished "stopped (a test's)"
               else (
                 log "destroying its volumes (with its sandbox, if one was made since the re-read)";
                 match destroy () with
@@ -307,19 +338,24 @@ let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root
                           log (e ^ " (the pass's SH-0b writes it)");
                           `Destroyed)))
   in
+  (* Kept: said once per root and reason. *)
+  let kept why =
+    once t (Printf.sprintf "%s: the collection: kept: %s" (Id.to_string root) why);
+    `Kept why
+  in
   match read_world ~client ~control ~project ~me ~code ~fetch with
-  | Error e -> `Kept e
+  | Error e -> kept e
   | Ok w -> (
       match Option.bind (Id.Map.find_opt root w.views) (fun (v : Task_view.t) -> v.task.hosted.slot) with
-      | None -> `Kept "no mark: the typed rules know nothing of it (both records needed)"
+      | None -> kept "no mark: the typed rules know nothing of it (both records needed)"
       | Some sl when Hosted.collecting sl -> finish sl.turn
       | Some sl -> (
           match observed w with
           | Some so when N.collectable so -> (
               match write [ Hosted.Collecting { turn = sl.turn } ] with
-              | Error e -> `Kept e
+              | Error e -> kept e
               | Ok () -> if stop_after = 1 then `Unfinished "stopped (a test's)" else finish sl.turn)
-          | _ -> `Kept "held by the typed rules"))
+          | _ -> kept "held by the typed rules"))
 
 let give_up_collection ~client ~project ~root ~turn =
   match C.As_host.update_hosted (C.As_host.of_client client) project root [ Hosted.Not_collected { turn } ] with

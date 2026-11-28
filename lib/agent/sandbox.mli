@@ -77,7 +77,7 @@ val collecting : unit -> collecting
 (** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
     the host's reads. *)
 type gate = {
-  collect : root:Id.t -> today:(unit -> bool) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+  collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
 }
 
 val run :

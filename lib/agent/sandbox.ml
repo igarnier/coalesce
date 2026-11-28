@@ -80,7 +80,7 @@ type collect_mode = [ `Off | `Report | `On ]
 (* Step 3.0's shadow's gate on a destroy (Shadow.collect, closed over the
    host's reads). *)
 type gate = {
-  collect : root:Id.t -> today:(unit -> bool) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+  collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
 }
 
 type t = {
@@ -830,33 +830,41 @@ let collect ~mode t idx ~acted =
                 else if mode = `Report then
                   t.log (Printf.sprintf "would destroy %s's volumes (collection reports only): %s" id (reason_to_string reason))
                 else
+                  let bare () =
+                    match destroy t.control ~log:t.log reason o with
+                    | Ok () -> Hashtbl.remove t.collecting (key c)
+                    | Error e -> t.log (Printf.sprintf "%s: %s" id e)
+                  in
                   match (t.gate, reason, task_of (Owned.record o)) with
+                  | None, _, _ -> bare ()
+                  | Some _, Exported _, None -> t.log (Printf.sprintf "%s: exported, but of no task: kept" id)
                   | Some g, Exported _, Some root -> (
                       (* Today's verdict again, on a fresh read, for the
                          re-read (both records). *)
                       let today () =
                         match C.tasks t.client t.config.project C.no_filter with
-                        | Error _ -> false
+                        | Error e -> Error (Format.asprintf "the tasks: %a" C.pp_error e)
                         | Ok l -> (
                             let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
                             let idx' = Workstreams.index ~pin:Workstreams.Workspace_field ~me:t.me views in
                             match verdict (judge_of t) idx' ~acted:Id.Set.empty (Owned.record o) with
-                            | Ok (Collect _) -> true
-                            | Ok (Keep _) | Error () -> false)
+                            | Ok (Collect _) -> Ok true
+                            | Ok (Keep _) -> Ok false
+                            | Error () -> Error "a task could not be read")
                       in
                       match g.collect ~root ~today ~destroy:(fun () -> destroy t.control ~log:t.log reason o) with
                       | `Destroyed -> Hashtbl.remove t.collecting (key c)
-                      | `Kept why -> t.log (Printf.sprintf "%s: kept: %s" id why)
+                      (* Said by the gate, once per volume and reason. *)
+                      | `Kept _ -> ()
                       | `Unfinished why -> t.log (Printf.sprintf "%s: the collection unfinished: %s" id why))
-                  | Some _, _, _ -> (
+                  (* No mark to write: a deleted root's went with it (a
+                     person's delete, S1's exception, F5); a visit's volume
+                     is never a slot (A6). *)
+                  | Some _, Task_gone _, _ ->
                       t.log (Printf.sprintf "%s: no mark: today's verdict alone (%s)" id (reason_to_string reason));
-                      match destroy t.control ~log:t.log reason o with
-                      | Ok () -> Hashtbl.remove t.collecting (key c)
-                      | Error e -> t.log (Printf.sprintf "%s: %s" id e))
-                  | None, _, _ -> (
-                  match destroy t.control ~log:t.log reason o with
-                  | Ok () -> Hashtbl.remove t.collecting (key c)
-                  | Error e -> t.log (Printf.sprintf "%s: %s" id e)))
+                      bare ()
+                  | Some _, Visit_over, _ -> bare ()
+                  | Some _, Reset_by _, _ -> t.log (Printf.sprintf "%s: a reset is not the collector's: kept" id))
               ripe)
 
 (** One pass: read both states, compare, act. With [dry_run], only says
