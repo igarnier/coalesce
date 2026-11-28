@@ -512,6 +512,12 @@ module Testing = struct
     }
 end
 
+(* What nothing this host does will change: another owner's member, or
+   its own held occupant, unsettled there (said [Unsettled_member]). Not an
+   unswept hold ([Unswept]), which lifts once the other slot is read
+   (found by the world's runs, seed 39 of the review of the world change). *)
+let waits_on_others (c : comparison) = List.filter (fun (_, s) -> match s with Unsettled_member _ -> true | _ -> false) c.unsettled
+
 let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
   let exports = List.filter due c.exports in
   let dropped = List.length exports < List.length c.exports in
@@ -523,5 +529,39 @@ let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
          not make: released too. *)
       (not (dirty s))
       || exports = []
-         && match c.mark with `Compared _ -> true | `Stays_dirty -> c.updates = [] && (c.unsettled <> [] || dropped))
+         && match c.mark with
+            | `Compared _ -> true
+            | `Stays_dirty ->
+                c.updates = [] && List.length (waits_on_others c) = List.length c.unsettled && (c.unsettled <> [] || dropped))
   | Seen { turn_running = true; _ } | Not_known _ | Not_asked -> false
+
+type last_read = { at : int; unsettled : (Id.t * Hosted.work * head option seen) list }
+
+let mark_turn (s : slot_observed) = match s.root.task.hosted.slot with Some sl -> sl.turn | None -> 0
+let forge_of (s : slot_observed) id = match Id.Map.find_opt id s.forges with Some f -> f.branch | None -> Not_asked
+
+let last_read (s : slot_observed) (c : comparison) =
+  match waits_on_others c with
+  | [] -> None
+  | l ->
+      Some
+        {
+          at = mark_turn s;
+          unsettled =
+            List.filter_map
+              (fun (id, _) -> Option.map (fun (v : V1.Task_view.t) -> (id, v.task.hosted.work, forge_of s id)) (Id.Map.find_opt id s.members))
+              l;
+        }
+
+let sweep_again (s : slot_observed) = function
+  | None -> true
+  | Some l ->
+      l.at <> mark_turn s
+      || List.exists
+           (fun (id, work, forge) ->
+             match Id.Map.find_opt id s.members with
+             | None -> true
+             | Some v -> (
+                 v.task.hosted.work <> work
+                 || match (forge, forge_of s id) with Seen a, Seen b -> a <> b | _, (Not_known _ | Not_asked) -> false | (Not_known _ | Not_asked), Seen _ -> true))
+           l.unsettled

@@ -322,7 +322,34 @@ let test_releasable () =
   Alcotest.(check bool) "another's unsettled, and an export of its own: held" false
     (rel ~members:[ member ~owner:other ~work:at "m"; member ~work:at "n" ] (status [ ("m", tip ~head:(hd 'b') 2); ("n", tip ~head:(hd 'c') 2) ]));
   Alcotest.(check bool) "a forge branch not known: held" false
-    (rel ~members:[ member ~work:at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]))
+    (rel ~members:[ member ~work:at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
+  (* W1 (seed 39): an unswept hold of its own member is not what waits on
+     others: held. *)
+  let members l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in
+  let live = N.Seen (N.Sandbox_obs.Live { problems = [] }) in
+  let so = N.Testing.unchecked_slot ~unswept:(Id.Set.singleton (id "q")) ~root:(root 3 2) ~members:(members [ member "m" ]) ~sandbox:live ~status:(status [])
+      ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen None; merged = None }) ]) () in
+  let c = N.comparison ~me so in
+  Alcotest.(check bool) "an own member held unswept: something unsettled" true (c.unsettled <> []);
+  Alcotest.(check bool) "  not released" false (N.releasable so c);
+  (* The sweep's rule (W1): another owner's member left unsettled, read;
+     swept again only once something it was read from changed. *)
+  let others_m = member ~owner:other ~work:at "m" in
+  let read ?(root = root 3 2) ?(m = others_m) ?(forge = N.Seen (Some (hd 'a'))) () =
+    N.Testing.unchecked_slot ~root ~members:(members [ m ]) ~sandbox:live ~status:(status [ ("m", tip ~head:(hd 'b') 2) ])
+      ~forges:(Id.Map.of_list [ (id "m", { N.branch = forge; merged = None }) ]) ()
+  in
+  let so = read () in
+  let lr = N.last_read so (N.comparison ~me so) in
+  Alcotest.(check bool) "read: a record" true (lr <> None);
+  Alcotest.(check bool) "  nothing changed: not again" false (N.sweep_again so lr);
+  Alcotest.(check bool) "  a turn since: again" true (N.sweep_again (read ~root:(root 4 2) ()) lr);
+  Alcotest.(check bool) "  its typed work changed: again" true (N.sweep_again (read ~m:(member ~owner:other "m") ()) lr);
+  Alcotest.(check bool) "  its forge branch moved: again" true (N.sweep_again (read ~forge:(N.Seen (Some (hd 'c'))) ()) lr);
+  Alcotest.(check bool) "  its forge branch not known now: not again" false (N.sweep_again (read ~forge:(N.Not_known "fetch failed") ()) lr);
+  Alcotest.(check bool) "  no longer a member: again" true
+    (N.sweep_again (N.Testing.unchecked_slot ~root:(root 3 2) ~members:Id.Map.empty ~sandbox:live ~status:(status []) ~forges:Id.Map.empty ()) lr);
+  Alcotest.(check bool) "no record: again" true (N.sweep_again so None)
 
 let test_collectable () =
   let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in

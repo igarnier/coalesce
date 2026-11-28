@@ -292,6 +292,23 @@ val collectable : slot_observed -> bool
     caller adds what only it knows (its writes taken). *)
 val releasable : ?due:(Id.t -> bool) -> slot_observed -> comparison -> bool
 
+(** What a comparison left unsettled, as it saw it (the review of the
+    world change, W1): the mark's turn, and each member it could not
+    settle (another owner's, or a held occupant of the host's own) with
+    its typed work and its forge branch then. *)
+type last_read
+
+(** The record of a comparison that left something unsettled; [None]
+    when it left nothing. *)
+val last_read : slot_observed -> comparison -> last_read option
+
+(** Whether the sweep (SH-2) may make the slot's sandbox again: not while
+    nothing it was last read from has changed (the mark's turn, an
+    unsettled member's typed work, its forge branch, its being a member
+    still): a read again would change nothing. A branch not known now
+    counts as unchanged. With no record, yes. *)
+val sweep_again : slot_observed -> last_read option -> bool
+
 (** {1 For tests only} *)
 
 module Testing : sig

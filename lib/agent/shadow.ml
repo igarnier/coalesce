@@ -9,7 +9,7 @@ open Control_plane
 
 (* A root's last verdict: at the mark's turn then; whether its sandbox may
    go (SH-1); whether only another owner's member keeps it dirty. *)
-type last = { at : int; releasable : bool; read : bool; others_unsettled : bool }
+type last = { at : int; releasable : bool; read : bool; seen : N.last_read option }
 (* [read]: the verdict came from a status read of a running sandbox; the
    releases that come from none (its turns not known, its status unread)
    say so, so that the sweep never takes a slot nobody read for read. *)
@@ -303,12 +303,12 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
               if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
           | _ -> ());
           let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
-          (* The memory of another owner's member outlives the sandbox (the
-             sweep needs it); a release does not (the review of e414b6a,
-             R1). *)
-          let release ?others ?(read = true) ok =
-            let others = match others with Some o -> o | None -> (match Hashtbl.find_opt t.last r with Some l -> l.others_unsettled | None -> false) in
-            Hashtbl.replace t.last r { at = mark_turn; releasable = ok; read = read && ok; others_unsettled = others }
+          (* What the last read left unsettled outlives the sandbox (the
+             sweep compares with it); a release does not (the review of
+             e414b6a, R1). *)
+          let release ?seen ?(read = true) ok =
+            let seen = match seen with Some sn -> sn | None -> (match Hashtbl.find_opt t.last r with Some l -> l.seen | None -> None) in
+            Hashtbl.replace t.last r { at = mark_turn; releasable = ok; read = read && ok; seen }
           in
           let unknown_turns = match key with Some k -> List.mem k t.unknown | None -> false in
           (match status with
@@ -371,7 +371,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
               c.exports;
             (* Host_needs' rule, on the exports due, and only with this
                comparison's writes taken. *)
-            release ~others:(fresh && c.unsettled <> [])
+            release ~seen:(if fresh then N.last_read so c else None)
               (N.releasable ~due:today_exports so c
               && fresh
               && match c.mark with `Compared _ -> clean | `Stays_dirty -> true);
@@ -404,14 +404,19 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
         | None -> true)
       (List.map fst (Id.Map.bindings (by_rule r)) @ occupants)
   in
+  (* Not swept again while nothing the last read left unsettled has
+     changed (Host_needs.sweep_again; the review of the world change, W1):
+     a memory alone would bar it for good, no memory remake it for
+     nothing. *)
   let candidate r =
     (not (not_mine r))
     && (match w.observe ~unswept:Id.Set.empty ~status:N.Not_asked r with
-       | Some so -> ( match so.N.sandbox with N.Seen (Absent { volume = true }) -> true | _ -> false)
+       | Some so -> (
+           (match so.N.sandbox with N.Seen (Absent { volume = true }) -> true | _ -> false)
+           && N.sweep_again so (match Hashtbl.find_opt t.last r with Some l -> l.seen | None -> None))
        | None -> false)
     && (match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with None -> true | Some s -> Hosted.dirty s)
-    && (not (others_unsettled r))
-    && (match Hashtbl.find_opt t.last r with Some l -> not l.others_unsettled | None -> true)
+    && not (others_unsettled r)
   in
   let read r = match Hashtbl.find_opt t.last r with Some l -> l.read | None -> false in
   let being_swept r = List.mem r roots && record_of r <> None && not (read r) in
