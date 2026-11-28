@@ -5977,7 +5977,8 @@ let test_exporter_typed () =
   Alcotest.(check bool) "e pushed" true (at_forge_at e);
   sh (Printf.sprintf "cd %s && echo other > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q --amend -m rewritten" (q dir));
   E.export_root ex e;
-  Alcotest.(check bool) "rewritten: Refused (ours), from At_forge" true (match work e with Refused { refusal = Ours _; _ } -> true | _ -> false);
+  Alcotest.(check bool) "rewritten: Refused (ours) at the tip refused, from At_forge" true
+    (match work e with Refused { refusal = Ours _; head = Some _ } -> true | _ -> false);
   (* A stale view: the typed work changed after the view was read; read
      again, retried, recorded. *)
   let f, _ = done_ "stale" ~commits:1 in
@@ -5998,6 +5999,12 @@ let test_exporter_typed () =
   in
   shadow_pass ();
   Alcotest.(check bool) "the lag closed by the pass: At_forge" true (at_forge_at g);
+  (* The review of e3b1af8, R1: a refusal of ours names the tip it
+     refused, so the comparison finds it Same (as today's failed, final
+     until a person acts): the mark clean, nothing to export. *)
+  Alcotest.(check bool) "refused at its tip: the mark clean" true
+    (match (task admin e).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false);
+  Alcotest.(check bool) "  no export of it" false (List.exists (fun l -> contains l (Id.to_string e) && contains l "would export") !logged);
   Alcotest.(check bool) "  with no export" false (List.exists (fun l -> contains l (Id.to_string g) && contains l "would export") !logged);
   (* Waiting in the mirror, the typed value Unknown: the comparison would
      export (logged, not acted on); the later push's Set_work lands on

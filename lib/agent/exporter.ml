@@ -37,21 +37,29 @@ module Pending = Task.Host.Export_pending
    One value per outcome, mapped to today's field and to the typed work by
    two matches with no wildcard, side by side: a new outcome is added to
    both or to neither. *)
-type outcome =
-  | Pushed of { sha : string; round : int option }  (** the round the push was for: [host.export_round]'s *)
-  | Waiting_push of { head : string; round : int option; since : Timestamp.t }  (** in the mirror, the push not done *)
+type failure =
   | Rejected of { error : string; tip : string option }  (** the repository's refusal; the mirror's tip of the branch *)
-  | Refused_ours of string  (** the bundle not verified, other refs, not a fast-forward *)
-  | Nothing_to_export of { tip : string option }  (** the branch's tip in the sandbox ([None]: no such branch) *)
-  | Export_failed of string
+  | Refused_ours of { error : string; tip : string option }
+      (** the bundle not verified, other refs, not a fast-forward; the tip it was exporting, when read *)
+  | Export_failed of { error : string; tip : string option }  (** the export itself failed; the sandbox's tip, when read *)
 
-(* Today's [host.export]; [None]: [host.export_pending] says it (written by
-   [pending]). *)
-let export_field = function
-  | Pushed { sha; _ } -> Some (Host_fields.Export.Head sha)
-  | Waiting_push _ -> None
-  | Rejected _ | Refused_ours _ | Export_failed _ -> Some Host_fields.Export.Failed
-  | Nothing_to_export _ -> Some Host_fields.Export.Nothing
+(* What ends an export: today's [host.export] is written for each. *)
+type final =
+  | Pushed of { sha : string; round : int option }  (** the round the push was for: [host.export_round]'s *)
+  | Nothing_to_export of { tip : string option }  (** the branch's tip in the sandbox ([None]: no such branch) *)
+  | Failed of failure
+
+type outcome = Final of final | Waiting_push of { head : string; round : int option; since : Timestamp.t }
+(** [Waiting_push]: in the mirror, the push not done; today's
+    [host.export_pending] says it (written by [pending]). *)
+
+(* Today's [host.export], for every final outcome. *)
+let export_field : final -> Host_fields.Export.t = function
+  | Pushed { sha; _ } -> Head sha
+  | Nothing_to_export _ -> Nothing
+  | Failed (Rejected _ | Refused_ours _ | Export_failed _) -> Failed
+
+let failure_error = function Rejected { error; _ } | Refused_ours { error; _ } | Export_failed { error; _ } -> error
 
 (* One line of an error, for a refusal's text. *)
 let line_of e =
@@ -65,7 +73,7 @@ let work_of_outcome o : (Hosted.work, string) result =
   let opt f = function None -> Ok None | Some x -> Result.map Option.some (f x) in
   let round = opt Hosted.round_of_int in
   match o with
-  | Pushed { sha; round = r } ->
+  | Final (Pushed { sha; round = r }) ->
       let* h = head sha in
       let* r = round r in
       Ok (Hosted.At_forge { head = h; round = r })
@@ -73,11 +81,15 @@ let work_of_outcome o : (Hosted.work, string) result =
       let* h = head hd in
       let* r = round r in
       Ok (Hosted.Waiting { head = h; round = r; since })
-  | Rejected { error; tip } ->
+  | Final (Failed (Rejected { error; tip })) ->
       let* h = opt head tip in
       Ok (Hosted.Refused { head = h; refusal = Repositorys (line_of error) })
-  | Refused_ours e | Export_failed e -> Ok (Hosted.Refused { head = None; refusal = Ours (line_of e) })
-  | Nothing_to_export { tip } ->
+  (* At the tip refused, when read (the review of e3b1af8, R1): K-1 is
+     then Same until the tip moves, as today's failed means. *)
+  | Final (Failed (Refused_ours { error; tip } | Export_failed { error; tip })) ->
+      let* h = opt head tip in
+      Ok (Hosted.Refused { head = h; refusal = Ours (line_of error) })
+  | Final (Nothing_to_export { tip }) ->
       let* t = opt head tip in
       Ok (Hosted.Nothing_to_push { tip = t })
 
@@ -309,12 +321,10 @@ let record ctx c (v : Task_view.t) ~root ~sha ~n ~round ~left_out =
           {
             Op.empty_patch with
             links = Some (links @ [ link ]);
-            set_fields =
-              Option.to_list (Option.map Host_fields.Export.set (export_field o))
-              @ (match round with Some r -> [ Host_fields.Export_round.set r ] | None -> []);
+            set_fields = Host_fields.Export.set (export_field o) :: (match round with Some r -> [ Host_fields.Export_round.set r ] | None -> []);
             unset_fields = (if Task.String_map.mem Task.Host.export_pending v.task.fields then [ Task.Host.export_pending ] else []);
           }));
-  typed ctx v o;
+  typed ctx v (Final o);
   note
     (Printf.sprintf
        "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
@@ -325,18 +335,18 @@ let record ctx c (v : Task_view.t) ~root ~sha ~n ~round ~left_out =
 
 (* Refused (ours or the forge's): failed, the pending state cleared, said;
    the review failed only for the round this push was for. *)
-let refused ctx (v : Task_view.t) ~round o =
+let refused ctx (v : Task_view.t) ~round (f : failure) =
   Hashtbl.remove ctx.local v.task.id;
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
-  let e = match o with Rejected { error; _ } | Refused_ours error | Export_failed error -> error | Pushed _ | Waiting_push _ | Nothing_to_export _ -> "" in
+  let e = failure_error f in
   ignore
     (errors ctx "export field"
        (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
           {
-            (Host_fields.Export.patch (Option.value (export_field o) ~default:Host_fields.Export.Failed)) with
+            (Host_fields.Export.patch (export_field (Failed f))) with
             unset_fields = (if Task.String_map.mem Task.Host.export_pending v.task.fields then [ Task.Host.export_pending ] else []);
           }));
-  typed ctx v o;
+  typed ctx v (Final (Failed f));
   if round = None || round = Some v.task.round then set_review ctx v `Failed;
   ignore
     (errors ctx "note"
@@ -448,20 +458,21 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
      beside a head (a later push waiting: a new round, or a branch moved
      past its head), beside failed (a person's give-up, which
      retry_pending removes); beside none, never by the host. *)
-  let mark o =
-    let value = Option.value (export_field o) ~default:Host_fields.Export.Failed in
-    let patch = Host_fields.Export.patch value in
+  let mark (o : final) =
+    let patch = Host_fields.Export.patch (export_field o) in
     let patch =
       if Task.String_map.mem Task.Host.export_pending v.task.fields then { patch with unset_fields = Task.Host.export_pending :: patch.unset_fields } else patch
     in
     ignore (errors ctx "export field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id patch));
-    typed ctx v o
+    typed ctx v (Final o)
   in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
   Fun.protect ~finally @@ fun () ->
   let state = match Control_plane.git_status ctx.control sandbox with Ok (Some g) -> Some g | _ -> None in
+  (* The branch's tip in the sandbox, as the export started from it. *)
+  let sandbox_tip = Option.bind state (fun (g : Control_plane.git_state) -> List.assoc_opt ref_ g.branches) in
   let base = Option.bind state (fun (g : Control_plane.git_state) -> List.assoc_opt (Code.branch c) g.upstream) in
   let message = Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title id in
   let export commit_dirty = Control_plane.export ctx.control ~fs:ctx.fs sandbox ~ref_ ?base ~commit_dirty ~message file in
@@ -492,12 +503,12 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   match exported with
   | Error ("turn_in_progress", _) -> () (* after the turn running in the workstream *)
   | Error ("nothing_to_export", _) ->
-      mark (Nothing_to_export { tip = Option.bind state (fun (g : Control_plane.git_state) -> List.assoc_opt ref_ g.branches) });
+      mark (Nothing_to_export { tip = sandbox_tip });
       set_review ctx v `Failed;
       note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ (Code.branch c) left_out)
   | Error (("not_running" | "unreachable"), e) -> ctx.ws.log (Printf.sprintf "%s: export: %s" id e)
   | Error (_, e) ->
-      mark (Export_failed e);
+      mark (Failed (Export_failed { error = e; tip = sandbox_tip }));
       set_review ctx v `Failed;
       note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ (bounded e))
   | Ok () -> (
@@ -505,7 +516,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
       (* Into the mirror whatever the forge's backoff; pushed only once it
          allows (coalesce-52: an outage keeps no sandbox running). *)
       match Code.receive ~push:(due ctx) c ~ref_:branch file with
-      | Error (Refused e) -> refused ctx v ~round (Refused_ours e)
+      | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = sandbox_tip })
       | Error (Rejected e) ->
           reached ctx;
           refused ctx v ~round (Rejected { error = e; tip = Result.to_option (Code.tip ~branch c) })
@@ -641,7 +652,7 @@ let retry_pending t =
                 Eio.Mutex.use_ro (lock t root) @@ fun () -> (
                   match Code.push c ~ref_:(Code.Task_branch.of_task id) ~head with
                   | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out:""
-                  | Error (Refused e) -> refused ctx v ~round (Refused_ours e)
+                  | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
                   | Error (Rejected e) ->
                       reached ctx;
                       refused ctx v ~round (Rejected { error = e; tip = Result.to_option (Code.tip ~branch:(Code.Task_branch.of_task id) c) })
