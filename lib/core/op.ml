@@ -416,7 +416,7 @@ let host ctx st tx task updates =
   (* A task that has a mark keeps it for every update but a turn: a slot
      whose tree changed can still be compared and collected. *)
   let marked = t.hosted.slot <> None in
-  let slot_root = t.parent = None || pinned_to || climb_stops in
+  let slot_root = pinned_to || climb_stops (* a tree root included: no parent *) in
   let slot_root_for (u : Hosted.update) = slot_root || (marked && match u with Turn _ -> false | _ -> true) in
   (* An occupant recorded on the stored mark (model 1.7): its owner's
      host has the mark's rights too, once an entitled host recorded it. *)
@@ -427,7 +427,9 @@ let host ctx st tx task updates =
     | _ -> false
   in
   (* Who may write a mark, wherever it goes; where it may go is the
-     precondition below. *)
+     precondition below. By the tree's top, on purpose wider than today's
+     rule (another's task under a root gives its host that root's mark):
+     a host may need to compare a slot its rule does not give it. *)
   let sandbox_host =
     (owner || occupant_host
        || Id.Map.exists

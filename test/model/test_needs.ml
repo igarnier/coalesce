@@ -98,7 +98,7 @@ let show_need : N.need -> string = function
   | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
   | Export -> "export" | Push _ -> "push" | Pull_request -> "pr" | Record u -> "record " ^ Hosted.update_name u
   | Say (Pushed _) -> "say pushed" | Say (Push_waiting _) -> "say waiting" | Say (Forge_outcome _) -> "say outcome"
-  | Say (Lost _) -> "say lost" | Say (Unsettled_member _) -> "say unsettled" | Say (Held _) -> "say held"
+  | Say (Lost _) -> "say lost" | Say (Unsettled_member _) -> "say unsettled" | Say (Unswept _) -> "say unswept"
 
 let check name expected needs = Alcotest.(check (list string)) name expected (List.map show_need needs)
 let live = N.Seen (N.Sandbox_obs.Live { problems = [] })
@@ -316,7 +316,7 @@ let test_occupants () =
   let tips l = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) l); turn_running = false } in
   let seen_a _ = { N.branch = N.Seen (Some (hd 'a')); merged = None } in
   let theirs = let v = view ~i:"c" () in { v with task = { v.task with owner = other } } in
-  let sh = N.slot_of ~root ~views:(views [ root; theirs ]) ~sandbox:(N.Seen (N.Sandbox_obs.Live { problems = [] })) ~forge:seen_a in
+  let sh = N.slot_of ~unswept:Id.Set.empty ~root ~views:(views [ root; theirs ]) ~sandbox:(N.Seen (N.Sandbox_obs.Live { problems = [] })) ~forge:seen_a in
   (* Another owner's task, not a member by the rule, with commits in the
      volume: a member through the status, unsettled, and recorded. *)
   let so = sh ~by_rule:(views [ root ]) ~status:(tips [ ("c", tip ~head:(hd 'b') 2); ("e", tip ~head:(hd 'e') 0) ]) () in
@@ -335,7 +335,7 @@ let test_occupants () =
   let root' = { root with task = { root.task with hosted = marked } } in
   (* The root itself left out of the members: open, it would hold the
      volume by itself. *)
-  let so = N.slot_of ~root:root' ~by_rule:Id.Map.empty ~views:(views [ root'; theirs ]) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked ~forge:seen_a () in
+  let so = N.slot_of ~unswept:Id.Set.empty ~root:root' ~by_rule:Id.Map.empty ~views:(views [ root'; theirs ]) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked ~forge:seen_a () in
   Alcotest.(check bool) "the mark's occupant: a member" true (Id.Map.mem (id "c") so.members);
   Alcotest.(check bool) "a deleted occupant: dropped" false (Id.Map.mem (id "z") so.members);
   Alcotest.(check bool) "unsettled: the volume held" false (N.collectable so);
@@ -344,7 +344,7 @@ let test_occupants () =
   (* No mark, occupants recorded: dirty, compared again (SH-2). *)
   let never = Hosted.with_slot (Some (Result.get_ok (Hosted.slot_of_ints ~turn:0 ~compared:None ~occupants:(Some { at = 0; tasks = Id.Set.empty })))) Hosted.empty in
   let root'' = { root with task = { root.task with hosted = never } } in
-  let so = N.slot_of ~root:root'' ~by_rule:(views [ root'' ]) ~views:(views [ root'' ]) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked ~forge:seen_a () in
+  let so = N.slot_of ~unswept:Id.Set.empty ~root:root'' ~by_rule:(views [ root'' ]) ~views:(views [ root'' ]) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked ~forge:seen_a () in
   Alcotest.(check bool) "never compared, occupants recorded: dirty" true (N.dirty so);
   Alcotest.(check bool) "  made and compared (SH-2)" true (List.mem N.Compare (N.slot_needs so) && List.mem N.Make_sandbox (N.slot_needs so))
 
@@ -366,7 +366,7 @@ let test_occupancy () =
   let tips l = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) l); turn_running = false } in
   let seen_none _ = { N.branch = N.Seen None; merged = None } in
   let live = N.Seen (N.Sandbox_obs.Live { problems = [] }) in
-  let slot ?unswept ~root ~by_rule ~all status = N.slot_of ?unswept ~root ~by_rule:(views by_rule) ~views:(views all) ~sandbox:live ~status ~forge:seen_none () in
+  let slot ?(unswept = Id.Set.empty) ~root ~by_rule ~all status = N.slot_of ~unswept ~root ~by_rule:(views by_rule) ~views:(views all) ~sandbox:live ~status ~forge:seen_none () in
   (* P3: C under R2 by the rule, unpinned, recorded on R1's mark: R1's. *)
   let c = task "c" in
   let r1 = root "r1" (mark [ "c" ]) and r2 = root "r2" Hosted.empty in
@@ -402,13 +402,16 @@ let test_occupancy () =
   Alcotest.(check (list (pair string string))) "pins: pinned, none" [] (pins [ r1; task ~pin:"r2" "c" ]);
   Alcotest.(check (list (pair string string))) "pins: another's, none" [] (pins [ r1; task ~owner:other "c" ]);
   (* The hold after a switch: unswept, a volume and no occupants. *)
-  let unswept_of sb hosted = N.unswept [ N.slot_of ~root:(root "r" hosted) ~by_rule:Id.Map.empty ~views:Id.Map.empty ~sandbox:sb ~status:N.Not_asked ~forge:seen_none () ] in
+  let unswept_of sb hosted = N.unswept [ N.slot_of ~unswept:Id.Set.empty ~root:(root "r" hosted) ~by_rule:Id.Map.empty ~views:Id.Map.empty ~sandbox:sb ~status:N.Not_asked ~forge:seen_none () ] in
   Alcotest.(check bool) "a volume, no mark: unswept" true (Id.Set.mem (id "r") (unswept_of (N.Seen (N.Sandbox_obs.Absent { volume = true })) Hosted.empty));
   Alcotest.(check bool) "occupants recorded, never compared: swept" true
     (Id.Set.is_empty (unswept_of (N.Seen (N.Sandbox_obs.Absent { volume = true })) (mark ~compared:false [])));
+  let fresh = Hosted.with_slot (Some (Result.get_ok (Hosted.slot_of_ints ~turn:1 ~compared:None ~occupants:None))) Hosted.empty in
+  Alcotest.(check bool) "a fresh slot's first turn, nothing recorded: not unswept" true
+    (Id.Set.is_empty (unswept_of (N.Seen (N.Sandbox_obs.Live { problems = [] })) fresh));
   Alcotest.(check bool) "no volume, no sandbox: not" true (Id.Set.is_empty (unswept_of (N.Seen (N.Sandbox_obs.Absent { volume = false })) Hosted.empty));
   let held = Id.Set.singleton (id "r1") in
-  Alcotest.(check bool) "first prompt, unpinned, a slot unswept: held" true (match N.first_prompt ~unswept:held c with `Held _ -> true | `Go -> false);
+  Alcotest.(check bool) "first prompt, unpinned, a slot unswept: held" true (match N.first_prompt ~unswept:held c with `Unswept _ -> true | `Go -> false);
   Alcotest.(check bool) "  pinned: go" true (N.first_prompt ~unswept:held (task ~pin:"r2" "c") = `Go);
   Alcotest.(check bool) "  nothing unswept: go" true (N.first_prompt ~unswept:Id.Set.empty c = `Go);
   (* R2: K-3 held for an unpinned unknown member with no branch here. *)
@@ -416,11 +419,17 @@ let test_occupancy () =
   let s = slot ~unswept:held ~root:r2 ~by_rule:[ d ] ~all:[ r2; d ] (tips []) in
   let cmp = N.comparison ~me s in
   Alcotest.(check bool) "unswept: no K-3, said held, dirty" true
-    (cmp.updates = [] && cmp.mark = `Stays_dirty && List.exists (function _, N.Held _ -> true | _ -> false) cmp.unsettled);
+    (cmp.updates = [] && cmp.mark = `Stays_dirty && List.exists (function _, N.Unswept _ -> true | _ -> false) cmp.unsettled);
   let s = slot ~unswept:held ~root:r2 ~by_rule:[ task ~pin:"r2" "d" ] ~all:[ r2; task ~pin:"r2" "d" ] (tips []) in
   Alcotest.(check int) "  pinned: K-3" 1 (List.length (N.comparison ~me s).updates);
   let s = slot ~root:r2 ~by_rule:[ d ] ~all:[ r2; d ] (tips []) in
-  Alcotest.(check int) "  nothing unswept: K-3" 1 (List.length (N.comparison ~me s).updates)
+  Alcotest.(check int) "  nothing unswept: K-3" 1 (List.length (N.comparison ~me s).updates);
+  (* Another's member: outside this host's hold, judged, unsettled. *)
+  let d' = task ~owner:other "d" in
+  let cmp = N.comparison ~me (slot ~unswept:held ~root:r2 ~by_rule:[ d' ] ~all:[ r2; d' ] (tips [])) in
+  Alcotest.(check bool) "  another's: not held here, unsettled" true
+    (List.exists (function _, N.Unsettled_member _ -> true | _ -> false) cmp.unsettled
+     && not (List.exists (function _, N.Unswept _ -> true | _ -> false) cmp.unsettled))
 
 let () =
   Alcotest.run "coalesce.model"

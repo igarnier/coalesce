@@ -219,7 +219,7 @@ module World (U : Under_test) = struct
 
   (* [listed]: the control plane's listing answered; [fetched]: the
      mirror's fetch did (R5): else those inputs are not known. *)
-  let slot_obs ?(listed = true) ?(fetched = true) ?root ?unswept w r ~status : N.slot_observed =
+  let slot_obs ?(listed = true) ?(fetched = true) ?root ~unswept w r ~status : N.slot_observed =
     let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
     let sandbox : N.Sandbox_obs.t =
       match Id.Map.find_opt r w.sandbox with
@@ -229,7 +229,7 @@ module World (U : Under_test) = struct
       | Some Absent | None -> Absent { volume = Id.Map.mem r w.volumes }
     in
     (* The members by the rule, and the occupants: Host_needs adds them. *)
-    N.slot_of ?unswept
+    N.slot_of ~unswept
       ~root:(match root with Some v -> v | None -> view w r)
       ~by_rule:(Id.Map.mapi (fun id _ -> view w id) (members w r))
       ~views
@@ -248,7 +248,7 @@ module World (U : Under_test) = struct
     let fetched_or v = if fetched then N.Seen v else N.Not_known "fetch failed" in
     {
       task = view w id;
-      slot = (match slot with Some s -> s | None -> slot_obs ~listed ~fetched w r ~status:Not_asked);
+      slot = (match slot with Some s -> s | None -> slot_obs ~listed ~fetched ~unswept:Id.Set.empty w r ~status:Not_asked);
       forge_branch = fetched_or (forge_head w id);
       pending_ref = fetched_or (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
       pr = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open);
@@ -341,7 +341,8 @@ module World (U : Under_test) = struct
       let listed = call w p Listing (fun () -> ()) in
       let fetched = call w p Fetch (fun () -> ()) in
       (* The hold after a switch: its slots unswept, read once. *)
-      let unswept = N.unswept (List.map (fun r -> slot_obs ~listed ~fetched w r ~status:Not_asked) roots) in
+      (* What is unswept does not depend on the hold: read without it. *)
+      let unswept = N.unswept (List.map (fun r -> slot_obs ~listed ~fetched ~unswept:Id.Set.empty w r ~status:Not_asked) roots) in
       let seen =
         List.map
           (fun r ->

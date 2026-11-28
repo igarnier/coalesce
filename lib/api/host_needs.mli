@@ -89,9 +89,10 @@ val occupants_of : status -> Id.Set.t
     occupant on one other root's mark, is that slot's member, not this
     one's by the rule. In this volume and recorded in another, without a
     pin, or pinned elsewhere with commits here: a member, {!held}.
-    [unswept]: the host's unswept slots ({!unswept}), this one left out. *)
+    [unswept]: the host's unswept slots ({!unswept}), this one left out;
+    required, so that no caller drops the hold by forgetting it. *)
 val slot_of :
-  ?unswept:Id.Set.t ->
+  unswept:Id.Set.t ->
   root:V1.Task_view.t ->
   by_rule:V1.Task_view.t Id.Map.t ->
   views:V1.Task_view.t Id.Map.t ->
@@ -104,19 +105,26 @@ val slot_of :
 (** {1 The hold after a switch, and the pin (model 1.4, 1.5)} *)
 
 (** The slots, among those a host may compare, with a volume or a sandbox
-    (or not known) and no occupants ever recorded: "unswept". Every one is
-    compared once after a switch or a reset, which lifts it; at no other
-    time is a slot unswept with a volume (a [Turn] is written before the
-    sandbox is made, [Collected] only after the destroy). *)
+    (or not known) and no mark: "unswept". The first comparison's
+    [Occupants] makes the mark (even when the slot stays dirty), which
+    lifts it. At no other time than after a switch or a reset is a slot
+    without a mark beside a volume: a [Turn] is written before the sandbox
+    is made, [Collected] only after the destroy. A fresh slot's mark from
+    its first [Turn], with no occupants yet, is not unswept: its volume
+    holds only what its own turns made. *)
 val unswept : slot_observed list -> Id.Set.t
 
-(** The held start's kind: "unswept-<root>". *)
-val unswept_kind : Id.t -> Hosted.kind
+(** The held start's kind, "unswept": one kind, so it is said once while
+    slots are swept one by one; the saying names a slot. *)
+val unswept_kind : Hosted.kind
 
 (** A first prompt of a task: held, with its kind, while the task has no
     pin and a slot is unswept (its work may be in that volume); a
-    progress rule, not S1's. *)
-val first_prompt : unswept:Id.Set.t -> V1.Task_view.t -> [ `Go | `Held of Hosted.kind ]
+    progress rule, not S1's. [`Unswept r]: held, [r] one such slot. A host
+    that follows it never writes a [Turn] on a markless slot with a volume
+    after a switch: its tasks are all unpinned then, and the pins (b) come
+    only from recorded occupants, that is from a mark. *)
+val first_prompt : unswept:Id.Set.t -> V1.Task_view.t -> [ `Go | `Unswept of Id.t ]
 
 (** (b): [me]'s tasks with no pin, each recorded as an occupant on exactly
     one root's mark: [Set_pin] to it, the durable form of their
@@ -151,7 +159,7 @@ type saying =
           said twice, by design *)
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
   | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
-  | Held of Hosted.kind  (** a start or a judgement held ("unswept-<root>"): said as [Start_held] *)
+  | Unswept of Id.t  (** a start or a judgement held while that slot is unswept: said as [Start_held unswept] *)
 
 val told_key : saying -> Hosted.Told.key
 
