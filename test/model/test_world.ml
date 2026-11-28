@@ -57,6 +57,16 @@ let test_compare_mid_turn () =
 (* A two-owner slot: agent-b's member under agent-a's root, pinned to it
    (by today's rule another owner's task is otherwise its own slot), both
    hosts interleaved, commits on both in each one's turn. *)
+(* Seed 39 of the review of the world change (W1): a slot dirty only
+   because its own member is held by the unswept hold on another root.
+   Releasing it then (as for another owner's member) and never sweeping it
+   again left it dirty for good: P1. An unswept hold is not what waits on
+   others; the slot is kept, compared again once swept, settled. *)
+let test_seed39 () =
+  let w = W.make [ (0, []); (0, []) ] in
+  no_break "seed 39" w [ During_pass (0, 1, [ Turn_start 1 ]); Pass 0; Turn_start 0; Complete 0; Wipe ];
+  settles "P1" w ~rounds:4
+
 let test_two_owners () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, [ 0; 1 ]) ] in
   no_break "two owners" w
@@ -171,27 +181,21 @@ let test_collect_race () =
   in
   Alcotest.(check bool) "without Collecting: lost at some step" true lost
 
-(* Two hosts: B's start refused while A collects (the volume collected,
-   no turn running); then B's turn starts on a fresh volume and its
-   commit is kept. B's member is pinned to A's root (else its own slot). *)
+(* Two hosts on one slot: B's member pinned to A's root, B's host made the
+   sandbox. Before a0eb41a's listing, either host collected it, and the
+   run checked a second host's start refused while the first collected.
+   Now only the maker reads it, and A's root, another owner's member to B,
+   is settled only by A's host, which cannot read it: neither collects.
+   The world's hand-off gap (coalesce-61 on 97c4e3b1): counted, the volume
+   kept. The two-host race comes back with the hand-off (a condition of
+   3.1); the one-host race is test_collect_race's. *)
 let test_two_hosts_collect () =
-  let make () = W.make ~pins:[ (0, 0) ] [ (0, [ 1 ]) ] in
-  let prefix = [ Turn_start 0; Turn_end 0; Complete 0; Complete 1; Pass 1 ] in
-  let before = passes_before_collecting make prefix 0 in
-  let run k =
-    let w = make () in
-    no_break (Printf.sprintf "B starts at step %d of A's collecting pass" k) w (prefix @ before @ [ During_pass (0, k, [ Turn_start 0 ]); Pass 0 ]);
-    w
-  in
-  let refused_at = List.filter (fun k -> let w = run k in collected w && not (Coalesce_core.Id.Set.mem w.W.roots.(0) w.W.turn)) every_step in
-  let started_at = List.filter (fun k -> let w = run k in Coalesce_core.Id.Set.mem w.W.roots.(0) w.W.turn) every_step in
-  Alcotest.(check bool) "B's start refused while A collects, at some step" true (refused_at <> []);
-  Alcotest.(check bool) "and started at another" true (started_at <> []);
-  let w = run (List.hd refused_at) in
-  Alcotest.(check bool) "collected, the mark kept clean" true (collected w && match W.mark w 0 with Some s -> not (Hosted.dirty s) | None -> false);
-  no_break "B's turn on a fresh volume, a commit" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Pass 1; Pass 0; Pass 1 ];
-  settles "P1: B's commit at the forge" w ~rounds:4;
-  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+  let w = W.make ~pins:[ (0, 0) ] [ (0, [ 1 ]) ] in
+  no_break "B's turn in A's root, both done, passes" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Complete 1; Pass 1; Pass 0; Pass 1; Pass 0 ];
+  Alcotest.(check bool) "the volume kept" true (not (collected w));
+  settles "P1 (the world's gap)" w ~rounds:4;
+  Alcotest.(check bool) "kept still" true (not (collected w));
+  Alcotest.(check bool) "A's root in the world's hand-off gap" true (Coalesce_core.Id.Set.mem (W.task w 1) w.W.handoff)
 
 (* A stop at every step of the collecting pass, then fair passes: never
    lost, and the mark kept clean (no volume, the turn kept for the next). Among them, a stop after [Collecting]
@@ -346,7 +350,11 @@ let test_found_through_the_mark () =
   no_break "agent-b's pass" w [ Pass 1 ];
   Alcotest.(check bool) "pinned to R" true (pin_of w 0 = Some (root_id w 0));
   settles "P1" w ~rounds:4;
-  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+  (* agent-a's host made R's sandbox: agent-b's cannot read it (a0eb41a),
+     and the hand-off that would let it make its own there is not modelled
+     yet: counted as the world's gap (coalesce-61 on 97c4e3b1), not
+     settled. *)
+  Alcotest.(check bool) "the world's hand-off gap" true (Coalesce_core.Id.Set.mem (W.task w 0) w.W.handoff)
 
 (* P2's cross case: m1 under R1 with its branch in R2, m2 under R2 with
    its branch in R1 (pinned so, then the switch drops the pins): neither
@@ -490,9 +498,11 @@ let test_held_outside_scope () =
   W.wipe w;
   no_break "the first prompt again, then passes" w [ Turn_start 0; Turn_end 0; Pass 1; Pass 1; Pass 0 ];
   Alcotest.(check bool) "R1's volume kept" true (Id.Map.mem (root_id w 1) w.W.volumes);
-  Alcotest.(check bool) "said" true
-    (List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements (State.get w.W.state (W.task w 0)).hosted.told));
-  settles "P1 (held, said)" w ~rounds:4
+  (* agent-a's host made R1's sandbox; after the switch R1's owner's host
+     cannot read it and agent-a's no longer looks: nothing says it. The
+     world's hand-off gap (coalesce-61 on 97c4e3b1), counted. *)
+  settles "P1 (the world's gap)" w ~rounds:4;
+  Alcotest.(check bool) "the world's hand-off gap" true (Coalesce_core.Id.Set.mem (W.task w 0) w.W.handoff)
 
 (* ---------- The switch and moves in the generated runs (commit 4) ---------- *)
 
@@ -603,6 +613,7 @@ let () =
           Alcotest.test_case "a turn during the comparison (R1)" `Quick test_turn_during_comparison;
           Alcotest.test_case "a comparison mid-turn" `Quick test_compare_mid_turn;
           Alcotest.test_case "two owners, interleaved (R2)" `Quick test_two_owners;
+          Alcotest.test_case "held unswept, not released (W1, seed 39)" `Quick test_seed39;
           Alcotest.test_case "the mirror lost while waiting" `Quick test_mirror_lost;
           Alcotest.test_case "no mark at the start" `Quick test_no_mark;
           Alcotest.test_case "owner changes" `Quick test_owner_change;
@@ -611,7 +622,7 @@ let () =
           Alcotest.test_case "merged, more work, the branch deleted (P-2)" `Quick test_merged_then_more ] );
       ( "the collection (1a)",
         [ Alcotest.test_case "a turn at every step of the collecting pass" `Quick test_collect_race;
-          Alcotest.test_case "two hosts: a start refused while collecting" `Quick test_two_hosts_collect;
+          Alcotest.test_case "two hosts on one slot: neither collects (the world's gap)" `Quick test_two_hosts_collect;
           Alcotest.test_case "a stop at every step, finished" `Quick test_collect_stopped;
           Alcotest.test_case "the export stopped at every step" `Quick test_export_stopped;
           Alcotest.test_case "the finish with a fetch not known" `Quick test_collect_fetch_not_known ] );

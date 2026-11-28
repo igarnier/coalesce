@@ -57,6 +57,11 @@ let plain ~switch : action Gen.t =
       (1, map2' (fun t p -> Move (t, p)) idx (option idx));
       (1, map (fun t -> Give_up t) idx);
       (1, map (fun t -> Lift t) idx);
+      (* A person's reset (5b): whole, stopped before its destroy, or a
+         stopped one refused (A1); the fair suffix closes any left open. *)
+      (1, map (fun t -> Reset t) idx);
+      (1, map (fun t -> Reset_stopped t) idx);
+      (1, map (fun t -> Reset_refused t) idx);
       (1, map (fun t -> Forge_push t) idx);
       (1, map (fun t -> Forge_delete t) idx);
       (1, map (fun t -> Forge_replace t) idx);
@@ -149,12 +154,28 @@ let show_case ((shape, pins), run) =
 
 (* ---------- One run, under a code under test ---------- *)
 
-type outcome_of_run = { broke : string option; unbuilt : bool; collected : int; stopped_in_export : int; two_owner : int; held : int }
+type outcome_of_run = {
+  broke : string option;
+  unbuilt : bool;
+  collected : int;
+  stopped_in_export : int;
+  two_owner : int;
+  held : int;
+  resets : int;
+  resets_stopped : int;
+  resets_refused : int;
+  others_listed : int;
+  released_dirty : int;
+  handoff : int;
+  remakes : int;
+}
 
 module Run (U : Under_test) = struct
   module W = World (U)
 
-  let none = { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0 }
+  let none =
+    { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
+      others_listed = 0; released_dirty = 0; handoff = 0; remakes = 0 }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
@@ -168,12 +189,17 @@ module Run (U : Under_test) = struct
           match
             W.run w actions;
             W.fair_suffix w ~rounds:4;
-            W.p1 w
+            W.p1 w;
+            W.p5 w
           with
           | () -> None
           | exception Broken m -> Some m
         in
-        { broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons; held = Id.Set.cardinal w.held }
+        {
+          broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons;
+          held = Id.Set.cardinal w.held; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
+          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; remakes = w.remakes;
+        }
 end
 
 module Real_run = Run (Real)
@@ -185,6 +211,10 @@ let test_properties () =
   | None -> ()
   | Some (seed, c) -> Alcotest.failf "seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
 
+(* The counts of 7a and 5b's world, beside the others. *)
+let extra_counts : (string, int) Hashtbl.t = Hashtbl.create 8
+let extra k = Option.value (Hashtbl.find_opt extra_counts k) ~default:0
+
 (* The counts: S1 is not passed by never collecting. *)
 (* The counts, once, printed on stderr before the tests run (Alcotest
    keeps a test's own output in its log): the suite's log shows them. *)
@@ -194,6 +224,7 @@ let counts =
         cases, so that its held ceiling is checked over them. *)
      let n = Option.value deep ~default:300 in
      let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 and held_wiped = ref 0 in
+     let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and remakes = ref 0 in
      for i = 1 to n do
        match case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
        | Some t ->
@@ -206,16 +237,33 @@ let counts =
            if o.held > 0 then begin
              incr held;
              if List.mem Wipe (snd c) then incr held_wiped
-           end
+           end;
+           if o.resets > 0 then incr reset;
+           if o.resets_stopped > 0 then incr stopped_reset;
+           if o.resets_refused > 0 then incr refused_reset;
+           if o.others_listed > 0 then incr listed;
+           if o.released_dirty > 0 then incr released;
+           if o.handoff > 0 then incr handoff;
+           remakes := !remakes + o.remakes
        | None -> ()
      done;
+     Hashtbl.replace extra_counts "reset" !reset;
+     Hashtbl.replace extra_counts "reset stopped" !stopped_reset;
+     Hashtbl.replace extra_counts "reset refused" !refused_reset;
+     Hashtbl.replace extra_counts "another principal's listed" !listed;
+     Hashtbl.replace extra_counts "released dirty" !released;
+     Hashtbl.replace extra_counts "the hand-off gap" !handoff;
+     Hashtbl.replace extra_counts "remakes" !remakes;
      (n, !collected, !stopped, !two, !unbuilt, !held, !held_wiped))
 
 let print_counts () =
   let n, collected, stopped, two, unbuilt, held, held_wiped = Lazy.force counts in
   let pct x = 100 * x / n in
   Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d (%d with a switch)\n%!"
-    n (pct collected) (pct stopped) (pct two) unbuilt held held_wiped
+    n (pct collected) (pct stopped) (pct two) unbuilt held held_wiped;
+  Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d; the sweep's remakes of a slot read before %d (R-2: each after a change)\n%!"
+    (pct (extra "reset")) (pct (extra "reset stopped")) (pct (extra "reset refused")) (pct (extra "another principal's listed"))
+    (pct (extra "released dirty")) (extra "the hand-off gap") (extra "remakes")
 
 let test_counts () =
   let n, collected, stopped, two, unbuilt, held, _ = Lazy.force counts in
@@ -234,7 +282,19 @@ let test_counts () =
      300, so a minimum of 2 failed deep runs for no fault (the reviews of
      c9861df and 3ba6271). *)
   at_least "runs stopped in the middle of an export" !stopped 1;
-  at_least "runs that compare a two-owner slot" !two 10
+  at_least "runs that compare a two-owner slot" !two 10;
+  at_least "runs with a reset" (extra "reset") 3;
+  at_least "runs with a reset stopped before its destroy" (extra "reset stopped") 3;
+  at_least "runs with a stopped reset refused" (extra "reset refused") 1;
+  at_least "runs listing another principal's slot" (extra "another principal's listed") 5;
+  (* The world's gap (the hand-off not modelled yet), under a ceiling: a
+     change that passes P1 by more of it fails here. *)
+  (* 8% of the suite's runs when it came in (80f2dfbq): two principals
+     share a slot in about a third of the runs. *)
+  (* R-2 allows a remake only after a change; 0 over the suite's runs when
+     it came in: at most one a run, so that churn shows. *)
+  if extra "remakes" > n then Alcotest.failf "the sweep's remakes: %d over %d runs, over one a run" (extra "remakes") n;
+  if extra "the hand-off gap" * 10 > n then Alcotest.failf "runs ending in the world's hand-off gap: %d of %d, over 10%%" (extra "the hand-off gap") n
 
 (* ---------- C1 and C2: the switch at the end, against no switch ---------- *)
 
@@ -247,7 +307,7 @@ let test_counts () =
    nothing (a)'s prefix pushed, nor a head a person took off the forge. *)
 module CW = World (Real)
 
-type c_class = Equal | No_evidence | Forge_only | Not_rederived | Held | Repushed | Noop_push
+type c_class = Equal | No_evidence | Forge_only | Not_rederived | Held | Handoff | Repushed | Noop_push
 
 let no_evidence (b : CW.t) id =
   let r = CW.root_of b id in
@@ -280,6 +340,9 @@ let classify (a : CW.t) (b : CW.t) id =
        the merge (seed 639489287, the review of 3ba6271's D1). *)
     | At_forge _, Nothing_to_push _ when Id.Map.mem id b.merged -> Ok Not_rederived
     | _ when Id.Set.mem id a.held || Id.Set.mem id b.held -> Ok Held
+    (* The world's gap, the hand-off not modelled yet (coalesce-61 on
+       97c4e3b1): counted, under a ceiling. *)
+    | _ when Id.Set.mem id a.handoff || Id.Set.mem id b.handoff -> Ok Handoff
     | _ -> Error (Printf.sprintf "%s: %s in (a), %s in (b)" (Id.to_string id) (name wa) (name wb))
 
 let settled x =
@@ -363,13 +426,13 @@ let c1_counts =
      (n, count, !skipped, !first_noop, !failure))
 
 let c1_get k = let _, count, _, _, _ = Lazy.force c1_counts in Option.value (Hashtbl.find_opt count k) ~default:0
-let c1_total () = c1_get Equal + c1_get No_evidence + c1_get Forge_only + c1_get Not_rederived + c1_get Held
+let c1_total () = c1_get Equal + c1_get No_evidence + c1_get Forge_only + c1_get Not_rederived + c1_get Held + c1_get Handoff
 
 let print_c1 () =
   let n, _, skipped, first_noop, _ = Lazy.force c1_counts in
   Printf.eprintf
-    "C1/C2 over %d runs (%d not judged: unbuilt, broken before, or (a) not settled), %d tasks: equal %d, no evidence %d, at the forge only %d, not re-derived %d, held %d; heads a person removed, pushed back %d; heads at the forge pushed again %d%s\n%!"
-    n skipped (c1_total ()) (c1_get Equal) (c1_get No_evidence) (c1_get Forge_only) (c1_get Not_rederived) (c1_get Held) (c1_get Repushed) (c1_get Noop_push)
+    "C1/C2 over %d runs (%d not judged: unbuilt, broken before, or (a) not settled), %d tasks: equal %d, no evidence %d, at the forge only %d, not re-derived %d, held %d, the world's hand-off gap %d; heads a person removed, pushed back %d; heads at the forge pushed again %d%s\n%!"
+    n skipped (c1_total ()) (c1_get Equal) (c1_get No_evidence) (c1_get Forge_only) (c1_get Not_rederived) (c1_get Held) (c1_get Handoff) (c1_get Repushed) (c1_get Noop_push)
     (match first_noop with Some sd -> Printf.sprintf " (first at seed %d)" sd | None -> "")
 
 (* The classification's fixed cases. D1 of the review of 3ba6271 (seed
@@ -470,6 +533,39 @@ module Collects_without_collecting : Under_test = struct
   let collect_guarded = false
 end
 
+(* A person's reset written the first way (5b's plan before R1 of its
+   review): a clean mark with no occupants before the destroy. Stopped
+   then refused, the mark is left clean over a volume that still holds
+   the work of a task that left the slot: collected with it. *)
+module Reset_marks_clean : Under_test = struct
+  include Real
+  let reset_marks_clean = true
+end
+
+(* Another principal's sandbox or volume read as absent (a host's own
+   label's listing only, before a0eb41a's fix): SH-3's "lost" said of a
+   volume that exists. (Its Collected over one would need a collection on
+   a slot shared by two principals, which the listing rule no longer
+   lets either collect: the world's hand-off gap.) *)
+module Others_absent : Under_test = struct
+  include Real
+  let others_absent = true
+end
+
+(* The sweep's rule (W1): a slot read with only what waits on others
+   left unsettled is made again when something it was read from changed.
+   Never again: a slot barred for good, though the other's member left it
+   or was settled, its volume never collected (P5). Always again: a sandbox remade for nothing (R-2). *)
+module Never_swept_again : Under_test = struct
+  include Real
+  let sweep_again s l = match l with None -> N.sweep_again s None | Some _ -> false
+end
+
+module Always_swept_again : Under_test = struct
+  include Real
+  let sweep_again _ _ = true
+end
+
 (* One host's late answers over a slot's turns, collections and new
    turns (T1 of the review of c9861df): the general generator draws all of
    it but rarely in that order; this one weights a single root's life, so
@@ -489,13 +585,14 @@ let test_late_properties () =
   | None -> ()
   | Some (seed, c) -> Alcotest.failf "late answers, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
 
-let must_fail name ?order ?(gen = case) (module U : Under_test) () =
+let must_fail name ?order ?(gen = case) ?(by = "S1") (module U : Under_test) () =
   let module R = Run (U) in
-  (* Caught only by S1: a variant is a way to lose work. *)
+  (* Caught only by S1 (or the check [by] names): a variant is a way to
+     lose work. *)
   (* And on a case the real code passes: else the variant is caught by a
      hole of the real code's, not by its own fault. *)
   let s1 c =
-    (match (R.run ?order c).broke with Some m -> String.starts_with ~prefix:"S1" m | None -> false)
+    (match (R.run ?order c).broke with Some m -> String.starts_with ~prefix:by m | None -> false)
     && (Real_run.run c).broke = None
   in
   match search ~count:(max 10000 (Option.value deep ~default:0)) gen s1 with
@@ -506,7 +603,7 @@ let must_fail name ?order ?(gen = case) (module U : Under_test) () =
    no commit); caught on a case the real code settles fully, by P1, or by
    ending with a task held (a held occupant, waiting on a person: what
    P1 excuses, 1.4) where the real code holds none. *)
-let must_fail_progress name (module U : Under_test) () =
+let must_fail_progress name ?(by = "P1") ?(gen = case) (module U : Under_test) () =
   let module R = Run (U) in
   let p1 c =
     let real = Real_run.run c in
@@ -514,15 +611,28 @@ let must_fail_progress name (module U : Under_test) () =
     &&
     let v = R.run c in
     match v.broke with
-    | Some m -> String.starts_with ~prefix:"P1" m
-    | None -> v.held > 0
+    | Some m -> String.starts_with ~prefix:by m
+    | None -> by = "P1" && v.held > 0
   in
   (match search case (fun c -> match (R.run c).broke with Some m -> String.starts_with ~prefix:"S1" m | None -> false) with
   | Some (seed, c) -> Alcotest.failf "the variant %S broke S1 (seed %d): %s\n  %s" name seed (Option.get (R.run c).broke) (show_case c)
   | None -> ());
-  match search ~count:(max 10000 (Option.value deep ~default:0)) case p1 with
+  match search ~count:(max 10000 (Option.value deep ~default:0)) gen p1 with
   | Some _ -> ()
   | None -> Alcotest.failf "the variant %S passed its runs (10000, or a deep run's): the generator is too weak for it" name
+
+(* One slot of two principals' (W1): agent-a's root, agent-a's member and
+   agent-b's pinned there, worked, done, then agent-b's member reassigned
+   or moved; what the sweep then does with the slot it released. *)
+let shared_case =
+  let open Gen in
+  let a =
+    frequency
+      [ (4, map (fun t -> Turn_start t) (int (Range.constant 0 1))); (5, map2' (fun r t -> Commit (r, t)) (int (Range.constant 0 1)) (int (Range.constant 0 1)));
+        (3, map (fun r -> Turn_end r) (int (Range.constant 0 1))); (4, map (fun t -> Complete t) (int (Range.constant 0 2)));
+        (6, map (fun p -> Pass p) pidx); (2, return (Reassign (1, 0))); (1, return (Move (1, None))); (1, return (Forge_push 1)) ]
+  in
+  pair (return ([ (0, [ 0; 1 ]) ], [ (1, 0) ])) (list (Range.linear 0 40) a)
 
 let () =
   print_counts ();
@@ -543,5 +653,10 @@ let () =
           Alcotest.test_case "Compared with a member exported" `Quick (must_fail "compared with an export" (module Compared_with_export));
           Alcotest.test_case "collected without Collecting" `Quick (must_fail "collects without collecting" (module Collects_without_collecting));
           Alcotest.test_case "the turn restarts at 1 after a collection" `Quick (must_fail "the turn restarts" ~gen:late_case (module Turn_restarts));
-          Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold)) ] );
+          Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold));
+          Alcotest.test_case "a reset written as a clean mark" `Quick (must_fail "reset marks clean" (module Reset_marks_clean));
+          Alcotest.test_case "never swept again (P5, not S1)" `Quick (must_fail_progress "never swept again" ~by:"P" ~gen:shared_case (module Never_swept_again));
+          Alcotest.test_case "always swept again (R-2)" `Quick (must_fail "always swept again" ~by:"R-2" (module Always_swept_again));
+          Alcotest.test_case "another principal's slot read as absent" `Quick
+            (must_fail "others absent" ~by:"Lost said" (module Others_absent)); ] );
     ]
