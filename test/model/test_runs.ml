@@ -305,9 +305,10 @@ let c1_case ((shape, pins), actions) =
               | Ok () -> (
                   let since = List.filteri (fun i _ -> i < List.length b.pushes - List.length prefix) b.pushes in
                   (* A head a person took off the forge, pushed back after the
-                     switch: its F-3/F-4 mark is not re-derived (question
-                     5eb22795 on g028244k, open): counted, not failed. Any
-                     other head pushed before, pushed again: fails. *)
+                     switch: its F-3/F-4 mark is not re-derived. Accepted,
+                     and counted before the switch (Ilias's (a) of question
+                     5eb22795 on g028244k): counted here. Any other head
+                     pushed before, pushed again: fails. *)
                   let repushed = List.filter (fun p -> List.mem p gone) since in
                   (* A head the forge still had at the switch, pushed again:
                      changes nothing there; counted. K-4 adopts the forge's
