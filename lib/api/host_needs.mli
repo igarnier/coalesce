@@ -123,12 +123,16 @@ val unswept_kind : Hosted.kind
     there); two, [`Occupant], held (the comparisons say it); else, while
     a slot is unswept, [`Unswept r], held, [r] one such slot (its work
     may be in that volume; a progress rule, not S1's); else [`Go], its pin
-    to its root by the rule (a). Pinned: [`Go]. A host
+    to its root by the rule (a). Pinned already: [`Pinned], nothing to
+    write. A host
     that follows it never writes a [Turn] on a markless slot with a volume
     after a switch: its tasks are all unpinned then, and the pins (b) come
     only from recorded occupants, that is from a mark. *)
 val first_prompt :
-  unswept:Id.Set.t -> views:V1.Task_view.t Id.Map.t -> V1.Task_view.t -> [ `Go | `Pin of Id.t | `Occupant | `Unswept of Id.t ]
+  unswept:Id.Set.t ->
+  views:V1.Task_view.t Id.Map.t ->
+  V1.Task_view.t ->
+  [ `Pinned | `Go | `Pin of Id.t | `Occupant | `Unswept of Id.t ]
 
 (** Whether a task's said hold ([Start_held "unswept"]) has ended:
     the task is pinned, or nothing is unswept in its host's scope. Its

@@ -31,7 +31,7 @@ let one () = W.make [ (0, [ 0 ]) ]
 
 let test_basic () =
   let w = one () in
-  no_break "a turn, a commit, done, passes" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
+  no_break "a turn, a commit, done, passes" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
   Alcotest.(check string) "at the forge" "at_forge" (show_work (W.work w 0));
   settles "P1" w ~rounds:3
 
@@ -40,8 +40,8 @@ let test_basic () =
 let test_turn_during_comparison () =
   let w = one () in
   no_break "status read, then a turn and a commit, then the mark" w
-    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0;
-      During_pass (0, 3, [ Turn_start (0, 0); Commit (0, 0) ]); Pass 0 ];
+    [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0;
+      During_pass (0, 3, [ Turn_start 0; Commit (0, 0) ]); Pass 0 ];
   (match W.mark w 0 with
   | Some s -> Alcotest.(check bool) "dirty after it" true (Hosted.dirty s)
   | None -> Alcotest.fail "no mark");
@@ -51,7 +51,7 @@ let test_turn_during_comparison () =
 (* A comparison between a turn's start and its last commit. *)
 let test_compare_mid_turn () =
   let w = one () in
-  no_break "mid-turn" w [ Turn_start (0, 0); Commit (0, 0); Complete 0; Pass 0; Commit (0, 0); Pass 0; Turn_end 0; Pass 0 ];
+  no_break "mid-turn" w [ Turn_start 0; Commit (0, 0); Complete 0; Pass 0; Commit (0, 0); Pass 0; Turn_end 0; Pass 0 ];
   settles "P1" w ~rounds:3
 
 (* A two-owner slot: agent-b's member under agent-a's root, pinned to it
@@ -60,8 +60,8 @@ let test_compare_mid_turn () =
 let test_two_owners () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, [ 0; 1 ]) ] in
   no_break "two owners" w
-    [ Turn_start (0, 0); Commit (0, 0); Commit (0, 1); Turn_end 0; Complete 0; Complete 1; Pass 0; Pass 1;
-      Turn_start (0, 1); Commit (0, 1); Turn_end 0; Pass 1; Pass 0 ];
+    [ Turn_start 0; Commit (0, 0); Commit (0, 1); Turn_end 0; Complete 0; Complete 1; Pass 0; Pass 1;
+      Turn_start 0; Commit (0, 1); Turn_end 0; Pass 1; Pass 0 ];
   settles "P1" w ~rounds:4
 
 (* The mirror lost while waiting: the push refused, the mirror lost, then
@@ -69,7 +69,7 @@ let test_two_owners () =
 let test_mirror_lost () =
   let w = one () in
   no_break "waiting, the mirror lost" w
-    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Fail_next (0, Push, Refused); Pass 0 ];
+    [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Fail_next (0, Push, Refused); Pass 0 ];
   Alcotest.(check string) "waiting" "waiting" (show_work (W.work w 0));
   no_break "lost" w [ Lose_mirror ];
   settles "P1" w ~rounds:3;
@@ -79,7 +79,7 @@ let test_mirror_lost () =
    kept; the slot is compared before anything is collected (C1). *)
 let test_no_mark () =
   let w = one () in
-  no_break "exported" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0 ];
+  no_break "exported" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0 ];
   W.wipe w;
   no_break "after the switch" w [ Pass 0 ];
   settles "P1" w ~rounds:3;
@@ -89,9 +89,9 @@ let test_no_mark () =
 let test_owner_change () =
   let w = W.make [ (0, [ 0; 0 ]) ] in
   no_break "a member reassigned with work" w
-    [ Turn_start (0, 0); Commit (0, 1); Turn_end 0; Reassign (1, 1); Pass 0; Pass 1; Complete 1; Pass 1; Pass 0 ];
+    [ Turn_start 0; Commit (0, 1); Turn_end 0; Reassign (1, 1); Pass 0; Pass 1; Complete 1; Pass 1; Pass 0 ];
   let w = W.make [ (0, [ 0 ]) ] in
-  no_break "the root reassigned" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Reassign (0, 1); Pass 0; Pass 1 ];
+  no_break "the root reassigned" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Reassign (0, 1); Pass 0; Pass 1 ];
   settles "P1" w ~rounds:3
 
 (* R7: done, exported, the forge at its head, reopened, a turn commits on
@@ -99,14 +99,14 @@ let test_owner_change () =
 let test_reopen () =
   let w = one () in
   no_break "reopened with new work" w
-    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Reopen 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Pass 0; Pass 0 ];
+    [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Reopen 0; Turn_start 0; Commit (0, 0); Turn_end 0; Pass 0; Pass 0 ];
   Alcotest.(check bool) "its volume kept" true (Coalesce_core.Id.Map.cardinal w.W.volumes = 1)
 
 (* X3's push done and not known: recorded at the next pass, not exported twice. *)
 let test_push_not_known () =
   let w = one () in
   no_break "the push done, not known" w
-    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Fail_next (0, Push, Not_known_done); Pass 0 ];
+    [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Fail_next (0, Push, Not_known_done); Pass 0 ];
   settles "P1" w ~rounds:3;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
@@ -116,8 +116,8 @@ let test_push_not_known () =
 let test_merged_then_more () =
   let w = one () in
   no_break "merged, more work, deleted" w
-    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Merge_and_delete 0; Reopen 0;
-      Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_delete 0; Pass 0; Pass 0 ]
+    [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Merge_and_delete 0; Reopen 0;
+      Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_delete 0; Pass 0; Pass 0 ]
 
 (* ---------- The collection (model 2.3, 1a) ---------- *)
 
@@ -127,7 +127,7 @@ let every_step = List.init 30 (fun i -> i + 1)
 let collected w = Coalesce_core.Id.Map.is_empty w.W.volumes
 let exported_one () =
   let w = W.make [ (0, []) ] in
-  no_break "a turn with a commit, done" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0 ];
+  no_break "a turn with a commit, done" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ];
   w
 
 (* The passes of host [p] before the one that collects, after [prefix]
@@ -149,8 +149,8 @@ let passes_before_collecting make prefix p =
    destroy. At every step of the collecting pass: never lost; and without
    [Collecting], lost at some step. *)
 let test_collect_race () =
-  let race = [ Turn_start (0, 0); Commit (0, 0) ] in
-  let prefix = [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0 ] in
+  let race = [ Turn_start 0; Commit (0, 0) ] in
+  let prefix = [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ] in
   let make () = W.make [ (0, []) ] in
   let before = passes_before_collecting make prefix 0 in
   List.iter
@@ -176,11 +176,11 @@ let test_collect_race () =
    commit is kept. B's member is pinned to A's root (else its own slot). *)
 let test_two_hosts_collect () =
   let make () = W.make ~pins:[ (0, 0) ] [ (0, [ 1 ]) ] in
-  let prefix = [ Turn_start (0, 0); Turn_end 0; Complete 0; Complete 1; Pass 1 ] in
+  let prefix = [ Turn_start 0; Turn_end 0; Complete 0; Complete 1; Pass 1 ] in
   let before = passes_before_collecting make prefix 0 in
   let run k =
     let w = make () in
-    no_break (Printf.sprintf "B starts at step %d of A's collecting pass" k) w (prefix @ before @ [ During_pass (0, k, [ Turn_start (0, 1) ]); Pass 0 ]);
+    no_break (Printf.sprintf "B starts at step %d of A's collecting pass" k) w (prefix @ before @ [ During_pass (0, k, [ Turn_start 0 ]); Pass 0 ]);
     w
   in
   let refused_at = List.filter (fun k -> let w = run k in collected w && not (Coalesce_core.Id.Set.mem w.W.roots.(0) w.W.turn)) every_step in
@@ -189,7 +189,7 @@ let test_two_hosts_collect () =
   Alcotest.(check bool) "and started at another" true (started_at <> []);
   let w = run (List.hd refused_at) in
   Alcotest.(check bool) "collected, no mark" true (collected w && W.mark w 0 = None);
-  no_break "B's turn on a fresh volume, a commit" w [ Turn_start (0, 1); Commit (0, 0); Turn_end 0; Pass 1; Pass 0; Pass 1 ];
+  no_break "B's turn on a fresh volume, a commit" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Pass 1; Pass 0; Pass 1 ];
   settles "P1: B's commit at the forge" w ~rounds:4;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
@@ -254,7 +254,7 @@ let test_reopen_compared () =
   let w = exported_one () in
   no_break "pushed" w [ Pass 0 ];
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0));
-  no_break "reopened, a turn commits, compared while open" w [ Reopen 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Pass 0 ];
+  no_break "reopened, a turn commits, compared while open" w [ Reopen 0; Turn_start 0; Commit (0, 0); Turn_end 0; Pass 0 ];
   Alcotest.(check string) "its branch left A: unknown" "unknown" (show_work (W.work w 0));
   Alcotest.(check bool) "the slot clean" true (match W.mark w 0 with Some s -> not (Hosted.dirty s) | None -> false);
   no_break "completed outside a turn, passes" w [ Complete 0; Pass 0; Pass 0; Pass 0 ];
@@ -268,10 +268,10 @@ let head_of_work w i = match W.work w i with Hosted.At_forge { head; _ } -> Some
 
 let test_sent_back () =
   let w = W.make [ (0, []) ] in
-  no_break "submitted, pushed" w [ Ask_review 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
+  no_break "submitted, pushed" w [ Ask_review 0; Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
   Alcotest.(check int) "at the forge for round 1" 1 (round_of w 0);
   let first = head_of_work w 0 in
-  no_break "sent back, a turn commits, compared while open" w [ Send_back 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Pass 0 ];
+  no_break "sent back, a turn commits, compared while open" w [ Send_back 0; Turn_start 0; Commit (0, 0); Turn_end 0; Pass 0 ];
   Alcotest.(check string) "its branch left the head: unknown" "unknown" (show_work (W.work w 0));
   no_break "submitted again outside a turn, passes" w [ Complete 0; Pass 0; Pass 0; Pass 0 ];
   settles "P1: round 2" w ~rounds:4;
@@ -282,7 +282,7 @@ let test_sent_back () =
    the same head, recorded so that its review may start (K-1, S3). *)
 let test_resubmitted_unchanged () =
   let w = W.make [ (0, []) ] in
-  no_break "submitted, pushed" w [ Ask_review 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
+  no_break "submitted, pushed" w [ Ask_review 0; Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0 ];
   let first = head_of_work w 0 in
   no_break "sent back, submitted again" w [ Send_back 0; Complete 0; Pass 0; Pass 0 ];
   settles "P1: round 2" w ~rounds:4;
@@ -296,7 +296,7 @@ let test_resubmitted_unchanged () =
 let test_forge_gone_in_review () =
   let w = W.make [ (0, []) ] in
   no_break "the deep run" w
-    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Pass 0; Complete 0; Pass 0; Reopen 0; Forge_delete 0; Ask_review 0; Complete 0 ];
+    [ Turn_start 0; Commit (0, 0); Turn_end 0; Pass 0; Complete 0; Pass 0; Reopen 0; Forge_delete 0; Ask_review 0; Complete 0 ];
   settles "P1: the round waits on a person" w ~rounds:4;
   let t = State.get w.W.state (W.task w 0) in
   Alcotest.(check bool) "F-4 said once" true
@@ -307,9 +307,9 @@ let test_forge_gone_in_review () =
    task without export work), the mark written: not compared for ever. *)
 let test_cancelled_moved () =
   let w = W.make [ (0, [ 0; 0 ]) ] in
-  no_break "a member pushed" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0; Pass 0 ];
+  no_break "a member pushed" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0 ];
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0));
-  no_break "reopened, a commit, cancelled, a pass" w [ Reopen 0; Turn_start (0, 0); Commit (0, 0); Turn_end 0; Cancel 0; Pass 0 ];
+  no_break "reopened, a commit, cancelled, a pass" w [ Reopen 0; Turn_start 0; Commit (0, 0); Turn_end 0; Cancel 0; Pass 0 ];
   Alcotest.(check string) "unknown" "unknown" (show_work (W.work w 0));
   Alcotest.(check bool) "the slot clean" true (match W.mark w 0 with Some s -> not (Hosted.dirty s) | None -> false);
   Alcotest.(check bool) "its volume kept (SH-4)" false (collected w)
@@ -326,7 +326,7 @@ let told_unswept w i = Hosted.Told.mem (Start_held N.unswept_kind) (State.get w.
 let test_seed_346 () =
   let w = W.make [ (1, [ 0; 1; 1 ]) ] in
   no_break "seed 346" w
-    [ During_pass (0, 1, [ Reassign (2, 0) ]); Turn_start (1, 0); Commit (1, 2); Complete 1; During_pass (0, 1, [ Complete 0 ]); Pass 0; Complete 2 ];
+    [ During_pass (0, 1, [ Reassign (2, 0) ]); Turn_start 1; Commit (1, 2); Complete 1; During_pass (0, 1, [ Complete 0 ]); Pass 0; Complete 2 ];
   settles "P1" w ~rounds:4
 
 (* R1 of the review of ba335cde: C under R (agent-a's), worked in R,
@@ -336,7 +336,7 @@ let test_seed_346 () =
    it to R, compares R and exports it. *)
 let test_found_through_the_mark () =
   let w = W.make [ (0, [ 0 ]) ] in
-  no_break "worked, done, reassigned" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Reassign (0, 1); Complete 0 ];
+  no_break "worked, done, reassigned" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Reassign (0, 1); Complete 0 ];
   Alcotest.(check bool) "agent-b's" true (Handle.equal (State.get w.W.state (W.task w 0)).owner w.W.principals.(1));
   W.wipe w;
   no_break "agent-a's pass" w [ Pass 0 ];
@@ -354,7 +354,7 @@ let test_found_through_the_mark () =
 let test_cross () =
   let w = W.make ~pins:[ (0, 1); (1, 0) ] [ (0, [ 0 ]); (0, [ 0 ]) ] in
   no_break "each worked in the other's" w
-    [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Turn_start (1, 0); Commit (1, 1); Turn_end 1; Complete 0; Complete 1 ];
+    [ Turn_start 0; Commit (0, 0); Turn_end 0; Turn_start 1; Commit (1, 1); Turn_end 1; Complete 0; Complete 1 ];
   W.wipe w;
   settles "P1" w ~rounds:5;
   Alcotest.(check (pair bool bool)) "pinned where their work is" (true, true)
@@ -365,7 +365,7 @@ let test_cross () =
    (its tree's slot) does not judge m, so no "nothing to push" for it. *)
 let test_occupancy_before_the_pin () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
-  no_break "m worked in R1" w [ Turn_start (1, 0); Commit (1, 1); Turn_end 1; Complete 1 ];
+  no_break "m worked in R1" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1 ];
   W.wipe w;
   let m = W.task w 1 and r1 = root_id w 0 and r2 = root_id w 1 in
   ignore (W.write w 0 r1 [ Occupants { turn = 0; occupants = Id.Set.singleton m } ]);
@@ -382,11 +382,11 @@ let test_occupancy_before_the_pin () =
    and its turn goes there, not to its tree's root. *)
 let test_first_prompt_by_occupancy () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
-  no_break "m worked in R1" w [ Turn_start (1, 0); Commit (1, 1); Turn_end 1; Complete 1 ];
+  no_break "m worked in R1" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1 ];
   W.wipe w;
   let m = W.task w 1 and r1 = root_id w 0 in
   ignore (W.write w 0 r1 [ Occupants { turn = 0; occupants = Id.Set.singleton m } ]);
-  no_break "reopened, a first prompt" w [ Reopen 1; Turn_start (1, 0) ];
+  no_break "reopened, a first prompt" w [ Reopen 1; Turn_start 1 ];
   Alcotest.(check bool) "pinned to R1" true (pin_of w 1 = Some r1);
   Alcotest.(check bool) "the turn in R1" true (Id.Set.mem r1 w.W.turn && not (Id.Set.mem (root_id w 1) w.W.turn));
   no_break "a commit, done" w [ Commit (1, 1); Turn_end 1; Complete 1 ];
@@ -397,8 +397,8 @@ let test_first_prompt_by_occupancy () =
    turn (R1 of the review of 34d2864): a fresh slot is not unswept. *)
 let test_fresh_slot_not_unswept () =
   let w = W.make [ (0, []); (0, []) ] in
-  no_break "a turn in the first" w [ Turn_start (0, 0); Commit (0, 0) ];
-  no_break "the second's first prompt" w [ Turn_start (1, 0) ];
+  no_break "a turn in the first" w [ Turn_start 0; Commit (0, 0) ];
+  no_break "the second's first prompt" w [ Turn_start 1 ];
   Alcotest.(check bool) "its turn runs" true (Id.Set.mem (root_id w 1) w.W.turn);
   Alcotest.(check bool) "nothing said" false (told_unswept w 1)
 
@@ -407,12 +407,12 @@ let test_fresh_slot_not_unswept () =
    mark is taken back, and the prompt goes. *)
 let test_unswept_hold () =
   let w = W.make [ (0, [ 0 ]); (0, []) ] in
-  no_break "work in R1, kept" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0 ];
+  no_break "work in R1, kept" w [ Turn_start 0; Commit (0, 0); Turn_end 0 ];
   W.wipe w;
-  no_break "a first prompt in the other" w [ Turn_start (1, 0) ];
+  no_break "a first prompt in the other" w [ Turn_start 1 ];
   Alcotest.(check bool) "held: no turn" false (Id.Set.mem (root_id w 1) w.W.turn);
   Alcotest.(check bool) "said" true (told_unswept w 1);
-  no_break "R1 read, then the prompt again" w [ Pass 0; Pass 0; Turn_start (1, 0) ];
+  no_break "R1 read, then the prompt again" w [ Pass 0; Pass 0; Turn_start 1 ];
   Alcotest.(check bool) "taken back" false (told_unswept w 1);
   Alcotest.(check bool) "its turn runs" true (Id.Set.mem (root_id w 1) w.W.turn);
   settles "P1" w ~rounds:4
@@ -423,7 +423,7 @@ let test_pin_then_stop () =
   let w = W.make [ (0, [ 0 ]) ] in
   ignore (W.write w 0 (W.task w 0) [ Set_pin (Some (root_id w 0)) ]);
   Alcotest.(check bool) "no turn" false (Id.Set.mem (root_id w 0) w.W.turn);
-  no_break "the next start" w [ Turn_start (0, 0); Commit (0, 0); Turn_end 0; Complete 0 ];
+  no_break "the next start" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ];
   settles "P1" w ~rounds:3;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
@@ -432,7 +432,7 @@ let test_pin_then_stop () =
    pinned to) takes a mark, is compared, swept and collected. *)
 let test_own_slot_after_switch () =
   let w = W.make [ (0, [ 1 ]) ] in
-  no_break "agent-b's own slot" w [ Turn_start (0, 1); Commit (0, 0); Turn_end 0; Complete 0 ];
+  no_break "agent-b's own slot" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ];
   Alcotest.(check bool) "its own slot" true (Id.equal (W.root_of w (W.task w 0)) (W.task w 0));
   W.wipe w;
   settles "P1" w ~rounds:4;
@@ -445,9 +445,9 @@ let test_own_slot_after_switch () =
    branch in R2's volume, and R2 (done with m) is collected. *)
 let test_pinned_elsewhere () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
-  no_break "m worked in R1, done" w [ Turn_start (1, 0); Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
+  no_break "m worked in R1, done" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 1));
-  no_break "a stray commit in R2" w [ Turn_start (2, 0); Stray_commit (2, 1); Turn_end 2; Pass 0; Pass 0; Pass 0 ];
+  no_break "a stray commit in R2" w [ Turn_start 2; Stray_commit (2, 1); Turn_end 2; Pass 0; Pass 0; Pass 0 ];
   let r2 = root_id w 1 and m = W.task w 1 in
   Alcotest.(check bool) "R2's volume kept" true (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "R2 dirty" true (match W.mark w 1 with Some s -> Hosted.dirty s | None -> true);
@@ -456,6 +456,42 @@ let test_pinned_elsewhere () =
   no_break "a person deletes it" w [ Delete_branch (2, 1); Pass 0; Pass 0 ];
   Alcotest.(check bool) "R2's volume collected (R2 done with m)" false (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "still at the forge" true (is_at (W.work w 1))
+
+(* The review of d2a48e1's deep runs. D1: a reassign in the middle of
+   agent-a's pass, then the says of its stale comparison: dropped with it
+   (its Occupants stale), not refused. D2: a second start of the same
+   task's session after a reassign, by its new owner's host now. *)
+let test_d1 () =
+  let w = W.make ~pins:[ (0, 0) ] [ (1, [ 0; 1 ]) ] in
+  no_break "D1" w [ Turn_start 0; Complete 1; Turn_end 0; During_pass (0, 2, [ Reassign (0, 1) ]); Pass 0 ];
+  settles "P1" w ~rounds:4
+
+(* The same, by a reassign that takes the host's right away mid-pass
+   (a deep run of this commit's own, seed 791575678). *)
+let test_d1b () =
+  let w = W.make ~pins:[ (2, 0) ] [ (0, []); (0, [ 0; 1 ]) ] in
+  no_break "D1b" w [ Turn_start 0; During_pass (1, 5, [ Reassign (2, 0) ]); Turn_end 0; Complete 0; Pass 1 ];
+  settles "P1" w ~rounds:4
+
+let test_d2 () =
+  let w = W.make [ (1, [ 1; 0; 0 ]) ] in
+  no_break "D2" w [ Turn_start 0; Commit (0, 0); Complete 0; Reassign (3, 0); Turn_start 0; Commit (0, 0) ];
+  settles "P1" w ~rounds:4
+
+(* Seed 2771: R0 (agent-a's) pinned to agent-b's R1 and worked there; the
+   switch; its first prompt again, R1 outside agent-a's scope (no mark,
+   another's): pinned to itself, a fresh turn. agent-b's host records R0
+   in R1, held (pinned elsewhere) and said: kept, waiting on a person
+   (1.4's fail-safe, the switch's count), no commit lost. *)
+let test_held_outside_scope () =
+  let w = W.make ~pins:[ (0, 1) ] [ (0, []); (1, []) ] in
+  no_break "seed 2771" w [ Turn_start 0; Commit (0, 0); Complete 0; Commit (0, 0); Turn_end 0 ];
+  W.wipe w;
+  no_break "the first prompt again, then passes" w [ Turn_start 0; Turn_end 0; Pass 1; Pass 1; Pass 0 ];
+  Alcotest.(check bool) "R1's volume kept" true (Id.Map.mem (root_id w 1) w.W.volumes);
+  Alcotest.(check bool) "said" true
+    (List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements (State.get w.W.state (W.task w 0)).hosted.told));
+  settles "P1 (held, said)" w ~rounds:4
 
 let () =
   Alcotest.run "coalesce.world"
@@ -493,5 +529,9 @@ let () =
           Alcotest.test_case "the hold after a switch" `Quick test_unswept_hold;
           Alcotest.test_case "the pin, then a stop before the turn" `Quick test_pin_then_stop;
           Alcotest.test_case "another's own slot after a switch" `Quick test_own_slot_after_switch;
-          Alcotest.test_case "pinned elsewhere: held, kept (R4)" `Quick test_pinned_elsewhere ] );
+          Alcotest.test_case "pinned elsewhere: held, kept (R4)" `Quick test_pinned_elsewhere;
+          Alcotest.test_case "D1: says of a stale comparison" `Quick test_d1;
+          Alcotest.test_case "D1b: a right taken away mid-pass" `Quick test_d1b;
+          Alcotest.test_case "D2: a reassign, the next start" `Quick test_d2;
+          Alcotest.test_case "held outside the scope (seed 2771)" `Quick test_held_outside_scope ] );
     ]

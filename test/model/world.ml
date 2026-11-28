@@ -25,7 +25,7 @@ module type Under_test = sig
   val comparison : me:Handle.t -> N.slot_observed -> N.comparison
   val collectable : N.slot_observed -> bool
   val first_prompt :
-    unswept:Id.Set.t -> views:V.Task_view.t Id.Map.t -> V.Task_view.t -> [ `Go | `Pin of Id.t | `Occupant | `Unswept of Id.t ]
+    unswept:Id.Set.t -> views:V.Task_view.t Id.Map.t -> V.Task_view.t -> [ `Pinned | `Go | `Pin of Id.t | `Occupant | `Unswept of Id.t ]
 
   (** The collection through [Collecting] and [Collected] (model 2.3); a
       variant goes without them. *)
@@ -54,7 +54,10 @@ type outcome = Refused | Not_known_not_done | Not_known_done
 
 type action =
   (* The agent's *)
-  | Turn_start of int * int  (** a task's index, naming its slot (today's rule); principal index *)
+  | Turn_start of int
+      (** a task's index: its owner's host starts its session, in its slot
+          by today's rule (a host prompts its own tasks only; a visit has a
+          sandbox of its own, A6) *)
   | Commit of int * int  (** a task's index, naming the slot; the committing task's index *)
   | Turn_end of int
   | Complete of int
@@ -96,7 +99,7 @@ let call_s = function
 let outcome_s = function Refused -> "Refused" | Not_known_not_done -> "Not_known_not_done" | Not_known_done -> "Not_known_done"
 
 let rec show_action = function
-  | Turn_start (r, p) -> Printf.sprintf "Turn_start (%d, %d)" r p
+  | Turn_start t -> Printf.sprintf "Turn_start %d" t
   | Commit (r, t) -> Printf.sprintf "Commit (%d, %d)" r t
   | Turn_end r -> Printf.sprintf "Turn_end %d" r
   | Complete t -> Printf.sprintf "Complete %d" t
@@ -218,15 +221,33 @@ module World (U : Under_test) = struct
 
 
   (* A saying's mark: a refusal of its right fails the run (Q1 of the
-     review of 34d2864), so that a say no one may write cannot hide. *)
-  let say w p task (s : N.saying) =
+     review of 34d2864), so that a say no one may write cannot hide;
+     unless the state moved under the pass (a reassign, the switch): then
+     [fresh ()], the same host's fresh read, would not make it, and the
+     refusal is the stale read's (the review of d2a48e1, D1). *)
+  let say w p task (s : N.saying) ~fresh =
     ignore
       (call w p Value (fun () ->
            match Op.apply (ctx w w.principals.(p) (Agent { via_host = true })) w.state (Op.Host { task; updates = [ Add_told (N.told_key s) ] }) with
            | Ok (st, _) -> w.state <- st
-           | Error (Op.Hosted_right { reason; _ }) ->
+           | Error (Op.Hosted_right { reason; _ }) when fresh () ->
                raise (Broken (Printf.sprintf "a say refused: %s on %s by %s: %s" (Hosted.Told.key_to_string (N.told_key s)) (Id.to_string task) (Handle.to_string w.principals.(p)) reason))
            | Error _ -> ()))
+
+  (* Whether core accepted it (the call done and the operation applied),
+     a write that changes nothing included. *)
+  let accepted w p task updates =
+    let ok = ref false in
+    let answered =
+      call w p Value (fun () ->
+          match Op.apply (ctx w w.principals.(p) (Agent { via_host = true })) w.state (Op.Host { task; updates }) with
+          | Ok (st, _) ->
+              w.state <- st;
+              ok := true
+          | Error _ -> ())
+    in
+    (* Not known (done or not): not known to the host to be accepted. *)
+    answered && !ok
 
   let write_ok w p task updates =
     let before = (State.get w.state task).hosted in
@@ -437,14 +458,28 @@ module World (U : Under_test) = struct
             (* The occupants first, whatever the judgement: they make the
                members the says below are about (the slot hosts' right
                reads them on the stored mark, N1). *)
-            (match c.occupants with
-            | Some (turn, occupants) ->
-                step ();
-                ignore (write w p r [ Hosted.Occupants { turn; occupants } ])
-            | None -> ());
+            (* Stale (a turn, a collection, the switch since the read): the
+               comparison was of a stale read, so its says are dropped
+               (their right may rest on the mark it would have made); its
+               updates are their own compare-and-sets. *)
+            let fresh =
+              match c.occupants with
+              | Some (turn, occupants) ->
+                  step ();
+                  accepted w p r [ Hosted.Occupants { turn; occupants } ]
+              | None -> true
+            in
             (* The mark only after every update was written (S1). *)
             let all_written = List.for_all (fun (id, u) -> step (); write_ok w p id [ u ]) c.updates in
-            List.iter (fun (id, s) -> step (); say w p id s) c.unsettled;
+            (* A fresh read of the same slot by the same host, as the says'
+               check: would it say this now? *)
+            let again id () =
+              List.mem r (host_roots w me)
+              &&
+              let so = slot_obs ~unswept:(host_unswept w me) w r ~status:(status w r) in
+              List.mem_assoc id (U.comparison ~me so).unsettled
+            in
+            if fresh then List.iter (fun (id, s) -> step (); say w p id s ~fresh:(again id)) c.unsettled;
             (match c.mark with
             | `Compared n when all_written ->
                 step ();
@@ -459,7 +494,9 @@ module World (U : Under_test) = struct
               | Push h -> push w p id h step
               | Say s ->
                   step ();
-                  say w p id s
+                  (* A task need's saying: its owner's own; fresh while it
+                     still is. *)
+                  say w p id s ~fresh:(fun () -> Handle.equal (State.get w.state id).owner me)
               | Record u ->
                   step ();
                   ignore (write w p id [ u ])
@@ -555,23 +592,21 @@ module World (U : Under_test) = struct
   let rec act w a =
     w.clock <- w.clock +. 60.;
     match a with
-    | Turn_start (ri, pi) ->
-        let p = principal w pi in
+    | Turn_start ri ->
         let id = task w ri in
         let t = State.get w.state id in
+        let p = Option.get (Array.find_index (Handle.equal t.owner) w.principals) in
         (* A first prompt of the host's own unpinned task (model 1.4):
            occupancy first, its pin where a mark records it; held in two
            volumes, or while a slot of its scope is unswept (said once);
            else its pin to its root by the rule (a). Then the turn, in the
            slot its pin now gives. *)
-        let first = Handle.equal t.owner w.principals.(p) && t.hosted.pin = None in
         let go =
-          (not first)
-          ||
           let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
           match U.first_prompt ~unswept:(host_unswept w w.principals.(p)) ~views (view w id) with
+          | `Pinned -> true
           | `Unswept s ->
-              if not (Hosted.Told.mem (Start_held N.unswept_kind) t.hosted.told) then say w p id (N.Unswept s);
+              if not (Hosted.Told.mem (Start_held N.unswept_kind) t.hosted.told) then say w p id (N.Unswept s) ~fresh:(fun () -> true);
               false
           | `Occupant -> false
           | `Pin r' -> write_ok w p id [ Set_pin (Some r') ]
@@ -744,7 +779,16 @@ module World (U : Under_test) = struct
       (fun id ->
         let v = view w id in
         if N.has_export_work v then
-          let ghost = Id.Map.fold (fun _ vol acc -> match Id.Map.find_opt id vol.ghost with Some g -> g @ acc | None -> acc) w.volumes [] in
+          (* A volume where the task is held (pinned elsewhere, or recorded
+             on two marks without a pin: 1.4's fail-safe) and said so: its
+             commits there wait on a person, kept (S1), not lost. Outside
+             what P1 asks; the switch's precondition counts these. *)
+          let held_said r =
+            let recorded = Id.Map.fold (fun rid (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> ignore rid; n + 1 | _ -> n) (State.tasks w.state) 0 in
+            (match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2)
+            && List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements v.task.hosted.told)
+          in
+          let ghost = Id.Map.fold (fun r vol acc -> if held_said r then acc else match Id.Map.find_opt id vol.ghost with Some g -> g @ acc | None -> acc) w.volumes [] in
           let forge = Option.value (Id.Map.find_opt id w.forge) ~default:[] in
           let ok =
             match v.task.hosted.work with

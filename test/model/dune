@@ -8,10 +8,12 @@
  (libraries coalesce.core coalesce.api alcotest hedgehog))
 
 ; By hand: many more generated runs from a random base seed, printed
-; (the suite checks the same fixed 300 for ever).
+; (the suite checks the same fixed 300 for ever). Never cached: each
+; `dune build @model-deep` draws a new base.
 
 (rule
  (alias model-deep)
+ (deps (universe))
  (action
   (setenv
    COALESCE_DEEP

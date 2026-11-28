@@ -37,7 +37,7 @@ let plain_action : action Gen.t =
   let open Gen in
   frequency
     [
-      (6, map2' (fun r p -> Turn_start (r, p)) idx pidx);
+      (6, map (fun t -> Turn_start t) idx);
       (10, map2' (fun r t -> Commit (r, t)) idx idx);
       (5, map (fun r -> Turn_end r) idx);
       (18, map (fun t -> Complete t) idx);
@@ -77,13 +77,13 @@ let action : action Gen.t =
       (3, Gen.map (fun ((p, k), l) -> During_pass (p, k, l))
             (Gen.pair (Gen.pair pidx (Gen.int (Range.constant 1 8)))
                (Gen.list (Range.constant 1 3)
-                  (Gen.frequency [ (3, map2' (fun r p -> Turn_start (r, p)) idx pidx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, plain_action) ]))));
+                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, plain_action) ]))));
       (* What falls between a collection's judgement and the collection
          (R3): a turn and its commits, mostly. *)
       (2, Gen.map (fun (p, l) -> During_collection (p, l))
             (Gen.pair pidx
                (Gen.list (Range.constant 1 3)
-                  (Gen.frequency [ (3, map2' (fun r p -> Turn_start (r, p)) idx pidx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, plain_action) ])))) ]
+                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, plain_action) ])))) ]
 
 (* The topology: 1 to 3 roots, each an owner and 0 to 3 members' owners;
    up to two pins of a task to a root. By today's rule another owner's
@@ -216,7 +216,7 @@ end
    hole). It matters again with the occupants (question a0e14ad6 on
    g028244k): a task with a branch in the volume but not a member by the
    tree (its pin emptied at the switch: shape [ (0, []); (0, [ 0 ]) ],
-   pins [ (2, 0) ], run [ Complete 0; Turn_start (0, 0); Commit (0, 2);
+   pins [ (2, 0) ], run [ Complete 0; Turn_start 0; Commit (0, 2);
    Wipe ]) is found only by the first comparison, asked only because the
    missing mark reads dirty. Back in the required list when occupants
    land, with the switch's fixed run catching it; if they are refused,

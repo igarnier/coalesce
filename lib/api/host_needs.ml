@@ -92,7 +92,7 @@ let unswept_kind = Result.get_ok (Hosted.kind_of_string "unswept")
 
 let first_prompt ~unswept ~views (v : V1.Task_view.t) =
   match v.task.hosted.pin with
-  | Some _ -> `Go
+  | Some _ -> `Pinned
   | None -> (
       (* Occupancy first (b): recorded in one volume, its pin goes there
          and so does the turn; in two, held (the comparisons say it). *)
