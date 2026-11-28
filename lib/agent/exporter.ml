@@ -468,7 +468,7 @@ let export_root t root =
             let vs = ctx.ws.views () in
             (* Its tasks: those whose root it is (Workstreams: a pinned
                task's work is where it began, twfe5hap). *)
-            let idx = Workstreams.index ~me:ctx.ws.me vs in
+            let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me vs in
             let under id = Id.equal (Sandbox_rules.root_of idx id) root in
             (* A done task whose recorded head is not its branch's tip in
                the sandbox has work after it (22he4gt9): committed while
@@ -520,7 +520,7 @@ let retry_pending t =
   | None -> ()
   | Some c ->
       let vs = ctx.ws.views () in
-      let idx = Workstreams.index ~me:ctx.ws.me vs in
+      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me vs in
       Id.Map.iter
         (fun id (v : Task_view.t) ->
           if Handle.equal v.task.owner ctx.ws.me then begin
@@ -578,7 +578,7 @@ let open_missing_prs t =
   match (ctx.ws.forge, ctx.ws.code ()) with
   | Some _, Some c when due ctx ->
       let vs = ctx.ws.views () in
-      let idx = Workstreams.index ~me:ctx.ws.me vs in
+      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me vs in
       let candidates =
         Id.Map.filter
           (fun id (v : Task_view.t) ->

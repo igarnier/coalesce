@@ -4561,7 +4561,7 @@ let test_host_reopened () =
   let collected views =
     match
       Coalesce_agent.Sandbox.listing_verdict ~client:bob_c ~project:"demo" ~me:bob ~reviews:Id.Set.empty ~answers:Id.Set.empty
-        (Coalesce_api.Workstreams.index ~me:bob views) volume
+        (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob views) volume
     with
     | Ok (Coalesce_agent.Sandbox.Collect _) -> true
     | Ok (Keep _) -> false
@@ -4733,15 +4733,23 @@ let test_workstream_pins () =
   (* r2 keeps an open task of its own (else, with t done below it, it is
      effectively done itself). *)
   let r2c = create admin ~owner:bob ~parent:r2 "r2c" in
-  let idx () = W.index ~me:bob (views ()) in
+  let idx () = W.index ~pin:W.Workspace_field ~me:bob (views ()) in
   let s = Id.to_string in
   Alcotest.(check string) "unpinned: the tree" (s r1) (s (W.root_of (idx ()) c));
   pin t r1;
   ignore (ok (C.move admin "demo" t (Some r2)));
   Alcotest.(check string) "moved, pinned: its old root" (s r1) (s (W.root_of (idx ()) t));
   Alcotest.(check string) "its child follows its pin" (s r1) (s (W.root_of (idx ()) c));
-  (* Moved again (row 2): still r1. *)
+  (* Each source reads its own pin: the typed value's is empty here (the
+     tree decides), then set to r3 apart from the field. *)
+  let typed () = W.index ~pin:W.Hosted_pin ~me:bob (views ()) in
+  Alcotest.(check string) "typed pin empty: the tree" (s r2) (s (W.root_of (typed ()) t));
   let r3 = create admin ~owner:bob "r3" in
+  ignore (ok (C.As_host.update_hosted host "demo" t [ Set_pin (Some r3) ]));
+  Alcotest.(check string) "typed pin: r3" (s r3) (s (W.root_of (typed ()) t));
+  Alcotest.(check string) "the field's: still r1" (s r1) (s (W.root_of (idx ()) t));
+  ignore (ok (C.As_host.update_hosted host "demo" t [ Set_pin None ]));
+  (* Moved again (row 2): still r1. *)
   ignore (ok (C.move admin "demo" t (Some r3)));
   Alcotest.(check string) "moved twice: still its old root" (s r1) (s (W.root_of (idx ()) t));
   ignore (ok (C.move admin "demo" t (Some r2)));
@@ -4823,9 +4831,9 @@ let test_answering () =
      visit's sandbox). *)
   let own_below = create admin "Saw the planks" ~parent:own ~owner:bob in
   Alcotest.(check string) "his own: the workstream's root" (Id.to_string own)
-    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~me:bob (views ())) own_below));
+    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())) own_below));
   Alcotest.(check string) "another's under his: its own" (Id.to_string below)
-    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~me:bob (views ())) below));
+    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())) below));
   (* Under bob's own task never started (no session): nobody of his would
      answer, so it is owed. *)
   let idle = create admin "Paint the fence" ~owner:bob in
@@ -4835,13 +4843,13 @@ let test_answering () =
      one rule, xmtg3j0s): roots in id order; members his open tasks under
      each, the root first, then in id order; another's task under his is
      no member. *)
-  let ws = Coalesce_api.Workstreams.list (Coalesce_api.Workstreams.index ~me:bob (views ())) in
+  let ws = Coalesce_api.Workstreams.list (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())) in
   let ids l = String.concat "," (List.map Id.to_string l) in
   Alcotest.(check string) "roots, in id order" (ids (List.sort Id.compare [ own; idle ])) (ids (List.map fst ws));
   Alcotest.(check string) "members: the root first" (ids [ own; own_below ])
     (ids (List.map (fun (v : V1.Task_view.t) -> v.task.id) (List.assoc own ws)));
   Alcotest.(check bool) "the host's rule is the same" true
-    (List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) (Coalesce_agent.Sandbox_rules.workstreams (Coalesce_api.Workstreams.index ~me:bob (views ())))
+    (List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) (Coalesce_agent.Sandbox_rules.workstreams (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())))
     = List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) ws);
   (* bob's own task: his own session's. *)
   let mine = create admin "Fix the gate" ~owner:bob in
@@ -5401,7 +5409,7 @@ let test_exporter () =
      condition); given up (failed), it no longer does. *)
   let set fs = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" pd { Op.empty_patch with set_fields = fs })) in
   set [ (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=sandbox") ];
-  let idx () = Coalesce_api.Workstreams.index ~me:bob (ws.views ()) in
+  let idx () = Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (ws.views ()) in
   Alcotest.(check bool) "pending from the sandbox beside a head: held" true (Coalesce_api.Workstreams.holds (idx ()) pd);
   Alcotest.(check bool) "and to start over from the sandbox" true (Coalesce_api.Workstreams.export_from_sandbox (task admin pd));
   set [ ("host.export", "failed") ];

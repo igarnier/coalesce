@@ -1133,7 +1133,7 @@ let pass ?(dry_run = false) t =
       let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
       (* One index of this pass's views (twfe5hap), for the plan and the
          collector alike; its unreadable pins said once. *)
-      let idx = Workstreams.index ~me:t.me views in
+      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:t.me views in
       List.iter
         (fun (task, text) ->
           if not (Hashtbl.mem t.unreadable_pins task) then begin

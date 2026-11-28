@@ -13,10 +13,18 @@ type t = {
   unreadable : (Id.t * string) list;
 }
 
-let pin_text (v : Task_view.t) = Task.String_map.find_opt Task.Host.workspace v.task.fields
-let pin (v : Task_view.t) = Option.bind (pin_text v) (fun s -> Result.to_option (Id.of_string s))
+type pin_source = Workspace_field | Hosted_pin
 
-let index ~me (views : Task_view.t Id.Map.t) =
+let pin_text ~pin (v : Task_view.t) =
+  match pin with Workspace_field -> Task.String_map.find_opt Task.Host.workspace v.task.fields | Hosted_pin -> None
+
+let pin_of ~pin (v : Task_view.t) =
+  match pin with
+  | Workspace_field -> Option.bind (pin_text ~pin v) (fun s -> Result.to_option (Id.of_string s))
+  | Hosted_pin -> v.task.hosted.pin
+
+let index ~pin:source ~me (views : Task_view.t Id.Map.t) =
+  let pin_text = pin_text ~pin:source and pin = pin_of ~pin:source in
   let mine (v : Task_view.t) = Handle.equal v.task.owner me in
   let root_of id =
     match Id.Map.find_opt id views with

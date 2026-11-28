@@ -41,7 +41,7 @@ let volumes ~client ~control ~project =
   let* me, server = who client in
   let* views = views client project in
   (* One index of the views read, for every verdict of the listing. *)
-  let idx = Workstreams.index ~me views in
+  let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me views in
   let* vs = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
   let push = Push_expected.create client ~project in
   Push_expected.refresh push;
@@ -134,7 +134,7 @@ let reset ~client ~control ~project ~force ~log task =
         | Some _ -> Error (Id.to_string task ^ " is not " ^ Handle.to_string me ^ "'s: only its own workstreams are reset")
         | None -> Error ("no task " ^ Id.to_string task)
       in
-      let idx = Workstreams.index ~me views in
+      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me views in
       let root = Sandbox_rules.root_of idx task in
       let key = Control_plane.key ~project root in
       let* records = list control ~labels:(labels ~project ~me ()) in
