@@ -167,7 +167,9 @@ type outcome_of_run = {
   others_listed : int;
   released_dirty : int;
   handoff : int;
+  handoff_unsaid : int;
   remakes : int;
+  p5 : (string * int) list;
 }
 
 module Run (U : Under_test) = struct
@@ -175,7 +177,7 @@ module Run (U : Under_test) = struct
 
   let none =
     { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
-      others_listed = 0; released_dirty = 0; handoff = 0; remakes = 0 }
+      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; p5 = [] }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
@@ -198,7 +200,7 @@ module Run (U : Under_test) = struct
         {
           broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons;
           held = Id.Set.cardinal w.held; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
-          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; remakes = w.remakes;
+          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; p5 = w.p5;
         }
 end
 
@@ -213,6 +215,10 @@ let test_properties () =
 
 (* The counts of 7a and 5b's world, beside the others. *)
 let extra_counts : (string, int) Hashtbl.t = Hashtbl.create 8
+
+(* P5's classes over the runs (C1 of the review of the world change). *)
+let p5_counts : (string, int) Hashtbl.t = Hashtbl.create 8
+let p5_runs = ref 0
 let extra k = Option.value (Hashtbl.find_opt extra_counts k) ~default:0
 
 (* The counts: S1 is not passed by never collecting. *)
@@ -224,7 +230,7 @@ let counts =
         cases, so that its held ceiling is checked over them. *)
      let n = Option.value deep ~default:300 in
      let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 and held_wiped = ref 0 in
-     let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and remakes = ref 0 in
+     let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and unsaid = ref 0 and remakes = ref 0 in
      for i = 1 to n do
        match case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
        | Some t ->
@@ -244,7 +250,10 @@ let counts =
            if o.others_listed > 0 then incr listed;
            if o.released_dirty > 0 then incr released;
            if o.handoff > 0 then incr handoff;
-           remakes := !remakes + o.remakes
+           if o.handoff_unsaid > 0 then incr unsaid;
+           remakes := !remakes + o.remakes;
+           List.iter (fun (k, c) -> Hashtbl.replace p5_counts k (c + Option.value (Hashtbl.find_opt p5_counts k) ~default:0)) o.p5;
+           if List.mem_assoc "judged" o.p5 then incr p5_runs
        | None -> ()
      done;
      Hashtbl.replace extra_counts "reset" !reset;
@@ -254,6 +263,7 @@ let counts =
      Hashtbl.replace extra_counts "released dirty" !released;
      Hashtbl.replace extra_counts "the hand-off gap" !handoff;
      Hashtbl.replace extra_counts "remakes" !remakes;
+     Hashtbl.replace extra_counts "the hand-off gap, unsaid" !unsaid;
      (n, !collected, !stopped, !two, !unbuilt, !held, !held_wiped))
 
 let print_counts () =
@@ -261,9 +271,18 @@ let print_counts () =
   let pct x = 100 * x / n in
   Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d (%d with a switch)\n%!"
     n (pct collected) (pct stopped) (pct two) unbuilt held held_wiped;
-  Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d; the sweep's remakes of a slot read before %d (R-2: each after a change)\n%!"
+  Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d (%d.%d%%), of them unsaid %d (%d.%d%%); the sweep's remakes of a slot read before %d (R-2: each after a change)\n%!"
     (pct (extra "reset")) (pct (extra "reset stopped")) (pct (extra "reset refused")) (pct (extra "another principal's listed"))
-    (pct (extra "released dirty")) (extra "the hand-off gap") (extra "remakes")
+    (pct (extra "released dirty")) (extra "the hand-off gap") (1000 * extra "the hand-off gap" / n / 10) (1000 * extra "the hand-off gap" / n mod 10)
+    (extra "the hand-off gap, unsaid") (1000 * extra "the hand-off gap, unsaid" / n / 10) (1000 * extra "the hand-off gap, unsaid" / n mod 10)
+    (extra "remakes");
+  let classes = Hashtbl.fold (fun k c acc -> (k, c) :: acc) p5_counts [] |> List.sort compare in
+  Printf.eprintf "  P5: judged a slot in %d%% of runs; %s\n%!" (pct !p5_runs)
+    (String.concat ", " (List.map (fun (k, c) -> Printf.sprintf "%s %d" k c) classes))
+
+(* A count out of its bounds, said on stderr too, so that the log shows
+   which one without the test's own output. *)
+let count_fails fmt = Printf.ksprintf (fun m -> prerr_endline ("counts: " ^ m); Alcotest.fail m) fmt
 
 let test_counts () =
   let n, collected, stopped, two, unbuilt, held, _ = Lazy.force counts in
@@ -271,9 +290,9 @@ let test_counts () =
   let pct x = 100 * x / n in
   (* P1's excuse, a held occupant said (1.4), bounded: a change that
      passed P1 by holding more fails here. *)
-  if held * 50 > n then Alcotest.failf "runs ending with a task held: %d of %d, over 2%%" held n;
-  if !unbuilt * 50 > n then Alcotest.failf "shapes the world cannot build: %d of %d runs" !unbuilt n;
-  let at_least what x min = if pct x < min then Alcotest.failf "%s: %d%% of runs, under %d%%" what (pct x) min in
+  if held * 50 > n then count_fails "runs ending with a task held: %d of %d, over 2%%" held n;
+  if !unbuilt * 50 > n then count_fails "shapes the world cannot build: %d of %d runs" !unbuilt n;
+  let at_least what x min = if pct x < min then count_fails "%s: %d%% of runs, under %d%%" what (pct x) min in
   at_least "runs that collect a volume" !collected 20;
   (* Few generated runs export before the fault-free suffix; every gap of
      an export is a fixed run besides (test_world, "the export stopped at
@@ -287,14 +306,22 @@ let test_counts () =
   at_least "runs with a reset stopped before its destroy" (extra "reset stopped") 3;
   at_least "runs with a stopped reset refused" (extra "reset refused") 1;
   at_least "runs listing another principal's slot" (extra "another principal's listed") 5;
+  (* P5 judges something: a floor (C1 of the review of the world change). *)
+  at_least "runs where P5 judges a slot" !p5_runs 20;
   (* The world's gap (the hand-off not modelled yet), under a ceiling: a
      change that passes P1 by more of it fails here. *)
-  (* 8% of the suite's runs when it came in (80f2dfbq): two principals
-     share a slot in about a third of the runs. *)
   (* R-2 allows a remake only after a change; 0 over the suite's runs when
      it came in: at most one a run, so that churn shows. *)
-  if extra "remakes" > n then Alcotest.failf "the sweep's remakes: %d over %d runs, over one a run" (extra "remakes") n;
-  if extra "the hand-off gap" * 10 > n then Alcotest.failf "runs ending in the world's hand-off gap: %d of %d, over 10%%" (extra "the hand-off gap") n
+  if extra "remakes" > n then count_fails "the sweep's remakes: %d over %d runs, over one a run" (extra "remakes") n;
+  (* A regression guard only: 8% of the suite's 300 runs when it came in,
+     9.7 to 10.5% of 20000 in the deep runs (80f2dfbq); it follows how
+     often the generator makes two principals share a slot, so the count
+     to watch is the unsaid one, below. Both go with the hand-off (3.1). *)
+  if extra "the hand-off gap" * 100 > n * 12 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 12%%" (extra "the hand-off gap") n;
+  (* Where a task waits and nobody was told: 2.7% of the suite's runs and
+     3.6 to 3.8% of 20000 in the deep runs (80f2dfbq), mostly after a
+     switch, its maker's host no longer looking. *)
+  if extra "the hand-off gap, unsaid" * 100 > n * 5 then count_fails "runs ending in the world's gap unsaid: %d of %d, over 5%%" (extra "the hand-off gap, unsaid") n
 
 (* ---------- C1 and C2: the switch at the end, against no switch ---------- *)
 
@@ -580,6 +607,21 @@ let late_case =
   in
   pair (return ([ (0, [ 0 ]) ], [])) (list (Range.linear 0 30) a)
 
+(* One root's collections with turns falling between a collection's
+   judgement and its destroy (R3): the race Collecting closes. The
+   general generator reaches it in most deep runs but not all (a deep run
+   of 80f2dfbq missed it in 20,000), resets and two principals taking
+   their share of the runs. *)
+let collection_race_case =
+  let open Gen in
+  let race = list (Range.constant 1 3) (frequency [ (3, return (Turn_start 0)); (4, return (Commit (0, 0))) ]) in
+  let a =
+    frequency
+      [ (4, return (Turn_start 0)); (5, return (Commit (0, 0))); (3, return (Turn_end 0)); (4, return (Complete 0)); (1, return (Reopen 0));
+        (6, return (Pass 0)); (3, map (fun l -> During_collection (0, l)) race); (1, map (fun k -> Stop_after (0, k)) (int (Range.constant 1 12))) ]
+  in
+  pair (return ([ (0, [ 0 ]) ], [])) (list (Range.linear 0 30) a)
+
 let test_late_properties () =
   match search late_case (fun c -> (Real_run.run c).broke <> None) with
   | None -> ()
@@ -651,7 +693,7 @@ let () =
           Alcotest.test_case "Compared with the turn read after the status" `Quick
             (must_fail "turn read after the status" ~order:Turn_after_status (module Real));
           Alcotest.test_case "Compared with a member exported" `Quick (must_fail "compared with an export" (module Compared_with_export));
-          Alcotest.test_case "collected without Collecting" `Quick (must_fail "collects without collecting" (module Collects_without_collecting));
+          Alcotest.test_case "collected without Collecting" `Quick (must_fail "collects without collecting" ~gen:collection_race_case (module Collects_without_collecting));
           Alcotest.test_case "the turn restarts at 1 after a collection" `Quick (must_fail "the turn restarts" ~gen:late_case (module Turn_restarts));
           Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold));
           Alcotest.test_case "a reset written as a clean mark" `Quick (must_fail "reset marks clean" (module Reset_marks_clean));

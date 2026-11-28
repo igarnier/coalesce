@@ -17,7 +17,12 @@
    compares it) is NOT modelled yet: a gap of the world, not a rule of the
    model, and a condition of 3.1 (coalesce-61 on note 97c4e3b1). The runs
    it would settle are excused by a class of their own ([handoff]),
-   counted and printed under a ceiling, and C1's Handoff class.
+   counted and printed under a ceiling, and C1's Handoff class. The gap is
+   expected to go to zero with the hand-off (v2ee7njf's open point 10),
+   and its ceilings with it. Its "unsaid" shapes (nothing said: the
+   maker's host no longer looking) are counted apart, under a ceiling of
+   their own, much lower: those are where a task waits and nobody was
+   told.
 
    A host is an interpreter of needs, the most eager the model allows: it
    collects as soon as [collectable] holds and deletes a sandbox as soon
@@ -230,6 +235,8 @@ module World (U : Under_test) = struct
         (** a host's last verdict on a root: the mark's turn, releasable,
             what its last read left unsettled (7a; W1) *)
     mutable remakes : int;  (** the sweep's remakes of a slot read before *)
+    mutable ever_volume : Id.Set.t;  (** the roots that had a volume in the run *)
+    mutable p5 : (string * int) list;  (** P5's count: the slots it judged, and those it left out, by why *)
     (* Counts *)
     mutable resets : int;
     mutable resets_stopped : int;
@@ -592,7 +599,8 @@ module World (U : Under_test) = struct
               (call w p Create (fun () ->
                    if not (Id.Map.mem r w.volumes) then begin
                      w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
-                     w.vol_made_by <- Id.Map.add r p w.vol_made_by
+                     w.vol_made_by <- Id.Map.add r p w.vol_made_by;
+                     w.ever_volume <- Id.Set.add r w.ever_volume
                    end;
                    w.sandbox <- Id.Map.add r Live w.sandbox;
                    w.made_by <- Id.Map.add r p w.made_by))
@@ -819,9 +827,12 @@ module World (U : Under_test) = struct
   let refuse_reset w p r =
     match (State.get w.state r).hosted.slot with
     | Some s when List.mem_assoc r w.resetting && (Hosted.resetting s || (U.reset_marks_clean && Hosted.collecting s)) ->
-        ignore (write w p r [ Not_collected { turn = s.turn } ]);
-        w.resets_refused <- w.resets_refused + 1;
-        w.resetting <- List.remove_assoc r w.resetting
+        (* Its write failed: the reset still under way, to be run again
+           (the deep run's seed 424650503). *)
+        if write_ok w p r [ Not_collected { turn = s.turn } ] then begin
+          w.resets_refused <- w.resets_refused + 1;
+          w.resetting <- List.remove_assoc r w.resetting
+        end
     | _ -> ()
 
   let rec act w a =
@@ -864,7 +875,8 @@ module World (U : Under_test) = struct
             if Id.Map.find_opt r w.sandbox <> Some Live then begin
               if not (Id.Map.mem r w.volumes) then begin
                 w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
-                w.vol_made_by <- Id.Map.add r p w.vol_made_by
+                w.vol_made_by <- Id.Map.add r p w.vol_made_by;
+                w.ever_volume <- Id.Set.add r w.ever_volume
               end;
               w.sandbox <- Id.Map.add r Live w.sandbox;
               w.made_by <- Id.Map.add r p w.made_by
@@ -1022,7 +1034,7 @@ module World (U : Under_test) = struct
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
         made_by = Id.Map.empty; vol_made_by = Id.Map.empty; resetting = []; last = []; resets = 0; resets_stopped = 0; resets_refused = 0;
-        others_listed = 0; released_dirty = 0; remakes = 0;
+        others_listed = 0; released_dirty = 0; remakes = 0; ever_volume = Id.Set.empty; p5 = [];
       }
     in
     let roots = ref [] and tasks = ref [] in
@@ -1098,22 +1110,61 @@ module World (U : Under_test) = struct
     done
 
   (* P5 (model 1.5): collection goes on. After a fair suffix no volume is
-     left whose slot is one host's alone and every member of which (by the
-     rule, or recorded on its mark) is settled at the forge. *)
+     left of a slot P5 judges: one host's alone (its root, every member by
+     the rule or on its mark, and its sandbox's and volume's maker one
+     principal), no member in the world's gap or held (1.4), and every
+     member done and settled as the collection reads it (at the forge with
+     the forge at its head, or merged there, or nothing to push), its commits in that
+     volume at the forge or in the base. Every slot that had a volume in
+     the run is classed: judged (its volume collected, or left: a
+     failure), or left out by the first condition it fails, counted, so
+     that the reader sees where the kept volumes went. *)
   let p5 w =
-    Id.Map.iter
-      (fun r _ ->
-        let occupants = match (State.get w.state r).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.elements tasks | _ -> [] in
-        let ids = List.sort_uniq Id.compare (r :: List.map fst (Id.Map.bindings (members w r)) @ occupants) in
-        let ids = List.filter (fun id -> State.find w.state id <> None) ids in
-        let owners = List.sort_uniq Handle.compare (List.map (fun id -> (State.get w.state id).owner) ids) in
-        let settled id =
-          let v = view w id in
-          N.has_export_work v && N.settled v.task.hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged }
-        in
-        if List.length owners = 1 && ids <> [] && List.for_all settled ids then
-          raise (Broken (Printf.sprintf "P5: the volume of %s left, every member settled, one host's" (Id.to_string r))))
-      w.volumes
+    let count k = w.p5 <- (k, 1 + Option.value (List.assoc_opt k w.p5) ~default:0) :: List.remove_assoc k w.p5 in
+    Id.Set.iter
+      (fun r ->
+        if State.find w.state r <> None then begin
+          let occupants = match (State.get w.state r).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.elements tasks | _ -> [] in
+          let ids = List.sort_uniq Id.compare ((r :: List.map fst (Id.Map.bindings (members w r))) @ occupants) in
+          let ids = List.filter (fun id -> State.find w.state id <> None) ids in
+          let owners = List.sort_uniq Handle.compare (List.map (fun id -> (State.get w.state id).owner) ids) in
+          let maker_is_owner m = match (Id.Map.find_opt r m, owners) with Some q, [ o ] -> Handle.equal w.principals.(q) o | None, _ -> true | _ -> false in
+          let held = (slot_obs ~unswept:Id.Set.empty w r ~status:Not_asked).held in
+          let work id = (State.get w.state id).hosted.work in
+          let safe id =
+            let ghost = match Id.Map.find_opt r w.volumes with Some vol -> Option.value (Id.Map.find_opt id vol.ghost) ~default:[] | None -> [] in
+            let forge = Option.value (Id.Map.find_opt id w.forge) ~default:[] in
+            List.for_all (fun c -> List.mem c forge || List.mem c w.base) ghost
+          in
+          let why =
+            if List.length owners <> 1 || not (maker_is_owner w.made_by && maker_is_owner w.vol_made_by) then Some "two principals'"
+            else if List.exists (fun id -> Id.Set.mem id w.handoff) ids then Some "the world's gap"
+            else if List.exists (fun id -> Id.Set.mem id held || Id.Set.mem id w.held) ids then Some "a held occupant"
+            else if List.exists (fun id -> not (N.has_export_work (view w id))) ids then Some "a member not done"
+            else if List.exists (fun id -> match work id with Refused _ -> true | _ -> false) ids then Some "a member refused or given up"
+            (* Settled as the collection reads it: the forge seen at its head,
+               or merged there (a person's push over it is not: the deep
+               runs' seeds 661685593, 492929934). *)
+            else if List.exists (fun id -> not (N.settled (work id) { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged })) ids
+            then Some "a member not settled"
+            else if not (List.for_all safe ids) then Some "commits of a task whose typed work says otherwise"
+            else None
+          in
+          match why with
+          | Some k -> if Id.Map.mem r w.volumes then count ("kept: " ^ k) else count ("gone: " ^ k)
+          | None ->
+              count "judged";
+              if Id.Map.mem r w.volumes then
+                raise
+                  (Broken
+                     (Printf.sprintf "P5: the volume of %s left, every member settled, one host's (%s; mark %s, sandbox %s)" (Id.to_string r)
+                        (String.concat ", " (List.map (fun id -> Printf.sprintf "%s %s" (Id.to_string id) (Hosted.to_flat (State.get w.state id).hosted).f_work) ids))
+                        (match (State.get w.state r).hosted.slot with
+                        | Some sl -> Printf.sprintf "t%d c%s%s" sl.turn (match sl.compared with Some c -> string_of_int c | None -> "-") (if Hosted.collecting sl then " collecting" else "")
+                        | None -> "none")
+                        (match Id.Map.find_opt r w.sandbox with Some Live -> "live" | Some Absent -> "absent" | Some _ -> "other" | None -> "none")))
+        end)
+      w.ever_volume
 
   (* The end condition per case (R10, P-5); [Error] names the task. *)
   let p1 w =

@@ -62,9 +62,47 @@ let test_compare_mid_turn () =
    Releasing it then (as for another owner's member) and never sweeping it
    again left it dirty for good: P1. An unswept hold is not what waits on
    others; the slot is kept, compared again once swept, settled. *)
+(* The deep run's seed 424650503: a stopped reset given up, its write
+   failing: still under way, given up again by the fair suffix. *)
+let test_reset_give_up_failing () =
+  let w = W.make [ (0, []) ] in
+  no_break "stopped, done, the give-up refused" w [ Turn_start 0; Reset_stopped 0; Complete 0; Fail_next (0, Value, Refused); Reset_refused 0 ];
+  settles "P1" w ~rounds:4
+
+(* The deep run's seed 205163449: agent-b's root released for agent-a's
+   member while its own task was held by the unswept hold on agent-b's
+   other root, which says nothing there. Once that root was read the hold
+   lifted, but nothing the record held had changed: never read again.
+   Kept while an unswept hold stands, and the unswept slots in the record. *)
+let test_released_while_unswept () =
+  let w = W.make ~pins:[ (0, 0) ] [ (1, [ 0; 0 ]); (1, []) ] in
+  no_break "released while unswept" w
+    [ Cancel 1; During_pass (0, 1, [ Commit (0, 0); Turn_start 2 ]); Turn_start 3; Pass 0; Complete 0; Wipe; During_pass (1, 1, [ Turn_start 3 ]); Pass 1 ];
+  settles "P1" w ~rounds:3
+
+(* The deep run's seed 496071121: a stop between the push and its
+   record, then the branch merged and deleted, then a reset (its volume
+   gone): W-5 records the push from the forge's word, with no export. *)
+let test_push_landed_record_lost () =
+  let w = W.make [ (1, []) ] in
+  no_break "pushed, unrecorded, merged, reset" w
+    [ During_pass (1, 1, [ Commit (0, 0) ]); Complete 0; Turn_start 0; Pass 1; Stop_after (1, 7); Turn_end 0; Pass 1; Merge_and_delete 0; Reset 0 ];
+  settles "P1" w ~rounds:3;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+
 let test_seed39 () =
   let w = W.make [ (0, []); (0, []) ] in
   no_break "seed 39" w [ During_pass (0, 1, [ Turn_start 1 ]); Pass 0; Turn_start 0; Complete 0; Wipe ];
+  settles "P1" w ~rounds:4
+
+(* The deep run's seed 326627177: agent-a's root pinned to agent-b's,
+   its sandbox made there by agent-a's host, released for agent-b's root
+   (waiting on others), then agent-a's task done. The sweep's record held
+   only the members waiting on others, so the done task went unseen and
+   the slot was never swept again. Every member is in the record now. *)
+let test_own_member_done_since () =
+  let w = W.make ~pins:[ (3, 0) ] [ (1, []); (0, []) ] in
+  no_break "worked, released, then done" w [ Turn_start 1; Complete 0; Turn_end 0; Pass 0; Complete 3 ];
   settles "P1" w ~rounds:4
 
 let test_two_owners () =
@@ -613,7 +651,11 @@ let () =
           Alcotest.test_case "a turn during the comparison (R1)" `Quick test_turn_during_comparison;
           Alcotest.test_case "a comparison mid-turn" `Quick test_compare_mid_turn;
           Alcotest.test_case "two owners, interleaved (R2)" `Quick test_two_owners;
+          Alcotest.test_case "an own member done after the slot was released" `Quick test_own_member_done_since;
           Alcotest.test_case "held unswept, not released (W1, seed 39)" `Quick test_seed39;
+          Alcotest.test_case "a reset's give-up refused, still under way" `Quick test_reset_give_up_failing;
+          Alcotest.test_case "not released while an unswept hold stands" `Quick test_released_while_unswept;
+          Alcotest.test_case "a push landed, its record lost, then a reset (W-5)" `Quick test_push_landed_record_lost;
           Alcotest.test_case "the mirror lost while waiting" `Quick test_mirror_lost;
           Alcotest.test_case "no mark at the start" `Quick test_no_mark;
           Alcotest.test_case "owner changes" `Quick test_owner_change;
