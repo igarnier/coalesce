@@ -481,12 +481,14 @@ let update ~round ~export_work t u =
       | None -> stale "no mark: never compared")
   | Collected { turn } -> (
       match t.slot with
-      (* The mark kept, clean at its turn with no occupants (no volume):
-         the next turn goes on from it, so a turn number is never reused
-         for a root, and a pass's late write read before the collection
-         stays stale (T1 of the review of c9861df). *)
+      (* The mark kept, its turn moved on, clean with no occupants (no
+         volume): the next turn goes on from it, so a turn number is never
+         reused for a root, and every write read before the collection is
+         stale after it, an Occupants or a Compared at [turn] straight
+         after included (T1 and R1 of the reviews of c9861df, 3ba6271). *)
       | Some s when s.collecting && s.turn = turn ->
-          Ok { t with slot = Some { turn; compared = Some turn; collecting = false; occupants = Some { at = turn; tasks = Id.Set.empty } } }
+          let n = turn + 1 in
+          Ok { t with slot = Some { turn = n; compared = Some n; collecting = false; occupants = Some { at = n; tasks = Id.Set.empty } } }
       | _ -> stale "the slot is not being collected at turn %d" turn)
   | Not_collected { turn } -> (
       match t.slot with

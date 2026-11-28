@@ -867,15 +867,19 @@ let test_op_host () =
   Alcotest.(check (pair bool bool)) "not collected: clean again" (false, false) (Hosted.collecting s5, Hosted.dirty s5);
   ignore (ok (host agent) st5 "r" [ Turn { expected = Some 2 } ]);
   let st6 = ok (host agent) st4 "r" [ Collected { turn = 2 } ] in
-  Alcotest.(check bool) "collected: the mark kept, clean at its turn" true
-    (match (hosted st6 "r").slot with Some s -> s.turn = 2 && (not (Hosted.dirty s)) && not (Hosted.collecting s) | None -> false);
+  Alcotest.(check bool) "collected: the mark kept, clean, its turn moved on" true
+    (match (hosted st6 "r").slot with Some s -> s.turn = 3 && (not (Hosted.dirty s)) && not (Hosted.collecting s) | None -> false);
   err "collected twice" stale (host agent) st6 "r" [ Collected { turn = 2 } ];
-  (* T1: the next turn goes on from it; a late write read before stays stale. *)
+  (* T1, R1: every write read before the collection is stale after it,
+     straight after as after a new turn. *)
+  err "a late Occupants straight after" stale (host agent2) st6 "r" [ Occupants { turn = 2; occupants = Id.Set.empty } ];
+  err "a late Compared straight after" stale (host agent2) st6 "r" [ Compared { turn = 2 } ];
   err "a turn as on no mark" stale (host agent2) st6 "r" [ Turn { expected = None } ];
-  let st6 = ok (host agent2) st6 "r" [ Turn { expected = Some 2 } ] in
-  Alcotest.(check (option int)) "the turn goes on" (Some 3) (Option.map (fun (s : Hosted.slot) -> s.turn) (hosted st6 "r").slot);
+  err "a turn read before" stale (host agent2) st6 "r" [ Turn { expected = Some 2 } ];
+  let st6 = ok (host agent2) st6 "r" [ Turn { expected = Some 3 } ] in
+  Alcotest.(check (option int)) "the turn goes on" (Some 4) (Option.map (fun (s : Hosted.slot) -> s.turn) (hosted st6 "r").slot);
   err "a late comparison at the old turn" stale (host agent2) st6 "r" [ Occupants { turn = 2; occupants = Id.Set.empty } ];
-  err "collecting a dirty mark" stale (host agent2) st6 "r" [ Collecting { turn = 3 } ];
+  err "collecting a dirty mark" stale (host agent2) st6 "r" [ Collecting { turn = 4 } ];
   err "a mark on a non-root" pre (host agent) stn "n" [ Turn { expected = None } ];
   (* A volume that exists, its task no slot root (moved, or its pin
      dropped): its occupants, then the rest of its mark, but no turn. *)
@@ -1171,7 +1175,7 @@ let test_hosted () =
   Alcotest.(check bool) "given up: the occupants kept" true (Option.equal Id.Set.equal (tasks_of back) (Some Id.Set.empty));
   Alcotest.(check bool) "collected: the mark kept clean at its turn, no occupants" true
     (match (get (up v (Collected { turn = 1 }))).slot with
-    | Some s -> s.turn = 1 && (not (Hosted.dirty s)) && Option.map (fun (o : Hosted.occupants) -> Id.Set.is_empty o.tasks) s.occupants = Some true
+    | Some s -> s.turn = 2 && (not (Hosted.dirty s)) && Option.map (fun (o : Hosted.occupants) -> Id.Set.is_empty o.tasks) s.occupants = Some true
     | None -> false);
   Alcotest.(check bool) "empty is empty" true (Hosted.is_empty Hosted.empty);
   Alcotest.(check bool) "a value is not" false (Hosted.is_empty (at 1))

@@ -230,7 +230,10 @@ let test_counts () =
   (* Few generated runs export before the fault-free suffix; every gap of
      an export is a fixed run besides (test_world, "the export stopped at
      every step"). *)
-  at_least "runs stopped in the middle of an export" !stopped 2;
+  (* A floor, not a target: about 2% over 20000 runs, 3% over the suite's
+     300, so a minimum of 2 failed deep runs for no fault (the reviews of
+     c9861df and 3ba6271). *)
+  at_least "runs stopped in the middle of an export" !stopped 1;
   at_least "runs that compare a two-owner slot" !two 10
 
 (* ---------- C1 and C2: the switch at the end, against no switch ---------- *)
@@ -273,7 +276,9 @@ let classify (a : CW.t) (b : CW.t) id =
     | At_forge { head = h; _ }, At_forge { head = h'; _ } when h = h' -> Ok Not_rederived
     (* A person merged it by hand (its head in the base): (a) keeps what it
        pushed, said; (b) reads the volume, nothing over the base. *)
-    | At_forge { head; _ }, Nothing_to_push _ when Id.Map.find_opt id b.merged = Some head -> Ok Not_rederived
+    (* At whatever head it was merged: another's push over it first, then
+       the merge (seed 639489287, the review of 3ba6271's D1). *)
+    | At_forge _, Nothing_to_push _ when Id.Map.mem id b.merged -> Ok Not_rederived
     | _ when Id.Set.mem id a.held || Id.Set.mem id b.held -> Ok Held
     | _ -> Error (Printf.sprintf "%s: %s in (a), %s in (b)" (Id.to_string id) (name wa) (name wb))
 
@@ -367,6 +372,15 @@ let print_c1 () =
     n skipped (c1_total ()) (c1_get Equal) (c1_get No_evidence) (c1_get Forge_only) (c1_get Not_rederived) (c1_get Held) (c1_get Repushed) (c1_get Noop_push)
     (match first_noop with Some sd -> Printf.sprintf " (first at seed %d)" sd | None -> "")
 
+(* The classification's fixed cases. D1 of the review of 3ba6271 (seed
+   639489287): pushed, another's push over it, a person's merge and
+   delete: (a) at the forge, (b) nothing to push: not re-derived. *)
+let test_c1_fixed () =
+  match c1_case (([ (0, []) ], []), [ During_pass (1, 1, [ Turn_start 0 ]); Pass 1; Commit (0, 0); Complete 0; Turn_end 0; Pass 0; Forge_push 0; Merge_and_delete 0 ]) with
+  | Some (Ok classes) -> Alcotest.(check bool) "merged at another's head: not re-derived" true (List.mem Not_rederived classes)
+  | Some (Error e) -> Alcotest.failf "C1: %s" e
+  | None -> Alcotest.fail "not judged"
+
 let test_c1_c2 () =
   (match search ~count:(Option.value deep ~default:300) case (fun c -> match c1_case c with Some (Error _) -> true | _ -> false) with
   | Some (seed, c) ->
@@ -375,6 +389,9 @@ let test_c1_c2 () =
   | None -> ());
   let n, _, skipped, _, _ = Lazy.force c1_counts in
   let total = c1_total () and get = c1_get in
+  (* Not judged: an empty shape (never drawn), or the prefix broken or (a)
+     unsettled (never, by the properties test on the same cases): 0 in
+     practice; the ceiling guards a change that would make it otherwise. *)
   if skipped * 4 > n then Alcotest.failf "C1/C2: %d of %d runs not judged" skipped n;
   if get Noop_push * 20 > total then Alcotest.failf "heads at the forge pushed again over a twentieth (%d of %d)" (get Noop_push) total;
   if get Equal * 2 < total then Alcotest.failf "C1: under half the tasks equal (%d of %d)" (get Equal) total;
@@ -516,6 +533,7 @@ let () =
         [ Alcotest.test_case "S1, P1 over generated runs" `Quick test_properties;
           Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts;
           Alcotest.test_case "C1, C2: the switch at the end" `Quick test_c1_c2;
+          Alcotest.test_case "C1's classes, fixed cases" `Quick test_c1_fixed;
           Alcotest.test_case "S1, P1 over late answers (T1)" `Quick test_late_properties ] );
       ( "wrong variants fail",
         [ Alcotest.test_case "SH-4 dropped" `Quick (must_fail "SH-4 dropped" (module Sh4_dropped));
