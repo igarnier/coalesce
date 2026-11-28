@@ -28,6 +28,33 @@ val volumes : client:Coalesce_client.Client.t -> control:Control_plane.control -
 
 val status_to_string : status -> string
 
+(** {1 The switch's counts} (g028244k's model, §6 step 4; [coalesce agent
+    switch-check]): read-only, this principal's own. Counts 1 and 2 are the
+    conditions of the switch (3.0's deploy); 3 to 5 are previews of a later
+    move's condition, counted again then. Never "ready" from one run: the
+    switch concerns every agent principal's host. *)
+
+(** A task branch found in a running sandbox of another root than today's
+    rule gives it (count 3). *)
+type foreign = { task : Id.t; volume : string; rule_root : Id.t; another_owner : bool }
+
+type check = {
+  principal : Handle.t;
+  agents : Handle.t list;  (** the project's agent principals, this one included *)
+  sweep : string list;  (** 1: our kept volumes with no sandbox, made once to be read *)
+  unlabelled : line list;  (** 2: made before the label, or of no task of ours *)
+  foreign : foreign list;  (** 3, preview: running sandboxes only *)
+  unreadable : string list;  (** 3: kept volumes, not readable without their sandbox *)
+  no_pr : Id.t list;  (** 5, preview: our tasks with export work pushed, no pull request *)
+}
+
+val switch_check : client:Coalesce_client.Client.t -> control:Control_plane.control -> project:string -> (check, string) result
+
+(** Its report, line by line: the conditions, the previews (count 4 said
+    as not measured now: it needs the mirror's fetch, at 3.2), and whom to
+    run it as besides. *)
+val check_lines : check -> string list
+
 (** What a reset would lose, as the sandbox's git endpoint shows it. *)
 type at_risk = {
   dirty : bool option;  (** uncommitted changes, tracked or untracked; [None]: could not tell *)

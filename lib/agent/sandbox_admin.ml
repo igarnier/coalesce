@@ -68,6 +68,123 @@ let volumes ~client ~control ~project =
   in
   Ok (List.map line vs)
 
+(* ---------- The switch's counts (g028244k's model §6 step 4; 80f2dfbq) ---------- *)
+
+type foreign = { task : Id.t; volume : string; rule_root : Id.t; another_owner : bool }
+
+type check = {
+  principal : Handle.t;
+  agents : Handle.t list;
+  sweep : string list;
+  unlabelled : line list;
+  foreign : foreign list;
+  unreadable : string list;
+  no_pr : Id.t list;
+}
+
+let switch_check ~client ~control ~project =
+  let* lines = volumes ~client ~control ~project in
+  let* me, _ = who client in
+  let* views = views client project in
+  let* members = api "members" (C.members client project) in
+  let* principals = api "principals" (C.principals client) in
+  let agents =
+    List.filter_map
+      (fun (m : Member.t) ->
+        match List.find_opt (fun (p : Principal.t) -> Handle.equal p.handle m.handle) principals with
+        | Some { kind = Principal.Agent; disabled = false; _ } -> Some m.handle
+        | _ -> None)
+      members
+  in
+  let kept = List.filter_map (fun (l : line) -> match l.status with Ours _ when not l.volume.in_use -> Some l.volume.vkey | _ -> None) lines in
+  let unlabelled = List.filter (fun (l : line) -> match l.status with Made_before_label _ | Unknown -> true | Ours _ | Another_server _ -> false) lines in
+  (* Count 3, a preview: in each running sandbox of ours, the task branches
+     whose task's root by today's rule (its owner's index, today's pin) is
+     not this sandbox's. A kept volume cannot be read without making its
+     sandbox: listed as not readable, not guessed. *)
+  let index = Hashtbl.create 4 in
+  let root_by_rule (v : Task_view.t) =
+    let owner = v.task.owner in
+    let idx =
+      match Hashtbl.find_opt index owner with
+      | Some i -> i
+      | None ->
+          let i = Workstreams.index ~pin:Workstreams.Workspace_field ~me:owner views in
+          Hashtbl.add index owner i;
+          i
+    in
+    Workstreams.root_of idx v.task.id
+  in
+  let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
+  let foreign =
+    List.concat_map
+      (fun (r : record) ->
+        match task_of r with
+        | Some root when State.is_running r.state -> (
+            match git_status control r.id with
+            | Ok (Some g) ->
+                List.filter_map
+                  (fun (name, _) ->
+                    match String.split_on_char '/' name with
+                    | [ "coalesce"; t ] -> (
+                        match Option.bind (Result.to_option (Id.of_string t)) (fun id -> Id.Map.find_opt id views) with
+                        | Some v when not (Id.equal (root_by_rule v) root) ->
+                            let another_owner = match Id.Map.find_opt root views with Some rv -> not (Handle.equal rv.task.owner v.task.owner) | None -> true in
+                            Some { task = v.task.id; volume = Option.value r.key ~default:r.id; rule_root = root_by_rule v; another_owner }
+                        | _ -> None)
+                    | _ -> None)
+                  g.branches
+            | Ok None | Error _ -> [])
+        | _ -> [])
+      records
+  in
+  (* Count 5, a preview: our tasks with export work whose head is pushed
+     and that have no pull request. *)
+  let no_pr =
+    Id.Map.fold
+      (fun id (v : Task_view.t) acc ->
+        if
+          Handle.equal v.task.owner me
+          && Hosted.export_work v.effective_status
+          && (match Host_fields.Export.get v with Some (Head _) -> true | _ -> false)
+          && Host_fields.Pr.get v = None
+        then id :: acc
+        else acc)
+      views []
+    |> List.rev
+  in
+  Ok { principal = me; agents; sweep = kept; unlabelled; foreign; unreadable = kept; no_pr }
+
+let check_lines c =
+  let others = List.filter (fun h -> not (Handle.equal h c.principal)) c.agents in
+  let n l = string_of_int (List.length l) in
+  [ Printf.sprintf "The switch's counts for %s, this principal only (g028244k's model, step 4)." (Handle.to_string c.principal);
+    "";
+    "Conditions of the switch (3.0's deploy):";
+    Printf.sprintf "  1. sandboxes the switch would make once, to read their kept volumes: %s" (n c.sweep) ]
+  @ List.map (fun k -> "       " ^ k) c.sweep
+  @ [ Printf.sprintf "  2. sandboxes or volumes without this server's label: %s" (n c.unlabelled) ]
+  @ List.map (fun (l : line) -> "       " ^ l.volume.vkey ^ ": " ^ status_to_string l.status) c.unlabelled
+  @ [ "";
+      "Previews (each binds a later move, and is counted again then):";
+      Printf.sprintf "  3. task branches in a running sandbox of another root than today's rule gives (binds the session start's move, 3.5): %s"
+        (n c.foreign) ]
+  @ List.map
+      (fun f ->
+        Printf.sprintf "       %s in %s (its root by today's rule: %s)%s" (Id.to_string f.task) f.volume (Id.to_string f.rule_root)
+          (if f.another_owner then ", another owner's volume" else ""))
+      c.foreign
+  @ [ Printf.sprintf "     not readable without making their sandbox (read by the sweep after the switch): %s" (n c.unreadable);
+      "  4. forge branches a person removed or replaced after the push (binds the exporter's move, 3.2): not measured now; it needs the mirror's fetch, counted when 3.2 is planned";
+      Printf.sprintf "  5. tasks at the forge without their pull request (binds the pull requests' move, 3.3): %s" (n c.no_pr) ]
+  @ List.map (fun id -> "       " ^ Id.to_string id) c.no_pr
+  @ [ "";
+      (if c.unlabelled = [] then Printf.sprintf "This principal: no unlabelled sandbox; %s to make once." (n c.sweep)
+       else "This principal: unlabelled sandboxes to settle first (coalesce agent reset, or the control plane).");
+      (match others with
+      | [] -> "No other agent principal in the project."
+      | l -> "Not ready from this run alone: run it as each of " ^ String.concat ", " (List.map Handle.to_string l) ^ ".") ]
+
 type at_risk = {
   dirty : bool option;
   modified : int option;

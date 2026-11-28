@@ -1835,6 +1835,19 @@ let agent_cmds =
                      ])
                  l)
   in
+  let switch_check =
+    cmd "switch-check"
+      ~doc:
+        "Print the switch's counts for this agent principal (g028244k's model, step 4): the sandboxes the switch would \
+         make once and the unlabelled ones (its conditions), and previews of later moves' conditions. Read-only. Run \
+         it as each agent principal of the project."
+    @@ let+ c = common and+ cp = control_plane in
+       run @@ fun () ->
+       with_control c cp (fun ~project ~client ~control ->
+           match Coalesce_agent.Sandbox_admin.switch_check ~client ~control ~project with
+           | Error e -> die 1 "%s" e
+           | Ok chk -> List.iter (fun l -> line [ esc l ]) (Coalesce_agent.Sandbox_admin.check_lines chk))
+  in
   let reset =
     cmd "reset"
       ~doc:
@@ -1857,7 +1870,7 @@ let agent_cmds =
                  line [ lit "Lost (forced): "; esc (Coalesce_agent.Sandbox_admin.at_risk_to_string risk) ];
                List.iter (fun m -> line [ lit "Reset done, but "; esc m ]) unrecorded)
   in
-  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach; volumes; reset ]
+  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach; volumes; switch_check; reset ]
 
 (* ---------- serve, admin ---------- *)
 

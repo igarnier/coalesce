@@ -1913,6 +1913,17 @@ in sandboxes*), and then this command is not needed.
     neither collected nor reset; only the control plane's own `DELETE
     /v1/sandboxes/<id>` without `keepVolume` removes it). Read-only: no
     lease taken, nothing changed, the collector's memory included.
+  - `coalesce agent switch-check` prints the counts of the switch to the
+    host's typed value (g028244k's model, §6 step 4), for this principal.
+    Its conditions are the sandboxes the switch would make once to read
+    their kept volumes, and the sandboxes or volumes without this server's
+    label. Its previews, each the condition of a later move and counted
+    again then: task branches in a running sandbox of another root than
+    today's rule gives (kept volumes listed as not readable), and tasks at
+    the forge without their pull request; a third (forge branches a person
+    removed after the push) is said as not measured, needing the mirror.
+    Read-only, as `volumes`. Never "ready" from one run: it names the
+    project's other agent principals to run it as.
   - `coalesce agent reset TASK [--force]` deletes the sandbox of TASK's
     workstream (its root's) with its volumes (`destroy`, reason
     `Reset_by`), forgets the sessions recorded on its tasks
