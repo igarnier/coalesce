@@ -521,8 +521,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         Eio.Fiber.fork_daemon ~sw (fun () ->
             let rec loop () =
               let code = get_code () in
-              Option.iter (fun c -> ignore (Code.fetch c)) code;
-              Shadow.pass sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~busy:may_be_in_turn;
+              let fetch () = match code with Some c -> Code.fetch c | None -> Error "no mirror" in
+              (* Any earlier run's turn still awaited, whatever its root. *)
+              let earlier_turn () = Runner.stale_turn_in t.runner ~root_of:(fun _ -> Id.of_string_exn "00000000") (Id.of_string_exn "00000000") in
+              Shadow.pass sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
               Eio.Time.sleep clock profile_interval;
               loop ()
             in

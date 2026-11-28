@@ -103,11 +103,9 @@ let switch_check ~client ~control ~project ~forge =
   let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
   (* A visit's (a review's, an answer's: A6, no work, no mark, never
      swept): left out, by its key, and said. *)
-  let visit_key k = List.exists (fun r -> Option.value r.key ~default:"" = k && is_visit r) records
-                    || (let parts = String.split_on_char '/' k in List.mem "review" parts || List.mem "answer" parts) in
   let ours = List.filter (fun (l : line) -> match l.status with Ours _ -> true | _ -> false) lines in
-  let visits = List.filter_map (fun (l : line) -> if visit_key l.volume.vkey then Some l.volume.vkey else None) ours in
-  let ours = List.filter (fun (l : line) -> not (visit_key l.volume.vkey)) ours in
+  let visits = List.filter_map (fun (l : line) -> if is_visit_volume l.volume then Some l.volume.vkey else None) ours in
+  let ours = List.filter (fun (l : line) -> not (is_visit_volume l.volume)) ours in
   (* Count 1, by what the sweep does to read each (SH-2): a kept volume
      with no sandbox, made; a sandbox paused, resumed; one exited,
      recreated. *)

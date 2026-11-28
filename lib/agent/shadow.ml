@@ -7,7 +7,7 @@ module C = Coalesce_client.Client
 module N = Host_needs
 open Control_plane
 
-type t = { file : string option; mutable unknown : string list; log : string -> unit; said : (string, unit) Hashtbl.t }
+type t = { file : string option; mutable unknown : string list; mutable mark_first : bool; log : string -> unit; said : (string, unit) Hashtbl.t }
 
 let save t =
   match t.file with
@@ -25,9 +25,7 @@ let create ~file ~state_read ~log =
   in
   (* The running sandboxes are only known at the first pass: [state_read]
      false marks them there. *)
-  let t = { file; unknown; log; said = Hashtbl.create 16 } in
-  if not state_read then Hashtbl.replace t.said "<mark the running at the first pass>" ();
-  t
+  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16 }
 
 let unknown_turns t = t.unknown
 
@@ -41,21 +39,40 @@ let once t text =
 let ( let* ) = Result.bind
 let api what r = Result.map_error (fun e -> Format.asprintf "%s: %a" what C.pp_error e) r
 
-let pass_exn t ~client ~control ~project ~me ~code ~busy =
+(* Merged by a person, at the head today's fields say was pushed (a1:
+   today's [host.pr_outcome] and [host.export] are the truth): what SH-4's
+   [settled] reads as merged at that very head. *)
+let merged_of (v : Task_view.t) =
+  match Host_fields.Pr_outcome.get v with
+  | Some Merged -> Option.bind (Host_fields.Export.head v) (fun h -> Result.to_option (Hosted.head_of_string h))
+  | Some (Closed | Wrong_branch | Moved _ | Conflict _) | None -> None
+
+let pass_exn t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:(labels ~project ~me ()) in
   let* volumes = Control_plane.volumes control ~labels:(labels ~project ~me ()) in
   (* A9's second case: at the first pass after a start without the state
      file, every sandbox running is not compared until seen stopped. *)
-  if Hashtbl.mem t.said "<mark the running at the first pass>" then begin
-    Hashtbl.remove t.said "<mark the running at the first pass>";
+  if t.mark_first then begin
+    t.mark_first <- false;
     let running = List.filter_map (fun r -> if State.is_running r.state then r.key else None) records in
     t.unknown <- List.sort_uniq compare (running @ t.unknown);
     if running <> [] then t.log (Printf.sprintf "shadow: state file not read at start: %d sandboxes not compared until stopped once" (List.length running));
     save t
   end;
-  let stopped k = not (List.exists (fun r -> r.key = Some k && State.is_running r.state) records) in
+  (* Lifted only when its processes are known gone: exited (abscind's
+     stop, or died: agentd starts afresh after) or no sandbox. A pause
+     freezes the processes and a resume thaws them, the turn going on
+     (abscind's README, suspend): not lifted. *)
+  let stopped k =
+    match List.find_opt (fun r -> r.key = Some k) records with
+    | None -> true
+    | Some r -> (
+        match r.state with
+        | State.Exited | State.Gone -> true
+        | State.Running | State.Paused | State.Creating | State.Deleting | State.Unknown _ -> false)
+  in
   let before = t.unknown in
   t.unknown <- List.filter (fun k -> not (stopped k)) t.unknown;
   if t.unknown <> before then save t;
@@ -75,7 +92,9 @@ let pass_exn t ~client ~control ~project ~me ~code ~busy =
   in
   let mine (v : Task_view.t) = Handle.equal v.task.owner me in
   let record_of r = List.find_opt (fun (x : record) -> task_of x = Some r && not (is_visit x)) records in
-  let has_volume r = List.exists (fun (v : volume) -> match task_of (record_of_volume v) with Some x -> Id.equal x r | None -> false) volumes in
+  let has_volume r =
+    List.exists (fun (v : volume) -> (not (is_visit_volume v)) && match task_of (record_of_volume v) with Some x -> Id.equal x r | None -> false) volumes
+  in
   let roots =
     Id.Map.fold
       (fun id (v : Task_view.t) acc ->
@@ -89,37 +108,46 @@ let pass_exn t ~client ~control ~project ~me ~code ~busy =
       views []
     |> List.sort_uniq Id.compare
   in
-  let sandbox_obs r : N.Sandbox_obs.t =
+  (* By its state, with no wildcard: what is not known is [Not_known]
+     (SH-5 holds), never "seen absent". *)
+  let sandbox_obs r : N.Sandbox_obs.t N.seen =
     match record_of r with
     | Some x -> (
         let rec_ = { N.Sandbox_obs.problems = List.map (fun (p : problem) -> Problem_kind.to_string p.pkind) x.problems } in
         match x.state with
-        | State.Running -> Live rec_
-        | State.Paused -> Suspended rec_
-        | State.Exited -> Ended rec_
-        | State.Creating -> Live rec_
-        | State.Deleting | State.Gone | State.Unknown _ -> Absent { volume = has_volume r })
-    | None -> Absent { volume = has_volume r }
+        | State.Running -> N.Seen (Live rec_)
+        | State.Paused -> N.Seen (Suspended rec_)
+        | State.Exited -> N.Seen (Ended rec_)
+        | State.Gone -> N.Seen (Absent { volume = has_volume r })
+        | State.Creating -> N.Not_known "being made"
+        | State.Deleting -> N.Not_known "being deleted: whether its volume stays is not said"
+        | State.Unknown st -> N.Not_known ("a state not known: " ^ st))
+    | None -> N.Seen (Absent { volume = has_volume r })
   in
+  (* The mirror's fetch, once a pass and only if a forge branch is read;
+     failed, every member's forge branch is not known (1.6). *)
+  let fetched = lazy (fetch ()) in
   let forge id : N.member_forge =
-    match code with
-    | None -> { branch = N.Not_known "no mirror"; merged = None }
-    | Some c -> (
+    let merged = Option.bind (Id.Map.find_opt id views) merged_of in
+    match (code, Lazy.force fetched) with
+    | None, _ -> { branch = N.Not_known "no mirror"; merged }
+    | Some _, Error e -> { branch = N.Not_known ("the mirror's fetch: " ^ e); merged }
+    | Some c, Ok () -> (
         let b = Code.Task_branch.of_task id in
         match Code.has_branch c b with
-        | Ok false -> { branch = N.Seen None; merged = None }
-        | Error e -> { branch = N.Not_known e; merged = None }
+        | Ok false -> { branch = N.Seen None; merged }
+        | Error e -> { branch = N.Not_known e; merged }
         | Ok true -> (
             match Result.bind (Code.tip ~branch:b c) Hosted.head_of_string with
-            | Ok h -> { branch = N.Seen (Some h); merged = None }
-            | Error e -> { branch = N.Not_known e; merged = None }))
+            | Ok h -> { branch = N.Seen (Some h); merged }
+            | Error e -> { branch = N.Not_known e; merged }))
   in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
   let observe ~unswept ~status r =
     match Id.Map.find_opt r views with
     | None -> None
     | Some root ->
-        Some (N.slot_of ~unswept ~root ~by_rule:(by_rule r) ~views ~sandbox:(N.Seen (sandbox_obs r)) ~status ~forge ())
+        Some (N.slot_of ~unswept ~root ~by_rule:(by_rule r) ~views ~sandbox:(sandbox_obs r) ~status ~forge ())
   in
   let unswept = N.unswept (List.filter_map (observe ~unswept:Id.Set.empty ~status:N.Not_asked) roots) in
   (* (b), the pin from the occupants: computed and logged where it differs
@@ -151,7 +179,13 @@ let pass_exn t ~client ~control ~project ~me ~code ~busy =
               | Error e -> N.Not_known ("git status: " ^ e)
               | Ok None -> N.Not_known "no git repository"
               | Ok (Some g) -> (
-                  match Status_read.of_git ~code:c ~turn_running:(busy r) g with Ok st -> N.Seen st | Error e -> N.Not_known e))
+                  (* A slot no task's rule gives any more (in the scope by its
+                     volume): an earlier run's turn in it would be mapped to
+                     its task's root as it is now, not to this sandbox, so
+                     any earlier turn still awaited holds it. *)
+                  let unmapped = Id.Map.is_empty (by_rule r) in
+                  let turn_running = busy r || (unmapped && earlier_turn ()) in
+                  match Status_read.of_git ~code:c ~turn_running g with Ok st -> N.Seen st | Error e -> N.Not_known e))
         | _ -> N.Not_asked
       in
       match observe ~unswept ~status r with
@@ -181,8 +215,8 @@ let pass_exn t ~client ~control ~project ~me ~code ~busy =
     roots;
   Ok ()
 
-let pass t ~client ~control ~project ~me ~code ~busy =
-  match pass_exn t ~client ~control ~project ~me ~code ~busy with
+let pass t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  match pass_exn t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception e -> t.log ("shadow: pass failed: " ^ Printexc.to_string e)

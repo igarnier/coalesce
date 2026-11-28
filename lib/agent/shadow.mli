@@ -23,10 +23,18 @@ val create : file:string option -> state_read:bool -> log:(string -> unit) -> t
 (** The sandboxes not compared for now, their turns not known (by key). *)
 val unknown_turns : t -> string list
 
+(** Merged by a person at the head today's fields say was pushed
+    ([host.pr_outcome] merged, [host.export]'s head): what SH-4 reads as
+    merged at that very head. *)
+val merged_of : Coalesce_api.V1.Task_view.t -> Hosted.head option
+
 (** One pass. [busy root]: a turn this run, or an earlier one, still
-    awaits in [root]'s sandbox (the host's [may_be_in_turn]). [code]: the
-    mirror, fetched by the caller this pass ([None]: none, nothing
-    compared). Never raises; what fails is logged. *)
+    awaits in [root]'s sandbox (the host's [may_be_in_turn]).
+    [earlier_turn ()]: any earlier run's turn still awaited, for a slot no
+    task's rule gives any more. [code]: the mirror ([None]: none, nothing
+    compared); [fetch] fetches it, called at most once a pass and only if
+    a forge branch is read; failed, every forge branch is not known.
+    Never raises; what fails is logged. *)
 val pass :
   t ->
   client:Coalesce_client.Client.t ->
@@ -34,5 +42,7 @@ val pass :
   project:string ->
   me:Handle.t ->
   code:Code.t option ->
+  fetch:(unit -> (unit, string) result) ->
   busy:(Id.t -> bool) ->
+  earlier_turn:(unit -> bool) ->
   unit

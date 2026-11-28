@@ -4065,7 +4065,9 @@ let test_shadow_pass () =
   let lines = ref [] in
   let log l = lines := l :: !lines in
   let shadow ?(state_read = true) () = Sh.create ~file:(Some (Filename.concat tmp "unknown")) ~state_read ~log in
-  let run t ~busy = Sh.pass t ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~busy:(fun _ -> busy) in
+  let run ?(fetch = fun () -> Ok ()) t ~busy =
+    Sh.pass t ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch ~busy:(fun _ -> busy) ~earlier_turn:(fun () -> false)
+  in
   let mark () = (ok (C.task bob_c "demo" r)).task.hosted.slot in
   (* A turn running: nothing written. *)
   let t1 = shadow () in
@@ -4102,12 +4104,29 @@ let test_shadow_pass () =
     fake.sandboxes <-
       List.map (fun (k, (sb, f)) -> if k = key t then (k, (sb, List.map (function "state", _ -> ("state", `String st) | x -> x) f)) else (k, (sb, f))) fake.sandboxes
   in
+  (* A pause freezes the processes (the turn goes on after a resume): not
+     lifted. An exit (a stop, or died) ends them: lifted. *)
   set_state u "paused";
   run t2' ~busy:false;
-  Alcotest.(check bool) "seen stopped: known again" false (List.mem (key u) (Sh.unknown_turns t2'));
+  Alcotest.(check bool) "paused: still not known" true (List.mem (key u) (Sh.unknown_turns t2'));
+  set_state u "exited";
+  run t2' ~busy:false;
+  Alcotest.(check bool) "exited: known again" false (List.mem (key u) (Sh.unknown_turns t2'));
   set_state u "running";
   run t2' ~busy:false;
   Alcotest.(check bool) "then compared" true (mark_u () <> None);
+  (* The mirror's fetch failed: a done member's forge branch not known,
+     nothing judged, no Compared (its occupants still recorded). *)
+  let dn = create admin ~owner:bob "dn" in
+  pass ();
+  let wsd = Filename.concat workspaces (id_of (key dn)) in
+  sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string dn) (q wsd) (q wsd));
+  ignore (ok (C.claim bob_c "demo" dn ~steal:false));
+  ignore (ok (C.complete bob_c "demo" dn ~force:false ()));
+  run ~fetch:(fun () -> Error "the network down") t2' ~busy:false;
+  (match (ok (C.task bob_c "demo" dn)).task.hosted.slot with
+  | Some { occupants = Some _; compared = None; _ } -> ()
+  | _ -> Alcotest.fail "a failed fetch: occupants and no Compared expected");
   (* An Occupants refused for its right: carol's root R, a sandbox of ours
      keyed by it (a pin by today's field), no right on R's mark. *)
   let carol = Handle.of_string_exn "carol" in
@@ -4123,6 +4142,22 @@ let test_shadow_pass () =
   run t2' ~busy:false;
   Alcotest.(check bool) "refused: a log line" true (List.exists (fun l -> contains l "refused") !lines);
   Alcotest.(check bool) "R's mark untouched" true ((ok (C.task bob_c "demo" big_r)).task.hosted.slot = None)
+
+(* Merged by a person, as today's fields say it (80f2dfbq's review of
+   1bec2e9, R4): at the head pushed. *)
+let test_shadow_merged () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let a = create admin ~owner:bob "a" in
+  let host = C.As_host.of_client bob_c in
+  let h = String.make 40 'a' in
+  let set f = ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = f })) in
+  let merged () = Coalesce_agent.Shadow.merged_of (task admin a) in
+  set [ ("host.export", h) ];
+  Alcotest.(check bool) "pushed, not merged" true (merged () = None);
+  set [ ("host.pr_outcome", "merged") ];
+  Alcotest.(check (option string)) "merged at the head pushed" (Some h) (Option.map Hosted.head_to_string (merged ()));
+  set [ ("host.pr_outcome", "closed") ];
+  Alcotest.(check bool) "closed: not merged" true (merged () = None)
 
 let test_earlier_work () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -8372,6 +8407,7 @@ let () =
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
+          Alcotest.test_case "the shadow: merged, as today's fields say" `Quick test_shadow_merged;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
           Alcotest.test_case "tell and wait: once a round, not once a reviewer" `Quick test_host_push_awaited_once;
           Alcotest.test_case "no sandboxes: no verdict, said once a round" `Quick test_local_review_note;

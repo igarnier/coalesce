@@ -236,6 +236,7 @@ let is_answer (r : record) = List.mem_assoc label_answer r.labels
     removed with its volumes once done, never a workstream's. *)
 let is_visit r = is_review r || is_answer r
 
+
 (* ---------- Whose sandboxes (bcne8w4x) ---------- *)
 
 (* A sandbox (or its volumes) is this server's when it carries its id
@@ -436,6 +437,16 @@ type volume = { vid : string; vkey : string; vlabels : (string * string) list; i
 (* A kept volume as the record of its (gone) sandbox, to classify it. *)
 let record_of_volume (v : volume) =
   { id = v.vid; key = Some v.vkey; state = Gone; detail = ""; exit_status = None; egress = Unknown ""; labels = v.vlabels; problems = []; suspended = None }
+
+(* A visit's volume: by its labels, or by its key's shape
+   (<project>/<task>/review/<who>, …/answer/<who>) for one labelled before
+   the visits' labels. *)
+let is_visit_volume (v : volume) =
+  is_visit (record_of_volume v)
+  ||
+  match List.rev (String.split_on_char '/' v.vkey) with
+  | _ :: ("review" | "answer") :: _ -> true
+  | _ -> false
 
 (** The volumes carrying all of [labels] (abscind's GET /v1/volumes, for
     garbage collection). Read only. *)

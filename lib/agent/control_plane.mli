@@ -226,6 +226,10 @@ val volumes : control -> labels:(string * string) list -> (volume list, string) 
     classified ({!Owned.classify}) like one. *)
 val record_of_volume : volume -> record
 
+(** A visit's volume, by its labels or its key's shape: the one test for
+    the switch's counts and the shadow (A6: no work, never swept). *)
+val is_visit_volume : volume -> bool
+
 (** The control plane's egress policy (GET /v1/info); [None] if it does
     not say. *)
 val egress : control -> (string option, string) result
