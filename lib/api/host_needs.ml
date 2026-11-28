@@ -512,12 +512,16 @@ module Testing = struct
     }
 end
 
-let releasable ~me:_ (s : slot_observed) (c : comparison) =
+let releasable ?(due = fun _ -> true) ~me:_ (s : slot_observed) (c : comparison) =
+  let exports = List.filter due c.exports in
+  let dropped = List.length exports < List.length c.exports in
   match s.status with
   | Seen { turn_running = false; _ } -> (
       (* A mark the comparison makes clean has its updates written
-         first (the caller's order, S1): released with them. *)
+         first (the caller's order, S1): released with them. Kept dirty
+         only by another owner's member, or by exports the caller will
+         not make: released too. *)
       (not (dirty s))
-      || c.exports = []
-         && match c.mark with `Compared _ -> true | `Stays_dirty -> c.updates = [] && c.unsettled <> [])
+      || exports = []
+         && match c.mark with `Compared _ -> true | `Stays_dirty -> c.updates = [] && (c.unsettled <> [] || dropped))
   | Seen { turn_running = true; _ } | Not_known _ | Not_asked -> false

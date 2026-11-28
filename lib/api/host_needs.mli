@@ -285,10 +285,12 @@ val collectable : slot_observed -> bool
     status was not read. Yes when the slot was read clean; or when the
     comparison marks it clean with nothing to export (its updates written
     first, as every caller does); or when nothing of [me]'s is left to write, export or
-    mark and only another owner's unsettled member keeps it dirty. Else
-    no: something of [me]'s is due, or an input is not known. Pure: the
+    mark and only another owner's unsettled member keeps it dirty. [due]
+    (default: every one): the exports the caller will make; one it will
+    not holds nothing, and a slot kept dirty only by those is released.
+    Else no: something of [me]'s is due, or an input is not known. Pure: the
     caller adds what only it knows (its writes taken). *)
-val releasable : me:Handle.t -> slot_observed -> comparison -> bool
+val releasable : ?due:(Id.t -> bool) -> me:Handle.t -> slot_observed -> comparison -> bool
 
 (** {1 For tests only} *)
 

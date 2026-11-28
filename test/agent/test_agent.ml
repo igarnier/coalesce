@@ -4287,6 +4287,9 @@ let test_shadow_pass () =
   let t2 = shadow ~state_read:false () in
   run t2 ~busy:false;
   Alcotest.(check bool) "turns not known: u not compared" true (mark_u () = None && List.mem (key u) (Sh.unknown_turns t2));
+  (* R1 of the review of fb209d8: not held either, so that today's rule
+     may stop it, which is what makes its turns known. *)
+  Alcotest.(check bool) "  and not held" false (Sh.keep t2 ~root:u ~turn:None);
   Alcotest.(check bool) "  another principal's sandbox not in the list" false (List.mem (key other) (Sh.unknown_turns t2));
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key other) fake.sandboxes;
   let t2' = shadow () in
@@ -4406,7 +4409,34 @@ let test_shadow_pass () =
   (* Its sandbox gone, its volume kept: not swept. *)
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key rb) fake.sandboxes;
   bob_pass ();
-  Alcotest.(check bool) "  not swept" true (Sh.sweep sh7 <> Some rb)
+  Alcotest.(check bool) "  not swept" true (Sh.sweep sh7 <> Some rb);
+  (* R2 of the review of fb209d8: an export the typed rules ask for and
+     today's code will not make (host.export a head, the forge's branch
+     deleted by a person: K-5) holds nothing. *)
+  let x = create admin ~owner:bob "x" in
+  pass ();
+  ignore (ok (C.claim bob_c "demo" x ~steal:false));
+  ignore (ok (C.complete bob_c "demo" x ~force:false ()));
+  ignore (ok (C.As_host.edit_task hostc "demo" x { Op.empty_patch with set_fields = [ (Task.Host.export, String.make 40 'd') ] }));
+  let wsx = Filename.concat workspaces (id_of (key x)) in
+  sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string x) (q wsx) (q wsx));
+  let x_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" x)).task.hosted.slot in
+  bob_pass ();
+  Alcotest.(check bool) "an export today's code won't make: dirty" true (match (ok (C.task bob_c "demo" x)).task.hosted.slot with Some s -> Hosted.dirty s | None -> false);
+  Alcotest.(check bool) "  not held" false (Sh.keep sh7 ~root:x ~turn:(x_turn ()));
+  Alcotest.(check bool) "  said" true (List.exists (fun l -> contains l "today's code does not") !lines);
+  (* R3: the sweep goes on past a root it cannot get read (here: no
+     reconciler makes the sandbox). Two kept volumes, no sandbox, no mark. *)
+  let y1 = create admin ~owner:bob "y1" and y2 = create admin ~owner:bob "y2" in
+  pass ();
+  fake.sandboxes <- List.filter (fun (k, _) -> k <> key y1 && k <> key y2) fake.sandboxes;
+  let sh8 = Sh.create ~file:None ~state_read:true ~log in
+  let p8 () = Sh.pass sh8 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  p8 ();
+  let first = Sh.sweep sh8 in
+  Alcotest.(check bool) "one swept" true (first = Some y1 || first = Some y2 || first <> None);
+  for _ = 1 to 6 do p8 () done;
+  Alcotest.(check bool) "  never read: the sweep moved on" true (Sh.sweep sh8 <> first && Sh.sweep sh8 <> None)
 
 (* Merged by a person, as today's fields say it (80f2dfbq's review of
    1bec2e9, R4): at the head pushed. *)

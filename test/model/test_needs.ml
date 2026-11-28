@@ -315,6 +315,8 @@ let test_releasable () =
   Alcotest.(check bool) "marked clean by this comparison: released" true (rel ~members:[ member ~work:at "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
   Alcotest.(check bool) "  with an update written first (K-4): released" true (rel ~members:[ member "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
   Alcotest.(check bool) "an export of its own due (K-5): held" false (rel ~members:[ member ~work:at "m" ] (status [ ("m", tip ~head:(hd 'b') 2) ]));
+  (let so = slot ~root:(root 3 2) ~members:[ member ~work:at "m" ] ~forges:[ at_a "m" ] ~status:(status [ ("m", tip ~head:(hd 'b') 2) ]) () in
+   Alcotest.(check bool) "  an export the caller won't make: released" true (N.releasable ~due:(fun _ -> false) ~me so (N.comparison ~me so)));
   Alcotest.(check bool) "only another's member unsettled: released" true
     (rel ~members:[ member ~owner:other ~work:at "m" ] (status [ ("m", tip ~head:(hd 'b') 2) ]));
   Alcotest.(check bool) "another's unsettled, and an export of its own: held" false

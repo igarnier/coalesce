@@ -7,20 +7,24 @@ module C = Coalesce_client.Client
 module N = Host_needs
 open Control_plane
 
+(* A root's last verdict: at the mark's turn then; whether its sandbox may
+   go (SH-1); whether only another owner's member keeps it dirty. *)
+type last = { at : int; releasable : bool; others_unsettled : bool }
+
 type t = {
   file : string option;
   mutable unknown : string list;
   mutable mark_first : bool;
   log : string -> unit;
   said : (string, unit) Hashtbl.t;
-  released : (Id.t, int) Hashtbl.t;
-      (** the roots whose last comparison found them releasable, at that
-          mark's turn (7a, SH-1); absent: not releasable (no comparison of
-          this run yet, among others) *)
+  last : (Id.t, last) Hashtbl.t;
+      (** each root's last verdict of this run (7a): read by the hold, the
+          sweep and the log alike; absent: none yet (held) *)
+  unreadable : (Id.t, int) Hashtbl.t;  (** a running sandbox's status not read, passes in a row *)
   mutable sweep : Id.t option;  (** the slot the sweep wants made (SH-2), one at a time *)
-  unsettled : (Id.t, unit) Hashtbl.t;
-      (** the roots whose last comparison found another owner's member
-          unsettled there: not swept (its read would change nothing) *)
+  mutable sweep_tries : int;  (** passes the sweep has wanted it, not read *)
+  skipped : (Id.t, int) Hashtbl.t;  (** swept without a read, given up for now: the pass it was *)
+  mutable passes : int;
   wake : unit Eio.Stream.t;  (** a pass asked for (a turn's end, an export's outcome) *)
 }
 
@@ -40,11 +44,13 @@ let create ~file ~state_read ~log =
   in
   (* The running sandboxes are only known at the first pass: [state_read]
      false marks them there. *)
-  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; released = Hashtbl.create 8; sweep = None; unsettled = Hashtbl.create 4; wake = Eio.Stream.create 1 }
+  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; last = Hashtbl.create 8; unreadable = Hashtbl.create 4; sweep = None; sweep_tries = 0; skipped = Hashtbl.create 4; passes = 0; wake = Eio.Stream.create 1 }
 
 (* SH-1's hold (7a): kept unless the last comparison found it releasable
    at the mark's turn now; a turn since makes it not releasable at once. *)
-let keep t ~root ~turn = match (Hashtbl.find_opt t.released root, turn) with Some n, Some m -> n <> m | _ -> true
+let keep t ~root ~turn =
+  (* No mark: read as turn 0, the turn a verdict on it is kept at. *)
+  match Hashtbl.find_opt t.last root with Some { at; releasable = true; _ } -> at <> Option.value turn ~default:0 | _ -> true
 let sweep t = t.sweep
 let poke t = ignore (Eio.Stream.take_nonblocking t.wake); Eio.Stream.add t.wake ()
 
@@ -226,7 +232,9 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
         | State.Exited | State.Gone -> true
         | State.Running | State.Paused | State.Creating | State.Deleting | State.Unknown _ -> false)
   in
-  let released_before = Hashtbl.fold (fun r n acc -> (r, n) :: acc) t.released [] |> List.sort compare in
+  t.passes <- t.passes + 1;
+  let snapshot () = Hashtbl.fold (fun r (l : last) acc -> (r, l.at, l.releasable) :: acc) t.last [] |> List.sort compare in
+  let released_before = snapshot () in
   let sweep_before = t.sweep in
   let before = t.unknown in
   t.unknown <- List.filter (fun k -> not (stopped k)) t.unknown;
@@ -287,10 +295,31 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
               if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
           | _ -> ());
           let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
-          let release ok = if ok then Hashtbl.replace t.released r mark_turn else Hashtbl.remove t.released r in
+          let release ?(others = false) ok = Hashtbl.replace t.last r { at = mark_turn; releasable = ok; others_unsettled = others } in
+          let unknown_turns = match key with Some k -> List.mem k t.unknown | None -> false in
+          (match status with
+          | N.Seen _ -> Hashtbl.remove t.unreadable r
+          | _ -> ());
           (match status with
           | N.Seen { turn_running = false; _ } when not (N.dirty so) -> release true
           | N.Seen { turn_running = false; _ } -> ()
+          (* Not held while its turns are not known (the review of
+             fb209d8, R1): today's rule stops it when it would, and that
+             stop is what makes them known again. *)
+          | N.Not_known _ when unknown_turns ->
+              once t (Printf.sprintf "%s: its turns not known: not held (today's rule stops it, which makes them known)" (Id.to_string r));
+              release true
+          (* A status not read three passes in a row: not held, so that
+             today's handling (its problems, a recreate) is not stood in
+             the way of. *)
+          | N.Not_known why when record_of r <> None ->
+              let n = 1 + Option.value (Hashtbl.find_opt t.unreadable r) ~default:0 in
+              Hashtbl.replace t.unreadable r n;
+              if n >= 3 then begin
+                once t (Printf.sprintf "%s: its status not read %d passes (%s): not held" (Id.to_string r) n why);
+                release true
+              end
+              else release false
           | _ -> release false);
           if N.dirty so && (match status with N.Seen _ -> true | _ -> false) then begin
             let c = N.comparison ~me so in
@@ -308,20 +337,28 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
                left. An export today's exporter gave up on (host.export
                failed, not pending: final until a person acts) is no export
                due: a disagreement, logged. *)
-            let given_up id =
+            (* An export is due for the hold only when today's code will
+               make it (a1: today's code decides every export; the review
+               of fb209d8, R2): done with no host.export, a push to start
+               over from the sandbox, or a round in review not pushed. Any
+               other the typed rules ask for (a person's deleted or
+               replaced forge branch after the switch, a give-up) is a
+               disagreement, logged once, and holds nothing. *)
+            let today_exports id =
               match Id.Map.find_opt id views with
-              | Some v -> Host_fields.Export.get v = Some Host_fields.Export.Failed && not (Task.String_map.mem Task.Host.export_pending v.task.fields)
+              | Some v ->
+                  (v.effective_status = Eff.Done && Host_fields.Export.get v = None)
+                  || Workstreams.export_from_sandbox v
+                  || (Task.status v.task = Task.In_review && not (Host_fields.Export_round.current v))
               | None -> false
             in
-            let due = List.filter (fun id -> not (given_up id)) c.exports in
-            if fresh then (if c.unsettled <> [] then Hashtbl.replace t.unsettled r () else Hashtbl.remove t.unsettled r);
             List.iter
-              (fun id -> if given_up id then once t (Printf.sprintf "%s: the typed rules would export it; today's exporter gave it up (failed)" (Id.to_string id)))
+              (fun id -> if not (today_exports id) then once t (Printf.sprintf "%s: the typed rules would export it; today's code does not (no hold for it)" (Id.to_string id)))
               c.exports;
-            (* Host_needs' rule, on the exports due (the given-up ones
-               dropped), and only with this comparison's writes taken. *)
-            release
-              (N.releasable ~me so { c with exports = due }
+            (* Host_needs' rule, on the exports due, and only with this
+               comparison's writes taken. *)
+            release ~others:(fresh && c.unsettled <> [])
+              (N.releasable ~due:today_exports ~me so c
               && fresh
               && match c.mark with `Compared _ -> clean | `Stays_dirty -> true);
             if c.exports <> [] then once t (Printf.sprintf "%s: the typed rules would export %s" (Id.to_string r) (String.concat "," (List.map Id.to_string c.exports)))
@@ -360,19 +397,34 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
        | None -> false)
     && (match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with None -> true | Some s -> Hosted.dirty s)
     && (not (others_unsettled r))
-    && not (Hashtbl.mem t.unsettled r)
+    && (match Hashtbl.find_opt t.last r with Some l -> not l.others_unsettled | None -> true)
   in
-  let being_swept r = List.mem r roots && record_of r <> None && not (Hashtbl.mem t.released r) in
+  let read r = match Hashtbl.find_opt t.last r with Some l -> l.releasable | None -> false in
+  let being_swept r = List.mem r roots && record_of r <> None && not (read r) in
+  (* A root swept and never read (its sandbox refused, its budget spent,
+     a broken volume; the review of fb209d8, R3): given up after five
+     passes, said once, and come back to twenty passes later, so that the
+     sweep goes on past it. *)
+  Hashtbl.filter_map_inplace (fun _ at -> if t.passes - at < 20 then Some at else None) t.skipped;
+  let fresh_candidate r = candidate r && not (Hashtbl.mem t.skipped r) in
   let next =
     match t.sweep with
-    | Some r when being_swept r || candidate r -> Some r
-    | _ -> List.find_opt candidate roots
+    | Some r when (being_swept r || candidate r) && t.sweep_tries < 5 -> Some r
+    | Some r when being_swept r || candidate r ->
+        once t (Printf.sprintf "%s: swept for %d passes, not read: the sweep goes on past it, back to it later" (Id.to_string r) t.sweep_tries);
+        Hashtbl.replace t.skipped r t.passes;
+        List.find_opt fresh_candidate roots
+    | _ -> List.find_opt fresh_candidate roots
   in
-  if next <> t.sweep then Option.iter (fun r -> t.log (Printf.sprintf "shadow: sweeping %s's volume (made to be read)" (Id.to_string r))) next;
+  if next <> t.sweep then begin
+    t.sweep_tries <- 0;
+    Option.iter (fun r -> t.log (Printf.sprintf "shadow: sweeping %s's volume (made to be read)" (Id.to_string r))) next
+  end
+  else if next <> None && not (Option.fold ~none:false ~some:read next) then t.sweep_tries <- t.sweep_tries + 1;
   t.sweep <- next;
   (* The reconciler asked for a pass when what it reads of this changed:
      the host's own writes raise no event it would wake on. *)
-  let released_after = Hashtbl.fold (fun r n acc -> (r, n) :: acc) t.released [] |> List.sort compare in
+  let released_after = snapshot () in
   if released_after <> released_before || t.sweep <> sweep_before then changed ();
   Ok ()
 
