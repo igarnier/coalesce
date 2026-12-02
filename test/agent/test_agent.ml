@@ -1205,6 +1205,7 @@ type fake = {
       (** key -> spec sent, record fields *)
   mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
   mutable on_put : string -> unit;  (** called with a PUT's key before it is answered (7b2's order) *)
+  mutable refuse_put : string list;  (** keys whose next create is refused (once per occurrence), nothing made *)
   mutable starting : string list;  (** keys whose sandbox stays "creating" *)
   mutable kept : (string * Yojson.Safe.t) list;
       (** the volumes, by key, with their labels: as abscind, labelled when
@@ -1245,7 +1246,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1481,6 +1482,10 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                             else None)
                           fake.sandboxes) );
                  ]))
+      | `PUT, [ "v1"; "sandboxes"; key ] when List.mem key fake.refuse_put ->
+          fake.calls <- ("PUT refused " ^ key) :: fake.calls;
+          fake.refuse_put <- (let rec drop = function [] -> [] | k :: r when k = key -> r | k :: r -> k :: drop r in drop fake.refuse_put);
+          respond 500 (Some (`Assoc [ ("error", `String "create refused by the test") ]))
       | `PUT, [ "v1"; "sandboxes"; key ] -> (
           let spec = Yojson.Safe.from_string (Eio.Buf_read.(parse_exn take_all) body ~max_size:1_000_000) in
           fake.calls <- ("PUT " ^ key) :: fake.calls;
@@ -1722,9 +1727,13 @@ let test_volumes () =
 
 
 (* 7b2 (80f2dfbq, model.md's A11): with [marks], a work sandbox that makes
-   a new volume writes its root's Turn first; on an existing volume (a
-   pass after, a leftover with no mark) none; on a collecting mark, nothing
-   is made. Through Shadow's read, the host's scope then has no markless
+   a new volume on a root with no mark writes its first mark first, clean
+   at 1 (Host_needs.first_mark; coalesce-e8's finding on dd29b9c); its
+   create refused, the mark stays clean and the next pass makes it with no
+   second write; a root dirty with no volume (a real loss) gets no write
+   and its create goes ahead; on an existing volume (a pass after, a
+   leftover with no mark) none; on a collecting mark, nothing is made.
+   Through Shadow's read, the host's scope then has no markless
    slot, a visit's volume not counted; without marks (before 7b2), the
    fresh volume reads as markless, seen. *)
 let test_create_marks_first () =
@@ -1748,6 +1757,7 @@ let test_create_marks_first () =
   Alcotest.(check bool) "a's sandbox made" true (put a);
   Alcotest.(check (option bool)) "  its root marked before the create" (Some true) !marked_at_put;
   Alcotest.(check (option int)) "  at turn 1" (Some 1) (turn a);
+  Alcotest.(check bool) "  clean (no turn has run)" false (match slot a with Some s -> Hosted.dirty s | None -> true);
   pass ();
   Alcotest.(check (option int)) "a pass after, its volume there: no Turn" (Some 1) (turn a);
   (* A visit's volume beside it: never marked (A6), never counted. *)
@@ -1772,6 +1782,27 @@ let test_create_marks_first () =
   pass ();
   Alcotest.(check bool) "collecting: nothing made" false (put b);
   Alcotest.(check bool) "  still collecting" true (match slot b with Some s -> Hosted.collecting s | None -> false);
+  (* The create refused after the first mark: clean at 1, no volume, so
+     nothing to say lost; the next pass makes it, writing nothing again. *)
+  let e = create admin ~owner:bob "e" in
+  fake.refuse_put <- [ key e ];
+  pass ();
+  Alcotest.(check (pair bool bool)) "refused: not made" (true, false) (List.mem ("PUT refused " ^ key e) fake.calls, put e);
+  Alcotest.(check bool) "  the mark clean at 1" true (match slot e with Some s -> s.turn = 1 && not (Hosted.dirty s) | None -> false);
+  (* (Nothing said lost: the world's fixtures check it, by its truth.) *)
+  Alcotest.(check bool) "  marked: not markless" true
+    (match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:None ~fetch:(fun () -> Ok ()) with
+    | Ok m -> not (Id.Set.mem e m.maybe)
+    | Error err -> Alcotest.fail err);
+  pass ();
+  Alcotest.(check (pair bool (option int))) "  the next pass: made, still at 1" (true, Some 1) (put e, turn e);
+  (* A root dirty with no volume (a real loss): no write; the create goes
+     ahead, the new volume read dirty and compared at the next pass. *)
+  let f = create admin ~owner:bob "f" in
+  ignore (ok (C.As_host.update_hosted host "demo" f [ Turn { expected = None } ]));
+  pass ();
+  Alcotest.(check (pair bool (option int))) "a real loss: made, the mark as it was" (true, Some 1) (put f, turn f);
+  Alcotest.(check bool) "  still dirty" true (match slot f with Some s -> Hosted.dirty s | None -> false);
   (* Without marks (as before 7b2): the fresh volume has no mark, and
      Shadow reads it as markless, seen: A11 broken by the host itself. *)
   let d = create admin ~owner:bob "d" in

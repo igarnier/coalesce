@@ -339,6 +339,9 @@ module World (U : Under_test) = struct
        review of 5b3961c, R1). *)
     (match s with
     | Lost _ when Id.Map.mem task w.volumes -> raise (Broken (Printf.sprintf "Lost said of %s while its volume exists" (Id.to_string task)))
+    (* Nor of a slot that never had one (a Turn written, its sandbox's
+       create then failing: 7b2a, coalesce-e8's finding on dd29b9c). *)
+    | Lost _ when not (Id.Set.mem task w.ever_volume) -> raise (Broken (Printf.sprintf "Lost said of %s, whose volume was never made" (Id.to_string task)))
     | _ -> ());
 
     ignore
@@ -877,22 +880,33 @@ module World (U : Under_test) = struct
         in
         let r = slot w ri in
         if go && not (Id.Set.mem r w.turn) then begin
-          (* The host starts a session: the write-ahead mark first (stale
-             while the volume is being collected: no turn, nothing made on
-             a volume about to go, model 2.3); then the sandbox, made if
-             absent, on its kept volume. *)
-          let expected = Option.map (fun (s : Hosted.slot) -> s.turn) (State.get w.state r).hosted.slot in
-          if write_ok w p r [ Turn { expected } ] then begin
-            if Id.Map.find_opt r w.sandbox <> Some Live then begin
-              if not (Id.Map.mem r w.volumes) then begin
-                w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
-                w.vol_made_by <- Id.Map.add r p w.vol_made_by;
-                w.ever_volume <- Id.Set.add r w.ever_volume
-              end;
-              w.sandbox <- Id.Map.add r Live w.sandbox;
-              w.made_by <- Id.Map.add r p w.made_by
-            end;
-            w.turn <- Id.Set.add r w.turn
+          (* The reconciler makes the sandbox, if not running, on its
+             kept volume or a new one: not while its volume is being
+             collected or reset (model 2.3). A new volume on a root with
+             no mark gets its first mark first, clean (Host_needs.
+             first_mark: 7b2a); the create, a call to the control plane,
+             may then fail or not be known. *)
+          let made =
+            Id.Map.find_opt r w.sandbox = Some Live
+            ||
+            let slot = (State.get w.state r).hosted.slot in
+            let settling = match slot with Some s -> Hosted.collecting s || Hosted.resetting s | None -> false in
+            let marked = Id.Map.mem r w.volumes || slot <> None || write_ok w p r N.first_mark in
+            (not settling) && marked
+            && call w p Create (fun () ->
+                   if not (Id.Map.mem r w.volumes) then begin
+                     w.volumes <- Id.Map.add r { branches = Id.Map.empty; ghost = Id.Map.empty } w.volumes;
+                     w.vol_made_by <- Id.Map.add r p w.vol_made_by;
+                     w.ever_volume <- Id.Set.add r w.ever_volume
+                   end;
+                   w.sandbox <- Id.Map.add r Live w.sandbox;
+                   w.made_by <- Id.Map.add r p w.made_by)
+          in
+          (* Then the runner's prompt: its write-ahead Turn first (stale
+             while the volume is being collected or reset: no turn). *)
+          if made then begin
+            let expected = Option.map (fun (s : Hosted.slot) -> s.turn) (State.get w.state r).hosted.slot in
+            if write_ok w p r [ Turn { expected } ] then w.turn <- Id.Set.add r w.turn
           end
         end
     | Commit (ri, ti) -> (

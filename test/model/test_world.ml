@@ -542,6 +542,60 @@ let test_markless_maybe () =
   no_break "the listing back, passes" w [ Pass 0 ];
   settles "P1" w ~rounds:4
 
+(* 7b2a (coalesce-e8's finding on dd29b9c): a new volume's first mark is
+   written clean (Host_needs.first_mark) before its create. The create
+   refused: no turn, the mark clean at 1, no volume, nothing said lost;
+   the next start makes it without writing the first mark again, its
+   prompt's Turn at 2. *)
+let test_first_mark_create_refused () =
+  let w = one () in
+  no_break "the create refused" w [ Fail_next (0, Create, Refused); Turn_start 0 ];
+  let r = root_id w 0 in
+  Alcotest.(check bool) "no volume, no turn" true ((not (Id.Map.mem r w.W.volumes)) && Id.Set.is_empty w.W.turn);
+  Alcotest.(check bool) "the mark clean at 1" true (match W.mark w 0 with Some s -> s.turn = 1 && not (Hosted.dirty s) | None -> false);
+  no_break "passes: no loss said of a volume never made" w [ Pass 0; Pass 0 ];
+  no_break "the next start" w [ Turn_start 0 ];
+  Alcotest.(check (pair bool (option int))) "made, its prompt's Turn at 2" (true, Some 2)
+    (Id.Map.mem r w.W.volumes, Option.map (fun (s : Hosted.slot) -> s.turn) (W.mark w 0));
+  no_break "done" w [ Commit (0, 0); Turn_end 0; Complete 0 ];
+  settles "P1" w ~rounds:3;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+
+(* The create done but not known (as a success): the volume there, the
+   mark clean at 1, no turn. Its open member holds it (SH-4): not
+   collectable; the first prompt's Turn makes it dirty, at 2. *)
+let test_first_mark_create_not_known () =
+  let w = one () in
+  no_break "the create done, not known" w [ Fail_next (0, Create, Not_known_done); Turn_start 0 ];
+  let r = root_id w 0 in
+  Alcotest.(check bool) "the volume there, no turn" true (Id.Map.mem r w.W.volumes && Id.Set.is_empty w.W.turn);
+  Alcotest.(check bool) "the mark clean at 1" true (match W.mark w 0 with Some s -> s.turn = 1 && not (Hosted.dirty s) | None -> false);
+  Alcotest.(check bool) "not collectable, its member open" false (N.collectable (W.slot_obs ~me:0 ~markless:N.no_markless w r ~status:(W.status ~me:0 w r)));
+  no_break "the first prompt" w [ Turn_start 0 ];
+  Alcotest.(check bool) "dirty at 2" true (match W.mark w 0 with Some s -> s.turn = 2 && Hosted.dirty s | None -> false);
+  no_break "done" w [ Commit (0, 0); Turn_end 0; Complete 0 ];
+  settles "P1" w ~rounds:3
+
+(* A real loss (F7, made by hand here: the world draws none): the mark
+   dirty with work, the volume gone. Lost is said once; the next start's
+   make writes no first mark (the root has one), and its create goes
+   ahead: the new, empty volume reads dirty (the mark as it was, then the
+   prompt's Turn) and is compared at the next pass. *)
+let test_real_loss_no_first_mark () =
+  let w = one () in
+  no_break "worked" w [ Turn_start 0; Commit (0, 0); Turn_end 0 ];
+  let r = root_id w 0 in
+  let turn_before = match W.mark w 0 with Some s -> s.turn | None -> Alcotest.fail "a mark" in
+  w.W.volumes <- Id.Map.remove r w.W.volumes;
+  w.W.sandbox <- Id.Map.remove r w.W.sandbox;
+  no_break "a pass" w [ Pass 0 ];
+  let lost () = Hosted.Told.mem (Lost None) (State.get w.W.state r).hosted.told in
+  Alcotest.(check bool) "lost, said" true (lost ());
+  no_break "another pass, then the next start" w [ Pass 0; Turn_start 0 ];
+  Alcotest.(check bool) "made again" true (Id.Map.mem r w.W.volumes);
+  Alcotest.(check (option int)) "no first mark: only the prompt's Turn" (Some (turn_before + 1)) (Option.map (fun (s : Hosted.slot) -> s.turn) (W.mark w 0));
+  Alcotest.(check bool) "  dirty" true (match W.mark w 0 with Some s -> Hosted.dirty s | None -> false)
+
 (* (a): the pin written, a stop before the turn: pinned, no turn, nothing
    lost; the next start goes. *)
 let test_pin_then_stop () =
@@ -677,6 +731,9 @@ let () =
           Alcotest.test_case "a markless volume seen: guarded, said once (A-row)" `Quick test_markless_seen;
           Alcotest.test_case "a markless volume: not lost (L1's guard)" `Quick test_markless_not_lost;
           Alcotest.test_case "maybe markless (a failed listing): guarded, not said" `Quick test_markless_maybe;
+          Alcotest.test_case "the first mark, its create refused (7b2a)" `Quick test_first_mark_create_refused;
+          Alcotest.test_case "the first mark, its create not known (7b2a)" `Quick test_first_mark_create_not_known;
+          Alcotest.test_case "a real loss: no first mark, said once (7b2a)" `Quick test_real_loss_no_first_mark;
           Alcotest.test_case "the pin, then a stop before the turn" `Quick test_pin_then_stop;
           Alcotest.test_case "pinned elsewhere: held, kept (R4)" `Quick test_pinned_elsewhere;
           Alcotest.test_case "D1: says of a stale comparison" `Quick test_d1;

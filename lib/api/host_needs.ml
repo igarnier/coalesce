@@ -116,6 +116,9 @@ let markless_seen (s : slot_observed) =
   let volume = match s.sandbox with Seen (Absent { volume = true } | Live _ | Suspended _ | Ended _) -> true | Seen (Absent { volume = false }) | Not_known _ | Not_asked -> false in
   volume && s.root.task.hosted.slot = None
 
+let first_mark : Hosted.update list =
+  [ Turn { expected = None }; Occupants { turn = 1; occupants = Id.Set.empty }; Compared { turn = 1 } ]
+
 let markless slots =
   let ids f = List.fold_left (fun acc s -> if f s then Id.Set.add s.root.task.id acc else acc) Id.Set.empty slots in
   { maybe = ids markless_maybe; seen = ids markless_seen }

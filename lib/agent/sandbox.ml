@@ -133,8 +133,8 @@ type t = {
       (** step 3.0's shadow: the collection's protocol around a destroy
           (model 2.3), both records needed *)
   marks : bool;
-      (** a work sandbox's new volume is made only after its root's [Turn]
-          (model.md's A11; 80f2dfbq, 7b2) *)
+      (** a work sandbox's new volume is made only after its root has a
+          mark, its first one clean (model.md's A11; 80f2dfbq, 7b2a) *)
 }
 
 (* The task fields, by name (for log lines): Host_fields's. *)
@@ -408,16 +408,27 @@ let carrier t idx root =
   | Some v when Handle.equal v.task.owner t.me -> Some v
   | _ -> ( match Workstreams.members idx root with m :: _ -> Some m | [] -> None)
 
-(* A11 (80f2dfbq, 7b2): a work sandbox that makes a new volume (none
-   under its key) writes its root's [Turn] first, as a prompt does, so
-   that no work volume of this host's is ever without a mark. Not on an
-   existing volume, for two reasons: a kept volume already has its mark
-   (A11), and a Turn at each recreate or sweep would move it every pass
-   (R-2); a leftover with no mark must stay markless, visible to the
-   markless guard until its first comparison records its occupants. The typed pins of this host's
-   tasks pinned to it by today's field are written first, as a prompt
-   writes its own. Refused (stale: being collected or reset; the root
-   unreadable): nothing made this pass. *)
+(* A11 (80f2dfbq, 7b2a): a work sandbox that makes a new volume (none
+   under its key) on a root with no mark writes its first mark before
+   the create ([Host_needs.first_mark]: clean at turn 1, no occupants),
+   so that no work volume of this host's is ever without one. Clean, not
+   a dirty Turn: no turn has run, and a create that fails or is not
+   known would otherwise leave a dirty mark and no volume, said lost
+   (seeds 57 and 2041845, coalesce-e8's finding on dd29b9c). The typed
+   pins of this host's tasks pinned to it by today's field go first, as a
+   prompt writes its own (a root only by such a pin takes no Turn
+   otherwise; B5 drops this with the old pin).
+   - A root with a mark: nothing written. Clean (after a collection), a
+     new empty volume beside it is what it says; dirty with no volume (a
+     real loss), it stays so and SH-3 says it; the new volume is read
+     dirty and compared at the next pass.
+   - Being collected or reset: nothing made this pass (a create now would
+     race the destroy or the reset's Collected).
+   - An existing volume (a recreate, the sweep's make, a leftover with no
+     mark): nothing written. A kept volume has its mark (A11), and a
+     leftover must stay markless, visible to the markless guard until its
+     first comparison records its occupants.
+   Refused (the root unreadable, a write refused): nothing made. *)
 let marked_first t idx task =
   if not t.marks then true
   else
@@ -429,23 +440,23 @@ let marked_first t idx task =
         match Id.Map.find_opt task (Workstreams.views idx) with
         | None -> log "its root is not readable"; false
         | Some rv -> (
-            let host = C.As_host.of_client t.client in
-            (* As a prompt does (the runner's gate): the typed pin of this
-               host's tasks pinned to it by today's field first, so that a
-               root only by such a pin (moved under another) takes the
-               Turn. *)
-            Id.Map.iter
-              (fun id (v : Task_view.t) ->
-                if Handle.equal v.task.owner t.me && v.task.hosted.pin = None && Host_fields.Workspace.get v = Some task && not (Id.equal id task)
-                then
-                  match C.As_host.update_hosted host t.config.project id [ Set_pin (Some task) ] with
-                  | Ok _ -> ()
-                  | Error e -> t.log (Format.asprintf "%a: its pin refused: %a" Id.pp id C.pp_error e))
-              (Workstreams.views idx);
-            let expected = Option.map (fun (sl : Hosted.slot) -> sl.turn) rv.task.hosted.slot in
-            match C.As_host.update_hosted host t.config.project task [ Turn { expected } ] with
-            | Ok _ -> true
-            | Error e -> log (Format.asprintf "its root's mark refused: %a" C.pp_error e); false))
+            match rv.task.hosted.slot with
+            | Some sl when Hosted.collecting sl -> log "its volume is being collected"; false
+            | Some sl when Hosted.resetting sl -> log "a reset of its volume is under way"; false
+            | Some _ -> true
+            | None -> (
+                let host = C.As_host.of_client t.client in
+                Id.Map.iter
+                  (fun id (v : Task_view.t) ->
+                    if Handle.equal v.task.owner t.me && v.task.hosted.pin = None && Host_fields.Workspace.get v = Some task && not (Id.equal id task)
+                    then
+                      match C.As_host.update_hosted host t.config.project id [ Set_pin (Some task) ] with
+                      | Ok _ -> ()
+                      | Error e -> t.log (Format.asprintf "%a: its pin refused: %a" Id.pp id C.pp_error e))
+                  (Workstreams.views idx);
+                match C.As_host.update_hosted host t.config.project task Coalesce_api.Host_needs.first_mark with
+                | Ok _ -> true
+                | Error e -> log (Format.asprintf "its first mark refused: %a" C.pp_error e); false)))
 
 (* The sandbox of [slot] made: a visit's on its own task; a workstream's
    on its carrier (its root if ours, else its first member: twfe5hap, rows

@@ -120,6 +120,17 @@ val slot_of :
 (** No markless slot. *)
 val no_markless : markless
 
+(** A new work volume's first mark (A11; 80f2dfbq, 7b2a, coalesce-e8's
+    finding on dd29b9c): written in one batch on a root with no mark,
+    before its sandbox's create makes the volume. Clean at turn 1 with no
+    occupants: true whatever the create does, since no turn has run (A4),
+    and every way in writes its own [Turn] before a prompt. A create that
+    fails leaves a clean mark with no volume, which needs nothing (never a
+    loss said of a volume never made); one that succeeds, a clean mark
+    beside an empty volume, which its open members hold (SH-4). The only
+    [Occupants] not from a status read. *)
+val first_mark : Hosted.update list
+
 (** {1 Markless volumes, and the pin (model 1.4, 1.5, A-row)} *)
 
 (** The slots, among those a host may compare, with no mark beside a
