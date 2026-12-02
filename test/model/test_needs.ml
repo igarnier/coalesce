@@ -570,7 +570,32 @@ let test_occupancy () =
   let cmp = N.comparison ~me (slot ~unswept:held ~root:r2 ~by_rule:[ d' ] ~all:[ r2; d' ] (tips [])) in
   Alcotest.(check bool) "  another's: not held here, unsettled" true
     (List.exists (function _, N.Unsettled_member _ -> true | _ -> false) cmp.unsettled
-     && not (List.exists (function _, N.Unswept _ -> true | _ -> false) cmp.unsettled))
+     && not (List.exists (function _, N.Unswept _ -> true | _ -> false) cmp.unsettled));
+  (* R1 of the review of ae05112: one list, two readers. Another's
+     unsettled member, told or not, is in the comparison's list and waits
+     on others (released, the sweep's record kept); told, it leaves only
+     what is left to say. *)
+  let others ~told =
+    let v = task ~owner:other "d" in
+    let h = if told then Hosted.with_told (Hosted.Told.add (Unsettled_member None) Hosted.Told.empty) v.task.hosted else v.task.hosted in
+    let v = { v with task = { v.task with hosted = h } } in
+    slot ~root:r2 ~by_rule:[ v ] ~all:[ r2; v ] (tips [])
+  in
+  List.iter
+    (fun told ->
+      let s = others ~told in
+      let cmp = N.comparison ~me s in
+      let name = if told then "told" else "not told" in
+      Alcotest.(check bool) (name ^ ": in the list") true (List.exists (function _, N.Unsettled_member _ -> true | _ -> false) cmp.unsettled);
+      Alcotest.(check int) (name ^ ": left to say") (if told then 0 else 1) (List.length (N.to_say s cmp));
+      Alcotest.(check bool) (name ^ ": releasable") true (N.releasable s cmp);
+      Alcotest.(check bool) (name ^ ": the sweep's record kept") true (N.last_read s cmp <> None))
+    [ false; true ];
+  (* A held member holds the slot: not released, no record. *)
+  let s = slot ~root:r2 ~by_rule:[] ~all:[ r1; r2; p ] (tips [ ("p", tip ~head:(hd 'f') 2) ]) in
+  let cmp = N.comparison ~me s in
+  Alcotest.(check bool) "held: unsettled, not releasable, no record" true
+    (cmp.unsettled <> [] && (not (N.releasable s cmp)) && N.last_read s cmp = None)
 
 let () =
   Alcotest.run "coalesce.model"

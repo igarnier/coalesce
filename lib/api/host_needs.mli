@@ -242,8 +242,9 @@ val compare :
   [ `Same | `Update of Hosted.work | `Export ]
 
 (** A comparison of a slot as a whole: what this host writes ([updates], on
-    its own members only), exports ([exports]), says of another owner's
-    member it cannot settle ([unsettled]), and whether the slot's mark may
+    its own members only), exports ([exports]), the members that hold the
+    slot unsettled, each with its saying, told or not ([unsettled]: what
+    is left to say of them is {!to_say}'s), and whether the slot's mark may
     be written clean ([mark]): [`Compared turn] only when every member
     with export work, whoever owns it, came out [`Same] or was updated
     here; else [`Stays_dirty]. Nothing at all while a turn runs. *)
@@ -272,6 +273,17 @@ type comparison = {
     status (the slot's mark as given). *)
 val comparison : me:Handle.t -> slot_observed -> comparison
 
+(** What a comparison leaves to say: its [unsettled] members whose saying
+    is not told yet (their told marks, read in [slot.members]). With
+    {!say}, the only reads of the told marks.
+
+    The invariant (R1 of the review of ae05112): a verdict never reads the
+    told marks, and {!releasable} holds only when every unsettled entry
+    is another owner's member (held and unswept entries hold the slot). {!comparison}'s [mark], [updates] and [unsettled],
+    {!releasable}, {!last_read} and {!sweep_again} are the same whether a
+    saying was told or not; a told mark lost only makes it said again. *)
+val to_say : slot_observed -> comparison -> (Id.t * saying) list
+
 (** Whether the slot's volume may be collected (model 2.3): no hold among
     its needs (not dirty, every member settled at the forge, nothing not
     known). On a clean mark: may [Collecting] be written; on a collecting
@@ -286,7 +298,12 @@ val collectable : slot_observed -> bool
     comparison marks it clean with nothing to export (its updates written
     first, as every caller does); or when nothing of [me]'s is left to write, export or
     mark and only another owner's unsettled member keeps it dirty, and no
-    unswept hold stands (it says nothing here, and lifts). [due]
+    unswept hold stands (it says nothing here, and lifts). Every
+    unsettled entry must be another owner's member: a held member holds
+    the slot (its sandbox kept running until a person ends the hold,
+    maybe inside the volume, which only a read of the running sandbox
+    sees), and an unswept entry holds it too (R1 of the review of
+    ae05112). [due]
     (default: every one): the exports the caller will make; one it will
     not holds nothing, and a slot kept dirty only by those is released.
     Else no: something of [me]'s is due, or an input is not known. Pure: the
@@ -303,8 +320,9 @@ type inputs
 
 val inputs : slot_observed -> inputs
 
-(** The sweep's record of a read that left something waiting on others:
-    its {!inputs} then; [None] when it left nothing. *)
+(** The sweep's record of a read that left something waiting on others
+    (another owner's unsettled member, not a held one): its {!inputs}
+    then; [None] when it left nothing. *)
 type last_read = inputs
 
 val last_read : slot_observed -> comparison -> last_read option

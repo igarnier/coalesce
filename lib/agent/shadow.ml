@@ -344,7 +344,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
                (point 7): [write] counts only a known success. *)
             let fresh = match c.occupants with Some (turn, occupants) -> write r [ Hosted.Occupants { turn; occupants } ] | None -> true in
             let all = List.for_all (fun (id, u) -> write id [ u ]) c.updates in
-            if fresh then List.iter (fun (id, _) -> once t (Printf.sprintf "%s: would say (on %s's slot)" (Id.to_string id) (Id.to_string r))) c.unsettled;
+            if fresh then List.iter (fun (id, _) -> once t (Printf.sprintf "%s: would say (on %s's slot)" (Id.to_string id) (Id.to_string r))) (N.to_say so c);
             let clean = match c.mark with `Compared n when all && fresh -> write r [ Hosted.Compared { turn = n } ] | _ -> false in
             (* Releasable (7a, H1): clean now, or nothing of this host's to
                write, export or mark, only another owner's unsettled member

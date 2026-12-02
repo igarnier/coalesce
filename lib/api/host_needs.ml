@@ -167,8 +167,11 @@ let is_hold = function
 
 let push_notice_after = 20. *. 60.
 
-let told (v : V1.Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
-let say v s = if told v (told_key s) then [] else [ Say s ]
+(* Whether [s] is still to say of [v]: the one read of the told marks for
+   what is said, by a task's needs ([say]) and by a comparison ([to_say]).
+   A verdict never reads them (R1 of the review of ae05112). *)
+let untold (v : V1.Task_view.t) s = not (Hosted.Told.mem (told_key s) v.task.hosted.told)
+let say v s = if untold v s then [ Say s ] else []
 
 let dirty (s : slot_observed) =
   match s.root.task.hosted.slot with
@@ -432,8 +435,7 @@ let comparison ~me (s : slot_observed) =
                 let tip = tip_of st id in
                 if tip.ahead = 0 then Some (c, clean)
                 else
-                  let said = if told m (Unsettled_member tip.head) then [] else [ (id, Unsettled_member tip.head) ] in
-                  Some ({ c with unsettled = said @ c.unsettled }, false)
+                  Some ({ c with unsettled = (id, Unsettled_member tip.head) :: c.unsettled }, false)
             (* The hold after a switch (R2): an unpinned [Unknown] member
                with no branch here may have its work in an unswept volume;
                not judged "nothing to push" until every slot in scope has
@@ -443,8 +445,7 @@ let comparison ~me (s : slot_observed) =
             | Some (c, _)
               when has_export_work m && Handle.equal m.task.owner me && m.task.hosted.pin = None && m.task.hosted.work = Unknown
                    && (tip_of st id).head = None && not (Id.Set.is_empty s.unswept) ->
-                let said = if told m (Start_held unswept_kind) then [] else [ (id, Unswept (Id.Set.min_elt s.unswept)) ] in
-                Some ({ c with unsettled = said @ c.unsettled }, false)
+                Some ({ c with unsettled = (id, Unswept (Id.Set.min_elt s.unswept)) :: c.unsettled }, false)
             | Some (c, clean) when has_export_work m -> (
                 let tip = tip_of st id in
                 match Option.map (fun (f : member_forge) -> f.branch) (Id.Map.find_opt id s.forges) with
@@ -463,8 +464,7 @@ let comparison ~me (s : slot_observed) =
                     | `Export when mine -> Some ({ c with exports = id :: c.exports }, false)
                     (* Another owner's: not this host's to settle. *)
                     | `Update _ | `Export ->
-                        let said = if told m (Unsettled_member tip.head) then [] else [ (id, Unsettled_member tip.head) ] in
-                        Some ({ c with unsettled = said @ c.unsettled }, false)))
+                        Some ({ c with unsettled = (id, Unsettled_member tip.head) :: c.unsettled }, false)))
             (* Without export work (open, reopened, cancelled): its value
                names a head its branch may have left (2a). Left: its own
                known again ([Unknown], the host's edge on such a task),
@@ -481,8 +481,7 @@ let comparison ~me (s : slot_observed) =
                         if Handle.equal m.task.owner me then
                           Some ({ c with updates = (id, Hosted.Set_work { expected = w; next = Unknown }) :: c.updates }, clean)
                         else
-                          let said = if told m (Unsettled_member tip.head) then [] else [ (id, Unsettled_member tip.head) ] in
-                          Some ({ c with unsettled = said @ c.unsettled }, false))))
+                          Some ({ c with unsettled = (id, Unsettled_member tip.head) :: c.unsettled }, false))))
           s.members (Some (nothing, true))
       in
       (* The occupants, from the status alone: recorded whatever the
@@ -519,11 +518,18 @@ module Testing = struct
     }
 end
 
-(* What nothing this host does will change: another owner's member, or
-   its own held occupant, unsettled there (said [Unsettled_member]). Not an
-   unswept hold ([Unswept]), which lifts once the other slot is read
-   (found by the world's runs, seed 39 of the review of the world change). *)
-let waits_on_others (c : comparison) = List.filter (fun (_, s) -> match s with Unsettled_member _ -> true | _ -> false) c.unsettled
+(* What a comparison leaves to say: its unsettled members not told yet. *)
+let to_say (s : slot_observed) (c : comparison) =
+  List.filter (fun (id, sy) -> match Id.Map.find_opt id s.members with Some v -> untold v sy | None -> true) c.unsettled
+
+(* What nothing this host does will change: another owner's member
+   unsettled there (said [Unsettled_member]). Neither a held occupant
+   (R1 of the review of ae05112: a person ends it, maybe inside the volume,
+   which only a read of the running sandbox sees: its sandbox is kept), nor
+   an unswept hold ([Unswept]), which lifts once the other slot is read
+   (the world's runs, seed 39 of the review of the world change). *)
+let waits_on_others (s : slot_observed) (c : comparison) =
+  List.filter (fun (id, sy) -> match sy with Unsettled_member _ -> not (Id.Set.mem id s.held) | _ -> false) c.unsettled
 
 let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
   let exports = List.filter due c.exports in
@@ -543,7 +549,7 @@ let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
                    once the other slot is read: while one stands, kept (the
                    deep run's seed 205163449). *)
                 Id.Set.is_empty s.unswept
-                && c.updates = [] && List.length (waits_on_others c) = List.length c.unsettled && (c.unsettled <> [] || dropped))
+                && c.updates = [] && List.length (waits_on_others s c) = List.length c.unsettled && (c.unsettled <> [] || dropped))
   | Seen { turn_running = true; _ } | Not_known _ | Not_asked -> false
 
 (* What [comparison] and [releasable] read of a slot to reach their
@@ -589,7 +595,7 @@ let inputs (s : slot_observed) =
 
 type last_read = inputs
 
-let last_read (s : slot_observed) (c : comparison) = match waits_on_others c with [] -> None | _ -> Some (inputs s)
+let last_read (s : slot_observed) (c : comparison) = match waits_on_others s c with [] -> None | _ -> Some (inputs s)
 
 (* A forge branch not known now counts as unchanged: nothing new is known
    of it. *)

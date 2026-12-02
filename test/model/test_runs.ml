@@ -170,6 +170,7 @@ type outcome_of_run = {
   handoff_unsaid : int;
   remakes : int;
   p5 : (string * int) list;
+  r3 : (string * int) list;
 }
 
 module Run (U : Under_test) = struct
@@ -177,7 +178,7 @@ module Run (U : Under_test) = struct
 
   let none =
     { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
-      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; p5 = [] }
+      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; p5 = []; r3 = [] }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
@@ -192,6 +193,7 @@ module Run (U : Under_test) = struct
             W.run w actions;
             W.fair_suffix w ~rounds:4;
             W.p1 w;
+            W.r3 w;
             W.p5 w
           with
           | () -> None
@@ -200,7 +202,7 @@ module Run (U : Under_test) = struct
         {
           broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons;
           held = Id.Set.cardinal w.held; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
-          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; p5 = w.p5;
+          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; p5 = w.p5; r3 = w.r3;
         }
 end
 
@@ -219,6 +221,10 @@ let extra_counts : (string, int) Hashtbl.t = Hashtbl.create 8
 (* P5's classes over the runs (C1 of the review of the world change). *)
 let p5_counts : (string, int) Hashtbl.t = Hashtbl.create 8
 let p5_runs = ref 0
+
+(* R-3's, the same way (R1 of the review of ae05112). *)
+let r3_counts : (string, int) Hashtbl.t = Hashtbl.create 8
+let r3_runs = ref 0
 let extra k = Option.value (Hashtbl.find_opt extra_counts k) ~default:0
 
 (* The counts: S1 is not passed by never collecting. *)
@@ -253,7 +259,9 @@ let counts =
            if o.handoff_unsaid > 0 then incr unsaid;
            remakes := !remakes + o.remakes;
            List.iter (fun (k, c) -> Hashtbl.replace p5_counts k (c + Option.value (Hashtbl.find_opt p5_counts k) ~default:0)) o.p5;
-           if List.mem_assoc "judged" o.p5 then incr p5_runs
+           if List.mem_assoc "judged" o.p5 then incr p5_runs;
+           List.iter (fun (k, c) -> Hashtbl.replace r3_counts k (c + Option.value (Hashtbl.find_opt r3_counts k) ~default:0)) o.r3;
+           if List.mem_assoc "judged" o.r3 then incr r3_runs
        | None -> ()
      done;
      Hashtbl.replace extra_counts "reset" !reset;
@@ -278,6 +286,9 @@ let print_counts () =
     (extra "remakes");
   let classes = Hashtbl.fold (fun k c acc -> (k, c) :: acc) p5_counts [] |> List.sort compare in
   Printf.eprintf "  P5: judged a slot in %d%% of runs; %s\n%!" (pct !p5_runs)
+    (String.concat ", " (List.map (fun (k, c) -> Printf.sprintf "%s %d" k c) classes));
+  let classes = Hashtbl.fold (fun k c acc -> (k, c) :: acc) r3_counts [] |> List.sort compare in
+  Printf.eprintf "  R-3: judged a slot in %d%% of runs; %s\n%!" (pct !r3_runs)
     (String.concat ", " (List.map (fun (k, c) -> Printf.sprintf "%s %d" k c) classes))
 
 (* A count out of its bounds, said on stderr too, so that the log shows
@@ -308,6 +319,7 @@ let test_counts () =
   at_least "runs listing another principal's slot" (extra "another principal's listed") 5;
   (* P5 judges something: a floor (C1 of the review of the world change). *)
   at_least "runs where P5 judges a slot" !p5_runs 20;
+  at_least "runs where R-3 judges a slot" !r3_runs 20;
   (* The world's gap (the hand-off not modelled yet), under a ceiling: a
      change that passes P1 by more of it fails here. *)
   (* R-2 allows a remake only after a change; 0 over the suite's runs when
@@ -593,6 +605,16 @@ module Always_swept_again : Under_test = struct
   let sweep_again _ _ = true
 end
 
+(* The comparison's list filtered by the told marks, as before R1 of the
+   review of ae05112: what holds the slot and what is left to say made
+   one. A slot waiting on another's member is released at the comparison
+   that first says it, then kept running once told (R-3, a progress
+   rule: it loses nothing). *)
+module Releasable_reads_said : Under_test = struct
+  include Real
+  let comparison ~me s = let c = N.comparison ~me s in { c with unsettled = N.to_say s c }
+end
+
 (* One host's late answers over a slot's turns, collections and new
    turns (T1 of the review of c9861df): the general generator draws all of
    it but rarely in that order; this one weights a single root's life, so
@@ -715,6 +737,8 @@ let () =
           Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold));
           Alcotest.test_case "a reset written as a clean mark" `Quick (must_fail "reset marks clean" (module Reset_marks_clean));
           Alcotest.test_case "never swept again (P5, not S1)" `Quick (must_fail_progress "never swept again" ~by:"P" ~gen:shared_case (module Never_swept_again));
+          Alcotest.test_case "releasable reads the said list (R-3, not S1)" `Quick
+            (must_fail_progress "releasable reads the said list" ~by:"R-3" ~gen:shared_case (module Releasable_reads_said));
           Alcotest.test_case "always swept again (R-2)" `Quick (must_fail "always swept again" ~by:"R-2" ~gen:resweep_case (module Always_swept_again));
           Alcotest.test_case "another principal's slot read as absent" `Quick
             (must_fail "others absent" ~by:"Lost said" (module Others_absent)); ] );

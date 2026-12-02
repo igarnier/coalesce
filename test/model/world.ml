@@ -237,6 +237,7 @@ module World (U : Under_test) = struct
     mutable remakes : int;  (** the sweep's remakes of a slot read before *)
     mutable ever_volume : Id.Set.t;  (** the roots that had a volume in the run *)
     mutable p5 : (string * int) list;  (** P5's count: the slots it judged, and those it left out, by why *)
+    mutable r3 : (string * int) list;  (** R-3's count, as P5's *)
     (* Counts *)
     mutable resets : int;
     mutable resets_stopped : int;
@@ -660,9 +661,9 @@ module World (U : Under_test) = struct
               && (State.get w.state r).hosted.slot <> None
               &&
               let so = slot_obs ~me:p ~unswept:(host_unswept w me) w r ~status:(status ~me:p w r) in
-              List.mem_assoc id (U.comparison ~me so).unsettled
+              List.mem_assoc id (N.to_say so (U.comparison ~me so))
             in
-            if fresh then List.iter (fun (id, s) -> step (); say w p id s ~fresh:(again id)) c.unsettled;
+            if fresh then List.iter (fun (id, s) -> step (); say w p id s ~fresh:(again id)) (N.to_say so_now c);
             let marked =
               match c.mark with
               | `Compared n when all_written && late ->
@@ -904,9 +905,23 @@ module World (U : Under_test) = struct
         | _ -> ())
     | Delete_branch (ri, ti) -> (
         let r = slot w ri and id = task w ti in
-        match Id.Map.find_opt r w.volumes with
-        | Some v -> w.volumes <- Id.Map.add r { branches = Id.Map.remove id v.branches; ghost = Id.Map.remove id v.ghost } w.volumes
-        | None -> ())
+        (* A person's edit inside a volume goes through an attach, which
+           writes Turn first (7b2; model.md's assumption beside A9): the
+           mark moves, so a slot released while waiting on others is swept
+           again and sees it. Stale (being collected or reset): no edit.
+           Its sandbox made if absent, as the attach's. *)
+        match (Id.Map.find_opt r w.volumes, Array.find_index (Handle.equal (State.get w.state r).owner) w.principals) with
+        | Some _, Some p ->
+            let expected = Option.map (fun (s : Hosted.slot) -> s.turn) (State.get w.state r).hosted.slot in
+            if write_ok w p r [ Turn { expected } ] then begin
+              if Id.Map.find_opt r w.sandbox <> Some Live then begin
+                w.sandbox <- Id.Map.add r Live w.sandbox;
+                w.made_by <- Id.Map.add r p w.made_by
+              end;
+              let v = Id.Map.find r w.volumes in
+              w.volumes <- Id.Map.add r { branches = Id.Map.remove id v.branches; ghost = Id.Map.remove id v.ghost } w.volumes
+            end
+        | _ -> ())
     | Complete ti ->
         let id = task w ti in
         let t = State.get w.state id in
@@ -1034,7 +1049,7 @@ module World (U : Under_test) = struct
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
         made_by = Id.Map.empty; vol_made_by = Id.Map.empty; resetting = []; last = []; resets = 0; resets_stopped = 0; resets_refused = 0;
-        others_listed = 0; released_dirty = 0; remakes = 0; ever_volume = Id.Set.empty; p5 = [];
+        others_listed = 0; released_dirty = 0; remakes = 0; ever_volume = Id.Set.empty; p5 = []; r3 = [];
       }
     in
     let roots = ref [] and tasks = ref [] in
@@ -1119,6 +1134,46 @@ module World (U : Under_test) = struct
      the run is classed: judged (its volume collected, or left: a
      failure), or left out by the first condition it fails, counted, so
      that the reader sees where the kept volumes went. *)
+  (* R-3 (R1 of the review of ae05112): SH-1's release goes on. After a
+     fair suffix, a running sandbox whose slot, with no turn running, has
+     no held member, and every member of
+     its host's own settled as the collection reads it (another owner's,
+     settled or not, waits on others: in the world's hand-off gap too,
+     where it stays unsettled for good) is released. Judged from the world's
+     truth, not from a comparison: a host that keeps one because its own
+     verdict said so (the told marks read by the verdict, before R1) breaks
+     it. Counted: judged, and the live sandboxes left out by why. *)
+  let r3 w =
+    Id.Map.iter
+      (fun r _ ->
+        if State.find w.state r <> None && not (Id.Set.mem r w.turn) then
+          match Id.Map.find_opt r w.made_by with
+          | None -> ()
+          | Some q ->
+              let me = w.principals.(q) in
+              let count k = w.r3 <- (k, 1 + Option.value (List.assoc_opt k w.r3) ~default:0) :: List.remove_assoc k w.r3 in
+              let occupants = match (State.get w.state r).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.elements tasks | _ -> [] in
+              let ids = List.sort_uniq Id.compare ((r :: List.map fst (Id.Map.bindings (members w r))) @ occupants) in
+              let ids = List.filter (fun id -> State.find w.state id <> None) ids in
+              let held = (slot_obs ~unswept:Id.Set.empty w r ~status:Not_asked).held in
+              let settled id =
+                let v = view w id in
+                (not (N.has_export_work v))
+                || N.settled (State.get w.state id).hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged }
+              in
+              (* Its maker's host no longer has the slot among its roots
+                 (the root another's now): another principal's sandbox,
+                 which no host here deletes, the world's hand-off gap. *)
+              if not (List.exists (Id.equal r) (host_roots w me)) then count "kept: not its maker's slot now (the hand-off gap)"
+              else if List.exists (fun id -> Id.Set.mem id held || Id.Set.mem id w.held) ids then count "kept: a held member"
+              else if List.exists (fun id -> Handle.equal (State.get w.state id).owner me && not (settled id)) ids then count "kept: its own member not settled"
+              else begin
+                count "judged";
+                if Id.Map.find_opt r w.sandbox = Some Live then
+                  raise (Broken (Printf.sprintf "R-3: %s's sandbox left running, its slot waiting only on others or settled" (Id.to_string r)))
+              end)
+      w.volumes
+
   let p5 w =
     let count k = w.p5 <- (k, 1 + Option.value (List.assoc_opt k w.p5) ~default:0) :: List.remove_assoc k w.p5 in
     Id.Set.iter

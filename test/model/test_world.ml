@@ -90,6 +90,24 @@ let test_push_landed_record_lost () =
   settles "P1" w ~rounds:3;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
+(* R1 of the review of ae05112: a slot waiting only on another's member
+   is released at every comparison, not only at the one that first says
+   it. agent-a's root, its member (task 0) and agent-b's pinned there
+   (task 1), worked and done; agent-a's passes only, agent-b's member left
+   unsettled. The first pass exports agent-a's (kept for it) and says
+   agent-b's; the second finds only agent-b's, told: released. Before R1
+   the told mark emptied the list the verdict read, and the sandbox was
+   kept until agent-b's member moved. *)
+let test_released_once_told () =
+  let w = W.make ~pins:[ (1, 0) ] [ (0, [ 0; 1 ]) ] in
+  let r = W.root w 0 and m = W.task w 1 in
+  no_break "worked, done, agent-a's passes" w
+    [ Turn_start 0; Commit (0, 0); Commit (0, 1); Turn_end 0; Complete 0; Complete 1; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "agent-b's member said" true
+    (List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements (State.get w.W.state m).hosted.told));
+  Alcotest.(check bool) "released, told or not" true (Id.Map.find_opt r w.W.sandbox <> Some W.Live);
+  settles "P1" w ~rounds:4
+
 let test_seed39 () =
   let w = W.make [ (0, []); (0, []) ] in
   no_break "seed 39" w [ During_pass (0, 1, [ Turn_start 1 ]); Pass 0; Turn_start 0; Complete 0; Wipe ];
@@ -653,6 +671,7 @@ let () =
           Alcotest.test_case "two owners, interleaved (R2)" `Quick test_two_owners;
           Alcotest.test_case "an own member done after the slot was released" `Quick test_own_member_done_since;
           Alcotest.test_case "held unswept, not released (W1, seed 39)" `Quick test_seed39;
+          Alcotest.test_case "released once told (R1)" `Quick test_released_once_told;
           Alcotest.test_case "a reset's give-up refused, still under way" `Quick test_reset_give_up_failing;
           Alcotest.test_case "not released while an unswept hold stands" `Quick test_released_while_unswept;
           Alcotest.test_case "a push landed, its record lost, then a reset (W-5)" `Quick test_push_landed_record_lost;
