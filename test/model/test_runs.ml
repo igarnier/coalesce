@@ -3,9 +3,8 @@
    code under test, each required to fail; counts with minimums, so that
    S1 is not passed by never collecting.
 
-   Not checked yet: C1 and C2 over generated runs (the differential with
-   and without a wipe, and nothing at the forge exported again): commit 5
-   of plan note 7d60cd0f. Wipe (the switch) and Move are drawn. The
+   Move is drawn; the switch's Wipe is not (no live host to switch,
+   Ilias's (b) of 80f0c9c2 on 80f2dfbq). The
    generator does not draw Stray_commit (F4) or Delete_branch (a person's,
    as a reset): fixed runs only.
 
@@ -33,12 +32,7 @@ let outcome_g = Gen.element [ Refused; Not_known_not_done; Not_known_done ]
 
 let map2' f a b = Gen.map (fun (x, y) -> f x y) (Gen.pair a b)
 
-(* [~switch]: whether the switch may be drawn. Not inside a pass or a
-   collection: the switch is made with the hosts stopped (model §6 step
-   4); a Wipe under a running pass would let its stale compare-and-sets
-   on the turn number pass, the counter set back by the Wipe (the review
-   of eb6fc4f, D1). *)
-let plain ~switch : action Gen.t =
+let plain : action Gen.t =
   let open Gen in
   frequency
     [
@@ -75,29 +69,24 @@ let plain ~switch : action Gen.t =
          arriving whatever happened meanwhile (T1). *)
       (3, map (fun p -> Stall p) pidx);
       (0, map (fun p -> Arrive p) pidx);
-      (* The switch (C1): every value and mark emptied; the volumes'
-         occupants and the hold carry the work over (Ilias's 1a, 2a). *)
-      ((if switch then 1 else 0), return Wipe);
     ]
 
-let plain_action = plain ~switch:true
-let in_pass = plain ~switch:false
 
 let action : action Gen.t =
   Gen.frequency
-    [ (12, plain_action);
+    [ (12, plain);
       (* What falls between two steps of a pass: a turn starting and
          committing, mostly (R1). *)
       (3, Gen.map (fun ((p, k), l) -> During_pass (p, k, l))
             (Gen.pair (Gen.pair pidx (Gen.int (Range.constant 1 8)))
                (Gen.list (Range.constant 1 6)
-                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, in_pass) ]))));
+                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (2, plain) ]))));
       (* What falls between a collection's judgement and the collection
          (R3): a turn and its commits, mostly. *)
       (2, Gen.map (fun (p, l) -> During_collection (p, l))
             (Gen.pair pidx
                (Gen.list (Range.constant 1 3)
-                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, in_pass) ])))) ]
+                  (Gen.frequency [ (3, Gen.map (fun t -> Turn_start t) idx); (4, map2' (fun r t -> Commit (r, t)) idx idx); (1, plain) ])))) ]
 
 (* The topology: 1 to 3 roots, each an owner and 0 to 3 members' owners;
    up to two pins of a task to a root. By today's rule another owner's
@@ -235,7 +224,7 @@ let counts =
     ((* The suite's 300 fixed seeds; in a deep run, the deep run's own
         cases, so that its held ceiling is checked over them. *)
      let n = Option.value deep ~default:300 in
-     let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 and held_wiped = ref 0 in
+     let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 in
      let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and unsaid = ref 0 and remakes = ref 0 in
      for i = 1 to n do
        match case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
@@ -246,10 +235,7 @@ let counts =
            if o.collected > 0 then incr collected;
            if o.stopped_in_export > 0 then incr stopped;
            if o.two_owner > 0 then incr two;
-           if o.held > 0 then begin
-             incr held;
-             if List.mem Wipe (snd c) then incr held_wiped
-           end;
+           if o.held > 0 then incr held;
            if o.resets > 0 then incr reset;
            if o.resets_stopped > 0 then incr stopped_reset;
            if o.resets_refused > 0 then incr refused_reset;
@@ -272,13 +258,13 @@ let counts =
      Hashtbl.replace extra_counts "the hand-off gap" !handoff;
      Hashtbl.replace extra_counts "remakes" !remakes;
      Hashtbl.replace extra_counts "the hand-off gap, unsaid" !unsaid;
-     (n, !collected, !stopped, !two, !unbuilt, !held, !held_wiped))
+     (n, !collected, !stopped, !two, !unbuilt, !held))
 
 let print_counts () =
-  let n, collected, stopped, two, unbuilt, held, held_wiped = Lazy.force counts in
+  let n, collected, stopped, two, unbuilt, held = Lazy.force counts in
   let pct x = 100 * x / n in
-  Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d (%d with a switch)\n%!"
-    n (pct collected) (pct stopped) (pct two) unbuilt held held_wiped;
+  Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d\n%!"
+    n (pct collected) (pct stopped) (pct two) unbuilt held;
   Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d (%d.%d%%), of them unsaid %d (%d.%d%%); the sweep's remakes of a slot read before %d (R-2: each after a change)\n%!"
     (pct (extra "reset")) (pct (extra "reset stopped")) (pct (extra "reset refused")) (pct (extra "another principal's listed"))
     (pct (extra "released dirty")) (extra "the hand-off gap") (1000 * extra "the hand-off gap" / n / 10) (1000 * extra "the hand-off gap" / n mod 10)
@@ -296,7 +282,7 @@ let print_counts () =
 let count_fails fmt = Printf.ksprintf (fun m -> prerr_endline ("counts: " ^ m); Alcotest.fail m) fmt
 
 let test_counts () =
-  let n, collected, stopped, two, unbuilt, held, _ = Lazy.force counts in
+  let n, collected, stopped, two, unbuilt, held = Lazy.force counts in
   let collected = ref collected and stopped = ref stopped and two = ref two and unbuilt = ref unbuilt in
   let pct x = 100 * x / n in
   (* P1's excuse, a held occupant said (1.4), bounded: a change that
@@ -326,181 +312,16 @@ let test_counts () =
      it came in: at most one a run, so that churn shows. *)
   if extra "remakes" > n then count_fails "the sweep's remakes: %d over %d runs, over one a run" (extra "remakes") n;
   (* A regression guard only: 8% of the suite's 300 runs when it came in,
-     9.7 to 10.5% of 20000 in the deep runs (80f2dfbq); it follows how
-     often the generator makes two principals share a slot, so the count
-     to watch is the unsaid one, below. Both go with the hand-off (3.1). *)
-  if extra "the hand-off gap" * 100 > n * 12 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 12%%" (extra "the hand-off gap") n;
+     9.7 to 10.5% of 20000 in the deep runs (80f2dfbq); with the switch's
+     Wipe no longer drawn, 10.3% of the suite's and 11.8 to 12.1% of
+     20000. It follows how often the generator makes two principals share
+     a slot, so the count to watch is the unsaid one, below. Both go with
+     the hand-off (3.1). *)
+  if extra "the hand-off gap" * 100 > n * 14 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 14%%" (extra "the hand-off gap") n;
   (* Where a task waits and nobody was told: 2.7% of the suite's runs and
-     3.6 to 3.8% of 20000 in the deep runs (80f2dfbq), mostly after a
-     switch, its maker's host no longer looking. *)
+     3.6 to 3.8% of 20000 in the deep runs (80f2dfbq); with no Wipe drawn,
+     3.3% and 3.6 to 4.0%: its maker's host no longer looking. *)
   if extra "the hand-off gap, unsaid" * 100 > n * 5 then count_fails "runs ending in the world's gap unsaid: %d of %d, over 5%%" (extra "the hand-off gap, unsaid") n
-
-(* ---------- C1 and C2: the switch at the end, against no switch ---------- *)
-
-(* Forked at the end (R6 of the review of ba335cde): the case's actions
-   (Wipes inside included), then (a) the fair suffix, (b) a Wipe then the
-   fair suffix. Each task's work in (b) is (a)'s; or Unknown with no
-   evidence (C2: no volume, no sandbox); or not re-derived (a refusal, a
-   round the sandbox moved past); or a held occupant, said (1.4's way in
-   after a switch). Anything else fails, with both. And (b) pushes again
-   nothing (a)'s prefix pushed, nor a head a person took off the forge. *)
-module CW = World (Real)
-
-type c_class = Equal | No_evidence | Forge_only | Not_rederived | Held | Handoff | Repushed | Noop_push
-
-let no_evidence (b : CW.t) id =
-  let r = CW.root_of b id in
-  (not (Id.Map.mem r b.volumes)) && match Id.Map.find_opt r b.sandbox with None | Some CW.Absent -> true | Some _ -> false
-
-let classify (a : CW.t) (b : CW.t) id =
-  let wa = (State.get a.state id).hosted.work and wb = (State.get b.state id).hosted.work in
-  let name w = (Hosted.to_flat (Hosted.with_work w Hosted.empty)).f_work in
-  if wa = wb then Ok Equal
-  else
-    match (wa, wb) with
-    | _, Unknown when no_evidence b id -> Ok No_evidence
-    (* (a) has no evidence (its pinned slot's volume gone); (b), its pin
-       gone, reads its rule's slot, where it has no branch: nothing to
-       push at no tip. Both say there is no work. *)
-    | Unknown, Nothing_to_push { tip = None } when no_evidence a id -> Ok No_evidence
-    (* Pushed and collected before the switch: (b) finds no branch of it in
-       any volume and records nothing to push at no tip (K-3), a settled
-       value other than (a)'s. The forge has the work; but F-2 (its pull
-       request) and F-3, F-4 (the forge watched) fire for At_forge only, so
-       its pull request must exist before the switch (model 1.5, C1; the
-       switch's preconditions). Its own class (the review of 85c33bf, R1). *)
-    | At_forge _, Nothing_to_push { tip = None } when not (Id.Map.exists (fun _ (v : CW.volume) -> Id.Map.mem id v.branches) b.volumes) ->
-        Ok Forge_only
-    | Refused _, _ -> Ok Not_rederived
-    | At_forge { head = h; _ }, At_forge { head = h'; _ } when h = h' -> Ok Not_rederived
-    (* A person merged it by hand (its head in the base): (a) keeps what it
-       pushed, said; (b) reads the volume, nothing over the base. *)
-    (* At whatever head it was merged: another's push over it first, then
-       the merge (seed 639489287, the review of 3ba6271's D1). *)
-    | At_forge _, Nothing_to_push _ when Id.Map.mem id b.merged -> Ok Not_rederived
-    | _ when Id.Set.mem id a.held || Id.Set.mem id b.held -> Ok Held
-    (* The world's gap, the hand-off not modelled yet (coalesce-61 on
-       97c4e3b1): counted, under a ceiling. *)
-    | _ when Id.Set.mem id a.handoff || Id.Set.mem id b.handoff -> Ok Handoff
-    | _ -> Error (Printf.sprintf "%s: %s in (a), %s in (b)" (Id.to_string id) (name wa) (name wb))
-
-let settled x =
-  match
-    CW.fair_suffix x ~rounds:5;
-    CW.p1 x
-  with
-  | () -> Ok ()
-  | exception Broken m -> Error m
-
-let c1_case ((shape, pins), actions) =
-  if shape = [] then None
-  else
-  match CW.make ~pins shape with
-  | exception _ -> None
-  | w -> (
-      match CW.run w actions with
-      | exception Broken _ -> None
-      | () -> (
-          let prefix = w.pushes and gone = w.gone and forge_then = w.forge in
-          let a = CW.copy w and b = CW.copy w in
-          match settled a with
-          | Error _ -> None
-          | Ok () -> (
-              CW.wipe b;
-              match settled b with
-              | Error m -> Some (Error ("(b) broke: " ^ m))
-              | Ok () -> (
-                  let since = List.filteri (fun i _ -> i < List.length b.pushes - List.length prefix) b.pushes in
-                  (* A head a person took off the forge, pushed back after the
-                     switch: its F-3/F-4 mark is not re-derived. Accepted,
-                     and counted before the switch (Ilias's (a) of question
-                     5eb22795 on g028244k): counted here. Any other head
-                     pushed before, pushed again: fails. *)
-                  let repushed = List.filter (fun p -> List.mem p gone) since in
-                  (* A head the forge still had at the switch, pushed again:
-                     changes nothing there; counted. K-4 adopts the forge's
-                     head only from Unknown, so the order is: the task's rule
-                     slot judged first, with no branch of it (K-3, nothing to
-                     push at no tip: its volume another owner's, outside the
-                     scope); then that volume's record pins it there, and
-                     its tip there is judged against "nothing to push": K-5,
-                     an export of the head the forge has. Seen at seed
-                     279515077 under 85c33bf; not in 20000 runs since the
-                     first prompt by occupancy and the late answers. *)
-                  let at_forge_then (id, h) =
-                    match Id.Map.find_opt id forge_then with Some (c :: _) -> Hosted.head_to_string h = Hosted.head_to_string (head_of c) | _ -> false
-                  in
-                  let noop = List.filter (fun p -> List.mem p prefix && (not (List.mem p gone)) && at_forge_then p) since in
-                  match List.find_opt (fun p -> List.mem p prefix && (not (List.mem p gone)) && not (at_forge_then p)) since with
-                  | Some (id, h) -> Some (Error (Printf.sprintf "(b) pushed %s at %s again" (Id.to_string id) (Hosted.head_to_string h)))
-                  | None ->
-                      (* The tasks with export work (done, in review): what
-                         C1 is about; an open task's value is its own
-                         session's business (A1). *)
-                      let judged = Array.to_list w.tasks |> List.filter (fun id -> N.has_export_work (CW.view b id)) in
-                      Some
-                        (List.fold_left
-                           (fun acc id -> match (acc, classify a b id) with Error e, _ | _, Error e -> Error e | Ok l, Ok c -> Ok (c :: l))
-                           (Ok (List.map (fun _ -> Repushed) repushed @ List.map (fun _ -> Noop_push) noop)) judged)))))
-
-(* The classes over the suite's 300 runs, or a deep run's own; printed on
-   stderr before the tests (as the counts), with the runs not judged. *)
-let c1_counts =
-  lazy
-    (let n = Option.value deep ~default:300 in
-     let count = Hashtbl.create 8 and skipped = ref 0 and first_noop = ref None in
-     let failure = ref None in
-     for i = 1 to n do
-       match case size (Seed.from (Int64.of_int (base + i))) with
-       | Some t -> (
-           let c = Tree.value t in
-           match c1_case c with
-           | None -> incr skipped
-           | Some (Error e) -> if !failure = None then failure := Some (base + i, e, c)
-           | Some (Ok classes) ->
-               if List.mem Noop_push classes && !first_noop = None then first_noop := Some (base + i);
-               List.iter (fun k -> Hashtbl.replace count k (1 + Option.value (Hashtbl.find_opt count k) ~default:0)) classes)
-       | None -> incr skipped
-     done;
-     (n, count, !skipped, !first_noop, !failure))
-
-let c1_get k = let _, count, _, _, _ = Lazy.force c1_counts in Option.value (Hashtbl.find_opt count k) ~default:0
-let c1_total () = c1_get Equal + c1_get No_evidence + c1_get Forge_only + c1_get Not_rederived + c1_get Held + c1_get Handoff
-
-let print_c1 () =
-  let n, _, skipped, first_noop, _ = Lazy.force c1_counts in
-  Printf.eprintf
-    "C1/C2 over %d runs (%d not judged: unbuilt, broken before, or (a) not settled), %d tasks: equal %d, no evidence %d, at the forge only %d, not re-derived %d, held %d, the world's hand-off gap %d; heads a person removed, pushed back %d; heads at the forge pushed again %d%s\n%!"
-    n skipped (c1_total ()) (c1_get Equal) (c1_get No_evidence) (c1_get Forge_only) (c1_get Not_rederived) (c1_get Held) (c1_get Handoff) (c1_get Repushed) (c1_get Noop_push)
-    (match first_noop with Some sd -> Printf.sprintf " (first at seed %d)" sd | None -> "")
-
-(* The classification's fixed cases. D1 of the review of 3ba6271 (seed
-   639489287): pushed, another's push over it, a person's merge and
-   delete: (a) at the forge, (b) nothing to push: not re-derived. *)
-let test_c1_fixed () =
-  match c1_case (([ (0, []) ], []), [ During_pass (1, 1, [ Turn_start 0 ]); Pass 1; Commit (0, 0); Complete 0; Turn_end 0; Pass 0; Forge_push 0; Merge_and_delete 0 ]) with
-  | Some (Ok classes) -> Alcotest.(check bool) "merged at another's head: not re-derived" true (List.mem Not_rederived classes)
-  | Some (Error e) -> Alcotest.failf "C1: %s" e
-  | None -> Alcotest.fail "not judged"
-
-let test_c1_c2 () =
-  (match search ~count:(Option.value deep ~default:300) case (fun c -> match c1_case c with Some (Error _) -> true | _ -> false) with
-  | Some (seed, c) ->
-      Alcotest.failf "C1/C2, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed
-        (match c1_case c with Some (Error e) -> e | _ -> "") (show_case c)
-  | None -> ());
-  let n, _, skipped, _, _ = Lazy.force c1_counts in
-  let total = c1_total () and get = c1_get in
-  (* Not judged: an empty shape (never drawn), or the prefix broken or (a)
-     unsettled (never, by the properties test on the same cases): 0 in
-     practice; the ceiling guards a change that would make it otherwise. *)
-  if skipped * 4 > n then Alcotest.failf "C1/C2: %d of %d runs not judged" skipped n;
-  if get Noop_push * 20 > total then Alcotest.failf "heads at the forge pushed again over a twentieth (%d of %d)" (get Noop_push) total;
-  if get Equal * 2 < total then Alcotest.failf "C1: under half the tasks equal (%d of %d)" (get Equal) total;
-  if get No_evidence = 0 then Alcotest.fail "C2: no task left Unknown with no evidence";
-  if get Forge_only * 10 > total then Alcotest.failf "at the forge only over a tenth (%d of %d)" (get Forge_only) total;
-  if get Not_rederived * 10 > total then Alcotest.failf "not re-derived over a tenth (%d of %d)" (get Not_rederived) total;
-  if get Held * 10 > total then Alcotest.failf "held over a tenth (%d of %d)" (get Held) total
 
 (* ---------- Wrong variants: each must fail (R9) ---------- *)
 
@@ -547,14 +368,6 @@ module Compared_with_export : Under_test = struct
     | `Stays_dirty, Seen { turn_running = false; _ } when c.exports <> [] ->
         { c with mark = `Compared (match s.root.task.hosted.slot with Some sl -> sl.turn | None -> 0) }
     | _ -> c
-end
-
-(* No hold after the switch (model 1.4, "unswept"): a progress rule, so
-   it must fail on P1 (or S3), never on S1. *)
-module No_hold : Under_test = struct
-  include Real
-  let first_prompt ~unswept:_ ~views v = match N.first_prompt ~unswept:Id.Set.empty ~views v with `Unswept _ -> `Go | x -> x
-  let comparison ~me s = N.comparison ~me (N.Testing.unchecked ~unswept:Id.Set.empty s)
 end
 
 (* The mark dropped at Collected (as before T1 of the review of c9861df):
@@ -759,14 +572,11 @@ let resweep_case =
 
 let () =
   print_counts ();
-  print_c1 ();
   Alcotest.run "coalesce.runs"
     [
       ( "properties",
         [ Alcotest.test_case "S1, P1 over generated runs" `Quick test_properties;
           Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts;
-          Alcotest.test_case "C1, C2: the switch at the end" `Quick test_c1_c2;
-          Alcotest.test_case "C1's classes, fixed cases" `Quick test_c1_fixed;
           Alcotest.test_case "S1, P1 over late answers (T1)" `Quick test_late_properties;
           Alcotest.test_case "S1, P1 over lost work (L1)" `Quick test_lost_properties ] );
       ( "wrong variants fail",
@@ -777,7 +587,6 @@ let () =
           Alcotest.test_case "Compared with a member exported" `Quick (must_fail "compared with an export" (module Compared_with_export));
           Alcotest.test_case "collected without Collecting" `Quick (must_fail "collects without collecting" ~gen:collection_race_case (module Collects_without_collecting));
           Alcotest.test_case "the turn restarts at 1 after a collection" `Quick (must_fail "the turn restarts" ~gen:late_case (module Turn_restarts));
-          Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold));
           Alcotest.test_case "a reset written as a clean mark" `Quick (must_fail "reset marks clean" (module Reset_marks_clean));
           Alcotest.test_case "never swept again (P5, not S1)" `Quick (must_fail_progress "never swept again" ~by:"P" ~gen:shared_case (module Never_swept_again));
           Alcotest.test_case "releasable reads the said list (R-3, not S1)" `Quick
