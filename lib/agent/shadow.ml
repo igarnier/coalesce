@@ -72,13 +72,12 @@ let once t text =
 let ( let* ) = Result.bind
 let api what r = Result.map_error (fun e -> Format.asprintf "%s: %a" what C.pp_error e) r
 
-(* Merged by a person, at the head today's fields say was pushed (a1:
-   today's [host.pr_outcome] and [host.export] are the truth): what SH-4's
-   [settled] reads as merged at that very head. *)
 (* A member's forge observation (member_forge): its branch at the forge
    and its pending ref in the mirror (L1), from the same mirror read, and
    its merge as given. Not known without a mirror or after a failed
-   fetch. *)
+   fetch. The pending ref is local and could be read after a failed
+   fetch, but L1 also needs the forge's branch seen, which a failed fetch
+   leaves not known: reading it then would change no verdict. *)
 let member_forge ~(code : Code.t option) ~(fetched : (unit, string) result) ~merged id : N.member_forge =
   match (code, fetched) with
   | None, _ -> { branch = N.Not_known "no mirror"; merged; pending = N.Not_known "no mirror" }
@@ -99,6 +98,9 @@ let member_forge ~(code : Code.t option) ~(fetched : (unit, string) result) ~mer
       in
       { branch; merged; pending }
 
+(* Merged by a person, at the head today's fields say was pushed (a1:
+   today's [host.pr_outcome] and [host.export] are the truth): what SH-4's
+   [settled] reads as merged at that very head. *)
 let merged_of (v : Task_view.t) =
   match Host_fields.Pr_outcome.get v with
   | Some Merged -> Option.bind (Host_fields.Export.head v) (fun h -> Result.to_option (Hosted.head_of_string h))
