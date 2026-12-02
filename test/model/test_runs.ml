@@ -615,6 +615,43 @@ module Releasable_reads_said : Under_test = struct
   let comparison ~me s = let c = N.comparison ~me s in { c with unsettled = N.to_say s c }
 end
 
+(* K-3 on an absent branch, as before L1: a waiting member with no
+   branch in the volume read recorded as nothing to push, lost work
+   hidden. A progress rule (the commits were lost before; it records
+   them falsely): caught by P1's L1 check. *)
+module K3_on_absent_branch : Under_test = struct
+  include Real
+  let comparison ~me (s : N.slot_observed) =
+    let c = N.comparison ~me s in
+    match s.status with
+    | Seen st ->
+        let updates =
+          List.map
+            (fun (id, (u : Hosted.update)) ->
+              match u with
+              | Set_work { expected = Waiting _ as w; next = Refused { refusal = Lost; _ } }
+                when (Option.value (Id.Map.find_opt id st.tips) ~default:N.no_branch).head = None ->
+                  (id, Hosted.Set_work { expected = w; next = Nothing_to_push { tip = None } })
+              | _ -> (id, u))
+            c.updates
+        in
+        { c with updates }
+    | _ -> c
+end
+
+(* L1's shape (80f2dfbq, the deep run's seed 659808004, found once in
+   four deep bases): one root, an export stopped or its push refused,
+   resets, the mirror lost, turns that make a fresh volume after a reset. *)
+let lost_case =
+  let open Gen in
+  let a =
+    frequency
+      [ (4, return (Turn_start 0)); (5, return (Commit (0, 0))); (4, return (Turn_end 0)); (3, return (Complete 0));
+        (6, return (Pass 0)); (2, map (fun j -> Stop_in_export (0, j)) (int (Range.constant 0 3))); (2, return (Fail_next (0, Push, Refused)));
+        (2, return (Reset 0)); (2, return Lose_mirror) ]
+  in
+  pair (return ([ (0, []) ], [])) (list (Range.linear 0 30) a)
+
 (* One host's late answers over a slot's turns, collections and new
    turns (T1 of the review of c9861df): the general generator draws all of
    it but rarely in that order; this one weights a single root's life, so
@@ -648,6 +685,11 @@ let test_late_properties () =
   match search late_case (fun c -> (Real_run.run c).broke <> None) with
   | None -> ()
   | Some (seed, c) -> Alcotest.failf "late answers, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
+
+let test_lost_properties () =
+  match search lost_case (fun c -> (Real_run.run c).broke <> None) with
+  | None -> ()
+  | Some (seed, c) -> Alcotest.failf "lost work, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
 
 let must_fail name ?order ?(gen = case) ?(by = "S1") (module U : Under_test) () =
   let module R = Run (U) in
@@ -725,7 +767,8 @@ let () =
           Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts;
           Alcotest.test_case "C1, C2: the switch at the end" `Quick test_c1_c2;
           Alcotest.test_case "C1's classes, fixed cases" `Quick test_c1_fixed;
-          Alcotest.test_case "S1, P1 over late answers (T1)" `Quick test_late_properties ] );
+          Alcotest.test_case "S1, P1 over late answers (T1)" `Quick test_late_properties;
+          Alcotest.test_case "S1, P1 over lost work (L1)" `Quick test_lost_properties ] );
       ( "wrong variants fail",
         [ Alcotest.test_case "SH-4 dropped" `Quick (must_fail "SH-4 dropped" (module Sh4_dropped));
           Alcotest.test_case "Compared while a turn runs" `Quick (must_fail "compared during a turn" (module Compared_during_turn));
@@ -739,6 +782,8 @@ let () =
           Alcotest.test_case "never swept again (P5, not S1)" `Quick (must_fail_progress "never swept again" ~by:"P" ~gen:shared_case (module Never_swept_again));
           Alcotest.test_case "releasable reads the said list (R-3, not S1)" `Quick
             (must_fail_progress "releasable reads the said list" ~by:"R-3" ~gen:shared_case (module Releasable_reads_said));
+          Alcotest.test_case "K-3 on an absent branch (L1, P1 not S1)" `Quick
+            (must_fail_progress "K-3 on an absent branch" ~gen:lost_case (module K3_on_absent_branch));
           Alcotest.test_case "always swept again (R-2)" `Quick (must_fail "always swept again" ~by:"R-2" ~gen:resweep_case (module Always_swept_again));
           Alcotest.test_case "another principal's slot read as absent" `Quick
             (must_fail "others absent" ~by:"Lost said" (module Others_absent)); ] );

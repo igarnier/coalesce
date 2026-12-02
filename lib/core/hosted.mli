@@ -35,7 +35,14 @@ val line_of_string : string -> (line, string) result
     ([Ours]: the bundle does not verify, other refs, not a fast-forward),
     the repository's ([Repositorys]: the forge's "!" status line), or a
     person's ([Given_up]). *)
-type refusal = Ours of line | Repositorys of line | Given_up of Handle.t
+type refusal =
+  | Ours of line
+  | Repositorys of line
+  | Given_up of Handle.t
+  | Lost
+      (** the work recorded at a head found in none of the mirror, the
+          forge (nor merged there) and its slot's volume (L1, 80f2dfbq's
+          seed 659808004): lost, said once; a lift takes it back *)
 
 (** Where the task's work is, as of its slot's last comparison (model
     1.2): settled cases only. *)
@@ -101,6 +108,7 @@ module Told : sig
     | Sandbox of kind  (** a sandbox's problem, or its staying down, by kind *)
     | Push_awaited of round  (** a review round's push awaited: a visitor's key *)
     | Visit_given_up of round  (** a review or answer given up, by round: a visitor's key *)
+    | Work_lost of head  (** the task's work at that head found nowhere (L1): refused, lost *)
 
   val compare_key : key -> key -> int
 

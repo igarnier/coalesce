@@ -1003,6 +1003,7 @@ let test_hosted_edges () =
     | Refused { refusal = Ours _; _ } -> "ours"
     | Refused { refusal = Repositorys _; _ } -> "repository"
     | Refused { refusal = Given_up _; _ } -> "given_up"
+    | Refused { refusal = Lost; _ } -> "lost"
   in
   let samples : Hosted.work list =
     List.concat_map
@@ -1104,7 +1105,7 @@ let test_hosted () =
   let keys : Hosted.Told.key list =
     [ Pushed (hd 'a'); Push_waiting (hd 'b'); Pr_failed (hd 'c'); Forge_outcome (hd 'd'); Earlier_work (hd 'e');
       Start_held (kind "seed"); Lost None; Lost (Some (hd 'f')); Unsettled_member None; Unsettled_member (Some (hd '1'));
-      Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3) ]
+      Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2') ]
   in
   List.iter
     (fun k ->
@@ -1116,6 +1117,16 @@ let test_hosted () =
   List.iter
     (fun s -> Alcotest.(check bool) ("refused: " ^ s) true (Result.is_error (Hosted.Told.key_of_string s)))
     [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said" ];
+  (* L1's stored forms (L2): the lost refusal and its told key, both ways;
+     a lost refusal with a text, or a giver, refused; the old forms read
+     as before (the rows above). *)
+  let lost = Hosted.with_told (Hosted.Told.of_list [ Work_lost (hd 'a') ]) (Hosted.with_work (Refused { head = Some (hd 'a'); refusal = Lost }) Hosted.empty) in
+  let f = Hosted.to_flat lost in
+  Alcotest.(check (option string)) "lost: its refusal's name" (Some "lost") f.f_refusal;
+  Alcotest.(check bool) "lost: flat and back" true (match Hosted.of_flat f with Ok v -> Hosted.equal v lost | Error _ -> false);
+  Alcotest.(check bool) "lost with a text: refused" true (Result.is_error (Hosted.of_flat { f with f_refusal_text = Some "x" }));
+  Alcotest.(check bool) "lost with a giver: refused" true (Result.is_error (Hosted.of_flat { f with f_given_up_by = Some ilias }));
+  Alcotest.(check bool) "work_lost needs a head" true (Result.is_error (Hosted.Told.key_of_string "work_lost"));
   Alcotest.(check (list bool)) "visitor keys" [ true; true; false ]
     (List.map Hosted.Told.visitor_key [ Push_awaited (r 1); Visit_given_up (r 1); Pushed (hd 'a') ]);
   (* The types' rules, however a value is made. *)

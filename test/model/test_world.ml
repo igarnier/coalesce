@@ -108,6 +108,38 @@ let test_released_once_told () =
   Alcotest.(check bool) "released, told or not" true (Id.Map.find_opt r w.W.sandbox <> Some W.Live);
   settles "P1" w ~rounds:4
 
+(* L1 (80f2dfbq, the deep run's seed 659808004): an export stopped, the
+   task done in a pass, the push refused, then a person's reset (the
+   volume destroyed) and the mirror lost: its waiting head is nowhere.
+   Lost, recorded and said, by needs' door (no volume); before, W-3 made
+   an empty sandbox and exported nothing, for good. *)
+let lost_is_refused name w =
+  let t = W.task w 0 in
+  (match W.work w 0 with
+  | Refused { refusal = Lost; head = Some h } ->
+      Alcotest.(check bool) (name ^ ": said") true (Hosted.Told.mem (Work_lost h) (State.get w.W.state t).hosted.told)
+  | x -> Alcotest.failf "%s: lost, not %s" name (show_work x))
+
+let test_lost_no_volume () =
+  let w = W.make [ (0, []) ] in
+  no_break "seed 659808004" w
+    [ Turn_start 0; Stop_in_export (0, 0); Commit (0, 0); During_pass (0, 1, [ Complete 0 ]); Fail_next (0, Push, Refused); Turn_end 0;
+      Pass 0; Pass 0; Reset 0; Lose_mirror ];
+  settles "P1" w ~rounds:4;
+  lost_is_refused "no volume" w
+
+(* L1, the comparison's door: the same, but a turn makes a fresh volume
+   after the reset, before the mirror is lost; its comparison finds no
+   branch for the task. Before, K-3 recorded the lost work as nothing to
+   push. *)
+let test_lost_empty_volume () =
+  let w = W.make [ (0, []) ] in
+  no_break "an empty volume read" w
+    [ Turn_start 0; Stop_in_export (0, 0); Commit (0, 0); During_pass (0, 1, [ Complete 0 ]); Fail_next (0, Push, Refused); Turn_end 0;
+      Pass 0; Pass 0; Reset 0; Turn_start 0; Turn_end 0; Lose_mirror; Pass 0 ];
+  settles "P1" w ~rounds:4;
+  lost_is_refused "an empty volume" w
+
 let test_seed39 () =
   let w = W.make [ (0, []); (0, []) ] in
   no_break "seed 39" w [ During_pass (0, 1, [ Turn_start 1 ]); Pass 0; Turn_start 0; Complete 0; Wipe ];
@@ -672,6 +704,8 @@ let () =
           Alcotest.test_case "an own member done after the slot was released" `Quick test_own_member_done_since;
           Alcotest.test_case "held unswept, not released (W1, seed 39)" `Quick test_seed39;
           Alcotest.test_case "released once told (R1)" `Quick test_released_once_told;
+          Alcotest.test_case "lost, no volume (L1, seed 659808004)" `Quick test_lost_no_volume;
+          Alcotest.test_case "lost, an empty volume read (L1)" `Quick test_lost_empty_volume;
           Alcotest.test_case "a reset's give-up refused, still under way" `Quick test_reset_give_up_failing;
           Alcotest.test_case "not released while an unswept hold stands" `Quick test_released_while_unswept;
           Alcotest.test_case "a push landed, its record lost, then a reset (W-5)" `Quick test_push_landed_record_lost;

@@ -71,6 +71,10 @@ type slot_observed = private {
 and member_forge = {
   branch : head option seen;
   merged : head option;  (** its pull request merged, at that head (the forge's word for it); [None]: not merged, or at a head not said *)
+  pending : head option seen;
+      (** the mirror's pending ref for it (L1: a waiting head found in
+          neither the mirror nor the forge, with no branch in the volume
+          read, is lost); [Not_asked] where it is not read *)
 }
 
 (** No branch: no head, nothing ahead. *)
@@ -173,6 +177,7 @@ type saying =
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
   | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
   | Unswept of Id.t  (** a start or a judgement held while that slot is unswept: said as [Start_held unswept] *)
+  | Work_lost of head  (** the task's work at that head found nowhere (L1): refused, lost; a lift takes it back *)
 
 val told_key : saying -> Hosted.Told.key
 
@@ -236,9 +241,13 @@ val slot_needs : slot_observed -> need list
 (** What one comparison makes of a member with export work: its case
     before, its branch's tip in the sandbox, the forge's branch, and the
     round it would be recorded for (the task's, in review; [None]
-    otherwise, which keeps the round recorded). Pure. *)
+    otherwise, which keeps the round recorded). [lost] (default false):
+    its waiting head is in neither the mirror nor the forge (L1); with no
+    branch for it in the volume read, the work is then lost ([Refused]
+    [Lost]); a recorded waiting head with no branch is never "nothing to
+    push" (K-3 needs a branch). Pure. *)
 val compare :
-  Hosted.work -> tip:tip -> forge_branch:head option -> round:Hosted.round option ->
+  ?lost:bool -> Hosted.work -> tip:tip -> forge_branch:head option -> round:Hosted.round option ->
   [ `Same | `Update of Hosted.work | `Export ]
 
 (** A comparison of a slot as a whole: what this host writes ([updates], on

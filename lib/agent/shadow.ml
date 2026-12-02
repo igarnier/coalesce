@@ -182,17 +182,17 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
   let forge id : N.member_forge =
     let merged = Option.bind (Id.Map.find_opt id views) merged_of in
     match (code, Lazy.force fetched) with
-    | None, _ -> { branch = N.Not_known "no mirror"; merged }
-    | Some _, Error e -> { branch = N.Not_known ("the mirror's fetch: " ^ e); merged }
+    | None, _ -> { branch = N.Not_known "no mirror"; merged; pending = N.Not_asked }
+    | Some _, Error e -> { branch = N.Not_known ("the mirror's fetch: " ^ e); merged; pending = N.Not_asked }
     | Some c, Ok () -> (
         let b = Code.Task_branch.of_task id in
         match Code.has_branch c b with
-        | Ok false -> { branch = N.Seen None; merged }
-        | Error e -> { branch = N.Not_known e; merged }
+        | Ok false -> { branch = N.Seen None; merged; pending = N.Not_asked }
+        | Error e -> { branch = N.Not_known e; merged; pending = N.Not_asked }
         | Ok true -> (
             match Result.bind (Code.tip ~branch:b c) Hosted.head_of_string with
-            | Ok h -> { branch = N.Seen (Some h); merged }
-            | Error e -> { branch = N.Not_known e; merged }))
+            | Ok h -> { branch = N.Seen (Some h); merged; pending = N.Not_asked }
+            | Error e -> { branch = N.Not_known e; merged; pending = N.Not_asked }))
   in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
   let observe ~unswept ~status r =

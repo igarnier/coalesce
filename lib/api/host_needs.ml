@@ -26,7 +26,24 @@ type slot_observed = {
   unswept : Id.Set.t;
 }
 
-and member_forge = { branch : head option seen; merged : head option }
+and member_forge = { branch : head option seen; merged : head option; pending : head option seen }
+
+(* L1 (80f2dfbq, the deep run's seed 659808004): work waiting at [h] whose
+   head is in neither the mirror (its pending ref) nor at the forge (nor
+   merged there), all three seen. The volume is the caller's to judge:
+   absent ([needs]), or read with no branch for the task ([comparison]).
+   The one test both doors call. *)
+let lost_from (w : Hosted.work) ~pending ~forge_branch ~merged =
+  match w with
+  | Waiting { head; _ } -> (
+      match (pending, forge_branch) with
+      | Seen p, Seen f -> p <> Some head && f <> Some head && merged <> Some head
+      | _ -> false)
+  | Unknown | Nothing_to_push _ | At_forge _ | Refused _ -> false
+
+(* Its outcome, the same from both doors: the work refused as lost, at its
+   head (said once by its row, R-2). *)
+let lost_work (w : Hosted.work) = match w with Waiting { head; _ } -> Some (Hosted.Refused { head = Some head; refusal = Lost }) | _ -> None
 
 let no_branch = { head = None; ahead = 0 }
 let tip_of (st : status) id = Option.value (Id.Map.find_opt id st.tips) ~default:no_branch
@@ -140,6 +157,7 @@ type saying =
   | Lost of head option
   | Unsettled_member of head option
   | Unswept of Id.t
+  | Work_lost of head
 
 let told_key : saying -> Hosted.Told.key = function
   | Pushed h -> Pushed h
@@ -148,6 +166,7 @@ let told_key : saying -> Hosted.Told.key = function
   | Lost h -> Lost h
   | Unsettled_member h -> Unsettled_member h
   | Unswept _ -> Start_held unswept_kind
+  | Work_lost h -> Work_lost h
 
 type need =
   | Keep_volume
@@ -208,6 +227,17 @@ let task_rows (o : observed) =
         | Seen (Absent { volume = false }) -> []
         (* U-4: not known: nothing this pass (the slot holds). *)
         | Not_known _ | Not_asked -> [])
+    | Waiting w when not (Id.Set.mem t.id o.slot.held) && Id.Set.is_empty o.slot.unswept
+                     && o.slot.sandbox = Seen (Absent { volume = false })
+                     && lost_from t.hosted.work ~pending:o.pending_ref ~forge_branch:o.forge_branch
+                          ~merged:(match o.pr with Seen (Merged { head; _ }) -> head | _ -> None) -> (
+        (* L1, needs' door (W-6): not in the mirror, not at the forge nor
+           merged there, and its slot has no volume: lost, recorded (a
+           host's refusal, said by R-2 below). Not held elsewhere, and no
+           unswept volume in scope where it might be. *)
+        match lost_work t.hosted.work with
+        | Some next -> [ Record (Hosted.Set_work { expected = t.hosted.work; next }) ]
+        | None -> [])
     | Waiting w ->
         let overdue = Timestamp.to_unix_seconds o.now -. Timestamp.to_unix_seconds w.since >= push_notice_after in
         let notice = if overdue then say o.task (Push_waiting w.head) (* W-2: adds up *) else [] in
@@ -227,8 +257,9 @@ let task_rows (o : observed) =
           | Seen _ when o.forge_branch = Seen (Some w.head) || (match o.pr with Seen (Merged { head = Some h; _ }) -> h = w.head | _ -> false) ->
               [ Record (Hosted.Set_work { expected = Waiting w; next = At_forge { head = w.head; round = w.round } }) ]
           (* W-3: the mirror lost it, or holds another head (F6): export
-             again from the sandbox. *)
-          | Seen _ -> [ Make_sandbox; Export ]
+             again from the sandbox, read first: a branch gone from it is
+             L1's, decided by that comparison. *)
+          | Seen _ -> [ Make_sandbox; Compare; Export ]
           (* W-4: the ref not known: nothing (judge nothing, 36d0471). *)
           | Not_known _ | Not_asked -> []
         in
@@ -269,6 +300,9 @@ let task_rows (o : observed) =
     (* N-2: nothing. (N-1 is dropped, model 1.4: new commits come only
        after a turn's mark, so the slot compares; with none, K-2.) *)
     | Nothing_to_push _ -> []
+    (* R-2: lost (L1): said once; a person's lift takes it back. *)
+    | Refused { refusal = Lost; head = Some h } -> say o.task (Work_lost h)
+    | Refused { refusal = Lost; head = None } -> []
     (* R-1: nothing; a moved tip lifts it at the next comparison (K-5),
        a person's lift a give-up. *)
     | Refused _ -> []
@@ -297,7 +331,7 @@ let slot_needs (s : slot_observed) =
   let unsettled =
     Id.Map.exists
       (fun id (m : V1.Task_view.t) ->
-        let f = Option.value (Id.Map.find_opt id s.forges) ~default:{ branch = Not_asked; merged = None } in
+        let f = Option.value (Id.Map.find_opt id s.forges) ~default:{ branch = Not_asked; merged = None; pending = Not_asked } in
         (* An open member (no export work: reopened, a new round's work
            going on) is not compared, so never settled: its work may be
            newer than any value (model 4.1, "open, not compared"). *)
@@ -361,7 +395,7 @@ let slot_needs (s : slot_observed) =
       holds @ List.filter (fun n -> not (is_hold n)) dirty_rows
 
 (* The K rows (model 1.4), first that applies wins. *)
-let compare (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
+let compare ?(lost = false) (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
   match w with
   (* K-0: a person's give-up, whatever the tip: only a lift leaves it. *)
   | Refused { refusal = Given_up _; _ } -> `Same
@@ -374,6 +408,13 @@ let compare (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
   | (Waiting { head; _ } | Refused { head = Some head; _ }) when tip.head = Some head -> `Same
   (* K-2: nothing to push, at the same tip, still nothing over the base. *)
   | Nothing_to_push { tip = t } when t = tip.head && tip.ahead = 0 -> `Same
+  (* L1, the comparison's door: waiting at a head, no branch for it in the
+     volume read, and [lost] (neither the mirror nor the forge has it):
+     lost. Not lost (the mirror has it, or not known): left to the W rows.
+     Lost already: stays. Never "nothing to push" for a recorded head
+     with no branch. *)
+  | Waiting _ when tip.head = None -> ( match (lost, lost_work w) with true, Some next -> `Update next | _ -> `Same)
+  | Refused { refusal = Lost; _ } when tip.head = None -> `Same
   | Unknown | Nothing_to_push _ | Waiting _ | At_forge _ | Refused _ -> (
       if
         (* K-3: no commits over the base. *)
@@ -397,7 +438,7 @@ let compare (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
 let recorded_head : Hosted.work -> [ `Tip of head option | `Head of head ] option = function
   | Nothing_to_push { tip } -> Some (`Tip tip)
   | Waiting { head; _ } | At_forge { head; _ } | Refused { head = Some head; refusal = Ours _ | Repositorys _ } -> Some (`Head head)
-  | Unknown | Refused { head = None; _ } | Refused { refusal = Given_up _; _ } -> None
+  | Unknown | Refused { head = None; _ } | Refused { refusal = Given_up _ | Lost; _ } -> None
 
 let left w (tip : tip) =
   match recorded_head w with
@@ -448,16 +489,17 @@ let comparison ~me (s : slot_observed) =
                 Some ({ c with unsettled = (id, Unswept (Id.Set.min_elt s.unswept)) :: c.unsettled }, false)
             | Some (c, clean) when has_export_work m -> (
                 let tip = tip_of st id in
-                match Option.map (fun (f : member_forge) -> f.branch) (Id.Map.find_opt id s.forges) with
+                match Id.Map.find_opt id s.forges with
                 (* Its forge branch not seen (a failed fetch): judge nothing
                    (an unknown member at the forge would be exported
                    again). *)
-                | None | Some (Not_known _ | Not_asked) -> None
-                | Some (Seen forge_branch) -> (
+                | None | Some { branch = Not_known _ | Not_asked; _ } -> None
+                | Some ({ branch = Seen forge_branch; _ } as f) -> (
                     let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
                     let w = m.task.hosted.work in
                     let mine = Handle.equal m.task.owner me in
-                    match compare w ~tip ~forge_branch ~round with
+                    let lost = Id.Set.is_empty s.unswept && lost_from w ~pending:f.pending ~forge_branch:f.branch ~merged:f.merged in
+                    match compare ~lost w ~tip ~forge_branch ~round with
                     | `Same -> Some (c, clean)
                     | `Update next when mine ->
                         Some ({ c with updates = (id, Hosted.Set_work { expected = w; next }) :: c.updates }, clean)

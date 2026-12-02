@@ -296,9 +296,28 @@ module World (U : Under_test) = struct
   (* A [Collected] says the volume was destroyed: written while it still
      exists (another principal's, read as absent), it is a failure (the
      review of 5b3961c, R1). *)
+  (* A head of a task's found nowhere, by the world's truth (L1): in no
+     volume's branch of it, not in the mirror, not at the forge nor merged
+     there, not in the base. *)
+  let nowhere w id h =
+    let has l = List.exists (fun c -> head_of c = h) l in
+    (not (Id.Map.exists (fun _ v -> has (Option.value (Id.Map.find_opt id v.branches) ~default:[])) w.volumes))
+    && (not (has (Option.value (Id.Map.find_opt id w.mirror) ~default:[])))
+    && (not (has (Option.value (Id.Map.find_opt id w.forge) ~default:[])))
+    && Id.Map.find_opt id w.merged <> Some h
+    && not (has w.base)
+
   let collected_check w task updates =
     if List.exists (function Hosted.Collected _ -> true | _ -> false) updates && Id.Map.mem task w.volumes then
-      raise (Broken (Printf.sprintf "Collected written on %s while its volume exists" (Id.to_string task)))
+      raise (Broken (Printf.sprintf "Collected written on %s while its volume exists" (Id.to_string task)));
+    (* L1: work exported at a head that is now nowhere is lost, and said
+       so (Refused Lost); never recorded as nothing to push. *)
+    List.iter
+      (function
+        | Hosted.Set_work { expected = Waiting { head; _ }; next = Nothing_to_push _ } when nowhere w task head ->
+            raise (Broken (Printf.sprintf "P1: %s's lost work (waiting at a head found nowhere) recorded as nothing to push" (Id.to_string task)))
+        | _ -> ())
+      updates
 
   (* A write of the host's value, through O14, as host [p]. *)
   let write w p task updates =
@@ -431,7 +450,12 @@ module World (U : Under_test) = struct
       ~views
       ~sandbox:(if listed then sandbox else Not_known "listing failed")
       ~status
-      ~forge:(fun id -> { N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed"); merged = Id.Map.find_opt id w.merged })
+      ~forge:(fun id ->
+        {
+          N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed");
+          merged = Id.Map.find_opt id w.merged;
+          pending = (if fetched then Seen (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None) else Not_known "fetch failed");
+        })
       ()
 
   (* A host's scope (model 1.4): its tasks' roots by the rule (a pin
@@ -1159,7 +1183,7 @@ module World (U : Under_test) = struct
               let settled id =
                 let v = view w id in
                 (not (N.has_export_work v))
-                || N.settled (State.get w.state id).hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged }
+                || N.settled (State.get w.state id).hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; pending = Not_asked }
               in
               (* Its maker's host no longer has the slot among its roots
                  (the root another's now): another principal's sandbox,
@@ -1200,7 +1224,7 @@ module World (U : Under_test) = struct
             (* Settled as the collection reads it: the forge seen at its head,
                or merged there (a person's push over it is not: the deep
                runs' seeds 661685593, 492929934). *)
-            else if List.exists (fun id -> not (N.settled (work id) { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged })) ids
+            else if List.exists (fun id -> not (N.settled (work id) { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; pending = Not_asked })) ids
             then Some "a member not settled"
             else if not (List.for_all safe ids) then Some "commits of a task whose typed work says otherwise"
             else None
@@ -1293,6 +1317,9 @@ module World (U : Under_test) = struct
             (* A person's give-up; no refusal for good is generated (S2). *)
             | Refused { refusal = Given_up _; _ } -> true
             | Refused { refusal = Ours _ | Repositorys _; _ } -> false
+            (* Lost (L1): true, its head found nowhere, and said. *)
+            | Refused { refusal = Lost; head = Some h } -> nowhere w id h && Hosted.Told.mem (Work_lost h) v.task.hosted.told
+            | Refused { refusal = Lost; head = None } -> false
             (* No evidence: its slot has neither a volume nor a sandbox (C2);
                with one, U-2 and K-3 should have settled it. *)
             (* Held, and said, in a volume: waiting on a person (1.4). *)

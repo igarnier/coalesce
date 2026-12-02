@@ -29,7 +29,7 @@ let line_of_string s =
     Error "must be one non-blank line of UTF-8"
   else Ok s
 
-type refusal = Ours of line | Repositorys of line | Given_up of Handle.t
+type refusal = Ours of line | Repositorys of line | Given_up of Handle.t | Lost
 
 type work =
   | Unknown
@@ -83,6 +83,7 @@ module Told = struct
     | Sandbox of kind
     | Push_awaited of round
     | Visit_given_up of round
+    | Work_lost of head
 
   let compare_key = Stdlib.compare
 
@@ -100,6 +101,7 @@ module Told = struct
     | Sandbox k -> "sandbox:" ^ k
     | Push_awaited n -> "push_awaited:" ^ string_of_int n
     | Visit_given_up n -> "visit_given_up:" ^ string_of_int n
+    | Work_lost h -> "work_lost:" ^ h
 
   let key_of_string s =
     let name, arg =
@@ -125,6 +127,7 @@ module Told = struct
       | "sandbox" -> kind (fun k -> Sandbox k)
       | "push_awaited" -> round (fun n -> Push_awaited n)
       | "visit_given_up" -> round (fun n -> Visit_given_up n)
+      | "work_lost" -> head (fun h -> Work_lost h)
       | _ -> Error "not a told key"
     in
     Result.map_error (fun e -> Printf.sprintf "told key %S: %s" s e) r
@@ -245,7 +248,8 @@ let to_flat t =
         match refusal with
         | Ours why -> { f with f_refusal = Some "ours"; f_refusal_text = Some why }
         | Repositorys why -> { f with f_refusal = Some "repository"; f_refusal_text = Some why }
-        | Given_up by -> { f with f_refusal = Some "given_up"; f_given_up_by = Some by })
+        | Given_up by -> { f with f_refusal = Some "given_up"; f_given_up_by = Some by }
+        | Lost -> { f with f_refusal = Some "lost" })
   in
   match t.slot with
   | None -> f
@@ -314,7 +318,11 @@ let of_flat f =
           | Some "given_up" -> (
               let* () = only "refusal_text" (f.f_refusal_text <> None) in
               match f.f_given_up_by with Some by -> Ok (Given_up by) | None -> fail "given_up needs given_up_by")
-          | Some r -> fail "%S is not a refusal (ours, repository, given_up)" r
+          | Some "lost" ->
+              let* () = only "refusal_text" (f.f_refusal_text <> None) in
+              let* () = only "given_up_by" (f.f_given_up_by <> None) in
+              Ok Lost
+          | Some r -> fail "%S is not a refusal (ours, repository, given_up, lost)" r
           | None -> fail "work = \"refused\" needs a refusal"
         in
         Ok (Refused { head; refusal })
@@ -428,7 +436,7 @@ let host_edge ~export_work from next =
   | Unknown, Unknown -> false
   | _, Unknown -> not export_work
   | _, Refused { refusal = Given_up _; _ } -> false
-  | _, (Nothing_to_push _ | Waiting _ | At_forge _ | Refused { refusal = Ours _ | Repositorys _; _ }) -> true
+  | _, (Nothing_to_push _ | Waiting _ | At_forge _ | Refused { refusal = Ours _ | Repositorys _ | Lost; _ }) -> true
 
 let work_head = function
   | Waiting { head; _ } | At_forge { head; _ } -> Some head
@@ -439,7 +447,7 @@ let work_head = function
 let prune ~round next told =
   let head = work_head next in
   let keep : Told.key -> bool = function
-    | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h -> head = Some h
+    | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h | Work_lost h -> head = Some h
     | Push_awaited r | Visit_given_up r -> r >= round
     | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ -> true
   in
