@@ -245,6 +245,16 @@ type update =
   | Set_pin of Id.t option
   | Set_verdict of round * pr_verdict
 
+(** The marks' protocol (80f2dfbq, 7b; Ilias's d of 860ef7ac): what an
+    agent host that writes the typed marks says it writes, on its lease and
+    on every host-marked request. Not the build's version. *)
+val marks_version : int
+
+(** The server's minimum: a host below it is refused (409 host_too_old)
+    at its lease and at every host-marked request. 0 until the switch
+    (7b3), which makes it 1. *)
+val min_host_marks : int
+
 (** Its name, for messages and the rights' refusals. *)
 val update_name : update -> string
 

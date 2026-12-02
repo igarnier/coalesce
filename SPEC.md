@@ -513,7 +513,7 @@ the store.
   matter) and in the task's `waiting`, and offered as buttons by the web
   UI; any other reply keeps the discussion going.
 - **Fields:** `author`, `at`, `kind`, a markdown `body`, for a question its `choices`, `resolves` when it closed the task's question, and `via_host` when its author's agent host wrote it as itself.
-- **The host's mark (`via_host`):** an agent's own posts and those its agent host (§10.4) writes as itself share the agent's principal; the mark tells them apart. The host writes its own (its permission questions, its notes on visits, sandboxes, exports and forge events) with `X-Coalesce-Via: host` (§9.2); the tools it serves its agent never send it. Only an entry's post carries it: the message an operation posts with it (a verdict's, `say`, §4) is never marked. The server stores `via_host = true` in the entry and serves it; a push cannot set it (refused). The web UI shows it as an "agent host" badge, the CLI and the MCP tools as "<agent> (its agent host)".
+- **The host's mark (`via_host`):** an agent's own posts and those its agent host (§10.4) writes as itself share the agent's principal; the mark tells them apart. The host writes its own (its permission questions, its notes on visits, sandboxes, exports and forge events) with `X-Coalesce-Via: host` (§9.2), and `X-Coalesce-Marks: N`, the version of the typed marks it writes (absent: 0; below the server's minimum, `409 conflict`, `reason = host_too_old`); the tools it serves its agent never send it. Only an entry's post carries it: the message an operation posts with it (a verdict's, `say`, §4) is never marked. The server stores `via_host = true` in the entry and serves it; a push cannot set it (refused). The web UI shows it as an "agent host" badge, the CLI and the MCP tools as "<agent> (its agent host)".
 - **The host's fields** (vsvf20m2): the same mark is the only way an agent's `host.` fields are written (its export, its review round, its sandbox's state, its pull request, its session; and the names from before the prefix, `export`, `pr`, …). A write that sets or unsets one is accepted only from the task's owner (as before) and, when the owner is an agent, only with `X-Coalesce-Via: host`; otherwise `403 forbidden`, `reason: host_fields`. The owner at the time of the write decides. A human's own tasks need no mark (a human has no host). **Whom it stops:** the agent itself, its tools, and a plain client with its token; not a person holding that token (the mark is a header), and not the project's people: a person can take the task (O6), and as its human owner write the fields unmarked, or delete the task. Another agent cannot (§4, Rights: it changes only its own subtrees). The mark protects the host's fields from its own agent, not from the project's people, who are trusted with its sandboxes by more than one road.
   - **The host's question:** while the open question on a task is one its agent host asked (marked), the agent's own writes (unmarked) cannot replace it with another question, nor close it with `resolve`: `409` (`reason = host_question`, `details.agent`). The host's own writes can; those it asks answer it as any question; the agent may still post beside it (notes, messages), and closing the task closes it as any question. Its agent cannot, then, swap a question of its own in for the host's (a permission request, §10.4) before it is answered.
   - **Its limits:** it holds against an agent that only reaches the server through its host's tools (in a sandbox, the host holds the token). An agent that holds its principal's token (a local agent with the token in its environment, or its sponsor's own scripts) can send the header itself: the mark then says the host's client wrote it, not who drove it.
@@ -960,7 +960,7 @@ that one host at a time drives a principal's agents. The principal is
 **online** while its lease is held.
 
 - **Taking it:** `POST /api/v1/principals/{h}/lease`, with
-  `{holder, host, ttl?, force?}`. Only `h` itself may take its lease.
+  `{holder, host, ttl?, force?, marks?}`. Only `h` itself may take its lease.
   - `holder` is the host's own random id; `host` describes it as
     `<machine> (pid <n>)`.
   - `ttl` is the lease's lifetime in seconds: 60 by default, from 10 to
@@ -970,6 +970,15 @@ that one host at a time drives a principal's agents. The principal is
     `409 conflict` (`reason = lease_held`, `details.host`,
     `details.since`). `force` takes it anyway; the host does this only for
     a holder on its own machine whose process is gone.
+  - `marks` is the version of the typed marks the host writes (O14,
+    §10.4; absent: 0). Below the server's minimum, the call gets
+    `409 conflict` (`reason = host_too_old`, `details.marks`,
+    `details.needed`), a renewal too: a host reads that as its lease lost
+    and stops, within a third of its lease. The same version goes on every
+    host-marked request (`X-Coalesce-Marks`, below), with the same
+    refusal, so that an old agent command fails at its first write to the
+    board. The minimum is 0 until the switch to the typed marks (g028244k's
+    model, §6), which makes it 1: from then no host runs without them.
 - **Releasing it:** `DELETE /api/v1/principals/{h}/lease` with
   `{holder}`. The principal goes offline at once.
 - **Presence:** `GET /api/v1/presence` lists every principal that has had

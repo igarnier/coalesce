@@ -531,3 +531,6 @@ let given_up ~by t =
   | w -> { t with work = Refused { head = work_head w; refusal = Given_up by } }
 
 let lifted t = match t.work with Refused _ -> Some { t with work = Unknown } | _ -> None
+
+let marks_version = 1
+let min_host_marks = 0

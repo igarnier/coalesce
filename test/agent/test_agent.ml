@@ -5370,6 +5370,26 @@ let test_shadow_restart () =
   Alcotest.(check bool) "an earlier run's turn awaited: no mark" true (mark () = None);
   Eio.Promise.resolve stopper2 ()
 
+(* 7b (H4): a host whose lease renewal is refused with a 409 stops at
+   once, within a third of its lease: what the server's host_too_old does
+   to an old host after the switch (the minimum is 0 until 7b3, so here
+   another holder takes the lease by force, the same path). *)
+let test_host_lease_refused () =
+  with_server @@ fun ~tmp ~admin:_ ~bob:bob_c ->
+  let base, _, _ = fake_host ~tmp () in
+  let server, _ = !last_server in
+  let ended = ref None in
+  Eio.Switch.run @@ fun sw ->
+  Eio.Fiber.fork ~sw (fun () ->
+      try
+        Eio.Switch.run @@ fun hsw ->
+        Coalesce_agent.Host.run ~lease_ttl:10 ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ()))
+          ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) ~client:bob_c ~server base
+      with e -> ended := Some (Printexc.to_string e));
+  eventually "online" (fun () -> List.exists (fun (p : V1.Presence.t) -> Handle.equal p.handle bob) (ok (C.presence bob_c)));
+  ignore (ok (C.lease ~force:true bob_c bob ~holder:"another-host" ~host:"elsewhere" ~ttl:60));
+  eventually "the host stopped, its lease lost" (fun () -> match !ended with Some e -> contains e "lease lost" || contains e "Lease_lost" | None -> false)
+
 (* Step 3.0's commit 4: the pin and the root's Turn written before a
    prompt, binding. A prompt while the volume is being collected: held,
    said once, sent after the collection is given up (its said mark taken
@@ -9272,6 +9292,7 @@ let () =
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
           Alcotest.test_case "the shadow: merged, as today's fields say" `Quick test_shadow_merged;
+          Alcotest.test_case "a host's lease renewal refused: it stops (7b)" `Quick test_host_lease_refused;
           Alcotest.test_case "the shadow: Turn before a prompt, held while collecting" `Quick test_shadow_turn;
           Alcotest.test_case "the shadow: a moved root's Turn" `Quick test_shadow_moved_root;
           Alcotest.test_case "the shadow: a review writes nothing typed" `Quick test_shadow_review;

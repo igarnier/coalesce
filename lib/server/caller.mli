@@ -78,6 +78,12 @@ val check_page_token : Api_http.request -> Sessions.session -> unit
     unknown value is a 400. *)
 val via_host : Api_http.request -> t -> bool
 
+(** A host older than the marks this server needs (7b): the 409 it is
+    answered, [reason: host_too_old], with the version it wrote ([marks],
+    from [X-Coalesce-Marks] or the lease's [marks], absent: 0). [via_host]
+    refuses with it. *)
+val host_too_old : int -> Api_error.t
+
 (** Who acts, for the operations: a person, or an agent through its host's
     marked client or not ({!via_host}; a person's request carrying the
     mark is a 400). *)

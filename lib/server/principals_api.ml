@@ -19,14 +19,18 @@ let handle t (req : request) (caller : Caller.t) rest =
       let h = parse_handle h in
       if not (Handle.equal h (Caller.handle caller)) then
         fail (Api_error.make 403 "forbidden" "only a principal itself holds its lease");
-      let holder, ttl, host, force, offers =
+      let holder, ttl, host, force, offers, marks =
         decode_body req (fun j ->
             ( J.req "holder" J.get_string j,
               J.default "ttl" J.get_int 60 j,
               J.default "host" J.get_string "" j,
               J.default "force" J.get_bool false j,
-              J.opt_field "offers" Offers.of_json j ))
+              J.opt_field "offers" Offers.of_json j,
+              J.default "marks" J.get_int 0 j ))
       in
+      (* A host older than the marks: refused at its lease (and so at its
+         next renewal, which it reads as its lease lost: it stops). *)
+      if req.meth = `POST && marks < Coalesce_core.Hosted.min_host_marks then fail (Caller.host_too_old marks);
       (* Kept in memory and shown with presence (hyvyfy85). *)
       if String.length holder > 256 || String.length host > 256 then
         fail (Api_error.bad_request "holder and host: at most 256 bytes each");

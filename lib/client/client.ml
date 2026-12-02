@@ -362,22 +362,25 @@ module For_tests = struct
 end
 
 module As_host = struct
+  (* The marks this host writes (7b): the server refuses a host below its
+     minimum at every host-marked request. *)
+  let host_marks = ("x-coalesce-marks", string_of_int Coalesce_core.Hosted.marks_version)
   type nonrec t = { client : t }
 
   let of_client client = { client }
 
   let post ?choices ?resolve h p target kind body =
-    post_with ~headers:[ ("x-coalesce-via", "host") ] ?choices ?resolve h.client p target kind body posted_of_json
+    post_with ~headers:[ ("x-coalesce-via", "host"); host_marks ] ?choices ?resolve h.client p target kind body posted_of_json
 
   let edit_task ?etag h p id patch =
     call h.client `PATCH [ "projects"; p; "tasks"; id_s id ]
-      ~headers:(("x-coalesce-via", "host") :: if_match etag)
+      ~headers:(("x-coalesce-via", "host") :: host_marks :: if_match etag)
       ~body:(J.to_string (Request.patch_to_json patch))
       Write_result.of_json
 
   let update_hosted h p id updates =
     call h.client `POST [ "projects"; p; "tasks"; id_s id; "hosted" ]
-      ~headers:[ ("x-coalesce-via", "host") ]
+      ~headers:[ ("x-coalesce-via", "host"); host_marks ]
       ~body:(J.to_string (Hosted_json.updates_to_json updates))
       Write_result.of_json
 end
@@ -498,7 +501,9 @@ let principals t = call t `GET [ "principals" ] (J.get_list Principal.of_json)
     seconds; a conflict when another host holds it, unless [force]. *)
 let lease ?(force = false) ?offers t h ~holder ~host ~ttl =
   let body =
-    J.obj J.[ "holder" @: string holder; "host" @: string host; "ttl" @: int ttl; "force" @: bool force; opt "offers" Offers.to_json offers ]
+    J.obj
+      J.[ "holder" @: string holder; "host" @: string host; "ttl" @: int ttl; "force" @: bool force; opt "offers" Offers.to_json offers;
+          "marks" @: int Coalesce_core.Hosted.marks_version ]
   in
   call t `POST [ "principals"; Handle.to_string h; "lease" ] ~body:(J.to_string body) ignore_body
 

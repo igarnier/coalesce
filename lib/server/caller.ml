@@ -97,10 +97,25 @@ let authenticate t req =
 (* Written by the agent host as itself (SPEC §5.1, §9.2): its own client's
    writes carry X-Coalesce-Via: host; only an agent has a host. A request
    may carry it only so. *)
+(* A host older than the marks this server needs (7b; Ilias's d of
+   860ef7ac): refused, so that no host runs without them. Its version on
+   every host-marked request, absent: 0. *)
+let host_too_old marks =
+  Api_error.make
+    ~details:[ ("reason", J.string "host_too_old"); ("marks", J.int marks); ("needed", J.int Coalesce_core.Hosted.min_host_marks) ]
+    409 "conflict"
+    (Printf.sprintf "this server needs agent hosts that write the typed marks (version %d), this one writes %d: upgrade coalesce"
+       Coalesce_core.Hosted.min_host_marks marks)
+
+let host_marks (req : request) = match Option.bind (req.header "x-coalesce-marks") int_of_string_opt with Some n -> n | None -> 0
+
 let via_host (req : request) caller =
   match req.header "x-coalesce-via" with
   | None -> false
-  | Some "host" when kind caller = Principal.Agent -> true
+  | Some "host" when kind caller = Principal.Agent ->
+      let marks = host_marks req in
+      if marks < Coalesce_core.Hosted.min_host_marks then fail (host_too_old marks);
+      true
   | Some "host" -> fail (Api_error.bad_request "X-Coalesce-Via: host: only an agent principal has a host")
   | Some v -> fail (Api_error.bad_request ("X-Coalesce-Via: unknown value " ^ v))
 

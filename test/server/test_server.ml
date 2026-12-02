@@ -2047,6 +2047,30 @@ let test_host_mark () =
       status_is "replayed" 200 again;
       Alcotest.(check (option string)) "a replay" (Some "true") (replayed "idempotent-replayed");
       status_is "the same key, unmarked" 422 (raw ~key:"m-1" entries_path {|{"kind":"note","body":"Once, marked."}|});
+      (* 7b: a host below the server's minimum of marks is refused, on a
+         host-marked request and at its lease; at it, or with none sent
+         while the minimum is 0, it passes. *)
+      let below = string_of_int (Coalesce_core.Hosted.min_host_marks - 1) in
+      let (st, hd, body) as r = raw ~headers:(("x-coalesce-marks", below) :: via) entries_path {|{"kind":"note","body":"Too old."}|} in
+      ignore hd;
+      status_is "a host-marked request below the minimum: refused" 409 r;
+      Alcotest.(check bool) "  host_too_old, said" true (contains body "host_too_old" && contains body "upgrade coalesce");
+      ignore st;
+      status_is "at the minimum: passes" 200
+        (raw ~headers:(("x-coalesce-marks", string_of_int Coalesce_core.Hosted.min_host_marks) :: via) entries_path {|{"kind":"note","body":"New enough."}|});
+      let lease marks =
+        request ~sw ~meth:`POST
+          ~headers:[ ("authorization", "Bearer " ^ bob_tok); ("content-type", "application/json") ]
+          ~body:(Printf.sprintf {|{"holder":"h-7b","host":"test","ttl":30,"marks":%d}|} marks)
+          (Printf.sprintf "%s/api/v1/principals/bob/lease" server)
+      in
+      let (_, _, lbody) as l = lease (Coalesce_core.Hosted.min_host_marks - 1) in
+      status_is "a lease below the minimum: refused" 409 l;
+      Alcotest.(check bool) "  host_too_old, said" true (contains lbody "host_too_old");
+      status_is "a lease at the minimum: taken" 200 (lease Coalesce_core.Hosted.marks_version);
+      ignore
+        (request ~sw ~meth:`DELETE ~headers:[ ("authorization", "Bearer " ^ bob_tok); ("content-type", "application/json") ]
+           ~body:{|{"holder":"h-7b"}|} (Printf.sprintf "%s/api/v1/principals/bob/lease" server));
       (* Elsewhere the header changes nothing. *)
       status_is "a task edit with the header" 200
         (raw ~meth:`PATCH ~headers:via (Printf.sprintf "tasks/%s" (Id.to_string !a)) {|{"title":"A, renamed"}|}));
@@ -2057,7 +2081,7 @@ let test_host_mark () =
       in
       Alcotest.(check (list (pair string bool)))
         "marked as written, after a restart"
-        [ ("From bob's host.", true); ("From bob.", false); ("Once, marked.", true) ]
+        [ ("From bob's host.", true); ("From bob.", false); ("Once, marked.", true); ("New enough.", true) ]
         marks;
       Alcotest.(check string) "shown" "bob (its agent host)"
         (Entry.author_shown (List.hd (ok (C.entries admin "demo" (Entry.Task !a))))))
