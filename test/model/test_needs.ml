@@ -358,7 +358,7 @@ let test_releasable () =
      on others: held. *)
   let members l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in
   let live = N.Seen (N.Sandbox_obs.Live { problems = [] }) in
-  let so = N.Testing.unchecked_slot ~markless:{ maybe = Id.Set.singleton (id "q"); seen = Id.Set.empty } ~root:(root 3 2) ~members:(members [ member "m" ]) ~sandbox:live ~status:(status [])
+  let so = N.Testing.unchecked_slot ~markless:(N.Testing.markless ~maybe:(Id.Set.singleton (id "q")) ~seen:Id.Set.empty) ~root:(root 3 2) ~members:(members [ member "m" ]) ~sandbox:live ~status:(status [])
       ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen None; merged = None; pending = N.Not_asked }) ]) () in
   let c = N.comparison ~me so in
   Alcotest.(check bool) "an own member under the markless guard: something unsettled" true (c.unsettled <> []);
@@ -394,7 +394,7 @@ let test_releasable () =
      recorded): again. *)
   (* A markless guard stands: not released (it says nothing here, and
      lifts); its set changed since the read: again. *)
-  let with_markless u = N.Testing.unchecked_slot ~markless:{ maybe = u; seen = Id.Set.empty } ~root:(root 3 2) ~members:(members [ others_m ]) ~sandbox:live ~status:(status [ ("m", tip ~head:(hd 'b') 2) ])
+  let with_markless u = N.Testing.unchecked_slot ~markless:(N.Testing.markless ~maybe:u ~seen:Id.Set.empty) ~root:(root 3 2) ~members:(members [ others_m ]) ~sandbox:live ~status:(status [ ("m", tip ~head:(hd 'b') 2) ])
       ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked }) ]) () in
   let su = with_markless (Id.Set.singleton (id "q")) in
   Alcotest.(check bool) "  another's unsettled, a markless guard standing: kept" false (N.releasable su (N.comparison ~me su));
@@ -442,7 +442,7 @@ let test_sweep_inputs () =
       ("a member merged", mk ~merged:(hd 'a') ());
       ("a member added", mk ~extra:[ member "n" ] ());
       ("the held members", mk ~held:(Id.Set.singleton (id "m")) ());
-      ("the markless slots", mk ~markless:{ maybe = Id.Set.singleton (id "q"); seen = Id.Set.empty } ());
+      ("the markless slots", mk ~markless:(N.Testing.markless ~maybe:(Id.Set.singleton (id "q")) ~seen:Id.Set.empty) ());
     ];
   Alcotest.(check bool) "a forge branch not known now: not again" false (N.sweep_again (mk ~branch:(N.Not_known "fetch failed") ()) lr)
 
@@ -582,8 +582,8 @@ let test_occupancy () =
   Alcotest.(check bool) "  on two: held" true (N.first_prompt ~views:(views all2) c = `Occupant);
   (* R2, the markless guard: K-3 held for an unpinned unknown member with
      no branch here; said only when the markless volume was seen. *)
-  let maybe = { N.maybe = Id.Set.singleton (id "r1"); seen = Id.Set.empty } in
-  let seen = { N.maybe = Id.Set.singleton (id "r1"); seen = Id.Set.singleton (id "r1") } in
+  let maybe = N.Testing.markless ~maybe:(Id.Set.singleton (id "r1")) ~seen:Id.Set.empty in
+  let seen = N.Testing.markless ~maybe:Id.Set.empty ~seen:(Id.Set.singleton (id "r1")) in
   let markless_entry = List.exists (function _, N.Markless _ -> true | _ -> false) in
   let d = task "d" in
   let s = slot ~markless:maybe ~root:r2 ~by_rule:[ d ] ~all:[ r2; d ] (tips []) in

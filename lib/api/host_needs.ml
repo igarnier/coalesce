@@ -560,6 +560,8 @@ module Testing = struct
   let unchecked_slot ?(held = Id.Set.empty) ?(markless = no_markless) ~root ~members ~sandbox ~status ~forges () =
     { root; members; sandbox; status; forges; held; markless }
 
+  let markless ~maybe ~seen = { maybe = Id.Set.union maybe seen; seen }
+
   let unchecked ?root ?members ?sandbox ?status ?forges ?held ?markless (s : slot_observed) =
     let ( |? ) o d = Option.value o ~default:d in
     {

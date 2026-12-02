@@ -54,9 +54,6 @@ let test_compare_mid_turn () =
   no_break "mid-turn" w [ Turn_start 0; Commit (0, 0); Complete 0; Pass 0; Commit (0, 0); Pass 0; Turn_end 0; Pass 0 ];
   settles "P1" w ~rounds:3
 
-(* A two-owner slot: agent-b's member under agent-a's root, pinned to it
-   (by today's rule another owner's task is otherwise its own slot), both
-   hosts interleaved, commits on both in each one's turn. *)
 (* The deep run's seed 424650503: a stopped reset given up, its write
    failing: still under way, given up again by the fair suffix. *)
 let test_reset_give_up_failing () =
@@ -134,6 +131,9 @@ let test_own_member_done_since () =
   no_break "worked, released, then done" w [ Turn_start 1; Complete 0; Turn_end 0; Pass 0; Complete 3 ];
   settles "P1" w ~rounds:4
 
+(* A two-owner slot: agent-b's member under agent-a's root, pinned to it
+   (by today's rule another owner's task is otherwise its own slot), both
+   hosts interleaved, commits on both in each one's turn. *)
 let test_two_owners () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, [ 0; 1 ]) ] in
   no_break "two owners" w
@@ -499,8 +499,17 @@ let test_markless_seen () =
   Alcotest.(check bool) "  said" true (markless_said w so c);
   Alcotest.(check bool) "the guard dropped: nothing to push" true (update_for w (N.comparison ~me (unguarded so)) nothing_to_push);
   Alcotest.(check bool) "R1 not collectable" false (N.collectable (W.slot_obs ~me:0 ~markless:N.no_markless w r1 ~status:(W.status ~me:0 w r1)));
-  no_break "a pass" w [ Pass 0 ];
-  Alcotest.(check bool) "said once (its told mark)" true (Hosted.Told.mem (Start_held N.markless_kind) (State.get w.W.state (W.task w 0)).hosted.told);
+  (* A pass that cannot make R1's sandbox (the control plane refusing):
+     R0 compared and the guard said; R1 not read, still markless. *)
+  no_break "a pass, R1's sandbox refused" w [ Fail_next (0, Create, Refused); Pass 0 ];
+  Alcotest.(check bool) "said (its told mark)" true (Hosted.Told.mem (Start_held N.markless_kind) (State.get w.W.state (W.task w 0)).hosted.told);
+  (* Once: read again while R1 is still markless, the guard stands and
+     nothing is left to say. *)
+  let markless, so = markless_read w in
+  Alcotest.(check bool) "  R1 still seen markless after the pass" true (Id.Set.mem r1 markless.seen);
+  let c = N.comparison ~me so in
+  Alcotest.(check bool) "  still guarded" false (update_for w c nothing_to_push);
+  Alcotest.(check bool) "  said once: nothing left to say" false (markless_said w so c);
   settles "P1" w ~rounds:5;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 

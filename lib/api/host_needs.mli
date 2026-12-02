@@ -70,8 +70,9 @@ type slot_observed = private {
 
 (** The markless slots of a host's scope ({!markless}): [maybe], a volume
     maybe (a sandbox read not known included); [seen], a volume seen.
-    [seen] is within [maybe]. *)
-and markless = { maybe : Id.Set.t; seen : Id.Set.t }
+    [seen] is within [maybe]: private, so that only {!markless},
+    {!no_markless} and [Testing.markless] make one. *)
+and markless = private { maybe : Id.Set.t; seen : Id.Set.t }
 
 (** A member's forge observation. The contract (L5 of 2b9ae80's review):
     every field the world model fills, the host fills too, through one
@@ -372,6 +373,10 @@ module Testing : sig
     forges:member_forge Id.Map.t ->
     unit ->
     slot_observed
+
+  (** Markless slots as given, [seen] added to [maybe] (so [seen] is
+      within it). *)
+  val markless : maybe:Id.Set.t -> seen:Id.Set.t -> markless
 
   (** That slot with some of its parts replaced, unchecked. *)
   val unchecked :
