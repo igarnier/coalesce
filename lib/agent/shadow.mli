@@ -28,6 +28,14 @@ val unknown_turns : t -> string list
     merged at that very head. *)
 val merged_of : Coalesce_api.V1.Task_view.t -> Hosted.head option
 
+(** A member's forge observation for a comparison: its branch at the
+    forge and its pending ref in the mirror (L1), from [code] once
+    [fetched]; [merged] as given; not known without a mirror or after a
+    failed fetch. The one host function for it: every field the world
+    fills, this fills too. *)
+val member_forge :
+  code:Code.t option -> fetched:(unit, string) result -> merged:Hosted.head option -> Id.t -> Coalesce_api.Host_needs.member_forge
+
 (** One pass. [busy root]: a turn this run, or an earlier one, still
     awaits in [root]'s sandbox (the host's [may_be_in_turn]).
     [earlier_turn ()]: any earlier run's turn still awaited, for a slot no

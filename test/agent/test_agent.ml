@@ -8299,6 +8299,16 @@ let test_code_receive_refusals () =
     | Error f -> Alcotest.fail (failure f)
   in
   Alcotest.(check bool) "kept for the push" true (pending_kept ());
+  (* L1's read of it (Code.pending_head): kept, at its head. *)
+  Alcotest.(check (result (option string) string)) "pending_head: kept, at its head" (Ok (Some head)) (Code.pending_head c ref_);
+  (* The shadow's forge observation reads it the same way (L5). *)
+  let task = Id.of_string_exn "aaaa0001" in
+  let pending () = (Coalesce_agent.Shadow.member_forge ~code:(Some c) ~fetched:(Ok ()) ~merged:None task).pending in
+  Alcotest.(check bool) "member_forge: pending at its head" true (pending () = Coalesce_api.Host_needs.Seen (Some (Result.get_ok (Hosted.head_of_string head))));
+  Alcotest.(check bool) "member_forge: no mirror, not known" true
+    (match (Coalesce_agent.Shadow.member_forge ~code:None ~fetched:(Ok ()) ~merged:None task).pending with Not_known _ -> true | _ -> false);
+  Alcotest.(check bool) "member_forge: a failed fetch, not known" true
+    (match (Coalesce_agent.Shadow.member_forge ~code:(Some c) ~fetched:(Error "x") ~merged:None task).pending with Not_known _ -> true | _ -> false);
   (match Code.push c ~ref_ ~head with
   | Error (Code.In_mirror _) -> ()
   | Ok _ -> Alcotest.fail "pushed to no repository"
@@ -8316,6 +8326,8 @@ let test_code_receive_refusals () =
   | Error f -> Alcotest.fail (failure f));
   Alcotest.(check string) "at the forge" head (pushed ());
   Alcotest.(check bool) "nothing kept after" false (pending_kept ());
+  Alcotest.(check (result (option string) string)) "pending_head: none after the push" (Ok None) (Code.pending_head c ref_);
+  Alcotest.(check bool) "member_forge: none after the push" true (pending () = Coalesce_api.Host_needs.Seen None);
   (* Whether the mirror has a branch, positively (d9v64j5b). *)
   Alcotest.(check (result bool string)) "a branch there" (Ok true) (Code.has_branch c ref_);
   Alcotest.(check (result bool string)) "a branch not there" (Ok false) (Code.has_branch c (Code.Task_branch.of_task (Id.of_string_exn "bbbb0002")));
@@ -8323,6 +8335,9 @@ let test_code_receive_refusals () =
      not taken for absent. *)
   let mirror = mirror_dir in
   sh (Printf.sprintf "rm -rf %s/objects %s/refs && echo garbage > %s/HEAD" (q mirror) (q mirror) (q mirror));
+  (match Code.pending_head c ref_ with
+  | Error _ -> ()
+  | Ok _ -> Alcotest.fail "pending_head: a broken mirror read as known");
   match Code.has_branch c ref_ with
   | Error _ -> ()
   | Ok x -> Alcotest.failf "a broken mirror says %b" x

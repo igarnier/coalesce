@@ -69,6 +69,11 @@ val ahead : t -> head:string -> int
     listed and that one is not among them; [Error] when git cannot tell. *)
 val has_branch : t -> Task_branch.t -> (bool, string) result
 
+(** The head the mirror keeps for [branch]'s push not done yet (its
+    pending ref): [Ok None] only when the refs are listed and that one is
+    not among them; [Error] when git cannot tell. *)
+val pending_head : t -> Task_branch.t -> (string option, string) result
+
 (** Whether [s] is a commit's hex name: lowercase hex, 7 to 64
     characters (what the export writes in a task's link). *)
 val commit_name : string -> bool

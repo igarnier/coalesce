@@ -1127,6 +1127,17 @@ let test_hosted () =
   Alcotest.(check bool) "lost with a text: refused" true (Result.is_error (Hosted.of_flat { f with f_refusal_text = Some "x" }));
   Alcotest.(check bool) "lost with a giver: refused" true (Result.is_error (Hosted.of_flat { f with f_given_up_by = Some ilias }));
   Alcotest.(check bool) "work_lost needs a head" true (Result.is_error (Hosted.Told.key_of_string "work_lost"));
+  (* L6: lost always names its head. *)
+  Alcotest.(check bool) "lost without a head: refused" true (Result.is_error (Hosted.of_flat { f with f_head = None }));
+  let waiting = Hosted.with_work (Waiting { head = hd 'a'; round = None; since = now }) Hosted.empty in
+  Alcotest.(check bool) "the host's edge into lost without a head: refused" true
+    (Result.is_error
+       (Hosted.update ~round:0 ~export_work:true waiting
+          (Set_work { expected = waiting.work; next = Refused { head = None; refusal = Lost } })));
+  Alcotest.(check bool) "  with its head: taken" true
+    (Result.is_ok
+       (Hosted.update ~round:0 ~export_work:true waiting
+          (Set_work { expected = waiting.work; next = Refused { head = Some (hd 'a'); refusal = Lost } })));
   Alcotest.(check (list bool)) "visitor keys" [ true; true; false ]
     (List.map Hosted.Told.visitor_key [ Push_awaited (r 1); Visit_given_up (r 1); Pushed (hd 'a') ]);
   (* The types' rules, however a value is made. *)

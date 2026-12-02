@@ -68,6 +68,11 @@ type slot_observed = private {
           occupants ever recorded: the hold after a switch ({!unswept}) *)
 }
 
+(** A member's forge observation. The contract (L5 of 2b9ae80's review):
+    every field the world model fills, the host fills too, through one
+    function ([Shadow.member_forge]); [Not_asked] only where the host
+    cannot read it. The world must never test a comparison with more
+    information than the host gives it. *)
 and member_forge = {
   branch : head option seen;
   merged : head option;  (** its pull request merged, at that head (the forge's word for it); [None]: not merged, or at a head not said *)

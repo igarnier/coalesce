@@ -75,6 +75,30 @@ let api what r = Result.map_error (fun e -> Format.asprintf "%s: %a" what C.pp_e
 (* Merged by a person, at the head today's fields say was pushed (a1:
    today's [host.pr_outcome] and [host.export] are the truth): what SH-4's
    [settled] reads as merged at that very head. *)
+(* A member's forge observation (member_forge): its branch at the forge
+   and its pending ref in the mirror (L1), from the same mirror read, and
+   its merge as given. Not known without a mirror or after a failed
+   fetch. *)
+let member_forge ~(code : Code.t option) ~(fetched : (unit, string) result) ~merged id : N.member_forge =
+  match (code, fetched) with
+  | None, _ -> { branch = N.Not_known "no mirror"; merged; pending = N.Not_known "no mirror" }
+  | Some _, Error e -> { branch = N.Not_known ("the mirror's fetch: " ^ e); merged; pending = N.Not_known ("the mirror's fetch: " ^ e) }
+  | Some c, Ok () ->
+      let b = Code.Task_branch.of_task id in
+      let pending =
+        match Code.pending_head c b with
+        | Ok None -> N.Seen None
+        | Ok (Some h) -> ( match Hosted.head_of_string h with Ok h -> N.Seen (Some h) | Error e -> N.Not_known e)
+        | Error e -> N.Not_known e
+      in
+      let branch =
+        match Code.has_branch c b with
+        | Ok false -> N.Seen None
+        | Error e -> N.Not_known e
+        | Ok true -> ( match Result.bind (Code.tip ~branch:b c) Hosted.head_of_string with Ok h -> N.Seen (Some h) | Error e -> N.Not_known e)
+      in
+      { branch; merged; pending }
+
 let merged_of (v : Task_view.t) =
   match Host_fields.Pr_outcome.get v with
   | Some Merged -> Option.bind (Host_fields.Export.head v) (fun h -> Result.to_option (Hosted.head_of_string h))
@@ -179,21 +203,7 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
   (* The mirror's fetch, once a pass and only if a forge branch is read;
      failed, every member's forge branch is not known (1.6). *)
   let fetched = lazy (fetch ()) in
-  let forge id : N.member_forge =
-    let merged = Option.bind (Id.Map.find_opt id views) merged_of in
-    match (code, Lazy.force fetched) with
-    | None, _ -> { branch = N.Not_known "no mirror"; merged; pending = N.Not_asked }
-    | Some _, Error e -> { branch = N.Not_known ("the mirror's fetch: " ^ e); merged; pending = N.Not_asked }
-    | Some c, Ok () -> (
-        let b = Code.Task_branch.of_task id in
-        match Code.has_branch c b with
-        | Ok false -> { branch = N.Seen None; merged; pending = N.Not_asked }
-        | Error e -> { branch = N.Not_known e; merged; pending = N.Not_asked }
-        | Ok true -> (
-            match Result.bind (Code.tip ~branch:b c) Hosted.head_of_string with
-            | Ok h -> { branch = N.Seen (Some h); merged; pending = N.Not_asked }
-            | Error e -> { branch = N.Not_known e; merged; pending = N.Not_asked }))
-  in
+  let forge id = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(Option.bind (Id.Map.find_opt id views) merged_of) id in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
   let observe ~unswept ~status r =
     match Id.Map.find_opt r views with

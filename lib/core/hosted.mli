@@ -42,7 +42,9 @@ type refusal =
   | Lost
       (** the work recorded at a head found in none of the mirror, the
           forge (nor merged there) and its slot's volume (L1, 80f2dfbq's
-          seed 659808004): lost, said once; a lift takes it back *)
+          seed 659808004): lost, said once; a lift takes it back. Always
+          with its [head] (L6): the stored form without one is refused,
+          and so is the host's edge into it. *)
 
 (** Where the task's work is, as of its slot's last comparison (model
     1.2): settled cases only. *)

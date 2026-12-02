@@ -302,7 +302,6 @@ let task_rows (o : observed) =
     | Nothing_to_push _ -> []
     (* R-2: lost (L1): said once; a person's lift takes it back. *)
     | Refused { refusal = Lost; head = Some h } -> say o.task (Work_lost h)
-    | Refused { refusal = Lost; head = None } -> []
     (* R-1: nothing; a moved tip lifts it at the next comparison (K-5),
        a person's lift a give-up. *)
     | Refused _ -> []

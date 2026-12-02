@@ -321,7 +321,7 @@ let of_flat f =
           | Some "lost" ->
               let* () = only "refusal_text" (f.f_refusal_text <> None) in
               let* () = only "given_up_by" (f.f_given_up_by <> None) in
-              Ok Lost
+              if head = None then fail "refusal \"lost\" needs a head" else Ok Lost
           | Some r -> fail "%S is not a refusal (ours, repository, given_up, lost)" r
           | None -> fail "work = \"refused\" needs a refusal"
         in
@@ -436,6 +436,8 @@ let host_edge ~export_work from next =
   | Unknown, Unknown -> false
   | _, Unknown -> not export_work
   | _, Refused { refusal = Given_up _; _ } -> false
+  (* Lost names the head found nowhere: never without one (L6). *)
+  | _, Refused { refusal = Lost; head = None } -> false
   | _, (Nothing_to_push _ | Waiting _ | At_forge _ | Refused { refusal = Ours _ | Repositorys _ | Lost; _ }) -> true
 
 let work_head = function

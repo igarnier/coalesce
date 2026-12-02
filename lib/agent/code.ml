@@ -293,6 +293,17 @@ type failure =
    refs/heads, which [fetch] resets to the forge's and prunes. *)
 let pending_ref (ref_ : Task_branch.t) = "refs/coalesce-pending/" ^ (ref_ :> string)
 
+(* The head the mirror keeps for [ref_]'s push not done yet: [Ok None]
+   only when its refs are listed and that one is not among them (L1 reads
+   "not in the mirror" from it); [Error] when git cannot tell. *)
+let pending_head t (ref_ : Task_branch.t) =
+  let full = pending_ref ref_ in
+  let* out = git t [ "for-each-ref"; "--format=%(refname) %(objectname)"; "--end-of-options"; full ] in
+  Ok
+    (List.find_map
+       (fun line -> match String.split_on_char ' ' (String.trim line) with [ r; h ] when r = full -> Some h | _ -> None)
+       (String.split_on_char '\n' out))
+
 (* The forge's refusal of [ref_], from git push --porcelain's status
    lines (kept in the error by [process_runner]): a line "!", tab, the
    refspec ending in our ref, tab, the summary. Its flag and ref only,
