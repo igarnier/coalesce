@@ -333,13 +333,13 @@ module Sh4_dropped : Under_test = struct
 end
 
 (* Parked, not run, and why (coalesce-61's item, the parked variant): a
-   missing mark read clean cannot lose a commit any more. At the switch
-   every value is empty, so every member is Unknown, which holds its slot's
-   volume (SH-4) until a comparison of it, and that comparison records
-   the volume's occupants first; a task no rule gives the volume any more
-   is then an occupant, and holds it too. What the missing mark's dirty
-   reading still buys is progress (the comparison asked at once), which
-   the fixed run "the switch, a missing mark read dirty" shows settling. *)
+   missing mark read clean cannot lose a commit any more. No action of the
+   world makes a volume with no mark (model.md's A-row); one made by hand
+   (test_world's markless fixtures) holds its members' work by SH-4 until
+   a comparison of it, which records the volume's occupants first. What
+   the missing mark's dirty reading still buys is progress (the
+   comparison asked at once), which "a markless volume seen" shows
+   settling. *)
 module Missing_mark_clean : Under_test = struct
   include Real
   let marked (s : N.slot_observed) =

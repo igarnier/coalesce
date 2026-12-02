@@ -63,10 +63,15 @@ type slot_observed = private {
       (** members judged by no slot (P3, R4): an occupant in two volumes
           without a pin, or pinned elsewhere with commits here. Unsettled
           (SH-4), said once, the slot dirty, until a person ends it. *)
-  unswept : Id.Set.t;
-      (** the other slots in the host's scope with a volume, maybe, and no
-          occupants ever recorded: the hold after a switch ({!unswept}) *)
+  markless : markless;
+      (** the other slots in the host's scope with no mark beside a
+          volume, maybe or seen ({!markless}) *)
 }
+
+(** The markless slots of a host's scope ({!markless}): [maybe], a volume
+    maybe (a sandbox read not known included); [seen], a volume seen.
+    [seen] is within [maybe]. *)
+and markless = { maybe : Id.Set.t; seen : Id.Set.t }
 
 (** A member's forge observation. The contract (L5 of 2b9ae80's review):
     every field the world model fills, the host fills too, through one
@@ -98,10 +103,10 @@ val occupants_of : status -> Id.Set.t
     occupant on one other root's mark, is that slot's member, not this
     one's by the rule. In this volume and recorded in another, without a
     pin, or pinned elsewhere with commits here: a member, {!held}.
-    [unswept]: the host's unswept slots ({!unswept}), this one left out;
-    required, so that no caller drops the hold by forgetting it. *)
+    [markless]: the host's markless slots ({!markless}), this one left
+    out; required, so that no caller drops the guard by forgetting it. *)
 val slot_of :
-  unswept:Id.Set.t ->
+  markless:markless ->
   root:V1.Task_view.t ->
   by_rule:V1.Task_view.t Id.Map.t ->
   views:V1.Task_view.t Id.Map.t ->
@@ -111,42 +116,44 @@ val slot_of :
   unit ->
   slot_observed
 
-(** {1 The hold after a switch, and the pin (model 1.4, 1.5)} *)
+(** No markless slot. *)
+val no_markless : markless
 
-(** The slots, among those a host may compare, with a volume or a sandbox
-    (or not known) and no mark: "unswept". The first comparison's
-    [Occupants] makes the mark (even when the slot stays dirty), which
-    lifts it. At no other time than after a switch or a reset is a slot
-    without a mark beside a volume: a [Turn] is written before the sandbox
-    is made, [Collected] only after the destroy. A fresh slot's mark from
-    its first [Turn], with no occupants yet, is not unswept: its volume
-    holds only what its own turns made. *)
-val unswept : slot_observed list -> Id.Set.t
+(** {1 Markless volumes, and the pin (model 1.4, 1.5, A-row)} *)
 
-(** The held start's kind, "unswept": one kind, so it is said once while
-    slots are swept one by one; the saying names a slot. *)
-val unswept_kind : Hosted.kind
+(** The slots, among those a host may compare, with no mark beside a
+    volume. The model assumes there are none (its A-row: every volume of a
+    host's label has a mark from its first [Turn]; a [Turn] is written
+    before the sandbox is made, [Collected] only after the destroy, and a
+    reset keeps the mark), so this is the dynamic check of that
+    assumption: a volume left from before the typed value, or made
+    outside coalesce. While one may stand in its scope, a comparison
+    judges no unpinned [Unknown] member of its host's with no branch
+    "nothing to push" (R2), nor any member lost (L1): its work may be in
+    that volume. The first comparison of the markless slot itself records
+    its occupants, which makes the mark.
+
+    [maybe]: no mark, and a volume seen or the sandbox read not known (a
+    failed listing on a slot never worked counts: conservative, a pass
+    later). [seen]: no mark and a volume seen, the assumption broken; only
+    this one is said ({!to_say}). A fresh slot's mark from its first
+    [Turn], with no occupants yet, is a mark: not markless. *)
+val markless : slot_observed list -> markless
+
+(** The kind the markless guard is said with, "markless" (as
+    [Start_held]): one kind, so it is said once on a member however many
+    markless slots there are; the saying names a slot. *)
+val markless_kind : Hosted.kind
 
 (** A first prompt of a task with no pin. Occupancy first, as (b): one
     mark in [views] records it, [`Pin r] (its pin there, then the turn
-    there); two, [`Occupant], held (the comparisons say it); else, while
-    a slot is unswept, [`Unswept r], held, [r] one such slot (its work
-    may be in that volume; a progress rule, not S1's); else [`Go], its pin
-    to its root by the rule (a). Pinned already: [`Pinned], nothing to
-    write. A host
-    that follows it never writes a [Turn] on a markless slot with a volume
-    after a switch: its tasks are all unpinned then, and the pins (b) come
-    only from recorded occupants, that is from a mark. *)
+    there); two, [`Occupant], held (the comparisons say it); else [`Go],
+    its pin to its root by the rule (a). Pinned already: [`Pinned],
+    nothing to write. *)
 val first_prompt :
-  unswept:Id.Set.t ->
   views:V1.Task_view.t Id.Map.t ->
   V1.Task_view.t ->
-  [ `Pinned | `Go | `Pin of Id.t | `Occupant | `Unswept of Id.t ]
-
-(** Whether a task's said hold ([Start_held "unswept"]) has ended:
-    the task is pinned, or nothing is unswept in its host's scope. Its
-    owner's host then takes the mark back ([Remove_told]). *)
-val unswept_ended : unswept:Id.Set.t -> V1.Task_view.t -> bool
+  [ `Pinned | `Go | `Pin of Id.t | `Occupant ]
 
 (** (b): [me]'s tasks with no pin, each recorded as an occupant on exactly
     one root's mark: [Set_pin] to it, the durable form of their
@@ -181,7 +188,10 @@ type saying =
           said twice, by design *)
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
   | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
-  | Unswept of Id.t  (** a start or a judgement held while that slot is unswept: said as [Start_held unswept] *)
+  | Markless of { slot : Id.t; seen : bool }
+      (** a member's judgement held while that slot may be markless
+          ({!markless}): said as [Start_held markless], and only when
+          [seen] *)
   | Work_lost of head  (** the task's work at that head found nowhere (L1): refused, lost; a lift takes it back *)
 
 val told_key : saying -> Hosted.Told.key
@@ -293,7 +303,7 @@ val comparison : me:Handle.t -> slot_observed -> comparison
 
     The invariant (R1 of the review of ae05112): a verdict never reads the
     told marks, and {!releasable} holds only when every unsettled entry
-    is another owner's member (held and unswept entries hold the slot). {!comparison}'s [mark], [updates] and [unsettled],
+    is another owner's member (held and markless entries hold the slot). {!comparison}'s [mark], [updates] and [unsettled],
     {!releasable}, {!last_read} and {!sweep_again} are the same whether a
     saying was told or not; a told mark lost only makes it said again. *)
 val to_say : slot_observed -> comparison -> (Id.t * saying) list
@@ -312,11 +322,11 @@ val collectable : slot_observed -> bool
     comparison marks it clean with nothing to export (its updates written
     first, as every caller does); or when nothing of [me]'s is left to write, export or
     mark and only another owner's unsettled member keeps it dirty, and no
-    unswept hold stands (it says nothing here, and lifts). Every
+    markless guard stands (it says nothing here, and lifts). Every
     unsettled entry must be another owner's member: a held member holds
     the slot (its sandbox kept running until a person ends the hold,
     maybe inside the volume, which only a read of the running sandbox
-    sees), and an unswept entry holds it too (R1 of the review of
+    sees), and a markless entry holds it too (R1 of the review of
     ae05112). [due]
     (default: every one): the exports the caller will make; one it will
     not holds nothing, and a slot kept dirty only by those is released.
@@ -329,7 +339,7 @@ val releasable : ?due:(Id.t -> bool) -> slot_observed -> comparison -> bool
     and it changes only in a turn, which moves the mark's turn): the
     root's mark, each member's owner, typed work, pin, round, effective
     status, forge branch and merge, the held members and the host's
-    unswept slots (the review of the world change, C2). *)
+    markless slots (the review of the world change, C2). *)
 type inputs
 
 val inputs : slot_observed -> inputs
@@ -354,7 +364,7 @@ module Testing : sig
       unit tests and the world model's wrong variants. Never in a host. *)
   val unchecked_slot :
     ?held:Id.Set.t ->
-    ?unswept:Id.Set.t ->
+    ?markless:markless ->
     root:V1.Task_view.t ->
     members:V1.Task_view.t Id.Map.t ->
     sandbox:Sandbox_obs.t seen ->
@@ -371,7 +381,7 @@ module Testing : sig
     ?status:status seen ->
     ?forges:member_forge Id.Map.t ->
     ?held:Id.Set.t ->
-    ?unswept:Id.Set.t ->
+    ?markless:markless ->
     slot_observed ->
     slot_observed
 end

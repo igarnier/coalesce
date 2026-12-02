@@ -117,8 +117,8 @@ type world = {
   record_of : Id.t -> record option;
   has_volume : Id.t -> bool;
   by_rule : Id.t -> Task_view.t Id.Map.t;
-  observe : unswept:Id.Set.t -> status:N.status N.seen -> Id.t -> N.slot_observed option;
-  unswept : Id.Set.t;
+  observe : markless:N.markless -> status:N.status N.seen -> Id.t -> N.slot_observed option;
+  markless : N.markless;
 }
 
 let world ~views ~records ~volumes ~me ~code ~fetch =
@@ -196,8 +196,8 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
     | None when others_there r -> N.Not_known "another principal's sandbox or volume"
     (* Only with a mark (found by the world's runs, 80f2dfbq): what this
        guards (SH-0b, SH-3's "lost", the sweep) all needs one, and with
-       none a slot not known reads as unswept for ever, holding this
-       host's first prompts and K-3. *)
+       none a slot not known reads as markless for ever, holding this
+       host's K-3 and L1 (the markless guard). *)
     | None when others_may_run r && Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) <> None ->
         N.Not_known "another principal's host may run it (on a control plane not seen here)"
     | None -> N.Seen (Absent { volume = has_volume r })
@@ -207,14 +207,14 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
   let fetched = lazy (fetch ()) in
   let forge id = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(Option.bind (Id.Map.find_opt id views) merged_of) id in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
-  let observe ~unswept ~status r =
+  let observe ~markless ~status r =
     match Id.Map.find_opt r views with
     | None -> None
     | Some root ->
-        Some (N.slot_of ~unswept ~root ~by_rule:(by_rule r) ~views ~sandbox:(sandbox_obs r) ~status ~forge ())
+        Some (N.slot_of ~markless ~root ~by_rule:(by_rule r) ~views ~sandbox:(sandbox_obs r) ~status ~forge ())
   in
-  let unswept = N.unswept (List.filter_map (observe ~unswept:Id.Set.empty ~status:N.Not_asked) roots) in
-  { views; records; volumes; roots; record_of; has_volume; by_rule; observe; unswept }
+  let markless = N.markless (List.filter_map (observe ~markless:N.no_markless ~status:N.Not_asked) roots) in
+  { views; records; volumes; roots; record_of; has_volume; by_rule; observe; markless }
 
 let read_world ~client ~control ~project ~me ~code ~fetch =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
@@ -260,7 +260,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
   t.unknown <- List.filter (fun k -> not (stopped k)) t.unknown;
   if t.unknown <> before then save t;
   let w = world ~views ~records ~volumes ~me ~code ~fetch in
-  let { roots; record_of; by_rule; observe; unswept; _ } = w in
+  let { roots; record_of; by_rule; observe; markless; _ } = w in
   (* (b), the pin from the occupants: computed and logged where it differs
      from today's, never written until the session start moves (3.5). *)
   List.iter
@@ -300,7 +300,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
         | _ -> N.Not_asked
       in
       (match status with N.Seen _ -> after_status r | _ -> ());
-      match observe ~unswept ~status r with
+      match observe ~markless ~status r with
       | None -> ()
       | Some so ->
           (match status with
@@ -422,7 +422,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
      nothing. *)
   let candidate r =
     (not (not_mine r))
-    && (match w.observe ~unswept:Id.Set.empty ~status:N.Not_asked r with
+    && (match w.observe ~markless:N.no_markless ~status:N.Not_asked r with
        | Some so -> (
            (match so.N.sandbox with N.Seen (Absent { volume = true }) -> true | _ -> false)
            && N.sweep_again so (match Hashtbl.find_opt t.last r with Some l -> l.seen | None -> None))
@@ -476,7 +476,7 @@ let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root
     | Error e -> Error (Format.asprintf "%s refused: %a" (String.concat "," (List.map Hosted.update_name us)) C.pp_error e)
   in
   let log m = t.log (Printf.sprintf "%s: the collection: %s" (Id.to_string root) m) in
-  let observed w = w.observe ~unswept:w.unswept ~status:N.Not_asked root in
+  let observed w = w.observe ~markless:w.markless ~status:N.Not_asked root in
   let give_up n why =
     (match write [ Hosted.Not_collected { turn = n } ] with Ok () -> () | Error e -> log e);
     log ("given up: " ^ why);

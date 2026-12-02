@@ -57,28 +57,12 @@ let test_compare_mid_turn () =
 (* A two-owner slot: agent-b's member under agent-a's root, pinned to it
    (by today's rule another owner's task is otherwise its own slot), both
    hosts interleaved, commits on both in each one's turn. *)
-(* Seed 39 of the review of the world change (W1): a slot dirty only
-   because its own member is held by the unswept hold on another root.
-   Releasing it then (as for another owner's member) and never sweeping it
-   again left it dirty for good: P1. An unswept hold is not what waits on
-   others; the slot is kept, compared again once swept, settled. *)
 (* The deep run's seed 424650503: a stopped reset given up, its write
    failing: still under way, given up again by the fair suffix. *)
 let test_reset_give_up_failing () =
   let w = W.make [ (0, []) ] in
   no_break "stopped, done, the give-up refused" w [ Turn_start 0; Reset_stopped 0; Complete 0; Fail_next (0, Value, Refused); Reset_refused 0 ];
   settles "P1" w ~rounds:4
-
-(* The deep run's seed 205163449: agent-b's root released for agent-a's
-   member while its own task was held by the unswept hold on agent-b's
-   other root, which says nothing there. Once that root was read the hold
-   lifted, but nothing the record held had changed: never read again.
-   Kept while an unswept hold stands, and the unswept slots in the record. *)
-let test_released_while_unswept () =
-  let w = W.make ~pins:[ (0, 0) ] [ (1, [ 0; 0 ]); (1, []) ] in
-  no_break "released while unswept" w
-    [ Cancel 1; During_pass (0, 1, [ Commit (0, 0); Turn_start 2 ]); Turn_start 3; Pass 0; Complete 0; Wipe; During_pass (1, 1, [ Turn_start 3 ]); Pass 1 ];
-  settles "P1" w ~rounds:3
 
 (* The deep run's seed 496071121: a stop between the push and its
    record, then the branch merged and deleted, then a reset (its volume
@@ -140,11 +124,6 @@ let test_lost_empty_volume () =
   settles "P1" w ~rounds:4;
   lost_is_refused "an empty volume" w
 
-let test_seed39 () =
-  let w = W.make [ (0, []); (0, []) ] in
-  no_break "seed 39" w [ During_pass (0, 1, [ Turn_start 1 ]); Pass 0; Turn_start 0; Complete 0; Wipe ];
-  settles "P1" w ~rounds:4
-
 (* The deep run's seed 326627177: agent-a's root pinned to agent-b's,
    its sandbox made there by agent-a's host, released for agent-b's root
    (waiting on others), then agent-a's task done. The sweep's record held
@@ -172,16 +151,6 @@ let test_mirror_lost () =
   no_break "lost" w [ Lose_mirror ];
   settles "P1" w ~rounds:3;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
-
-(* No mark at the start (the switch): the values wiped with a volume
-   kept; the slot is compared before anything is collected (C1). *)
-let test_no_mark () =
-  let w = one () in
-  no_break "exported" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0 ];
-  W.wipe w;
-  no_break "after the switch" w [ Pass 0 ];
-  settles "P1" w ~rounds:3;
-  Alcotest.(check bool) "re-derived: at the forge" true (is_at (W.work w 0))
 
 (* Owner changes: of a member, and of the root. *)
 let test_owner_change () =
@@ -411,7 +380,6 @@ let test_cancelled_moved () =
 
 let pin_of w i = (State.get w.W.state (W.task w i)).hosted.pin
 let root_id w i = W.root w i
-let told_unswept w i = Hosted.Told.mem (Start_held N.unswept_kind) (State.get w.W.state (W.task w i)).hosted.told
 
 (* Seed 346: a member commits, then is reassigned, its own slot by today's
    rule: its pin (written at its first prompt) keeps it, and the occupants
@@ -422,16 +390,17 @@ let test_seed_346 () =
     [ During_pass (0, 1, [ Reassign (2, 0) ]); Turn_start 1; Commit (1, 2); Complete 1; During_pass (0, 1, [ Complete 0 ]); Pass 0; Complete 2 ];
   settles "P1" w ~rounds:4
 
-(* R1 of the review of ba335cde: C under R (agent-a's), worked in R,
-   reassigned to agent-b, done and unpushed, then the switch. By today's rule C
-   is agent-b's own slot; only R's volume knows it. R's comparison records
-   it (Occupants, R dirty); agent-b's host finds it through the mark, pins
-   it to R, compares R and exports it. *)
+(* R1 of the review of ba335cde: C under R (agent-a's), worked in R by
+   R's own turn (so C has no pin: no first prompt of its own),
+   reassigned to agent-b, done and unpushed. By today's rule C is agent-b's
+   own slot; only R's volume knows it. R's comparison records it
+   (Occupants, R dirty); agent-b's host finds it through the mark, pins it
+   to R, compares R and exports it. *)
 let test_found_through_the_mark () =
   let w = W.make [ (0, [ 0 ]) ] in
-  no_break "worked, done, reassigned" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Reassign (0, 1); Complete 0 ];
+  no_break "worked in R's turn, reassigned, done" w [ Turn_start 1; Commit (1, 0); Turn_end 1; Reassign (0, 1); Complete 0 ];
   Alcotest.(check bool) "agent-b's" true (Handle.equal (State.get w.W.state (W.task w 0)).owner w.W.principals.(1));
-  W.wipe w;
+  Alcotest.(check bool) "no pin" true (pin_of w 0 = None);
   no_break "agent-a's pass" w [ Pass 0 ];
   Alcotest.(check bool) "recorded on R's mark" true
     (match W.mark w 0 with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.mem (W.task w 0) tasks | _ -> false);
@@ -444,74 +413,124 @@ let test_found_through_the_mark () =
      settled. *)
   Alcotest.(check bool) "the world's hand-off gap" true (Coalesce_core.Id.Set.mem (W.task w 0) w.W.handoff)
 
-(* P2's cross case: m1 under R1 with its branch in R2, m2 under R2 with
-   its branch in R1 (pinned so, then the switch drops the pins): neither
-   comparison waits on the other; each records its occupants, the pins
-   follow, both are exported. *)
+(* P2's cross case: m0 with its branch in R0, m1 in R1, each worked by
+   its root's own turn (no pin), then each moved under the other's root:
+   neither comparison waits on the other; each records its occupants and
+   exports its own, both at the forge. No pin is needed: each volume is
+   collected once its member is at the forge, before a pass would pin it
+   ((b) runs at a pass's start). *)
 let test_cross () =
-  let w = W.make ~pins:[ (0, 1); (1, 0) ] [ (0, [ 0 ]); (0, [ 0 ]) ] in
-  no_break "each worked in the other's" w
-    [ Turn_start 0; Commit (0, 0); Turn_end 0; Turn_start 1; Commit (1, 1); Turn_end 1; Complete 0; Complete 1 ];
-  W.wipe w;
+  let w = W.make [ (0, [ 0 ]); (0, [ 0 ]) ] in
+  no_break "each worked, then moved under the other's" w
+    [ Turn_start 2; Commit (2, 0); Turn_end 2; Turn_start 3; Commit (3, 1); Turn_end 3; Move (0, Some 3); Move (1, Some 2); Complete 0; Complete 1 ];
+  Alcotest.(check (pair bool bool)) "no pins" (true, true) (pin_of w 0 = None, pin_of w 1 = None);
   settles "P1" w ~rounds:5;
-  Alcotest.(check (pair bool bool)) "pinned where their work is" (true, true)
-    (pin_of w 0 = Some (root_id w 1), pin_of w 1 = Some (root_id w 0));
-  Alcotest.(check (pair bool bool)) "both at the forge" (true, true) (is_at (W.work w 0), is_at (W.work w 1))
+  Alcotest.(check (pair bool bool)) "both at the forge" (true, true) (is_at (W.work w 0), is_at (W.work w 1));
+  Alcotest.(check (pair bool bool)) "both volumes collected" (false, false) (Id.Map.mem (root_id w 0) w.W.volumes, Id.Map.mem (root_id w 1) w.W.volumes)
+
+(* m worked in R1 by R1's own turn (no pin), then moved under R2, done;
+   R1's mark at that turn. *)
+let moved_out () =
+  let w = W.make [ (0, [ 0 ]); (0, []) ] in
+  no_break "m worked in R1, moved under R2, done" w [ Turn_start 2; Commit (2, 0); Turn_end 2; Move (0, Some 1); Complete 0 ];
+  let turn = match W.mark w 0 with Some s -> s.turn | None -> Alcotest.fail "R1 has a mark" in
+  (w, turn)
 
 (* P3: the occupants on R1 written, a stop before the pin: R2's comparison
    (its tree's slot) does not judge m, so no "nothing to push" for it. *)
 let test_occupancy_before_the_pin () =
-  let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
-  no_break "m worked in R1" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1 ];
-  W.wipe w;
-  let m = W.task w 1 and r1 = root_id w 0 and r2 = root_id w 1 in
-  ignore (W.write w 0 r1 [ Occupants { turn = 0; occupants = Id.Set.singleton m } ]);
-  Alcotest.(check bool) "no pin yet" true (pin_of w 1 = None);
-  let so = W.slot_obs ~unswept:Id.Set.empty w r2 ~status:(W.status w r2) in
+  let w, turn = moved_out () in
+  let m = W.task w 0 and r1 = root_id w 0 and r2 = root_id w 1 in
+  ignore (W.write w 0 r1 [ Occupants { turn; occupants = Id.Set.singleton m } ]);
+  Alcotest.(check bool) "no pin yet" true (pin_of w 0 = None);
+  let so = W.slot_obs ~markless:N.no_markless w r2 ~status:(W.status w r2) in
   Alcotest.(check bool) "not R2's member" false (Id.Map.mem m so.members);
   Alcotest.(check bool) "R2's comparison writes nothing for it" true
     (List.for_all (fun (id, _) -> not (Id.equal id m)) (N.comparison ~me:w.W.principals.(0) so).updates);
   settles "P1" w ~rounds:5;
-  Alcotest.(check bool) "at the forge" true (is_at (W.work w 1))
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
 (* A session started between two passes, its task recorded on one mark
    and not pinned yet ((b) runs at a pass): its first prompt pins it there
    and its turn goes there, not to its tree's root. *)
 let test_first_prompt_by_occupancy () =
-  let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
-  no_break "m worked in R1" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1 ];
-  W.wipe w;
-  let m = W.task w 1 and r1 = root_id w 0 in
-  ignore (W.write w 0 r1 [ Occupants { turn = 0; occupants = Id.Set.singleton m } ]);
-  no_break "reopened, a first prompt" w [ Reopen 1; Turn_start 1 ];
-  Alcotest.(check bool) "pinned to R1" true (pin_of w 1 = Some r1);
+  let w, turn = moved_out () in
+  let m = W.task w 0 and r1 = root_id w 0 in
+  ignore (W.write w 0 r1 [ Occupants { turn; occupants = Id.Set.singleton m } ]);
+  no_break "reopened, a first prompt" w [ Reopen 0; Turn_start 0 ];
+  Alcotest.(check bool) "pinned to R1" true (pin_of w 0 = Some r1);
   Alcotest.(check bool) "the turn in R1" true (Id.Set.mem r1 w.W.turn && not (Id.Set.mem (root_id w 1) w.W.turn));
-  no_break "a commit, done" w [ Commit (1, 1); Turn_end 1; Complete 1 ];
+  no_break "a commit, done" w [ Commit (0, 0); Turn_end 0; Complete 0 ];
   settles "P1" w ~rounds:5;
-  Alcotest.(check bool) "at the forge" true (is_at (W.work w 1))
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
-(* The second root's first prompt is not held by the first root's running
-   turn (R1 of the review of 34d2864): a fresh slot is not unswept. *)
-let test_fresh_slot_not_unswept () =
-  let w = W.make [ (0, []); (0, []) ] in
-  no_break "a turn in the first" w [ Turn_start 0; Commit (0, 0) ];
-  no_break "the second's first prompt" w [ Turn_start 1 ];
-  Alcotest.(check bool) "its turn runs" true (Id.Set.mem (root_id w 1) w.W.turn);
-  Alcotest.(check bool) "nothing said" false (told_unswept w 1)
-
-(* The hold after a switch: an unpinned task's first prompt held while a
-   kept volume is unswept, said once; the volume read, the hold lifts, the
-   mark is taken back, and the prompt goes. *)
-let test_unswept_hold () =
+(* The markless guard (model.md's A-row: every volume of a host's label
+   has a mark; a broken one is checked). m under R0, done, no branch in
+   R0's running sandbox; R1's slot never worked. *)
+let markless_world () =
   let w = W.make [ (0, [ 0 ]); (0, []) ] in
-  no_break "work in R1, kept" w [ Turn_start 0; Commit (0, 0); Turn_end 0 ];
-  W.wipe w;
-  no_break "a first prompt in the other" w [ Turn_start 1 ];
-  Alcotest.(check bool) "held: no turn" false (Id.Set.mem (root_id w 1) w.W.turn);
-  Alcotest.(check bool) "said" true (told_unswept w 1);
-  no_break "R1 read, then the prompt again" w [ Pass 0; Pass 0; Turn_start 1 ];
-  Alcotest.(check bool) "taken back" false (told_unswept w 1);
-  Alcotest.(check bool) "its turn runs" true (Id.Set.mem (root_id w 1) w.W.turn);
+  no_break "R0's turn, nothing on m; m done" w [ Turn_start 2; Turn_end 2; Complete 0 ];
+  w
+
+let markless_read ?listed w =
+  let me = w.W.principals.(0) and r0 = root_id w 0 in
+  let markless = W.host_markless ?listed w me in
+  (markless, W.slot_obs ~me:0 ~markless w r0 ~status:(W.status ~me:0 w r0))
+
+let update_for w (c : N.comparison) f = List.exists (fun (id, u) -> Id.equal id (W.task w 0) && match u with Hosted.Set_work { next; _ } -> f next | _ -> false) c.updates
+let nothing_to_push = function Hosted.Nothing_to_push _ -> true | _ -> false
+let lost = function Hosted.Refused { refusal = Lost; _ } -> true | _ -> false
+let markless_said w so c = List.exists (fun (id, sy) -> Id.equal id (W.task w 0) && match sy with N.Markless _ -> true | _ -> false) (N.to_say so c)
+let unguarded so = N.Testing.unchecked ~markless:N.no_markless so
+
+(* A markless volume seen: m's work in it, on R1's slot. R0's comparison
+   judges m neither "nothing to push" nor lost, and says it once; the
+   guard dropped, it does (the wrong variant fails). R1 is not collected
+   while markless; its first comparison records m, which is then pinned
+   there and exported. *)
+let test_markless_seen () =
+  let w = markless_world () in
+  W.markless_volume w 1 0;
+  let me = w.W.principals.(0) and r1 = root_id w 1 in
+  let markless, so = markless_read w in
+  Alcotest.(check bool) "R1 seen markless" true (Id.Set.mem r1 markless.seen);
+  let c = N.comparison ~me so in
+  Alcotest.(check bool) "guarded: not nothing to push" false (update_for w c nothing_to_push);
+  Alcotest.(check bool) "  said" true (markless_said w so c);
+  Alcotest.(check bool) "the guard dropped: nothing to push" true (update_for w (N.comparison ~me (unguarded so)) nothing_to_push);
+  Alcotest.(check bool) "R1 not collectable" false (N.collectable (W.slot_obs ~me:0 ~markless:N.no_markless w r1 ~status:(W.status ~me:0 w r1)));
+  no_break "a pass" w [ Pass 0 ];
+  Alcotest.(check bool) "said once (its told mark)" true (Hosted.Told.mem (Start_held N.markless_kind) (State.get w.W.state (W.task w 0)).hosted.told);
+  settles "P1" w ~rounds:5;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
+
+(* L1's guard: m waiting at the markless volume's head, the mirror and the
+   forge without it, no branch in R0: not lost while R1 may hold it; the
+   guard dropped, lost. *)
+let test_markless_not_lost () =
+  let w = markless_world () in
+  W.markless_volume w 1 0;
+  let r1 = root_id w 1 and m = W.task w 0 in
+  let h = match Id.Map.find_opt m (Id.Map.find r1 w.W.volumes).branches with Some (c :: _) -> head_of c | _ -> Alcotest.fail "m's branch in R1" in
+  let since = Timestamp.of_string_exn "2026-11-27T12:00:00Z" in
+  ignore (W.write w 0 m [ Set_work { expected = Unknown; next = Waiting { head = h; round = None; since } } ]);
+  let me = w.W.principals.(0) in
+  let _, so = markless_read w in
+  Alcotest.(check bool) "guarded: not lost" false (update_for w (N.comparison ~me so) lost);
+  Alcotest.(check bool) "the guard dropped: lost" true (update_for w (N.comparison ~me (unguarded so)) lost)
+
+(* A slot with no mark whose listing failed (R1, never worked): maybe
+   markless. Guarded (a pass later), and nothing said: a failed listing
+   is no news for a person. *)
+let test_markless_maybe () =
+  let w = markless_world () in
+  let me = w.W.principals.(0) and r1 = root_id w 1 in
+  let markless, so = markless_read ~listed:false w in
+  Alcotest.(check (pair bool bool)) "R1 maybe, not seen" (true, false) (Id.Set.mem r1 markless.maybe, Id.Set.mem r1 markless.seen);
+  let c = N.comparison ~me so in
+  Alcotest.(check bool) "guarded: not nothing to push" false (update_for w c nothing_to_push);
+  Alcotest.(check bool) "  nothing said" false (markless_said w so c);
+  no_break "the listing back, passes" w [ Pass 0 ];
   settles "P1" w ~rounds:4
 
 (* (a): the pin written, a stop before the turn: pinned, no turn, nothing
@@ -523,18 +542,6 @@ let test_pin_then_stop () =
   no_break "the next start" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ];
   settles "P1" w ~rounds:3;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
-
-(* Another owner's task under agent-a's root, its own slot by today's
-   rule, worked there, then the switch: its slot (not a tree root, not
-   pinned to) takes a mark, is compared, swept and collected. *)
-let test_own_slot_after_switch () =
-  let w = W.make [ (0, [ 1 ]) ] in
-  no_break "agent-b's own slot" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ];
-  Alcotest.(check bool) "its own slot" true (Id.equal (W.root_of w (W.task w 0)) (W.task w 0));
-  W.wipe w;
-  settles "P1" w ~rounds:4;
-  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0));
-  Alcotest.(check bool) "its volume collected" false (Id.Map.mem (W.task w 0) w.W.volumes)
 
 (* R4's fail-safe: m pinned to R1 and pushed from there; an agent in R2
    commits on m's branch (F4). R2 holds an occupant pinned elsewhere:
@@ -575,53 +582,7 @@ let test_d2 () =
   no_break "D2" w [ Turn_start 0; Commit (0, 0); Complete 0; Reassign (3, 0); Turn_start 0; Commit (0, 0) ];
   settles "P1" w ~rounds:4
 
-(* Seed 2771: R0 (agent-a's) pinned to agent-b's R1 and worked there; the
-   switch; its first prompt again, R1 outside agent-a's scope (no mark,
-   another's): pinned to itself, a fresh turn. agent-b's host records R0
-   in R1, held (pinned elsewhere) and said: kept, waiting on a person
-   (1.4's fail-safe, the switch's count), no commit lost. *)
-let test_held_outside_scope () =
-  let w = W.make ~pins:[ (0, 1) ] [ (0, []); (1, []) ] in
-  no_break "seed 2771" w [ Turn_start 0; Commit (0, 0); Complete 0; Commit (0, 0); Turn_end 0 ];
-  W.wipe w;
-  no_break "the first prompt again, then passes" w [ Turn_start 0; Turn_end 0; Pass 1; Pass 1; Pass 0 ];
-  Alcotest.(check bool) "R1's volume kept" true (Id.Map.mem (root_id w 1) w.W.volumes);
-  (* agent-a's host made R1's sandbox; after the switch R1's owner's host
-     cannot read it and agent-a's no longer looks: nothing says it. The
-     world's hand-off gap (coalesce-61 on 97c4e3b1), counted. *)
-  settles "P1 (the world's gap)" w ~rounds:4;
-  Alcotest.(check bool) "the world's hand-off gap" true (Coalesce_core.Id.Set.mem (W.task w 0) w.W.handoff)
-
-(* ---------- The switch and moves in the generated runs (commit 4) ---------- *)
-
-(* A volume no rule gives (its root moved under another), the switch, and
-   the listing failing at a first prompt: held for now (the scope's own
-   volumes are known through the listing); then a pass reads that volume,
-   and the first prompt pins the task there and turns there. *)
-let test_listing_unknown_at_first_prompt () =
-  let w = W.make [ (0, [ 0 ]); (0, []) ] in
-  no_break "m worked in R, R moved under Q" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Move (2, Some 1) ];
-  let r = W.task w 2 in
-  Alcotest.(check bool) "no rule gives R" false (Id.equal (W.root_of w r) r);
-  W.wipe w;
-  no_break "the listing fails, a first prompt" w [ Fail_next (0, Listing, Refused); Turn_start 0 ];
-  Alcotest.(check bool) "held: no turn" true (Id.Set.is_empty w.W.turn);
-  no_break "a pass, then the first prompt" w [ Pass 0; Turn_start 0 ];
-  Alcotest.(check bool) "pinned to R" true (pin_of w 0 = Some r);
-  Alcotest.(check bool) "its turn in R" true (Id.Set.mem r w.W.turn);
-  no_break "done" w [ Commit (0, 0); Turn_end 0; Complete 0 ];
-  settles "P1" w ~rounds:5;
-  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
-
-(* The parked variant's switch run: R1 pinned to R0, worked there, the
-   switch; R0's volume holds R1's commits, its rule now elsewhere: found
-   only by the first comparison, asked only because the missing mark
-   reads dirty. *)
-let test_switch_missing_mark () =
-  let w = W.make ~pins:[ (2, 0) ] [ (0, []); (0, [ 0 ]) ] in
-  no_break "R1 worked in R0's" w [ Complete 0; Turn_start 0; Commit (0, 2); Turn_end 0 ];
-  W.wipe w;
-  settles "P1" w ~rounds:5
+(* ---------- Moves in the generated runs (commit 4) ---------- *)
 
 (* A member commits, then is moved out of the tree: its pin keeps it. *)
 let test_move () =
@@ -647,33 +608,7 @@ let test_parent_closed () =
   let w = W.make [ (0, [ 0; 0 ]) ] in
   no_break "m1 under m0, worked, done" w [ Move (1, Some 0); Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1 ];
   settles "P1" w ~rounds:4;
-  Alcotest.(check bool) "at the forge" true (is_at (W.work w 1));
-  W.wipe w;
-  settles "P1 after the switch" w ~rounds:4
-
-(* The review of eb6fc4f's D1 (seeds 95309081, 728773885): a Wipe inside
-   a pass, and without the hold a commit lost. The pass's stale
-   compare-and-sets on the turn number passed after the Wipe set the
-   counter back (the mark at turn 1, the Wipe, a Turn, turn 1 again:
-   its Occupants and Compared at 1 covered a turn they never saw). The
-   switch is made with the hosts stopped (§6 step 4), so the generator
-   draws it between passes only; here, the same runs with the switch so
-   made: nothing lost, with the hold or without. *)
-let no_loss name runs =
-  let module V = World (struct include Real let first_prompt ~unswept:_ ~views v = match Coalesce_api.Host_needs.first_prompt ~unswept:Id.Set.empty ~views v with `Unswept _ -> `Go | x -> x end) in
-  List.iter
-    (fun (shape, run) ->
-      no_break name (W.make shape) run;
-      match V.run (V.make shape) run with
-      | () -> ()
-      | exception Broken m when String.starts_with ~prefix:"S1" m -> Alcotest.failf "%s, without the hold: %s" name m
-      | exception Broken _ -> ())
-    runs
-
-let test_switch_between_passes () =
-  no_loss "the switch between passes"
-    [ ([ (1, []) ], [ Wipe; Turn_start 0; During_pass (1, 3, [ Turn_start 0 ]); Complete 0; Turn_end 0; During_collection (1, [ Commit (0, 0) ]); Pass 1 ]);
-      ([ (0, []) ], [ Wipe; Turn_start 0; Commit (0, 0); Complete 0; Turn_start 0; Turn_end 0; Pass 0 ]) ]
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 1))
 
 (* T1 of the review of c9861df: a turn number reused after a collection.
    One host and an earlier run of it: m, worked, done, exported, the mark
@@ -702,15 +637,12 @@ let () =
           Alcotest.test_case "a comparison mid-turn" `Quick test_compare_mid_turn;
           Alcotest.test_case "two owners, interleaved (R2)" `Quick test_two_owners;
           Alcotest.test_case "an own member done after the slot was released" `Quick test_own_member_done_since;
-          Alcotest.test_case "held unswept, not released (W1, seed 39)" `Quick test_seed39;
           Alcotest.test_case "released once told (R1)" `Quick test_released_once_told;
           Alcotest.test_case "lost, no volume (L1, seed 659808004)" `Quick test_lost_no_volume;
           Alcotest.test_case "lost, an empty volume read (L1)" `Quick test_lost_empty_volume;
           Alcotest.test_case "a reset's give-up refused, still under way" `Quick test_reset_give_up_failing;
-          Alcotest.test_case "not released while an unswept hold stands" `Quick test_released_while_unswept;
           Alcotest.test_case "a push landed, its record lost, then a reset (W-5)" `Quick test_push_landed_record_lost;
           Alcotest.test_case "the mirror lost while waiting" `Quick test_mirror_lost;
-          Alcotest.test_case "no mark at the start" `Quick test_no_mark;
           Alcotest.test_case "owner changes" `Quick test_owner_change;
           Alcotest.test_case "reopened with new work (R7)" `Quick test_reopen;
           Alcotest.test_case "a push done, not known (X3)" `Quick test_push_not_known;
@@ -733,21 +665,17 @@ let () =
           Alcotest.test_case "the cross case (P2)" `Quick test_cross;
           Alcotest.test_case "occupancy before the pin (P3)" `Quick test_occupancy_before_the_pin;
           Alcotest.test_case "a first prompt by occupancy, between passes" `Quick test_first_prompt_by_occupancy;
-          Alcotest.test_case "a fresh slot is not unswept" `Quick test_fresh_slot_not_unswept;
-          Alcotest.test_case "the hold after a switch" `Quick test_unswept_hold;
+          Alcotest.test_case "a markless volume seen: guarded, said once (A-row)" `Quick test_markless_seen;
+          Alcotest.test_case "a markless volume: not lost (L1's guard)" `Quick test_markless_not_lost;
+          Alcotest.test_case "maybe markless (a failed listing): guarded, not said" `Quick test_markless_maybe;
           Alcotest.test_case "the pin, then a stop before the turn" `Quick test_pin_then_stop;
-          Alcotest.test_case "another's own slot after a switch" `Quick test_own_slot_after_switch;
           Alcotest.test_case "pinned elsewhere: held, kept (R4)" `Quick test_pinned_elsewhere;
           Alcotest.test_case "D1: says of a stale comparison" `Quick test_d1;
           Alcotest.test_case "D1b: a right taken away mid-pass" `Quick test_d1b;
-          Alcotest.test_case "D2: a reassign, the next start" `Quick test_d2;
-          Alcotest.test_case "held outside the scope (seed 2771)" `Quick test_held_outside_scope ] );
-      ( "the switch and moves (commit 4)",
-        [ Alcotest.test_case "the listing not known at a first prompt" `Quick test_listing_unknown_at_first_prompt;
-          Alcotest.test_case "the switch, a missing mark read dirty" `Quick test_switch_missing_mark;
-          Alcotest.test_case "a member moved out after its commit" `Quick test_move;
+          Alcotest.test_case "D2: a reassign, the next start" `Quick test_d2 ] );
+      ( "moves (commit 4)",
+        [ Alcotest.test_case "a member moved out after its commit" `Quick test_move;
           Alcotest.test_case "a move after a clean comparison, the sandbox down" `Quick test_move_after_clean;
           Alcotest.test_case "a parent closed while its child has work" `Quick test_parent_closed;
-          Alcotest.test_case "the switch between passes (D1 of eb6fc4f)" `Quick test_switch_between_passes;
           Alcotest.test_case "the turn not reused after a collection (T1)" `Quick test_turn_reused ] );
     ]

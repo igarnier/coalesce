@@ -38,8 +38,7 @@ module type Under_test = sig
   val slot_needs : N.slot_observed -> N.need list
   val comparison : me:Handle.t -> N.slot_observed -> N.comparison
   val collectable : N.slot_observed -> bool
-  val first_prompt :
-    unswept:Id.Set.t -> views:V.Task_view.t Id.Map.t -> V.Task_view.t -> [ `Pinned | `Go | `Pin of Id.t | `Occupant | `Unswept of Id.t ]
+  val first_prompt : views:V.Task_view.t Id.Map.t -> V.Task_view.t -> [ `Pinned | `Go | `Pin of Id.t | `Occupant ]
 
   (** The collection through [Collecting] and [Collected] (model 2.3); a
       variant goes without them. *)
@@ -136,7 +135,6 @@ type action =
           mark's writes (Occupants, Compared) but they arrive only at its
           [Arrive], whatever happened meanwhile *)
   | Arrive of int
-  | Wipe  (** the switch (C1): every value and mark emptied *)
   (* A person's reset (5b), as its task's owner's host *)
   | Reset of int  (** the whole command on the slot a task's index names *)
   | Reset_stopped of int  (** stopped after its [Resetting], before the destroy *)
@@ -177,7 +175,6 @@ let rec show_action = function
   | Lose_mirror -> "Lose_mirror"
   | Stall p -> Printf.sprintf "Stall %d" p
   | Arrive p -> Printf.sprintf "Arrive %d" p
-  | Wipe -> "Wipe"
   | Reset t -> Printf.sprintf "Reset %d" t
   | Reset_stopped t -> Printf.sprintf "Reset_stopped %d" t
   | Reset_refused t -> Printf.sprintf "Reset_refused %d" t
@@ -333,7 +330,7 @@ module World (U : Under_test) = struct
 
   (* A saying's mark: a refusal of its right fails the run (Q1 of the
      review of 34d2864), so that a say no one may write cannot hide;
-     unless the state moved under the pass (a reassign, the switch): then
+     unless the state moved under the pass (a reassign): then
      [fresh ()], the same host's fresh read, would not make it, and the
      refusal is the stale read's (the review of d2a48e1, D1). *)
   let say w p task (s : N.saying) ~fresh =
@@ -404,7 +401,7 @@ module World (U : Under_test) = struct
      known; none at all absent only when the slot is wholly its own (a
      host may run elsewhere, on a control plane not seen here). Without
      [me], the facts. *)
-  let slot_obs ?(listed = true) ?(fetched = true) ?root ?me ~unswept w r ~status : N.slot_observed =
+  let slot_obs ?(listed = true) ?(fetched = true) ?root ?me ~markless w r ~status : N.slot_observed =
     let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
     let fact : N.Sandbox_obs.t =
       match Id.Map.find_opt r w.sandbox with
@@ -438,13 +435,13 @@ module World (U : Under_test) = struct
               else if vol then (if U.others_absent then Seen (Absent { volume = false }) else not_known "another principal's volume")
               (* Only with a mark: what that rule guards (SH-0b, SH-3, the
                  sweep) all needs one, and with none a slot not known
-                 would read as unswept for ever (found by these runs). *)
+                 would read as markless for ever (found by these runs). *)
               else if (not U.others_absent) && others_may_run () && (State.get w.state r).hosted.slot <> None then
                 not_known "another principal's host may run it"
               else Seen (Absent { volume = false }))
     in
     (* The members by the rule, and the occupants: Host_needs adds them. *)
-    N.slot_of ~unswept
+    N.slot_of ~markless
       ~root:(match root with Some v -> v | None -> view w r)
       ~by_rule:(Id.Map.mapi (fun id _ -> view w id) (members w r))
       ~views
@@ -461,8 +458,8 @@ module World (U : Under_test) = struct
   (* A host's scope (model 1.4): its tasks' roots by the rule (a pin
      included), the roots whose mark records one of its tasks as an
      occupant (R1: found through the mark), and its own tasks with a volume
-     or a sandbox (the listing: a volume no rule gives any more, moved or
-     its pin dropped at the switch, is still compared). *)
+     or a sandbox (the listing: a volume no rule gives any more, its task
+     moved, is still compared). *)
   let host_roots ?(listed = true) w me =
     let mine id = match State.find w.state id with Some (t : Task.t) -> Handle.equal t.owner me | None -> false in
     List.sort_uniq Id.compare
@@ -474,11 +471,11 @@ module World (U : Under_test) = struct
            match t.hosted.slot with Some { occupants = Some { tasks = o; _ }; _ } when Id.Set.exists mine o -> id :: acc | _ -> acc)
          (State.tasks w.state) [])
 
-  (* Its unswept slots: what is unswept does not depend on the hold, so
-     read without it. *)
-  let host_unswept ?(listed = true) ?(fetched = true) w me =
+  (* Its markless slots: what is markless does not depend on the guard,
+     so read without it. *)
+  let host_markless ?(listed = true) ?(fetched = true) w me =
     let p = Array.find_index (Handle.equal me) w.principals in
-    N.unswept (List.map (fun r -> slot_obs ~listed ~fetched ?me:p ~unswept:Id.Set.empty w r ~status:Not_asked) (host_roots ~listed w me))
+    N.markless (List.map (fun r -> slot_obs ~listed ~fetched ?me:p ~markless:N.no_markless w r ~status:Not_asked) (host_roots ~listed w me))
 
   let status ?me w r : N.status N.seen =
     let others = match (me, Id.Map.find_opt r w.made_by) with Some p, Some q -> p <> q | _ -> false in
@@ -578,20 +575,12 @@ module World (U : Under_test) = struct
       let listed = call w p Listing (fun () -> ()) in
       let fetched = call w p Fetch (fun () -> ()) in
       let roots = host_roots ~listed w me in
-      (* The hold after a switch: its slots unswept, read once. *)
-      let unswept = host_unswept ~listed ~fetched w me in
-      (* The hold ended for a task of its own: its mark taken back. *)
-      Id.Map.iter
-        (fun id (t : Task.t) ->
-          if Handle.equal t.owner me && N.unswept_ended ~unswept (view w id) then begin
-            step ();
-            ignore (write w p id [ Remove_told (Start_held N.unswept_kind) ])
-          end)
-        (State.tasks w.state);
+      (* Its markless slots (the guard), read once. *)
+      let markless = host_markless ~listed ~fetched w me in
       let seen =
         List.map
           (fun r ->
-            let so = slot_obs ~listed ~fetched ~me:p ~unswept w r ~status:Not_asked in
+            let so = slot_obs ~listed ~fetched ~me:p ~markless w r ~status:Not_asked in
             (r, so, Id.Map.mapi (fun id _ -> obs ~listed ~fetched ~slot:so w id) so.members))
           roots
       in
@@ -641,7 +630,7 @@ module World (U : Under_test) = struct
                has that gap, where variant 4 reads the mark. *)
             step ();
             let root = match w.order with Turn_before_status -> so.root | Turn_after_status -> view w r in
-            let so_now = slot_obs ~listed ~fetched ~root ~me:p ~unswept w r ~status:st in
+            let so_now = slot_obs ~listed ~fetched ~root ~me:p ~markless w r ~status:st in
             let owners =
               Id.Map.fold (fun _ (v : V.Task_view.t) acc -> if List.exists (Handle.equal v.task.owner) acc then acc else v.task.owner :: acc) so_now.members []
             in
@@ -650,7 +639,7 @@ module World (U : Under_test) = struct
             (* The occupants first, whatever the judgement: they make the
                members the says below are about (the slot hosts' right
                reads them on the stored mark, N1). *)
-            (* Stale (a turn, a collection, the switch since the read): the
+            (* Stale (a turn, a collection since the read): the
                comparison was of a stale read, so its says are dropped
                (their right may rest on the mark it would have made); its
                updates are their own compare-and-sets. *)
@@ -681,10 +670,10 @@ module World (U : Under_test) = struct
             let again id () =
               List.mem r (host_roots w me)
               (* A fresh pass would write its Occupants first: with the mark
-                 gone (the switch, a collection), the refusal is not its. *)
+                 gone (a collection), the refusal is not its. *)
               && (State.get w.state r).hosted.slot <> None
               &&
-              let so = slot_obs ~me:p ~unswept:(host_unswept w me) w r ~status:(status ~me:p w r) in
+              let so = slot_obs ~me:p ~markless:(host_markless w me) w r ~status:(status ~me:p w r) in
               List.mem_assoc id (N.to_say so (U.comparison ~me so))
             in
             if fresh then List.iter (fun (id, s) -> step (); say w p id s ~fresh:(again id)) (N.to_say so_now c);
@@ -746,7 +735,7 @@ module World (U : Under_test) = struct
           let read () =
             step ();
             let listed = call w p Listing (fun () -> ()) and fetched = call w p Fetch (fun () -> ()) in
-            slot_obs ~listed ~fetched ~unswept w r ~status:Not_asked
+            slot_obs ~listed ~fetched ~markless w r ~status:Not_asked
           in
           let records so = List.filter_map (function N.Record u -> Some u | _ -> None) (U.slot_needs so) in
           let destroy turn =
@@ -870,7 +859,7 @@ module World (U : Under_test) = struct
         let p = Option.get (Array.find_index (Handle.equal t.owner) w.principals) in
         (* A first prompt of the host's own unpinned task (model 1.4):
            occupancy first, its pin where a mark records it; held in two
-           volumes, or while a slot of its scope is unswept (said once);
+           volumes;
            else its pin to its root by the rule (a). Then the turn, in the
            slot its pin now gives. *)
         let go =
@@ -880,11 +869,8 @@ module World (U : Under_test) = struct
           let listed = t.hosted.pin <> None || call w p Listing (fun () -> ()) in
           if not listed then false
           else
-          match U.first_prompt ~unswept:(host_unswept ~listed w w.principals.(p)) ~views (view w id) with
+          match U.first_prompt ~views (view w id) with
           | `Pinned -> true
-          | `Unswept s ->
-              if not (Hosted.Told.mem (Start_held N.unswept_kind) t.hosted.told) then say w p id (N.Unswept s) ~fresh:(fun () -> true);
-              false
           | `Occupant -> false
           | `Pin r' -> write_ok w p id [ Set_pin (Some r') ]
           | `Go -> write_ok w p id [ Set_pin (Some (slot w ri)) ]
@@ -1046,12 +1032,6 @@ module World (U : Under_test) = struct
         | Reset_stopped _ ->
             if begin_ () <> None then w.resets_stopped <- w.resets_stopped + 1
         | _ -> refuse_reset w p r)
-    | Wipe ->
-        (* The hosts stopped for the switch (§6 step 4): what they had in
-           flight arrives first, nothing crosses it. *)
-        w.stalled <- [];
-        Array.iteri (fun p _ -> act w (Arrive p)) w.principals;
-        w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
 
   (* ---------- Building a world ---------- *)
 
@@ -1112,11 +1092,18 @@ module World (U : Under_test) = struct
 
   let run w actions = List.iter (act w) actions
 
-  (* The switch (C1): every value and mark emptied, the world kept. *)
-  let wipe w =
-    w.stalled <- [];
-    Array.iteri (fun p _ -> act w (Arrive p)) w.principals;
-    w.state <- Id.Map.fold (fun _ (t : Task.t) st -> State.add st { t with hosted = Hosted.empty }) (State.tasks w.state) w.state
+  (* A volume with no mark beside it (model.md's A-row broken: one left
+     from before the typed value, or made outside coalesce): on root
+     [ri]'s slot, task [ti]'s branch there with one commit, its label its
+     root owner's host's, no sandbox. Fixtures only: no action makes one. *)
+  let markless_volume w ri ti =
+    let r = root w ri and id = task w ti in
+    let c = new_commit w in
+    let one = Id.Map.singleton id [ c ] in
+    let p = Option.get (Array.find_index (Handle.equal (State.get w.state r).owner) w.principals) in
+    w.volumes <- Id.Map.add r { branches = one; ghost = one } w.volumes;
+    w.vol_made_by <- Id.Map.add r p w.vol_made_by;
+    w.ever_volume <- Id.Set.add r w.ever_volume
 
   let work w i = (State.get w.state (task w i)).hosted.work
   let mark w i = (State.get w.state (root w i)).hosted.slot
@@ -1179,7 +1166,7 @@ module World (U : Under_test) = struct
               let occupants = match (State.get w.state r).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.elements tasks | _ -> [] in
               let ids = List.sort_uniq Id.compare ((r :: List.map fst (Id.Map.bindings (members w r))) @ occupants) in
               let ids = List.filter (fun id -> State.find w.state id <> None) ids in
-              let held = (slot_obs ~unswept:Id.Set.empty w r ~status:Not_asked).held in
+              let held = (slot_obs ~markless:N.no_markless w r ~status:Not_asked).held in
               let settled id =
                 let v = view w id in
                 (not (N.has_export_work v))
@@ -1208,7 +1195,7 @@ module World (U : Under_test) = struct
           let ids = List.filter (fun id -> State.find w.state id <> None) ids in
           let owners = List.sort_uniq Handle.compare (List.map (fun id -> (State.get w.state id).owner) ids) in
           let maker_is_owner m = match (Id.Map.find_opt r m, owners) with Some q, [ o ] -> Handle.equal w.principals.(q) o | None, _ -> true | _ -> false in
-          let held = (slot_obs ~unswept:Id.Set.empty w r ~status:Not_asked).held in
+          let held = (slot_obs ~markless:N.no_markless w r ~status:Not_asked).held in
           let work id = (State.get w.state id).hosted.work in
           let safe id =
             let ghost = match Id.Map.find_opt r w.volumes with Some vol -> Option.value (Id.Map.find_opt id vol.ghost) ~default:[] | None -> [] in
@@ -1254,7 +1241,7 @@ module World (U : Under_test) = struct
           (* A volume where the task is held (pinned elsewhere, or recorded
              on two marks without a pin: 1.4's fail-safe) and said so: its
              commits there wait on a person, kept (S1), not lost. Outside
-             what P1 asks; the switch's precondition counts these. *)
+             what P1 asks. *)
           (* Said at that volume's tip: an older say does not excuse it. *)
           let said r =
             let tip = match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some (c :: _) -> Some (head_of c) | _ -> None) | None -> None in
@@ -1272,8 +1259,8 @@ module World (U : Under_test) = struct
           let another m r = match Id.Map.find_opt r m with Some q -> Some q <> owner_p | None -> false in
           let no_branch r = match Id.Map.find_opt r w.volumes with Some vol -> not (Id.Map.mem id vol.branches) | None -> true in
           (* Said or not: the maker's host may no longer have the slot in
-             its scope (a switch drops the pin that brought it there), so
-             nothing says it; those are counted apart, as unsaid. *)
+             its scope, so nothing says it; those are counted apart, as
+             unsaid. *)
           ignore no_branch;
           (* A slot across principals: made by another than this task's
              owner (its own root's slot), or by another than its root's
@@ -1286,17 +1273,6 @@ module World (U : Under_test) = struct
             ((another w.made_by r || another w.vol_made_by r) && Id.equal (root_of w id) r || (made_not_by_root r && has_work r)) && not (held_pin r)
           in
           if Id.Map.exists (fun r _ -> gap r && not (said r)) w.volumes then w.handoff_unsaid <- Id.Set.add id w.handoff_unsaid;
-          (* And a task its host holds unswept (K-3, its first prompt) for a
-             slot of that host's scope that another principal's host made,
-             with no mark: no one reads it there (the same hand-off). *)
-          let held_unswept =
-            match v.task.hosted.work with
-            | Unknown ->
-                let unswept = host_unswept w v.task.owner in
-                Id.Set.exists (fun r -> (another w.made_by r || another w.vol_made_by r) && (State.get w.state r).hosted.slot = None) unswept
-            | _ -> false
-          in
-          if held_unswept then w.handoff <- Id.Set.add id w.handoff;
           let held_said r = held_pin r || gap r in
           if Id.Map.exists (fun r _ -> held_pin r) w.volumes then w.held <- Id.Set.add id w.held;
           if Id.Map.exists (fun r _ -> gap r) w.volumes then w.handoff <- Id.Set.add id w.handoff;
@@ -1324,7 +1300,6 @@ module World (U : Under_test) = struct
                with one, U-2 and K-3 should have settled it. *)
             (* Held, and said, in a volume: waiting on a person (1.4). *)
             | Unknown when Id.Map.exists (fun r _ -> held_said r) w.volumes -> true
-            | Unknown when held_unswept -> true
             | Unknown ->
                 let r = root_of w id in
                 (not (Id.Map.mem r w.volumes)) && (match Id.Map.find_opt r w.sandbox with None | Some Absent -> true | Some _ -> false)

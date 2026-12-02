@@ -4230,8 +4230,8 @@ let test_status_read () =
    Occupants refused for its right, a log line, not a failed pass. *)
 (* The world's finding on a0eb41a (80f2dfbq): an empty root of bob's (no
    sandbox, no volume, no mark) with carol's member pinned to it reads as
-   absent, not as not known: else it is unswept for ever and holds bob's
-   K-3 elsewhere. kk: bob's done task, its sandbox running, no branch of
+   absent, not as not known: else it is markless for ever and holds bob's
+   K-3 elsewhere (the markless guard). kk: bob's done task, its sandbox running, no branch of
    it there: nothing to push. *)
 let test_shadow_empty_root () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -4278,12 +4278,12 @@ let test_shadow_empty_root () =
   sh (Printf.sprintf "git init -q -b main %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (q wskk) (q wskk));
   let lines = ref [] in
   let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> lines := l :: !lines) in
-  (* Two passes: kk's own slot, with no mark, is unswept until the first
+  (* Two passes: kk's own slot, with no mark, is markless until the first
      writes its occupants. *)
   let pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
   pass ();
   pass ();
-  Alcotest.(check bool) "the empty root not unswept: kk not held, nothing to push" true
+  Alcotest.(check bool) "the empty root not markless: kk not held, nothing to push" true
     (match (task admin kk).task.hosted.work with Nothing_to_push _ -> true | _ -> false)
 
 let test_shadow_pass () =
@@ -4477,9 +4477,9 @@ let test_shadow_pass () =
   ignore (ok (C.As_host.edit_task carol_host "demo" ck { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string rb) ] }));
   let wsrb = Filename.concat workspaces (id_of (key rb)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string ck) (q wsrb) (q wsrb));
-  (* Only rb listed: no unswept slot of bob's standing (the other cases'
+  (* Only rb listed: no markless slot of bob's standing (the other cases'
      leave some), which would keep rb whatever carol's member does
-     (releasable, while an unswept hold stands). *)
+     (releasable, while a markless guard stands). *)
   let sandboxes_before = fake.sandboxes and kept_before7 = fake.kept in
   fake.sandboxes <- List.filter (fun (k, _) -> k = key rb) fake.sandboxes;
   fake.kept <- List.filter (fun (k, _) -> k = key rb) fake.kept;
