@@ -1204,6 +1204,7 @@ type fake = {
   mutable sandboxes : (string * (Yojson.Safe.t * (string * Yojson.Safe.t) list)) list;
       (** key -> spec sent, record fields *)
   mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
+  mutable on_put : string -> unit;  (** called with a PUT's key before it is answered (7b2's order) *)
   mutable starting : string list;  (** keys whose sandbox stays "creating" *)
   mutable kept : (string * Yojson.Safe.t) list;
       (** the volumes, by key, with their labels: as abscind, labelled when
@@ -1244,7 +1245,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1483,6 +1484,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
       | `PUT, [ "v1"; "sandboxes"; key ] -> (
           let spec = Yojson.Safe.from_string (Eio.Buf_read.(parse_exn take_all) body ~max_size:1_000_000) in
           fake.calls <- ("PUT " ^ key) :: fake.calls;
+          fake.on_put key;
           let record fields = fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields) in
           let required = Yojson.Safe.Util.(member "egress" spec |> function `Assoc _ as e -> member "require" e | _ -> `Null) in
           (* abscind's rule since a2144b0 (S3, S7): allowlist only when the
@@ -1718,6 +1720,82 @@ let test_volumes () =
   Alcotest.(check (list (pair string bool))) "none left" [] (vols mine);
   ignore fake
 
+
+(* 7b2 (80f2dfbq, model.md's A11): with [marks], a work sandbox that makes
+   a new volume writes its root's Turn first; on an existing volume (a
+   pass after, a leftover with no mark) none; on a collecting mark, nothing
+   is made. Through Shadow's read, the host's scope then has no markless
+   slot, a visit's volume not counted; without marks (before 7b2), the
+   fresh volume reads as markless, seen. *)
+let test_create_marks_first () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let pass ?(marks = true) () = S.run ~marks ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let slot t = (ok (C.task admin "demo" t)).task.hosted.slot in
+  let turn t = Option.map (fun (s : Hosted.slot) -> s.turn) (slot t) in
+  let key t = "demo/" ^ Id.to_string t in
+  let put t = List.mem ("PUT " ^ key t) fake.calls in
+  let markless () =
+    match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:None ~fetch:(fun () -> Ok ()) with
+    | Ok m -> m
+    | Error e -> Alcotest.fail e
+  in
+  let a = create admin ~owner:bob "a" in
+  let marked_at_put = ref None in
+  fake.on_put <- (fun k -> if k = key a && !marked_at_put = None then marked_at_put := Some (slot a <> None));
+  pass ();
+  Alcotest.(check bool) "a's sandbox made" true (put a);
+  Alcotest.(check (option bool)) "  its root marked before the create" (Some true) !marked_at_put;
+  Alcotest.(check (option int)) "  at turn 1" (Some 1) (turn a);
+  pass ();
+  Alcotest.(check (option int)) "a pass after, its volume there: no Turn" (Some 1) (turn a);
+  (* A visit's volume beside it: never marked (A6), never counted. *)
+  let labels = `Assoc [ (CP.label_project, `String "demo"); (CP.label_principal, `String "bob") ] in
+  fake.kept <- (CP.review_key ~project:"demo" ~me:bob a, labels) :: fake.kept;
+  let m = markless () in
+  Alcotest.(check (pair bool bool)) "A11 through Shadow's read: no markless slot, maybe or seen" (true, true)
+    (Id.Set.is_empty m.maybe, Id.Set.is_empty m.seen);
+  (* A leftover volume with no mark: made on, no mark written (the
+     markless guard reads it, its first comparison marks it). *)
+  let c = create admin ~owner:bob "c" in
+  fake.kept <- (key c, labels) :: fake.kept;
+  pass ();
+  Alcotest.(check (pair bool (option int))) "a leftover: made on, no Turn" (true, None) (put c, turn c);
+  (* A collecting mark and no volume: nothing made, the mark as it was. *)
+  let b = create admin ~owner:bob "b" in
+  let host = C.As_host.of_client bob_c in
+  ignore
+    (ok
+       (C.As_host.update_hosted host "demo" b
+          [ Turn { expected = None }; Occupants { turn = 1; occupants = Id.Set.empty }; Compared { turn = 1 }; Collecting { turn = 1 } ]));
+  pass ();
+  Alcotest.(check bool) "collecting: nothing made" false (put b);
+  Alcotest.(check bool) "  still collecting" true (match slot b with Some s -> Hosted.collecting s | None -> false);
+  (* Without marks (as before 7b2): the fresh volume has no mark, and
+     Shadow reads it as markless, seen: A11 broken by the host itself. *)
+  let d = create admin ~owner:bob "d" in
+  pass ~marks:false ();
+  Alcotest.(check (pair bool (option int))) "without marks: made, no mark" (true, None) (put d, turn d);
+  Alcotest.(check bool) "  seen markless" true (Id.Set.mem d (markless ()).seen)
+
+(* 7b2: [agent sandboxes] writing holds the principal's lease, refused
+   while an agent host holds it. *)
+let test_sandboxes_lease () =
+  with_server @@ fun ~tmp:_ ~admin:_ ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent.Sandbox_admin in
+  ignore (ok (C.lease bob_c bob ~holder:"a-host" ~host:"a host" ~ttl:60));
+  (match A.hold_lease ~sw ~clock:(clock ()) ~client:bob_c ~host:"sandboxes" with
+  | Error e -> Alcotest.(check bool) "refused beside a host, said so" true (contains e "stop it first, or use --dry-run")
+  | Ok () -> Alcotest.fail "taken beside a host");
+  ignore (ok (C.release_lease bob_c bob ~holder:"a-host"));
+  match A.hold_lease ~sw ~clock:(clock ()) ~client:bob_c ~host:"sandboxes" with
+  | Ok () -> (
+      match C.lease bob_c bob ~holder:"another" ~host:"a host" ~ttl:60 with
+      | Error (C.Api { status = 409; _ }) -> ()
+      | _ -> Alcotest.fail "a host taking it now: refused")
+  | Error e -> Alcotest.fail e
 
 (* A visit's sandbox that stops while its visit is owed (w22czbnj):
    recreated on its volumes, as a workstream's is; [remove] destroying a
@@ -9155,6 +9233,8 @@ let () =
           Alcotest.test_case "a local host's command" `Quick test_local_command;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "volumes, listed" `Quick test_volumes;
+          Alcotest.test_case "a new work volume marked first (7b2, A11)" `Quick test_create_marks_first;
+          Alcotest.test_case "agent sandboxes holds the lease (7b2)" `Quick test_sandboxes_lease;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);

@@ -62,6 +62,18 @@ val poke : t -> unit
 (** Until the next pass is due: [interval], or a poke. *)
 val wait : t -> clock:_ Eio.Time.clock -> interval:float -> unit
 
+(** The markless slots of [me]'s scope now, as a pass reads them (A11's
+    check: none, but a volume left from before the typed value or made
+    outside coalesce; 80f2dfbq, 7b2). *)
+val markless :
+  client:Coalesce_client.Client.t ->
+  control:Control_plane.control ->
+  project:string ->
+  me:Handle.t ->
+  code:Code.t option ->
+  fetch:(unit -> (unit, string) result) ->
+  (Coalesce_api.Host_needs.markless, string) result
+
 val pass :
   ?after_status:(Id.t -> unit) ->
   ?changed:(unit -> unit) ->

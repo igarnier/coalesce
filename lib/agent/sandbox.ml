@@ -132,6 +132,9 @@ type t = {
   gate : gate option;
       (** step 3.0's shadow: the collection's protocol around a destroy
           (model 2.3), both records needed *)
+  marks : bool;
+      (** a work sandbox's new volume is made only after its root's [Turn]
+          (model.md's A11; 80f2dfbq, 7b2) *)
 }
 
 (* The task fields, by name (for log lines): Host_fields's. *)
@@ -405,6 +408,45 @@ let carrier t idx root =
   | Some v when Handle.equal v.task.owner t.me -> Some v
   | _ -> ( match Workstreams.members idx root with m :: _ -> Some m | [] -> None)
 
+(* A11 (80f2dfbq, 7b2): a work sandbox that makes a new volume (none
+   under its key) writes its root's [Turn] first, as a prompt does, so
+   that no work volume of this host's is ever without a mark. Not on an
+   existing volume, for two reasons: a kept volume already has its mark
+   (A11), and a Turn at each recreate or sweep would move it every pass
+   (R-2); a leftover with no mark must stay markless, visible to the
+   markless guard until its first comparison records its occupants. The typed pins of this host's
+   tasks pinned to it by today's field are written first, as a prompt
+   writes its own. Refused (stale: being collected or reset; the root
+   unreadable): nothing made this pass. *)
+let marked_first t idx task =
+  if not t.marks then true
+  else
+    let log m = t.log (Printf.sprintf "%s: no sandbox made this pass: %s" (Id.to_string task) m) in
+    match volumes t.control ~labels:[] with
+    | Error e -> log ("volumes: " ^ e); false
+    | Ok vs when List.exists (fun (v : volume) -> v.vkey = key ~project:t.config.project task) vs -> true
+    | Ok _ -> (
+        match Id.Map.find_opt task (Workstreams.views idx) with
+        | None -> log "its root is not readable"; false
+        | Some rv -> (
+            let host = C.As_host.of_client t.client in
+            (* As a prompt does (the runner's gate): the typed pin of this
+               host's tasks pinned to it by today's field first, so that a
+               root only by such a pin (moved under another) takes the
+               Turn. *)
+            Id.Map.iter
+              (fun id (v : Task_view.t) ->
+                if Handle.equal v.task.owner t.me && v.task.hosted.pin = None && Host_fields.Workspace.get v = Some task && not (Id.equal id task)
+                then
+                  match C.As_host.update_hosted host t.config.project id [ Set_pin (Some task) ] with
+                  | Ok _ -> ()
+                  | Error e -> t.log (Format.asprintf "%a: its pin refused: %a" Id.pp id C.pp_error e))
+              (Workstreams.views idx);
+            let expected = Option.map (fun (sl : Hosted.slot) -> sl.turn) rv.task.hosted.slot in
+            match C.As_host.update_hosted host t.config.project task [ Turn { expected } ] with
+            | Ok _ -> true
+            | Error e -> log (Format.asprintf "its root's mark refused: %a" C.pp_error e); false))
+
 (* The sandbox of [slot] made: a visit's on its own task; a workstream's
    on its carrier (its root if ours, else its first member: twfe5hap, rows
    5b, 6, 11). *)
@@ -421,6 +463,7 @@ let make t idx (slot : Sandbox_rules.slot) =
   in
   match slot.purpose with
   | (Review | Answer) as purpose -> Option.iter (create t ~purpose) (Id.Map.find_opt task views)
+  | Work when not (marked_first t idx task) -> ()
   | Work -> (
       match carrier t idx task with
       | Some v when Id.equal v.task.id task -> create t ~holders ~purpose:Work v
@@ -1271,7 +1314,7 @@ let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?gate ?(marks = false) ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1293,7 +1336,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log; gate } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log; gate; marks } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

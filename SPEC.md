@@ -1873,7 +1873,17 @@ keeps one sandbox per workstream of the caller's on a sandbox control plane
 (abscind's API v1: `PUT`/`GET`/`DELETE /v1/sandboxes`), lifecycle only:
 nothing drives their agents. `--relay` creates them in relay mode. The
 agent host with `--sandboxes` runs the same reconciler itself (*Sessions
-in sandboxes*), and then this command is not needed.
+in sandboxes*), and then this command is not needed. Without `--dry-run`
+it holds the caller's lease (§9.2) while it runs, renewed as a host's:
+refused while an agent host holds it ("stop it first, or use
+--dry-run"). A work sandbox that makes a new volume (none under its key)
+first writes its root's `turn` (O14), after the typed pins of the
+caller's tasks pinned to that root by `host.workspace`, as a prompt does,
+so that no work volume of the caller's is without a mark (g028244k's
+model, A11); refused (stale while being collected or reset), nothing is
+made that pass. A sandbox made on an existing volume (recreated, or a
+volume with no mark left from before) writes none. The agent host's
+reconciler does the same when it writes the typed value (`shadow`).
 
 - **Kept volumes** (xjqryv5a): a workstream's sandbox is deleted with its
   volumes kept, so that its work survives until pushed. The agent host

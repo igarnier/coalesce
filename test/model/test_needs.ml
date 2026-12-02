@@ -457,7 +457,14 @@ let test_collectable () =
   Alcotest.(check bool) "a member unsettled: not" false
     (N.collectable (slot ~root:clean ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "not known: not" false
-    (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "x"; merged = None; pending = N.Not_asked }) ] ()))
+    (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "x"; merged = None; pending = N.Not_asked }) ] ()));
+  (* 7b2: a sandbox made for a ready task (its Turn first, A11), compared
+     clean before its first prompt (an empty volume, nothing recorded):
+     its open member holds it (SH-4: no export work, never settled), so
+     it is not collected and made again in a loop. *)
+  let ready = view ~i:"m" ~eff:Eff.In_progress () in
+  Alcotest.(check bool) "a ready task's fresh sandbox, compared clean: not" false
+    (N.collectable (slot ~root:clean ~members:[ ready ] ~forges:[ ("m", { N.branch = N.Seen None; merged = None; pending = N.Not_asked }) ] ()))
 
 (* The occupants (model 1.2, 1.3): recorded by every comparison that read
    the status with no turn running, the slot clean or not; members made by

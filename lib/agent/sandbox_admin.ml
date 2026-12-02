@@ -118,6 +118,33 @@ let at_risk control (r : record) ~pushed =
           cannot_tell = None;
         }
 
+(* [agent sandboxes] writing (80f2dfbq, 7b2): the principal's lease for as
+   long as [sw] runs, as a host holds it (one holder at a time: refused
+   while a host holds it), renewed every third of its lifetime; lost, the
+   run stops. *)
+exception Lease_lost of string
+
+let hold_lease ~sw ~clock ~client ~host =
+  let* me, _ = who client in
+  let holder = "sandboxes-" ^ Secret.hex 8 and ttl = 60 in
+  match C.lease client me ~holder ~host ~ttl with
+  | Error (C.Api { status = 409; _ }) ->
+      Error (Printf.sprintf "an agent host holds %s's lease: stop it first, or use --dry-run" (Handle.to_string me))
+  | Error e -> Error (Format.asprintf "the lease: %a" C.pp_error e)
+  | Ok () ->
+      Eio.Switch.on_release sw (fun () -> Eio.Cancel.protect (fun () -> try ignore (C.release_lease client me ~holder) with _ -> ()));
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          let rec renew () =
+            Eio.Time.sleep clock (float_of_int ttl /. 3.);
+            (match C.lease client me ~holder ~host ~ttl with
+            | Ok () -> ()
+            | Error (C.Api { status = 409; message; _ }) -> raise (Lease_lost message)
+            | Error _ -> ());
+            renew ()
+          in
+          renew ());
+      Ok ()
+
 let reset ?(before_mark = ignore) ~client ~control ~project ~force ~log task =
   let* me, server = who client in
   (* The principal's lease: no agent host acts meanwhile (one holder at a

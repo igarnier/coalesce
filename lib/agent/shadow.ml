@@ -223,6 +223,10 @@ let read_world ~client ~control ~project ~me ~code ~fetch =
   let* volumes = Control_plane.volumes control ~labels:[ (Control_plane.label_project, project) ] in
   Ok (world ~views ~records ~volumes ~me ~code ~fetch)
 
+let markless ~client ~control ~project ~me ~code ~fetch =
+  let* w = read_world ~client ~control ~project ~me ~code ~fetch in
+  Ok w.markless
+
 let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in

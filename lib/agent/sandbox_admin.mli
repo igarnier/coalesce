@@ -28,6 +28,16 @@ val volumes : client:Coalesce_client.Client.t -> control:Control_plane.control -
 
 val status_to_string : status -> string
 
+(** [agent sandboxes] writing (80f2dfbq, 7b2): the principal's lease for
+    as long as [sw] runs, renewed every third of its 60 s; [Error] while an
+    agent host holds it ("stop it first, or use --dry-run"). Lost later
+    (another holder took it): {!Lease_lost} is raised in [sw]. Released
+    when [sw] ends. *)
+exception Lease_lost of string
+
+val hold_lease :
+  sw:Eio.Switch.t -> clock:[> float Eio.Time.clock_ty ] Eio.Resource.t -> client:Coalesce_client.Client.t -> host:string -> (unit, string) result
+
 (** What a reset would lose, as the sandbox's git endpoint shows it. *)
 type at_risk = {
   dirty : bool option;  (** uncommitted changes, tracked or untracked; [None]: could not tell *)

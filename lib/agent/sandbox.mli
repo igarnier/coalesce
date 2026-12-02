@@ -62,6 +62,14 @@ type collecting
 
 val collecting : unit -> collecting
 
+(** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
+    the host's reads. *)
+type gate = {
+  collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+  keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept, its slot not releasable *)
+  sweep : unit -> Id.t option;  (** SH-2: the slot whose sandbox is made on its kept volume, to be read *)
+}
+
 (** Reconcile until [sw] ends (or once, with [once]; [dry_run]: only say
     what a pass would do). [wake] (capacity 1) lets the caller ask for a
     pass; [busy] and [attached] say which tasks have a session in a turn,
@@ -73,17 +81,13 @@ val collecting : unit -> collecting
     [client]), refreshed each pass; [current]: the settings now, followed
     when they change. [collecting]: for a caller that runs single passes
     and wants the memory kept across them (tests); a run otherwise keeps
-    its own. *)
-(** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
-    the host's reads. *)
-type gate = {
-  collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
-  keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept, its slot not releasable *)
-  sweep : unit -> Id.t option;  (** SH-2: the slot whose sandbox is made on its kept volume, to be read *)
-}
-
+    its own. [marks] (model.md's A11; 80f2dfbq, 7b2): a work sandbox that
+    makes a new volume (none under its key) writes its root's [Turn] first,
+    through [client] marked as the host's; refused, nothing is made that
+    pass. A recreate, the sweep's make and a leftover volume write none. *)
 val run :
   ?gate:gate ->
+  ?marks:bool ->
   ?collect:collect_mode ->
   ?collect_hold:float ->
   ?collecting:collecting ->

@@ -1727,7 +1727,16 @@ let agent_cmds =
        let net = Eio.Stdenv.net env in
        let client = C.make ~sw ~net ~server ~token () in
        let control = Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token:control_token () in
-       Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
+       (* Writing (7b2): the principal's lease, as a host's, and each new
+          work volume marked first (A11). *)
+       if not dry_run then (
+         match
+           Coalesce_agent.Sandbox_admin.hold_lease ~sw ~clock:(Eio.Stdenv.clock env) ~client
+             ~host:(Printf.sprintf "coalesce agent sandboxes on %s (pid %d)" (Unix.gethostname ()) (Unix.getpid ()))
+         with
+         | Ok () -> ()
+         | Error e -> die 1 "%s" e);
+       Coalesce_agent.Sandbox.run ~marks:(not dry_run) ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
          (sandbox_options ~project:p ~relay
             ~settings:
               (match Coalesce_agent.Ceiling.of_flags Coalesce_agent.Ceiling.none ~open_egress ?image () with
