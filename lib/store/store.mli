@@ -136,7 +136,6 @@ type error =
   | Too_many_artifacts of int  (** a new artifact past the project's limit, this many (409) *)
   | Host_question of Handle.t  (** its agent host's question (§5.1), which the agent's own write would replace or close *)
   | Holds_tasks of Handle.t * Id.t list  (** leaving with open tasks and no one to take them *)
-  | Not_a_person of string  (** a person's operation (named), asked by an agent: 403 [not_a_person] *)
   | Busy  (** lost too many races in a row *)
 
 val pp_error : Format.formatter -> error -> unit
@@ -181,13 +180,6 @@ val post :
     [h] out of the project's reviewers. *)
 val leave :
   t -> ctx:Op.ctx -> ?reassign_to:Handle.t -> ?keep_tasks:bool -> Handle.t -> (revision list * revision option, error) result
-
-(** C1's wipe (g028244k's model §6; 80f2dfbq, 7b1b): every task's typed
-    value emptied ({!Op.wipe_hosted}), in one commit by [ctx.actor] with a
-    note on the project naming the tasks; none with a value: no revision.
-    The caller checks the rights (a project admin, every agent host
-    stopped). *)
-val wipe_hosted : t -> ctx:Op.ctx -> (revision list * revision option, error) result
 
 (** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
 (** Create or replace an artifact: its path Fresh (the strict rule); a

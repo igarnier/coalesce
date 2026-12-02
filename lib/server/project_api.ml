@@ -150,8 +150,6 @@ let handle t (req : request) caller pid rest =
       commit ();
       ok_empty ()
   | _, "tasks" :: _ -> Tasks_api.handle t req caller pid rest
-  (* C1's wipe of every task's typed value (80f2dfbq, 7b1b). *)
-  | _, "hosted" :: _ -> Tasks_api.handle t req caller pid rest
   | _ -> error_response (Api_error.not_found "no such endpoint")
 
 

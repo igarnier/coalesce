@@ -755,7 +755,6 @@ type error =
       (** its agent host's open question, which this agent's own write
           would replace or close (§5.1) *)
   | Holds_tasks of Handle.t * Id.t list  (** leaving the project with open tasks, and no one named to take them *)
-  | Not_a_person of string  (** a person's operation (named), asked by an agent *)
   | Busy  (** lost the compare-and-swap race too many times *)
 
 let pp_error ppf = function
@@ -764,7 +763,6 @@ let pp_error ppf = function
       Format.fprintf ppf "the store is read-only until fixed: %s" (String.concat "; " ps)
   | Precondition_failed { task; _ } -> Format.fprintf ppf "%a was modified concurrently" Id.pp task
   | Bad_request msg -> Format.pp_print_string ppf msg
-  | Not_a_person op -> Format.fprintf ppf "%s is a person's, never an agent's" op
   | Holds_tasks (h, ids) ->
       Format.fprintf ppf "%a owns open tasks (%s): name who takes them" Handle.pp h
         (String.concat ", " (List.map Id.to_string ids))
@@ -1105,44 +1103,6 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
                      state,
                      List.map snd notes,
                      message ~summary:(Printf.sprintf "leave: %s" hs) ~op:"leave" ~actor:ctx.actor () ))
-  in
-  write t ~actor:ctx.actor ~prepare
-
-(* C1's wipe (80f2dfbq, 7b1b): every task's typed value emptied, in one
-   commit with a note on the project naming them. *)
-let wipe_hosted t ~(ctx : Op.ctx) =
-  let prepare (snap : snapshot) =
-    match Op.wipe_hosted ctx snap.state with
-    | Error `Not_a_person -> Error (Not_a_person "the typed values' wipe")
-    | Error (`Invalid vs) -> Error (Bad_request (Format.asprintf "%a" (Format.pp_print_list Validate.pp_violation) vs))
-    | Ok (_, []) -> Ok None
-    | Ok (state, changed) ->
-        let n = List.length changed in
-        let ids = String.concat ", " (List.map (fun (x : Task.t) -> Id.to_string x.id) changed) in
-        (* The people's decisions it keeps (Hosted.wiped), named. *)
-        let given_up =
-          Id.Map.fold
-            (fun id (x : Task.t) acc -> match x.hosted.work with Refused { refusal = Given_up _; _ } -> Id.to_string id :: acc | _ -> acc)
-            (State.tasks state) []
-          |> List.rev
-        in
-        let entry =
-          Entry.stored ~author:ctx.actor ~at:ctx.now ~kind:Entry.Note ~choices:[] ~resolves:false
-            (Printf.sprintf
-               "**The agent hosts' typed values wiped** (C1, for a switch after going back): %d task%s, %s. Every one is \
-                compared again from its sandbox and the forge at the hosts' next pass.%s"
-               n (if n = 1 then "" else "s") ids
-               (if given_up = [] then ""
-                else Printf.sprintf " Kept, a person's decision: the give-up of %s (lift it to have it tried again)." (String.concat ", " given_up)))
-        in
-        let note = (snd (fresh_key t.git t.rs snap Entry.Project entry), Some (Entry_file.print entry)) in
-        let writes = List.map (fun (x : Task.t) -> (Layout.task_file x.id, Some (Task_file.print x))) changed in
-        Ok
-          (Some
-             ( writes @ [ note ],
-               state,
-               [ { target = Entry.Project; entry } ],
-               message ~summary:(Printf.sprintf "wipe_hosted: %d task%s" n (if n = 1 then "" else "s")) ~op:"wipe_hosted" ~actor:ctx.actor () ))
   in
   write t ~actor:ctx.actor ~prepare
 

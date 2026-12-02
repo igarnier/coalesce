@@ -163,7 +163,6 @@ type t = {
 }
 
 let empty = { work = Unknown; slot = None; verdicts = Round_map.empty; session = None; pin = None; told = Told.empty }
-let wiped t = match t.work with Refused { refusal = Given_up _; _ } -> { empty with work = t.work } | _ -> empty
 let with_work work t = { t with work }
 let with_slot slot t = { t with slot }
 let with_verdict r v t = { t with verdicts = Round_map.add r v t.verdicts }
@@ -467,7 +466,7 @@ let update ~round ~export_work t u =
       else Ok { t with work = next; told = prune ~round next t.told }
   | Turn { expected } -> (
       match (t.slot, expected) with
-      (* No mark (never compared, as at the switch): a mark that says no
+      (* No mark (never compared): a mark that says no
          comparison covered it. *)
       | None, None -> Ok { t with slot = Some { turn = 1; compared = None; phase = Open; occupants = None } }
       | Some s, _ when settling_stale s <> None -> stale "%s" (Option.get (settling_stale s))

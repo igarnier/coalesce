@@ -1948,24 +1948,9 @@ let test_switch_check () =
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export", String.make 40 'a') ] }));
-  (* v with a typed value (7b1b's condition): none at the switch. *)
-  let v = create admin ~owner:bob "v" in
-  ignore
-    (ok
-       (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" v
-          [ Hosted.Set_work { expected = Unknown; next = Nothing_to_push { tip = None } } ]));
-  (* g given up by a person: kept by the wipe, said beside the count. *)
-  let g = create admin ~owner:bob "g" in
-  ignore
-    (ok
-       (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" g
-          [ Hosted.Set_work { expected = Unknown; next = Nothing_to_push { tip = None } } ]));
-  ignore (ok (C.give_up admin "demo" g ~reason:"Not worth it."));
   let check forge = match A.switch_check ~client:bob_c ~control ~project:"demo" ~forge with Ok c -> c | Error e -> Alcotest.fail e in
   let c = check true in
-  Alcotest.(check (list string)) "g's give-up, said, not counted" [ Id.to_string g ] (List.map Id.to_string c.given_up);
   Alcotest.(check (list string)) "1: k's kept volume" [ key k ] c.sweep;
-  Alcotest.(check (list string)) "v's typed value, not empty" [ Id.to_string v ] (List.map Id.to_string c.valued);
   Alcotest.(check (list string)) "2: d made before the label" [ key d ] (List.map (fun (l : A.line) -> l.volume.vkey) c.unlabelled);
   Alcotest.(check (list string)) "3: x's branch in r's sandbox" [ Id.to_string x ] (List.map (fun (f : A.foreign) -> Id.to_string f.task) c.foreign);
   Alcotest.(check bool) "  its root by today's rule: itself, the same owner" true
@@ -1980,14 +1965,8 @@ let test_switch_check () =
   Alcotest.(check bool) "never ready from one run" false (contains text "Ready");
   Alcotest.(check bool) "count 4 said not measured" true (contains text "not measured now");
   Alcotest.(check bool) "the sweep's duration, estimated" true (contains text "for the sweep, one at a time");
-  Alcotest.(check bool) "the typed values' line, the wipe named" true (contains text "holds what the hosts derive: 1" && contains text "coalesce agent wipe-hosted" && contains text "kept by the wipe");
   Alcotest.(check int) "read-only: nothing made or deleted by it" before
-    (List.length (List.filter (fun c -> String.starts_with ~prefix:"DELETE" c || String.starts_with ~prefix:"PUT" c) fake.calls) - 1);
-  (* The wipe, then the count again: none (7b1b). *)
-  Alcotest.(check int) "wiped: v's" 1 (ok (C.wipe_hosted admin "demo"));
-  let after = check true in
-  Alcotest.(check (list string)) "after the wipe: no typed value left" [] (List.map Id.to_string after.valued);
-  Alcotest.(check (list string)) "  g's give-up kept" [ Id.to_string g ] (List.map Id.to_string after.given_up)
+    (List.length (List.filter (fun c -> String.starts_with ~prefix:"DELETE" c || String.starts_with ~prefix:"PUT" c) fake.calls) - 1)
 
 (* A visit's volume (a review's sandbox, A6: no work, never swept) left
    out of the switch's count 1, and said. *)

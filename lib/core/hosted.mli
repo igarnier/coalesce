@@ -159,14 +159,6 @@ val with_told : Told.t -> t -> t
 val is_empty : t -> bool
 val equal : t -> t -> bool
 
-(** What C1's wipe leaves of a value (80f2dfbq, 7b1b; G1 of its review):
-    the people's decisions, and nothing the hosts derive. Today the one
-    decision kept in it is a person's give-up (O15): its work, [Refused]
-    [Given_up], kept as it is; every other part emptied (the work, the
-    mark, the pin, the session, the verdicts, the told marks). A lift
-    (O16) and an owner change record nothing (the work [Unknown]). *)
-val wiped : t -> t
-
 (** {1 The stored form}
 
     A flat record of strings and integers, the [[hosted]] table of a task
@@ -269,8 +261,10 @@ type update =
 val marks_version : int
 
 (** The server's minimum: a host below it is refused (409 host_too_old)
-    at its lease and at every host-marked request. 0 until the switch
-    (7b3), which makes it 1. *)
+    at its lease and at every host-marked request. 0 until the typed value
+    becomes the truth (80f2dfbq's B1), which makes it 1. Kept with no
+    switch (no host was live): a later change of the stored host state,
+    with hosts live, raises it to refuse an old host. *)
 val min_host_marks : int
 
 (** Its name, for messages and the rights' refusals. *)

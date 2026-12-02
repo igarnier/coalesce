@@ -95,7 +95,6 @@ let store_error (e : Store.error) =
   | Host_question h -> conflict "host_question" ~details:[ ("agent", J.handle h) ] msg
   | Holds_tasks (h, ids) ->
       conflict "holds_tasks" ~details:[ ("principal", J.handle h); ("tasks", J.list J.id ids) ] msg
-  | Not_a_person _ -> Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "not_a_person") ] msg
   | Busy -> Api_error.make 503 "busy" msg
 
 (* The registry's refusals (its integrity rules) as answers. *)

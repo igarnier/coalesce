@@ -1852,20 +1852,6 @@ let agent_cmds =
            | Error e -> die 1 "%s" e
            | Ok chk -> List.iter (fun l -> line [ esc l ]) (Coalesce_agent.Sandbox_admin.check_lines chk))
   in
-  let wipe_hosted =
-    cmd "wipe-hosted"
-      ~doc:
-        "Empty every task's agent-host typed value in the project, in one commit with a note on the project: the \
-         hosts compare each task again from its sandbox and the forge (C1's wipe, g028244k's model §6), for a switch \
-         after going back. A project admin's, a person's; refused while an agent host of a project member holds its \
-         lease (stop them first)."
-    @@ let+ c = common in
-       run @@ fun () ->
-       with_client c (fun client ->
-           let n = ok (C.wipe_hosted client (project c)) in
-           if c.json then print_json (J.obj J.[ "wiped" @: int n ])
-           else line [ lit (Printf.sprintf "%d typed value%s wiped" n (if n = 1 then "" else "s")) ])
-  in
   let reset =
     cmd "reset"
       ~doc:
@@ -1888,7 +1874,7 @@ let agent_cmds =
                  line [ lit "Lost (forced): "; esc (Coalesce_agent.Sandbox_admin.at_risk_to_string risk) ];
                List.iter (fun m -> line [ lit "Reset done, but "; esc m ]) unrecorded)
   in
-  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach; volumes; switch_check; wipe_hosted; reset ]
+  Cmd.group (Cmd.info "agent" ~doc:"Run agents for your principal (SPEC §10.4).") [ host; sandboxes; attach; volumes; switch_check; reset ]
 
 (* ---------- serve, admin ---------- *)
 

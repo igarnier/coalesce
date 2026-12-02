@@ -136,12 +136,6 @@ val give_up : ?etag:string -> t -> string -> Id.t -> reason:string -> (Write_res
 (** O16: a refusal of the host's work lifted (as O15). *)
 val lift : ?etag:string -> t -> string -> Id.t -> (Write_result.t, error) result
 
-(** C1's wipe (g028244k's model §6; 80f2dfbq, 7b1b): every task's typed
-    value emptied, for a switch after going back; how many were. A
-    project admin's; refused ([409], [reason: hosts_running]) while an
-    agent host of a project member holds its lease. *)
-val wipe_hosted : t -> string -> (int, error) result
-
 val assign :
   ?etag:string -> t -> string -> Id.t -> ?owner:Handle.t -> steal:bool -> unit -> (Write_result.t, error) result
 

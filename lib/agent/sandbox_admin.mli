@@ -50,12 +50,6 @@ type check = {
   foreign : foreign list;  (** 3, preview: running sandboxes only; branches, some maybe empty *)
   unreadable : (string * string) list;  (** 3: not readable now, with why (kept volumes, a failed status) *)
   no_pr : Id.t list option;  (** 5, preview: our tasks with export work pushed, no pull request; [None]: no forge *)
-  valued : Id.t list;
-      (** a condition (7b1b): the project's tasks, every owner's, whose typed
-          value holds what the hosts derive ({!Coalesce_core.Hosted.wiped}
-          would change it); none at the switch, else [coalesce agent
-          wipe-hosted] first, every agent host stopped *)
-  given_up : Id.t list;  (** said beside it: the tasks given up by a person, which the wipe keeps *)
 }
 
 (** [forge]: the host opens pull requests (it runs with a forge token);

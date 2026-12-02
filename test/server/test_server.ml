@@ -1699,79 +1699,6 @@ let login ~sw ~server ?(headers = []) who password =
    read stale is a 409 stale; an If-Match is refused, since the update's
    own compare-and-sets are its guard; the task shows the value; every
    update's wire form reads back. *)
-(* C1's wipe (80f2dfbq, 7b1b): a project admin's, a person's; refused
-   while an agent host of a member holds its lease; every typed value
-   emptied in one revision, said on the project; again, nothing. *)
-let test_hosted_wipe () =
-  with_server @@ fun ~sw ~server ~token ~data:_ ->
-  let admin, bob_c = setup ~sw ~server ~token in
-  let host = C.As_host.of_client bob_c in
-  let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
-  let valued = List.map (fun t -> create admin t ~owner:bob) [ "One"; "Two" ] in
-  let plain = create admin "Three" ~owner:bob in
-  (* Given up by a person: a decision, kept by the wipe (G1). *)
-  let gave = create admin "Given up" ~owner:bob in
-  ignore (ok (C.As_host.update_hosted host "demo" gave [ Hosted.Set_work { expected = Unknown; next = At_forge { head = hd 'c'; round = None } } ]));
-  ignore (ok (C.give_up admin "demo" gave ~reason:"Not worth pushing."));
-  let gave_work () = (ok (C.task admin "demo" gave)).task.hosted.work in
-  let gave_before = gave_work () in
-  List.iter
-    (fun id -> ignore (ok (C.As_host.update_hosted host "demo" id [ Hosted.Set_work { expected = Unknown; next = At_forge { head = hd 'a'; round = None } } ])))
-    valued;
-  (* Today's fields, beside the typed value: the wipe leaves them. *)
-  let one = List.hd valued in
-  (* And on it a typed pin and a told mark, which the wipe takes too (W3b). *)
-  let kind = Result.get_ok (Hosted.kind_of_string "unswept") in
-  ignore (ok (C.As_host.update_hosted host "demo" one [ Hosted.Set_pin (Some plain); Add_told (Start_held kind) ]));
-  let h1 = (ok (C.task admin "demo" one)).task.hosted in
-  Alcotest.(check bool) "a pin and a told mark, before" true (h1.pin = Some plain && Hosted.Told.mem (Start_held kind) h1.told);
-  ignore (ok (C.As_host.edit_task host "demo" one { Op.empty_patch with set_fields = [ ("host.export", String.make 40 'b') ] }));
-  let fields id = (ok (C.task admin "demo" id)).task.fields in
-  let fields_before = List.map fields (plain :: valued) in
-  let empty id = Hosted.is_empty (ok (C.task admin "demo" id)).task.hosted in
-  Alcotest.(check bool) "two valued" false (List.exists empty valued);
-  (* Who may not: a person who is a member, not an admin; an agent
-     member; an agent admin, plainly or through its host's marked client. *)
-  let carol = h "carol" in
-  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ()));
-  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
-  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
-  expect_api 403 (C.wipe_hosted (client ~sw ~server carol_token) "demo");
-  expect_api 403 (C.wipe_hosted bob_c "demo");
-  ignore (ok (C.set_member admin "demo" bob V1.Role.Admin));
-  expect_api ~reason:"not_a_person" 403 (C.wipe_hosted bob_c "demo");
-  let _, bob_token = ok (C.create_token admin bob ~name:"raw" ()) in
-  status_is "an agent admin through its host's marked client" 403
-    (request ~sw ~meth:`POST
-       ~headers:[ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host"); ("content-type", "application/json") ]
-       ~body:"{}" (Printf.sprintf "%s/api/v1/projects/demo/hosted/wipe" server));
-  ignore (ok (C.set_member admin "demo" bob V1.Role.Member));
-  (* A host running: refused, naming it; nothing wiped. *)
-  ok (C.lease bob_c bob ~holder:"w" ~host:"test-machine" ~ttl:60);
-  (match C.wipe_hosted admin "demo" with
-  | Error (C.Api (e : V1.Api_error.t)) ->
-      Alcotest.(check int) "a host running: 409" 409 e.status;
-      Alcotest.(check bool) "  hosts_running, bob's host named" true
-        (List.assoc_opt "reason" e.details = Some (`String "hosts_running") && contains e.message "bob" && contains e.message "test-machine")
-  | _ -> Alcotest.fail "a host running: refused");
-  Alcotest.(check bool) "refused: nothing wiped" false (List.exists empty valued);
-  ok (C.release_lease bob_c bob ~holder:"w");
-  let notes () = List.filter (fun (e : Entry.t) -> contains e.body "typed values wiped") (ok (C.entries admin "demo" Entry.Project)) in
-  Alcotest.(check int) "wiped: the two" 2 (ok (C.wipe_hosted admin "demo"));
-  Alcotest.(check bool) "every value empty" true (List.for_all empty (plain :: valued));
-  Alcotest.(check bool) "the give-up kept" true (gave_work () = gave_before && match gave_before with Refused { refusal = Given_up _; _ } -> true | _ -> false);
-  Alcotest.(check bool) "today's fields untouched" true (List.map fields (plain :: valued) = fields_before);
-  let h1 = (ok (C.task admin "demo" one)).task.hosted in
-  Alcotest.(check bool) "its pin and told mark gone" true (h1.pin = None && not (Hosted.Told.mem (Start_held kind) h1.told));
-  (match notes () with
-  | [ e ] ->
-      Alcotest.(check bool) "the note names them, and how many" true
-        (contains e.body "2 tasks" && List.for_all (fun id -> contains e.body (Id.to_string id)) valued);
-      Alcotest.(check bool) "  and the give-up it kept" true (contains e.body ("the give-up of " ^ Id.to_string gave))
-  | l -> Alcotest.failf "one note on the project, %d" (List.length l));
-  Alcotest.(check int) "again: nothing" 0 (ok (C.wipe_hosted admin "demo"));
-  Alcotest.(check int) "and no second note" 1 (List.length (notes ()))
-
 let test_hosted_road () =
   with_server @@ fun ~sw ~server ~token ~data:_ ->
   let admin, bob_c = setup ~sw ~server ~token in
@@ -2770,7 +2697,6 @@ let () =
           Alcotest.test_case "the allowed hosts" `Quick test_allowed_hosts;
           Alcotest.test_case "the host's fields, its host's only" `Quick test_host_fields_rule;
           Alcotest.test_case "the host's value: O14's road" `Quick test_hosted_road;
-          Alcotest.test_case "C1's wipe of the typed values (7b1b)" `Quick test_hosted_wipe;
           Alcotest.test_case "an agent's rights, through the API" `Quick test_rights_api;
           Alcotest.test_case "one notion of membership" `Quick test_membership;
           Alcotest.test_case "an agent's writes, limited at the server" `Quick test_write_limits;

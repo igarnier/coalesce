@@ -264,7 +264,6 @@ let release ?etag t p id = action ?etag t p id "release" (`Assoc [])
 let give_up ?etag t p id ~reason = action ?etag t p id "give_up" (J.obj J.[ "reason" @: string reason ])
 let lift ?etag t p id = action ?etag t p id "lift" (`Assoc [])
 
-let wipe_hosted t p = call t `POST [ "projects"; p; "hosted"; "wipe" ] ~body:"{}" (J.req "wiped" J.get_int)
 
 let assign ?etag t p id ?owner ~steal () =
   action ?etag t p id "assign" (J.obj J.[ opt "owner" handle owner; "steal" @: bool steal ])
