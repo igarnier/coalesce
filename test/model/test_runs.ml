@@ -676,6 +676,23 @@ let shared_case =
   in
   pair (return ([ (0, [ 0; 1 ]) ], [ (1, 0) ])) (list (Range.linear 0 40) a)
 
+(* R-2's shape (W1; coalesce-e8's F1 on 0773586): shared_case's slot,
+   worked and done by both, then agent-a's passes over it, many in a
+   row with nothing it read changing (no reassignment, no move, no forge
+   push; agent-b's own passes rare), agent-b's member left unsettled: the
+   slot read, released as waiting on others, then swept again or not.
+   The general generator reaches it in most deep runs but not all (2 of
+   6 missed it in 20,000). *)
+let resweep_case =
+  let open Gen in
+  let a =
+    frequency
+      [ (4, map (fun t -> Turn_start t) (int (Range.constant 0 1))); (5, map2' (fun r t -> Commit (r, t)) (int (Range.constant 0 1)) (int (Range.constant 0 1)));
+        (3, map (fun r -> Turn_end r) (int (Range.constant 0 1))); (4, map (fun t -> Complete t) (int (Range.constant 0 2)));
+        (10, return (Pass 0)); (1, return (Pass 1)) ]
+  in
+  pair (return ([ (0, [ 0; 1 ]) ], [ (1, 0) ])) (list (Range.linear 0 40) a)
+
 let () =
   print_counts ();
   print_c1 ();
@@ -698,7 +715,7 @@ let () =
           Alcotest.test_case "no hold after the switch (P1, not S1)" `Quick (must_fail_progress "no hold" (module No_hold));
           Alcotest.test_case "a reset written as a clean mark" `Quick (must_fail "reset marks clean" (module Reset_marks_clean));
           Alcotest.test_case "never swept again (P5, not S1)" `Quick (must_fail_progress "never swept again" ~by:"P" ~gen:shared_case (module Never_swept_again));
-          Alcotest.test_case "always swept again (R-2)" `Quick (must_fail "always swept again" ~by:"R-2" (module Always_swept_again));
+          Alcotest.test_case "always swept again (R-2)" `Quick (must_fail "always swept again" ~by:"R-2" ~gen:resweep_case (module Always_swept_again));
           Alcotest.test_case "another principal's slot read as absent" `Quick
             (must_fail "others absent" ~by:"Lost said" (module Others_absent)); ] );
     ]
