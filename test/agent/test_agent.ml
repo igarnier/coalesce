@@ -1901,105 +1901,6 @@ let test_reset () =
     | Ok [ r ] -> List.assoc_opt CP.label_server r.labels = Some server
     | _ -> false)
 
-(* The switch's counts (g028244k's model §6 step 4, 80f2dfbq): read-only,
-   this principal's. 1: a kept volume, made once by the switch; 2: a
-   sandbox made before the label; 3 (preview): x's branch in r's running
-   sandbox, x's own root by today's rule; 5 (preview): a task pushed with
-   no pull request. Never "ready" from one run. *)
-let test_switch_check () =
-  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let workspaces = Filename.concat tmp "workspaces" in
-  Unix.mkdir workspaces 0o755;
-  with_control ~workspaces @@ fun fake control ->
-  Eio.Switch.run @@ fun sw ->
-  let module A = Coalesce_agent.Sandbox_admin in
-  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
-  let r = create admin ~owner:bob "r" and x = create admin ~owner:bob "x" and k = create admin ~owner:bob "k" in
-  let d = create admin ~owner:bob "d" and a = create admin ~owner:bob "a" in
-  let p = create admin ~owner:bob "p" and q = create admin ~owner:bob "q" and u = create admin ~owner:bob "u" in
-  let key t = "demo/" ^ Id.to_string t in
-  let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
-  ignore (CP.put control ~key:(key d)
-    (`Assoc [ ("agent", `String "mock"); ("labels", `Assoc [ (CP.label_project, `String "demo"); (CP.label_principal, `String "bob"); (CP.label_task, `String (Id.to_string d)) ]) ]));
-  pass ();
-  let before = List.length (List.filter (fun c -> String.starts_with ~prefix:"DELETE" c || String.starts_with ~prefix:"PUT" c) fake.calls) in
-  (* k's sandbox gone, its volume kept. *)
-  let mine = [ (CP.label_project, "demo"); (CP.label_principal, "bob"); (CP.label_task, Id.to_string k) ] in
-  (match CP.list control ~labels:mine with
-  | Ok [ rk ] -> (
-      match CP.Owned.classify ~server:(ok (C.server_id bob_c)) ~own_key:(fun _ -> false) rk with
-      | `Ours o -> ignore (CP.delete control o)
-      | _ -> Alcotest.fail "k's not ours")
-  | _ -> Alcotest.fail "k's sandbox");
-  (* p's sandbox paused, q's exited; u's status cannot be read. *)
-  let set_state t st =
-    fake.sandboxes <-
-      List.map (fun (k, (sb, f)) -> if k = key t then (k, (sb, List.map (function "state", _ -> ("state", `String st) | x -> x) f)) else (k, (sb, f))) fake.sandboxes
-  in
-  set_state p "paused";
-  set_state q "exited";
-  fake.refuse_status <- id_of (key u) :: fake.refuse_status;
-  (* x's branch in r's workspace. *)
-  let ws = Filename.concat workspaces (id_of (key r)) in
-  let sh c = if Sys.command (c ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" c in
-  sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w"
-    (Id.to_string x) (Filename.quote ws) (Filename.quote ws));
-  (* a done, pushed, with no pull request. *)
-  ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export", String.make 40 'a') ] }));
-  let check forge = match A.switch_check ~client:bob_c ~control ~project:"demo" ~forge with Ok c -> c | Error e -> Alcotest.fail e in
-  let c = check true in
-  Alcotest.(check (list string)) "1: k's kept volume" [ key k ] c.sweep;
-  Alcotest.(check (list string)) "2: d made before the label" [ key d ] (List.map (fun (l : A.line) -> l.volume.vkey) c.unlabelled);
-  Alcotest.(check (list string)) "3: x's branch in r's sandbox" [ Id.to_string x ] (List.map (fun (f : A.foreign) -> Id.to_string f.task) c.foreign);
-  Alcotest.(check bool) "  its root by today's rule: itself, the same owner" true
-    (List.for_all (fun (f : A.foreign) -> Id.equal f.rule_root x && not f.another_owner) c.foreign);
-  Alcotest.(check (list string)) "5: a pushed, no pull request" [ Id.to_string a ] (List.map Id.to_string (Option.get c.no_pr));
-  Alcotest.(check bool) "5: no forge, not applicable" true ((check false).no_pr = None);
-  Alcotest.(check bool) "3: k's kept volume not readable, with why" true (List.mem_assoc (key k) c.unreadable);
-  Alcotest.(check bool) "3: u's status failed: not readable, not empty" true (List.mem_assoc (key u) c.unreadable);
-  Alcotest.(check (pair (list string) (list string))) "1: p's paused, resumed; q's exited, recreated" ([ key p ], [ key q ]) (c.resumed, c.recreated);
-  Alcotest.(check bool) "3: paused and exited, not readable" true (List.mem_assoc (key p) c.unreadable && List.mem_assoc (key q) c.unreadable);
-  let text = String.concat "\n" (A.check_lines c) in
-  Alcotest.(check bool) "never ready from one run" false (contains text "Ready");
-  Alcotest.(check bool) "count 4 said not measured" true (contains text "not measured now");
-  Alcotest.(check bool) "the sweep's duration, estimated" true (contains text "for the sweep, one at a time");
-  Alcotest.(check int) "read-only: nothing made or deleted by it" before
-    (List.length (List.filter (fun c -> String.starts_with ~prefix:"DELETE" c || String.starts_with ~prefix:"PUT" c) fake.calls) - 1)
-
-(* A visit's volume (a review's sandbox, A6: no work, never swept) left
-   out of the switch's count 1, and said. *)
-let test_switch_check_visit () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  with_control @@ fun _fake control ->
-  Eio.Switch.run @@ fun sw ->
-  let module A = Coalesce_agent.Sandbox_admin in
-  let rev = Handle.of_string_exn "rev" in
-  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
-  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
-  let server, _ = !last_server in
-  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
-  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
-  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
-  let a = create admin ~owner:bob "a" in
-  ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
-  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config;
-  let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
-  (* Its sandbox gone, its volume kept. *)
-  (match CP.list control ~labels:[ (CP.label_project, "demo"); (CP.label_principal, "rev") ] with
-  | Ok [ r ] -> (
-      match CP.Owned.classify ~server:(ok (C.server_id rev_c)) ~own_key:(fun _ -> false) r with
-      | `Ours o -> ignore (CP.delete control o)
-      | _ -> Alcotest.fail "not ours")
-  | _ -> Alcotest.fail "one review sandbox");
-  let c = match A.switch_check ~client:rev_c ~control ~project:"demo" ~forge:false with Ok c -> c | Error e -> Alcotest.fail e in
-  Alcotest.(check (list string)) "the visit's volume left out of the sweep" [] c.sweep;
-  Alcotest.(check (list string)) "and said" [ key ] c.visits;
-  Alcotest.(check bool) "its line" true (List.exists (fun l -> contains l "left out: visits' volumes") (A.check_lines c))
-
 (* Kept volumes collected (xjqryv5a): only this server's, not in use, once
    their reason has held [hold] over two passes, at most three a pass;
    reported only without --collect-volumes. *)
@@ -5372,8 +5273,8 @@ let test_shadow_restart () =
 
 (* 7b (H4): a host whose lease renewal is refused with a 409 stops at
    once, within a third of its lease: what the server's host_too_old does
-   to an old host after the switch (the minimum is 0 until 7b3, so here
-   another holder takes the lease by force, the same path). *)
+   to an old host after B1 (the minimum is 0 until then, so here another
+   holder takes the lease by force, the same path). *)
 let test_host_lease_refused () =
   with_server @@ fun ~tmp ~admin:_ ~bob:bob_c ->
   let base, _, _ = fake_host ~tmp () in
@@ -9301,8 +9202,6 @@ let () =
           Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
           Alcotest.test_case "push_wait" `Quick test_push_wait;
           Alcotest.test_case "volumes listed; reset" `Quick test_reset;
-          Alcotest.test_case "the switch's counts" `Quick test_switch_check;
-          Alcotest.test_case "the switch's counts: a visit left out" `Quick test_switch_check_visit;
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;

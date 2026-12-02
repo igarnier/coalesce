@@ -3,9 +3,7 @@
    code under test, each required to fail; counts with minimums, so that
    S1 is not passed by never collecting.
 
-   Move is drawn; the switch's Wipe is not (no live host to switch,
-   Ilias's (b) of 80f0c9c2 on 80f2dfbq). The
-   generator does not draw Stray_commit (F4) or Delete_branch (a person's,
+   Move is drawn. The generator does not draw Stray_commit (F4) or Delete_branch (a person's,
    as a reset): fixed runs only.
 
    COALESCE_DEEP=n (the alias @model-deep, by hand) draws n runs from a
