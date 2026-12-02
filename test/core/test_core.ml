@@ -1078,10 +1078,14 @@ let test_give_up_lift () =
    changed returned; a person's, never an agent's; none: nothing. *)
 let test_wipe_hosted () =
   let hd = Result.get_ok (Hosted.head_of_string (String.make 40 'a')) in
-  let st = build [ create ~owner:agent "g"; create ~owner:agent "k"; create ~owner:agent "e" ] in
+  let st = build [ create ~owner:agent "g"; create ~owner:agent "k"; create ~owner:agent "e"; create ~owner:agent "p" ] in
   let host = { (ctx ~actor:agent ()) with kind = Agent { via_host = true } } in
   let set st t = fst (ok_or_fail (Op.apply host st (Op.Host { task = id t; updates = [ Set_work { expected = Unknown; next = At_forge { head = hd; round = None } } ] }))) in
-  let st = set (set st "g") "k" in
+  let st = set (set (set st "g") "k") "p" in
+  (* p given up by a person: a decision, which the wipe keeps (G1). *)
+  let st = fst (ok_or_fail (Op.apply (ctx ()) st (Op.Give_up { task = id "p"; reason = "Not worth it." }))) in
+  let given_up = (State.get st (id "p")).hosted.work in
+  Alcotest.(check bool) "p given up" true (match given_up with Refused { refusal = Given_up _; _ } -> true | _ -> false);
   (match Op.wipe_hosted host st with Error `Not_a_person -> () | _ -> Alcotest.fail "an agent's host: refused");
   (match Op.wipe_hosted { host with kind = Agent { via_host = false } } st with Error `Not_a_person -> () | _ -> Alcotest.fail "an agent: refused");
   match Op.wipe_hosted (ctx ()) st with
@@ -1091,6 +1095,7 @@ let test_wipe_hosted () =
         (List.sort compare (List.map (fun (x : Task.t) -> Id.to_string x.id) changed));
       Alcotest.(check bool) "every value empty" true
         (List.for_all (fun t -> Hosted.is_empty (State.get st' (id t)).hosted) [ "g"; "k"; "e" ]);
+      Alcotest.(check bool) "the give-up kept" true ((State.get st' (id "p")).hosted.work = given_up);
       (match Op.wipe_hosted (ctx ()) st' with Ok (_, []) -> () | _ -> Alcotest.fail "again: nothing changed")
 
 let test_hosted () =

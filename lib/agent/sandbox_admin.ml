@@ -85,6 +85,7 @@ type check = {
   unreadable : (string * string) list;
   no_pr : Id.t list option;
   valued : Id.t list;
+  given_up : Id.t list;
 }
 
 let switch_check ~client ~control ~project ~forge =
@@ -205,8 +206,13 @@ let switch_check ~client ~control ~project ~forge =
   in
   (* The project's tasks, every owner's, whose typed value is not empty
      (7b1b): none at the switch; else wiped first, the hosts stopped. *)
-  let valued = Id.Map.fold (fun id (v : Task_view.t) acc -> if Hosted.is_empty v.task.hosted then acc else id :: acc) views [] |> List.rev in
-  Ok { principal = me; agents; sweep = kept; resumed; recreated; other; visits; unlabelled; foreign; unreadable; no_pr; valued }
+  let valued = Id.Map.fold (fun id (v : Task_view.t) acc -> if Hosted.equal (Hosted.wiped v.task.hosted) v.task.hosted then acc else id :: acc) views [] |> List.rev in
+  (* What the wipe keeps (a person's decision), said beside it. *)
+  let given_up =
+    Id.Map.fold (fun id (v : Task_view.t) acc -> match v.task.hosted.work with Refused { refusal = Given_up _; _ } -> id :: acc | _ -> acc) views []
+    |> List.rev
+  in
+  Ok { principal = me; agents; sweep = kept; resumed; recreated; other; visits; unlabelled; foreign; unreadable; no_pr; valued; given_up }
 
 let check_lines c =
   let others = List.filter (fun h -> not (Handle.equal h c.principal)) c.agents in
@@ -233,9 +239,12 @@ let check_lines c =
   @ [ Printf.sprintf "  2. sandboxes or volumes without this server's label: %s" (n c.unlabelled) ]
   @ List.map (fun (l : line) -> "       " ^ l.volume.vkey ^ ": " ^ status_to_string l.status) c.unlabelled
   @ [ Printf.sprintf
-        "  and the project's tasks (every owner's) whose typed value is not empty: %s; none at the switch, else run coalesce agent wipe-hosted first, every agent host stopped"
+        "  and the project's tasks (every owner's) whose typed value holds what the hosts derive: %s; none at the switch, else run coalesce agent wipe-hosted first, every agent host stopped"
         (n c.valued) ]
   @ List.map (fun id -> "       " ^ Id.to_string id) c.valued
+  @ (if c.given_up = [] then []
+     else Printf.sprintf "     kept by the wipe, a person's decision: given up, %s (lift one to have it tried again)" (n c.given_up)
+          :: List.map (fun id -> "       " ^ Id.to_string id) c.given_up)
   @ [ "";
       "Previews (each binds a later move, and is counted again then):";
       Printf.sprintf

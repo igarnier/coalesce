@@ -136,6 +136,7 @@ type error =
   | Too_many_artifacts of int  (** a new artifact past the project's limit, this many (409) *)
   | Host_question of Handle.t  (** its agent host's question (§5.1), which the agent's own write would replace or close *)
   | Holds_tasks of Handle.t * Id.t list  (** leaving with open tasks and no one to take them *)
+  | Not_a_person of string  (** a person's operation (named), asked by an agent: 403 [not_a_person] *)
   | Busy  (** lost too many races in a row *)
 
 val pp_error : Format.formatter -> error -> unit

@@ -612,8 +612,7 @@ let handle t (req : request) caller pid rest =
      with a note on the project. *)
   | `POST, [ "hosted"; "wipe" ] ->
       let p, _, store = project_for t caller pid ~required:Role.Admin in
-      if Caller.kind caller <> Principal.Human then
-        fail (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "not_a_person") ] "the typed values' wipe is a person's");
+      if Caller.kind caller <> Principal.Human then fail (store_error (Store.Not_a_person "the typed values' wipe"));
       (* Every agent host of the project stopped: one running through the
          wipe would mark again under the rules being left. *)
       let now = Unix.gettimeofday () in

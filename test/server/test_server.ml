@@ -1709,6 +1709,12 @@ let test_hosted_wipe () =
   let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
   let valued = List.map (fun t -> create admin t ~owner:bob) [ "One"; "Two" ] in
   let plain = create admin "Three" ~owner:bob in
+  (* Given up by a person: a decision, kept by the wipe (G1). *)
+  let gave = create admin "Given up" ~owner:bob in
+  ignore (ok (C.As_host.update_hosted host "demo" gave [ Hosted.Set_work { expected = Unknown; next = At_forge { head = hd 'c'; round = None } } ]));
+  ignore (ok (C.give_up admin "demo" gave ~reason:"Not worth pushing."));
+  let gave_work () = (ok (C.task admin "demo" gave)).task.hosted.work in
+  let gave_before = gave_work () in
   List.iter
     (fun id -> ignore (ok (C.As_host.update_hosted host "demo" id [ Hosted.Set_work { expected = Unknown; next = At_forge { head = hd 'a'; round = None } } ])))
     valued;
@@ -1753,13 +1759,15 @@ let test_hosted_wipe () =
   let notes () = List.filter (fun (e : Entry.t) -> contains e.body "typed values wiped") (ok (C.entries admin "demo" Entry.Project)) in
   Alcotest.(check int) "wiped: the two" 2 (ok (C.wipe_hosted admin "demo"));
   Alcotest.(check bool) "every value empty" true (List.for_all empty (plain :: valued));
+  Alcotest.(check bool) "the give-up kept" true (gave_work () = gave_before && match gave_before with Refused { refusal = Given_up _; _ } -> true | _ -> false);
   Alcotest.(check bool) "today's fields untouched" true (List.map fields (plain :: valued) = fields_before);
   let h1 = (ok (C.task admin "demo" one)).task.hosted in
   Alcotest.(check bool) "its pin and told mark gone" true (h1.pin = None && not (Hosted.Told.mem (Start_held kind) h1.told));
   (match notes () with
   | [ e ] ->
       Alcotest.(check bool) "the note names them, and how many" true
-        (contains e.body "2 tasks" && List.for_all (fun id -> contains e.body (Id.to_string id)) valued)
+        (contains e.body "2 tasks" && List.for_all (fun id -> contains e.body (Id.to_string id)) valued);
+      Alcotest.(check bool) "  and the give-up it kept" true (contains e.body ("the give-up of " ^ Id.to_string gave))
   | l -> Alcotest.failf "one note on the project, %d" (List.length l));
   Alcotest.(check int) "again: nothing" 0 (ok (C.wipe_hosted admin "demo"));
   Alcotest.(check int) "and no second note" 1 (List.length (notes ()))

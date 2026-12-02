@@ -149,6 +149,14 @@ val with_told : Told.t -> t -> t
 val is_empty : t -> bool
 val equal : t -> t -> bool
 
+(** What C1's wipe leaves of a value (80f2dfbq, 7b1b; G1 of its review):
+    the people's decisions, and nothing the hosts derive. Today the one
+    decision kept in it is a person's give-up (O15): its work, [Refused]
+    [Given_up], kept as it is; every other part emptied (the work, the
+    mark, the pin, the session, the verdicts, the told marks). A lift
+    (O16) and an owner change record nothing (the work [Unknown]). *)
+val wiped : t -> t
+
 (** {1 The stored form}
 
     A flat record of strings and integers, the [[hosted]] table of a task

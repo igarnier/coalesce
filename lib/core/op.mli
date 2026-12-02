@@ -168,6 +168,14 @@ val is_noop : change -> bool
     returns a state. *)
 val apply : ctx -> State.t -> t -> (State.t * change, error) result
 
+(** C1's wipe (g028244k's model §6; 80f2dfbq, 7b1b): every task's typed
+    value ([hosted]) emptied but for the people's decisions in it
+    ({!Hosted.wiped}: a give-up kept), for a switch after going back; the
+    tasks changed (none: nothing to do). A person's, never an agent's
+    ([`Not_a_person]); the server asks for a project admin and every
+    agent host of the project stopped. *)
+val wipe_hosted : ctx -> State.t -> (State.t * Task.t list, [ `Not_a_person | `Invalid of Validate.violation list ]) result
+
 (** {1 Leaving (SPEC §1.3)} *)
 
 (** [h] leaves the project, or may no longer work on it (removed, made a
@@ -180,13 +188,6 @@ val apply : ctx -> State.t -> t -> (State.t * change, error) result
     - it is no longer a watcher, nor a reviewer (tasks in review settle);
     - questions waiting only on it turn back to their asker; others stop
       waiting on it. *)
-(** C1's wipe (g028244k's model §6; 80f2dfbq, 7b1b): every task's typed
-    value ([hosted]) emptied, for a switch after going back; the tasks
-    changed (none: nothing to do). A person's, never an agent's
-    ([`Not_a_person]); the server asks for a project admin and every
-    agent host of the project stopped. *)
-val wipe_hosted : ctx -> State.t -> (State.t * Task.t list, [ `Not_a_person | `Invalid of Validate.violation list ]) result
-
 val leave :
   ctx ->
   State.t ->

@@ -160,6 +160,7 @@ type t = {
 }
 
 let empty = { work = Unknown; slot = None; verdicts = Round_map.empty; session = None; pin = None; told = Told.empty }
+let wiped t = match t.work with Refused { refusal = Given_up _; _ } -> { empty with work = t.work } | _ -> empty
 let with_work work t = { t with work }
 let with_slot slot t = { t with slot }
 let with_verdict r v t = { t with verdicts = Round_map.add r v t.verdicts }
