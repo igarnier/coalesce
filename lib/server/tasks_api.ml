@@ -605,6 +605,42 @@ let handle t (req : request) caller pid rest =
   let write () = project_for t caller pid ~required:Role.Member in
   let ctx (project : Registry.project) = op_ctx t ~kind:(Caller.actor_kind req caller) (Caller.handle caller) project in
   match (req.meth, rest) with
+  (* C1's wipe (80f2dfbq, 7b1b): every task's typed value emptied, for a
+     switch after going back. A project admin's, refused while any member
+     of the project holds an agent host's lease (the hosts stopped), and
+     never an agent's (a person's decision, as O15 and O16): one commit,
+     with a note on the project. *)
+  | `POST, [ "hosted"; "wipe" ] ->
+      let p, _, store = project_for t caller pid ~required:Role.Admin in
+      if Caller.kind caller <> Principal.Human then
+        fail (Api_error.make 403 "forbidden" ~details:[ ("reason", J.string "not_a_person") ] "the typed values' wipe is a person's");
+      (* Every agent host of the project stopped: one running through the
+         wipe would mark again under the rules being left. *)
+      let now = Unix.gettimeofday () in
+      let running =
+        List.filter_map
+          (fun (h, (l : Lease.lease)) ->
+            if Handle.Map.mem h p.members && Lease.online l ~now then Some (Printf.sprintf "%s's on %s" (Handle.to_string h) l.host) else None)
+          (Lease.bindings t.leases)
+      in
+      if running <> [] then
+        fail
+          (conflict ~reason:"hosts_running" ~details:[ ("hosts", J.list J.string running) ]
+             (Printf.sprintf "agent hosts are running (%s): stop them first" (String.concat "; " running)));
+      let own =
+        match Store.wipe_hosted store ~ctx:(ctx p) with
+        | Ok (pending, own) ->
+            Publish.process t p (pending @ Option.to_list own);
+            own
+        | Error e -> fail (store_error e)
+      in
+      (* How many: the task files its revision wrote (none: no revision). *)
+      let wiped =
+        match own with
+        | None -> 0
+        | Some r -> List.length (List.filter (fun path -> match Layout.classify path with Layout.Task_file _ -> true | _ -> false) r.paths)
+      in
+      json (J.obj J.[ "wiped" @: int wiped ])
   | `GET, [ "tasks" ] ->
       let _, _, store = read () in
       json (`List (list_tasks req (Store.snapshot store)))

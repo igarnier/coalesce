@@ -181,6 +181,13 @@ val post :
 val leave :
   t -> ctx:Op.ctx -> ?reassign_to:Handle.t -> ?keep_tasks:bool -> Handle.t -> (revision list * revision option, error) result
 
+(** C1's wipe (g028244k's model §6; 80f2dfbq, 7b1b): every task's typed
+    value emptied ({!Op.wipe_hosted}), in one commit by [ctx.actor] with a
+    note on the project naming the tasks; none with a value: no revision.
+    The caller checks the rights (a project admin, every agent host
+    stopped). *)
+val wipe_hosted : t -> ctx:Op.ctx -> (revision list * revision option, error) result
+
 (** Create, replace or (with [None]) remove an artifact (SPEC §5.2). *)
 (** Create or replace an artifact: its path Fresh (the strict rule); a
     file and a directory of one name cannot both be (409). [kind]: an

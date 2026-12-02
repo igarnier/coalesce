@@ -1192,6 +1192,7 @@ page, served from the same origin (*Web UI* below):
 | `POST /api/v1/projects/{p}/tasks/{id}/review` | member (a reviewer) | `{verdict: approve\|request_changes, body?}` | write result (O13); then posts the verdict's message |
 | `POST /api/v1/projects/{p}/tasks/{id}/hosted` | an agent, through its host's marked client (`X-Coalesce-Via: host`) | `{updates: [{op, …}]}`: `set_work` (`expected`, `next`: each a work as in the task's `hosted`), `turn` (`expected`, absent for no mark), `occupants` (`turn`, `occupants`: task ids), `compared`, `collecting`, `resetting`, `collected`, `not_collected` (`turn`), `add_told`, `remove_told` (`key`), `set_session` (`session`, absent to clear), `set_pin` (`pin`, absent to clear), `set_verdict` (`round`, `verdict`) | write result (O14). No `If-Match`: the updates' compare-and-sets are its guard (one sent is `400`); a stale one is `409`, `reason: stale`. The task's representation shows the value as `hosted`, read-only, absent when empty. |
 | `POST /api/v1/projects/{p}/tasks/{id}/give_up`, `…/lift` | a person: the one behind the task (its owner, or an agent's sponsor), or a project admin | give_up: `{reason}`; lift: `{}` | write result (O15, O16); an agent, or another person who is not an admin: `403` |
+| `POST /api/v1/projects/{p}/hosted/wipe` | a person, a project admin | `{}` | `{wiped}`: every task's typed value (`hosted`) emptied, in one revision with a note on the project naming them (none with a value: no revision, `0`); each is compared again from its sandbox and the forge at the hosts' next pass (C1's wipe, g028244k's model §6, for a switch after going back). An agent: `403`, `reason: not_a_person`; while an agent host of a project member holds its lease (§9.2), `409 conflict`, `reason: hosts_running`, `details.hosts` |
 | `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB); `limit` (1 to 1000), `max_bytes` (1 KiB to 16 MiB of text) and `before` (a cursor): a page of the timeline, as below; `pinned`: the latest handoff, decision and open question's entry when older than the page; `bounded`: the agents' bundle, every section bounded (§5.3; the page's defaults 100 items and 192 KiB, and `pinned`) | context bundle (§5.3): `{task, ancestors: [Task], ancestors_total, ancestors_described, prerequisites: [Task], prerequisites_total, dependents: [Task], dependents_total, children: [Task], children_total, timeline: [Timeline item], timeline_total, timeline_earlier?, timeline_pinned?, artifacts: [{path, content?}], artifacts_total}`; each `*_total`: how many there are (more than given with `bounded`); `ancestors_described`: the nearest ones given with their description; `timeline_earlier`: when items come before those given, the cursor to pass as `before` for the page before them. With `bounded`, the agents' bundle in its own shape (vebfwbj9): `{task: {id, title, owner, effective_status, readiness?, leaf, priority, description, acceptance?, waiting?}, ancestors: [Line with description?], ancestors_total, prerequisites: [Line], …_total, timeline…, artifacts…}`, a Line being `{id, title, owner, effective_status, readiness?, leaf, priority}`; what it leaves out is absent (§5.3), and a bundle that cannot fit 1 MiB is a 500 `bundle_too_large` |
 | `GET /api/v1/projects/{p}/tasks/{id}/timeline` | viewer | query: `limit`, `before`, as for the context | `[Timeline item]` |
 
@@ -1935,8 +1936,37 @@ in sandboxes*), and then this command is not needed.
     (the host opens pull requests), tasks at the forge without their pull
     request; a third (forge branches a person removed after the push) is
     said as not measured, needing the mirror.
+    A further condition: the project's tasks (every owner's) whose typed
+    value is not empty, none at the switch (else the wipe below first).
     Read-only, as `volumes`. Never "ready" from one run: it names the
     project's other agent principals to run it as.
+  - `coalesce agent wipe-hosted`, a project admin's (a person's): every
+    task's typed value emptied, in one revision with a note on the
+    project (`POST …/hosted/wipe`, §9.2), so that a switch after going
+    back starts from nothing. Refused while an agent host of a project
+    member holds its lease: the hosts are stopped first. Only the typed
+    values go (work, mark, pin, session, verdicts, told marks); the
+    task's fields (`host.*`) stay. Run again, it changes nothing and
+    writes no revision. Why losing each is safe:
+    - the work and the mark are the typed model's own, made again by
+      the comparison and the export outcomes;
+    - the pin is read by the agent host at a prompt: with none, it pins
+      the task to today's root again. The other pins come from the
+      occupants a mark records, wiped too, so every task starts
+      unpinned, as at the first switch;
+    - the told marks make each thing the host says said once (a hold,
+      a member another's that is unsettled, a refusal): lost, each may
+      be said once more;
+    - the session and the verdicts are not read yet: nothing is lost.
+  - **Going back and forward again** (g028244k's model §6, C1). Back:
+    every agent host stopped, the previous build installed on the
+    server and on every machine that runs agent commands, then the
+    hosts started again. The typed values its hosts leave were written
+    under rules that are being left, so they are not trusted on the way
+    forward. Forward again: every host stopped, `coalesce agent
+    wipe-hosted`, switch-check run as each agent principal (its typed
+    values' condition at 0), then the new build installed and the hosts
+    started. Each value is rebuilt from the sandboxes and the forge.
   - `coalesce agent reset TASK [--force]` deletes the sandbox of TASK's
     workstream (its root's) with its volumes (`destroy`, reason
     `Reset_by`), forgets the sessions recorded on its tasks

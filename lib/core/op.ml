@@ -895,6 +895,23 @@ let apply ctx st op =
     - it is no longer a watcher, nor a reviewer (tasks in review settle);
     - questions waiting only on it turn back to their asker; others stop
       waiting on it. *)
+(* C1's wipe (g028244k's model §6; 80f2dfbq, 7b1b): every task's typed
+   value emptied, for a switch after going back. A person's, never an
+   agent's (as O15, O16); the server asks for a project admin and every
+   agent host of the project stopped. *)
+let wipe_hosted ctx st =
+  match ctx.kind with
+  | Agent _ -> Error `Not_a_person
+  | Human -> (
+      let tx =
+        Id.Map.fold
+          (fun _ (x : Task.t) tx -> if Hosted.is_empty x.hosted then tx else put tx { x with hosted = Hosted.empty })
+          (State.tasks st) { st; change = no_change }
+      in
+      match finish st tx ~check:Validate.violations with
+      | Error vs -> Error (`Invalid vs)
+      | Ok tx -> Ok (tx.st, List.map (State.get tx.st) (Id.Set.elements tx.change.upserted)))
+
 let leave ctx st ?reassign_to ~keep_tasks h =
     let open_owned =
       List.filter_map

@@ -84,6 +84,7 @@ type check = {
   foreign : foreign list;
   unreadable : (string * string) list;
   no_pr : Id.t list option;
+  valued : Id.t list;
 }
 
 let switch_check ~client ~control ~project ~forge =
@@ -202,7 +203,10 @@ let switch_check ~client ~control ~project ~forge =
       views []
     |> List.rev)
   in
-  Ok { principal = me; agents; sweep = kept; resumed; recreated; other; visits; unlabelled; foreign; unreadable; no_pr }
+  (* The project's tasks, every owner's, whose typed value is not empty
+     (7b1b): none at the switch; else wiped first, the hosts stopped. *)
+  let valued = Id.Map.fold (fun id (v : Task_view.t) acc -> if Hosted.is_empty v.task.hosted then acc else id :: acc) views [] |> List.rev in
+  Ok { principal = me; agents; sweep = kept; resumed; recreated; other; visits; unlabelled; foreign; unreadable; no_pr; valued }
 
 let check_lines c =
   let others = List.filter (fun h -> not (Handle.equal h c.principal)) c.agents in
@@ -228,6 +232,10 @@ let check_lines c =
      else Printf.sprintf "     left out: visits' volumes (a review's or an answer's: no work, never swept): %s" (n c.visits) :: List.map (fun k -> "       " ^ k) c.visits)
   @ [ Printf.sprintf "  2. sandboxes or volumes without this server's label: %s" (n c.unlabelled) ]
   @ List.map (fun (l : line) -> "       " ^ l.volume.vkey ^ ": " ^ status_to_string l.status) c.unlabelled
+  @ [ Printf.sprintf
+        "  and the project's tasks (every owner's) whose typed value is not empty: %s; none at the switch, else run coalesce agent wipe-hosted first, every agent host stopped"
+        (n c.valued) ]
+  @ List.map (fun id -> "       " ^ Id.to_string id) c.valued
   @ [ "";
       "Previews (each binds a later move, and is counted again then):";
       Printf.sprintf

@@ -1106,6 +1106,35 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
   in
   write t ~actor:ctx.actor ~prepare
 
+(* C1's wipe (80f2dfbq, 7b1b): every task's typed value emptied, in one
+   commit with a note on the project naming them. *)
+let wipe_hosted t ~(ctx : Op.ctx) =
+  let prepare (snap : snapshot) =
+    match Op.wipe_hosted ctx snap.state with
+    | Error `Not_a_person -> Error (Bad_request "the typed values' wipe is a person's")
+    | Error (`Invalid vs) -> Error (Bad_request (Format.asprintf "%a" (Format.pp_print_list Validate.pp_violation) vs))
+    | Ok (_, []) -> Ok None
+    | Ok (state, changed) ->
+        let n = List.length changed in
+        let ids = String.concat ", " (List.map (fun (x : Task.t) -> Id.to_string x.id) changed) in
+        let entry =
+          Entry.stored ~author:ctx.actor ~at:ctx.now ~kind:Entry.Note ~choices:[] ~resolves:false
+            (Printf.sprintf
+               "**The agent hosts' typed values wiped** (C1, for a switch after going back): %d task%s, %s. Every one is \
+                compared again from its sandbox and the forge at the hosts' next pass."
+               n (if n = 1 then "" else "s") ids)
+        in
+        let note = (snd (fresh_key t.git t.rs snap Entry.Project entry), Some (Entry_file.print entry)) in
+        let writes = List.map (fun (x : Task.t) -> (Layout.task_file x.id, Some (Task_file.print x))) changed in
+        Ok
+          (Some
+             ( writes @ [ note ],
+               state,
+               [ { target = Entry.Project; entry } ],
+               message ~summary:(Printf.sprintf "wipe_hosted: %d task%s" n (if n = 1 then "" else "s")) ~op:"wipe_hosted" ~actor:ctx.actor () ))
+  in
+  write t ~actor:ctx.actor ~prepare
+
 (* An artifact written or (with [None]) removed (SPEC §5.2): a written one's
    path is Fresh (the strict rule), a removed one's what is stored. *)
 let artifact_exists t (snap : snapshot) target path =
