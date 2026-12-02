@@ -1747,8 +1747,11 @@ let agent_cmds =
     cmd "attach"
       ~doc:
         "Attach to the agent of a relay-mode sandbox (SPEC §10.4, Attach) and run one prompt in a new session, \
-         printing the agent's reply: a check of the attach transport. Exits with the agent's status if it exits."
-    @@ let+ control, control_token = control_plane
+         printing the agent's reply: a check of the attach transport. Exits with the agent's status if it exits. \
+         Before the prompt, it writes the work sandbox's turn on the board, as the sandbox's agent principal (run \
+         it with that principal's configuration); refused, nothing is relayed."
+    @@ let+ c = common
+       and+ control, control_token = control_plane
        and+ sandbox = Arg.(required & pos 0 (some string) None & info [] ~docv:"SANDBOX" ~doc:"Sandbox id or key.")
        and+ prompt = Arg.(value & opt string "Hello." & info [ "prompt" ] ~docv:"TEXT" ~doc:"The prompt.")
        and+ cwd = Arg.(value & opt string "/workspace" & info [ "cwd" ] ~docv:"DIR" ~doc:"The session's directory, in the sandbox.")
@@ -1760,6 +1763,16 @@ let agent_cmds =
        Eio_main.run @@ fun env ->
        Eio.Switch.run @@ fun sw ->
        let clock = Eio.Stdenv.clock env in
+       (* The work sandbox's turn first (7b2b; A10, A11): refused, nothing
+          is relayed. *)
+       (let server = match c.conf.server with Some s -> s | None -> usage "no server configured" in
+        let ctoken = match c.conf.token with Some t -> t | None -> usage "no token configured" in
+        let net = Eio.Stdenv.net env in
+        let client = C.make ~sw ~net ~server ~token:ctoken () in
+        let cp = Coalesce_agent.Control_plane.control ~sw ~net ~base:control ~token () in
+        match Coalesce_agent.Sandbox_admin.mark_attach ~client ~control:cp ~project:(project c) ~sandbox with
+        | Ok () -> ()
+        | Error e -> die 1 "%s" e);
        (* The host's log: it carries what agents and the board say. *)
        let log m = eline [ lit "coalesce: "; Shown.block m ] in
        let config =

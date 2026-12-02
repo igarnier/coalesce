@@ -2277,10 +2277,18 @@ and an ACP request made after the agent is gone fails at once.
   for a stale epoch, a sandbox not in relay mode, or an unknown sandbox.
 
 `coalesce agent attach SANDBOX [--control URL] [--control-token-file F] [--prompt TEXT] [--cwd DIR] [--allow]`
-checks the transport: it attaches to a relay-mode sandbox (by id), runs
-one prompt in a new session, prints the agent's reply, and answers its
-permission requests (rejecting them unless `--allow`). It exits with the
-agent's status if the agent exits.
+checks the transport: it attaches to a relay-mode sandbox (by id or
+key), runs one prompt in a new session, prints the agent's reply, and
+answers its permission requests (rejecting them unless `--allow`). It
+exits with the agent's status if the agent exits. Before anything is
+relayed into a work sandbox, it writes its root's `turn` (O14) through
+the host-marked client, so as the sandbox's agent principal: it runs
+with that principal's configuration (`COALESCE_CONFIG`, or
+`--token-file`), and takes no lease (a person attaching beside the host
+is what it is for). Refused, nothing is relayed and it exits 1: a
+person's token, the volume being collected or reset, or a work volume
+with no mark (g028244k's model, A11: left to the host's comparison). A
+visit's sandbox writes nothing (A6).
 
 #### Sessions in sandboxes
 

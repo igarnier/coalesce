@@ -38,6 +38,18 @@ exception Lease_lost of string
 val hold_lease :
   sw:Eio.Switch.t -> clock:[> float Eio.Time.clock_ty ] Eio.Resource.t -> client:Coalesce_client.Client.t -> host:string -> (unit, string) result
 
+(** [agent attach] (80f2dfbq, 7b2b; model.md's A10, A11): before a prompt
+    is relayed into sandbox [sandbox] (its id or key), its root's [Turn]
+    through the host-marked client, as the sandbox's agent principal. A
+    visit's sandbox writes none (A6). [Error], and nothing is to be
+    relayed: no such sandbox, not this project's, its volume being
+    collected or reset, its volume with no mark (A11 broken: left for the
+    host's comparison and the markless guard), or the mark refused (a
+    person's token: an attach runs with the agent principal's
+    configuration). *)
+val mark_attach :
+  client:Coalesce_client.Client.t -> control:Control_plane.control -> project:string -> sandbox:string -> (unit, string) result
+
 (** What a reset would lose, as the sandbox's git endpoint shows it. *)
 type at_risk = {
   dirty : bool option;  (** uncommitted changes, tracked or untracked; [None]: could not tell *)

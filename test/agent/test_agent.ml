@@ -1810,6 +1810,57 @@ let test_create_marks_first () =
   Alcotest.(check (pair bool (option int))) "without marks: made, no mark" (true, None) (put d, turn d);
   Alcotest.(check bool) "  seen markless" true (Id.Set.mem d (markless ()).seen)
 
+(* 7b2b (A10, A11): [agent attach]'s turn, written before any relay, as
+   the sandbox's agent principal. A person's token: refused, nothing
+   written (so nothing relayed: the CLI relays only after Ok). Bob's: the
+   Turn, dirty at 2 over the first mark. A collecting mark, or a work
+   volume with no mark: refused, the mark as it was. A visit's sandbox:
+   nothing written. *)
+let test_attach_marks_first () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent.Sandbox_admin in
+  let pass () = S.run ~marks:true ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let slot t = (ok (C.task admin "demo" t)).task.hosted.slot in
+  let key t = "demo/" ^ Id.to_string t in
+  let attach client sandbox = A.mark_attach ~client ~control ~project:"demo" ~sandbox in
+  let a = create admin ~owner:bob "a" in
+  pass ();
+  Alcotest.(check bool) "a's first mark, clean at 1" true (match slot a with Some s -> s.turn = 1 && not (Hosted.dirty s) | None -> false);
+  (match attach admin (key a) with
+  | Error e -> Alcotest.(check bool) "a person's token: refused, said how to run it" true (contains e "as its agent principal, so run it with that principal's configuration")
+  | Ok () -> Alcotest.fail "a person's attach marked");
+  Alcotest.(check bool) "  nothing written" true (match slot a with Some s -> s.turn = 1 | None -> false);
+  Alcotest.(check bool) "bob's: the turn" true (attach bob_c (key a) = Ok ());
+  Alcotest.(check bool) "  dirty at 2" true (match slot a with Some s -> s.turn = 2 && Hosted.dirty s | None -> false);
+  (match attach bob_c "demo/zzzzzzz9" with Error _ -> () | Ok () -> Alcotest.fail "no such sandbox: refused");
+  (* Collecting: refused, as it was. *)
+  let b = create admin ~owner:bob "b" in
+  pass ();
+  let host = C.As_host.of_client bob_c in
+  ignore (ok (C.As_host.update_hosted host "demo" b [ Collecting { turn = 1 } ]));
+  (match attach bob_c (key b) with
+  | Error e -> Alcotest.(check bool) "collecting: refused" true (contains e "being collected")
+  | Ok () -> Alcotest.fail "attached while collecting");
+  Alcotest.(check bool) "  still collecting at 1" true (match slot b with Some s -> s.turn = 1 && Hosted.collecting s | None -> false);
+  (* A work volume with no mark (made without marks): refused, unmarked. *)
+  let c = create admin ~owner:bob "c" in
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  (match attach bob_c (key c) with
+  | Error e -> Alcotest.(check bool) "no mark: refused" true (contains e "has no mark")
+  | Ok () -> Alcotest.fail "attached to a markless volume");
+  Alcotest.(check bool) "  still no mark" true (slot c = None);
+  (* A visit's sandbox (A6): nothing written. *)
+  let review = CP.review_key ~project:"demo" ~me:bob a in
+  fake.sandboxes <-
+    ( review,
+      ( `Assoc [ ("labels", `Assoc [ (CP.label_project, `String "demo"); (CP.label_principal, `String "bob"); (CP.label_review, `String (Id.to_string a)) ]) ],
+        [ ("id", `String "abscind-review"); ("state", `String "running") ] ) )
+    :: fake.sandboxes;
+  Alcotest.(check bool) "a visit's: nothing to write" true (attach bob_c review = Ok ());
+  Alcotest.(check bool) "  a's mark untouched" true (match slot a with Some s -> s.turn = 2 | None -> false)
+
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
 let test_sandboxes_lease () =
@@ -9266,6 +9317,7 @@ let () =
           Alcotest.test_case "volumes, listed" `Quick test_volumes;
           Alcotest.test_case "a new work volume marked first (7b2, A11)" `Quick test_create_marks_first;
           Alcotest.test_case "agent sandboxes holds the lease (7b2)" `Quick test_sandboxes_lease;
+          Alcotest.test_case "agent attach marks first (7b2b)" `Quick test_attach_marks_first;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);

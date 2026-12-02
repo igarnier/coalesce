@@ -145,6 +145,50 @@ let hold_lease ~sw ~clock ~client ~host =
           renew ());
       Ok ()
 
+(* [agent attach] (80f2dfbq, 7b2b; model.md's A10, A11): before a prompt
+   is relayed into a work sandbox, its root's Turn, as a prompt of the
+   host's writes it, through the host-marked client: so as the sandbox's
+   agent principal (a person has no host: refused). A visit's sandbox
+   (A6: no mark, no work) writes none. A work volume with no mark is
+   refused (the markless guard's to see). Any refusal: nothing to relay. *)
+let mark_attach ~client ~control ~project ~sandbox =
+  let* records = Control_plane.list control ~labels:[] in
+  match List.find_opt (fun (r : record) -> r.id = sandbox || r.key = Some sandbox) records with
+  | None -> Error (Printf.sprintf "no sandbox %s on the control plane" sandbox)
+  | Some r when Control_plane.is_visit r -> Ok ()
+  | Some r -> (
+      let prefix = project ^ "/" in
+      match r.key with
+      | Some k when String.starts_with ~prefix k -> (
+          let rest = String.sub k (String.length prefix) (String.length k - String.length prefix) in
+          match Id.of_string rest with
+          | Error _ -> Error (Printf.sprintf "%s: its key %s names no task of %s" sandbox k project)
+          | Ok root -> (
+              let* v = api "the root" (C.task client project root) in
+              match v.task.hosted.slot with
+              | Some sl when Hosted.collecting sl -> Error (Printf.sprintf "%s: its volume is being collected: nothing relayed" (Id.to_string root))
+              | Some sl when Hosted.resetting sl -> Error (Printf.sprintf "%s: a reset of its volume is under way: nothing relayed" (Id.to_string root))
+              (* No mark beside its volume (A11 broken: a volume from
+                 before, or made outside coalesce): a Turn would mark it
+                 before its occupants are recorded and hide it from the
+                 markless guard. The host compares it first. *)
+              | None ->
+                  Error
+                    (Printf.sprintf
+                       "%s: its volume has no mark (made before the typed marks, or outside coalesce): an agent host compares it first; nothing relayed"
+                       (Id.to_string root))
+              | Some sl -> (
+                  let expected = Some sl.turn in
+                  match C.As_host.update_hosted (C.As_host.of_client client) project root [ Turn { expected } ] with
+                  | Ok _ -> Ok ()
+                  | Error (C.Api { status = 409; _ } as e) -> Error (Format.asprintf "%s: its mark refused (%a): nothing relayed" (Id.to_string root) C.pp_error e)
+                  | Error e ->
+                      Error
+                        (Format.asprintf
+                           "%s: its mark refused (%a): attach writes the sandbox's Turn as its agent principal, so run it with that principal's configuration (COALESCE_CONFIG or --token-file); nothing relayed"
+                           (Id.to_string root) C.pp_error e))))
+      | _ -> Error (Printf.sprintf "%s: not a sandbox of project %s" sandbox project))
+
 let reset ?(before_mark = ignore) ~client ~control ~project ~force ~log task =
   let* me, server = who client in
   (* The principal's lease: no agent host acts meanwhile (one holder at a
