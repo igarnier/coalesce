@@ -2056,6 +2056,14 @@ let test_host_mark () =
       status_is "a host-marked request below the minimum: refused" 409 r;
       Alcotest.(check bool) "  host_too_old, said" true (contains body "host_too_old" && contains body "upgrade coalesce");
       ignore st;
+      (* Not an integer: a 400, never read as 0 (and so never a misleading
+         host_too_old once the minimum is 1). *)
+      List.iter
+        (fun v ->
+          let (_, _, body) as r = raw ~headers:(("x-coalesce-marks", v) :: via) entries_path {|{"kind":"note","body":"Unreadable."}|} in
+          status_is (Printf.sprintf "marks %S: a 400" v) 400 r;
+          Alcotest.(check bool) "  not an integer, said" true (contains body "not an integer"))
+        [ "abc"; ""; "1.5" ];
       status_is "at the minimum: passes" 200
         (raw ~headers:(("x-coalesce-marks", string_of_int Coalesce_core.Hosted.min_host_marks) :: via) entries_path {|{"kind":"note","body":"New enough."}|});
       let lease marks =
