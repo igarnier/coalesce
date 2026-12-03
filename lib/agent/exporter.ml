@@ -168,8 +168,8 @@ let bounded e = if String.length e <= 2000 then e else String.sub e 0 2000 ^ "\n
 
 let errors ctx what r = Workstream.errors ctx.ws what r
 
-let submitted (v : Task_view.t) =
-  (Task.status v.task) = Task.In_review && not (Host_fields.Export_round.current v)
+(* In review, its round not pushed yet (the typed value: 80f2dfbq, B3c). *)
+let submitted (v : Task_view.t) = (Task.status v.task) = Task.In_review && not (Owed.pushed v)
 
 (* This round pushed ([open]), or not ([failed]): then the task is
    withdrawn from review, back to its agent, which is told. *)

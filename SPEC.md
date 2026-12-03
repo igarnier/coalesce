@@ -2674,9 +2674,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   They are asked to review every pull request (below).
 - **In review** (a8x8dbhw, d5dp01pc). A task with reviewers goes to
   `in_review` on its agent's `complete` (*Review*, §3.2). After the turn,
-  the host exports and pushes its work as above, once per round (its field
-  `host.export_round` records the round pushed), and opens or finds its pull
-  request. A failure is said in a note; the host then withdraws the task
+  the host exports and pushes its work as above, once per round (its typed
+  value, at the forge for that round, records the round pushed; the field
+  `host.export_round` is still written, read for nothing since 80f2dfbq's
+  B3c), and opens or finds its pull request. A failure is said in a note; the host then withdraws the task
   from review (O5) and tells its agent. While a workstream's member is in
   review, pushed, and no turn runs, its sandbox is suspended (*Desired
   state*), its session kept. Once every reviewer approves, the task waits
@@ -2696,8 +2697,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     `review/<task>`, and the base branch beside it. Once the verdict is
     given (or the task leaves review), it is removed with its volumes.
   - **When** (e576j2md): once the round's work is pushed (the owner's
-    host's `host.export_round` = the round, the only signal for an
-    agent's round); or at once when no host will push it: the owner is a
+    typed value at the forge for that round, the only signal for an
+    agent's round; since 80f2dfbq's B3c, not `host.export_round`), or its
+    push is waiting in the mirror for that round; or at once when no host will push it: the owner is a
     person, or the project has no repository (read from the server by
     the reconciler each pass; until known, a push is expected). Such a
     review is seeded with `coalesce/<task>` if someone pushed it by hand,
@@ -2855,7 +2857,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     agent's), and its agent's question asks its sponsor what to do (cancel
     it, redo it differently, reopen the pull request).
 
-  The field `host.pr_outcome` marks what was said, so that it is said once.
+  The field `host.pr_outcome` marks what was said, so that it is said once
+  (a told mark until B4 moves it to the typed value's; the outcome itself
+  is the observed pull request's, and the head merged is the typed value's
+  at the forge for the round, 80f2dfbq B3c).
   Every reviewer approving is the agreement: a human reviewer's approval is
   needed like anyone's.
 - **Earlier work** (76bc52rg). The pull request is recorded twice: the
@@ -2895,8 +2900,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   host's work stays in worktrees of its principal's repository, committed
   and linked, never pushed, so no branch of it goes from a forge.
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
-  at the pull request (field `host.pr`) of each of its principal's tasks
-  `in_review` or `in_progress`: its reviews (with their line
+  at the pull request (the newest change of its branch, observed: 80f2dfbq
+  B3c, not the field `host.pr`) of each of its principal's tasks
+  `in_review` or `in_progress` at the forge (its typed value): its reviews (with their line
   comments), line comments outside reviews, and comments, oldest first
   (conditional requests: an unchanged answer costs no rate limit).
   - Each new one is mirrored on the task as a note (`**Review** by LOGIN:

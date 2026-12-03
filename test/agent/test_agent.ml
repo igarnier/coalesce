@@ -392,6 +392,14 @@ let test_unreachable () =
 let absolute p = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p
 
 (* Wait up to [timeout] seconds for [cond]. *)
+(* A round's work pushed, as the typed value records it since 80f2dfbq's
+   B3c (host.export_round no longer read): At_forge at [head] for the
+   task's round. *)
+let push_round ~client ?(head = String.make 40 'f') t =
+  let v = ok (C.task client "demo" t) in
+  let h = Result.get_ok (Hosted.head_of_string head) and r = Result.get_ok (Hosted.round_of_int v.task.round) in
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client client) "demo" t [ Set_work { expected = v.task.hosted.work; next = At_forge { head = h; round = Some r } } ]))
+
 let eventually ?(timeout = 20.) what cond =
   let deadline = Unix.gettimeofday () +. timeout in
   let rec go () =
@@ -2344,8 +2352,8 @@ let test_visit_recreate () =
   ignore (ok (C.set_reviewers admin "demo" [ rev ]));
   let a = create admin ~owner:bob "a" in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  push_round ~client:bob_c a;
   let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config in
   let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
   let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
@@ -2456,6 +2464,7 @@ let test_reset () =
   let module A = Coalesce_agent.Sandbox_admin in
   let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let a = create admin ~owner:bob "a" and d = create admin ~owner:bob "d" and e = create admin ~owner:bob "e" in
+  let g = create admin ~owner:bob "g" in
   let key t = "demo/" ^ Id.to_string t in
   let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
   (* d's sandbox made before the label (unlabelled, under its key); e's by
@@ -2509,7 +2518,25 @@ let test_reset () =
   Alcotest.(check bool) "made again, with our label" true
     (match CP.list control ~labels:[ (CP.label_task, Id.to_string d) ] with
     | Ok [ r ] -> List.assoc_opt CP.label_server r.labels = Some server
-    | _ -> false)
+    | _ -> false);
+  (* g (B3c, coalesce-e8): the heads a reset counts as pushed are the
+     typed value's At_forge.head, the work at the forge; a task waiting
+     (Waiting.head: its work in the host's mirror only) is still at risk. *)
+  let wg = Filename.concat workspaces (id_of (key g)) in
+  sh (Printf.sprintf "git init -q -b work %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Filename.quote wg) (Filename.quote wg));
+  let hg =
+    let ic = Unix.open_process_in (Printf.sprintf "git -C %s rev-parse HEAD" (Filename.quote wg)) in
+    let l = String.trim (input_line ic) in
+    ignore (Unix.close_process_in ic);
+    Result.get_ok (Hosted.head_of_string l)
+  in
+  let host = C.As_host.of_client bob_c in
+  ignore (ok (C.As_host.update_hosted host "demo" g [ Set_work { expected = Unknown; next = Waiting { head = hg; round = None; since = Timestamp.of_string_exn "2026-12-01T00:00:00Z" } } ]));
+  refused "g waiting at its branch's head: at risk" "branch work" (reset g);
+  ignore (ok (C.As_host.update_hosted host "demo" g [ Set_work { expected = (task admin g).task.hosted.work; next = At_forge { head = hg; round = None } } ]));
+  (match reset g with
+  | Ok (risk, _) -> Alcotest.(check bool) "g at the forge at that head: reset, nothing at risk" true (A.nothing_at_risk risk)
+  | Error m -> Alcotest.failf "g at the forge: %s" m)
 
 (* Kept volumes collected (xjqryv5a): only this server's, not in use, once
    their reason has held [hold] over two passes, at most three a pass;
@@ -2793,9 +2820,9 @@ let test_two_slots () =
   ignore (ok (C.assign admin "demo" r1 ~owner:rev ~steal:false ()));
   ignore (ok (C.edit_task admin "demo" r1 { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) }));
   ignore (ok (C.claim rev_c "demo" r1 ~steal:false));
-  let v = Option.get (ok (C.complete rev_c "demo" r1 ~force:false ())).task in
+  ignore (ok (C.complete rev_c "demo" r1 ~force:false ()));
   Alcotest.(check string) "in review" "in_review" (status admin r1);
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client rev_c) "demo" r1 { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
+  push_round ~client:rev_c r1;
   pass ();
   pass ();
   let k1 = "demo/" ^ Id.to_string r1 in
@@ -3083,9 +3110,6 @@ let test_held_review () =
   let pass () = S.run ~code:(fun () -> true) ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
   let count c = List.length (List.filter (( = ) c) fake.calls) in
-  let host_edit t fields =
-    ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = fields }))
-  in
   let submit t =
     ignore (ok (C.claim bob_c "demo" t ~steal:false));
     ignore (ok (C.complete bob_c "demo" t ~force:false ()));
@@ -3101,7 +3125,7 @@ let test_held_review () =
   pass ();
   Alcotest.(check int) "its round not pushed: not suspended" 0 (count ("SUSPEND " ^ id_of ka));
   (* Its round recorded: suspended, as any workstream in review. *)
-  host_edit a [ (Task.Host.export_round, string_of_int (task admin a).task.round) ];
+  push_round ~client:bob_c a;
   pass ();
   Alcotest.(check int) "its round recorded: suspended" 1 (count ("SUSPEND " ^ id_of ka));
   (* b: in review, its push waiting from the mirror: holds nothing. *)
@@ -3110,7 +3134,23 @@ let test_held_review () =
   pass ();
   Alcotest.(check bool) "b's sandbox" true (List.mem kb (keys fake));
   submit b;
-  host_edit b [ (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=mirror head=0123456789abcdef0123456789abcdef01234567 round=1") ];
+  (* Its push waiting in the mirror for this round: the typed value (B3c). *)
+  ignore
+    (ok
+       (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" b
+          [
+            Set_work
+              {
+                expected = Unknown;
+                next =
+                  Waiting
+                    {
+                      head = Result.get_ok (Hosted.head_of_string "0123456789abcdef0123456789abcdef01234567");
+                      round = Some (Result.get_ok (Hosted.round_of_int (task admin b).task.round));
+                      since = Timestamp.of_string_exn "2026-11-27T10:00:00Z";
+                    };
+              };
+          ]));
   pass ();
   Alcotest.(check int) "pending from the mirror: suspended" 1 (count ("SUSPEND " ^ id_of kb))
 
@@ -3964,18 +4004,21 @@ let test_host_merging () =
     let ch = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string a) ~base:"main" ~title ~body:"") in
     ignore (ok (C.claim bob_c "demo" a ~steal:false));
     ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.pr", ch.url) ] }));
-    let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
-    ignore
-      (ok
-         (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a
-            { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round); ("host.export", ch.head) ] }));
+    ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+    (* The head pushed for the round, a full sha (the fake's own is a
+       shorter digest), in the change and in the typed value (B3c). *)
+    let head = ch.head ^ "00000000" in
+    (List.find (fun (p : Fake_github.pull) -> p.number = ch.number) github.pulls).head <- head;
+    push_round ~client:bob_c ~head a;
     (a, ch.number)
   in
   let merged, _ = submitted "Paint the shed" in
   let closed, n_closed = submitted "Paint the fence" in
   let by_hand, n_hand = submitted "Paint the door" in
-  (* §2.1: a pull request that is not the task's, or whose head moved after
-     the work was pushed, is not merged. *)
+  (* §2.1: a pull request that is not the task's is never merged: since
+     B3c the task's is the one of its branch (observed), so a host.pr
+     naming another's is ignored, and its own merged once approved; one
+     whose head moved after the work was pushed is not merged. *)
   let foreign, _ = submitted "Paint the gate" in
   let other = Result.get_ok (forge.open_change ~branch:"feature/other" ~base:"main" ~title:"Other" ~body:"") in
   (* Forged by its owner's token (as an agent holding it could): no one
@@ -4033,9 +4076,10 @@ let test_host_merging () =
   Alcotest.(check int) "not merged again" 1 (List.length github.merges);
   ignore (ok (C.review admin "demo" foreign ~approve:true ()));
   ignore (ok (C.review admin "demo" moved ~approve:true ()));
-  eventually "another branch's pull request: not merged" (fun () -> entries_with admin foreign ~sub:"**Not merged:**" <> []);
+  eventually "host.pr naming another's: ignored, its own merged" (fun () -> status admin foreign = "done");
+  Alcotest.(check bool) "  the other branch's never merged" true (not (List.exists (fun (n, _) -> n = other.number) github.merges));
   eventually "a moved head: not merged" (fun () -> entries_with admin moved ~sub:"not the work that was pushed" <> []);
-  Alcotest.(check int) "neither merged" 1 (List.length github.merges);
+  Alcotest.(check int) "the moved one not merged" 2 (List.length github.merges);
   eventually "a moved head: back to its agent" (fun () -> status admin moved = "in_progress");
   Eio.Promise.resolve stopper ()
 
@@ -4068,11 +4112,10 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
   sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
         git_c branch (q work) git_c git_c (q work) branch);
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   Alcotest.(check string) "in review" "in_review" (status admin a);
   (* bob's host pushed this round (as its export_round says): rev may start. *)
-  ignore
-    (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  push_round ~client:bob_c a;
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, lines, has = fake_host ~tmp () in
@@ -5728,8 +5771,8 @@ let test_host_two_slots () =
   sh (Printf.sprintf "%s checkout -q -b coalesce/%s main && echo r1 > %s/r1 && %s add r1 && %s commit -q -m R1 && git -C %s push -q origin coalesce/%s"
         git_c (Id.to_string r1) (q work) git_c git_c (q work) (Id.to_string r1));
   ignore (ok (C.claim rev_c "demo" r1 ~steal:false));
-  let v = Option.get (ok (C.complete rev_c "demo" r1 ~force:false ())).task in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client rev_c) "demo" r1 { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int v.task.round) ] }));
+  ignore (ok (C.complete rev_c "demo" r1 ~force:false ()));
+  push_round ~client:rev_c r1;
   (* The review's session started: its sandbox seeded (before any session). *)
   eventually "the review under way" (fun () -> has ("reviewing " ^ Id.to_string r1));
   (* 1. Two links at once, each attached to its own sandbox. *)
@@ -6362,8 +6405,8 @@ let test_shadow_review () =
   sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
         git_c branch (q work) git_c git_c (q work) branch);
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  push_round ~client:bob_c a;
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, _, _ = fake_host ~tmp () in
@@ -6620,10 +6663,18 @@ let test_answering () =
   (* In review, bob a reviewer: a round never pushed gets no review, so
      its question is owed; once pushed, the review covers it. *)
   ignore (ok (C.set_reviewers admin "demo" [ bob ]));
+  (* carol's, an agent's: its round's push is its host's (the typed value
+     since B3c, which only a host writes). *)
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let server, _ = !last_server in
+  Eio.Switch.run @@ fun sw ->
+  let carol_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:(snd (ok (C.create_token admin carol ~name:"t" ()))) () in
   let in_review () =
-    let x = create admin "Mend the roof" ~owner:ilias in
-    ignore (ok (C.claim admin "demo" x ~steal:false));
-    ignore (ok (C.complete admin "demo" x ~force:false ()));
+    let x = create admin "Mend the roof" ~owner:carol in
+    ignore (ok (C.claim carol_c "demo" x ~steal:false));
+    ignore (ok (C.complete carol_c "demo" x ~force:false ()));
     ask x;
     x
   in
@@ -6631,9 +6682,7 @@ let test_answering () =
   (* A push expected of every round here (as of an agent's, in a project
      with code): the rounds below e576j2md's. *)
   let expected _ = true in
-  let round = (task admin pushed).task.round in
-  ignore
-    (ok (C.edit_task admin "demo" pushed { Op.empty_patch with set_fields = [ (Task.Host.export_round, string_of_int round) ] }));
+  push_round ~client:carol_c pushed;
   let owed = Coalesce_agent.Sandbox_rules.answering ~review_runs:(Coalesce_agent.Owed.reviews ~expects_push:expected ~me:bob) ~me:bob (views ()) in
   Alcotest.(check (list string)) "owed: the other's task, and the one under a task never started"
     (List.sort compare [ Id.to_string theirs; Id.to_string under_idle; Id.to_string unpushed ])
@@ -6656,11 +6705,12 @@ let test_answering () =
   Alcotest.(check (list string)) "closed, owed no more" (List.sort compare [ Id.to_string under_idle; Id.to_string unpushed ])
     (List.sort compare (List.map Id.to_string (Coalesce_agent.Sandbox_rules.answering ~review_runs:(Coalesce_agent.Owed.reviews ~expects_push:expected ~me:bob) ~me:bob (views ()))));
   (* A round no host pushes (e576j2md): reviewed at once, and the review
-     covers its question. ilias is a person; a project without a
-     repository, whoever the owner. Unknown facts: expected. *)
+     covers its question. Its owner (carol, since B3c) taken for a
+     person by the facts given; a project without a repository, whoever
+     the owner. Unknown facts: expected. *)
   let module P = Coalesce_agent.Push_expected in
   let reviews_with p id = Coalesce_agent.Owed.reviews ~expects_push:(P.expects p) ~me:bob (Id.Map.find id (views ())) in
-  let person = P.of_facts ~repository:true ~people:[ ilias ] and no_code = P.of_facts ~repository:false ~people:[] in
+  let person = P.of_facts ~repository:true ~people:[ carol ] and no_code = P.of_facts ~repository:false ~people:[] in
   let agent_owner = P.of_facts ~repository:true ~people:[] in
   Alcotest.(check (list bool)) "unpushed: a person's, no code, an agent's (waits)" [ true; true; false ]
     (List.map (fun p -> reviews_with p unpushed) [ person; no_code; agent_owner ]);
@@ -8089,7 +8139,7 @@ let test_f2_prs () =
   ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
   let r, _ = exported "Reviewed" in
   Alcotest.(check string) "in review" "in_review" (status admin r);
-  ignore (ok (C.As_host.edit_task host "demo" r (Coalesce_agent.Host_fields.Export_round.patch (task admin r).task.round)));
+  push_round ~client:bob_c ~head:(head_of ("coalesce/" ^ Id.to_string r)) r;
   github.refuse_open <- true;
   (run ()) ();
   github.refuse_open <- false;
@@ -8120,7 +8170,27 @@ let test_f2_prs () =
   sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m more && git -C %s push -q origin %s && %s checkout -q main" git_c bc git_c (q work) bc git_c);
   at_forge c (head_of bc);
   (run ()) ();
-  Alcotest.(check int) "closed at an older head, new work: a new one" 2 (pulls bc)
+  Alcotest.(check int) "closed at an older head, new work: a new one" 2 (pulls bc);
+  (* 9. The six tasks' shape (mq9qn5zk, pphcte6h; B3c): done before the
+     typed value, host.export recorded and its branch at the forge, the
+     typed value Unknown. No pull request opened at two passes, and the
+     forge follower does not follow it (no call for its branch). *)
+  let old_ = create admin "From before" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" old_ ~steal:false));
+  ignore (ok (C.complete bob_c "demo" old_ ~force:false ()));
+  let bo = "coalesce/" ^ Id.to_string old_ in
+  sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m old" git_c bo git_c);
+  sh (Printf.sprintf "git -C %s push -q origin %s && %s checkout -q main" (q work) bo git_c);
+  ignore (ok (C.As_host.edit_task host "demo" old_ (Coalesce_agent.Host_fields.Export.patch (Head (head_of bo)))));
+  Alcotest.(check bool) "  typed Unknown" true ((task admin old_).task.hosted.work = Unknown);
+  let pass9 = run () in
+  pass9 ();
+  pass9 ();
+  Alcotest.(check int) "the six's shape: no pull request opened" 0 (pulls bo);
+  let calls_before = List.length github.calls in
+  Coalesce_agent.Forge_follow.follow_reviews (Coalesce_agent.Forge_follow.create ws);
+  Alcotest.(check bool) "  not followed: no call for its branch" true
+    (not (List.exists (fun c -> contains c (Id.to_string old_)) (List.filteri (fun i _ -> i < List.length github.calls - calls_before) github.calls)))
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
@@ -8283,7 +8353,7 @@ let test_host_answer_then_review () =
   Unix.mkdir workspaces 0o755;
   let a = create admin "Paint the shed" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   let base, _, has = fake_host ~tmp () in
   (* Mute: the answer visit lingers (two turns), so the push comes while it
      runs. *)
@@ -8309,7 +8379,7 @@ let test_host_answer_then_review () =
      sandbox is seeded from it (1zqf8d7w). *)
   sh (Printf.sprintf "git -C %s checkout -q -b coalesce/%s main && git -C %s -c user.name=bob -c user.email=bob@coalesce commit -q --allow-empty -m paint && git -C %s push -q origin coalesce/%s"
         (Filename.quote work) (Id.to_string a) (Filename.quote work) (Filename.quote work) (Id.to_string a));
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  push_round ~client:bob_c a;
   eventually "reviewed, approved: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
   Alcotest.(check bool) "in a review sandbox of its own" true
     (List.mem ("PUT " ^ review_key) fake.calls && List.mem ("ATTACH " ^ id_of review_key) fake.calls);
@@ -8387,7 +8457,7 @@ let test_host_push_awaited () =
   Unix.mkdir workspaces 0o755;
   let a = create admin "Paint the shed" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
-  let v = Option.get (ok (C.complete bob_c "demo" a ~force:false ())).task in
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   let base, _, has = fake_host ~tmp () in
   with_control ~workspaces ~agent:(base.argv, base.env) @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
@@ -8417,7 +8487,7 @@ let test_host_push_awaited () =
      sandbox is seeded from it (1zqf8d7w). *)
   sh (Printf.sprintf "git -C %s checkout -q -b coalesce/%s main && git -C %s -c user.name=bob -c user.email=bob@coalesce commit -q --allow-empty -m paint && git -C %s push -q origin coalesce/%s"
         (Filename.quote work) (Id.to_string a) (Filename.quote work) (Filename.quote work) (Id.to_string a));
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with set_fields = [ ("host.export_round", string_of_int v.task.round) ] }));
+  push_round ~client:bob_c a;
   eventually "reviewed once pushed" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
   Alcotest.(check int) "said once" 1 (List.length (said ()));
   Eio.Promise.resolve stopper ()

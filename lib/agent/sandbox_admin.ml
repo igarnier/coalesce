@@ -258,8 +258,16 @@ let reset ?(before_mark = ignore) ~client ~control ~project ~force ~log task =
       let members =
         match List.assoc_opt root (Sandbox_rules.workstreams idx) with Some l -> l | None -> Option.to_list (Id.Map.find_opt root views)
       in
-      (* The heads pushed: never "none" or "failed". *)
-      let pushed = List.filter_map Host_fields.Export.head members in
+      (* The heads at the forge (80f2dfbq, B3c: the typed value's
+         At_forge.head, host.export no longer read): a reset loses only
+         what is not there. A task waiting (Waiting.head: its work in the
+         host's mirror, not pushed) is not counted: its branch is at risk,
+         as before (the mirror may lose it). *)
+      let pushed =
+        List.filter_map
+          (fun (v : Task_view.t) -> match v.task.hosted.work with At_forge { head; _ } -> Some (Hosted.head_to_string head) | _ -> None)
+          members
+      in
       let risk = at_risk control r ~pushed in
       if (not (nothing_at_risk risk)) && not force then
         refused ("would lose: " ^ at_risk_to_string risk ^ ". Push it first, or give --force to reset anyway")

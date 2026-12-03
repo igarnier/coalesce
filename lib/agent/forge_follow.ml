@@ -85,14 +85,15 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
     | Error e -> ctx.log (Format.asprintf "%s: completing after the merge: %a" ids C.pp_error e)
   in
   let approved = (Task.status v.task) = Task.In_review && Task.approved v.task in
-  (* Only the task's own pull request, at the head this host pushed
-     (field [export]): the [pr] field is no proof (84jyqfmf §2.1). *)
+  (* Only the task's own pull request (its branch's), at the head this
+     host pushed (84jyqfmf §2.1). *)
   let own_branch = ch.branch = (Code.Task_branch.of_task id :> string) in
-  (* The head this host pushed for the current round (a full sha now;
-     a 12-character prefix from before). *)
+  (* The head this host pushed for the current round: its typed value at
+     the forge for that round (80f2dfbq, B3c; S2). *)
   let reviewed_head =
-    (not (Exporter.submitted v))
-    && match Host_fields.Export.head v with Some h -> String.starts_with ~prefix:h ch.head | None -> false
+    match v.task.hosted.work with
+    | At_forge { head; round = Some r } when (r :> int) = v.task.round -> ch.head = Hosted.head_to_string head
+    | _ -> false
   in
   let back_to_agent o text why =
     if (not (said o)) && Option.is_some (errors ctx "withdraw from review" (C.start ctx.client ctx.project id))
@@ -111,7 +112,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   in
   if not own_branch then
     refuse Wrong_branch
-      (Printf.sprintf "the pull request in the field `pr` is for branch %s, not this task's coalesce/%s" (code ch.branch) ids)
+      (Printf.sprintf "the pull request is for branch %s, not this task's coalesce/%s" (code ch.branch) ids)
   else
   match ch.state with
   (* Approved before this round's work was pushed: wait for the push. *)
@@ -191,18 +192,22 @@ let follow_reviews t =
       | Ok f ->
           Id.Map.iter
             (fun id (v : Task_view.t) ->
-              match ((Task.status v.task), Option.bind (Host_fields.Pr.get v) pr_number) with
-              | (Task.In_review | Task.In_progress), Some n when Handle.equal v.task.owner ctx.me && v.leaf -> (
+              (* Its pull request: the newest change of its branch, for a
+                 task at the forge (80f2dfbq, B3c: observed, host.pr not
+                 read). *)
+              let at_forge = match v.task.hosted.work with At_forge _ -> true | _ -> false in
+              match Task.status v.task with
+              | (Task.In_review | Task.In_progress) when at_forge && Handle.equal v.task.owner ctx.me && v.leaf -> (
                   let events =
-                    Result.bind (f.get_change n) (fun ch ->
-                        outcome ctx f v ch;
-                        (* Another branch's pull request: none of its
-                           feedback is this task's (84jyqfmf §2.1). *)
-                        if ch.branch <> (Code.Task_branch.of_task id :> string) then Ok [] else f.events ch)
+                    Result.bind (f.changes ~branch:(Code.Task_branch.of_task id :> string)) (function
+                      | [] -> Ok ("", [])
+                      | ch :: _ ->
+                          outcome ctx f v ch;
+                          Result.map (fun evs -> (ch.url, evs)) (f.events ch))
                   in
                   match events with
                   | Error e -> ctx.log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Coalesce_forge.Forge.error_to_string e))
-                  | Ok events -> (
+                  | Ok (url, events) -> (
                       let seen =
                         match C.entries ctx.client ctx.project (Entry.Task id) with
                         | Ok l -> fun e -> List.exists (fun (x : Entry.t) -> contains x.body (mirrored (Coalesce_forge.Forge.event_id e))) l
@@ -230,7 +235,7 @@ let follow_reviews t =
                           Shown.concat Shown.empty
                             [
                               Shown.literal "Feedback on your pull request ";
-                              Shown.inline (Option.value (Host_fields.Pr.get v) ~default:"");
+                              Shown.inline url;
                               Shown.literal ":\n\n";
                               Shown.concat (Shown.literal "\n\n") (List.map (fun e -> Shown.framed (render e)) todo);
                               Shown.literal
@@ -254,28 +259,24 @@ let verdict t task ~approve body =
     | Some make, Some c -> (
         match C.task ctx.client ctx.project task with
         | Ok v -> (
-            let pr = Host_fields.Pr.get v in
-            let n =
-              Option.bind pr (fun u ->
-                  match String.rindex_opt u '/' with
-                  | Some i -> int_of_string_opt (String.sub u (i + 1) (String.length u - i - 1))
-                  | None -> None)
-            in
-            match (n, make ~url:(Code.url c)) with
-            | Some n, Ok f -> (
+            match make ~url:(Code.url c) with
+            | Ok f -> (
                 let text =
                   Printf.sprintf "**%s** by %s (coalesce review, round %d)%s"
                     (if approve then "Approved" else "Changes requested")
                     (Handle.to_string ctx.me) v.task.round
                     (if body = "" then "" else "\n\n" ^ body)
                 in
-                match
-                  Result.bind (f.get_change n) (fun ch ->
-                      if ch.branch = (Code.Task_branch.of_task task :> string) then f.comment ch text else Ok ())
-                with
-                | Ok () -> ctx.log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) (Option.get pr))
+                (* Its pull request: the newest change of its branch
+                   (80f2dfbq, B3c: host.pr not read). *)
+                match f.changes ~branch:(Code.Task_branch.of_task task :> string) with
+                | Ok (ch :: _) -> (
+                    match f.comment ch text with
+                    | Ok () -> ctx.log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) ch.url)
+                    | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
+                | Ok [] -> ()
                 | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
-            | _ -> ())
+            | Error _ -> ())
         | Error _ -> ())
     | _ -> ())
 

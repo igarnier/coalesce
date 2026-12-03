@@ -17,10 +17,13 @@ let asked ~me (v : Task_view.t) =
 
 let awaiting_verdict ~me (v : Task_view.t) = (not (mine ~me v)) && Handle.Set.mem me (Task.awaiting_review v.task)
 
-let pushed (v : Task_view.t) = Host_fields.Export_round.current v
+(* Its round's work pushed: the typed value at the forge for the task's
+   round (80f2dfbq, B3c; host.export_round no longer read). *)
+let pushed (v : Task_view.t) =
+  match v.task.hosted.work with At_forge { round = Some r; _ } -> (r :> int) = v.task.round | _ -> false
 
 let reviews ~expects_push ~me (v : Task_view.t) =
-  (* Once the round's work is pushed (its host's [export_round]): an agent
+  (* Once the round's work is pushed (its typed value: [pushed]): an agent
      reviews the pushed branch, so not before it exists; or at once if no
      host will push it (e576j2md). *)
   v.leaf && awaiting_verdict ~me v && (pushed v || not (expects_push v))

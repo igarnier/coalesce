@@ -50,11 +50,11 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
      its work is out of the sandbox, which would run for nothing. *)
   let in_review (v : Task_view.t) =
     (Task.status v.task) = Task.In_review
-    && (Host_fields.Export_round.current v
+    && (Owed.pushed v
        ||
-       match Task.Host.Export_pending.get v.task.fields with
-       | Some { stage = Mirror { round = Some r; _ }; _ } -> r = v.task.round
-       | _ -> false)
+       (* Its push waiting in the mirror for this round (the typed value,
+          80f2dfbq B3c). *)
+       match v.task.hosted.work with Waiting { round = Some r; _ } -> (r :> int) = v.task.round | _ -> false)
   in
   let workable (v : Task_view.t) = v.leaf && Task_view.is_ready v.readiness && not (in_review v) in
   if not (List.exists workable members) then
