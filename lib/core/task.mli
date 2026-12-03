@@ -211,7 +211,12 @@ val approved : t -> bool
     review). *)
 val awaiting_review : t -> Handle.Set.t
 
-(** Waits for its pull request's merge to be done ([host.pr] is set). *)
+(** Waits for its pull request's merge to be done ([host.pr] is set).
+    [host.pr]: written by the owner's host when it finds or opens the
+    change (F-2); read by core alone, to hold an approved task in review
+    until its host merges it; dropped on an owner change and on leaving
+    done. The server's one fact that a pull request exists (the forge is
+    host configuration it can't see): 80f2dfbq, B6a. *)
 val awaits_merge : t -> bool
 
 (** The agent host's state between its runs (SPEC §10.4, 84jyqfmf §3.1):

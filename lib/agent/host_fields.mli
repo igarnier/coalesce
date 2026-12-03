@@ -55,18 +55,6 @@ module Export : sig
   val patch : t -> Op.patch
 end
 
-(** [host.export_round]: the review round whose work is pushed. Absent (or
-    not a round number): not pushed, so a review waits (the safe side). *)
-module Export_round : sig
-  val get : Task_view.t -> int option
-
-  (** The task's current round is pushed. *)
-  val current : Task_view.t -> bool
-
-  val set : int -> string * string
-  val patch : int -> Op.patch
-end
-
 (** [host.pr]: the task's pull request, a URL (free-form: no proof of
     anything, 84jyqfmf §2.1). *)
 module Pr : sig

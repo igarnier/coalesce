@@ -22,6 +22,10 @@ type ctx = {
   mutable next : float;  (** no push before then *)
   mutable outage_said : bool;  (** the project told of this outage *)
   local : (Id.t, float * float) Hashtbl.t;
+  sandbox_pending : (Id.t, Timestamp.t * bool) Hashtbl.t;
+      (** an export not taken into the mirror (its Sandbox stage): since
+          when, and whether said; in memory since B6a (the field
+          host.export_pending no longer written), said once a run *)
   last_error : (Id.t, string) Hashtbl.t;
       (** a push's last error, for W-2's notice (in memory: after a restart,
           not known until the next try) *)
@@ -51,21 +55,16 @@ type failure =
       (** the bundle not verified, other refs, not a fast-forward; the tip it was exporting, when read *)
   | Export_failed of { error : string; tip : string option }  (** the export itself failed; the sandbox's tip, when read *)
 
-(* What ends an export: today's [host.export] is written for each. *)
+(* What ends an export: the typed work records each (80f2dfbq, B6a: the
+   field host.export no longer written). *)
 type final =
-  | Pushed of { sha : string; round : int option }  (** the round the push was for: [host.export_round]'s *)
+  | Pushed of { sha : string; round : int option }  (** the round the push was for (At_forge's round) *)
   | Nothing_to_export of { tip : string option }  (** the branch's tip in the sandbox ([None]: no such branch) *)
   | Failed of failure
 
 type outcome = Final of final | Waiting_push of { head : string; round : int option; since : Timestamp.t }
 (** [Waiting_push]: in the mirror, the push not done; today's
-    [host.export_pending] says it (written by [pending]). *)
-
-(* Today's [host.export], for every final outcome. *)
-let export_field : final -> Host_fields.Export.t = function
-  | Pushed { sha; _ } -> Head sha
-  | Nothing_to_export _ -> Nothing
-  | Failed (Rejected _ | Refused_ours _ | Export_failed _) -> Failed
+    the typed value says it (Waiting; [pending] records it). *)
 
 let failure_error = function Rejected { error; _ } | Refused_ours { error; _ } | Export_failed { error; _ } -> error
 
@@ -151,8 +150,9 @@ let reached ctx =
 let task_due ctx (v : Task_view.t) =
   match Hashtbl.find_opt ctx.local v.task.id with
   (* Its pending state gone (reopened, reassigned, given up): so is its
-     wait. *)
-  | Some _ when not (Task.String_map.mem Task.Host.export_pending v.task.fields) ->
+     wait. Pending: waiting in its typed value, or not taken into the
+     mirror (this run's [sandbox_pending]); since B6a no field. *)
+  | Some _ when (not (Hashtbl.mem ctx.sandbox_pending v.task.id)) && (match v.task.hosted.work with Waiting _ -> false | _ -> true) ->
       Hashtbl.remove ctx.local v.task.id;
       true
   | Some (_, next) -> Eio.Time.now ctx.clock >= next
@@ -189,10 +189,8 @@ let set_review ctx (v : Task_view.t) value =
     with
     | Error _ -> ()
     | Ok unpushed ->
-    ignore
-      (errors ctx "export_round field"
-         (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
-            (Host_fields.Export_round.patch v.task.round)));
+    (* The round pushed is the typed value's (At_forge's round, B3c);
+       host.export_round no longer written (B6a). *)
     if unpushed then begin
       ignore (errors ctx "withdraw from review" (C.start ctx.ws.client ctx.ws.project v.task.id));
       ctx.ws.feedback v
@@ -305,7 +303,7 @@ let pull_request ?(quiet = false) ?(on_change = ignore) ?(on_failed = ignore) ct
               set_review ctx v `Failed;
               failed (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e)))))
 
-(* One task's work out: exported, checked, pushed, recorded (host.export),
+(* One task's work out: exported, checked, pushed, recorded (its typed work),
    said. Idempotent, which the loop below relies on to export again
    whenever in doubt (22he4gt9): a branch whose tip is already pushed
    moves nothing (Code.receive: a fast-forward of itself), the push is up
@@ -336,9 +334,8 @@ let record ctx c (v : Task_view.t) ~root ~sha ~n ~round ~left_out =
           {
             Op.empty_patch with
             links = Some (links @ [ link ]);
-            set_fields = Host_fields.Export.set (export_field o) :: (match round with Some r -> [ Host_fields.Export_round.set r ] | None -> []);
-            unset_fields = (if Task.String_map.mem Task.Host.export_pending v.task.fields then [ Task.Host.export_pending ] else []);
           }));
+  Hashtbl.remove ctx.sandbox_pending v.task.id;
   typed ctx v (Final o);
   ignore n;
   (* "The work is pushed" is F-1's, said once per head by the task rows
@@ -366,13 +363,7 @@ let refused ctx (v : Task_view.t) ~round (f : failure) =
   Hashtbl.remove ctx.local v.task.id;
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
   let e = failure_error f in
-  ignore
-    (errors ctx "export field"
-       (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
-          {
-            (Host_fields.Export.patch (export_field (Failed f))) with
-            unset_fields = (if Task.String_map.mem Task.Host.export_pending v.task.fields then [ Task.Host.export_pending ] else []);
-          }));
+  Hashtbl.remove ctx.sandbox_pending v.task.id;
   typed ctx v (Final (Failed f));
   if round = None || round = Some v.task.round then set_review ctx v `Failed;
   ignore
@@ -380,7 +371,7 @@ let refused ctx (v : Task_view.t) ~round (f : failure) =
        (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note
           (Printf.sprintf "**Push failed** for branch %s: %s" ref_ (bounded e))))
 
-(* A failure that may pass (t56b6ag3): host.export stays unset, the
+(* A failure that may pass (t56b6ag3): nothing recorded final, the
    pending state says since when and what a retry does, the mirror's
    backoff grows; past the notice's delay, said once on the task (the
    field's told mark, across restarts) and once to the sponsor for the
@@ -402,7 +393,7 @@ let tell ctx c (v : Task_view.t) (p : Pending.t) ~error =
     errors ctx "note"
       (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note
          (Printf.sprintf
-            "**Push not done yet** for branch %s, since %s (over %d minutes): %s The host goes on trying (every %.0f minutes at most). The last error:\n\n%s\n\nTo fix: %s. To try at once: restart the agent host. To give the work up: `coalesce task edit %s --set host.export=failed --as-host`."
+            "**Push not done yet** for branch %s, since %s (over %d minutes): %s The host goes on trying (every %.0f minutes at most). The last error:\n\n%s\n\nTo fix: %s. To try at once: restart the agent host. To give the work up: `coalesce task give-up %s --reason …` (a person's)."
             ref_ (Timestamp.to_string p.since) minutes
             (match p.stage with
             | Pending.Mirror _ -> "the host's mirror keeps the work, and the repository could not be reached or did not take it."
@@ -414,10 +405,7 @@ let tell ctx c (v : Task_view.t) (p : Pending.t) ~error =
             id))
   in
   if posted <> None then begin
-    ignore
-      (errors ctx "export_pending field"
-         (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
-            { Op.empty_patch with set_fields = [ (Task.Host.export_pending, Pending.to_string { p with told = true }) ] }));
+    Hashtbl.replace ctx.sandbox_pending v.task.id (p.since, true);
     match p.stage with
     | Pending.Mirror _ when not ctx.outage_said ->
         ctx.outage_said <- true;
@@ -430,7 +418,7 @@ let tell ctx c (v : Task_view.t) (p : Pending.t) ~error =
     | _ -> ()
   end
 
-(* A failure that may pass (t56b6ag3): host.export stays unset, the
+(* A failure that may pass (t56b6ag3): nothing recorded final, the
    pending state says since when and what a retry does. [cause]: a push
    that failed to reach the forge grows the forge's backoff; a failure of
    the task's own before the mirror kept its work, the task's own wait;
@@ -451,15 +439,24 @@ let pending ctx c (v : Task_view.t) ~stage ~error ~cause =
       Hashtbl.replace ctx.local v.task.id (wait, now +. wait);
       ctx.ws.log (Printf.sprintf "%s: export of %s not taken into the mirror, tried again in %.0f s: %s" id ref_ wait error)
   | `Not_tried -> ctx.ws.log (Printf.sprintf "%s: %s kept in the mirror, pushed once the repository answers" id ref_));
-  let prev = Pending.get v.task.fields in
-  let since = match prev with Some p -> p.since | None -> Timestamp.of_unix_seconds now in
-  let told = match prev with Some p -> p.told | None -> false in
+  (* Since when, and whether said (B6a: no field): waiting in the mirror,
+     the typed value's since at that head (W-2 says it, from the typed
+     value); not taken into the mirror, this run's. *)
+  let since, told =
+    match stage with
+    | Pending.Mirror { head; _ } -> (
+        match v.task.hosted.work with
+        | Waiting w when Hosted.head_to_string w.head = head -> (w.since, true)
+        | _ -> (Timestamp.of_unix_seconds now, true))
+    | Pending.Sandbox -> (
+        match Hashtbl.find_opt ctx.sandbox_pending v.task.id with
+        | Some st -> st
+        | None ->
+            let st = (Timestamp.of_unix_seconds now, false) in
+            Hashtbl.replace ctx.sandbox_pending v.task.id st;
+            st)
+  in
   let p = { Pending.since; stage; told } in
-  let value = Pending.to_string p in
-  if Task.String_map.find_opt Task.Host.export_pending v.task.fields <> Some value then
-    ignore
-      (errors ctx "export_pending field"
-         (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export_pending, value) ] }));
   Hashtbl.replace ctx.last_error v.task.id error;
   match stage with
   | Pending.Mirror { head; round } -> typed ctx v (Waiting_push { head; round; since })
@@ -471,7 +468,7 @@ let pending ctx c (v : Task_view.t) ~stage ~error ~cause =
 
 let round_of (v : Task_view.t) = if Task.status v.task = Task.In_review then Some v.task.round else None
 
-(* One task's work out: exported, checked, pushed, recorded (host.export),
+(* One task's work out: exported, checked, pushed, recorded (its typed work),
    said. Idempotent, which the loop below relies on to export again
    whenever in doubt (22he4gt9): a branch whose tip is already pushed
    moves nothing (Code.receive: a fast-forward of itself), the push is up
@@ -501,19 +498,10 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
   let branch = Code.Task_branch.of_task v.task.id in
   let id = Id.to_string v.task.id in
-  (* host.export and host.export_pending, one rule (g37xypk7): every write
-     of the host's to host.export clears the pending state in the same
-     patch (here, in [record] and in [refused]). The pair's states that
-     remain: a pending state beside no host.export (a first push waiting),
-     beside a head (a later push waiting: a new round, or a branch moved
-     past its head), beside failed (a person's give-up, which
-     retry_pending removes); beside none, never by the host. *)
+  (* Its final outcome recorded in the typed work alone (80f2dfbq, B6a:
+     host.export and host.export_pending no longer written). *)
   let mark (o : final) =
-    let patch = Host_fields.Export.patch (export_field o) in
-    let patch =
-      if Task.String_map.mem Task.Host.export_pending v.task.fields then { patch with unset_fields = Task.Host.export_pending :: patch.unset_fields } else patch
-    in
-    ignore (errors ctx "export field" (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id patch));
+    Hashtbl.remove ctx.sandbox_pending v.task.id;
     typed ctx v (Final o)
   in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
@@ -686,7 +674,7 @@ let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(on_outcome = ignore) w
     ctx =
       {
         ws; server; control; fs; clock; sandboxes; sponsor; retry = push_retry; wait = 0.; next = 0.; outage_said = false;
-        local = Hashtbl.create 4; last_error = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; on_outcome;
+        local = Hashtbl.create 4; sandbox_pending = Hashtbl.create 4; last_error = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; on_outcome;
       };
     exporting = Hashtbl.create 4;
   }

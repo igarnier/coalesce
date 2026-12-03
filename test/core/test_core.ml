@@ -912,6 +912,29 @@ let test_op_host () =
        [ (true, true, true); (true, false, true); (false, false, true); (false, true, true); (false, true, false) ]);
   err "a mark by a stranger" right (host agent2) st "s" [ Turn { expected = None } ];
   err "a pin to nothing" pre (host agent) st "r" [ Set_pin { expected = None; next = Some (id "zz") } ];
+  (* The merge gate is host.pr, the host's record that a pull request
+     exists (80f2dfbq, B6a; coalesce-e8 on eb607deb): an approval with it
+     holds the task in review until its host merges it; without it, the
+     approval completes the task, whatever the typed value says (the forge
+     is host configuration the server can't see). Its owner changed after
+     the pull request was recorded: host.pr dropped, so the next approval
+     completes it. *)
+  let approve st t = match Op.apply (ctx ~actor:ilias ()) st (Op.Review { task = id t; approve = true }) with Ok (st, _) -> st | Error e -> Alcotest.failf "approve: %a" Op.pp_error e in
+  let submit actor st t = match Op.apply (ctx ~actor ()) st (Op.Complete { task = id t; force = false; reason = None }) with Ok (st, _) -> st | Error e -> Alcotest.failf "complete: %a" Op.pp_error e in
+  let stm = build [ create ~owner:agent "m"; Op.Edit { task = id "m"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } } ] in
+  let stm = submit agent stm "m" in
+  (* At the forge for its round, typed, no host.pr: completed by the approval. *)
+  let stm_typed = ok (host agent) stm "m" [ Set_work { expected = Unknown; next = At_forge { head = hd 'a'; round = Some (r 1) } } ] in
+  Alcotest.(check bool) "typed at the forge alone: the approval completes" true (Task.status (State.get (approve stm_typed "m") (id "m")) = Task.Done);
+  (* With host.pr: held in review. *)
+  let stm_pr = match Op.apply (ctx ~actor:agent ()) stm (Op.Edit { task = id "m"; patch = { Op.empty_patch with set_fields = [ (Task.Host.pr, "https://x/pull/9") ] } }) with Ok (st, _) -> st | Error e -> Alcotest.failf "pr: %a" Op.pp_error e in
+  Alcotest.(check bool) "host.pr: the approval holds it in review" true (Task.status (State.get (approve stm_pr "m") (id "m")) = Task.In_review);
+  (* Reassigned after: host.pr dropped; submitted again by its new owner,
+     the next approval completes it. *)
+  let moved = match Op.apply (ctx ()) stm_pr (Op.Assign { task = id "m"; owner = bob; steal = false }) with Ok (st, _) -> st | Error e -> Alcotest.failf "assign: %a" Op.pp_error e in
+  Alcotest.(check bool) "  reassigned: host.pr dropped" false (Task.awaits_merge (State.get moved (id "m")));
+  let moved = submit bob moved "m" in
+  Alcotest.(check bool) "  the next approval completes it" true (Task.status (State.get (approve moved "m") (id "m")) = Task.Done);
   (* The pin, a compare-and-set (80f2dfbq, B5a; coalesce-e8's point 1 on
      1a5cb56f): from none, taken; a second writer from none, stale once
      it is set; from the pin as read, taken. *)

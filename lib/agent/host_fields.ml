@@ -63,18 +63,6 @@ module Export = struct
   let patch e = set_patch key (to_string e)
 end
 
-module Export_round = struct
-  let key = Task.Host.export_round
-
-  let get v =
-    Option.bind (raw key v) (fun s ->
-        match int_of_string_opt s with Some n when n >= 0 && string_of_int n = s -> Some n | _ -> None)
-
-  let current (v : Task_view.t) = get v = Some v.task.round
-  let set n = (key, string_of_int n)
-  let patch n = set_patch key (string_of_int n)
-end
-
 module Pr = struct
   let key = Task.Host.pr
   let get = raw key

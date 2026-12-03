@@ -275,7 +275,13 @@ A task with `reviewers` is done only once they all approve its work:
 - **Done** once every reviewer's latest verdict in the round approves. A task
   with a pull request (field `host.pr`, §10.4) then waits for its merge: its
   owner (the agent host) completes it once merged (O7 from `in_review` with
-  every approval).
+  every approval). `host.pr` is written by the owner's host when it finds
+  or opens the change (F-2); it is read by core alone, to hold an approved
+  task in review until its host merges it; it is dropped on an owner change
+  and on leaving done. It is the server's one fact that a pull request
+  exists: the forge is host configuration the server can't see, and the
+  typed value says where the work is, not that a change awaits a merge
+  (80f2dfbq, B6a; coalesce-e8 on eb607deb).
 - **Withdrawing:** the owner's `start` (O5) takes it back to `in_progress`,
   ending the round (its verdicts, and a forced submission's force).
 - **The owner is never a reviewer** of its own task, even when listed (e.g.
@@ -789,7 +795,7 @@ only way to un-cancel a task: until it exists, a cancelled task stays so.
   with the prefix (`PATCH …/tasks/{id} {"fields": {"host.pr": "…"}}`,
   `null` to remove one); an agent's, only with its host's mark (§5.1). By
   hand, to repair one (a person holding the agent's token, e.g. one its
-  sponsor makes): `coalesce task edit TASK --unset host.export --as-host`
+  sponsor makes): `coalesce task edit TASK --unset host.sandbox --as-host`
   (Ilias's choice, vsvf20m2); without `--as-host`, the CLI refuses the
   write, saying how. A client that
   sends back the `fields` it read leaves them untouched.
@@ -1414,7 +1420,7 @@ forgets the token. After signing in, the page shows the route it was opened on.
 | `#/p/{p}/log` | the project's own log (entries on the project, not a task: e.g. the agent hosts' sandbox reports), latest first, with a composer (message, note or decision); linked from the header as "Log" |
 | `#/p/{p}/new`, `#/p/{p}/tasks/{id}/new` | a form creating a task at the root, or a subtask of `id` (O1: title, description, acceptance, priority, owner, which defaults to the caller); then the new task's page. The tree links to the first ("New task"), a task page to the second ("Add subtask") unless the task is effectively cancelled or a `done` leaf |
 | `#/p/{p}/ready` | the caller's ready tasks |
-| `#/agents` | the Agents area, linked from the header, with three tabs: Activity (here), Profiles and Principals. Activity: what the agents are doing, read-only. It lists every agent principal, those the caller sponsors first. For each: its presence (online with its host, or offline since when: §9.2), then its workstreams (§10.4) in every project. Each workstream shows its root task, its sandbox state (field `host.sandbox`), and the tasks in it, with their status, open questions and the work pushed (field `host.export`) |
+| `#/agents` | the Agents area, linked from the header, with three tabs: Activity (here), Profiles and Principals. Activity: what the agents are doing, read-only. It lists every agent principal, those the caller sponsors first. For each: its presence (online with its host, or offline since when: §9.2), then its workstreams (§10.4) in every project. Each workstream shows its root task, its sandbox state (field `host.sandbox`), and the tasks in it, with their status, open questions and the work pushed (its typed work: pushed at a head, waiting to push, nothing to push, or refused; 80f2dfbq B6a) |
 | `#/p/P/settings` | P's settings, linked from the header: for now its code repository (§7: url and branch). Project admins set, change or remove it (`PATCH /api/v1/projects/P`); the server's errors are shown as is. Others see it read-only. A revision of P refetches it without losing what is being typed. Below, its members with their roles (§1.3): project admins (and server admins) add any principal with a role, change roles and remove members; others see the list |
 | `#/agents/principals` | the Principals tab (also `#/principals`): every principal, with kind, display name, sponsor, GitHub login, profile (agents: changed on its row by server admins and its sponsor), server admin, presence (§9.2). Server admins add one (handle, kind, display name, and for an agent its sponsor and profile), then create its first token: shown once, with the config file that uses it (`server`, `token`, `project`) and buttons copying either; tokens are listed by id and name only, and revoked. Server admins manage anyone's tokens, others their own (§9.2). Each principal's projects and roles are listed on its row, changed or removed in the projects the caller administers, and added to those. The server's errors are shown as is |
 | `#/agents/profiles` | the Profiles tab: agent profiles (§9.2) with their settings and the agents using each; server admins create, edit and delete them (one in use cannot be deleted). The form says what a change does to running agents: a new tool-call policy at once, sandbox settings for new sandboxes only, another runtime after a host restart. The agent kind, image and model are chosen from what the online hosts' control planes offer (*Offers*, §9.2): the models of the chosen agent kind, the control plane's default image named; a value no host offers now stays selectable, marked; with no report yet, text fields |
@@ -2082,8 +2088,8 @@ reconciler does the same when it writes the typed value (`shadow`).
   - *suspended* while some member's open question (§5.1) waits on someone
     other than the caller, or, when nothing is workable, while some member
     is `in_review` with its round pushed (*Pull requests*), or its round's
-    push waiting from the host's mirror (`host.export_pending` at stage
-    `mirror` for that round, t56b6ag3: its work is out of the sandbox),
+    push waiting from the host's mirror (its typed work waiting for that
+    round, t56b6ag3: its work is out of the sandbox),
     even with its session open;
   - *absent* when nothing in it is workable.
 
@@ -2102,8 +2108,8 @@ reconciler does the same when it writes the typed value (`shadow`).
   mirror holds nothing: its work is out of the sandbox, whose volume is
   kept. Running for this starts no session (sessions start from ready
   tasks and notifications); meanwhile the task's `host.sandbox` reads
-  `running`. The fields `host.export` and `host.export_pending` decide
-  none of it.
+  `running`. No `host.export` field (none written since 80f2dfbq's B6a)
+  decides any of it.
 - **Actions:** a missing sandbox that should run is created
   (`PUT /v1/sandboxes/<project>/<root task>`, idempotent; labels
   `coalesce.task` = the root too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the
@@ -2519,8 +2525,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   lift`, O16): the work is then unknown, and the next comparison exports
   what the sandbox holds (Ilias's (a) on 2b03870e, 80f2dfbq B5: lift is
   "export again", no verb of its own; unsetting `host.export` no longer
-  makes an export). `host.export` is written as before, and
-  read for no decision. The mark stays dirty until a comparison finds
+  makes an export). `host.export` is no longer written (80f2dfbq B6a),
+  and was read for no decision since B2b. The mark stays dirty until a comparison finds
   every member settled, so a decision not carried out is made again.
   Each export is fenced (S2, never a head the comparison did not
   decide): one at a time per workstream, each task read again in that
@@ -2577,8 +2583,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      environment (ssh agent, credential helper). The base branch's tip a
      sandbox reports, the start of an update's bundle, is used only if it
      is an object id: otherwise the bundle is complete.
-  4. It links `coalesce/<task>@<sha>` from the task (`commit`), sets the
-     field `host.export` to that head; what was left out, if anything, is
+  4. It links `coalesce/<task>@<sha>` from the task (`commit`) and records
+     the typed work at the forge at that head (the field `host.export` no
+     longer written, 80f2dfbq B6a); what was left out, if anything, is
      said then. The note on how to review it ("The work is pushed") is the
      task rows' (F-1, 80f2dfbq B4a): said once per head, at the pass after
      the push.
@@ -2596,12 +2603,14 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     refusal, someone else's push), which trying again does not change;
   - a failure that may pass (t56b6ag3; every other one: the repository
     unreachable, an authentication, the forge's server, git's ceiling or
-    stall, a fetch from the bundle, the mirror's own git): `host.export`
-    stays unset and the field `host.export_pending` says since when and
-    at what stage (`stage=mirror head=… [round=…]` once the mirror keeps
-    the work, under `refs/coalesce-pending/coalesce/<task>`, which the
-    mirror's pruning fetch leaves alone; `stage=sandbox` before it), read
-    for no decision since 80f2dfbq's B2b-2a. What is retried is the task
+    stall, a fetch from the bundle, the mirror's own git): the typed work
+    waits once the mirror keeps the work (under
+    `refs/coalesce-pending/coalesce/<task>`, which the mirror's pruning
+    fetch leaves alone), since when it first waited; before it (the
+    mirror's own failure), the host keeps since when in memory, and says
+    it once a run past the notice's delay (80f2dfbq B6a: the field
+    `host.export_pending`, read for no decision since B2b-2a, no longer
+    written). What is retried is the task
     rows' decision, on the typed value (§3.1):
     - waiting in the mirror at its head, the repository answering (W-1):
       pushed again from there alone, no sandbox needed, and recorded as
@@ -2711,8 +2720,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   `in_review` on its agent's `complete` (*Review*, §3.2). After the turn,
   the host exports and pushes its work as above, once per round (its typed
   value, at the forge for that round, records the round pushed; the field
-  `host.export_round` is still written, read for nothing since 80f2dfbq's
-  B3c), and opens or finds its pull request. A failure is said in a note; the host then withdraws the task
+  `host.export_round`, read for nothing since 80f2dfbq's B3c, is no longer
+  written since B6a), and opens or finds its pull request. A failure is said in a note; the host then withdraws the task
   from review (O5) and tells its agent. While a workstream's member is in
   review, pushed, and no turn runs, its sandbox is suspended (*Desired
   state*), its session kept. Once every reviewer approves, the task waits
@@ -2835,11 +2844,18 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 
 - **Merging** (5znzzjq8). Only a pull request whose branch is the task's
   own (`coalesce/<task>`) is acted on, and merged only at the head this
-  host pushed (field `host.export`): otherwise a note says why, once.
+  host pushed (its typed work at the forge for the round, 80f2dfbq B3c):
+  otherwise a note says why, once.
 - **The host's fields** (`host.pr`, `host.pr_outcome`, `host.export`,
   `host.export_round`, `host.export_pending`, `host.acp.session`, `host.sandbox`,
   `host.sandbox.problems`, `host.earlier_work`) are its state between
-  runs, under the reserved prefix `host.`:
+  runs, under the reserved prefix `host.`. Since 80f2dfbq's move the
+  typed value (§3.1) holds the host's state, and of these only `host.pr`
+  (the merge gate, §3.2), `host.sandbox` and `host.sandbox.problems`
+  (shown to people, read for no decision but their own display) are
+  still written (B6a: `host.export`, `host.export_round` and
+  `host.export_pending` no longer); the others stay readable on tasks
+  from before:
   - only the task's owner writes them (the host acts as it), by PATCH or at
     creation; others get `not_owner`;
   - they are dropped whenever the owner changes (assign, steal,

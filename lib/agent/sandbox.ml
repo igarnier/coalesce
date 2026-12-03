@@ -1249,7 +1249,11 @@ let after t idx ~held ~refused ~tasks ~acted records =
       records
   in
   write_problems t views ~recs ~held;
-  (* A record readable again (control's version caught up, or the record
+  (* host.sandbox is a display field (80f2dfbq, B6; Ilias's 2(a) pending):
+     the reads of it below decide only what it shows (stale states
+     cleared, the carrier's set from the record), never an action on a
+     sandbox; what was said is the told marks' (B4c-2).
+     A record readable again (control's version caught up, or the record
      mended): [unreadable] ends here, as no create will clear it
      (coalesce-4c). The field its state gives: running, suspended (paused
      by a suspension), or none, for a state an action of the next pass

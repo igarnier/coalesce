@@ -48,12 +48,16 @@ let presence_line (p : V1.Presence.t option) =
 
 let member project (v : V1.Task_view.t) =
   let t = v.task in
+  (* Its work as the host records it: the typed value (80f2dfbq, B6a: the
+     field host.export no longer written). *)
+  let short h = let h = Hosted.head_to_string h in String.sub h 0 (min 12 (String.length h)) in
   let work =
-    match field v Task.Host.export with
-    | Some "none" -> [ Dom.txt_span ~a:[ Dom.class_ "export" ] "nothing to push" ]
-    | Some "failed" -> [ Dom.txt_span ~a:[ Dom.class_ "export failed" ] "push failed" ]
-    | Some sha -> [ Dom.txt_span ~a:[ Dom.class_ "export" ] (Printf.sprintf "pushed coalesce/%s@%s" (Id.to_string t.id) sha) ]
-    | None -> []
+    match t.hosted.work with
+    | Nothing_to_push _ -> [ Dom.txt_span ~a:[ Dom.class_ "export" ] "nothing to push" ]
+    | Refused _ -> [ Dom.txt_span ~a:[ Dom.class_ "export failed" ] "push refused" ]
+    | At_forge { head; _ } -> [ Dom.txt_span ~a:[ Dom.class_ "export" ] (Printf.sprintf "pushed coalesce/%s@%s" (Id.to_string t.id) (short head)) ]
+    | Waiting { head; _ } -> [ Dom.txt_span ~a:[ Dom.class_ "export" ] (Printf.sprintf "waiting to push coalesce/%s@%s" (Id.to_string t.id) (short head)) ]
+    | Unknown -> []
   in
   Dom.elt "li" ~key:(Id.to_string t.id)
     ~a:[ Dom.class_ ("member " ^ Common.status_class v.effective_status) ]

@@ -407,6 +407,11 @@ let push_round ~client ?(head = String.make 40 'f') t =
   let h = Result.get_ok (Hosted.head_of_string head) and r = Result.get_ok (Hosted.round_of_int v.task.round) in
   ignore (ok (C.As_host.update_hosted (C.As_host.of_client client) "demo" t [ Set_work { expected = v.task.hosted.work; next = At_forge { head = h; round = Some r } } ]))
 
+(* Its work recorded as exported, by the typed value (80f2dfbq, B6a: the
+   field host.export no longer written): at the forge, or nothing to push. *)
+let exported_typed c t =
+  match C.task c "demo" t with Ok v -> (match v.task.hosted.work with At_forge _ | Nothing_to_push _ -> true | _ -> false) | Error _ -> false
+
 let eventually ?(timeout = 20.) what cond =
   let deadline = Unix.gettimeofday () +. timeout in
   let rec go () =
@@ -1138,7 +1143,6 @@ let test_host_fields () =
   List.iter
     (fun e -> Alcotest.(check bool) "export" true (H.Export.get (written (H.Export.patch e)) = Some e))
     H.Export.[ Head "0123456789abcdef0123456789abcdef01234567"; Head "0123456789ab"; Nothing; Failed ];
-  Alcotest.(check (option int)) "export_round" (Some 2) (H.Export_round.get (written (H.Export_round.patch 2)));
   Alcotest.(check (list string)) "problems" [ "proxy-down"; "egress-refused:x" ] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [ "proxy-down"; "egress-refused:x" ])));
   Alcotest.(check (list string)) "problems: none, unset" [] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [])));
   (* Hand edits it does not know: absent. *)
@@ -1148,10 +1152,6 @@ let test_host_fields () =
     (fun s -> Alcotest.(check bool) ("export not a head: " ^ s) true (H.Export.head (with_ Task.Host.export s) = None))
     [ "none"; "failed"; "abc"; "0123456789a"; "0123456789ABCDEF"; "" ];
   Alcotest.(check bool) "export: unknown, absent" true (H.Export.get (with_ Task.Host.export "pushed") = None);
-  List.iter
-    (fun s -> Alcotest.(check (option int)) ("export_round " ^ s) None (H.Export_round.get (with_ Task.Host.export_round s)))
-    [ "07"; "-1"; "x"; "" ];
-  Alcotest.(check bool) "current round" true (H.Export_round.current (with_ Task.Host.export_round (string_of_int v.task.round)));
   (* A problem's kind (rgt4g15b, step 7; w22czbnj): abscind's ten by name,
      from a kind or a key; another kept. *)
   let module K = CP.Problem_kind in
@@ -4342,12 +4342,12 @@ let test_host_push_pending () =
   let away = origin ^ ".away" in
   Sys.rename origin away;
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
-  eventually "pending, from the mirror, round 1" (fun () ->
-      match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with
-      | Some { stage = Mirror { round = Some 1; _ }; _ } -> true
-      | _ -> false);
-  Alcotest.(check (option string)) "not failed" None (field Task.Host.export);
-  Alcotest.(check (option string)) "its round not recorded" None (field Task.Host.export_round);
+  (* Waiting, by the typed value (B6a: the field host.export_pending no
+     longer written). *)
+  let waiting_round r = match (task admin a).task.hosted.work with Waiting { round = Some x; _ } -> (x :> int) = r | _ -> false in
+  eventually "pending, from the mirror, round 1" (fun () -> waiting_round 1);
+  Alcotest.(check (option string)) "no export field written" None (field Task.Host.export);
+  Alcotest.(check (option string)) "  nor its pending one" None (field Task.Host.export_pending);
   Alcotest.(check int) "nothing said at once" 0 (notes "**Push failed**");
   (* Past the delay: said once, on the task and to the sponsor. *)
   eventually "said" (fun () -> notes "**Push not done yet**" = 1);
@@ -4382,13 +4382,10 @@ let test_host_push_pending () =
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "round 2 in review" (fun () -> status admin a = "in_review" && (task admin a).task.round = 2);
   eventually "round 2 exported meanwhile, pending from the mirror" (fun () ->
-      !exports > exported_before
-      && match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with
-         | Some { stage = Mirror { round = Some 2; _ }; _ } -> true
-         | _ -> false);
+      !exports > exported_before && waiting_round 2);
   let pending_head =
-    match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with
-    | Some { stage = Mirror { head; _ }; _ } -> head
+    match (task admin a).task.hosted.work with
+    | Waiting { head; _ } -> Hosted.head_to_string head
     | _ -> Alcotest.fail "no longer pending from the mirror"
   in
   (* The repository back: round 2's head pushed from the mirror, recorded
@@ -4396,8 +4393,8 @@ let test_host_push_pending () =
   Sys.rename away origin;
   let m = Watchdog.mark () in
   eventually "round 2 pushed, as round 2" (fun () ->
-      Watchdog.said_since m ("pushed coalesce/" ^ Id.to_string a ^ " (" ^ String.sub pending_head 0 12) && field Task.Host.export_round = Some "2");
-  Alcotest.(check (option string)) "no longer pending" None (field Task.Host.export_pending);
+      Watchdog.said_since m ("pushed coalesce/" ^ Id.to_string a ^ " (" ^ String.sub pending_head 0 12)
+      && match (task admin a).task.hosted.work with At_forge { round = Some r; _ } -> (r :> int) = 2 | _ -> false);
   Alcotest.(check int) "never failed" 0 (notes "**Push failed**");
   Eio.Promise.resolve stopper2 ()
 
@@ -4447,7 +4444,7 @@ let test_shadow_hold () =
         List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task t))));
     sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
     ignore (ok (C.post admin "demo" (Entry.Task t) Message "Allow once"));
-    eventually "done, exported" (fun () -> status admin t = "done" && Task.String_map.mem "host.export" (task admin t).task.fields)
+    eventually "done, exported" (fun () -> status admin t = "done" && exported_typed admin t)
   in
   let stop, stopper = Eio.Promise.create () in
   run_host ~collect_hold:0.5 ~profile_interval:1. ~sw ~client:bob_c config stop;
@@ -4576,10 +4573,7 @@ let host_code ~forge ?(reviewers = true) () =
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   (* With a reviewer, the agent's complete submits the task (SPEC §3.2);
      the host pushes this round's work and records it. *)
-  let pushed () =
-    let v = task admin a in
-    Task.String_map.find_opt "host.export_round" v.task.fields = Some (string_of_int v.task.round)
-  in
+  let pushed () = Coalesce_agent.Owed.pushed (task admin a) in
   (* The turn's export held: its turn over, its round not pushed yet,
      what the host's loop looks for. The loop comes round (every second
      here) and must wait for it, not export the same work again. *)
@@ -4606,7 +4600,7 @@ let host_code ~forge ?(reviewers = true) () =
   Eio.Promise.resolve open_gate ();
   if reviewers then eventually "in review, pushed" (fun () -> status admin a = "in_review" && pushed ())
   else
-    eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
+    eventually "done, exported" (fun () -> status admin a = "done" && exported_typed admin a);
   let branch = "coalesce/" ^ Id.to_string a in
   eventually "pushed" (fun () -> Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
   let files = out (Printf.sprintf "git -C %s ls-tree --name-only refs/heads/%s" (q origin) branch) in
@@ -4743,7 +4737,7 @@ let test_host_takes_over () =
   let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
   eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
-  eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
+  eventually "done, exported" (fun () -> status admin a = "done" && exported_typed admin a);
   eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
   let now = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
   Alcotest.(check bool) "moved" true (now <> earlier);
@@ -4819,7 +4813,7 @@ let test_host_earlier_work () =
   let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
   eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
-  eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
+  eventually "done, exported" (fun () -> status admin a = "done" && exported_typed admin a);
   Alcotest.(check int) "told once" 1 (List.length (told ()));
   Alcotest.(check string) "only the new work" "Door" (out (Printf.sprintf "git -C %s log --format=%%s main..refs/heads/%s" (q origin) branch));
   Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
@@ -6283,7 +6277,7 @@ let test_host_reopened () =
     sh (Printf.sprintf "cd %s && echo %s > %s && git add %s && git -c user.name=bob -c user.email=bob@coalesce commit -q -m %s" (q dir) colour file file msg)
   in
   round ~turn:1 ~work:(commit "Paint" "colour" "blue");
-  eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
+  eventually "done, exported" (fun () -> status admin a = "done" && exported_typed admin a);
   eventually "said so" (fun () -> pushed_notes () = 1);
   let first = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
   (* Reopened: its export dropped at once, by the server. Its volume is
@@ -6291,7 +6285,9 @@ let test_host_reopened () =
      "reopened" and the fresh sandbox's pure case), no longer by today's
      verdict (B1b). *)
   ignore (ok (C.reopen admin "demo" a ~reason:"the door too"));
-  Alcotest.(check bool) "reopened: its export dropped" false (Task.String_map.mem "host.export" (task admin a).task.fields);
+  (* Leaving done drops nothing of the typed value (model 2.2): its work
+     still at the forge, at the head pushed. *)
+  Alcotest.(check bool) "reopened: its typed work kept" true (match (task admin a).task.hosted.work with At_forge _ -> true | _ -> false);
   (* The agent again, in its sandbox on the branch as pushed (d9v64j5b):
      a commit on top, done again. *)
   round ~turn:2 ~work:(commit "Door" "door" "red");
@@ -6299,7 +6295,8 @@ let test_host_reopened () =
   let second = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
   Alcotest.(check bool) "moved" true (second <> first);
   Alcotest.(check string) "both commits, in order" "Door\nPaint" (out (Printf.sprintf "git -C %s log --format=%%s main..refs/heads/%s" (q origin) branch));
-  Alcotest.(check (option string)) "the new head recorded" (Some second) (Coalesce_agent.Host_fields.Export.head (task admin a));
+  Alcotest.(check (option string)) "the new head recorded" (Some second)
+    (match (task admin a).task.hosted.work with At_forge { head; _ } -> Some (Hosted.head_to_string head) | _ -> None);
   Eio.Promise.resolve stopper ()
 
 (* The agent completes its task, and the host stops while the turn still
@@ -6343,7 +6340,7 @@ let test_host_restart_after_complete () =
   released admin bob;
   let stop2, stopper2 = Eio.Promise.create () in
   run_host ~stale_timeout:4. ~sw ~client:bob_c config stop2;
-  eventually "the new host pushes the work" (fun () -> Task.String_map.mem "host.export" (task admin a).task.fields);
+  eventually "the new host pushes the work" (fun () -> exported_typed admin a);
   (* The awaited turn, with no session and nothing attaching, given up by
      its own timer: its saved prompt cleared, for no later run to await. *)
   let state_file = Filename.concat tmp "host-state.json" in
@@ -7320,9 +7317,9 @@ let test_exporter_typed () =
     let dir = sandbox t ~commits in
     (t, dir)
   in
-  let at_forge_at t =
-    match (work t, export_field t) with At_forge { head; round = None }, Some h -> Hosted.head_to_string head = h | _ -> false
-  in
+  (* Since B6a the field host.export is no longer written: the typed value
+     alone records the outcome. *)
+  let at_forge_at t = match (work t, export_field t) with At_forge { round = None; _ }, None -> true | _ -> false in
   (* Pushed, from Unknown: At_forge at the head today's field records. *)
   let a, _ = done_ "pushed" ~commits:1 in
   export_now ~client:bob_c ~workspaces ex ~root:a [ a ];
@@ -7330,7 +7327,7 @@ let test_exporter_typed () =
   (* Nothing to export, from Unknown: Nothing_to_push at the branch's tip. *)
   let b, _ = done_ "nothing" ~commits:0 in
   export_now ~client:bob_c ~workspaces ex ~root:b [ b ];
-  Alcotest.(check bool) "nothing: Nothing_to_push at a tip" true (match work b with Nothing_to_push { tip = Some _ } -> export_field b = Some "none" | _ -> false);
+  Alcotest.(check bool) "nothing: Nothing_to_push at a tip" true (match work b with Nothing_to_push { tip = Some _ } -> export_field b = None | _ -> false);
   (* Waiting, from Unknown; then At_forge, from Waiting. *)
   let c, _ = done_ "waiting" ~commits:1 in
   let away = origin ^ ".away" in
@@ -7349,7 +7346,7 @@ let test_exporter_typed () =
   export_now ~client:bob_c ~workspaces ex ~root:d [ d ];
   Sys.remove hook;
   Alcotest.(check bool) "rejected: Refused by the repository" true
-    (match work d with Refused { refusal = Repositorys _; _ } -> export_field d = Some "failed" | _ -> false);
+    (match work d with Refused { refusal = Repositorys _; _ } -> export_field d = None | _ -> false);
   (* Ours, from At_forge: the branch rewritten after its push. *)
   let e, dir = done_ "rewritten" ~commits:1 in
   export_now ~client:bob_c ~workspaces ex ~root:e [ e ];
@@ -8158,7 +8155,7 @@ let test_exporter () =
       ignore (Eio.Promise.await_exn first);
       ignore (Eio.Promise.await_exn second));
   Alcotest.(check int) "exported once" 1 !exports;
-  Alcotest.(check bool) "recorded" true (Task.String_map.mem "host.export" (task admin a).task.fields);
+  Alcotest.(check bool) "recorded" true (exported_typed admin a);
   (* "The work is pushed" is F-1's (B4a): said by the task rows, once per
      head, at the pass after the push (rows_pass here, twice). *)
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex;
@@ -8167,6 +8164,13 @@ let test_exporter () =
   Alcotest.(check bool) "on the repository" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string a)) = 0);
   Alcotest.(check bool) "nobody told" true (!told = []);
+  (* The outcome by the typed work (80f2dfbq, B6a: no export field
+     written). *)
+  let work_of t = (task admin t).task.hosted.work in
+  let final t = match work_of t with At_forge _ | Nothing_to_push _ | Refused _ -> true | _ -> false in
+  let forge_head t = match work_of t with At_forge { head; _ } -> Some (Hosted.head_to_string head) | _ -> None in
+  let forge_round t = match work_of t with At_forge { round = Some r; _ } -> Some (r :> int) | _ -> None in
+  let waiting_of t = match work_of t with Waiting { head; round; since } -> Some (head, (Option.map (fun (r : Hosted.round) -> (r :> int)) round), since) | _ -> None in
   (* 1b. abscind 86901f8's transient answers: never failed, tried again,
      then pushed. *)
   let a2 = create admin "Paint the gate" ~owner:bob in
@@ -8177,13 +8181,13 @@ let test_exporter () =
     (fun (status, reason) ->
       fake.refuse_export <- [ (status, reason) ];
       export_now ~client:bob_c ~workspaces ex ~root:a2 [ a2 ];
-      Alcotest.(check (option string))
+      Alcotest.(check bool)
         (Printf.sprintf "%d %s: not failed, nothing recorded" status (Option.value reason ~default:"(no reason)"))
-        None (Task.String_map.find_opt "host.export" (task admin a2).task.fields))
+        false (final a2))
     [ (409, Some "transfer_in_progress"); (504, Some "sandbox_timeout"); (502, None); (404, None) ];
   Alcotest.(check bool) "  no failure said" true (entries_with admin a2 ~sub:"**Export failed**" = []);
   export_now ~client:bob_c ~workspaces ex ~root:a2 [ a2 ];
-  Alcotest.(check bool) "  then pushed" true (Task.String_map.mem "host.export" (task admin a2).task.fields);
+  Alcotest.(check bool) "  then pushed" true (exported_typed admin a2);
   (* 413 too_large: final, as before. *)
   let a3 = create admin "Paint the barn" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a3 ~steal:false));
@@ -8191,7 +8195,7 @@ let test_exporter () =
   sandbox a3 ~commits:1;
   fake.refuse_export <- [ (413, Some "too_large") ];
   export_now ~client:bob_c ~workspaces ex ~root:a3 [ a3 ];
-  Alcotest.(check (option string)) "too large: failed" (Some "failed") (Task.String_map.find_opt "host.export" (task admin a3).task.fields);
+  Alcotest.(check bool) "too large: failed" true (match work_of a3 with Refused _ -> true | _ -> false);
   (* 2. Submitted for review, nothing to push: withdrawn, its agent told. *)
   ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
   let b = create admin "Fix the gate" ~owner:bob in
@@ -8201,10 +8205,7 @@ let test_exporter () =
   sandbox b ~commits:0;
   export_now ~client:bob_c ~workspaces ex ~root:b [ b ];
   Alcotest.(check string) "withdrawn" "in_progress" (status admin b);
-  let v = task admin b in
-  Alcotest.(check (option string)) "its round marked" (Some (string_of_int v.task.round))
-    (Task.String_map.find_opt "host.export_round" v.task.fields);
-  Alcotest.(check (option string)) "nothing to push" (Some "none") (Task.String_map.find_opt "host.export" v.task.fields);
+  Alcotest.(check bool) "nothing to push" true (match work_of b with Nothing_to_push _ -> true | _ -> false);
   Alcotest.(check bool) "said" true (entries_with admin b ~sub:"No work to push" <> []);
   (match !told with
   | [ (id, text) ] ->
@@ -8224,7 +8225,7 @@ let test_exporter () =
   export_now ~client:bob_c ~workspaces ex ~root:c [ c ];
   Alcotest.(check bool) "exported from the workstream's sandbox" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string c)) = 0);
-  Alcotest.(check bool) "recorded" true (Task.String_map.mem "host.export" (task admin c).task.fields);
+  Alcotest.(check bool) "recorded" true (exported_typed admin c);
   (* 4. t56b6ag3, coalesce-52's point 1: two done tasks of one workstream,
      the first one's bundle failing in the mirror at every try (an object
      fetch.fsckObjects refuses): the second is pushed all the same, in the
@@ -8249,11 +8250,8 @@ let test_exporter () =
   export_now ~client:bob_c ~workspaces ex ~root:r [ bad; good ];
   Alcotest.(check bool) "the second pushed" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string good)) = 0);
-  Alcotest.(check bool) "and recorded" true (Task.String_map.mem "host.export" (task admin good).task.fields);
-  let bv = task admin bad in
-  Alcotest.(check (option string)) "the first not failed" None (Task.String_map.find_opt "host.export" bv.task.fields);
-  Alcotest.(check bool) "the first pending, from the sandbox" true
-    (match Task.Host.Export_pending.get bv.task.fields with Some { stage = Sandbox; _ } -> true | _ -> false);
+  Alcotest.(check bool) "and recorded" true (exported_typed admin good);
+  Alcotest.(check bool) "the first not failed, nothing recorded (pending from the sandbox, in memory)" false (final bad);
   (* 5. The repository away (coalesce-52): A's push fails, and the
      repository's wait starts (5 s here); B, done meanwhile, goes into the
      mirror without a push tried (the wait not grown for it); both told
@@ -8272,7 +8270,8 @@ let test_exporter () =
     sandbox t ~commits:1;
     t
   in
-  let pending_of t = Task.Host.Export_pending.get (task admin t).task.fields in
+  (* Pending from the mirror: the typed work waiting (B6a: no field). *)
+  let waiting t = match (task admin t).task.hosted.work with Waiting _ -> true | _ -> false in
   let at_forge t = Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string t)) = 0 in
   let pa = done_with_work "Prune the hedge" in
   (* B's sandbox made now (its workspace is a clone of the repository);
@@ -8281,11 +8280,11 @@ let test_exporter () =
   let away = origin ^ ".away" in
   Sys.rename origin away;
   export_now ~client:bob_c ~workspaces ex2 ~root:pa [ pa ];
-  Alcotest.(check bool) "A pending from the mirror" true (match pending_of pa with Some { stage = Mirror _; _ } -> true | _ -> false);
+  Alcotest.(check bool) "A pending from the mirror" true (waiting pa);
   let tries () = List.length (List.filter (fun l -> contains l "the repository tried again in") !logged) in
   Alcotest.(check int) "A's push tried" 1 (tries ());
   export_now ~client:bob_c ~workspaces ex2 ~root:pb [ pb ];
-  Alcotest.(check bool) "B into the mirror" true (match pending_of pb with Some { stage = Mirror _; _ } -> true | _ -> false);
+  Alcotest.(check bool) "B into the mirror" true (waiting pb);
   Alcotest.(check int) "no push tried for B" 1 (tries ());
   Alcotest.(check bool) "said kept, not pushed" true
     (List.exists (fun l -> contains l (Id.to_string pb ^ ": coalesce/" ^ Id.to_string pb ^ " kept in the mirror")) !logged);
@@ -8300,9 +8299,9 @@ let test_exporter () =
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex2;
   Alcotest.(check bool) "A pushed" true (at_forge pa);
   Alcotest.(check bool) "B pushed" true (at_forge pb);
-  Alcotest.(check bool) "no longer pending" true (pending_of pa = None && pending_of pb = None);
+  Alcotest.(check bool) "no longer pending" true ((not (waiting pa)) && not (waiting pb));
   Alcotest.(check bool) "recorded" true
-    (Task.String_map.mem "host.export" (task admin pa).task.fields && Task.String_map.mem "host.export" (task admin pb).task.fields);
+    (exported_typed admin pa && exported_typed admin pb);
   (* 6. g37xypk7: a round in review whose push is pending, beside the
      previous round's head: kept, told once, pushed from the mirror once
      the repository answers, recorded as that round. Only failed or none
@@ -8319,9 +8318,8 @@ let test_exporter () =
   ignore (ok (C.complete bob_c "demo" pr ~force:false ()));
   sandbox pr ~commits:1;
   export_now ~client:bob_c ~workspaces ex3 ~root:pr [ pr ];
-  let fields () = (task admin pr).task.fields in
-  let head1 = Task.String_map.find_opt "host.export" (fields ()) in
-  Alcotest.(check (option string)) "round 1 recorded" (Some "1") (Task.String_map.find_opt "host.export_round" (fields ()));
+  let head1 = forge_head pr in
+  Alcotest.(check (option int)) "round 1 recorded" (Some 1) (forge_round pr);
   ignore (ok (C.review admin "demo" pr ~approve:false ~body:"Darker." ()));
   ignore (ok (C.complete bob_c "demo" pr ~force:false ()));
   Alcotest.(check int) "round 2" 2 (task admin pr).task.round;
@@ -8329,24 +8327,22 @@ let test_exporter () =
   sh (Printf.sprintf "cd %s && echo navy > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am darker" (q dir));
   Sys.rename origin away;
   export_now ~client:bob_c ~workspaces ex3 ~root:pr [ pr ];
-  let pending () = Task.Host.Export_pending.get (fields ()) in
-  (match pending () with
-  | Some { stage = Mirror { round = Some 2; _ }; _ } -> ()
+  (match waiting_of pr with
+  | Some (_, Some 2, _) -> ()
   | _ -> Alcotest.fail "round 2 not pending from the mirror");
-  Alcotest.(check (option string)) "beside round 1's head" head1 (Task.String_map.find_opt "host.export" (fields ()));
-  let since = Option.map (fun (p : Task.Host.Export_pending.t) -> p.since) (pending ()) in
+  let since = Option.map (fun (_, _, since) -> since) (waiting_of pr) in
   for _ = 1 to 3 do
     Eio.Time.sleep (clock ()) 0.4;
     rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex3
   done;
-  Alcotest.(check bool) "still pending, since the same" true (Option.map (fun (p : Task.Host.Export_pending.t) -> p.since) (pending ()) = since && since <> None);
+  Alcotest.(check bool) "still pending, since the same" true (Option.map (fun (_, _, since) -> since) (waiting_of pr) = since && since <> None);
   Alcotest.(check int) "told once" 1 (List.length (entries_with admin pr ~sub:"**Push not done yet**"));
   Sys.rename away origin;
   Eio.Time.sleep (clock ()) 0.5;
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex3;
-  Alcotest.(check (option string)) "round 2 recorded" (Some "2") (Task.String_map.find_opt "host.export_round" (fields ()));
-  Alcotest.(check bool) "its own head" true (Task.String_map.find_opt "host.export" (fields ()) <> head1);
-  Alcotest.(check bool) "no longer pending" true (pending () = None);
+  Alcotest.(check (option int)) "round 2 recorded" (Some 2) (forge_round pr);
+  Alcotest.(check bool) "its own head" true (forge_head pr <> head1);
+  Alcotest.(check bool) "no longer pending" true (waiting_of pr = None);
   (* A give-up is the typed value's (K-0: Refused Given_up, written by a
      person's operation) since 80f2dfbq's B2b-2a; host.export and
      host.export_pending are read for no decision, so a pending field
@@ -8361,7 +8357,7 @@ let test_exporter () =
           }));
   let before = (task admin pr).task.hosted.work in
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex3;
-  Alcotest.(check bool) "fields alone: nothing acted on" true ((task admin pr).task.hosted.work = before && pending () <> None);
+  Alcotest.(check bool) "fields alone: nothing acted on" true ((task admin pr).task.hosted.work = before);
   (* 7. The done-task form: its head recorded, its branch moved past it,
      the new push pending from the mirror beside the old head: retried,
      told once, then recorded with the new head. *)
@@ -8371,27 +8367,24 @@ let test_exporter () =
   ignore (ok (C.complete bob_c "demo" pd ~force:false ()));
   sandbox pd ~commits:1;
   export_now ~client:bob_c ~workspaces ex3 ~root:pd [ pd ];
-  let fields () = (task admin pd).task.fields in
-  let old_head = Task.String_map.find_opt "host.export" (fields ()) in
+  let old_head = forge_head pd in
   Alcotest.(check bool) "done, pushed" true (old_head <> None);
   let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string pd) in
   sh (Printf.sprintf "cd %s && echo more > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am more" (q dir));
   Sys.rename origin away;
   export_now ~client:bob_c ~workspaces ex3 ~root:pd [ pd ];
-  let pending () = Task.Host.Export_pending.get (fields ()) in
-  Alcotest.(check bool) "pending from the mirror beside the old head" true
-    ((match pending () with Some { stage = Mirror _; _ } -> true | _ -> false) && Task.String_map.find_opt "host.export" (fields ()) = old_head);
+  Alcotest.(check bool) "pending from the mirror" true (waiting_of pd <> None);
   for _ = 1 to 3 do
     Eio.Time.sleep (clock ()) 0.4;
     rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex3
   done;
-  Alcotest.(check bool) "still pending" true (pending () <> None);
+  Alcotest.(check bool) "still pending" true (waiting_of pd <> None);
   Alcotest.(check int) "told once" 1 (List.length (entries_with admin pd ~sub:"**Push not done yet**"));
   Sys.rename away origin;
   Eio.Time.sleep (clock ()) 0.5;
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex3;
-  Alcotest.(check bool) "the new head recorded" true (Task.String_map.find_opt "host.export" (fields ()) <> old_head);
-  Alcotest.(check bool) "no longer pending" true (pending () = None)
+  Alcotest.(check bool) "the new head recorded" true (forge_head pd <> old_head && forge_head pd <> None);
+  Alcotest.(check bool) "no longer pending" true (waiting_of pd = None)
 
 (* F-2 (80f2dfbq, B3b; 57hw6q1g's cases moved to it): against the fake
    GitHub, through a pass wired as the host wires it (Pr_watch, open_pr).
