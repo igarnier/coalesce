@@ -48,16 +48,12 @@ val list : t -> (Id.t * V1.Task_view.t list) list
 val members : t -> Id.t -> V1.Task_view.t list
 
 (** Whether some done task of [me]'s whose root is [r] has no
-    [host.export]: work to export from [r]'s sandbox, kept for it
-    (0s9a39pm). Not one whose push waits from the host's mirror
-    ([host.export_pending] at stage [Mirror], t56b6ag3): its work is out
-    of the sandbox, whose volume stays. *)
+    [host.export] (0s9a39pm), not one whose push waits from the host's
+    mirror ([host.export_pending] at stage [Mirror], t56b6ag3): today's
+    rule, read since 80f2dfbq's B2b only by the shadow's log of where it
+    and the typed rules disagree on a volume; it goes with the remains
+    (B6). *)
 val holds : t -> Id.t -> bool
-
-(** A push to start over from the sandbox ([host.export_pending] at stage
-    [sandbox]), not given up ([host.export] [failed] or [none]): beside
-    no [host.export] or beside a head (g37xypk7). *)
-val export_from_sandbox : V1.Task_view.t -> bool
 
 (** [me]'s tasks whose pin is no task's id: (task, its text). Read as no
     pin (the tree decides), the one case where it would for a task already

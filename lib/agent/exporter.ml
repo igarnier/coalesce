@@ -30,7 +30,6 @@ type ctx = {
           up the others) *)
   unreadable_said : (Id.t, unit) Hashtbl.t;  (** the pending values that do not read, logged *)
   pr_tried : (Id.t, unit) Hashtbl.t;  (** the tasks whose pull request was asked for in this run (57hw6q1g) *)
-  typed : bool;  (** each outcome also written in the typed value: always for a host (B1a); off only in tests, for the lag a stop leaves *)
   on_outcome : unit -> unit;  (** after the typed write: the shadow asked for a pass (7a) *)
 }
 
@@ -107,34 +106,33 @@ let work_name : Hosted.work -> string = function
   | At_forge _ -> "at_forge"
   | Refused _ -> "refused"
 
-(* The outcome in the typed value, after today's field (always for a
-   host since 80f2dfbq's B1a; [ctx.typed] off only in tests): [expected] the view's work; stale, read again and
+(* The outcome in the typed value, after today's field (always, since
+   80f2dfbq's B1a): [expected] the view's work; stale, read again and
    tried once more. A refused edge that is not from a person's give-up is
    a finding (said so in the log, which the tests fail on); a give-up is
    left. Never fails today's path. *)
 let typed ctx (v : Task_view.t) o =
-  if ctx.typed then
-    let id = Id.to_string v.task.id in
-    let log m = ctx.ws.log (Printf.sprintf "%s: shadow: %s" id m) in
-    match work_of_outcome o with
-    | Error e -> log ("the outcome's work does not read: " ^ e)
-    | Ok next ->
-        let write expected = C.As_host.update_hosted ctx.ws.poster ctx.ws.project v.task.id [ Set_work { expected; next } ] in
-        let reason details = match List.assoc_opt "reason" details with Some (`String r) -> Some r | _ -> None in
-        let rec go expected tries =
-          match write expected with
-          | Ok _ -> ()
-          | Error (C.Api { status = 409; details; _ }) when reason details = Some "stale" && tries > 0 -> (
-              match C.task ctx.ws.client ctx.ws.project v.task.id with
-              | Ok v' -> go v'.task.hosted.work (tries - 1)
-              | Error e -> log (Format.asprintf "the work's re-read: %a" C.pp_error e))
-          | Error e -> (
-              match expected with
-              | Refused { refusal = Given_up _; _ } -> log "given up by a person: the outcome not recorded"
-              | _ -> log (Format.asprintf "FINDING: %s -> %s refused: %a" (work_name expected) (work_name next) C.pp_error e))
-        in
-        go v.task.hosted.work 1;
-        ctx.on_outcome ()
+  let id = Id.to_string v.task.id in
+  let log m = ctx.ws.log (Printf.sprintf "%s: shadow: %s" id m) in
+  match work_of_outcome o with
+  | Error e -> log ("the outcome's work does not read: " ^ e)
+  | Ok next ->
+      let write expected = C.As_host.update_hosted ctx.ws.poster ctx.ws.project v.task.id [ Set_work { expected; next } ] in
+      let reason details = match List.assoc_opt "reason" details with Some (`String r) -> Some r | _ -> None in
+      let rec go expected tries =
+        match write expected with
+        | Ok _ -> ()
+        | Error (C.Api { status = 409; details; _ }) when reason details = Some "stale" && tries > 0 -> (
+            match C.task ctx.ws.client ctx.ws.project v.task.id with
+            | Ok v' -> go v'.task.hosted.work (tries - 1)
+            | Error e -> log (Format.asprintf "the work's re-read: %a" C.pp_error e))
+        | Error e -> (
+            match expected with
+            | Refused { refusal = Given_up _; _ } -> log "given up by a person: the outcome not recorded"
+            | _ -> log (Format.asprintf "FINDING: %s -> %s refused: %a" (work_name expected) (work_name next) C.pp_error e))
+      in
+      go v.task.hosted.work 1;
+      ctx.on_outcome ()
 
 (* A push may be tried now: one backoff for the forge, since a forge down
    fails every push (coalesce-52); grown only by a push that failed to
@@ -644,12 +642,12 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
    finds the work pushed. *)
 type t = { ctx : ctx; exporting : (Id.t, Eio.Mutex.t) Hashtbl.t  (** one export at a time per workstream *) }
 
-let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(typed = true) ?(on_outcome = ignore) ws ~server ~control ~fs ~clock ~sandboxes =
+let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(on_outcome = ignore) ws ~server ~control ~fs ~clock ~sandboxes =
   {
     ctx =
       {
         ws; server; control; fs; clock; sandboxes; sponsor; retry = push_retry; wait = 0.; next = 0.; outage_said = false;
-        local = Hashtbl.create 4; last_error = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; typed; on_outcome;
+        local = Hashtbl.create 4; last_error = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; on_outcome;
       };
     exporting = Hashtbl.create 4;
   }

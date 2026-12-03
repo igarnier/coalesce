@@ -6773,13 +6773,13 @@ let test_exporter_typed () =
       log = (fun l -> logged := l :: !logged);
     }
   in
-  let exporter ?views ~typed () =
-    E.create ~typed ~push_retry:(0.2, 0.4, 0.5) (ws ?views ()) ~server:"http://coalesce.test" ~control
+  let exporter ?views () =
+    E.create ~push_retry:(0.2, 0.4, 0.5) (ws ?views ()) ~server:"http://coalesce.test" ~control
       ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
       ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
       ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
   in
-  let ex = exporter ~typed:true () in
+  let ex = exporter () in
   let work t = (task admin t).task.hosted.work in
   let export_field t = Task.String_map.find_opt "host.export" (task admin t).task.fields in
   let done_ title ~commits =
@@ -6833,17 +6833,17 @@ let test_exporter_typed () =
   let f, _ = done_ "stale" ~commits:1 in
   let snapshot = views () in
   ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" f [ Set_work { expected = Unknown; next = Nothing_to_push { tip = None } } ]));
-  export_now ~view:(Id.Map.find f snapshot) ~client:bob_c ~workspaces (exporter ~views:(fun () -> snapshot) ~typed:true ()) ~root:f [ f ];
+  export_now ~view:(Id.Map.find f snapshot) ~client:bob_c ~workspaces (exporter ~views:(fun () -> snapshot) ()) ~root:f [ f ];
   Alcotest.(check bool) "stale: not exported" true (export_field f = None && work f = Nothing_to_push { tip = None });
   Alcotest.(check bool) "  said" true (List.exists (fun l -> contains l (Id.to_string f) && contains l "typed work changed since the comparison") !logged);
-  export_now ~client:bob_c ~workspaces (exporter ~typed:true ()) ~root:f [ f ];
+  export_now ~client:bob_c ~workspaces (exporter ()) ~root:f [ f ];
   Alcotest.(check bool) "  then decided again: At_forge" true (at_forge_at f);
-  (* With the setting off: today's field, no typed write. *)
-  let g, _ = done_ "off" ~commits:1 in
-  export_now ~client:bob_c ~workspaces (exporter ~typed:false ()) ~root:g [ g ];
-  Alcotest.(check bool) "off: today's field, the typed work Unknown" true (export_field g <> None && work g = Unknown);
-  (* The lag a stop leaves (pushed, the typed value still Unknown, as g):
-     the next shadow pass brings it to At_forge with no export. *)
+  (* The lag a stop leaves: pushed, the typed value still Unknown (here
+     pushed by hand from the sandbox, nothing recorded). *)
+  let g, dir_g = done_ "lag" ~commits:1 in
+  sh (Printf.sprintf "git -C %s push -q origin coalesce/%s" (q dir_g) (Id.to_string g));
+  Alcotest.(check bool) "the lag: at the forge, the typed work Unknown" true (work g = Unknown);
+  (* The next shadow pass brings it to At_forge with no export (K-4). *)
   let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> logged := l :: !logged) in
   (* The exports the passes decided (not made: no exporter here). *)
   let decided = ref [] in
@@ -6853,7 +6853,15 @@ let test_exporter_typed () =
       ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
   in
   shadow_pass ();
-  Alcotest.(check bool) "the lag closed by the pass: At_forge" true (at_forge_at g);
+  let g_tip =
+    let ic = Unix.open_process_in (Printf.sprintf "git -C %s rev-parse coalesce/%s" (q dir_g) (Id.to_string g)) in
+    let l = String.trim (input_line ic) in
+    ignore (Unix.close_process_in ic);
+    l
+  in
+  (* Adopted (K-4) in the typed value alone: host.export is not written. *)
+  Alcotest.(check bool) "the lag closed by the pass: At_forge at the pushed head" true
+    (match work g with At_forge { head; round = None } -> Hosted.head_to_string head = g_tip | _ -> false);
   (* The review of e3b1af8, R1: a refusal of ours names the tip it
      refused, so the comparison finds it Same (as today's failed, final
      until a person acts): the mark clean, nothing to export. *)
@@ -6861,19 +6869,6 @@ let test_exporter_typed () =
     (match (task admin e).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false);
   Alcotest.(check bool) "  no export of it" false (List.mem e !decided);
   Alcotest.(check bool) "  with no export" false (List.mem g !decided);
-  (* Waiting in the mirror, the typed value Unknown: the comparison would
-     export (logged, not acted on); the later push's Set_work lands on
-     whatever it then is. *)
-  let h, _ = done_ "lagging push" ~commits:1 in
-  Sys.rename origin away;
-  export_now ~client:bob_c ~workspaces (exporter ~typed:false ()) ~root:h [ h ];
-  Sys.rename away origin;
-  Alcotest.(check bool) "h waiting today, Unknown typed" true (work h = Unknown);
-  shadow_pass ();
-  Alcotest.(check bool) "  the comparison decides its export" true (List.mem h !decided);
-  Eio.Time.sleep (clock ()) 1.;
-  rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex;
-  Alcotest.(check bool) "  then pushed: At_forge" true (at_forge_at h);
   Alcotest.(check (list string)) "no refused edge" [] (List.filter (fun l -> contains l "FINDING") !logged)
 
 (* B2b-1's fence (80f2dfbq; coalesce-e8 on cd446e07): an export the typed
@@ -7146,7 +7141,9 @@ let test_export_fence () =
    the waiting head; past it, the comparison's one export. W-3 on a clean
    slot: the sweep wants its kept volume made. W-5: a push landed, its
    record lost: recorded, nothing pushed. W-6 and R-2: lost, said once.
-   F3: a pending ref left by a give-up and a lift is stale, overwritten. *)
+   F3: a pending ref left by a give-up and a lift is stale, overwritten.
+   And (B2b-2b) the six tasks' shape, from before the typed value: left
+   alone. *)
 let test_task_rows () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let module E = Coalesce_agent.Exporter in
@@ -7333,7 +7330,22 @@ let test_task_rows () =
   let hf1 = tip dir_f f in
   pass ();
   Alcotest.(check bool) "  the new work exported over the stale ref" true (pending f = Ok (Some hf1) && waiting_at f hf1);
-  Sys.rename away origin
+  Sys.rename away origin;
+  (* 7. The six tasks' shape (cd446e07 §6, B2b-2b): done before the typed
+     value, host.export recorded, no typed work, no sandbox nor volume:
+     nothing made, exported, pushed or written, at two passes. *)
+  let g = done_ "from before" in
+  ignore
+    (ok
+       (C.As_host.edit_task host "demo" g
+          { Op.empty_patch with set_fields = [ ("host.export", String.make 40 'e'); ("host.pr", "https://github.com/o/r/pull/1") ] }));
+  let before = view g in
+  let puts () = List.length (List.filter (fun c -> c = "PUT " ^ key g) fake.calls) in
+  pass ();
+  pass ();
+  let after = view g in
+  Alcotest.(check bool) "the six's shape: nothing made, exported or written" true
+    (puts () = 0 && exports g = 0 && after.task.fields = before.task.fields && after.task.hosted = before.task.hosted && after.task.hosted.work = Unknown)
 
 (* The Exporter on its own (SPEC §10.4, Code), over its context: the real
    server, the fake control plane, a real mirror; no host. Two exports of
@@ -7652,17 +7664,7 @@ let test_exporter () =
   Eio.Time.sleep (clock ()) 0.5;
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex3;
   Alcotest.(check bool) "the new head recorded" true (Task.String_map.find_opt "host.export" (fields ()) <> old_head);
-  Alcotest.(check bool) "no longer pending" true (pending () = None);
-  (* coalesce-52's point 2: a push to start over from the sandbox beside
-     the old head holds its sandbox (holds, and the restart rule's
-     condition); given up (failed), it no longer does. *)
-  let set fs = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" pd { Op.empty_patch with set_fields = fs })) in
-  set [ (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=sandbox") ];
-  let idx () = Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (ws.views ()) in
-  Alcotest.(check bool) "pending from the sandbox beside a head: held" true (Coalesce_api.Workstreams.holds (idx ()) pd);
-  Alcotest.(check bool) "and to start over from the sandbox" true (Coalesce_api.Workstreams.export_from_sandbox (task admin pd));
-  set [ ("host.export", "failed") ];
-  Alcotest.(check bool) "given up: not held" false (Coalesce_api.Workstreams.holds (idx ()) pd)
+  Alcotest.(check bool) "no longer pending" true (pending () = None)
 
 (* Pull requests missing after their push (57hw6q1g), against the fake
    GitHub, the Exporter on its own (no sandbox needed): opened for a

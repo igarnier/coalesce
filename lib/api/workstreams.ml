@@ -73,20 +73,12 @@ let members t r =
   let root, rest = List.partition (fun (v : Task_view.t) -> Id.equal v.task.id r) (List.rev l) in
   root @ rest
 
-(* A push to start over from the sandbox (host.export_pending at stage
-   sandbox), not given up (host.export failed or none): beside no
-   host.export, or beside a head (a previous push: the branch moved past
-   it, g37xypk7). *)
-let export_from_sandbox (v : Task_view.t) =
-  (match Task.Host.Export_pending.get v.task.fields with Some { stage = Sandbox; _ } -> true | _ -> false)
-  && not (List.mem (Task.String_map.find_opt Task.Host.export v.task.fields) [ Some "failed"; Some "none" ])
-
 let holds t r =
   Id.Map.exists
     (fun id (v : Task_view.t) ->
       own t v
       && v.effective_status = Eff.Done
-      && ((not (Task.String_map.mem Task.Host.export v.task.fields)) || export_from_sandbox v)
+      && not (Task.String_map.mem Task.Host.export v.task.fields)
       (* Its push waits on the forge, from the host's mirror (t56b6ag3):
          the sandbox is not needed for it (its volume is kept: made again
          if the push must start over from it). *)
