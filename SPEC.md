@@ -231,7 +231,7 @@ The `[hosted]` table's keys:
 - `session`: the agent's session, to resume.
 - `pin`: the root whose sandbox holds the work.
 - `verdicts`: the host's verdicts on pushed rounds' pull requests, as `<round>:<verdict>`, with verdict `wrong_branch`, `moved` or `conflict`; at most one per round.
-- `told`: what was said once, each as `<kind>[:<argument>]`. A head argument is a full object id; a round is at least 1; another argument is a word of `[a-z0-9_-]`. The kinds: `pushed:<head>`, `push_waiting:<head>`, `pr_failed:<head>`, `forge_outcome:<head>`, `earlier_work:<head>`, `start_held:<word>`, `lost[:<head>]`, `unsettled_member[:<head>]`, `sandbox:<word>`, `push_awaited:<round>`, `visit_given_up:<round>`, `work_lost:<head>`, and since 80f2dfbq's B4 `pr_outcome:<head>:<word>` (what became of the pull request at the head the host pushed: `merged`, `closed`, `moved` or `conflict`; `moved` and `conflict` are said once per round pushed: a `set_work` that records another round takes them back) and `rewritten_under:<head>` (the branch rewritten under the head waiting in the host's mirror), and `held_across` (a member held across volumes, said once wherever it is held, taken back once held nowhere; `unsettled_member` is said only of a member not held). The set stays bounded: a work's change drops the marks about another head, and a round's the visitors' of earlier rounds (O14); `earlier_work`, `lost` and `unsettled_member` are one each, a new one replacing the old.
+- `told`: what was said once, each as `<kind>[:<argument>]`. A head argument is a full object id; a round is at least 1; another argument is a word of `[a-z0-9_-]`. The kinds: `pushed:<head>`, `push_waiting:<head>`, `pr_failed:<head>`, `forge_outcome:<head>`, `earlier_work:<head>`, `start_held:<word>`, `lost[:<head>]`, `unsettled_member[:<head>]`, `sandbox:<word>`, `push_awaited:<round>`, `visit_given_up:<round>`, `work_lost:<head>`, and since 80f2dfbq's B4 `pr_outcome:<head>:<word>` (what became of the pull request at the head the host pushed: `merged`, `closed`, `moved` or `conflict`; `moved` and `conflict` are said once per round pushed: a `set_work` that records another round takes them back) and `rewritten_under:<head>` (the branch rewritten under the head waiting in the host's mirror), and `held_across` (a member held across volumes, said once wherever it is held, taken back once held nowhere; `unsettled_member` is said only of a member not held), and `sandbox_problem:<key>` (a sandbox problem told, the key after the first colon: at most 256 bytes of UTF-8, no control character; at most 16 on a task, an `add_told` past that refused, 80f2dfbq B4c-2). The set stays bounded: a work's change drops the marks about another head, and a round's the visitors' of earlier rounds (O14); `earlier_work`, `lost` and `unsettled_member` are one each, a new one replacing the old.
 
 A key a state does not use (a `since` with `at_forge`, say) is an error. So is a head that is not a full object id.
 
@@ -1846,7 +1846,7 @@ instruction to work on it; questions and answers go through the board
   | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
   | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |
-  | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, keeps the problems whose keys fit (blocking ones first): a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
+  | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, shows the problems told; what was told is the told marks `sandbox_problem:<key>` (80f2dfbq, B4c-2), each key at most 256 bytes with no control character, at most 16 on a task (the 17th refused by core), the blocking ones first: a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
   | A request's body | server, before anything is parsed | 16 MiB (`--max-request`, at least the artifact's bound and 64 KiB more, at most 128 MiB: the body is read into memory whole, so up to that much per request in flight; an artifact is sent as raw bytes): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Sizes.Request` |
   | A lease's holder and host (kept in memory, shown with presence) | server | 256 bytes each | |
   | A task's entries (their number) | board | none; the API pages them (`limit`, `before`, §9.2); the web shows the latest 300 (§10.2) | `Task_page.shown_at_first` |
@@ -2053,7 +2053,8 @@ reconciler does the same when it writes the typed value (`shadow`).
     naming who: the new owner's host on the root ("held by <owner>'s task
     <id>, worked there before it moved"); the former owner's on its task
     and to its sponsor on the project log, as a problem of its own
-    (`root-reassigned:<root>` in `host.sandbox.problems`), said when it
+    (the told mark `sandbox_problem:root-reassigned:<root>`, shown in
+    `host.sandbox.problems`), said when it
     appears and again when it ends (the task done, cancelled or given to
     another, or the root back). The new owner's sandbox is made at its
     host's next pass after that, once the former owner's host has let its
@@ -2389,9 +2390,17 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   reports it (abscind's `problems` on each record: a `key`, its kind and
   subject, stable while it lasts, and a message for a person; an event
   when one appears or disappears). On each reconciliation the host
-  compares a workstream sandbox's keys with those it reported, kept in
-  the root task's field `host.sandbox.problems` (space-separated), so each
-  problem is said once, across restarts. One classification decides both
+  compares a workstream sandbox's keys with those it reported, kept as
+  told marks `sandbox_problem:<key>` on the root task (80f2dfbq, B4c-2:
+  posted, then marked; taken back as it clears), so each problem is said
+  once, across restarts; at most 15 of the record's (one more is the
+  host's own `root-reassigned`), the blocking ones first, and a key a mark
+  cannot hold (over 256 bytes, a control character) is logged, not said.
+  The field `host.sandbox.problems` (space-separated) shows them, written
+  after, and is read for no decision of what was said. The sandbox's
+  states said once on entering them (`refused`, `failed`, `unreadable`,
+  `conflict`, in `host.sandbox`) are told marks `sandbox:<state>`, taken
+  back when the field leaves that state, so said again if it returns. One classification decides both
   who is told and what the host does:
   - **Needing a person**, since the work stops until someone acts:
     `proxy-down`, `egress-policy-unread` (the proxy, from an image older
@@ -2935,7 +2944,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 - **What is said, once** (80f2dfbq, B4a). Each notice the typed rules
   decide is posted on its task, then recorded as a told mark (§3.1), so a
   stop between the two says it twice, never not at all; one whose
-  condition ends is taken back, and said again if it returns:
+  condition ends is taken back, and said again if it returns (a
+  comparison's take-back that fails leaves its slot dirty, not marked
+  compared, so the next pass takes it back: 80f2dfbq, B4c-2):
   - the work pushed (F-1), once per head;
   - the forge's branch moved by another (F-3), or gone (F-4). F-4 is
     decided on the pull request read after the branch was seen gone:

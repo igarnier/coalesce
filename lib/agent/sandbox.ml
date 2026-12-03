@@ -148,12 +148,47 @@ let edit_fields t id patch =
   | Some h -> C.As_host.edit_task h t.config.project id patch
   | None -> C.edit_task t.client t.config.project id patch
 
+(* What was said, as told marks (80f2dfbq, B4c-2): written through the
+   host's marked client, after the post. A person's host has none, and
+   runs no sandbox under the typed rules (its Turn is refused since B1):
+   nothing is marked then, and that is logged. *)
+let tell t id updates =
+  match t.poster with
+  | Some h -> (
+      match C.As_host.update_hosted h t.config.project id updates with
+      | Ok _ -> true
+      | Error e ->
+          t.log (Format.asprintf "%a: %s: %a" Id.pp id (String.concat "," (List.map Hosted.update_name updates)) C.pp_error e);
+          false)
+  | None ->
+      t.log (Format.asprintf "%a: no host's client: nothing told marked" Id.pp id);
+      false
+
+let told (v : Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
+
+(* The states said once on entering them, each its told mark [Sandbox
+   <state>], taken back when the field leaves it (so said again if it
+   comes back). The field stays, for display and for the passes that
+   decide (unreadable mended, the carrier). *)
+let said_states = Host_fields.Sandbox_state.[ Refused; Failed; Unreadable; Conflict ]
+
+let state_told (s : Host_fields.Sandbox_state.t) =
+  Hosted.Told.Sandbox (Result.get_ok (Hosted.kind_of_string (Host_fields.Sandbox_state.to_string s)))
+
 let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
   (* Only its own tasks: a task it reviews is someone else's. *)
-  if (not (Host_fields.Sandbox_state.is v value)) && Handle.equal v.task.owner t.me then
-    match edit_fields t v.task.id (Host_fields.Sandbox_state.patch value) with
-    | Ok _ -> ()
-    | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e)
+  if Handle.equal v.task.owner t.me then begin
+    (if not (Host_fields.Sandbox_state.is v value) then
+       match edit_fields t v.task.id (Host_fields.Sandbox_state.patch value) with
+       | Ok _ -> ()
+       | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e));
+    let stale = List.filter (fun s -> Some s <> value && told v (state_told s)) said_states in
+    if stale <> [] then ignore (tell t v.task.id (List.map (fun s -> Hosted.Remove_told (state_told s)) stale))
+  end
+
+(* Said once on entering [s]: the note, then its told mark. *)
+let said_state (v : Task_view.t) s = told v (state_told s)
+let mark_state t (v : Task_view.t) s = if Handle.equal v.task.owner t.me then ignore (tell t v.task.id [ Hosted.Add_told (state_told s) ])
 
 let post_entry t target kind body =
   match t.poster with
@@ -172,8 +207,9 @@ let post t target kind body =
 
 (* ---------- Problems (SPEC §10.4) ---------- *)
 
-(* The problems of its sandbox already reported, in their field (their
-   keys), so that each is said once, across restarts of the host. *)
+(* The problems of its sandbox, shown in their field (their keys); what
+   was said is the told marks' (B4c-2: [told_problems] below), never this
+   field's. *)
 let problems_field = Host_fields.Sandbox_problems.key
 
 (** How a problem is said, by {!Problem_kind.handling} (the plan's
@@ -189,45 +225,58 @@ let problems_field = Host_fields.Sandbox_problems.key
 (* First in the field: those that stop the agent's work. *)
 let serious k = match Problem_kind.handling k with Needs_person -> true | Recreate r -> Problem_kind.urgent r | Note_only -> false
 
-(* [host.sandbox.problems] holds two kinds of keys: a sandbox's own
+(* The told marks [Sandbox_problem] hold two kinds of keys: a sandbox's own
    problems (report_problems, from its record) and the host's own
    (say_held, [root-reassigned:<root>], which no record carries). Each
-   computes its keys and says what changed; one step of the pass
-   (write_problems) writes the field, once a task, from both: neither can
-   undo the other from a view older than its write (coalesce-4c). *)
+   reads its own kind of key from the marks, says what changed, and marks
+   it; one step of the pass (write_problems) writes the display field,
+   once a task, from both: neither can undo the other from a view older
+   than its write (coalesce-4c). *)
 let held_prefix = "root-reassigned:"
 let is_held_key k = String.starts_with ~prefix:held_prefix k
 
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task. Returns the keys tracked now,
    for write_problems; writes nothing. *)
+(* The problems said on a task: its told marks [Sandbox_problem key]
+   (80f2dfbq, B4c-2), the one record of what was said; the field
+   [host.sandbox.problems] is written from the same keys, for display
+   only. *)
+let told_problems (v : Task_view.t) =
+  List.filter_map (function Hosted.Told.Sandbox_problem p -> Some (p :> string) | _ -> None) (Hosted.Told.elements v.task.hosted.told)
+
+let tell_problem t (v : Task_view.t) add k =
+  match Hosted.Told.problem_of_string k with
+  | Ok p -> ignore (tell t v.task.id [ (if add then Hosted.Add_told (Sandbox_problem p) else Hosted.Remove_told (Sandbox_problem p)) ])
+  | Error e -> t.log (Printf.sprintf "%s: sandbox problem not told: %s" (Id.to_string v.task.id) e)
+
 let report_problems t ?refused (v : Task_view.t) (r : record) =
-  let reported = List.filter (fun k -> not (is_held_key k)) (Host_fields.Sandbox_problems.get v) in
-  (* Those tracked: as many as their keys fit in a field's value (a task
-     field holds at most 4 KiB, hyvyfy85), the blocking ones first. The
-     keys can name hosts the agent tried: a flood of them is neither said
-     nor recorded beyond that, so nothing is said twice. *)
+  let reported = List.filter (fun k -> not (is_held_key k)) (told_problems v) in
+  (* Those tracked: at most the told set's bound for them, less one for
+     the host's own (say_held's, one a task), the blocking ones first;
+     only keys a told mark can hold (bounded text: Hosted.Told.problem).
+     The keys can name hosts the agent tried: a flood of them is neither
+     said nor recorded beyond that, so nothing is said twice. *)
   let tracked =
     let blocking_first = List.stable_sort (fun a b -> compare (not (serious a.pkind)) (not (serious b.pkind))) r.problems in
-    let rec fit used = function
-      | p :: rest when used + String.length p.pkey + 1 <= Sizes.get t.sizes Field_value -> p :: fit (used + String.length p.pkey + 1) rest
-      | _ -> []
-    in
-    let chosen = fit 0 blocking_first in
+    let blocking_first = List.filter (fun p -> Result.is_ok (Hosted.Told.problem_of_string p.pkey)) blocking_first in
+    let chosen = List.filteri (fun i _ -> i < Hosted.Told.problems_max - 1) blocking_first in
     (* In the control plane's order. *)
     List.filter (fun p -> List.memq p chosen) r.problems
   in
   if List.length tracked < List.length r.problems then
     t.log
-      (Printf.sprintf "%s: %d sandbox problems not tracked (the field is full)" (Id.to_string v.task.id)
+      (Printf.sprintf "%s: %d sandbox problems not tracked (over the told bound, or a key a mark cannot hold)" (Id.to_string v.task.id)
          (List.length r.problems - List.length tracked));
+  (* Each said, then its told mark: a stop between says it twice, never
+     not at all. *)
   let current = List.map (fun p -> p.pkey) tracked in
   let appeared = List.filter (fun p -> not (List.mem p.pkey reported)) tracked in
   let gone = List.filter (fun k -> not (List.mem k current)) reported in
   List.iter
     (fun p ->
       let message = if p.message = "" then p.pkey else p.message in
-      match Problem_kind.handling p.pkind with
+      (match Problem_kind.handling p.pkind with
       | Needs_person ->
           post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
           post t Entry.Project Entry.Message
@@ -242,11 +291,12 @@ let report_problems t ?refused (v : Task_view.t) (r : record) =
               post t (Entry.Task v.task.id) Entry.Note
                 (Printf.sprintf "**Sandbox problem** (`%s`): %s. Only a recreate fixes it, and no sandbox is created now (%s)." p.pkey message why)
           | Some _ | None -> ())
-      | Note_only -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey))
+      | Note_only -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey));
+      tell_problem t v true p.pkey)
     appeared;
   List.iter
     (fun k ->
-      match Problem_kind.handling (Problem_kind.of_key k) with
+      (match Problem_kind.handling (Problem_kind.of_key k) with
       | Needs_person ->
           post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem cleared** (`%s`)." k);
           post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
@@ -257,7 +307,8 @@ let report_problems t ?refused (v : Task_view.t) (r : record) =
       | Note_only -> (
           match Problem_kind.of_key k with
           | Egress_refused | Egress_refused_more -> ()
-          | _ -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** cleared (`%s`)." k)))
+          | _ -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** cleared (`%s`)." k)));
+      tell_problem t v false k)
     gone;
   current
 
@@ -292,8 +343,9 @@ let refusal e =
 
 (* A task that should have a sandbox but will not get one: said once. *)
 let refuse t (v : Task_view.t) why =
-  if Host_fields.Sandbox_state.get v <> Some Refused then begin
+  if not (said_state v Refused) then begin
     note t v.task.id ("**Sandbox refused:** " ^ why ^ ".");
+    mark_state t v Refused;
     set_field t v (Some Refused)
   end
 
@@ -333,8 +385,10 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
       (* Said on the task, once (not at each retry): e.g. an agent kind or
          image the control plane does not know. *)
-      if Host_fields.Sandbox_state.get v <> Some Failed then
+      if not (said_state v Failed) then begin
         note t v.task.id ("**Sandbox creation failed:** " ^ e ^ ". The host retries; check the agent's profile.");
+        mark_state t v Failed
+      end;
       set_field t v (Some Failed)
   | Ok (Unreadable why) ->
       (* There, but its record unreadable (the listing skipped it, so the
@@ -342,10 +396,12 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
          but wait for control to say it in a form this host reads; said
          once (coalesce-4c). *)
       t.log (Format.asprintf "%a: its sandbox exists, its record unreadable: %s" Id.pp v.task.id why);
-      if not (Host_fields.Sandbox_state.is v (Some Unreadable)) then
+      if not (said_state v Unreadable) then begin
         note t v.task.id
           ("**Sandbox unreadable:** the control plane has this task's sandbox, but its record cannot be read (" ^ why
          ^ "). The host leaves it as it is and keeps looking; the control plane's version may be newer than this host's.");
+        mark_state t v Unreadable
+      end;
       set_field t v (Some Unreadable)
   | Ok (Conflict e) ->
       (* A sandbox of this key with another spec: ours from an earlier
@@ -353,7 +409,7 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
       (* Held by another principal's task pinned to it (twfe5hap, row 6):
          said once, naming who, so that nobody looks in the wrong place. *)
-      if holders <> [] && not (Host_fields.Sandbox_state.is v (Some Conflict)) then
+      if holders <> [] && not (said_state v Conflict) then begin
         note t v.task.id
           (Printf.sprintf
              "**Sandbox held:** this task's sandbox is held by %s, worked there before %s moved, until %s done and exported (or cancelled, or given to another). This host makes its sandbox at its next pass after that."
@@ -361,6 +417,8 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
                 (List.map (fun (h : Task_view.t) -> Printf.sprintf "%s's task %s" (Handle.to_string h.task.owner) (Id.to_string h.task.id)) holders))
              (if List.length holders = 1 then "it" else "they")
              (if List.length holders = 1 then "it is" else "they are"));
+        mark_state t v Conflict
+      end;
       set_field t v (Some Conflict)
   | Ok (Egress_refused why) ->
       t.log (Format.asprintf "%a: no allow-list for its sandbox: %s" Id.pp v.task.id why);
@@ -490,10 +548,11 @@ let make t idx (slot : Sandbox_rules.slot) =
 
 (* The other side of row 6: a workstream of ours whose root has become
    another principal's, held for our tasks pinned to it. Kept as a problem
-   of the host's own on each such task ([host.sandbox.problems], key
-   [root-reassigned:<root>]): raised while it lasts, cleared when it ends
-   (the task done, or the root back), each said once, across restarts, on
-   the task and to its sponsor on the project log. *)
+   of the host's own on each such task (the told mark [Sandbox_problem
+   root-reassigned:<root>], B4c-2; shown in [host.sandbox.problems]):
+   raised while it lasts, cleared when it ends (the task done, or the root
+   back), each said once, across restarts, on the task and to its sponsor
+   on the project log. *)
 let say_held t idx =
   let views = Workstreams.views idx in
   let held =
@@ -508,8 +567,7 @@ let say_held t idx =
     (fun id (v : Task_view.t) acc ->
       if not (Handle.equal v.task.owner t.me) then acc
       else begin
-        let reported = Host_fields.Sandbox_problems.get v in
-        let ours = List.filter is_held_key reported in
+        let ours = List.filter is_held_key (told_problems v) in
         let now = match List.assoc_opt id held with Some (root, _) -> [ held_prefix ^ Id.to_string root ] | None -> [] in
         if ours <> now then begin
           List.iter
@@ -522,7 +580,8 @@ let say_held t idx =
                     (Id.to_string root) (Handle.to_string owner)
                 in
                 post t (Entry.Task id) Entry.Note text;
-                post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text)
+                post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text);
+                tell_problem t v true k
               end)
             now;
           List.iter
@@ -530,7 +589,8 @@ let say_held t idx =
               if not (List.mem k now) then begin
                 let text = Printf.sprintf "**Sandbox no longer held** (`%s`): its root's new owner may have its sandbox." k in
                 post t (Entry.Task id) Entry.Note text;
-                post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text)
+                post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text);
+                tell_problem t v false k
               end)
             ours
         end;

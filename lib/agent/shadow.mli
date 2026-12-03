@@ -158,10 +158,12 @@ val no_rows : rows
     export; the host gives {!Exporter.export_tasks}); the mark stays dirty,
     so the next comparison decides again until the head pushed is
     recorded. [after_status]: a test's hook, called with a slot's root once
-    its status is read, before its writes. Never raises; what fails is
-    logged. *)
+    its status is read, before its writes. [refuse]: a test's, a write of
+    those updates on that task taken as refused (not sent), as a 429 or a
+    5xx would be. Never raises; what fails is logged. *)
 val pass :
   ?after_status:(Id.t -> unit) ->
+  ?refuse:(Id.t -> Hosted.update list -> bool) ->
   ?changed:(unit -> unit) ->
   ?export:(root:Id.t -> (Coalesce_api.V1.Task_view.t * Hosted.head * int) list -> unit) ->
   ?rows:rows ->

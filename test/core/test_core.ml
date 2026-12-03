@@ -1121,6 +1121,30 @@ let test_hosted () =
       Hosted.empty (List.init 50 Fun.id)
   in
   Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 11);
+  (* A sandbox problem's key (B4c-2; coalesce-e8's conditions 1 and 2 on
+     f3051c6d): its text, colons and all, round-trips; a blank, an
+     overlong one, a newline or a control character refused; at most
+     sixteen on a task, the seventeenth refused, one already there taken
+     again. *)
+  let pk s = Hosted.Told.Sandbox_problem (Result.get_ok (Hosted.Told.problem_of_string s)) in
+  List.iter
+    (fun s ->
+      match Hosted.Told.key_of_string (Hosted.Told.key_to_string (pk s)) with
+      | Ok k -> Alcotest.(check bool) ("problem " ^ s) true (Hosted.Told.compare_key k (pk s) = 0)
+      | Error e -> Alcotest.failf "problem %s: %s" s e)
+    [ "egress-refused:example.com:443"; "root-reassigned:" ^ String.make 8 'a'; "proxy-down" ];
+  List.iter
+    (fun (what, s) -> Alcotest.(check bool) ("problem refused: " ^ what) true (Result.is_error (Hosted.Told.key_of_string ("sandbox_problem:" ^ s))))
+    [ ("blank", " "); ("none", ""); ("overlong", String.make (Hosted.Told.problem_max + 1) 'x'); ("a newline", "egress-refused:a\nb");
+      ("a control character", "egress\x07") ];
+  Alcotest.(check bool) "problem at the bound: taken" true (Result.is_ok (Hosted.Told.problem_of_string (String.make Hosted.Told.problem_max 'x')));
+  let with_problems n = List.fold_left (fun t i -> upd ~round:1 t (Add_told (pk (Printf.sprintf "p%d" i)))) Hosted.empty (List.init n Fun.id) in
+  let full = with_problems Hosted.Told.problems_max in
+  Alcotest.(check bool) "sixteen problems taken" true (List.length (Hosted.Told.elements full.told) = Hosted.Told.problems_max);
+  Alcotest.(check bool) "a seventeenth refused" true
+    (match Hosted.update ~round:1 ~export_work:true full (Add_told (pk "one-more")) with Error (`Refused _) -> true | _ -> false);
+  Alcotest.(check bool) "  one already there: taken again" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true full (Add_told (pk "p3"))));
+  Alcotest.(check bool) "  other marks still taken" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true full (Add_told Held_across)));
   (* A pull request's moved and conflict: once per round pushed at a head
      (B4b; coalesce-e8's point 1 on c5efb575). A resubmission recording
      another round at the same head takes them back; merged and closed

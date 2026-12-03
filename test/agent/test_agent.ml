@@ -3341,19 +3341,26 @@ let test_sandboxes () =
   (* Both writers of the field on one task (coalesce-4c): a held key the
      host keeps (here left over: a is its own root, so it is cleared, once)
      and a record's problem; over two passes, nothing said twice. *)
+  (* Left over as told (B4c-2: the told marks, not the field, are what was
+     said). *)
   ignore
-    (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a (Coalesce_agent.Host_fields.Sandbox_problems.patch [ "root-reassigned:zzzzzzz8" ])));
+    (ok
+       (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" a
+          [ Hosted.Add_told (Sandbox_problem (Result.get_ok (Hosted.Told.problem_of_string "root-reassigned:zzzzzzz8"))) ]));
   set_problems [ ("proxy-down", "proxy-down") ];
   pass ();
   pass ();
   Alcotest.(check int) "the record's problem, once" 2 (List.length (entries_with admin a ~sub:"**Sandbox problem** (`proxy-down`)"));
   Alcotest.(check int) "the held key's end, once" 1 (List.length (entries_with admin a ~sub:"**Sandbox no longer held**"));
   Alcotest.(check (option string)) "the field: the record's alone" (Some "proxy-down") (problems_field ());
+  let told_problems () = List.filter_map (function Hosted.Told.Sandbox_problem p -> Some (p :> string) | _ -> None) (Hosted.Told.elements (task admin a).task.hosted.told) in
+  Alcotest.(check (list string)) "  told: the record's alone" [ "proxy-down" ] (told_problems ());
   set_problems [];
   pass ();
   Alcotest.(check (option string)) "none left" None (problems_field ());
-  (* An agent trying many hosts (hyvyfy85): the field holds what fits in a
-     value (4 KiB), the blocking problem first; nothing said twice. *)
+  (* An agent trying many hosts (hyvyfy85): at most fifteen of the
+     record's told (the told set's bound, B4c-2), the blocking problem
+     first; nothing said twice; the field shows them and fits. *)
   let flood = List.init 100 (fun i -> (Printf.sprintf "egress-refused:host-%03d.%s.example:443" i (String.make 40 'x'), "egress-refused")) in
   set_problems (flood @ [ ("proxy-down", "proxy-down") ]);
   pass ();
@@ -3365,6 +3372,8 @@ let test_sandboxes () =
   Alcotest.(check bool) "the field fits" true (String.length f <= Coalesce_core.Sizes.(get default Field_value));
   Alcotest.(check bool) "the blocking one tracked" true (contains f "proxy-down");
   Alcotest.(check bool) "some, not all" true (first > 0 && first < 100);
+  Alcotest.(check bool) "  at most fifteen told, the blocking one among them" true
+    (List.length (told_problems ()) <= Hosted.Told.problems_max - 1 && List.mem "proxy-down" (told_problems ()));
   Alcotest.(check int) "nothing said twice" first (notes ());
   set_problems [];
   pass ();
@@ -6042,10 +6051,15 @@ let test_unreadable_record () =
   Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox unreadable:**"));
   Alcotest.(check int) "not a failed creation" 0 (List.length (entries_with admin a ~sub:"Sandbox creation failed"));
   Alcotest.(check (option string)) "the field" (Some "unreadable") (Option.map Coalesce_agent.Host_fields.Sandbox_state.to_string (Coalesce_agent.Host_fields.Sandbox_state.get (task admin a)));
+  (* What was said: the told mark sandbox:unreadable (B4c-2), taken back
+     when the state leaves it. *)
+  let unreadable_told () = Hosted.Told.mem (Sandbox (Result.get_ok (Hosted.kind_of_string "unreadable"))) (task admin a).task.hosted.told in
+  Alcotest.(check bool) "  told" true (unreadable_told ());
   (* Readable again: the field follows the record, in one pass. *)
   fake.sandboxes <- List.map (fun (k, (s, f)) -> (k, (s, List.map (function "id", `Int _ -> ("id", `String ("abscind-demo-" ^ Id.to_string a)) | x -> x) f))) fake.sandboxes;
   pass ();
   Alcotest.(check (option string)) "running again" (Some "running") (Option.map Coalesce_agent.Host_fields.Sandbox_state.to_string (Coalesce_agent.Host_fields.Sandbox_state.get (task admin a)));
+  Alcotest.(check bool) "  taken back" false (unreadable_told ());
   Alcotest.(check (list string)) "still one sandbox" [ ka ] (keys fake)
 
 (* How an agent ended, as a shell reports it (khq0yr4b: abscind names its
@@ -7566,8 +7580,21 @@ let test_export_fence () =
   in
   turn_k ();
   sh (Printf.sprintf "cd %s && git reset -q --hard %s" (q dir_k) k0);
+  (* The take-back's write refused once (a 429, a 5xx): the slot left
+     dirty, not marked compared, so the next pass takes it back
+     (coalesce-e8 on 9b91fbd). *)
+  let refused = ref false in
+  let refuse _ us =
+    (not !refused) && List.exists (function Hosted.Remove_told (Rewritten_under _) -> true | _ -> false) us && (refused := true; true)
+  in
+  let compared () = match (view k).task.hosted.slot with Some sl -> sl.compared = Some sl.turn | None -> false in
+  Sh.pass ~refuse shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
+    ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) ~export:(fun ~root items -> E.export_tasks ex ~root items);
+  Alcotest.(check bool) "  the take-back refused: still marked" true (!refused && marked ());
+  Alcotest.(check bool) "  the slot left dirty (not compared)" false (compared ());
   pass ();
   Alcotest.(check bool) "  back at k0: taken back" false (marked ());
+  Alcotest.(check bool) "  then compared" true (compared ());
   Alcotest.(check bool) "  still waiting at k0" true (waiting_at k k0);
   turn_k ();
   sh (Printf.sprintf "cd %s && echo again > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -a --amend -m again" (q dir_k));

@@ -16,10 +16,6 @@ let may_start t o = Visits.may_start t.visits o
 let started t o = Visits.started t.visits o
 let given_up t o = Visits.given_up t.visits o
 
-(* The host says a visit ended without what it owed: an answer turned back
-   to its asker by a message (one of those asked replying passes the turn:
-   the asker is told, and it no longer waits on this agent); a review, a
-   note. Whether the post succeeded: only then is it given up for good. *)
 (* A review's give-up, said once a round on the task (its told mark
    [Visit_given_up round], a visitor's key: 80f2dfbq, B4c-1), so that a
    restarted host does not say it again; the posts' count (Visits.said)
@@ -44,6 +40,10 @@ let mark_given_up t (o : Visits.owed) =
         (verdict_round round)
   | Reply _ -> ()
 
+(* The host says a visit ended without what it owed: an answer turned back
+   to its asker by a message (one of those asked replying passes the turn:
+   the asker is told, and it no longer waits on this agent); a review, a
+   note. Whether the post succeeded: only then is it given up for good. *)
 let say_given_up ?(local = false) t (o : Visits.owed) =
   let me = Handle.to_string t.base.me in
   if given_up_told t o then begin

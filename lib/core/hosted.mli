@@ -105,6 +105,19 @@ module Told : sig
 
   val pr_kind_to_string : pr_kind -> string
 
+  (** A sandbox problem's key (its record's, or the host's own, e.g.
+      [egress-refused:example.com:443]): text partly the sandbox's, so
+      bounded: non-blank, at most {!problem_max} bytes of UTF-8, no
+      control character (newlines included). *)
+  type problem = private string
+
+  val problem_of_string : string -> (problem, string) result
+  val problem_max : int
+
+  (** At most this many [Sandbox_problem] marks on a task: an [Add_told]
+      past it is refused (80f2dfbq, B4c-2). *)
+  val problems_max : int
+
   type key =
     | Pushed of head
     | Push_waiting of head
@@ -137,6 +150,11 @@ module Told : sig
             elsewhere with commits here (P3, model 1.4's fail-safe), said
             once wherever it is held, taken back once it is held nowhere;
             "held_across" (80f2dfbq, the follow-up to e7fddec) *)
+    | Sandbox_problem of problem
+        (** a sandbox problem said on the task as it appeared, taken back
+            (Remove_told) as it cleared; "sandbox_problem:<key>", the key
+            after the first colon (80f2dfbq, B4c-2). At most
+            {!problems_max} on a task. *)
 
   val compare_key : key -> key -> int
 

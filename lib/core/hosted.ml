@@ -84,6 +84,22 @@ module Told = struct
     | "conflict" -> Ok Conflict
     | s -> Error (Printf.sprintf "%S is not a pull request's outcome (merged, closed, moved, conflict)" s)
 
+  (* A sandbox problem's key, as its record (or the host) names it: text
+     partly the sandbox's (an egress host is whatever the agent asked for),
+     so bounded by the type (coalesce-e8's condition 1 on f3051c6d). *)
+  type problem = string
+
+  let problem_max = 256
+
+  let problem_of_string s =
+    if Text.is_blank s then Error "a sandbox problem's key: blank"
+    else if String.length s > problem_max then Error (Printf.sprintf "a sandbox problem's key: over %d bytes" problem_max)
+    else if not (Text.is_valid_utf8 s) then Error "a sandbox problem's key: not UTF-8"
+    else if String.exists (fun c -> Char.code c < 0x20 || Char.code c = 0x7f) s then Error "a sandbox problem's key: a control character"
+    else Ok s
+
+  let problems_max = 16
+
   type key =
     | Pushed of head
     | Push_waiting of head
@@ -100,6 +116,7 @@ module Told = struct
     | Pr_outcome of head * pr_kind
     | Rewritten_under of head
     | Held_across
+    | Sandbox_problem of problem
 
   let compare_key = Stdlib.compare
 
@@ -121,6 +138,7 @@ module Told = struct
     | Pr_outcome (h, k) -> "pr_outcome:" ^ h ^ ":" ^ pr_kind_to_string k
     | Rewritten_under h -> "rewritten_under:" ^ h
     | Held_across -> "held_across"
+    | Sandbox_problem p -> "sandbox_problem:" ^ p
 
   let key_of_string s =
     let name, arg =
@@ -149,6 +167,7 @@ module Told = struct
       | "work_lost" -> head (fun h -> Work_lost h)
       | "rewritten_under" -> head (fun h -> Rewritten_under h)
       | "held_across" -> ( match arg with None -> Ok Held_across | Some _ -> Error "held_across: no argument")
+      | "sandbox_problem" -> let* a = need () in Result.map (fun p -> Sandbox_problem p) (problem_of_string a)
       | "pr_outcome" -> (
           let* a = need () in
           match String.index_opt a ':' with
@@ -490,7 +509,7 @@ let prune ~round ~prev next told =
     | Push_awaited r | Visit_given_up r -> r >= round
     (* Bounded where they are added ([add_told]: one each), or by their
        kinds. *)
-    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ | Held_across -> true
+    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ | Held_across | Sandbox_problem _ -> true
   in
   Told.S.filter keep told
 
@@ -590,6 +609,13 @@ let update ~round ~export_work t u =
       match t.slot with
       | Some s when s.phase <> Open && s.turn = turn -> Ok { t with slot = Some { s with phase = Open } }
       | _ -> stale "the slot is not being collected or reset at turn %d" turn)
+  (* At most [Told.problems_max] sandbox problems on a task (coalesce-e8's
+     condition 2 on f3051c6d): the told set's bound for the one key a
+     sandbox's own text can multiply. *)
+  | Add_told (Told.Sandbox_problem _ as k)
+    when (not (Told.S.mem k t.told))
+         && List.length (List.filter (function Told.Sandbox_problem _ -> true | _ -> false) (Told.S.elements t.told)) >= Told.problems_max ->
+      refused "at most %d sandbox problems are told on a task" Told.problems_max
   | Add_told k -> Ok { t with told = add_told k t.told }
   | Remove_told k -> Ok { t with told = Told.S.remove k t.told }
   | Set_session session -> Ok { t with session }

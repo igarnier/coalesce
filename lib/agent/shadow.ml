@@ -348,7 +348,7 @@ let markless ?pr ~client ~control ~project ~me ~code ~fetch () =
   let* w = read_world ?pr ~client ~control ~project ~me ~code ~fetch () in
   Ok w.markless
 
-let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_ _ -> ()) ?(rows = no_rows) ?(pr = no_pr) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = ignore) ?(export = fun ~root:_ _ -> ()) ?(rows = no_rows) ?(pr = no_pr) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
@@ -400,6 +400,11 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
       | _ -> ())
     (N.pins ~me views);
   let write id updates =
+    if refuse id updates then begin
+      once t (Printf.sprintf "%s: %s refused by the test" (Id.to_string id) (String.concat "," (List.map Hosted.update_name updates)));
+      false
+    end
+    else
     match C.As_host.update_hosted (C.As_host.of_client client) project id updates with
     | Ok _ -> true
     | Error e ->
@@ -603,6 +608,12 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
             (* Take-backs (B4a, 1bfb8cfc): a member no longer unsettled
                here, or no longer guarded by a markless slot, has its mark
                taken back, so that it is said again if it returns. *)
+            (* A take-back that fails (a 429, a 5xx) keeps the slot dirty,
+               as a failed update does: the next pass compares again and
+               takes it back, instead of a clean slot keeping a stale mark
+               until its next turn (coalesce-e8 on 9b91fbd). *)
+            let taken_back = ref true in
+            let write id u = let ok = write id u in if not ok then taken_back := false; ok in
             if fresh then
               Id.Map.iter
                 (fun id (v : Task_view.t) ->
@@ -627,7 +638,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                       | _ -> ())
                     (Hosted.Told.elements v.task.hosted.told))
                 so.members;
-            let clean = match c.mark with `Compared n when all && fresh -> write r [ Hosted.Compared { turn = n } ] | _ -> false in
+            let clean = match c.mark with `Compared n when all && fresh && !taken_back -> write r [ Hosted.Compared { turn = n } ] | _ -> false in
             (* Releasable (7a, H1): clean now, or nothing of this host's to
                write, export or mark, only another owner's unsettled member
                left. Every export the comparison decides is due: the typed
@@ -823,8 +834,8 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
   if released_after <> released_before || t.sweep <> sweep_before then changed ();
   Ok ()
 
-let pass ?after_status ?changed ?export ?rows ?pr t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
-  match pass_exn ?after_status ?changed ?export ?rows ?pr t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
+let pass ?after_status ?refuse ?changed ?export ?rows ?pr t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  match pass_exn ?after_status ?refuse ?changed ?export ?rows ?pr t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception (Control_plane.No_busy_route _ as e) -> raise e
