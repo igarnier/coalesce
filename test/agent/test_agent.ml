@@ -171,7 +171,14 @@ module Watchdog = struct
   let disarm id = protect (fun () -> armed := List.remove_assoc id !armed)
 end
 
-let with_server f =
+(* An agent's write limits on the test server (drpj9vnv): far above what
+   any test writes, so that no test waits on them or retries a 429 (they
+   hid real handling and cost minutes: coalesce-e8 on 1eb60fe); the server's
+   own tests check the limits, and test_follow_limited runs at a tiny one
+   on a clock of its own. *)
+let test_limits = { Write_limits.default with writes_per_minute = 100_000; tasks_per_hour = 100_000 }
+
+let with_server ?(write_limits = Write_limits.create test_limits) f =
   let env = env () in
   let tmp = Filename.temp_dir "coalesce-agent" "" in
   let data = Filename.concat tmp "data" in
@@ -180,7 +187,7 @@ let with_server f =
   Eio.Switch.run @@ fun sw ->
   let dd = Datadir.v data in
   Datadir.lock dd;
-  let app = Http_server.make_app ~sizes:Coalesce_core.Sizes.default env dd ~hook_exe:(coalesce_exe ()) in
+  let app = Http_server.make_app ~write_limits ~sizes:Coalesce_core.Sizes.default env dd ~hook_exe:(coalesce_exe ()) in
   let socket = Http_server.listen env ~sw ~host:"127.0.0.1" ~port:0 in
   let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
   let server = Printf.sprintf "http://127.0.0.1:%d" port in
@@ -3397,9 +3404,6 @@ let test_sandboxes () =
     (List.for_all (fun (k, _) -> List.length (entries_with admin a ~sub:("(`" ^ k ^ "`)")) = 1) others);
   set_problems [];
   pass ();
-  (* bob's writes in this test come close to an agent's 120 a minute (a
-     bucket refilled at 2 a second): headroom for the recreate's note. *)
-  Eio.Time.sleep (clock ()) 10.;
   (* It exits: recreated, and said so on the task. *)
   fake.sandboxes <-
     List.map
@@ -5484,6 +5488,77 @@ let test_follow_marks () =
   Alcotest.(check string) "  given back" "todo" (status admin gb);
   Alcotest.(check bool) "  marked" true (marked gb hg Closed)
 
+(* At an agent's write limit, for real (drpj9vnv; coalesce-e8 on 1eb60fe:
+   the other tests run far below it): two writes a minute, on a clock of
+   the test's own. The follower posts a merge by hand, its mark refused
+   (429): not marked; the next follow, the bucket refilled, posts again
+   and marks: said twice, never not at all. *)
+let test_follow_limited () =
+  let now = ref 0. in
+  let tick () = now := !now +. 1000. in
+  let limits = Write_limits.create ~now:(fun () -> !now) { Write_limits.default with writes_per_minute = 2 } in
+  with_server ~write_limits:limits @@ fun ~tmp ~admin ~bob:bob_c ->
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = "https://github.com/o/shed"; branch = "main" })));
+  ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
+  let env = env () in
+  Eio.Switch.run @@ fun gsw ->
+  Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
+  let forge = Coalesce_forge.Github.make ~api ~insecure_http_for_tests:true ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed" in
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let code =
+    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:"https://github.com/o/shed" ~branch:"main" () with
+    | Ok c -> c
+    | Error e -> Alcotest.failf "mirror: %s" e
+  in
+  let ws : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge = Some (fun ~url:_ -> Ok forge);
+      code = (fun () -> Some code);
+      views = (fun () -> List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)));
+      feedback = (fun _ _ -> ());
+      log = ignore;
+    }
+  in
+  let follow () = Coalesce_agent.Forge_follow.follow_reviews (Coalesce_agent.Forge_follow.create ws) in
+  let host = C.As_host.of_client bob_c in
+  (* bob's writes, each with the bucket refilled. *)
+  let a = create admin "Paint the door" ~owner:bob in
+  let ch = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string a) ~base:"main" ~title:"Paint the door" ~body:"") in
+  tick ();
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  tick ();
+  ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = [ ("host.pr", ch.url) ] }));
+  tick ();
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  let head = ch.head ^ "00000000" in
+  let pull = List.find (fun (p : Fake_github.pull) -> p.number = ch.number) github.pulls in
+  pull.head <- head;
+  tick ();
+  push_round ~client:bob_c ~head a;
+  let h = Result.get_ok (Hosted.head_of_string head) in
+  pull.state <- "closed";
+  pull.merged <- true;
+  (* One write left in the bucket: the post takes it, the mark is refused. *)
+  tick ();
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Note "One write of the two."));
+  follow ();
+  let said () = List.length (entries_with admin a ~sub:"**Merged by hand**") in
+  let marked () = Hosted.Told.mem (Pr_outcome (h, Merged)) (task admin a).task.hosted.told in
+  Alcotest.(check int) "said" 1 (said ());
+  Alcotest.(check bool) "  its mark refused (429): not marked" false (marked ());
+  (* Refilled: said again, and marked; then nothing more. *)
+  tick ();
+  follow ();
+  Alcotest.(check int) "  the next follow: said again" 2 (said ());
+  Alcotest.(check bool) "  marked" true (marked ());
+  tick ();
+  follow ();
+  Alcotest.(check int) "  then not again" 2 (said ())
+
 (* merged_of, what SH-4 and L1 read as a merge (80f2dfbq, B3): the head
    the observed pull request was merged at, for a task at the forge or
    waiting; the fields host.pr_outcome and host.export no longer read. *)
@@ -7531,10 +7606,6 @@ let test_export_fence () =
     Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
       ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) ~export:(fun ~root items -> E.export_tasks ex ~root items)
   in
-  (* bob's writes in this long test (since B5a the pass writes the pins
-     from the volumes too) come close to an agent's 120 a minute: headroom
-     before this case (the bucket refills at 2 a second). *)
-  Eio.Time.sleep (clock ()) 10.;
   let k, dir_k, _ = done_ "waiting, then rewritten" in
   let k0 = tip dir_k k in
   Sys.rename origin away;
@@ -7559,19 +7630,9 @@ let test_export_fence () =
   let marked () = Hosted.Told.mem (Rewritten_under (Result.get_ok (Hosted.head_of_string k0))) (view k).task.hosted.told in
   Alcotest.(check int) "  the rewrite said once" 1 (rewritten ());
   Alcotest.(check bool) "  marked" true (marked ());
-  (* bob's writes in this long test come close to an agent's 120 a minute
-     (a bucket refilled at 2 a second): 10 s of headroom for the passes
-     below, and the test's own Turn waits out a rate limit (429) rather
-     than fail. *)
-  Eio.Time.sleep (clock ()) 10.;
   let turn_k () =
     let n = match (view k).task.hosted.slot with Some s -> s.turn | None -> Alcotest.fail "no mark" in
-    let rec go tries =
-      match C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" k [ Hosted.Turn { expected = Some n } ] with
-      | Error (C.Api { status = 429; _ }) when tries > 0 -> Eio.Time.sleep (clock ()) 1.; go (tries - 1)
-      | r -> ignore (ok r)
-    in
-    go 70
+    ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" k [ Hosted.Turn { expected = Some n } ]))
   in
   turn_k ();
   sh (Printf.sprintf "cd %s && git reset -q --hard %s" (q dir_k) k0);
@@ -7688,20 +7749,7 @@ let test_task_rows () =
   let waiting_at t h = match work t with Waiting { head = x; _ } -> Hosted.head_to_string x = h | _ -> false in
   let at_forge_at t h = match work t with At_forge { head = x; _ } -> Hosted.head_to_string x = h | _ -> false in
   let host = C.As_host.of_client bob_c in
-  (* bob's writes in this long test (the pass's pins from the volumes on
-     top, since B5a) come close to an agent's 120 a minute: the test's own
-     Turn waits out a rate limit (429) rather than fail. *)
-  let turn t =
-    match slot t with
-    | Some s ->
-        let rec go tries =
-          match C.As_host.update_hosted host "demo" t [ Hosted.Turn { expected = Some s.turn } ] with
-          | Error (C.Api { status = 429; _ }) when tries > 0 -> Eio.Time.sleep (clock ()) 1.; go (tries - 1)
-          | r -> ignore (ok r)
-        in
-        go 70
-    | None -> ()
-  in
+  let turn t = match slot t with Some s -> ignore (ok (C.As_host.update_hosted host "demo" t [ Hosted.Turn { expected = Some s.turn } ])) | None -> () in
   let done_ title =
     let t = create admin title ~owner:bob in
     ignore (ok (C.claim bob_c "demo" t ~steal:false));
@@ -7860,9 +7908,6 @@ let test_task_rows () =
   sh (Printf.sprintf "git -C %s branch -q -D coalesce/%s" (q dir_r2) (Id.to_string m));
   for _ = 1 to 3 do pass () done;
   Alcotest.(check bool) "held nowhere: held_across taken back" false (Hosted.Told.mem Held_across (view m).task.hosted.told);
-  (* Headroom: bob's writes in this long test come close to an agent's 120
-     a minute (since B5a the pass writes the pins from the volumes too). *)
-  Eio.Time.sleep (clock ()) 10.;
   (* 11. Another owner's member unsettled in its rule slot (carol's task
      pinned to r2, its work in r2's volume): said once over two passes;
      settled, taken back; a new commit (a new tip): said again. *)
@@ -11120,7 +11165,7 @@ let () =
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
-          Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch; Alcotest.test_case "the follower's outcomes as told marks (B4b)" `Quick test_follow_marks;
+          Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch; Alcotest.test_case "the follower's outcomes as told marks (B4b)" `Quick test_follow_marks; Alcotest.test_case "the follower at an agent's write limit" `Quick test_follow_limited;
           Alcotest.test_case "a host's lease renewal refused: it stops (7b)" `Quick test_host_lease_refused;
           Alcotest.test_case "the shadow: Turn before a prompt, held while collecting" `Quick test_shadow_turn;
           Alcotest.test_case "the shadow: a moved root's Turn" `Quick test_shadow_moved_root;
