@@ -466,6 +466,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               match !shadow_collect with Some f -> f ~root ~destroy | None -> `Kept "the shadow is not started yet");
           (* Before the shadow's first comparison: kept, nothing swept. *)
           keep = (fun ~root ~turn -> match !shadow_t with Some sh -> Shadow.keep sh ~root ~turn | None -> true);
+          candidate = (fun ~root -> match !shadow_t with Some sh -> Shadow.candidate sh root | None -> false);
           sweep = (fun () -> Option.bind !shadow_t Shadow.sweep);
         }
       in

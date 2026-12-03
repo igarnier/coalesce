@@ -78,6 +78,12 @@ val member_forge :
     another owner's unsettled member left. Before any comparison: kept. *)
 val keep : t -> root:Id.t -> turn:int option -> bool
 
+(** Whether the last pass found [root]'s slot collectable: the collector
+    tries only those (and a collecting mark, to finish it), so that a
+    volume the typed rules keep costs no read (coalesce-e8 on 958333b).
+    {!collect} checks again on its own fresh read before [Collecting]. *)
+val candidate : t -> Id.t -> bool
+
 (** SH-2, the sweep: the root whose sandbox should be made, on its kept
     volume, to be read; one at a time. *)
 val sweep : t -> Id.t option

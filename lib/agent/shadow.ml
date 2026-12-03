@@ -28,6 +28,9 @@ type t = {
   mutable sweep_tries : int;  (** passes the sweep has wanted it, not read *)
   skipped : (Id.t, int) Hashtbl.t;  (** swept without a read, given up for now: the pass it was *)
   mutable passes : int;
+  collectable : (Id.t, unit) Hashtbl.t;
+      (** the roots the last pass found collectable: the collector's
+          candidates (Shadow.collect re-checks on its own fresh read) *)
   wake : unit Eio.Stream.t;  (** a pass asked for (a turn's end, an export's outcome) *)
 }
 
@@ -47,13 +50,16 @@ let create ~file ~state_read ~log =
   in
   (* The running sandboxes are only known at the first pass: [state_read]
      false marks them there. *)
-  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; last = Hashtbl.create 8; unreadable = Hashtbl.create 4; sweep = None; sweep_tries = 0; skipped = Hashtbl.create 4; passes = 0; wake = Eio.Stream.create 1 }
+  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; last = Hashtbl.create 8; unreadable = Hashtbl.create 4; sweep = None; sweep_tries = 0; skipped = Hashtbl.create 4; passes = 0; collectable = Hashtbl.create 8; wake = Eio.Stream.create 1 }
 
 (* SH-1's hold (7a): kept unless the last comparison found it releasable
    at the mark's turn now; a turn since makes it not releasable at once. *)
 let keep t ~root ~turn =
   (* No mark: read as turn 0, the turn a verdict on it is kept at. *)
   match Hashtbl.find_opt t.last root with Some { at; releasable = true; _ } -> at <> Option.value turn ~default:0 | _ -> true
+
+(* The collector's candidates: the roots the last pass found collectable. *)
+let candidate t root = Hashtbl.mem t.collectable root
 let sweep t = t.sweep
 let poke t = ignore (Eio.Stream.take_nonblocking t.wake); Eio.Stream.add t.wake ()
 
@@ -328,6 +334,8 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
         | Ok _ -> Some "gone since the listing"
         | Error e -> Some ("busy: a 404, then the listing: " ^ e))
   in
+  (* The collector's candidates: this pass's verdicts only. *)
+  Hashtbl.reset t.collectable;
   List.iter
     (fun r ->
       let key = Option.bind (record_of r) (fun x -> x.key) in
@@ -367,6 +375,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
       match observe ~markless ~status r with
       | None -> ()
       | Some so ->
+          if N.collectable so then Hashtbl.replace t.collectable r ();
           (match status with
           | N.Seen { turn_running = true; _ } -> once t (Printf.sprintf "%s: a turn running: not compared" (Id.to_string r))
           | _ -> ());
@@ -588,7 +597,7 @@ let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root
   | Error e -> kept e
   | Ok w -> (
       match Option.bind (Id.Map.find_opt root w.views) (fun (v : Task_view.t) -> v.task.hosted.slot) with
-      | None -> kept "no mark: the typed rules know nothing of it (both records needed)"
+      | None -> kept "no mark: a volume with no mark is not collected (A11's markless case: its first comparison marks it)"
       | Some sl when Hosted.collecting sl -> finish sl.turn
       | Some sl -> (
           match observed w with

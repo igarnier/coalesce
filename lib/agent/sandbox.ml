@@ -84,6 +84,7 @@ type collect_mode = [ `Off | `Report | `On ]
 type gate = {
   collect : root:Id.t -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
   keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept *)
+  candidate : root:Id.t -> bool;  (** the last pass found it collectable: tried (else not, and no read) *)
   sweep : unit -> Id.t option;  (** SH-2: the slot to make, to be read *)
 }
 
@@ -882,12 +883,12 @@ let collect ~mode t idx ~acted =
                     | _ -> true)
                   ripe
             in
-            (* At most [max_destroyed] collections a pass that go ahead:
-               a destroy (today's rule), or the typed protocol's attempt
-               that destroyed or got under way. One it keeps uses none, so
-               that volumes the typed rules hold for good (a cancelled or
-               open workstream's, SH-4), listed first, never starve a
-               collectable one (coalesce-e8's finding on cd5b804). *)
+            (* At most [max_destroyed] attempts a pass. A work volume is
+               tried only when the shadow's last pass found its slot
+               collectable (or its mark is collecting: a stop's, to finish),
+               so that volumes the typed rules hold for good (a cancelled or
+               open workstream's, SH-4) neither starve a collectable one nor
+               cost a read each pass (coalesce-e8 on cd5b804 and 958333b). *)
             let went = ref 0 in
             List.iter
               (fun ((id, o, reason) as c) ->
@@ -909,16 +910,14 @@ let collect ~mode t idx ~acted =
                   | None, Settled _, _ -> ()
                   | None, _, _ -> bare ()
                   | Some _, Settled _, None -> t.log (Printf.sprintf "%s: of no task: kept" id)
+                  | Some g, Settled _, Some root when not (g.candidate ~root || collecting_mark idx (Owned.record o) <> None) -> ()
                   | Some g, Settled _, Some root -> (
+                      incr went;
                       match g.collect ~root ~destroy:(fun () -> destroy t.control ~log:t.log reason o) with
-                      | `Destroyed ->
-                          incr went;
-                          Hashtbl.remove t.collecting (key c)
+                      | `Destroyed -> Hashtbl.remove t.collecting (key c)
                       (* Said by the gate, once per volume and reason. *)
                       | `Kept _ -> ()
-                      | `Unfinished why ->
-                          incr went;
-                          t.log (Printf.sprintf "%s: the collection unfinished: %s" id why))
+                      | `Unfinished why -> t.log (Printf.sprintf "%s: the collection unfinished: %s" id why))
                   (* No mark to write: a deleted root's went with it (a
                      person's delete, S1's exception, F5); a visit's volume
                      is never a slot (A6). *)

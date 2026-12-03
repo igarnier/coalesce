@@ -2037,13 +2037,21 @@ let test_collect_budget () =
   let shadow = Sh.create ~file:None ~state_read:true ~log in
   let stop = ref 0 and fetch_fails = ref false in
   let fetch () = if !fetch_fails then Error "the forge is away" else Code.fetch code in
-  let gate = { S.collect = (fun ~root ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~destroy);
+  (* Every attempt, by root: each is Shadow.collect's fresh world read. *)
+  let attempts = ref [] in
+  let gate = { S.collect = (fun ~root ~destroy -> attempts := root :: !attempts; Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~destroy);
       (* The collector alone here: no hold, no sweep (7a's are tested apart). *)
       keep = (fun ~root:_ ~turn:_ -> false);
+      candidate = (fun ~root -> Sh.candidate shadow root);
       sweep = (fun () -> None) } in
   let collecting = S.collecting () in
-  let pass () = S.run ~gate ~collect:`On ~collect_hold:0.2 ~collecting ~log ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let shadow_pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  (* As the host: the shadow's pass (its verdicts: the collector's
+     candidates), then the reconciler's. *)
+  let pass () =
+    shadow_pass ();
+    S.run ~gate ~collect:`On ~collect_hold:0.2 ~collecting ~log ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config
+  in
   let host = C.As_host.of_client bob_c in
   let key x = "demo/" ^ Id.to_string x in
   let id_of x = "abscind-" ^ String.map (function '/' -> '-' | c -> c) (key x) in
@@ -2075,11 +2083,12 @@ let test_collect_budget () =
   in
   (* Ripe: the hold started at one pass, served by the next. *)
   let ripen () = pass (); Eio.Time.sleep (clock ()) 0.3 in
-  (* coalesce-e8's finding on cd5b804: the budget of three a pass counts
-     the collections that go ahead, not the attempts. One collectable
-     volume, then four the typed rules keep for good (cancelled
-     workstreams, SH-4), made after it so listed before it; all ripe. The
-     collectable one is collected at the first ripe pass. *)
+  (* coalesce-e8's findings on cd5b804 and 958333b: four volumes the
+     typed rules keep for good (cancelled workstreams, SH-4), listed
+     before one collectable volume, all ripe. The collectable one is
+     collected at the first ripe pass, and the four are never attempted:
+     only what the shadow's last pass found collectable is tried, so they
+     neither starve it nor cost a world read each pass. *)
   let held =
     List.init 4 (fun i ->
         let x = create admin ~owner:bob (Printf.sprintf "cancelled %d" i) in
@@ -2099,6 +2108,10 @@ let test_collect_budget () =
   pass ();
   Alcotest.(check bool) "collected at the first ripe pass" true (destroyed a);
   Alcotest.(check bool) "  the four kept" true (List.for_all (fun x -> kept x && not (destroyed x)) held);
+  pass ();
+  pass ();
+  Alcotest.(check bool) "  the four never attempted: no world read for them" true
+    (List.for_all (fun x -> not (List.mem x !attempts)) held);
   ignore (collecting_mark, clean_at, shadow_pass, stop, fetch_fails)
 
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
@@ -5779,10 +5792,16 @@ let test_shadow_collect () =
   let gate = { S.collect = (fun ~root ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~destroy);
       (* The collector alone here: no hold, no sweep (7a's are tested apart). *)
       keep = (fun ~root:_ ~turn:_ -> false);
+      candidate = (fun ~root -> Sh.candidate shadow root);
       sweep = (fun () -> None) } in
   let collecting = S.collecting () in
-  let pass () = S.run ~gate ~collect:`On ~collect_hold:0.2 ~collecting ~log ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let shadow_pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  (* As the host: the shadow's pass (its verdicts: the collector's
+     candidates), then the reconciler's. *)
+  let pass () =
+    shadow_pass ();
+    S.run ~gate ~collect:`On ~collect_hold:0.2 ~collecting ~log ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config
+  in
   let host = C.As_host.of_client bob_c in
   let key x = "demo/" ^ Id.to_string x in
   let id_of x = "abscind-" ^ String.map (function '/' -> '-' | c -> c) (key x) in
@@ -5901,8 +5920,10 @@ let test_shadow_collect () =
           if key' = key x then (key', match labels with `Assoc l -> `Assoc ((k, `String v) :: List.remove_assoc k l) | j -> j) else (key', labels))
         fake.kept
   in
-  let o1 = exported "another principal's" and o2 = exported "another server's" in
+  (* Each relabelled at once, before its hold could ripen. *)
+  let o1 = exported "another principal's" in
   relabel o1 CP.label_principal "carol";
+  let o2 = exported "another server's" in
   relabel o2 CP.label_server "another";
   ripen ();
   pass ();
