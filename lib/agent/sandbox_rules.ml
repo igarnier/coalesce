@@ -20,7 +20,6 @@ let reviewing ~expects_push ~me (views : Task_view.t Id.Map.t) =
 (* Workstreams: one definition with the web UI's (Coalesce_api.Workstreams). *)
 let open_ = Workstreams.open_
 let root_of = Workstreams.root_of
-let holds = Workstreams.holds
 
 (* The questions it owes on others' tasks (Owed.owes_answer). *)
 let answering ~review_runs ~me (views : Task_view.t Id.Map.t) =

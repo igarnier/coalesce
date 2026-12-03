@@ -2610,7 +2610,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     mirror's own failure), the host keeps since when in memory, and says
     it once a run past the notice's delay (80f2dfbq B6a: the field
     `host.export_pending`, read for no decision since B2b-2a, no longer
-    written). What is retried is the task
+    written). Once a run, not once for good, by decision: the work is not
+    yet in the mirror, so it has no head to key a told mark on, and a host
+    restarted during a long outage on the sandbox's side says it once
+    more (coalesce-e8 on 5a6e6a6). What is retried is the task
     rows' decision, on the typed value (§3.1):
     - waiting in the mirror at its head, the repository answering (W-1):
       pushed again from there alone, no sandbox needed, and recorded as

@@ -35,12 +35,6 @@ val workstreams : Workstreams.t -> (Id.t * Task_view.t list) list
       feedback. *)
 val desired_ws : ?busy:bool -> ?attached:bool -> me:Handle.t -> Task_view.t list -> desired
 
-(** Whether some done task of [me]'s whose root is [root] has no
-    [export] ({!Workstreams.holds}): today's rule, now only the shadow's
-    log of where it and the typed rules disagree on a volume. Since
-    80f2dfbq's B2b-1 neither the reconciler nor the exporter reads it; it
-    goes with the remains (B6). *)
-val holds : Workstreams.t -> Id.t -> bool
 
 (** The reviews [me] does now ({!Owed.reviews}): a verdict owed this round
     on a leaf whose round's work is pushed, or which no host will push. *)

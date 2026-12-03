@@ -59,16 +59,4 @@ let members t r =
   let root, rest = List.partition (fun (v : Task_view.t) -> Id.equal v.task.id r) (List.rev l) in
   root @ rest
 
-let holds t r =
-  Id.Map.exists
-    (fun id (v : Task_view.t) ->
-      own t v
-      && v.effective_status = Eff.Done
-      && not (Task.String_map.mem Task.Host.export v.task.fields)
-      (* Its push waits on the forge, from the host's mirror (t56b6ag3):
-         the sandbox is not needed for it (its volume is kept: made again
-         if the push must start over from it). *)
-      && (match Task.Host.Export_pending.get v.task.fields with Some { stage = Mirror _; _ } -> false | _ -> true)
-      && Id.equal (root_of t id) r)
-    t.views
 

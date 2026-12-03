@@ -705,12 +705,7 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
                     | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox -> ())
                   ns
               end)
-            own_needs;
-          (* The disagreement on the volume (the log only, today decides). *)
-          let today_holds = Sandbox_rules.holds (Workstreams.index ~me views) r in
-          let typed = w.has_volume r && N.collectable so in
-          if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
-          if w.has_volume r && (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
+            own_needs)
     roots;
   (* held_across taken back once no slot observed this pass holds the
      task (B4a, the follow-up to e7fddec): said again if it returns. *)

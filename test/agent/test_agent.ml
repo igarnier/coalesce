@@ -5033,7 +5033,6 @@ let test_shadow_pass () =
      recorded as an occupant on its own mark, unpinned: pinned there);
      and the disagreement. *)
   run t1 ~busy:false;
-  Alcotest.(check bool) "the disagreement logged" true (List.exists (fun l -> contains l "held by the typed rules, not by today's") !lines);
   Alcotest.(check bool) "the pin from the volumes, written" true ((ok (C.task bob_c "demo" r)).task.hosted.pin = Some r);
   (* A start without the state file: r's running sandbox not compared
      until seen stopped (on a fresh task, so that nothing is marked yet). *)
@@ -6620,7 +6619,6 @@ let test_shadow_collect () =
   ripen ();
   pass ();
   Alcotest.(check bool) "dirty: not collected" true (kept g && not (destroyed g) && not (collecting_mark g));
-  Alcotest.(check bool) "  said why" true (List.exists (fun l -> contains l "held by the typed rules") !lines);
   (* A resetting mark (a person's reset, stopped): never given up by the
      collector, though today's verdict keeps the volume (5b). *)
   let h = exported "resetting" in
@@ -6865,11 +6863,6 @@ let test_workstream_pins () =
   ignore (ok (C.complete bob_c "demo" r1 ~force:false ()));
   Alcotest.(check (list string)) "r1, done, listed for its members (in id order)" (List.sort compare [ s t; s c ])
     (List.map (fun (v : V1.Task_view.t) -> s v.task.id) (W.members (idx ()) r1));
-  (* c done, not exported: held by r1, not r2. *)
-  ignore (ok (C.claim bob_c "demo" c ~steal:false));
-  ignore (ok (C.complete bob_c "demo" c ~force:false ()));
-  Alcotest.(check bool) "c's work held by r1" true (W.holds (idx ()) r1);
-  Alcotest.(check bool) "not by r2" false (W.holds (idx ()) r2);
   (* A root never worked itself, its child's work in its sandbox; then the
      root moved and worked for the first time elsewhere, pinned there:
      both pins true, each task's work where it began, never followed. *)
