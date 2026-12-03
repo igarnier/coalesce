@@ -435,7 +435,12 @@ module World (U : Under_test) = struct
               if U.others_absent then Seen (Absent { volume = vol && made w.vol_made_by }) else not_known "another principal's sandbox"
           | Some Absent | None ->
               if vol && made w.vol_made_by then Seen (Absent { volume = true })
-              else if vol then (if U.others_absent then Seen (Absent { volume = false }) else not_known "another principal's volume")
+              (* Another principal's kept volume, no sandbox on it (the
+                 hand-off, between B1 and B2): seen, so that this host may
+                 make its own sandbox there (U-2) and compare it; never
+                 collected by it (the collection goes by the volume's
+                 maker). *)
+              else if vol then (if U.others_absent then Seen (Absent { volume = false }) else Seen (Absent { volume = true }))
               (* Only with a mark: what that rule guards (SH-0b, SH-3, the
                  sweep) all needs one, and with none a slot not known
                  would read as markless for ever (found by these runs). *)
@@ -771,7 +776,10 @@ module World (U : Under_test) = struct
             | _ :: _ as us ->
                 List.iter (fun u -> step (); ignore (write w p r [ u ])) us;
                 true
-            | [] when Id.Map.mem r w.volumes && U.collectable so ->
+            (* Only a volume this host made (abscind labels a volume once:
+               the hand-off's sandbox on another's volume leaves it the
+               maker's to collect). *)
+            | [] when Id.Map.mem r w.volumes && U.collectable so && (match Id.Map.find_opt r w.vol_made_by with Some q -> q = p | None -> true) ->
                 if (not U.collect_guarded) || N.collecting_at so <> None then destroy mark_turn
                 else begin
                   step ();
@@ -1265,10 +1273,12 @@ module World (U : Under_test) = struct
             let recorded = Id.Map.fold (fun rid (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> ignore rid; n + 1 | _ -> n) (State.tasks w.state) 0 in
             (match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2) && said r
           in
-          (* The world's gap (coalesce-61 on 97c4e3b1): its work in a slot
-             another principal's host made (its sandbox or its volume, by
-             label), said there. The model's hand-off (2.3) would let its
-             own host take the slot over; the world does not model it yet. *)
+          (* The world's gap (coalesce-61 on 97c4e3b1), narrowed by the
+             hand-off: its work in a sandbox another principal's host made
+             and still runs (live, suspended or ended), which this task's
+             host cannot read. A kept volume with no sandbox is taken over
+             by the hand-off (this task's host makes its own sandbox on
+             it), so no longer the gap. *)
           let owner_p = Array.find_index (Handle.equal v.task.owner) w.principals in
           let another m r = match Id.Map.find_opt r m with Some q -> Some q <> owner_p | None -> false in
           let no_branch r = match Id.Map.find_opt r w.volumes with Some vol -> not (Id.Map.mem id vol.branches) | None -> true in
@@ -1283,8 +1293,9 @@ module World (U : Under_test) = struct
           let root_p r = Array.find_index (Handle.equal (State.get w.state r).owner) w.principals in
           let has_work r = match Id.Map.find_opt r w.volumes with Some vol -> Id.Map.mem id vol.ghost | None -> false in
           let made_not_by_root r = (match Id.Map.find_opt r w.made_by with Some q -> Some q <> root_p r | None -> false) || match Id.Map.find_opt r w.vol_made_by with Some q -> Some q <> root_p r | None -> false in
+          let running_another m r = (match Id.Map.find_opt r w.sandbox with Some (Live | Suspended | Ended) -> true | _ -> false) && m r in
           let gap r =
-            ((another w.made_by r || another w.vol_made_by r) && Id.equal (root_of w id) r || (made_not_by_root r && has_work r)) && not (held_pin r)
+            (running_another (another w.made_by) r && Id.equal (root_of w id) r || (running_another made_not_by_root r && has_work r)) && not (held_pin r)
           in
           if Id.Map.exists (fun r _ -> gap r && not (said r)) w.volumes then w.handoff_unsaid <- Id.Set.add id w.handoff_unsaid;
           let held_said r = held_pin r || gap r in

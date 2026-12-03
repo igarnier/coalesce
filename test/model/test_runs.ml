@@ -309,16 +309,18 @@ let test_counts () =
   (* R-2 allows a remake only after a change; 0 over the suite's runs when
      it came in: at most one a run, so that churn shows. *)
   if extra "remakes" > n then count_fails "the sweep's remakes: %d over %d runs, over one a run" (extra "remakes") n;
-  (* A regression guard only: 8% of the suite's 300 runs when it came in,
-     9.7 to 10.5% of 20000 in the deep runs (80f2dfbq); with the switch's
-     Wipe no longer drawn, 10.3% of the suite's and 11.8 to 12.1% of
-     20000. It follows how often the generator makes two principals share
-     a slot, so the count to watch is the unsaid one, below. Both go with
-     the hand-off (3.1). *)
-  if extra "the hand-off gap" * 100 > n * 14 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 14%%" (extra "the hand-off gap") n;
+  (* What the hand-off leaves (between B1 and B2): work in a sandbox
+     another principal's host still runs. It was 8 to 12% of runs before
+     the hand-off (A1b: 11.8 to 12.1% of 20000); with it, 0.3% of the
+     suite's runs and 0.2 to 0.3% of 20000. The residue is a sandbox whose
+     maker's host no longer has its slot in scope (R-3's "not its maker's
+     slot now"), so never releases it, and a running sandbox is not
+     handed off. Ceiling at 1%: a change that brings the gap back fails
+     here. *)
+  if extra "the hand-off gap" * 100 > n * 1 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 1%%" (extra "the hand-off gap") n;
   (* Where a task waits and nobody was told: 2.7% of the suite's runs and
-     3.6 to 3.8% of 20000 in the deep runs (80f2dfbq); with no Wipe drawn,
-     3.3% and 3.6 to 4.0%: its maker's host no longer looking. *)
+     3.6 to 4.0% of 20000 before the hand-off; with it, every gap run
+     left is unsaid (0.3%, and 0.2 to 0.3% of 20000). *)
   if extra "the hand-off gap, unsaid" * 100 > n * 5 then count_fails "runs ending in the world's gap unsaid: %d of %d, over 5%%" (extra "the hand-off gap, unsaid") n
 
 (* ---------- Wrong variants: each must fail (R9) ---------- *)

@@ -239,20 +239,19 @@ let test_collect_race () =
   Alcotest.(check bool) "without Collecting: lost at some step" true lost
 
 (* Two hosts on one slot: B's member pinned to A's root, B's host made the
-   sandbox. Before a0eb41a's listing, either host collected it, and the
-   run checked a second host's start refused while the first collected.
-   Now only the maker reads it, and A's root, another owner's member to B,
-   is settled only by A's host, which cannot read it: neither collects.
-   The world's hand-off gap (coalesce-61 on 97c4e3b1): counted, the volume
-   kept. The two-host race comes back with the hand-off (a condition of
-   3.1); the one-host race is test_collect_race's. *)
+   sandbox. Only its maker reads a running sandbox (a0eb41a), and A's
+   root, another owner's member to B, is A's to settle: B's host releases
+   its sandbox, the volume kept (B's label). The hand-off (between B1 and
+   B2): A's host takes the kept volume over, its own sandbox on it,
+   compares and settles A's root; B's host, the volume's maker, then
+   collects it. Nothing in the world's gap. The one-host race is
+   test_collect_race's. *)
 let test_two_hosts_collect () =
   let w = W.make ~pins:[ (0, 0) ] [ (0, [ 1 ]) ] in
   no_break "B's turn in A's root, both done, passes" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Complete 1; Pass 1; Pass 0; Pass 1; Pass 0 ];
-  Alcotest.(check bool) "the volume kept" true (not (collected w));
-  settles "P1 (the world's gap)" w ~rounds:4;
-  Alcotest.(check bool) "kept still" true (not (collected w));
-  Alcotest.(check bool) "A's root in the world's hand-off gap" true (Coalesce_core.Id.Set.mem (W.task w 1) w.W.handoff)
+  settles "P1" w ~rounds:6;
+  Alcotest.(check bool) "collected, by its maker" true (collected w);
+  Alcotest.(check bool) "not in the world's gap" false (Coalesce_core.Id.Set.mem (W.task w 1) w.W.handoff)
 
 (* A stop at every step of the collecting pass, then fair passes: never
    lost, and the mark kept clean (no volume, the turn kept for the next). Among them, a stop after [Collecting]
@@ -406,12 +405,13 @@ let test_found_through_the_mark () =
     (match W.mark w 0 with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.mem (W.task w 0) tasks | _ -> false);
   no_break "agent-b's pass" w [ Pass 1 ];
   Alcotest.(check bool) "pinned to R" true (pin_of w 0 = Some (root_id w 0));
-  settles "P1" w ~rounds:4;
-  (* agent-a's host made R's sandbox: agent-b's cannot read it (a0eb41a),
-     and the hand-off that would let it make its own there is not modelled
-     yet: counted as the world's gap (coalesce-61 on 97c4e3b1), not
-     settled. *)
-  Alcotest.(check bool) "the world's hand-off gap" true (Coalesce_core.Id.Set.mem (W.task w 0) w.W.handoff)
+  settles "P1" w ~rounds:6;
+  (* agent-a's host made R's sandbox: agent-b's cannot read it while it
+     runs (a0eb41a). Released by agent-a's host (only another owner's
+     member left), its volume kept: the hand-off lets agent-b's host make
+     its own sandbox there and export its work. *)
+  Alcotest.(check bool) "at the forge, by the hand-off" true (is_at (W.work w 0));
+  Alcotest.(check bool) "not in the world's gap" false (Coalesce_core.Id.Set.mem (W.task w 0) w.W.handoff)
 
 (* P2's cross case: m0 with its branch in R0, m1 in R1, each worked by
    its root's own turn (no pin), then each moved under the other's root:
