@@ -68,6 +68,7 @@ val member_forge :
     caller's. Every field the world model fills, this fills too: the world
     must never test needs with more than the host gives them. *)
 val observed :
+  ?notice_after:float ->
   code:source ->
   fetched:(unit, string) result ->
   forge:[ `Answering | `Waited_for ] ->
@@ -112,6 +113,24 @@ val markless :
   fetch:(unit -> (unit, string) result) ->
   (Coalesce_api.Host_needs.markless, string) result
 
+(** What the task rows act through (80f2dfbq, B2b-2a), the host's
+    exporter and forge: the repository's backoff (W-4), whether a forge is
+    configured (F-2), the clock, W-1's push of the mirror's pending ref (at
+    that head only), and W-2's and R-2's posts ([true] once posted; the told
+    mark is the pass's write after it). *)
+type rows = {
+  forge : unit -> [ `Answering | `Waited_for ];
+  has_forge : bool;
+  now : unit -> Timestamp.t;
+  notice_after : float;
+  push : Coalesce_api.V1.Task_view.t -> Hosted.head -> unit;
+  say : Coalesce_api.V1.Task_view.t -> Coalesce_api.Host_needs.saying -> bool;
+}
+
+(** Nothing acted on: the forge answering, none configured, no push, no
+    post (a test's pass). *)
+val no_rows : rows
+
 (** One pass. [busy root]: a turn this run, or an earlier one, still
     awaits in [root]'s sandbox (the host's [may_be_in_turn]).
     [earlier_turn ()]: any earlier run's turn still awaited, for a slot no
@@ -131,6 +150,7 @@ val pass :
   ?after_status:(Id.t -> unit) ->
   ?changed:(unit -> unit) ->
   ?export:(root:Id.t -> (Coalesce_api.V1.Task_view.t * Hosted.head * int) list -> unit) ->
+  ?rows:rows ->
   t ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->

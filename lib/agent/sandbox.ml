@@ -1088,28 +1088,9 @@ let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~e
      SH-1 below (shadow_hold): since 80f2dfbq's B2b-1 the typed comparison
      decides every export, and its slot is not releasable while one is
      due. The rule that held it on host.export unset (0s9a39pm, kx9s2vhk)
-     is gone with it: that field is read for no decision. *)
-  let wanted =
-    (* And one exception to "none is created" (t56b6ag3): a done task whose
-       push must start over from the sandbox (host.export_pending at stage
-       sandbox: the host's mirror lost its branch) has its root's sandbox
-       made again, on its kept volume, for that export. *)
-    let restart =
-      Id.Map.fold
-        (fun id (v : Task_view.t) acc ->
-          if Handle.equal v.task.owner me && v.effective_status = Eff.Done && Workstreams.export_from_sandbox v then
-            Sandbox_rules.work (Sandbox_rules.root_of idx id) :: acc
-          else acc)
-        views []
-    in
-    (* Until B2b-2 moves it to the sweep (W-3). *)
-    let held = List.sort_uniq compare restart in
-    (* Whether the project has code: asked only when it matters. *)
-    if held = [] || not (code ()) then wanted
-    else
-      List.map (fun (s, d) -> if List.mem s held then (s, Running) else (s, d)) wanted
-      @ List.filter_map (fun s -> if List.mem_assoc s wanted then None else Some (s, Running)) held
-  in
+     is gone with it: that field is read for no decision. A sandbox made
+     again on its kept volume for an export (W-3) or a comparison (U-2) is
+     the sweep's (B2b-2a), below. *)
   let tasks =
     wanted
     @ List.filter_map

@@ -158,6 +158,7 @@ type observed = {
   forge : [ `Answering | `Waited_for ];
   has_forge : bool;
   now : Timestamp.t;
+  notice_after : float;
 }
 
 (* False for a cancelled task too: a cancelled member with commits holds
@@ -254,7 +255,7 @@ let task_rows (o : observed) =
         | Some next -> [ Record (Hosted.Set_work { expected = t.hosted.work; next }) ]
         | None -> [])
     | Waiting w ->
-        let overdue = Timestamp.to_unix_seconds o.now -. Timestamp.to_unix_seconds w.since >= push_notice_after in
+        let overdue = Timestamp.to_unix_seconds o.now -. Timestamp.to_unix_seconds w.since >= o.notice_after in
         let notice = if overdue then say o.task (Push_waiting w.head) (* W-2: adds up *) else [] in
         let act =
           match o.pending_ref with

@@ -55,13 +55,24 @@ val submitted : Task_view.t -> bool
     actually pushed ([h], or the export's commit on it). *)
 val export_tasks : t -> root:Id.t -> (Task_view.t * Hosted.head * int) list -> unit
 
-(** The pushes waiting from the mirror ([host.export_pending] at stage
-    [mirror], t56b6ag3): each pushed again, when the mirror's backoff
-    allows, from the mirror alone, and recorded as exactly what was
-    pushed (beside no [host.export], or a previous round's head); a
-    pending state beside [host.export] = [failed] or [none], the work
-    given up, removed. *)
-val retry_pending : t -> unit
+(** W-1 (80f2dfbq, B2b-2a; the task rows decide it): a task waiting at
+    [head] in the mirror, its pending ref pushed if the mirror still keeps
+    it at that head, when the repository's backoff allows, under its root's
+    lock; recorded as that head and the round its typed value names. *)
+val push_pending : t -> Task_view.t -> Hosted.head -> unit
+
+(** The repository's backoff, for the task rows (W-4). *)
+val forge : t -> [ `Answering | `Waited_for ]
+
+(** W-2's delay, as configured ([push_retry]'s third: 20 minutes by
+    default). *)
+val notice_after : t -> float
+
+(** The export's own sayings, W-2 (a push waiting past the notice's delay,
+    and once an outage the sponsor's message: in memory, a restart may
+    repeat it once) and R-2 (the work lost), posted for the task rows
+    before their told mark: [true] once posted; any other saying [false]. *)
+val say : t -> Task_view.t -> Coalesce_api.Host_needs.saying -> bool
 
 (** The pull requests missing after their push (57hw6q1g: the host stopped
     between the two, or the opening failed), with a forge: for each task of

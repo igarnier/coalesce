@@ -137,8 +137,10 @@ val import_branch :
       tried ([receive ~push:false]); pushed again by {!push}, from the
       mirror alone;
     - [Not_over_pending]: the mirror keeps another head for the branch, not
-      pushed yet ([pending], its pending ref), which the bundle's head does
-      not contain (a rewrite of work exported but not pushed: 80f2dfbq,
+      pushed yet ([pending], its pending ref), that the task's typed value
+      says waits ([waiting]; a pending ref at any other head is stale and
+      overwritten: F3 of coalesce-e8's review of B2b-2's plan), which the
+      bundle's head does not contain (a rewrite of work exported but not pushed: 80f2dfbq,
       coalesce-e8's F2 on b9f6750). Nothing is moved: the waiting head
       stays, for {!push}.
     Trying again changes nothing for the first two, nor for the last while
@@ -159,7 +161,7 @@ type failure =
     the refs a fetch resets), and {!push} unless [push] is false (the
     repository is waited for: then [In_mirror], not tried). The branch's
     new tip, and how many commits it has over the base branch. *)
-val receive : ?push:bool -> t -> ref_:Task_branch.t -> string -> (string * int, failure) result
+val receive : ?push:bool -> ?waiting:string -> t -> ref_:Task_branch.t -> string -> (string * int, failure) result
 
 (** A commit's parents, in the mirror ([sha] checked as a commit name
     first). *)

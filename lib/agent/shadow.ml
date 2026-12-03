@@ -32,7 +32,24 @@ type t = {
       (** the roots the last pass found collectable: the collector's
           candidates (Shadow.collect re-checks on its own fresh read) *)
   wake : unit Eio.Stream.t;  (** a pass asked for (a turn's end, an export's outcome) *)
+  row_compared : (Id.t, int * (Id.t * Hosted.work) list) Hashtbl.t;
+      (** a clean slot compared because its own members' rows asked
+          (80f2dfbq, B2b-2a, P1): the mark's turn and those members' values
+          then; not compared again for them until either changes *)
 }
+
+(* What the task rows act through (80f2dfbq, B2b-2a): the host's
+   exporter and forge, given to the pass. *)
+type rows = {
+  forge : unit -> [ `Answering | `Waited_for ];  (** the repository's backoff (W-4) *)
+  has_forge : bool;  (** a forge is configured (F-2) *)
+  now : unit -> Timestamp.t;
+  notice_after : float;  (** W-2's delay *)
+  push : Task_view.t -> Hosted.head -> unit;  (** W-1: the mirror's pending ref pushed, if at that head *)
+  say : Task_view.t -> N.saying -> bool;  (** W-2, R-2: posted; [true] once it is *)
+}
+
+let no_rows = { forge = (fun () -> `Answering); has_forge = false; now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ())); notice_after = N.push_notice_after; push = (fun _ _ -> ()); say = (fun _ _ -> false) }
 
 let save t =
   match t.file with
@@ -50,7 +67,7 @@ let create ~file ~state_read ~log =
   in
   (* The running sandboxes are only known at the first pass: [state_read]
      false marks them there. *)
-  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; last = Hashtbl.create 8; unreadable = Hashtbl.create 4; sweep = None; sweep_tries = 0; skipped = Hashtbl.create 4; passes = 0; collectable = Hashtbl.create 8; wake = Eio.Stream.create 1 }
+  { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; last = Hashtbl.create 8; unreadable = Hashtbl.create 4; sweep = None; sweep_tries = 0; skipped = Hashtbl.create 4; passes = 0; collectable = Hashtbl.create 8; wake = Eio.Stream.create 1; row_compared = Hashtbl.create 4 }
 
 (* SH-1's hold (7a): kept unless the last comparison found it releasable
    at the mark's turn now; a turn since makes it not releasable at once. *)
@@ -147,9 +164,9 @@ let pr_of (v : Task_view.t) : N.Pr_obs.t =
    (one fetch, read as there); its pull request [pr_of]; the repository's
    wait ([forge]) and whether a forge is configured ([has_forge]) the
    caller's. Every field the world fills, this fills too. *)
-let observed ~(code : source) ~fetched ~forge ~has_forge ~now ~(slot : N.slot_observed) (v : Task_view.t) : N.observed =
+let observed ?(notice_after = N.push_notice_after) ~(code : source) ~fetched ~forge ~has_forge ~now ~(slot : N.slot_observed) (v : Task_view.t) : N.observed =
   let f = member_forge ~code ~fetched ~merged:(merged_of v) v.task.id in
-  { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr = N.Seen (pr_of v); forge; has_forge; now }
+  { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr = N.Seen (pr_of v); forge; has_forge; now; notice_after }
 
 (* What a pass, or the collector's gate, reads of the slots: from the
    views, the listing and its volumes, and the mirror's fetch (once, lazily,
@@ -164,6 +181,7 @@ type world = {
   by_rule : Id.t -> Task_view.t Id.Map.t;
   observe : markless:N.markless -> status:N.status N.seen -> Id.t -> N.slot_observed option;
   markless : N.markless;
+  fetched : (unit, string) result Lazy.t;  (** the mirror's fetch, once a pass, if anything needs it *)
 }
 
 (* Whether labels are [me]'s, by the principal's label: the one test of
@@ -284,7 +302,7 @@ let world ~server ~views ~records ~volumes ~me ~code ~fetch =
         Some (N.slot_of ~markless ~root ~by_rule:(by_rule r) ~views ~sandbox:(sandbox_obs r) ~status ~forge ())
   in
   let markless = N.markless (List.filter_map (observe ~markless:N.no_markless ~status:N.Not_asked) roots) in
-  { views; records; volumes; roots; record_of; has_volume; by_rule; observe; markless }
+  { views; records; volumes; roots; record_of; has_volume; by_rule; observe; markless; fetched }
 
 let read_world ~client ~control ~project ~me ~code ~fetch =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
@@ -298,7 +316,7 @@ let markless ~client ~control ~project ~me ~code ~fetch =
   let* w = read_world ~client ~control ~project ~me ~code ~fetch in
   Ok w.markless
 
-let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_ _ -> ()) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_ _ -> ()) ?(rows = no_rows) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
@@ -387,6 +405,9 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
   in
   (* The collector's candidates: this pass's verdicts only. *)
   Hashtbl.reset t.collectable;
+  (* The tasks whose rows were acted on this pass: each once, at its first
+     slot (an occupant of two volumes is a member of both). *)
+  let acted = Hashtbl.create 8 in
   List.iter
     (fun r ->
       let key = Option.bind (record_of r) (fun x -> x.key) in
@@ -439,6 +460,28 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
               if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
           | _ -> ());
           let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
+          (* The task rows of this host's own members here (80f2dfbq,
+             B2b-2a), as the world's pass: what they want of the slot
+             (Compare, Make_sandbox, Export) and what they act on. *)
+          let own_needs =
+            Id.Map.fold
+              (fun id (v : Task_view.t) acc ->
+                if Handle.equal v.task.owner me then
+                  (id, v, N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:(Lazy.force w.fetched) ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v))
+                  :: acc
+                else acc)
+              so.members []
+            |> List.rev
+          in
+          let wants n = List.exists (fun (_, _, ns) -> List.mem n ns) own_needs in
+          (* P1's bound (coalesce-e8 on 7d680576): a clean slot compared for
+             its members' rows again only once the mark's turn or one of
+             those members' values changed. A row the comparison cannot
+             settle (a member it judges nothing of: its forge not asked,
+             the markless guard, held) wants it again at every pass;
+             compared once per change, not per pass. *)
+          let row_key = (mark_turn, List.filter_map (fun (id, (v : Task_view.t), ns) -> if List.mem N.Compare ns then Some (id, v.task.hosted.work) else None) own_needs) in
+          let row_compare = (not (N.dirty so)) && wants N.Compare && Hashtbl.find_opt t.row_compared r <> Some row_key in
           (* What the last read left unsettled outlives the sandbox (the
              sweep compares with it); a release does not (the review of
              e414b6a, R1). *)
@@ -451,7 +494,12 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
           | N.Seen _ -> Hashtbl.remove t.unreadable r
           | _ -> ());
           (match status with
-          | N.Seen { turn_running = false; _ } when not (N.dirty so) -> release true
+          (* Clean: released, unless its own members' rows still want the
+             sandbox (W-3's export, a make) or a comparison not made for
+             them yet (the world's rule). *)
+          | N.Seen { turn_running = false; _ } when not (N.dirty so) ->
+              if wants N.Export || wants N.Make_sandbox then release false
+              else if not row_compare then release true
           | N.Seen { turn_running = false; _ } -> ()
           (* Not held while its turns are not known (the review of
              fb209d8, R1): today's rule stops it when it would, and that
@@ -471,7 +519,8 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
               end
               else release false
           | _ -> release false);
-          if N.dirty so && (match status with N.Seen _ -> true | _ -> false) then begin
+          if (N.dirty so || row_compare) && (match status with N.Seen { turn_running = false; _ } -> true | _ -> false) then begin
+            if row_compare then Hashtbl.replace t.row_compared r row_key;
             let c = N.comparison ~me so in
             (* The world's order (c62bbe1b point 3): the occupants first;
                refused (stale, or not this host's right), the comparison's
@@ -506,6 +555,34 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                 export ~root:r items
             | _ -> ()
           end;
+          (* The task rows' actions (80f2dfbq, B2b-2a), each task once a
+             pass, in the world's order. *)
+          List.iter
+            (fun (id, (v : Task_view.t), ns) ->
+              if not (Hashtbl.mem acted id) then begin
+                Hashtbl.replace acted id ();
+                List.iter
+                  (function
+                    (* W-3 (P2 of the review of 7d680576): only at the head
+                       waiting, read in the sandbox now. Past it, the
+                       comparison's K-5 exported it; not containing it (a
+                       rewrite after the mirror lost it), nothing to export
+                       here: L1's, by the lost door. *)
+                    | N.Export -> (
+                        match (status, v.task.hosted.work) with
+                        | N.Seen ({ turn_running = false; _ } as st), Waiting { head; _ } when (N.tip_of st id).head = Some head ->
+                            export ~root:r [ (v, head, mark_turn) ]
+                        | _ -> ())
+                    | N.Push h -> rows.push v h
+                    | N.Record u -> ignore (write id [ u ])
+                    (* The export's own sayings (cd446e07 §4): posted, then
+                       the told mark, so a stop between says it twice,
+                       never not at all. Every other saying is B4's. *)
+                    | N.Say ((Push_waiting _ | Work_lost _) as sy) -> if rows.say v sy then ignore (write id [ Hosted.Add_told (N.told_key sy) ])
+                    | N.Say _ | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox | Pull_request -> ())
+                  ns
+              end)
+            own_needs;
           (* The disagreement on the volume (the log only, today decides). *)
           let today_holds = Sandbox_rules.holds (Workstreams.index ~pin:Workstreams.Workspace_field ~me views) r in
           let typed = N.collectable so in
@@ -571,15 +648,28 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
      changed (Host_needs.sweep_again; the review of the world change, W1):
      a memory alone would bar it for good, no memory remake it for
      nothing. *)
+  (* Since B2b-2a (80f2dfbq, point 1 of 6fefe46e) also the carrier of
+     the task rows' Make_sandbox (U-2, W-3: a member's work to compare or
+     export again from its kept volume), the mark clean or not. *)
+  let rows_make (so : N.slot_observed) =
+    Id.Map.exists
+      (fun _ (v : Task_view.t) ->
+        Handle.equal v.task.owner me
+        && List.mem N.Make_sandbox
+             (N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:(Lazy.force w.fetched) ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v)))
+      so.members
+  in
   let candidate r =
     (not (not_mine r))
-    && (match w.observe ~markless:N.no_markless ~status:N.Not_asked r with
-       | Some so -> (
-           (match so.N.sandbox with N.Seen (Absent { volume = true }) -> true | _ -> false)
-           && N.sweep_again so (match Hashtbl.find_opt t.last r with Some l -> l.seen | None -> None))
-       | None -> false)
-    && (match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with None -> true | Some s -> Hosted.dirty s)
-    && not (others_unsettled r)
+    &&
+    match w.observe ~markless:N.no_markless ~status:N.Not_asked r with
+    | Some so ->
+        (match so.N.sandbox with N.Seen (Absent { volume = true }) -> true | _ -> false)
+        && N.sweep_again so (match Hashtbl.find_opt t.last r with Some l -> l.seen | None -> None)
+        && (((match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with None -> true | Some s -> Hosted.dirty s)
+            && not (others_unsettled r))
+           || rows_make so)
+    | None -> false
   in
   let read r = match Hashtbl.find_opt t.last r with Some l -> l.read | None -> false in
   let being_swept r = List.mem r roots && record_of r <> None && not (read r) in
@@ -610,8 +700,8 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
   if released_after <> released_before || t.sweep <> sweep_before then changed ();
   Ok ()
 
-let pass ?after_status ?changed ?export t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
-  match pass_exn ?after_status ?changed ?export t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
+let pass ?after_status ?changed ?export ?rows t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  match pass_exn ?after_status ?changed ?export ?rows t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception (Control_plane.No_busy_route _ as e) -> raise e

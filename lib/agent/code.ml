@@ -370,7 +370,7 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
 let push t ~ref_ ~head = locked t @@ fun () -> push_unlocked t ~ref_ ~head
 let ahead t ~head = count t head
 
-let receive ?(push = true) t ~(ref_ : Task_branch.t) file =
+let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
   locked t @@ fun () ->
   let full = "refs/heads/" ^ (ref_ :> string) in
   (* Our decisions are refusals, on git's plain answer only (a non-zero
@@ -432,11 +432,14 @@ let receive ?(push = true) t ~(ref_ : Task_branch.t) file =
        exported, as pushed work is; a bundle that does not contain it
        would put the mirror's only copy of it out of every ref. Refused,
        nothing moved: the waiting head is pushed as it is. *)
+    (* Only the head the typed value says waits ([waiting]; F3 of the
+       review of B2b-2's plan): a pending ref at any other head is stale
+       (a give-up, a lift, a value moved on), and may be overwritten. *)
     let* () =
       match pending_head t ref_ with
       | Error e -> Error (Not_in_mirror ("reading its pending ref: " ^ e))
       | Ok None -> Ok ()
-      | Ok (Some p) when p = head -> Ok ()
+      | Ok (Some p) when p = head || waiting <> Some p -> Ok ()
       | Ok (Some p) -> (
           match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; p; head ] with
           | Ok _ -> Ok ()

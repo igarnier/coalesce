@@ -462,6 +462,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       (* The exporter's [export_tasks], set once it is made below: the
          shadow's comparisons decide the exports (80f2dfbq, B2b-1). *)
       let shadow_export = ref None in
+      (* And the task rows' hooks (B2b-2a), from the same exporter. *)
+      let shadow_rows = ref None in
       let gate =
         {
           Sandbox.collect =
@@ -555,7 +557,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               (* Any earlier run's turn still awaited, whatever its root. *)
               let earlier_turn () = Runner.any_stale_turn t.runner in
               let export ~root items = Option.iter (fun f -> f ~root items) !shadow_export in
-              Shadow.pass sh ~changed:poke ~export ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
+              let rows = Option.value !shadow_rows ~default:Shadow.no_rows in
+              Shadow.pass sh ~changed:poke ~export ~rows ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
               Shadow.wait sh ~clock ~interval:profile_interval;
               loop ()
             in
@@ -634,6 +637,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       in
       (* The exports the typed comparison decides (80f2dfbq, B2b-1). *)
       shadow_export := Some (Exporter.export_tasks exporter);
+      shadow_rows :=
+        Some
+          {
+            Shadow.forge = (fun () -> Exporter.forge exporter);
+            has_forge = Option.is_some sb.forge;
+            now = (fun () -> Timestamp.of_unix_seconds (Eio.Time.now clock));
+            notice_after = Exporter.notice_after exporter;
+            push = Exporter.push_pending exporter;
+            say = Exporter.say exporter;
+          };
       let following = Forge_follow.create ws in
       let follow_reviews () = Forge_follow.follow_reviews following in
       (* The workstreams' agents (Attach_links): what happens to sessions
@@ -712,14 +725,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
             List.iter (fun id -> ignore ((agents t).link_for id)) (Waiting.waiting t.waiting);
-            (* Exports are the typed comparison's (Shadow.pass, 80f2dfbq
-               B2b-1): a turn's end, or an outcome, pokes it. *)
-            (* The pushes waiting from the mirror (t56b6ag3): no sandbox
-               needed for them. *)
-            if Option.is_some (get_code ()) then begin
-              Exporter.retry_pending exporter;
-              Exporter.open_missing_prs exporter
-            end;
+            (* Exports and the pushes waiting from the mirror are the task
+               rows' (Shadow.pass, 80f2dfbq B2b-1 and B2b-2a): a turn's
+               end, or an outcome, pokes it. The pull requests missing
+               after their push stay here until B3. *)
+            if Option.is_some (get_code ()) then Exporter.open_missing_prs exporter;
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter

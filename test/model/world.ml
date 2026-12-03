@@ -514,6 +514,7 @@ module World (U : Under_test) = struct
       forge = `Answering;
       has_forge = false;
       now = now w;
+      notice_after = N.push_notice_after;
     }
 
   (* ---------- A pass of host [p], as steps (R1, R3, R6) ---------- *)

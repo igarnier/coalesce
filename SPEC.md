@@ -2079,30 +2079,21 @@ reconciler does the same when it writes the typed value (`shadow`).
 
   With the agent host, a turn in progress prevents suspension, and an open
   session prevents removal (*Sessions in sandboxes*). And when the project has a
-  repository, one rule (kx9s2vhk): an existing workstream sandbox whose
-  root holds unexported done work of the caller's (a done task under it,
-  or the root itself done, without `host.export`, or with a push to start
-  over from the sandbox beside a previous head, g37xypk7) runs until that work is
-  exported (its `host.export` set, whatever the outcome), whether the
-  workstream would otherwise be absent (nothing workable), suspended (a
-  question waiting, in review: resumed for the export, suspended again
-  after it) or not one at all (a done root). A done task whose push waits
-  on the forge from the host's mirror (`host.export_pending` at stage
-  `mirror`, t56b6ag3, *Code out*) holds nothing: its work is out of the
-  sandbox, whose volume is kept; one whose push must start over from the
-  sandbox (stage `sandbox`) has its root's sandbox made again, on that
-  volume, though done: the one case where a sandbox is created for held
-  work. The host exports it then,
-  also when its last turn ended while the host was stopped or the sandbox
-  was not running. Every outcome but a transient one sets the field (a
-  turn running, the sandbox not running, the control plane unreachable):
-  a lasting one of those keeps the sandbox running, the price of not
-  leaving work unpushed; a push the forge refuses is a failure, marked.
-  Running for this starts no session (sessions start from ready tasks and
-  notifications); meanwhile the task's `host.sandbox` reads `running`.
-  Such a sandbox is never created for it: work in a workstream whose
-  sandbox is already gone (its volume kept) is exported when the
-  workstream next runs, not before.
+  repository, the typed value decides (80f2dfbq, B2b): an existing
+  workstream sandbox of the host's is kept running by its hold (SH-1)
+  while its slot's last comparison found something of the host's due
+  there (an export, a write, a mark), whatever the workstream would
+  otherwise be (absent, suspended, a done root), and resumed for it; and
+  a task's work that must be read or exported again from its kept volume
+  (the task rows U-2 and W-3: unknown, or waiting with the mirror having
+  lost it) has its root's sandbox made again on that volume by the
+  sweep, one at a time, though done: the one case where a sandbox is
+  created for work that is not a session's. A push waiting in the host's
+  mirror holds nothing: its work is out of the sandbox, whose volume is
+  kept. Running for this starts no session (sessions start from ready
+  tasks and notifications); meanwhile the task's `host.sandbox` reads
+  `running`. The fields `host.export` and `host.export_pending` decide
+  none of it.
 - **Actions:** a missing sandbox that should run is created
   (`PUT /v1/sandboxes/<project>/<root task>`, idempotent; labels
   `coalesce.task` = the root too; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the caller; the
@@ -2576,16 +2567,28 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     unreachable, an authentication, the forge's server, git's ceiling or
     stall, a fetch from the bundle, the mirror's own git): `host.export`
     stays unset and the field `host.export_pending` says since when and
-    what a retry does: `stage=mirror head=… [round=…]` once the mirror
-    keeps the work (under `refs/coalesce-pending/coalesce/<task>`, which
-    the mirror's pruning fetch leaves alone), pushed again from there
-    alone, no sandbox needed, and recorded as exactly that head and round
-    (a task whose branch moved past the waiting head meanwhile, a new
-    round say, is exported again by the comparison, K-5: into the mirror
-    over the waiting one, its head carrying the old one's commits, so one
-    push records the new round); `stage=sandbox` before it (or once the mirror no
-    longer keeps it at that head: made again, say), exported again from
-    the sandbox, which is made again on its volume for it (*Sandboxes*).
+    at what stage (`stage=mirror head=… [round=…]` once the mirror keeps
+    the work, under `refs/coalesce-pending/coalesce/<task>`, which the
+    mirror's pruning fetch leaves alone; `stage=sandbox` before it), read
+    for no decision since 80f2dfbq's B2b-2a. What is retried is the task
+    rows' decision, on the typed value (§3.1):
+    - waiting in the mirror at its head, the repository answering (W-1):
+      pushed again from there alone, no sandbox needed, and recorded as
+      exactly that head and round (a task whose branch moved past the
+      waiting head meanwhile, a new round say, is exported again by the
+      comparison, K-5: into the mirror over the waiting one, its head
+      carrying the old one's commits, so one push records the new
+      round);
+    - waiting, the mirror no longer keeping it at that head (made again,
+      say), the repository answering (W-3): exported again at that head
+      from its sandbox, made again on its kept volume by the sweep
+      (*Sandboxes*) when it has none; at a tip that no longer contains it,
+      nothing (lost, by L1, once its volume is gone too);
+    - waiting, in neither the mirror nor the repository, its volume gone
+      (W-6): refused as lost, said once (R-2: the note **Work lost**; a
+      person's lift takes it back);
+    - the push landed with its record lost (W-5): recorded, nothing
+      pushed.
     Two waits, in memory: the repository's, one for every push (a forge
     down fails them all), grown by a push that could not reach it and
     reset by one that did (pushed, or rejected); and a task's own, grown
@@ -2594,24 +2597,18 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     minutes, and starts again at the host's start, which tries at once.
     While the repository is waited for, an export still goes into the
     mirror (`stage=mirror`, not pushed), so its sandbox is not kept for
-    it. Past 20 minutes since the first failure it is said once, with an
-    attempt, or for a push waiting on the repository's wait: a note on
-    each such task (git's last error, bounded; what to fix: the
-    repository, the network, the credential in the host's git
-    environment, or the host's mirror for `stage=sandbox`; that the host
-    goes on trying; how to try at once, restart the host, and how to give
-    the work up, `coalesce task edit TASK --set host.export=failed
-    --as-host`, a pending state beside `host.export` = `failed` or `none`
-    being removed; beside a head, a previous round's as a pushed round in
-    review has, it is pushed as any other, g37xypk7), posted before the field's `told` mark is set (a crash
-    between them says it twice, never not at all); and one message on
-    the project log to the sponsor for the outage. `since` and `told`
-    carry over when the stage changes. While the sandbox of a
-    `stage=sandbox` export cannot be made (a refused image, an egress
-    refused), what is said is that refusal (*Sandboxes*), not the push. A
-    value that does not read is logged once and taken as no push pending
-    (the task exported as if never tried), and replaced at its next
-    write. Git runs with `LC_ALL=C`, and the errors notes quote are
+    it. A push waiting past 20 minutes (W-2) is said once, at the head
+    waiting, by a note on the task (git's last error, bounded, or "not
+    known" after a restart; what to fix: the repository, the network, the
+    credential in the host's git environment; that the host goes on
+    trying; how to try at once, restart the host), posted before the typed
+    value's told mark is added (a crash between them says it twice, never
+    not at all), and one message on the project log to the sponsor for
+    the outage (remembered in memory: a host restart may say it once
+    more). A failure before the mirror kept the work (`stage=sandbox`)
+    is said as before, on the field's own told mark. A person gives the
+    work up with the give-up operation (§3.1, K-0), not by editing these
+    fields. Git runs with `LC_ALL=C`, and the errors notes quote are
     bounded;
   - a turn in progress: tried again after the next turn.
 

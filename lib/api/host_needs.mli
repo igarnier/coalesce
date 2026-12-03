@@ -186,6 +186,10 @@ type observed = {
   forge : [ `Answering | `Waited_for ];  (** the repository's wait *)
   has_forge : bool;  (** a forge to open pull requests on *)
   now : Timestamp.t;
+  notice_after : float;
+      (** W-2's delay, in seconds: a push waiting this long is said
+          ({!push_notice_after}; the host's configured one, a test's
+          shorter: 80f2dfbq, B2b-2a) *)
 }
 
 (** Whether a task has export work: done, or in review with its round

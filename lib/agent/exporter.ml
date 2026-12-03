@@ -22,6 +22,9 @@ type ctx = {
   mutable next : float;  (** no push before then *)
   mutable outage_said : bool;  (** the project told of this outage *)
   local : (Id.t, float * float) Hashtbl.t;
+  last_error : (Id.t, string) Hashtbl.t;
+      (** a push's last error, for W-2's notice (in memory: after a restart,
+          not known until the next try) *)
       (** a task's own wait and next try, after a failure of its own before
           the mirror kept its work (coalesce-52: one such task must not hold
           up the others) *)
@@ -436,10 +439,14 @@ let pending ctx c (v : Task_view.t) ~stage ~error ~cause =
     ignore
       (errors ctx "export_pending field"
          (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id { Op.empty_patch with set_fields = [ (Task.Host.export_pending, value) ] }));
-  (match stage with
+  Hashtbl.replace ctx.last_error v.task.id error;
+  match stage with
   | Pending.Mirror { head; round } -> typed ctx v (Waiting_push { head; round; since })
-  | Pending.Sandbox -> ());
-  if (not told) && overdue ctx p then tell ctx c v p ~error
+  (* The mirror's own failure, before it kept the work: no typed saying
+     for it (the work is not waiting), said here as before, on the
+     field's told mark. A push waiting in the mirror is W-2's, said by
+     the task rows ([say]). *)
+  | Pending.Sandbox -> if (not told) && overdue ctx p then tell ctx c v p ~error
 
 let round_of (v : Task_view.t) = if Task.status v.task = Task.In_review then Some v.task.round else None
 
@@ -565,7 +572,8 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                 fence_log ("its pending ref not read: " ^ e);
                 `Fenced
             | Ok was -> (
-            match Code.receive ~push:false c ~ref_:branch file with
+            let waiting = match v.task.hosted.work with Waiting { head; _ } -> Some (Hosted.head_to_string head) | _ -> None in
+            match Code.receive ~push:false ?waiting c ~ref_:branch file with
             | Error (In_mirror { head = h'; _ }) as received -> (
                 let after =
                   match Control_plane.git_status ctx.control sandbox with
@@ -641,7 +649,7 @@ let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(typed = true) ?(on_out
     ctx =
       {
         ws; server; control; fs; clock; sandboxes; sponsor; retry = push_retry; wait = 0.; next = 0.; outage_said = false;
-        local = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; typed; on_outcome;
+        local = Hashtbl.create 4; last_error = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; typed; on_outcome;
       };
     exporting = Hashtbl.create 4;
   }
@@ -689,62 +697,81 @@ let export_tasks t ~root items =
             items
       | _ -> ())
 
-(* The pushes waiting from the mirror (t56b6ag3), the sandbox not needed:
-   each pushed again once the mirror's backoff allows, and recorded as
-   exactly what it was (its head, its round). A pending state beside a
-   set host.export (a person gave the work up, or recorded it) is not
-   acted on: removed. *)
-(* A pending value that does not read (edited by hand): said once; the
-   task is exported as if never tried, and the field overwritten or
-   removed at its next write (pending, record, refused). *)
-let retry_pending t =
+(* W-1 (80f2dfbq, B2b-2a): a task waiting at [head] in the mirror, the
+   repository answering (the task rows decide it, the typed value the
+   authority): its pending ref pushed, if the mirror still keeps it at
+   that head (Code.push; otherwise Not_in_mirror, and W-3 exports it again
+   from its volume), under its root's lock; recorded as that head and the
+   round its value names. No sandbox needed. *)
+let push_pending t (v : Task_view.t) head =
   let ctx = t.ctx in
   match ctx.ws.code () with
   | None -> ()
-  | Some c ->
-      let vs = ctx.ws.views () in
-      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me vs in
-      Id.Map.iter
-        (fun id (v : Task_view.t) ->
-          if Handle.equal v.task.owner ctx.ws.me then begin
-            (match Task.String_map.find_opt Task.Host.export_pending v.task.fields with
-            | Some text when Pending.of_string text = None && not (Hashtbl.mem ctx.unreadable_said id) ->
-                Hashtbl.replace ctx.unreadable_said id ();
-                ctx.ws.log
-                  (Printf.sprintf "%s: host.export_pending does not read (%S): taken as no push pending, replaced at its next write"
-                     (Id.to_string id) (if String.length text > 200 then String.sub text 0 200 else text))
-            | _ -> ());
-            (* Beside no host.export, or beside a head: a previous round's,
-               as a pushed round in review always has (g37xypk7). Only the
-               give-up spelling, failed or none, ends a pending state. *)
-            let not_given_up = function None | Some (Host_fields.Export.Head _) -> true | Some (Failed | Nothing) -> false in
-            match (Pending.get v.task.fields, Host_fields.Export.get v) with
-            | Some _, Some (Failed | Nothing) ->
-                ignore
-                  (errors ctx "export_pending field"
-                     (C.As_host.edit_task ctx.ws.poster ctx.ws.project v.task.id
-                        { Op.empty_patch with unset_fields = [ Task.Host.export_pending ] }))
-            | Some { stage = Mirror { head; round }; _ }, export when not_given_up export && due ctx ->
-                let root = Sandbox_rules.root_of idx id in
-                Eio.Mutex.use_ro (lock t root) @@ fun () -> (
-                  match Code.push c ~ref_:(Code.Task_branch.of_task id) ~head with
-                  | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out:""
-                  | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
-                  | Error (Rejected e) ->
-                      reached ctx;
-                      refused ctx v ~round (Rejected { error = e; tip = Some head })
-                  | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
-                  | Error (In_mirror { head; error; tried }) ->
-                      pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
-                  (* Only a receive answers it, never a push. *)
-                  | Error (Not_over_pending _) -> ())
-            (* Waiting for the forge's backoff, overdue: said all the
-               same, each such task (only one makes the attempt). *)
-            | Some ({ stage = Mirror _; told = false; _ } as p), export when not_given_up export && overdue ctx p ->
-                tell ctx c v p ~error:"another push to the repository failed a moment ago; this one waits for it"
-            | _ -> ()
-          end)
-        vs
+  | Some c when due ctx -> (
+      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me (ctx.ws.views ()) in
+      let root = Sandbox_rules.root_of idx v.task.id in
+      let head = Hosted.head_to_string head in
+      let round = match v.task.hosted.work with Waiting { round; _ } -> Option.map (fun (r : Hosted.round) -> (r :> int)) round | _ -> None in
+      Eio.Mutex.use_ro (lock t root) @@ fun () ->
+      match Code.push c ~ref_:(Code.Task_branch.of_task v.task.id) ~head with
+      | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out:""
+      | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
+      | Error (Rejected e) ->
+          reached ctx;
+          refused ctx v ~round (Rejected { error = e; tip = Some head })
+      | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
+      | Error (In_mirror { head; error; tried }) ->
+          pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
+      (* Only a receive answers it, never a push. *)
+      | Error (Not_over_pending _) -> ())
+  | Some _ -> ()
+
+(* The repository's backoff, for the task rows (W-4: a push waiting is
+   not tried while it lasts). *)
+let forge t = if due t.ctx then `Answering else `Waited_for
+
+(* W-2's delay, as configured (push_retry's third: 20 minutes). *)
+let notice_after t = let _, _, n = t.ctx.retry in n
+
+(* The export's own sayings (80f2dfbq, B2b-2a; cd446e07 §4), posted by the
+   task rows before their told mark: [true] once posted.
+   - W-2, a push waiting past the notice's delay: today's note, and once
+     an outage the project-log message to the sponsor (in memory: a host
+     restart may say it once more, coalesce-e8's point 4 on 7d680576).
+   - R-2, the work lost (L1): in neither the mirror nor the forge, its
+     volume gone. *)
+let say t (v : Task_view.t) (s : Host_needs.saying) =
+  let ctx = t.ctx in
+  let post body = errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body) <> None in
+  let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
+  let short h = let h = Hosted.head_to_string h in String.sub h 0 (min 12 (String.length h)) in
+  match (s, v.task.hosted.work) with
+  | Push_waiting h, Waiting { since; _ } ->
+      let _, cap, notice = ctx.retry in
+      let error = Option.value (Hashtbl.find_opt ctx.last_error v.task.id) ~default:"(not known since the host's start: it is tried again)" in
+      let posted =
+        post
+          (Printf.sprintf
+             "**Push not done yet** for branch %s at %s, since %s (over %d minutes): the host's mirror keeps the work, and the repository could not be reached or did not take it. The host goes on trying (every %.0f minutes at most). The last error:\n\n%s\n\nTo fix: the repository, the network, or the credential in the host's git environment (ssh agent, credential helper). To try at once: restart the agent host."
+             ref_ (short h) (Timestamp.to_string since) (int_of_float (notice /. 60.)) (cap /. 60.) (indented (bounded error)))
+      in
+      (match ctx.ws.code () with
+      | Some c when posted && not ctx.outage_said ->
+          ctx.outage_said <- true;
+          ignore
+            (errors ctx "message"
+               (C.As_host.post ctx.ws.poster ctx.ws.project Entry.Project Message
+                  (Printf.sprintf "%s**Pushes not done yet**, since %s: the host cannot push to %s (task %s first; each such task says so in a note). It goes on trying."
+                     (match ctx.sponsor with Some h -> "@" ^ Handle.to_string h ^ " " | None -> "")
+                     (Timestamp.to_string since) (Code.url c) (Id.to_string v.task.id))))
+      | _ -> ());
+      posted
+  | Work_lost h, _ ->
+      post
+        (Printf.sprintf
+           "**Work lost** on branch %s at %s: it was waiting for its push, and is now in neither the host's mirror nor the repository, and its sandbox's volume is gone. Nothing of it is left to push. If you have it elsewhere, push it to %s yourself; to have the task's work taken from its branch again, lift the refusal."
+           ref_ (short h) ref_)
+  | _ -> false
 
 (* A pull request missing after its push (57hw6q1g): the host stopped
    between recording the push and opening it (or the opening failed).

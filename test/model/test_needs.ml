@@ -92,7 +92,7 @@ let slot ?(sandbox = N.Seen (N.Sandbox_obs.Live { problems = [] })) ?(status = N
     ()
 
 let obs ?sandbox ?(forge_branch = N.Not_asked) ?(pending_ref = N.Not_asked) ?(pr = N.Not_asked) ?(forge = `Answering) ?(has_forge = true) task : N.observed =
-  { task; slot = slot ?sandbox (); forge_branch; pending_ref; pr; forge; has_forge; now }
+  { task; slot = slot ?sandbox (); forge_branch; pending_ref; pr; forge; has_forge; now; notice_after = N.push_notice_after }
 
 let show_need : N.need -> string = function
   | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
