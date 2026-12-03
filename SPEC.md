@@ -2870,7 +2870,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   the forge), written after the note, so a stop between says it twice,
   never not at all; the note (or the sponsor's question) is posted before
   the task is withdrawn or given back, since the follower does not come
-  back to a task out of review (coalesce-e8 on cf47207). The kind is one
+  back to a task out of review (coalesce-e8 on cf47207); and the mark is
+  written only once the task is withdrawn or given back (by the host, or
+  meanwhile by someone else): a change that fails is logged, unmarked, so
+  the next follow posts again and tries again (coalesce-e8 on 81c6d33). The kind is one
   of the four; any other word is refused. `merged` and `closed` are said once per head; `moved`
   and `conflict` once per round pushed, taken back when a resubmission
   records another round (the follower acts on them only once the work

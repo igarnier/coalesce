@@ -5420,7 +5420,36 @@ let test_follow_marks () =
   ignore (ok (C.review admin "demo" cf ~approve:true ()));
   follow ();
   Alcotest.(check int) "  approved again at the same head: said again" 2 (said cf "**Cannot merge**");
-  github.mergeable <- true
+  github.mergeable <- true;
+  (* The task's change failing (coalesce-e8 on 81c6d33): the follower's
+     client unreachable for one follow (its posts go through the host's
+     poster, which reaches the server). Posted, not marked, the task as it
+     was; the next follow posts again, makes the change, and marks. *)
+  let dead = C.make ~sw:gsw ~net:(Eio.Stdenv.net env) ~server:"http://127.0.0.1:1" ~token:"unreachable" () in
+  let follow_failing () = Coalesce_agent.Forge_follow.follow_reviews (Coalesce_agent.Forge_follow.create { ws with client = dead }) in
+  (* Moved: approved, its pull request's head not the work pushed. *)
+  let mv, pm, hm = submitted "Paint the porch" in
+  pm.head <- String.make 40 '9';
+  ignore (ok (C.review admin "demo" mv ~approve:true ()));
+  follow_failing ();
+  Alcotest.(check int) "moved, the withdraw failing: said" 1 (said mv "**Not merged:**");
+  Alcotest.(check string) "  still in review" "in_review" (status admin mv);
+  Alcotest.(check bool) "  not marked" false (marked mv hm Moved);
+  follow ();
+  Alcotest.(check int) "  the next follow: said again" 2 (said mv "**Not merged:**");
+  Alcotest.(check string) "  withdrawn" "in_progress" (status admin mv);
+  Alcotest.(check bool) "  marked" true (marked mv hm Moved);
+  (* Closed: the withdraw and the give-back failing. *)
+  let gb, pg, hg = submitted "Paint the gate" in
+  pg.state <- "closed";
+  follow_failing ();
+  Alcotest.(check int) "closed, the give-back failing: asked" 1 (said gb "**Pull request closed without merging:**");
+  Alcotest.(check string) "  still in review" "in_review" (status admin gb);
+  Alcotest.(check bool) "  not marked" false (marked gb hg Closed);
+  follow ();
+  Alcotest.(check int) "  the next follow: asked again" 2 (said gb "**Pull request closed without merging:**");
+  Alcotest.(check string) "  given back" "todo" (status admin gb);
+  Alcotest.(check bool) "  marked" true (marked gb hg Closed)
 
 (* merged_of, what SH-4 and L1 read as a merge (80f2dfbq, B3): the head
    the observed pull request was merged at, for a task at the forge or
