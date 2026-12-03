@@ -35,20 +35,24 @@ val create :
 (** In review, its round not pushed yet ([host.export_round]). *)
 val submitted : Task_view.t -> bool
 
-(** Whether a done task's recorded [head] ([host.export]) is behind its
-    branch's [tip] in the sandbox, so its work is exported again
-    (22he4gt9): new commits, or a rewrite (then refused). [false] when
-    either is unknown: the field stays as it is. *)
-val moved_past : head:string option -> tip:string option -> bool
 
-(** Export, push, and open or update the pull requests of the workstream
-    of [root]: its principal's tasks below it that are done and not
-    exported, or whose recorded head is not their branch's tip in the
-    sandbox ({!moved_past}), or submitted; when its sandbox runs. Safe to
-    repeat: an export of a tip already pushed pushes nothing. One at a time per
-    workstream (after a turn, and from the loop: never the same work twice
-    at once). *)
-val export_root : t -> Id.t -> unit
+(** The exports the typed comparison decided (80f2dfbq, B2b-1): each
+    [(task, h, n)], its head [h] read at the root mark's turn [n], from the
+    root's running sandbox, one at a time per workstream. Each task is read
+    again inside the lock, and not exported if its typed work changed since
+    the comparison (a stale decision: the next comparison decides). The
+    fence: busy
+    false and the branch's tip still [h] just before the export; the bundle
+    into the mirror unpushed; then, before the push, the sandbox's tip read
+    after it equal to the bundle's head, that head [h] or one commit whose
+    only parent is [h] (abscind's commitDirty, the agent's tracked changes
+    committed for it), and the root's mark still at turn [n], neither
+    collecting nor resetting. Every way to prompt the agent writes Turn
+    first and commits happen only in a turn (A4), so the host never pushes
+    a head the comparison did not decide (S2). Otherwise nothing is pushed
+    nor recorded, the pending ref dropped. The outcome records the head
+    actually pushed ([h], or the export's commit on it). *)
+val export_tasks : t -> root:Id.t -> (Task_view.t * Hosted.head * int) list -> unit
 
 (** The pushes waiting from the mirror ([host.export_pending] at stage
     [mirror], t56b6ag3): each pushed again, when the mirror's backoff

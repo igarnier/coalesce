@@ -304,6 +304,23 @@ let pending_head t (ref_ : Task_branch.t) =
        (fun line -> match String.split_on_char ' ' (String.trim line) with [ r; h ] when r = full -> Some h | _ -> None)
        (String.split_on_char '\n' out))
 
+(* A commit's parents, in the mirror (B2b-1: the export's own commit has
+   the compared head as its only parent). *)
+let parents t sha =
+  if not (commit_name sha) then Error ("not a commit name: " ^ sha)
+  else
+    let* out = git t [ "rev-list"; "--parents"; "-n"; "1"; "--end-of-options"; sha ] in
+    match String.split_on_char ' ' (String.trim out) with
+    | s :: ps when s = sha -> Ok ps
+    | _ -> Error ("rev-list --parents: " ^ String.trim out)
+
+(* The pending ref of [ref_] dropped, if it is still at [head] (a push the
+   host decided against: B2b-1's fence), so that nothing pushes it later. *)
+let drop_pending t (ref_ : Task_branch.t) ~head =
+  match pending_head t ref_ with
+  | Ok (Some h) when h = head -> ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending_ref ref_; head ])
+  | _ -> ()
+
 (* The forge's refusal of [ref_], from git push --porcelain's status
    lines (kept in the error by [process_runner]): a line "!", tab, the
    refspec ending in our ref, tab, the summary. Its flag and ref only,

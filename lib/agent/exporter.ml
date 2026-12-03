@@ -39,7 +39,10 @@ module Pending = Task.Host.Export_pending
    two matches with no wildcard, side by side: a new outcome is added to
    both or to neither. *)
 type failure =
-  | Rejected of { error : string; tip : string option }  (** the repository's refusal; the mirror's tip of the branch *)
+  | Rejected of { error : string; tip : string option }
+      (** the repository's refusal; the head the push tried (80f2dfbq, B2b-1:
+          before, the mirror's tip of the branch, the forge's last head or
+          none, which K-5 would have exported again at every comparison) *)
   | Refused_ours of { error : string; tip : string option }
       (** the bundle not verified, other refs, not a fast-forward; the tip it was exporting, when read *)
   | Export_failed of { error : string; tip : string option }  (** the export itself failed; the sandbox's tip, when read *)
@@ -161,9 +164,6 @@ let indented e = String.concat "\n" (List.map (fun l -> "    " ^ l) (String.spli
 let bounded e = if String.length e <= 2000 then e else String.sub e 0 2000 ^ "\n…"
 
 let errors ctx what r = Workstream.errors ctx.ws what r
-
-let moved_past ~head ~tip =
-  match (head, tip) with Some h, Some tip -> not (Host_fields.Export.is_tip h ~tip) | _ -> false
 
 let submitted (v : Task_view.t) =
   (Task.status v.task) = Task.In_review && not (Host_fields.Export_round.current v)
@@ -450,7 +450,20 @@ let round_of (v : Task_view.t) = if Task.status v.task = Task.In_review then Som
    to date, and the same head is recorded again; a tip that rewrote the
    pushed work is refused (Failed, then not tried again). Its only cost
    when nothing changed is a second "The work is pushed" note. *)
-let export_task ctx c ~root ~sandbox (v : Task_view.t) =
+(* [fence] (80f2dfbq, B2b-1): the export the typed comparison decided, of
+   head [h] read at the root mark's turn [n]. Busy is read false and the
+   branch's tip is still [h] just before the export, or nothing is done.
+   The bundle goes into the mirror unpushed; then, before any push, the
+   sandbox's tip read just after the export must be the bundle's head, that
+   head [h] or one commit whose only parent is [h] (abscind's commitDirty,
+   the agent's tracked changes committed for it), and the root's mark still
+   at turn [n], neither collecting nor resetting. Every way to prompt the
+   agent writes Turn first, and commits happen only in a turn (A4), so with
+   the turn still [n] that one commit can only be the export's own: the
+   host never pushes a head the comparison did not decide (S2). Otherwise
+   the pending ref is dropped, nothing recorded, and the next comparison
+   decides. *)
+let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
   let branch = Code.Task_branch.of_task v.task.id in
   let id = Id.to_string v.task.id in
@@ -473,9 +486,16 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
   let file = Code.temp c in
   let finally () = try Sys.remove file with Sys_error _ -> () in
   Fun.protect ~finally @@ fun () ->
+  let fence_log m = ctx.ws.log (Printf.sprintf "%s: the export not pushed (the fence): %s" id m) in
+  let busy_free () = match Control_plane.busy ctx.control sandbox with `Busy (Some false) -> true | _ -> false in
   let state = match Control_plane.git_status ctx.control sandbox with Ok (Some g) -> Some g | _ -> None in
   (* The branch's tip in the sandbox, as the export started from it. *)
   let sandbox_tip = Option.bind state (fun (g : Control_plane.git_state) -> List.assoc_opt ref_ g.branches) in
+  match fence with
+  | Some (h, _) when not (busy_free ()) -> fence_log (Printf.sprintf "busy before the export (of %s)" (Hosted.head_to_string h))
+  | Some (h, _) when sandbox_tip <> Some (Hosted.head_to_string h) ->
+      fence_log (Printf.sprintf "the tip moved since the comparison (%s, now %s): the next comparison decides" (Hosted.head_to_string h) (Option.value sandbox_tip ~default:"none"))
+  | _ -> (
   let base = Option.bind state (fun (g : Control_plane.git_state) -> List.assoc_opt (Code.branch c) g.upstream) in
   let message = Printf.sprintf "%s\n\nCoalesce-Task: %s" v.task.title id in
   let export commit_dirty = Control_plane.export ctx.control ~fs:ctx.fs sandbox ~ref_ ?base ~commit_dirty ~message file in
@@ -524,15 +544,62 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
       let round = round_of v in
       (* Into the mirror whatever the forge's backoff; pushed only once it
          allows (coalesce-52: an outage keeps no sandbox running). *)
-      match Code.receive ~push:(due ctx) c ~ref_:branch file with
+      (* The head a push tried, for a refusal to name (K-1 then settles it
+         until the branch moves; with none, K-5 would export it again at
+         every comparison). *)
+      let tried = ref sandbox_tip in
+      (* Fenced: into the mirror unpushed, checked, then pushed. *)
+      let fenced () =
+        match fence with
+        | None -> `Received (Code.receive ~push:(due ctx) c ~ref_:branch file)
+        | Some (h, n) -> (
+            match Code.receive ~push:false c ~ref_:branch file with
+            | Error (In_mirror { head = h'; _ }) as received -> (
+                let after =
+                  match Control_plane.git_status ctx.control sandbox with
+                  | Ok (Some g) -> List.assoc_opt ref_ g.branches
+                  | _ -> None
+                in
+                let hs = Hosted.head_to_string h in
+                let shape = h' = hs || Code.parents c h' = Ok [ hs ] in
+                let turn_still =
+                  match C.task ctx.ws.client ctx.ws.project root with
+                  | Ok rv -> (
+                      match rv.task.hosted.slot with
+                      | Some sl -> sl.turn = n && not (Hosted.collecting sl || Hosted.resetting sl)
+                      | None -> false)
+                  | Error _ -> false
+                in
+                let fenced why =
+                  Code.drop_pending c branch ~head:h';
+                  why ();
+                  `Fenced
+                in
+                if after <> Some h' then
+                  fenced (fun () -> fence_log (Printf.sprintf "the sandbox's tip %s is not the bundle's head %s" (Option.value after ~default:"none") h'))
+                else if not shape then
+                  fenced (fun () -> ctx.ws.log (Printf.sprintf "%s: FINDING: the bundle's head %s is neither %s nor one commit on it" id h' hs))
+                else if not turn_still then
+                  fenced (fun () -> fence_log (Printf.sprintf "the root's mark moved past turn %d (a turn since the comparison)" n))
+                else if due ctx then begin
+                  tried := Some h';
+                  `Received (Code.push c ~ref_:branch ~head:h')
+                end
+                else `Received received)
+            | r -> `Received r)
+      in
+      match fenced () with
+      | `Fenced -> ()
+      | `Received r ->
+      match r with
       | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = sandbox_tip })
       | Error (Rejected e) ->
           reached ctx;
-          refused ctx v ~round (Rejected { error = e; tip = Result.to_option (Code.tip ~branch c) })
+          refused ctx v ~round (Rejected { error = e; tip = !tried })
       | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
       | Error (In_mirror { head; error; tried }) ->
           pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
-      | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out)
+      | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out))
 
 (* A workstream's work out (SPEC §10.4, Code): after each of its
    turns, and from the loop below for what a turn did not do (the
@@ -566,60 +633,36 @@ let lock t root =
    not exported again from the sandbox. *)
 let from_mirror (v : Task_view.t) = match Pending.get v.task.fields with Some { stage = Mirror _; _ } -> true | _ -> false
 
-let export_root t root =
+(* The exports the typed comparison decided (80f2dfbq, B2b-1): each
+   [(task, h, n)], its head [h] read at the root mark's turn [n], exported
+   through the fence ([export_task ~fence]) from the root's running
+   sandbox, one at a time per workstream. Each task read again inside the
+   lock: its typed work changed since the comparison (another export of the
+   same decision recorded it, a person), the decision is stale, and the
+   next comparison decides. A task whose push waits from the mirror, or
+   within its backoff, is left to those. *)
+let export_tasks t ~root items =
   let ctx = t.ctx in
   Eio.Mutex.use_ro (lock t root) @@ fun () ->
-    match ctx.ws.code () with
-    | Some c -> (
-        (* The workstream's own sandbox, by its record's labels: the task's
-           records include a visit's (a review, an answer) when this host
-           also visits its root (twfe5hap, row 11). *)
-        match Result.map (List.filter (fun r -> not (Control_plane.is_visit r))) (ctx.sandboxes root) with
-        | Ok (r :: _) when Control_plane.State.is_running r.state ->
-            (* The workstream's done tasks not exported yet, and those
-               submitted for review (again: each submission pushes
-               the fixes): below the root (itself included), the
-               principal's. *)
-            let vs = ctx.ws.views () in
-            (* Its tasks: those whose root it is (Workstreams: a pinned
-               task's work is where it began, twfe5hap). *)
-            let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me vs in
-            let under id = Id.equal (Sandbox_rules.root_of idx id) root in
-            (* A done task whose recorded head is not its branch's tip in
-               the sandbox has work after it (22he4gt9): committed while
-               it stayed done, or kept by a stale field, whatever made it.
-               Exported again: that is safe by the export's idempotence
-               (export_task: a tip already pushed pushes nothing and
-               records it again; a rewrite is refused, Failed, and not
-               tried again). The sandbox's tips read once a pass, only if
-               a task needs them; a sandbox without the branch, or not
-               telling, leaves the field as it is. *)
-            let tips =
-              lazy (match Control_plane.git_status ctx.control r.id with Ok (Some g) -> Some g.branches | Ok None | Error _ -> None)
-            in
-            let moved_past (v : Task_view.t) =
-              match Host_fields.Export.head v with
-              | None -> false
-              | head ->
-                  moved_past ~head
-                    ~tip:(Option.bind (Lazy.force tips) (List.assoc_opt (Code.Task_branch.of_task v.task.id :> string)))
-            in
-            Id.Map.iter
-              (fun id (v : Task_view.t) ->
-                if
-                  Handle.equal v.task.owner ctx.ws.me
-                  && under id
-                  && (not (from_mirror v))
-                  && task_due ctx v
-                  && ((v.effective_status = Eff.Done
-                      && (Host_fields.Export.get v = None || moved_past v || Workstreams.export_from_sandbox v))
-                     || (v.leaf && submitted v))
-                then (
-                  ignore (Code.fetch c);
-                  export_task ctx c ~root ~sandbox:r.id v))
-              vs
-        | _ -> ())
-    | None -> ()
+  match ctx.ws.code () with
+  | None -> ()
+  | Some c -> (
+      match Result.map (List.filter (fun r -> not (Control_plane.is_visit r))) (ctx.sandboxes root) with
+      | Ok (r :: _) when Control_plane.State.is_running r.state ->
+          List.iter
+            (fun ((decided : Task_view.t), h, n) ->
+              match C.task ctx.ws.client ctx.ws.project decided.task.id with
+              | Error _ -> ()
+              | Ok v when v.task.hosted.work <> decided.task.hosted.work ->
+                  ctx.ws.log
+                    (Printf.sprintf "%s: not exported: its typed work changed since the comparison (the next one decides)" (Id.to_string v.task.id))
+              | Ok v ->
+                  if Handle.equal v.task.owner ctx.ws.me && (not (from_mirror v)) && task_due ctx v then begin
+                    ignore (Code.fetch c);
+                    export_task ~fence:(h, n) ctx c ~root ~sandbox:r.id v
+                  end)
+            items
+      | _ -> ())
 
 (* The pushes waiting from the mirror (t56b6ag3), the sandbox not needed:
    each pushed again once the mirror's backoff allows, and recorded as
@@ -664,7 +707,7 @@ let retry_pending t =
                   | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
                   | Error (Rejected e) ->
                       reached ctx;
-                      refused ctx v ~round (Rejected { error = e; tip = Result.to_option (Code.tip ~branch:(Code.Task_branch.of_task id) c) })
+                      refused ctx v ~round (Rejected { error = e; tip = Some head })
                   | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
                   | Error (In_mirror { head; error; tried }) ->
                       pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried))

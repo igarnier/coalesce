@@ -62,6 +62,7 @@ let plain : action Gen.t =
       (4, map2' (fun p k -> Stop_after (p, k)) pidx (int (Range.constant 1 8)));
       (14, map2' (fun p j -> Stop_in_export (p, j)) pidx (int (Range.constant 0 1)));
       (2, map2' (fun p (c, o) -> Fail_next (p, c, o)) pidx (pair call_g outcome_g));
+      (2, map2' (fun p k -> Forge_away (p, k)) pidx (int (Range.constant 1 4)));
       (1, return Lose_mirror);
       (* F2, an answer late: a comparison's mark writes held back, then
          arriving whatever happened meanwhile (T1). *)
@@ -156,6 +157,7 @@ type outcome_of_run = {
   handoff : int;
   handoff_unsaid : int;
   remakes : int;
+  forge_unknown : int;  (** comparisons judged with the forge branch not known (2a75eef) *)
   p5 : (string * int) list;
   r3 : (string * int) list;
 }
@@ -165,7 +167,7 @@ module Run (U : Under_test) = struct
 
   let none =
     { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
-      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; p5 = []; r3 = [] }
+      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; forge_unknown = 0; p5 = []; r3 = [] }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
@@ -189,7 +191,7 @@ module Run (U : Under_test) = struct
         {
           broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons;
           held = Id.Set.cardinal w.held; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
-          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; p5 = w.p5; r3 = w.r3;
+          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; forge_unknown = w.forge_unknown; p5 = w.p5; r3 = w.r3;
         }
 end
 
@@ -223,7 +225,7 @@ let counts =
         cases, so that its held ceiling is checked over them. *)
      let n = Option.value deep ~default:300 in
      let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 in
-     let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and unsaid = ref 0 and remakes = ref 0 in
+     let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and unsaid = ref 0 and remakes = ref 0 and forge_unknown = ref 0 in
      for i = 1 to n do
        match case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
        | Some t ->
@@ -242,6 +244,7 @@ let counts =
            if o.handoff > 0 then incr handoff;
            if o.handoff_unsaid > 0 then incr unsaid;
            remakes := !remakes + o.remakes;
+           forge_unknown := !forge_unknown + o.forge_unknown;
            List.iter (fun (k, c) -> Hashtbl.replace p5_counts k (c + Option.value (Hashtbl.find_opt p5_counts k) ~default:0)) o.p5;
            if List.mem_assoc "judged" o.p5 then incr p5_runs;
            List.iter (fun (k, c) -> Hashtbl.replace r3_counts k (c + Option.value (Hashtbl.find_opt r3_counts k) ~default:0)) o.r3;
@@ -255,6 +258,7 @@ let counts =
      Hashtbl.replace extra_counts "released dirty" !released;
      Hashtbl.replace extra_counts "the hand-off gap" !handoff;
      Hashtbl.replace extra_counts "remakes" !remakes;
+     Hashtbl.replace extra_counts "forge unknown" !forge_unknown;
      Hashtbl.replace extra_counts "the hand-off gap, unsaid" !unsaid;
      (n, !collected, !stopped, !two, !unbuilt, !held))
 
@@ -263,11 +267,11 @@ let print_counts () =
   let pct x = 100 * x / n in
   Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d\n%!"
     n (pct collected) (pct stopped) (pct two) unbuilt held;
-  Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d (%d.%d%%), of them unsaid %d (%d.%d%%); the sweep's remakes of a slot read before %d (R-2: each after a change)\n%!"
+  Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d (%d.%d%%), of them unsaid %d (%d.%d%%); the sweep's remakes of a slot read before %d (R-2: each after a change); comparisons judged with the forge not known %d\n%!"
     (pct (extra "reset")) (pct (extra "reset stopped")) (pct (extra "reset refused")) (pct (extra "another principal's listed"))
     (pct (extra "released dirty")) (extra "the hand-off gap") (1000 * extra "the hand-off gap" / n / 10) (1000 * extra "the hand-off gap" / n mod 10)
     (extra "the hand-off gap, unsaid") (1000 * extra "the hand-off gap, unsaid" / n / 10) (1000 * extra "the hand-off gap, unsaid" / n mod 10)
-    (extra "remakes");
+    (extra "remakes") (extra "forge unknown");
   let classes = Hashtbl.fold (fun k c acc -> (k, c) :: acc) p5_counts [] |> List.sort compare in
   Printf.eprintf "  P5: judged a slot in %d%% of runs; %s\n%!" (pct !p5_runs)
     (String.concat ", " (List.map (fun (k, c) -> Printf.sprintf "%s %d" k c) classes));
@@ -301,6 +305,9 @@ let test_counts () =
   at_least "runs with a reset stopped before its destroy" (extra "reset stopped") 3;
   at_least "runs with a stopped reset refused" (extra "reset refused") 1;
   at_least "runs listing another principal's slot" (extra "another principal's listed") 5;
+  (* 2a75eef's rule exercised by the runs, not only by test_needs
+     (coalesce-e8): a failed fetch (F2) before a comparison judged. *)
+  at_least "comparisons judged with the forge not known" (extra "forge unknown") 1;
   (* P5 judges something: a floor (C1 of the review of the world change). *)
   at_least "runs where P5 judges a slot" !p5_runs 20;
   at_least "runs where R-3 judges a slot" !r3_runs 20;

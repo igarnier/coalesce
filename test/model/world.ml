@@ -129,6 +129,11 @@ type action =
   | During_pass of int * int * action list
   | During_collection of int * action list  (** principal; acts right after a collection's first read (R3) *)
   | Fail_next of int * call * outcome
+  | Forge_away of int * int
+      (** F2, the repository away for a while: the principal's next [k]
+          fetches and pushes not known, not done (2a75eef's rule exercised:
+          comparisons with the forge branch not known, exports into the
+          mirror, waiting) *)
   | Lose_mirror
   | Stall of int
       (** F2, an answer late: the principal's next comparison sends its
@@ -172,6 +177,7 @@ let rec show_action = function
   | During_pass (p, k, l) -> Printf.sprintf "During_pass (%d, %d, [ %s ])" p k (String.concat "; " (List.map show_action l))
   | During_collection (p, l) -> Printf.sprintf "During_collection (%d, [ %s ])" p (String.concat "; " (List.map show_action l))
   | Fail_next (p, c, o) -> Printf.sprintf "Fail_next (%d, %s, %s)" p (call_s c) (outcome_s o)
+  | Forge_away (p, k) -> Printf.sprintf "Forge_away (%d, %d)" p k
   | Lose_mirror -> "Lose_mirror"
   | Stall p -> Printf.sprintf "Stall %d" p
   | Arrive p -> Printf.sprintf "Arrive %d" p
@@ -232,6 +238,9 @@ module World (U : Under_test) = struct
         (** a host's last verdict on a root: the mark's turn, releasable,
             what its last read left unsettled (7a; W1) *)
     mutable remakes : int;  (** the sweep's remakes of a slot read before *)
+    mutable forge_unknown : int;
+        (** comparisons judged with the fetch failed, a member with export
+            work among them: the forge branch not known (2a75eef) *)
     mutable ever_volume : Id.Set.t;  (** the roots that had a volume in the run *)
     mutable p5 : (string * int) list;  (** P5's count: the slots it judged, and those it left out, by why *)
     mutable r3 : (string * int) list;  (** R-3's count, as P5's *)
@@ -644,6 +653,10 @@ module World (U : Under_test) = struct
             in
             if List.length owners >= 2 then w.two_owner_comparisons <- w.two_owner_comparisons + 1;
             let c = U.comparison ~me so_now in
+            (match st with
+            | N.Seen _ when (not fetched) && Id.Map.exists (fun _ (v : V.Task_view.t) -> Hosted.export_work v.effective_status) so_now.members ->
+                w.forge_unknown <- w.forge_unknown + 1
+            | _ -> ());
             (* The occupants first, whatever the judgement: they make the
                members the says below are about (the slot hosts' right
                reads them on the stored mark, N1). *)
@@ -1020,6 +1033,9 @@ module World (U : Under_test) = struct
         let l = List.filter (function During_pass _ | During_collection _ | Pass _ -> false | _ -> true) l in
         w.during_collection <- (principal w pi, l) :: List.remove_assoc (principal w pi) w.during_collection
     | Fail_next (pi, c, o) -> w.fails <- (principal w pi, c, o) :: w.fails
+    | Forge_away (pi, k) ->
+        let p = principal w pi in
+        w.fails <- w.fails @ List.concat (List.init k (fun _ -> [ (p, Fetch, Not_known_not_done); (p, Push, Not_known_not_done) ]))
     | Lose_mirror -> w.mirror <- Id.Map.empty
     | Stall pi -> if not (List.mem (principal w pi) w.stalled) then w.stalled <- principal w pi :: w.stalled
     | Arrive pi ->
@@ -1090,7 +1106,7 @@ module World (U : Under_test) = struct
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
         made_by = Id.Map.empty; vol_made_by = Id.Map.empty; resetting = []; last = []; resets = 0; resets_stopped = 0; resets_refused = 0;
-        others_listed = 0; released_dirty = 0; remakes = 0; ever_volume = Id.Set.empty; p5 = []; r3 = [];
+        others_listed = 0; released_dirty = 0; remakes = 0; forge_unknown = 0; ever_volume = Id.Set.empty; p5 = []; r3 = [];
       }
     in
     let roots = ref [] and tasks = ref [] in

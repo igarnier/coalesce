@@ -459,6 +459,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       let has_code = ref (fun () -> false) in
       (* The shadow's gate on a destroy, set once the shadow is made below. *)
       let shadow_collect = ref None in
+      (* The exporter's [export_tasks], set once it is made below: the
+         shadow's comparisons decide the exports (80f2dfbq, B2b-1). *)
+      let shadow_export = ref None in
       let gate =
         {
           Sandbox.collect =
@@ -551,7 +554,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               let fetch () = match Shadow.mirror_of code with Some c -> Code.fetch c | None -> Error "no mirror" in
               (* Any earlier run's turn still awaited, whatever its root. *)
               let earlier_turn () = Runner.any_stale_turn t.runner in
-              Shadow.pass sh ~changed:poke ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
+              let export ~root items = Option.iter (fun f -> f ~root items) !shadow_export in
+              Shadow.pass sh ~changed:poke ~export ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
               Shadow.wait sh ~clock ~interval:profile_interval;
               loop ()
             in
@@ -624,12 +628,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               | Some m, None | None, Some m -> Some (m, told)
               | Some m, Some p -> Some (Shown.concat (Shown.literal "\n\n") [ m; p ], told));
         };
-      let submitted = Exporter.submitted in
       let exporter =
         Exporter.create ?sponsor:me.sponsor ?push_retry ~on_outcome:poke_shadow ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
           ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~sandboxes
       in
-      let export_root = Exporter.export_root exporter in
+      (* The exports the typed comparison decides (80f2dfbq, B2b-1). *)
+      shadow_export := Some (Exporter.export_tasks exporter);
       let following = Forge_follow.create ws in
       let follow_reviews () = Forge_follow.follow_reviews following in
       (* The workstreams' agents (Attach_links): what happens to sessions
@@ -708,72 +712,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
             List.iter (fun id -> ignore ((agents t).link_for id)) (Waiting.waiting t.waiting);
-            (* Work left unpushed (a submitted round, a done task not
-               exported) in a workstream whose sandbox runs and where no
-               turn runs: pushed now, level-triggered (84jyqfmf). *)
-            let vs = views () in
-            let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:me.handle vs in
-            List.iter
-              (fun (root, _) ->
-                (* Every task of its under the root, done ones included (the
-                   workstream's members are its open tasks only). A done
-                   root has no workstream: its sandbox is not kept for this
-                   (its own task). *)
-                let left =
-                  Id.Map.exists
-                    (fun id (v : Task_view.t) ->
-                      Handle.equal v.task.owner me.handle
-                      && Id.equal (Sandbox_rules.root_of idx id) root
-                      && ((v.leaf && submitted v)
-                         || (v.effective_status = Eff.Done && Host_fields.Export.get v = None && not (pending_from_mirror v))
-                         || (v.effective_status = Eff.Done && Workstreams.export_from_sandbox v)))
-                    vs
-                in
-                let in_turn =
-                  in_turn_here root
-                in
-                if left && not in_turn then export_root root)
-              (Sandbox_rules.workstreams idx);
-            (* Done roots of its whose work is not exported, their sandbox
-               kept for it by the reconciler (0s9a39pm): exported from
-               here, one listing of its sandboxes for all of them. (Done
-               tasks from before exports existed never get [export]: on
-               such a project this listing runs every round.) *)
-            let any_unexported =
-              Id.Map.exists
-                (fun _ (v : Task_view.t) ->
-                  Handle.equal v.task.owner me.handle
-                  && v.effective_status = Eff.Done
-                  && ((Host_fields.Export.get v = None && not (pending_from_mirror v)) || Workstreams.export_from_sandbox v))
-                vs
-            in
-            if any_unexported && Option.is_some (get_code ()) then (
-              match Control_plane.list sb.control ~labels:(Control_plane.labels ~project:config.project ~me:me.handle ()) with
-              | Ok records ->
-                  (* Only what this server may use (Control_plane.Owned). *)
-                  let records =
-                    Control_plane.usable ~server:server_id
-                      ~own_key:(fun k -> Id.Map.exists (fun id _ -> List.mem k (Control_plane.task_keys ~project:config.project ~me:me.handle id)) vs)
-                      records
-                  in
-                  let open_roots = List.map fst (Sandbox_rules.workstreams idx) in
-                  List.iter
-                    (fun (r : Control_plane.record) ->
-                      match Control_plane.task_of r with
-                      (* The sandboxes the reconciler keeps for it, by the same
-                         predicate: not an open workstream's (handled above). *)
-                      | Some id
-                        when Control_plane.State.is_running r.state
-                             && (not (Control_plane.is_visit r))
-                             && (not (List.exists (Id.equal id) open_roots))
-                             && Sandbox_rules.holds idx id ->
-                          let in_turn =
-                            in_turn_here id
-                          in
-                          if not in_turn then export_root id
-                      | _ -> ())
-                    records
-              | Error e -> log ("sandboxes: " ^ e));
+            (* Exports are the typed comparison's (Shadow.pass, 80f2dfbq
+               B2b-1): a turn's end, or an outcome, pokes it. *)
             (* The pushes waiting from the mirror (t56b6ag3): no sandbox
                needed for them. *)
             if Option.is_some (get_code ()) then begin
@@ -831,7 +771,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
           answers = true;
           link_for = Attach_links.link_for links;
           workdir = (fun _ -> Ok "/workspace");
-          after_turn = (fun s -> Option.iter export_root s.link.root);
+          after_turn = (fun _ -> poke_shadow ());
           finished = (fun _ _ -> ());
         }
       in

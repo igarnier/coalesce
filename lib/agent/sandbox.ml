@@ -1084,16 +1084,11 @@ let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~e
     @ List.map (fun task -> ({ Sandbox_rules.purpose = Review; task }, Running)) reviews
     @ List.map (fun task -> ({ Sandbox_rules.purpose = Answer; task }, Running)) answers
   in
-  (* One rule (0s9a39pm, kx9s2vhk): an existing workstream sandbox whose
-     root holds unexported done work of its (the host stopped, or the
-     sandbox was not running, when the last turn ended) runs until the
-     export is tried, whether the workstream is wanted absent (nothing
-     workable), suspended (a question waiting, in review), or not at all
-     (a done root); none is created for it. Every outcome of the export
-     but a transient one (a turn running, the sandbox not running, the
-     control plane unreachable) sets [export], and then the workstream is
-     wanted as before. Running alone starts nothing: sessions start from
-     ready tasks and notifications. *)
+  (* An existing workstream sandbox with work to export is kept running by
+     SH-1 below (shadow_hold): since 80f2dfbq's B2b-1 the typed comparison
+     decides every export, and its slot is not releasable while one is
+     due. The rule that held it on host.export unset (0s9a39pm, kx9s2vhk)
+     is gone with it: that field is read for no decision. *)
   let wanted =
     (* And one exception to "none is created" (t56b6ag3): a done task whose
        push must start over from the sandbox (host.export_pending at stage
@@ -1107,14 +1102,8 @@ let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~e
           else acc)
         views []
     in
-    let held =
-      List.sort_uniq compare
-        (restart
-        @ List.filter_map
-            (fun rec_ ->
-              match Sandbox_rules.slot_of rec_ with Some ({ purpose = Work; task = r } as s) when holds idx r -> Some s | _ -> None)
-            records)
-    in
+    (* Until B2b-2 moves it to the sweep (W-3). *)
+    let held = List.sort_uniq compare restart in
     (* Whether the project has code: asked only when it matters. *)
     if held = [] || not (code ()) then wanted
     else

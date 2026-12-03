@@ -518,7 +518,8 @@ let comparison ~me (s : slot_observed) =
                    moved elsewhere refuses it. L1 stays shut ([lost_from]
                    wants both seen). *)
                 | Some f -> (
-                    let forge_branch = match f.branch with Seen b -> b | Not_known _ | Not_asked -> None in
+                    (* Not_asked is matched above: here, seen or not known. *)
+                    let forge_branch = match f.branch with Seen b -> b | _ -> None in
                     let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
                     let w = m.task.hosted.work in
                     let mine = Handle.equal m.task.owner me in

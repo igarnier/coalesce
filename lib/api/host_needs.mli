@@ -91,6 +91,10 @@ and member_forge = {
 (** No branch: no head, nothing ahead. *)
 val no_branch : tip
 
+(** A task's branch in a status read: {!no_branch} when it has none (the
+    head an export the comparison decides is made at). *)
+val tip_of : status -> Id.t -> tip
+
 (** The tasks with commits ahead in a status read: its occupants. *)
 val occupants_of : status -> Id.Set.t
 

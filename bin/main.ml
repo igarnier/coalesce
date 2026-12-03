@@ -946,8 +946,8 @@ let task_edit =
          value & flag
          & info [ "as-host" ]
              ~doc:
-               "Write as the agent's host (vsvf20m2): only to repair the host's own fields (host.*), e.g. \
-                $(b,--unset host.export) to have the work exported again. With the agent's token (one its \
+               "Write as the agent's host (vsvf20m2): only to repair the host's own fields (host.*); what is \
+                exported is the host's comparison's, which reads none of them. With the agent's token (one its \
                 sponsor makes): the server takes an agent's host. fields from its host only.")
      in
      run @@ fun () ->

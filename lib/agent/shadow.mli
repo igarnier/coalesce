@@ -1,14 +1,11 @@
-(** Step 3.0's shadow (g028244k's model §6; 80f2dfbq, commit 3): each
-    pass, the host's comparison (Host_needs) over every slot in its scope,
-    written to the typed value beside today's fields, which stay the truth
-    and decide everything. Its writes, in the world's order: [Occupants]
-    first, then the updates, then [Compared] once every update was taken;
-    the says are logged, not posted. Where the typed rules and today's
-    disagree, a log line, said once.
-
-    Not yet usable live: the host takes it only as a test's argument until
-    step 3.0's commit 7 (no [Turn] is written before then, so a mark would
-    be clean at turn 0 while turns run). *)
+(** The typed comparison (g028244k's model §6; 80f2dfbq): each pass, the
+    host's comparison (Host_needs) over every slot in its scope, written to
+    the typed value. Its writes, in the world's order: [Occupants] first,
+    then the updates, then [Compared] once every update was taken. Since
+    B1b it holds and collects the volumes; since B2b-1 its comparisons
+    decide every export. The other says are logged, not posted, until B4;
+    where the typed rules and today's still disagree, a log line, said
+    once. *)
 
 open Coalesce_core
 
@@ -80,16 +77,6 @@ val observed :
   Coalesce_api.V1.Task_view.t ->
   Coalesce_api.Host_needs.observed
 
-(** One pass. [busy root]: a turn this run, or an earlier one, still
-    awaits in [root]'s sandbox (the host's [may_be_in_turn]).
-    [earlier_turn ()]: any earlier run's turn still awaited, for a slot no
-    task's rule gives any more. [code]: where the code is read ({!source}:
-    with no repository, a running sandbox reads as no branches; not ready,
-    nothing compared); [fetch] fetches it, called at most once a pass and only if
-    a forge branch is read; failed, every forge branch is not known.
-    [after_status]: a test's hook, called with a slot's root once its
-    status is read, before its writes. Never raises; what fails is
-    logged. *)
 (** SH-1's hold (7a): a running sandbox of this host's, on [root] whose
     mark is now at [turn] ([None]: no mark), is kept unless the last
     comparison of this run found the slot releasable at that very turn:
@@ -125,9 +112,25 @@ val markless :
   fetch:(unit -> (unit, string) result) ->
   (Coalesce_api.Host_needs.markless, string) result
 
+(** One pass. [busy root]: a turn this run, or an earlier one, still
+    awaits in [root]'s sandbox (the host's [may_be_in_turn]).
+    [earlier_turn ()]: any earlier run's turn still awaited, for a slot no
+    task's rule gives any more. [code]: where the code is read ({!source}:
+    with no repository, a running sandbox reads as no branches; not ready,
+    nothing compared); [fetch] fetches it, called at most once a pass and only if
+    a forge branch is read; failed, every forge branch is not known.
+    [export ~root items]: the exports a comparison decided, once its writes
+    are taken, each [(task, h, n)] at the head [h] its status read gave and
+    the mark's turn [n] (80f2dfbq, B2b-1: the typed rules decide every
+    export; the host gives {!Exporter.export_tasks}); the mark stays dirty,
+    so the next comparison decides again until the head pushed is
+    recorded. [after_status]: a test's hook, called with a slot's root once
+    its status is read, before its writes. Never raises; what fails is
+    logged. *)
 val pass :
   ?after_status:(Id.t -> unit) ->
   ?changed:(unit -> unit) ->
+  ?export:(root:Id.t -> (Coalesce_api.V1.Task_view.t * Hosted.head * int) list -> unit) ->
   t ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->

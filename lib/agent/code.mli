@@ -154,6 +154,14 @@ type failure =
     new tip, and how many commits it has over the base branch. *)
 val receive : ?push:bool -> t -> ref_:Task_branch.t -> string -> (string * int, failure) result
 
+(** A commit's parents, in the mirror ([sha] checked as a commit name
+    first). *)
+val parents : t -> string -> (string list, string) result
+
+(** Drop [ref_]'s pending ref if it is still at [head]: a push the host
+    decided against (80f2dfbq, B2b-1's fence), never pushed later. *)
+val drop_pending : t -> Task_branch.t -> head:string -> unit
+
 (** Push what the mirror keeps for [ref_], if it keeps it at [head]
     (otherwise [Not_in_mirror]: the mirror was made again, or lost it), to
     the repository, not forced; kept until it is pushed or refused. *)

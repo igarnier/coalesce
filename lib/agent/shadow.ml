@@ -298,7 +298,7 @@ let markless ~client ~control ~project ~me ~code ~fetch =
   let* w = read_world ~client ~control ~project ~me ~code ~fetch in
   Ok w.markless
 
-let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_ _ -> ()) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
@@ -484,34 +484,28 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
             let clean = match c.mark with `Compared n when all && fresh -> write r [ Hosted.Compared { turn = n } ] | _ -> false in
             (* Releasable (7a, H1): clean now, or nothing of this host's to
                write, export or mark, only another owner's unsettled member
-               left. An export today's exporter gave up on (host.export
-               failed, not pending: final until a person acts) is no export
-               due: a disagreement, logged. *)
-            (* An export is due for the hold only when today's code will
-               make it (a1: today's code decides every export; the review
-               of fb209d8, R2): done with no host.export, a push to start
-               over from the sandbox, or a round in review not pushed. Any
-               other the typed rules ask for (a person's deleted or
-               replaced forge branch after the switch, a give-up) is a
-               disagreement, logged once, and holds nothing. *)
-            let today_exports id =
-              match Id.Map.find_opt id views with
-              | Some v ->
-                  (v.effective_status = Eff.Done && Host_fields.Export.get v = None)
-                  || Workstreams.export_from_sandbox v
-                  || (Task.status v.task = Task.In_review && not (Host_fields.Export_round.current v))
-              | None -> false
-            in
-            List.iter
-              (fun id -> if not (today_exports id) then once t (Printf.sprintf "%s: the typed rules would export it; today's code does not (no hold for it)" (Id.to_string id)))
-              c.exports;
-            (* Host_needs' rule, on the exports due, and only with this
-               comparison's writes taken. *)
+               left. Every export the comparison decides is due: the typed
+               rules decide them since B2b-1 (80f2dfbq). *)
             release ~seen:(if fresh then N.last_read so c else None)
-              (N.releasable ~due:today_exports so c
+              (N.releasable ~due:(fun _ -> true) so c
               && fresh
               && match c.mark with `Compared _ -> clean | `Stays_dirty -> true);
-            if c.exports <> [] then once t (Printf.sprintf "%s: the typed rules would export %s" (Id.to_string r) (String.concat "," (List.map Id.to_string c.exports)))
+            (* The exports, once the comparison's writes are taken: each at
+               the head its status read gave, fenced by the mark's turn
+               (Exporter.export_tasks). *)
+            match status with
+            | N.Seen st when fresh && all && c.exports <> [] ->
+                let items =
+                  List.filter_map
+                    (fun id ->
+                      match (Id.Map.find_opt id views, (N.tip_of st id).head) with
+                      | Some v, Some h -> Some (v, h, mark_turn)
+                      | _ -> None)
+                    c.exports
+                in
+                once t (Printf.sprintf "%s: the typed rules export %s" (Id.to_string r) (String.concat "," (List.map Id.to_string c.exports)));
+                export ~root:r items
+            | _ -> ()
           end;
           (* The disagreement on the volume (the log only, today decides). *)
           let today_holds = Sandbox_rules.holds (Workstreams.index ~pin:Workstreams.Workspace_field ~me views) r in
@@ -617,8 +611,8 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
   if released_after <> released_before || t.sweep <> sweep_before then changed ();
   Ok ()
 
-let pass ?after_status ?changed t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
-  match pass_exn ?after_status ?changed t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
+let pass ?after_status ?changed ?export t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  match pass_exn ?after_status ?changed ?export t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception (Control_plane.No_busy_route _ as e) -> raise e

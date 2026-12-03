@@ -2496,14 +2496,33 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   create a subtask's branch from `upstream/<base>` or from a prerequisite's
   branch, commit before `complete`, and never rewrite completed work.
 
-  After each turn, the host takes every done task of the workstream (the
-  principal's, at or below its root) that has no `host.export` field yet,
-  or whose recorded head is not its branch's tip in the running sandbox
-  (22he4gt9: work after it, whatever made the field stale; a full id
-  compared by equality, an older 12-character prefix as a prefix; no
-  such branch, or no answer, leaves it). Exporting again is safe: a tip
-  already pushed pushes nothing and is recorded again, and a rewrite is
-  refused (step 3):
+  What is exported is the host's comparison's decision (80f2dfbq, B2b):
+  after each turn, and at each pass, a slot whose mark is dirty is
+  compared once no turn runs, and each of the principal's tasks with
+  export work there (done, or a round in review) whose typed work
+  (§3.1) is not settled at its branch's tip in the sandbox is exported
+  at that tip `h`, the mark's turn `n` (a value at the forge, waiting or
+  refused at that head is settled; no commits over the base records
+  nothing to push; a moved tip, a refusal that named no head, or work
+  never recorded, exports). `host.export` is written as before, and
+  read for no decision. The mark stays dirty until a comparison finds
+  every member settled, so a decision not carried out is made again.
+  Each export is fenced (S2, never a head the comparison did not
+  decide): one at a time per workstream, each task read again in that
+  lock (its typed work changed since the comparison, a stale decision:
+  nothing done); busy read false and the branch's tip still `h` just
+  before the export, or nothing done; the bundle goes into the mirror
+  unpushed, and before any push, the sandbox's tip read just after the
+  export must be the bundle's head, that head `h`, or a single commit
+  whose only parent is `h` (step 1's `commitDirty` commit, made on the
+  sandbox's branch), and the root's mark still at turn `n`, neither
+  collecting nor resetting. Every way to prompt an agent writes `turn`
+  first and commits happen only in a turn, so with the turn still `n`
+  that commit can only be the export's own. Otherwise the mirror's
+  pending ref is dropped, nothing is recorded, and it is logged (a head
+  that is neither, as a finding); the next comparison decides.
+  Exporting again is safe: a tip already pushed pushes nothing and is
+  recorded again, and a rewrite is refused (step 3):
   1. It exports `<upstream base>..coalesce/<task>` (abscind A3), committing
      the tracked files' changes left uncommitted when HEAD is on that
      branch (`commitDirty=tracked`: `git add -u`). The commit message is
@@ -2585,12 +2604,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     bounded;
   - a turn in progress: tried again after the next turn.
 
-  An export marked `failed` (a refusal, or by this host before t56b6ag3
-  for a failure that may have passed) is tried again by removing the
-  mark: `coalesce task edit TASK --unset host.export --as-host`; the next
-  pass exports it from its sandbox if it still runs, or from its sandbox
-  made again (the work is in its kept volume) once its workstream wants
-  one.
+  A refusal is final at its head: the typed value refused at the
+  branch's tip is settled, and the work is exported again once the
+  branch moves past it (a later turn's commits); a refusal that named no
+  head is tried again after each turn. Removing `host.export` no longer
+  makes an export (80f2dfbq, B2b: the field is read for no decision).
 
 - **Pull requests** (design: task z3zamx3c). With `--forge-token-file`
   (a GitHub token, the bot account's: read at start, kept in the host's
