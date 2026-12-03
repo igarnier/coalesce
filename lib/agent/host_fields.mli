@@ -81,14 +81,6 @@ module Workspace : sig
   val patch : Id.t -> Op.patch
 end
 
-(** [host.acp.session]: the agent's session on the task, an id
-    (free-form). *)
-module Acp_session : sig
-  val get : Task_view.t -> string option
-  val patch : string -> Op.patch
-  val unset : Op.patch
-end
-
 (** [host.sandbox.problems]: the problems reported, by key, space-separated
     (keys hold no space). *)
 module Sandbox_problems : sig

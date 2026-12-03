@@ -1567,7 +1567,12 @@ instruction to work on it; questions and answers go through the board
 - **Sessions:** one ACP session per task. It works in a git worktree of
   `--repo` on branch `coalesce/<task>` (default location `<repo>.worktrees/<task>`),
   or in the host's directory without `--repo`. The session id is recorded
-  in the task's field `host.acp.session`. The first prompt is the agent protocol
+  in the task's typed value, its `session` (`set_session`, O14; 80f2dfbq
+  B5b: the field `host.acp.session`, the record until then, is read for
+  nothing, so a task carrying only it is not resumed from it), before the
+  first prompt is queued and before what the session is told is marked.
+  A session that changes drops the `earlier_work` mark: the session now
+  running was told nothing. The first prompt is the agent protocol
   (docs/agent-protocol.md, with the task, project, principal and sponsor
   filled in).
 - **Notifications to prompts:**
@@ -1758,11 +1763,11 @@ instruction to work on it; questions and answers go through the board
   - **Undoing planted settings:** only deleting the sandbox's volumes:
     `coalesce agent reset TASK` (§10.4, Sandboxes), by whoever runs the
     agent host; the next sandbox for the task starts from scratch.
-- **Restarts:** sessions outlive the host through the task's
-  `host.acp.session` field. At startup, and when a notification concerns a task
+- **Restarts:** sessions outlive the host through the task's typed
+  `session`. At startup, and when a notification concerns a task
   with no live session, the host resumes the session of the nearest task
   among it and its ancestors that the caller owns, is not closed and has
-  `host.acp.session`.
+  a session recorded.
   - **With `session/resume`** when the agent advertises it
     (`agentCapabilities.sessionCapabilities.resume`): the conversation
     continues without being replayed. This is preferred: the host keeps its
@@ -1908,7 +1913,7 @@ reconciler does the same when it writes the typed value (`shadow`).
     refused member holds the volume, as a task pinned there and moved away
     does (twfe5hap). What collection costs is what the volume held beside
     the pushed heads: the files the agent never committed and its own
-    session (the conversation `host.acp.session` names); a task reopened
+    session (the conversation its typed `session` names); a task reopened
     later starts in a fresh sandbox from its branch, with a new session
     reading the log. In a project with no repository no task has a
     branch: a done one is nothing to push, and its volume goes once its
@@ -1962,7 +1967,7 @@ reconciler does the same when it writes the typed value (`shadow`).
   - `coalesce agent reset TASK [--force]` deletes the sandbox of TASK's
     workstream (its root's) with its volumes (`destroy`, reason
     `Reset_by`), forgets the sessions recorded on its tasks
-    (`host.acp.session`), and says so on the root in a note marked as the
+    (`set_session` to none), and says so on the root in a note marked as the
     host's. The agent's session in it is always lost. It holds the
     principal's lease while it acts, so it is refused while an agent host
     runs (stop it first; no `--force` for this), and a host started

@@ -630,8 +630,9 @@ let test_host ~mcp () =
       (List.length
          (List.filter (fun (e : Entry.t) -> e.body = "Which colour?") (ok (C.entries admin "demo" (Entry.Task a)))));
   Alcotest.(check string) "claimed" "in_progress" (status admin a);
-  Alcotest.(check (option string)) "session recorded" (Some "fake-1")
-    (Task.String_map.find_opt "host.acp.session" (task admin a).task.fields);
+  Alcotest.(check (option string)) "session recorded (typed, B5b)" (Some "fake-1")
+    (Option.map (fun (l : Hosted.line) -> (l :> string)) (task admin a).task.hosted.session);
+  Alcotest.(check bool) "  the old field not written" false (Task.String_map.mem "host.acp.session" (task admin a).task.fields);
   Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
   Alcotest.(check bool) "git identity of the agent" true (has "git author bob");
   Alcotest.(check bool) "no coalesce credential" true (has "coalesce env: COALESCE_CONFIG=/dev/null");
@@ -4217,7 +4218,7 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
        (fun (e : Entry.t) -> Handle.equal e.author rev && e.body = "**Approved.**\n\nLooks right.")
        (ok (C.entries admin "demo" (Entry.Task a))));
   Alcotest.(check bool) "bob's task untouched by rev's host" true
-    (not (Task.String_map.mem "host.sandbox" (task admin a).task.fields || Task.String_map.mem "host.acp.session" (task admin a).task.fields));
+    (not (Task.String_map.mem "host.sandbox" (task admin a).task.fields || (task admin a).task.hosted.session <> None));
   let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
   eventually "the review sandbox gone, volumes too" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
   Eio.Promise.resolve stopper ()
@@ -4804,6 +4805,13 @@ let test_host_earlier_work () =
   | l -> Alcotest.failf "told %d times before the protocol" (List.length l));
   eventually "marked" (fun () ->
       List.exists (function Hosted.Told.Earlier_work h -> String.starts_with ~prefix:short (Hosted.head_to_string h) | _ -> false) (Hosted.Told.elements (task admin a).task.hosted.told));
+  (* The session recorded (typed, B5b) before the telling's mark: a new
+     session's write drops an Earlier_work mark, so the order matters; both
+     stand (coalesce-e8's point 2 on 1a5cb56f). *)
+  let v = task admin a in
+  Alcotest.(check bool) "  the session recorded and the mark kept" true
+    (v.task.hosted.session <> None
+    && List.exists (function Hosted.Told.Earlier_work _ -> true | _ -> false) (Hosted.Told.elements v.task.hosted.told));
   (* The agent starts afresh from the base (its branch rewritten: it is no
      longer pushed), then is resumed by the answer and finishes. *)
   sh (Printf.sprintf "cd %s && git reset -q --hard refs/remotes/upstream/main && echo door > door && git add door && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Door" (q dir));
@@ -4815,6 +4823,27 @@ let test_host_earlier_work () =
   Alcotest.(check int) "told once" 1 (List.length (told ()));
   Alcotest.(check string) "only the new work" "Door" (out (Printf.sprintf "git -C %s log --format=%%s main..refs/heads/%s" (q origin) branch));
   Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
+  Eio.Promise.resolve stopper ()
+
+(* The six tasks' form (80f2dfbq's amendment 1, B5b): a task in progress
+   carrying only the old field host.acp.session, no typed session. The
+   field is read for nothing: its session is not resumed from it (no
+   load, no "taking over from an earlier session that was lost"); the
+   host opens a session of its own, recorded typed. *)
+let test_host_old_session_field () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, has = fake_host ~load:true ~tmp () in
+  let before = create admin "From before the typed session" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" before ~steal:false));
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" before { Op.empty_patch with set_fields = [ ("host.acp.session", "old-session") ] }));
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  eventually "a session of its own, recorded typed" (fun () -> (task admin before).task.hosted.session <> None);
+  Alcotest.(check bool) "  not the old one" true
+    (Option.map (fun (l : Hosted.line) -> (l :> string)) (task admin before).task.hosted.session <> Some "old-session");
+  Alcotest.(check bool) "  never loaded from the old field" false (has "load old-session");
+  Alcotest.(check bool) "  no taking over from a lost session" false (has "taking over from an earlier session");
   Eio.Promise.resolve stopper ()
 
 (* What became of a task's earlier work (76bc52rg): its branch pushed,
@@ -6866,7 +6895,7 @@ let test_answering () =
   (* A task under bob's own open task with a session, not his: that
      session answers. *)
   let own = create admin "Build the shed" ~owner:bob in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" own { Op.empty_patch with set_fields = [ (Task.Host.acp_session, "s-1") ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" own [ Hosted.Set_session (Some (Result.get_ok (Hosted.line_of_string "s-1"))) ]));
   let below = create admin "Order the wood" ~parent:own in
   ask below;
   (* Which sandbox (Sandbox_rules.root_of): a task of bob's own below his task
@@ -8696,7 +8725,7 @@ let test_host_answer ~mute () =
   else eventually "answered, by the agent (unmarked)" (fun () -> by_rev "Blue, as before.");
   Alcotest.(check bool) "no longer waiting on rev" true
     (match (task admin a).task.waiting with Some w -> not (Handle.Set.mem rev (Task.waiting_for w)) | None -> true);
-  Alcotest.(check bool) "nothing recorded on ilias's task" true (not (Task.String_map.mem "host.acp.session" (task admin a).task.fields));
+  Alcotest.(check bool) "nothing recorded on ilias's task" true ((task admin a).task.hosted.session = None);
   eventually "the answer sandbox removed" (fun () -> not (List.mem_assoc key fake.sandboxes));
   Eio.Promise.resolve stopper ()
 
@@ -11145,7 +11174,7 @@ let () =
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
           Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
-          Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work;
+          Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work; Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;

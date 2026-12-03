@@ -631,7 +631,12 @@ let update ~round ~export_work t u =
       refused "at most %d sandbox problems are told on a task" Told.problems_max
   | Add_told k -> Ok { t with told = add_told k t.told }
   | Remove_told k -> Ok { t with told = Told.S.remove k t.told }
-  | Set_session session -> Ok { t with session }
+  (* A session that changes drops the earlier work's mark: the session
+     now running was told nothing (80f2dfbq, B5b; coalesce-e8's point 2 on
+     c5efb575). The same session written again keeps it. *)
+  | Set_session session ->
+      let told = if session = t.session then t.told else Told.S.filter (function Told.Earlier_work _ -> false | _ -> true) t.told in
+      Ok { t with session; told }
   (* A compare-and-set (coalesce-e8's point 1 on 1a5cb56f): the pin's two
      writers in a host (the runner's gate before a turn, the pass from the
      volumes) read at different times; the second is stale, reads again and

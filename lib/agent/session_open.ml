@@ -110,10 +110,16 @@ let open_session ~kind t (link : Sessions.link) task ~cwd =
       (* Recorded on its own tasks only: a visit's task is someone
          else's. *)
       if match kind with Sessions.Own -> true | Review | Answer -> false then
-        ignore
-          (errors t "record the session"
-             (C.As_host.edit_task t.ctx.base.poster t.ctx.base.project task
-                (Host_fields.Acp_session.patch sid)));
+        (* The typed value's session (80f2dfbq, B5b), written here, before
+           the first prompt is queued and before what it is told is marked
+           (Starts: the earlier work), so that a new session's write never
+           drops a mark made for it. *)
+        (match Hosted.line_of_string sid with
+        | Ok l ->
+            ignore
+              (errors t "record the session"
+                 (C.As_host.update_hosted t.ctx.base.poster t.ctx.base.project task [ Hosted.Set_session (Some l) ]))
+        | Error e -> t.ctx.base.log (Printf.sprintf "%s: session %S not recorded: %s" (Id.to_string task) sid e));
       Some (sid, tools)
 
 let find t key = Host_tools.find t.servers key

@@ -308,10 +308,10 @@ let reset ?(before_mark = ignore) ~client ~control ~project ~force ~log task =
         (* The sessions it recorded are in the deleted volumes. *)
         List.iter
           (fun (v : Task_view.t) ->
-            if Host_fields.Acp_session.get v <> None then
-              match C.As_host.edit_task (C.As_host.of_client client) project v.task.id Host_fields.Acp_session.unset with
+            if v.task.hosted.session <> None then
+              match C.As_host.update_hosted (C.As_host.of_client client) project v.task.id [ Hosted.Set_session None ] with
               | Ok _ -> ()
-              | Error e -> note_failed ("the session field of " ^ Id.to_string v.task.id ^ " could not be cleared") e)
+              | Error e -> note_failed ("the session of " ^ Id.to_string v.task.id ^ " could not be cleared") e)
           members;
         let lost = if nothing_at_risk risk then "" else " Lost (forced): " ^ at_risk_to_string risk ^ "." in
         (match

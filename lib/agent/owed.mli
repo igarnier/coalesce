@@ -28,7 +28,7 @@ val pushed : Task_view.t -> bool
 val reviews : expects_push:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t -> bool
 
 (** The first task at or above [id] that is [me]'s own, open, with a
-    session recorded ([host.acp.session]): the session that would see to
+    session recorded (its typed [session]): the session that would see to
     what comes for [id], live or resumed. *)
 val recorded_session : me:Handle.t -> lookup -> Id.t -> Task_view.t option
 

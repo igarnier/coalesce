@@ -5,7 +5,7 @@
 
     Invariants: a session of a kind has that kind's tools
     ({!Sessions.mode_of_kind}); only a session on one of its own tasks
-    ([Own]) is recorded on the task ([host.acp.session]). *)
+    ([Own]) is recorded on the task (its typed [session], B5b). *)
 
 open Coalesce_core
 

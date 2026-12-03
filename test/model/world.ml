@@ -245,6 +245,15 @@ module World (U : Under_test) = struct
     mutable forge_unknown : int;
         (** comparisons judged with the fetch failed, a member with export
             work among them: the forge branch not known (2a75eef) *)
+    mutable pins_stale : int;
+        (** pin writes refused stale: another writer pinned the task first
+            (80f2dfbq, B5a's compare-and-set; coalesce-e8 on 1eb60fe) *)
+    mutable pins_stale_elsewhere : int;
+        (** of them, to another root than the pin written: what an
+            overwrite would have moved *)
+    mutable turn_slot : Id.t Id.Map.t;
+        (** the slot each task's turns run in: one, for good (no operation
+            moves a pin once set) *)
     mutable ever_volume : Id.Set.t;  (** the roots that had a volume in the run *)
     mutable p5 : (string * int) list;  (** P5's count: the slots it judged, and those it left out, by why *)
     mutable r3 : (string * int) list;  (** R-3's count, as P5's *)
@@ -332,12 +341,27 @@ module World (U : Under_test) = struct
   (* A write of the host's value, through O14, as host [p]. *)
   let write w p task updates =
     call w p Value (fun () ->
+        let pin_before = (State.get w.state task).hosted.pin in
         match Op.apply (ctx w w.principals.(p) (Agent { via_host = true })) w.state (Op.Host { task; updates }) with
         | Ok (st, _) ->
+            (* A pin, once set, never moves (80f2dfbq, B5a; coalesce-e8 on
+               1eb60fe): no operation moves one, and its two writers in a
+               host pin by a compare-and-set from none. Before it, the
+               second writer overwrote the first: the turn's slot and the
+               work's could part (P3's hold). *)
+            (match (pin_before, (State.get st task).hosted.pin) with
+            | Some a, Some b when not (Id.equal a b) ->
+                raise (Broken (Printf.sprintf "the pin of %s moved from %s to %s" (Id.to_string task) (Id.to_string a) (Id.to_string b)))
+            | _ -> ());
             w.state <- st;
             collected_check w task updates;
             if U.turn_restarts && List.exists (function Hosted.Collected _ -> true | _ -> false) updates then
               w.state <- State.add w.state { (State.get w.state task) with hosted = Hosted.with_slot None (State.get w.state task).hosted }
+        | Error (Op.Hosted_stale _) when List.exists (function Hosted.Set_pin _ -> true | _ -> false) updates ->
+            w.pins_stale <- w.pins_stale + 1;
+            let held = (State.get w.state task).hosted.pin in
+            if List.exists (function Hosted.Set_pin { next; _ } -> next <> held | _ -> false) updates then
+              w.pins_stale_elsewhere <- w.pins_stale_elsewhere + 1
         | Error _ -> ())
 
 
@@ -1023,7 +1047,19 @@ module World (U : Under_test) = struct
              while the volume is being collected or reset: no turn). *)
           if made then begin
             let expected = Option.map (fun (s : Hosted.slot) -> s.turn) (State.get w.state r).hosted.slot in
-            if write_ok w p r [ Turn { expected } ] then w.turn <- Id.Set.add r w.turn
+            if write_ok w p r [ Turn { expected } ] then begin
+              w.turn <- Id.Set.add r w.turn;
+              (* A task's turns run in one slot, for good: its pin's (or,
+                 unpinned, its rule's), never moved once set (80f2dfbq,
+                 B5a; coalesce-e8 on 1eb60fe). Before Set_pin's
+                 compare-and-set, the pass's pin from stale views could
+                 overwrite the gate's after a turn had started. *)
+              (match Id.Map.find_opt id w.turn_slot with
+              | Some s when not (Id.equal s r) ->
+                  raise (Broken (Printf.sprintf "a turn of %s in %s, its earlier turns in %s" (Id.to_string id) (Id.to_string r) (Id.to_string s)))
+              | Some _ -> ()
+              | None -> w.turn_slot <- Id.Map.add id r w.turn_slot)
+            end
           end
         end
     | Commit (ri, ti) -> (
@@ -1187,7 +1223,7 @@ module World (U : Under_test) = struct
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
         made_by = Id.Map.empty; vol_made_by = Id.Map.empty; resetting = []; last = []; resets = 0; resets_stopped = 0; resets_refused = 0;
-        others_listed = 0; released_dirty = 0; remakes = 0; forces = 0; forge_unknown = 0; ever_volume = Id.Set.empty; p5 = []; r3 = [];
+        others_listed = 0; released_dirty = 0; remakes = 0; forces = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; turn_slot = Id.Map.empty; ever_volume = Id.Set.empty; p5 = []; r3 = [];
       }
     in
     let roots = ref [] and tasks = ref [] in

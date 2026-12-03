@@ -158,6 +158,8 @@ type outcome_of_run = {
   handoff_unsaid : int;
   remakes : int;
   forge_unknown : int;  (** comparisons judged with the forge branch not known (2a75eef) *)
+  pins_stale : int;  (** pin writes stale: another writer first (B5a) *)
+  pins_stale_elsewhere : int;  (** of them, to another root than the pin written *)
   p5 : (string * int) list;
   r3 : (string * int) list;
 }
@@ -167,7 +169,7 @@ module Run (U : Under_test) = struct
 
   let none =
     { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
-      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; forge_unknown = 0; p5 = []; r3 = [] }
+      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; p5 = []; r3 = [] }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
@@ -191,7 +193,7 @@ module Run (U : Under_test) = struct
         {
           broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons;
           held = Id.Set.cardinal w.held; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
-          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; forge_unknown = w.forge_unknown; p5 = w.p5; r3 = w.r3;
+          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; forge_unknown = w.forge_unknown; pins_stale = w.pins_stale; pins_stale_elsewhere = w.pins_stale_elsewhere; p5 = w.p5; r3 = w.r3;
         }
 end
 
@@ -225,7 +227,7 @@ let counts =
         cases, so that its held ceiling is checked over them. *)
      let n = Option.value deep ~default:300 in
      let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 in
-     let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and unsaid = ref 0 and remakes = ref 0 and forge_unknown = ref 0 in
+     let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and unsaid = ref 0 and remakes = ref 0 and forge_unknown = ref 0 and pins_stale = ref 0 and pins_stale_elsewhere = ref 0 in
      for i = 1 to n do
        match case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
        | Some t ->
@@ -245,6 +247,8 @@ let counts =
            if o.handoff_unsaid > 0 then incr unsaid;
            remakes := !remakes + o.remakes;
            forge_unknown := !forge_unknown + o.forge_unknown;
+           pins_stale := !pins_stale + o.pins_stale;
+           pins_stale_elsewhere := !pins_stale_elsewhere + o.pins_stale_elsewhere;
            List.iter (fun (k, c) -> Hashtbl.replace p5_counts k (c + Option.value (Hashtbl.find_opt p5_counts k) ~default:0)) o.p5;
            if List.mem_assoc "judged" o.p5 then incr p5_runs;
            List.iter (fun (k, c) -> Hashtbl.replace r3_counts k (c + Option.value (Hashtbl.find_opt r3_counts k) ~default:0)) o.r3;
@@ -259,6 +263,8 @@ let counts =
      Hashtbl.replace extra_counts "the hand-off gap" !handoff;
      Hashtbl.replace extra_counts "remakes" !remakes;
      Hashtbl.replace extra_counts "forge unknown" !forge_unknown;
+     Hashtbl.replace extra_counts "pins stale" !pins_stale;
+     Hashtbl.replace extra_counts "pins stale elsewhere" !pins_stale_elsewhere;
      Hashtbl.replace extra_counts "the hand-off gap, unsaid" !unsaid;
      (n, !collected, !stopped, !two, !unbuilt, !held))
 
@@ -267,11 +273,11 @@ let print_counts () =
   let pct x = 100 * x / n in
   Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d\n%!"
     n (pct collected) (pct stopped) (pct two) unbuilt held;
-  Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d (%d.%d%%), of them unsaid %d (%d.%d%%); the sweep's remakes of a slot read before %d (R-2: each after a change); comparisons judged with the forge not known %d\n%!"
+  Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d (%d.%d%%), of them unsaid %d (%d.%d%%); the sweep's remakes of a slot read before %d (R-2: each after a change); comparisons judged with the forge not known %d; pins stale (another writer first) %d, of them to another root %d\n%!"
     (pct (extra "reset")) (pct (extra "reset stopped")) (pct (extra "reset refused")) (pct (extra "another principal's listed"))
     (pct (extra "released dirty")) (extra "the hand-off gap") (1000 * extra "the hand-off gap" / n / 10) (1000 * extra "the hand-off gap" / n mod 10)
     (extra "the hand-off gap, unsaid") (1000 * extra "the hand-off gap, unsaid" / n / 10) (1000 * extra "the hand-off gap, unsaid" / n mod 10)
-    (extra "remakes") (extra "forge unknown");
+    (extra "remakes") (extra "forge unknown") (extra "pins stale") (extra "pins stale elsewhere");
   let classes = Hashtbl.fold (fun k c acc -> (k, c) :: acc) p5_counts [] |> List.sort compare in
   Printf.eprintf "  P5: judged a slot in %d%% of runs; %s\n%!" (pct !p5_runs)
     (String.concat ", " (List.map (fun (k, c) -> Printf.sprintf "%s %d" k c) classes));

@@ -915,7 +915,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
   | Ok l ->
       List.iter
         (fun (v : Task_view.t) ->
-          if Host_fields.Acp_session.get v <> None && not (Sessions.mem t.sessions v.task.id) then
+          if v.task.hosted.session <> None && not (Sessions.mem t.sessions v.task.id) then
             ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[]))
         l);
   (* Held notifications, handled again from time to time. *)

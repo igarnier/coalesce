@@ -1133,6 +1133,17 @@ let test_hosted () =
       Hosted.empty (List.init 50 Fun.id)
   in
   Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 11);
+  (* A session that changes drops the earlier work's mark (B5b): the
+     session running was told nothing; the same session written again
+     (a resume) keeps it. *)
+  let line s = Result.get_ok (Hosted.line_of_string s) in
+  let ew = Hosted.Told.Earlier_work (hd 'e') in
+  let s1 = upd ~round:1 (upd ~round:1 Hosted.empty (Set_session (Some (line "s1")))) (Add_told ew) in
+  Alcotest.(check bool) "the same session again: kept" true (Hosted.Told.mem ew (upd ~round:1 s1 (Set_session (Some (line "s1")))).told);
+  Alcotest.(check bool) "another session: dropped" false (Hosted.Told.mem ew (upd ~round:1 s1 (Set_session (Some (line "s2")))).told);
+  Alcotest.(check bool) "no session: dropped" false (Hosted.Told.mem ew (upd ~round:1 s1 (Set_session None)).told);
+  let s0 = upd ~round:1 Hosted.empty (Add_told ew) in
+  Alcotest.(check bool) "a first session: dropped (told before it, to none)" false (Hosted.Told.mem ew (upd ~round:1 s0 (Set_session (Some (line "s1")))).told);
   (* A sandbox problem's key (B4c-2; coalesce-e8's conditions 1 and 2 on
      f3051c6d): its text, colons and all, round-trips; a blank, an
      overlong one, a newline or a control character refused; at most

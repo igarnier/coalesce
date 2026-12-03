@@ -278,7 +278,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
      the prompt, told as it is. *)
   let feedback = if prompt = None && (t.agents ()).link_for task <> None then Waiting.take t.waiting task else None in
   let prompt = match feedback with Some _ -> feedback | None -> prompt in
-  let previous = Host_fields.Acp_session.get v in
+  let previous = Option.map (fun (l : Hosted.line) -> (l :> string)) v.task.hosted.session in
   match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
   | Error e, _ ->
       t.base.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);

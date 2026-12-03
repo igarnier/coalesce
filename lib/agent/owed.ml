@@ -32,7 +32,7 @@ let rec recorded_session ~me (lookup : lookup) id =
   match lookup id with
   | None -> None
   | Some v ->
-      if mine ~me v && open_ v && Host_fields.Acp_session.get v <> None then Some v
+      if mine ~me v && open_ v && v.task.hosted.session <> None then Some v
       else match v.task.parent with Some p -> recorded_session ~me lookup p | None -> None
 
 let owes_answer ~review_runs ~me lookup (v : Task_view.t) =

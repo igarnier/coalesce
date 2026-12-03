@@ -87,13 +87,6 @@ module Workspace = struct
   let patch root = set_patch key (Id.to_string root)
 end
 
-module Acp_session = struct
-  let key = Task.Host.acp_session
-  let get = raw key
-  let patch sid = set_patch key sid
-  let unset = unset_patch key
-end
-
 module Sandbox_problems = struct
   let key = Task.Host.sandbox_problems
   let get v = match raw key v with Some s -> List.filter (( <> ) "") (String.split_on_char ' ' s) | None -> []
