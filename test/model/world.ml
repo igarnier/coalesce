@@ -1481,6 +1481,16 @@ module World (U : Under_test) = struct
             | At_forge { head; _ }, Some h when h <> head -> Hosted.Told.mem (Forge_outcome h) v.task.hosted.told
             | _ -> false
           in
+          (* A merge at the head pushed is never told as a deletion (F-4
+             decides on a read after the branch went: 03c21c6, coalesce-e8's
+             point 1). *)
+          let ok =
+            ok
+            &&
+            match v.task.hosted.work with
+            | At_forge { head; _ } when Id.Map.find_opt id w.merged = Some head -> not (Hosted.Told.mem (Forge_outcome head) v.task.hosted.told)
+            | _ -> true
+          in
           let ok =
             ok
             &&

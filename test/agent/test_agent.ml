@@ -2307,7 +2307,7 @@ let test_shadow_observed () =
      fields host.pr and host.pr_outcome not read. *)
   let h = String.make 40 'c' in
   ignore (ok (C.As_host.edit_task host "demo" t (HF.Pr_outcome.patch Closed)));
-  let pr : Sh.pr_source = fun _ ~head -> if Hosted.head_to_string head = h then N.Seen (N.Pr_obs.Merged { url = "u"; head = Some head }) else N.Not_known "another head" in
+  let pr : Sh.pr_source = fun ?gone:_ _ ~head -> if Hosted.head_to_string head = h then N.Seen (N.Pr_obs.Merged { url = "u"; head = Some head }) else N.Not_known "another head" in
   let o = Sh.observed ~pr ~code:(Sh.of_mirror code) ~fetched:(Lazy.from_val (Ok ())) ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
   Alcotest.(check bool) "a mirror: no branch, none pending (seen)" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
   Alcotest.(check bool) "  the observed pull request, at its head (merged)" true
@@ -5272,7 +5272,7 @@ let test_pr_watch () =
   Alcotest.(check bool) "  final: kept, no read" true ((match obs () with N.Seen (N.Pr_obs.Merged _) -> true | _ -> false) && reads () = r1);
   (* SH-4 on it: the forge's branch gone, merged at the head pushed:
      settled, the volume collectable. *)
-  let pr : Sh.pr_source = fun v ~head -> P.observe pw v ~head in
+  let pr : Sh.pr_source = fun ?gone v ~head -> P.observe ?gone pw v ~head in
   let vt = v () in
   let slot =
     N.Testing.unchecked_slot ~root:vt ~members:(Id.Map.singleton t vt) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked
@@ -5304,7 +5304,39 @@ let test_pr_watch () =
   Alcotest.(check bool) "a failed read: not known" true (match P.observe pw (task admin u) ~head:h with N.Not_known _ -> true | _ -> false);
   github.rate_limited <- false;
   let r3 = reads () in
-  Alcotest.(check bool) "  not kept: read again" true (P.observe pw (task admin u) ~head:h = N.Seen N.Pr_obs.None_open && reads () > r3)
+  Alcotest.(check bool) "  not kept: read again" true (P.observe pw (task admin u) ~head:h = N.Seen N.Pr_obs.None_open && reads () > r3);
+  (* The branch seen gone (F-4, 03c21c6, coalesce-e8's point 1): a read
+     kept from before is read again, once; one made after is kept within
+     the cadence (a long one here, so that only [gone] reads again). *)
+  let pg = P.create ~cadence:60. ws ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
+  let opened title =
+    let id = create admin title ~owner:bob in
+    let c = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string id) ~base:"main" ~title ~body:"") in
+    let p = List.find (fun (p : Fake_github.pull) -> p.number = c.number) github.pulls in
+    p.head <- hs;
+    (id, p)
+  in
+  let m, pm = opened "Sweep the porch" in
+  Alcotest.(check bool) "gone: read open" true (match P.observe pg (task admin m) ~head:h with N.Seen (N.Pr_obs.Open _) -> true | _ -> false);
+  pm.state <- "closed";
+  pm.merged <- true;
+  let r4 = reads () in
+  Alcotest.(check bool) "  merged and its branch deleted: still open, kept" true
+    ((match P.observe pg (task admin m) ~head:h with N.Seen (N.Pr_obs.Open _) -> true | _ -> false) && reads () = r4);
+  Alcotest.(check bool) "  the branch seen gone: read again, merged" true
+    ((match P.observe ~gone:true pg (task admin m) ~head:h with N.Seen (N.Pr_obs.Merged { head = Some x; _ }) -> x = h | _ -> false) && reads () = r4 + 1);
+  let o, _ = opened "Rake the leaves" in
+  ignore (P.observe pg (task admin o) ~head:h);
+  let r5 = reads () in
+  Alcotest.(check bool) "  open, its branch gone: one read" true
+    ((match P.observe ~gone:true pg (task admin o) ~head:h with N.Seen (N.Pr_obs.Open _) -> true | _ -> false) && reads () = r5 + 1);
+  ignore (P.observe ~gone:true pg (task admin o) ~head:h);
+  ignore (P.observe pg (task admin o) ~head:h);
+  Alcotest.(check int) "  then none within the cadence" (r5 + 1) (reads ());
+  ignore (P.observe ~gone:false pg (task admin o) ~head:h);
+  Alcotest.(check int) "  seen there again: kept" (r5 + 1) (reads ());
+  ignore (P.observe ~gone:true pg (task admin o) ~head:h);
+  Alcotest.(check int) "  gone again: one read more" (r5 + 2) (reads ())
 
 (* merged_of, what SH-4 and L1 read as a merge (80f2dfbq, B3): the head
    the observed pull request was merged at, for a task at the forge or
@@ -5318,7 +5350,7 @@ let test_shadow_merged () =
   let host = C.As_host.of_client bob_c in
   let h = Result.get_ok (Hosted.head_of_string (String.make 40 'a')) in
   let observed = ref N.Pr_obs.None_open in
-  let pr : Coalesce_agent.Shadow.pr_source = fun _ ~head -> if head = h then N.Seen !observed else N.Not_asked in
+  let pr : Coalesce_agent.Shadow.pr_source = fun ?gone:_ _ ~head -> if head = h then N.Seen !observed else N.Not_asked in
   let merged () = Coalesce_agent.Shadow.merged_of ~pr (task admin a) in
   Alcotest.(check bool) "Unknown: not read, not merged" true (merged () = None);
   ignore (ok (C.As_host.update_hosted host "demo" a [ Set_work { expected = Unknown; next = At_forge { head = h; round = None } } ]));
@@ -6946,7 +6978,7 @@ let rows_pass ?fetch ?pr_watch ~client ~control ~code sh ex =
   (* With [pr_watch] (B3): a forge, its pull requests observed and F-2's
      opens recorded in it, as the host wires them. *)
   let pull_request v head = match pr_watch with Some pw -> E.open_pr ex v ~head ~on_change:(P.record pw v.task.id) | None -> () in
-  let pr = match pr_watch with Some pw -> (fun v ~head -> P.observe pw v ~head) | None -> Sh.no_pr in
+  let pr = match pr_watch with Some pw -> (fun ?gone v ~head -> P.observe ?gone pw v ~head) | None -> Sh.no_pr in
   let rows =
     {
       Sh.forge = (fun () -> E.forge ex);
@@ -7608,12 +7640,13 @@ let test_task_rows () =
   let said t sub = List.length (entries_with admin t ~sub) in
   (* 8. F-1: a's pushed work said once (case 1's), over every pass since. *)
   Alcotest.(check int) "F-1: pushed, said once" 1 (said a "The work is pushed");
-  (* 9. F-4: a's branch deleted at the forge: said once, worded as a
-     deletion (no forge here, so no merge observed); its watch then ended. *)
+  (* 9. F-4: a's branch deleted at the forge: said once; no forge here, so
+     worded with no claim about a merge (03c21c6, coalesce-e8's point 1);
+     its watch then ended. *)
   sh (Printf.sprintf "git -C %s push -q origin --delete coalesce/%s" (q dir_a) (Id.to_string a));
   pass ();
   pass ();
-  Alcotest.(check int) "F-4: deleted, said once" 1 (said a "**Branch deleted**");
+  Alcotest.(check int) "F-4: gone, said once" 1 (said a "**Branch gone**");
   Alcotest.(check bool) "  its watch ended" true (Coalesce_api.Host_needs.watch_ended (view a) ~pr:Coalesce_api.Host_needs.Not_asked);
   (* 10. Held across two volumes (coalesce-e8's test for the follow-up to
      e7fddec): m's work in its own sandbox and in r2's; held in both,
@@ -8153,12 +8186,12 @@ let test_f2_prs () =
   in
   let clock_r = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* A host run: its exporter, its observation, its shadow. *)
-  let run () =
+  let run ?(cadence = 0.3) () =
     let ex =
       E.create ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t) ~clock:clock_r
         ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
     in
-    let pw = P.create ~cadence:0.3 ws ~clock:clock_r in
+    let pw = P.create ~cadence ws ~clock:clock_r in
     let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> logged := l :: !logged) in
     fun () -> rows_pass ~pr_watch:pw ~client:bob_c ~control ~code shadow ex
   in
@@ -8274,7 +8307,57 @@ let test_f2_prs () =
   pass10 ();
   pass10 ();
   Alcotest.(check int) "merged, then its branch deleted: nothing said" 0
-    (List.length (entries_with admin mg ~sub:"**Branch deleted**") + List.length (entries_with admin mg ~sub:"**Merged**"))
+    (List.length (entries_with admin mg ~sub:"**Branch deleted**") + List.length (entries_with admin mg ~sub:"**Merged**"));
+  (* 11. coalesce-e8's point 1 on 03c21c6: its pull request read open and
+     kept (a long cadence), then merged and its branch deleted inside the
+     cadence: never said "not merged"; the read after the branch went sees
+     the merge, and the watch ends. *)
+  let pr_reads () = List.length (List.filter (fun c -> String.starts_with ~prefix:"GET /repos/o/shed/pulls" c) github.calls) in
+  let mi, bmi = exported "Merged inside the cadence" in
+  let pass11 = run ~cadence:60. () in
+  pass11 ();
+  pass11 ();
+  Alcotest.(check int) "  opened" 1 (pulls bmi);
+  let pull = List.find (fun (p : Fake_github.pull) -> p.branch = bmi) github.pulls in
+  pull.head <- head_of bmi;
+  pull.state <- "closed";
+  pull.merged <- true;
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) bmi);
+  pass11 ();
+  pass11 ();
+  Alcotest.(check int) "merged inside the cadence, its branch deleted: not said deleted" 0 (List.length (entries_with admin mi ~sub:"**Branch deleted**"));
+  Alcotest.(check bool) "  no deletion marked" false
+    (List.exists (function Hosted.Told.Forge_outcome _ -> true | _ -> false) (Hosted.Told.elements (task admin mi).task.hosted.told));
+  (* 12. Open and kept, then closed unmerged and its branch deleted inside
+     the cadence: read once after the branch went, said deleted once. *)
+  let cl, bcl = exported "Closed inside the cadence" in
+  let pass12 = run ~cadence:60. () in
+  pass12 ();
+  pass12 ();
+  let pull = List.find (fun (p : Fake_github.pull) -> p.branch = bcl) github.pulls in
+  pull.head <- head_of bcl;
+  pull.state <- "closed";
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) bcl);
+  pass12 ();
+  pass12 ();
+  Alcotest.(check int) "closed inside the cadence, its branch deleted: said once" 1 (List.length (entries_with admin cl ~sub:"**Branch deleted**"));
+  (* 13. Open, its branch deleted, the change kept open (a forge that does
+     not close it): nothing said; one read when the branch goes, then none
+     within the cadence. *)
+  let op, bop = exported "Open, its branch gone" in
+  let pass13 = run ~cadence:60. () in
+  pass13 ();
+  pass13 ();
+  let pull = List.find (fun (p : Fake_github.pull) -> p.branch = bop) github.pulls in
+  pull.head <- head_of bop;
+  let r = pr_reads () in
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) bop);
+  pass13 ();
+  let r1 = pr_reads () in
+  pass13 ();
+  pass13 ();
+  Alcotest.(check bool) "open, its branch gone: read once" true (r1 > r && pr_reads () = r1);
+  Alcotest.(check int) "  nothing said" 0 (List.length (entries_with admin op ~sub:"**Branch deleted**"))
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not

@@ -13,11 +13,15 @@ type t = {
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   cadence : float;
   final : (Id.t * string, N.Pr_obs.t) Hashtbl.t;  (** merged, by (task, head) *)
-  recent : (Id.t, float * N.Pr_obs.t) Hashtbl.t;  (** open, closed or none, when read *)
+  recent : (Id.t, float * int * N.Pr_obs.t) Hashtbl.t;  (** open, closed or none, when read, and the read's serial *)
+  gone : (Id.t, int) Hashtbl.t;
+      (** the serial when the task's branch was first seen gone: a read
+          kept from before is read again (F-4, 03c21c6) *)
+  mutable serial : int;  (** reads and records so far: orders them against [gone] *)
   clients : (string, F.t) Hashtbl.t;  (** the forge client, by repository URL *)
 }
 
-let create ?(cadence = 120.) ws ~clock = { ws; clock; cadence; final = Hashtbl.create 16; recent = Hashtbl.create 16; clients = Hashtbl.create 1 }
+let create ?(cadence = 120.) ws ~clock = { ws; clock; cadence; final = Hashtbl.create 16; recent = Hashtbl.create 16; gone = Hashtbl.create 4; serial = 0; clients = Hashtbl.create 1 }
 
 let obs_of_change (ch : F.change) : N.Pr_obs.t =
   let change = { N.Pr_obs.url = ch.url; head = Result.to_option (Hosted.head_of_string ch.head) } in
@@ -41,17 +45,27 @@ let client t =
           | Error e -> Error e))
   | _ -> Ok None
 
-let record t id ch = Hashtbl.replace t.recent id (Eio.Time.now t.clock, obs_of_change ch)
+let next t =
+  t.serial <- t.serial + 1;
+  t.serial
 
-let observe t (v : Task_view.t) ~head : N.Pr_obs.t N.seen =
+let record t id ch = Hashtbl.replace t.recent id (Eio.Time.now t.clock, next t, obs_of_change ch)
+
+let observe ?gone t (v : Task_view.t) ~head : N.Pr_obs.t N.seen =
   let id = v.task.id in
+  (match gone with
+  | Some true -> if not (Hashtbl.mem t.gone id) then Hashtbl.replace t.gone id t.serial
+  | Some false -> Hashtbl.remove t.gone id
+  | None -> ());
+  (* Kept from before the branch was seen gone: read again, once. *)
+  let before_gone n = match Hashtbl.find_opt t.gone id with Some g -> n <= g | None -> false in
   let key = (id, Hosted.head_to_string head) in
   match Hashtbl.find_opt t.final key with
   | Some o -> Seen o
   | None -> (
       let now = Eio.Time.now t.clock in
       match Hashtbl.find_opt t.recent id with
-      | Some (at, o) when now -. at < t.cadence -> Seen o
+      | Some (at, n, o) when now -. at < t.cadence && not (before_gone n) -> Seen o
       | _ -> (
           match client t with
           | Ok None -> Not_asked
@@ -65,5 +79,5 @@ let observe t (v : Task_view.t) ~head : N.Pr_obs.t N.seen =
                     Hashtbl.replace t.final key o;
                     Hashtbl.remove t.recent id
                   end
-                  else Hashtbl.replace t.recent id (now, o);
+                  else Hashtbl.replace t.recent id (now, next t, o);
                   Seen o)))

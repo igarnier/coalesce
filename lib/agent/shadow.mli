@@ -22,7 +22,7 @@ val unknown_turns : t -> string list
 
 (** A task's pull request, observed at the forge ({!Pr_watch.observe}),
     at the head its typed value names (80f2dfbq, B3). *)
-type pr_source = Coalesce_api.V1.Task_view.t -> head:Hosted.head -> Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen
+type pr_source = ?gone:bool -> Coalesce_api.V1.Task_view.t -> head:Hosted.head -> Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen
 
 (** Not asked: no forge, or a test's. *)
 val no_pr : pr_source

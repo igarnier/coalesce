@@ -144,10 +144,11 @@ let member_forge ~(code : source) ~(fetched : (unit, string) result) ~merged id 
 (* A task's pull request, observed at the forge (80f2dfbq, B3: Pr_watch),
    at the head its typed value names; [no_pr]: not asked (no forge, a
    test's). Read only for a task waiting or at the forge, whose rows and
-   holds read it. *)
-type pr_source = Task_view.t -> head:Hosted.head -> N.Pr_obs.t N.seen
+   holds read it. [gone]: its branch just read gone at the forge, or there
+   (Pr_watch.observe: a read kept from before it went is read again). *)
+type pr_source = ?gone:bool -> Task_view.t -> head:Hosted.head -> N.Pr_obs.t N.seen
 
-let no_pr : pr_source = fun _ ~head:_ -> N.Not_asked
+let no_pr : pr_source = fun ?gone:_ _ ~head:_ -> N.Not_asked
 
 let work_head (v : Task_view.t) = match v.task.hosted.work with At_forge { head; _ } | Waiting { head; _ } -> Some head | _ -> None
 
@@ -174,7 +175,15 @@ let observed ?(notice_after = N.push_notice_after) ?(pr = no_pr) ~(code : source
         let p = pr v ~head in
         (* The watch ended (B4a: merged, or F-4 said): its forge not read. *)
         if N.watch_ended v ~pr:p then ({ N.branch = N.Not_asked; merged = merged_of ~pr v; pending = N.Not_asked }, p)
-        else (member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of ~pr v) v.task.id, p)
+        else (
+          let f = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of ~pr v) v.task.id in
+          (* Its branch seen gone: its pull request as read after that
+             (F-4 and L1 must not take a merge for a deletion: 03c21c6,
+             coalesce-e8's point 1); seen there: that ends. *)
+          match f.branch with
+          | N.Seen None -> (f, pr ~gone:true v ~head)
+          | N.Seen (Some _) -> (f, pr ~gone:false v ~head)
+          | N.Not_known _ | N.Not_asked -> (f, p))
     | _ -> ({ N.branch = N.Not_asked; merged = None; pending = N.Not_asked }, N.Not_asked)
   in
   { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr; forge; has_forge; now; notice_after }

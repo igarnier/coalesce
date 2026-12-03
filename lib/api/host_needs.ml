@@ -304,8 +304,19 @@ let task_rows (o : observed) =
         match o.forge_branch with
         (* F-3: moved by another: said once, alone. *)
         | Seen (Some h) when h <> a.head -> say o.task (Forge_outcome h)
-        (* F-4: the branch gone (merged and deleted, or deleted): said once. *)
-        | Seen None -> pushed @ say o.task (Forge_outcome a.head)
+        (* F-4: the branch gone, decided by a read of its pull request made
+           after the branch was seen gone (03c21c6, coalesce-e8's point 1:
+           a merge must not be taken for a deletion). Merged at its head
+           ended the watch above (F-0). Closed, none, or merged at an older
+           head: deleted, its work not merged, said once. Open, not known,
+           or merged at a head not read: nothing this pass. No forge
+           configured: said once, with no claim about a merge. *)
+        | Seen None -> (
+            match o.pr with
+            | Seen (Closed _ | None_open) -> pushed @ say o.task (Forge_outcome a.head)
+            | Seen (Merged { head = Some h; _ }) when h <> a.head -> pushed @ say o.task (Forge_outcome a.head)
+            | Not_asked -> pushed @ say o.task (Forge_outcome a.head)
+            | Seen (Open _ | Merged _) | Not_known _ -> pushed)
         | Seen (Some _) | Not_known _ | Not_asked ->
             (* F-2: at its head, a forge, none open: find or open it. *)
             let pr =

@@ -2640,7 +2640,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     bounded per host run: a merged one once per head (read again only
     after new work is pushed); an open one, a closed one (a person may
     reopen it), or none, again after two minutes, so that a person's merge
-    is seen; a failed read is
+    is seen, and once more as soon as the task's branch is first seen gone
+    at the forge (a read kept from before that is not taken for its
+    outcome, 03c21c6: a merge whose branch the forge deleted must not be
+    told as a deletion); a failed read is
     not kept, and is read again next time. At a host's start that is one
     read per such task, a burst under GitHub's rate limit (one paginated
     listing of the repository's pull requests is a later option). What
@@ -2907,8 +2910,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   stop between the two says it twice, never not at all; one whose
   condition ends is taken back, and said again if it returns:
   - the work pushed (F-1), once per head;
-  - the forge's branch moved by another (F-3), or gone (F-4), worded from
-    the observed pull request; the watch ends once the task is merged at
+  - the forge's branch moved by another (F-3), or gone (F-4). F-4 is
+    decided on the pull request read after the branch was seen gone:
+    closed, none, or merged at an older head, told as deleted, its work
+    not merged; still open, not known, or merged at a head not read,
+    nothing yet; with no forge
+    configured, told as gone, with no claim about a merge (03c21c6,
+    coalesce-e8's point 1). The watch ends once the task is merged at
     the head pushed, or F-4 said (Ilias's answer 1 to d6aeafe2): a later
     move or deletion of a merged task's branch is not said;
   - a push waiting past 20 minutes (W-2), the work lost (R-2);

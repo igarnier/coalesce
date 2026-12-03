@@ -174,7 +174,17 @@ let test_f () =
   check "F-2: merged at its head: none" [] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Merged (change 'a'))) (at ())));
   check "F-3: moved by another: said, alone" [ "say outcome" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'b'))) ~pr:(N.Seen N.Pr_obs.None_open) (at ~keys:[] ())));
   check "F-3: said once" [] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'b'))) (at ~keys:[ Forge_outcome (hd 'b') ] ())));
-  check "F-4: the branch gone: said" [ "say outcome" ] (N.needs (obs ~forge_branch:(N.Seen None) (at ())));
+  check "F-4: the branch gone, no forge: said" [ "say outcome" ] (N.needs (obs ~forge_branch:(N.Seen None) (at ())));
+  (* F-4 goes by the pull request read after the branch was seen gone
+     (03c21c6, coalesce-e8's point 1): never "not merged" for a merge. *)
+  let gone pr = N.needs (obs ~forge_branch:(N.Seen None) ~pr (at ())) in
+  check "F-4: gone, closed: said" [ "say outcome" ] (gone (N.Seen (N.Pr_obs.Closed (change 'a'))));
+  check "F-4: gone, none: said" [ "say outcome" ] (gone (N.Seen N.Pr_obs.None_open));
+  check "F-4: gone, merged at an older head: said" [ "say outcome" ] (gone (N.Seen (N.Pr_obs.Merged (change 'b'))));
+  check "F-4: gone, still open: nothing yet" [] (gone (N.Seen (N.Pr_obs.Open (change 'a'))));
+  check "F-4: gone, not known: nothing yet" [] (gone (N.Not_known "away"));
+  check "F-4: gone, merged at a head not read: nothing yet" [] (gone (N.Seen (N.Pr_obs.Merged { url = "u"; head = None })));
+  check "F-4: gone, merged at its head: the watch ended" [] (gone (N.Seen (N.Pr_obs.Merged (change 'a'))));
   check "F-5: in review, a round since: compare" [ "compare" ]
     (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~eff:Eff.In_review ~round:2 ~rr:(Some (r 1)) ())));
   check "F-5: in review, its round: nothing" []

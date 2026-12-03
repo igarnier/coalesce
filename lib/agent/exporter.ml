@@ -800,13 +800,21 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
              "**Branch moved** at the forge by someone else: %s is now at %s, not at %s, the head this host pushed. The work pushed is not what is there; nothing is merged from it until that is sorted out."
              ref_ (short h) (short a.head))
       else (
+        (* F-4 is said on a pull request read after the branch was seen
+           gone, closed, none or merged at an older head (a merge at the
+           head pushed ends the watch, never said here), or with no forge
+           configured (03c21c6, coalesce-e8's point 1). *)
         match pr with
-        | Seen (Merged _) -> post (Printf.sprintf "**Merged** at the forge: %s's work at %s is in the base; its branch was deleted." ref_ (short h))
-        | _ ->
+        | Not_asked ->
             post
               (Printf.sprintf
-                 "**Branch deleted** at the forge: %s, pushed at %s, is gone and was not merged. If that was not meant, ask for the work to be exported again."
-                 ref_ (short h)))
+                 "**Branch gone** at the forge: %s, pushed at %s, is no longer there. No forge is configured here, so whether it was merged is not known."
+                 ref_ (short h))
+        | Seen _ | Not_known _ ->
+            post
+              (Printf.sprintf
+                 "**Branch deleted** at the forge: %s, pushed at %s, is gone; its work at %s was not merged. If that was not meant, ask for the work to be exported again."
+                 ref_ (short h) (short h)))
   (* SH-3, on the root: a dirty slot's volume gone outside the host. *)
   | Lost _, _ ->
       post

@@ -24,8 +24,13 @@ type t
 val create : ?cadence:float -> Workstream.t -> clock:float Eio.Time.clock_ty Eio.Resource.t -> t
 
 (** The task's pull request, at [head] (the head its typed value names:
-    a final state is kept for it). *)
-val observe : t -> Task_view.t -> head:Hosted.head -> Host_needs.Pr_obs.t Host_needs.seen
+    a final state is kept for it). [gone]: whether its branch was just
+    read gone at the forge ([true]) or there ([false]); absent, not read.
+    From the first read gone on, an open change, a closed one or none kept
+    from before is read again, once (F-4 decides on a read made after the
+    branch was seen gone: 03c21c6, coalesce-e8's point 1); a read after it
+    is kept as usual, within [cadence]. Seen there again, that ends. *)
+val observe : ?gone:bool -> t -> Task_view.t -> head:Hosted.head -> Host_needs.Pr_obs.t Host_needs.seen
 
 (** A change just found or opened for the task (F-2's open-or-find), kept
     as read now, so that the next pass reads it open (coalesce-e8's point 3

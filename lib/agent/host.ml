@@ -637,7 +637,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       (* The exports the typed comparison decides (80f2dfbq, B2b-1). *)
       shadow_export := Some (Exporter.export_tasks exporter);
       let pr_watch = Pr_watch.create ws ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) in
-      shadow_pr := Some (fun v ~head -> Pr_watch.observe pr_watch v ~head);
+      shadow_pr := Some (fun ?gone v ~head -> Pr_watch.observe ?gone pr_watch v ~head);
       shadow_rows :=
         Some
           {
