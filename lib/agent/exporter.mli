@@ -71,12 +71,9 @@ val notice_after : t -> float
     before their told mark: [true] once posted; any other saying [false]. *)
 val say : t -> Task_view.t -> Coalesce_api.Host_needs.saying -> bool
 
-(** The pull requests missing after their push (57hw6q1g: the host stopped
-    between the two, or the opening failed), with a forge: for each task of
-    the principal's whose branch is at the repository at its recorded
-    [host.export] head, with commits over the base, without [host.pr] or
-    [host.pr_outcome], done or in review with its round pushed: found or
-    opened, once per host run, under the root's export lock, not while the
-    repository is waited for. A failure already said for that branch is
-    logged, not said again; it withdraws nothing from review. *)
-val open_missing_prs : t -> unit
+(** F-2 (80f2dfbq, B3b; the task rows decide it): the task's pull request
+    found or opened at [head], the one its typed value names; the change
+    given to [on_change] (the observation records it). Once per (task,
+    head) a run, under the root's lock; a failure already said for that
+    branch is logged, not said again. *)
+val open_pr : t -> Task_view.t -> head:Hosted.head -> on_change:(Coalesce_forge.Forge.change -> unit) -> unit

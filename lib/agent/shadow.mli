@@ -137,6 +137,7 @@ type rows = {
   now : unit -> Timestamp.t;
   notice_after : float;
   push : Coalesce_api.V1.Task_view.t -> Hosted.head -> unit;
+  pull_request : Coalesce_api.V1.Task_view.t -> Hosted.head -> unit;
   say : Coalesce_api.V1.Task_view.t -> Coalesce_api.Host_needs.saying -> bool;
 }
 

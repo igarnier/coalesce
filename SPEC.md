@@ -2634,26 +2634,31 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     (80f2dfbq, B3; model 1.1): the newest change of its branch in any
     state (open, merged, closed), at the head its typed value names. It is
     read only for a task waiting or at the forge, and the reads are
-    bounded per host run: a merged or closed one once per head (read
-    again only after new work is pushed); an open one, or none, again
-    after two minutes, so that a person's merge is seen; a failed read is
+    bounded per host run: a merged one once per head (read again only
+    after new work is pushed); an open one, a closed one (a person may
+    reopen it), or none, again after two minutes, so that a person's merge
+    is seen; a failed read is
     not kept, and is read again next time. At a host's start that is one
     read per such task, a burst under GitHub's rate limit (one paginated
     listing of the repository's pull requests is a later option). What
     the comparison's holds (SH-4) and the lost-work check (L1) take for
     merged is that observation's merged head, not the fields `host.pr`
     and `host.pr_outcome`;
-  - a push whose pull request did not follow (the host stopped between
-    the two, or the opening failed: 57hw6q1g) gets it later, from the
-    host's loop: a task of the principal's, done or in review with its
-    round pushed, with `host.export` a head and neither `host.pr` nor
-    `host.pr_outcome`, whose branch is at the repository at that head
-    (the mirror, just fetched) with commits over the base. Only that:
-    never a task exported while the project had no forge, nor one whose
-    branch is gone, merged by hand or moved since. Once per host run,
-    not while the repository is waited for. A failure already said for
-    that branch is logged, not said again; it withdraws nothing from
-    review (its round is recorded pushed);
+  - when it is found or opened is the task rows' (F-2, 80f2dfbq B3b): a
+    task of the principal's at the forge (its typed value) whose branch
+    the mirror's fetch shows at the repository, with a forge configured,
+    and whose observed pull request is none, or one closed or merged at
+    an older head with new work pushed since (as after each push before):
+    found, else opened, at the pass after the push. One closed at the
+    task's very head is a person's decision, never reopened. Never for a
+    branch gone or moved by another (F-4, F-3), nor while the forge's
+    branch is not known (the repository away). Once per task and head a
+    host run; a failure already said for that branch is logged, not said
+    again, and withdraws nothing from review (its round is recorded
+    pushed). The change found or opened is kept as the observation, so
+    the next pass reads it open. A forge configured whose client cannot be
+    made: no pull request, said, and a submitted round withdrawn, at the
+    push;
   - the task's field `host.pr` is set to its URL, and a note says it was
     opened; a failure is said in a note (`**Pull request failed**`), with
     the forge's reason; rate limits are waited out (twice, up to 120 s);

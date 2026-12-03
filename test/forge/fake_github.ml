@@ -29,6 +29,7 @@ type t = {
           to the same path under the current name *)
   mutable mergeable : bool;
   mutable rate_limited : bool;  (** answer 403 with a spent rate limit *)
+  mutable refuse_open : bool;  (** refuse a pull request's creation (a 422), every other request answered *)
   mutable reviews : (int * Yojson.Safe.t) list;  (** pull number, review (GitHub's JSON) *)
   mutable line_comments : (int * Yojson.Safe.t) list;
   mutable comments : (int * Yojson.Safe.t) list;
@@ -118,6 +119,7 @@ let handle t meth path query (body : Yojson.Safe.t) =
       in
       (* Newest first, as GitHub's default order (created, descending). *)
       (200, Some (`List (List.map (pull_json t) (List.rev l))))
+  | `POST, [ "repos"; _; _; "pulls" ] when t.refuse_open -> error 422 "Validation Failed: refused by the test"
   | `POST, [ "repos"; _; _; "pulls" ] -> (
       match (str "head", str "base", str "title") with
       | Some branch, Some base, Some title ->
@@ -213,6 +215,7 @@ let with_github ?(token = "gh-token") ?(login = "coalesce-bot") ~sw ~net ~owner 
       redirect_to = None;
       mergeable = true;
       rate_limited = false;
+      refuse_open = false;
       reviews = [];
       line_comments = [];
       comments = [];

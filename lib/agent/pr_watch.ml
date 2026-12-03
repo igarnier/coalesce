@@ -12,8 +12,8 @@ type t = {
   ws : Workstream.t;
   clock : float Eio.Time.clock_ty Eio.Resource.t;
   cadence : float;
-  final : (Id.t * string, N.Pr_obs.t) Hashtbl.t;  (** merged or closed, by (task, head) *)
-  recent : (Id.t, float * N.Pr_obs.t) Hashtbl.t;  (** open or none, when read *)
+  final : (Id.t * string, N.Pr_obs.t) Hashtbl.t;  (** merged, by (task, head) *)
+  recent : (Id.t, float * N.Pr_obs.t) Hashtbl.t;  (** open, closed or none, when read *)
   clients : (string, F.t) Hashtbl.t;  (** the forge client, by repository URL *)
 }
 
@@ -23,7 +23,9 @@ let obs_of_change (ch : F.change) : N.Pr_obs.t =
   let change = { N.Pr_obs.url = ch.url; head = Result.to_option (Hosted.head_of_string ch.head) } in
   match ch.state with F.Open -> Open change | F.Merged -> Merged change | F.Closed -> Closed change
 
-let final = function N.Pr_obs.Merged _ | Closed _ -> true | Open _ | None_open -> false
+(* Only a merge is final: a closed change may be reopened (coalesce-e8 on
+   4405b9a), then merged, which must be seen. *)
+let final = function N.Pr_obs.Merged _ -> true | Closed _ | Open _ | None_open -> false
 
 let client t =
   match (t.ws.forge, t.ws.code ()) with

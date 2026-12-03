@@ -29,7 +29,9 @@ type ctx = {
           the mirror kept its work (coalesce-52: one such task must not hold
           up the others) *)
   unreadable_said : (Id.t, unit) Hashtbl.t;  (** the pending values that do not read, logged *)
-  pr_tried : (Id.t, unit) Hashtbl.t;  (** the tasks whose pull request was asked for in this run (57hw6q1g) *)
+  pr_tried : (Id.t * string, unit) Hashtbl.t;
+      (** F-2's opens asked for in this run, by (task, head): once each (a
+          failure then costs one call a run, not one a pass) *)
   on_outcome : unit -> unit;  (** after the typed write: the shadow asked for a pass (7a) *)
 }
 
@@ -202,7 +204,7 @@ let set_review ctx (v : Task_view.t) value =
 
 (* [quiet]: a failure is logged, not noted again (open_missing_prs, for a
    failure already said for that branch). *)
-let pull_request ?(quiet = false) ctx (c : Code.t) (v : Task_view.t) ~branch =
+let pull_request ?(quiet = false) ?(on_change = ignore) ctx (c : Code.t) (v : Task_view.t) ~branch =
   let module F = Coalesce_forge.Forge in
   match ctx.ws.forge with
   | None -> ()
@@ -269,6 +271,7 @@ let pull_request ?(quiet = false) ctx (c : Code.t) (v : Task_view.t) ~branch =
           match retrying 2 (fun () -> f.find_change ~branch) with
           | Ok (Some ch) ->
               set_pr ch;
+              on_change ch;
               set_review ctx v `Pushed;
               ask_reviewers f ch;
               ctx.ws.log (Printf.sprintf "%s: pull request %s updated by the push" id ch.url)
@@ -283,6 +286,7 @@ let pull_request ?(quiet = false) ctx (c : Code.t) (v : Task_view.t) ~branch =
               match retrying 2 (fun () -> f.open_change ~branch ~base:(Code.branch c) ~title:v.task.title ~body) with
               | Ok ch ->
                   set_pr ch;
+                  on_change ch;
                   set_review ctx v `Pushed;
                   ask_reviewers f ch;
                   note (Printf.sprintf "**Pull request** #%d opened on %s: %s" ch.number f.repository ch.url);
@@ -334,8 +338,20 @@ let record ctx c (v : Task_view.t) ~root ~sha ~n ~round ~left_out =
        "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
        ref_ n (if n = 1 then "" else "s") (Code.branch c) short (Code.url c) (Code.url c) ref_ (Code.branch c) left_out);
   ctx.ws.log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
-  Hashtbl.replace ctx.pr_tried v.task.id ();
-  pull_request ctx c v ~branch:ref_
+  (* Its pull request is the task rows' (F-2, 80f2dfbq B3b), at the next
+     pass. A forge configured whose client can't be made: none can be
+     opened, said, and a submitted round withdrawn, as before. *)
+  match ctx.ws.forge with
+  | Some make -> (
+      match make ~url:(Code.url c) with
+      | Error why ->
+          ctx.ws.log (Printf.sprintf "%s: no pull request: %s" id why);
+          if submitted v then begin
+            set_review ctx v `Failed;
+            note (Printf.sprintf "**Not submitted for review:** no pull request can be opened (%s)." why)
+          end
+      | Ok _ -> ())
+  | None -> ()
 
 (* Refused (ours or the forge's): failed, the pending state cleared, said;
    the review failed only for the round this push was for. *)
@@ -771,58 +787,26 @@ let say t (v : Task_view.t) (s : Host_needs.saying) =
            ref_ (short h) ref_)
   | _ -> false
 
-(* A pull request missing after its push (57hw6q1g): the host stopped
-   between recording the push and opening it (or the opening failed).
-   Only today's work, the stop this is about (coalesce-52): the branch at
-   the repository at the head recorded (the mirror, just fetched), with
-   commits over the base; never a task exported while the project had no
-   forge, merged and deleted, or moved since. Once per host run (a failure
-   then costs one call a run, not one a pass), under the root's export
-   lock, and not while the repository is waited for. A failure already
-   said on the task for that branch is logged, not said again. Its round
-   is recorded pushed (host.export_round), so a failure here withdraws
-   nothing from review (set_review acts only on a submitted round, one not
-   recorded). *)
-let open_missing_prs t =
+(* F-2 (80f2dfbq, B3b; the task rows decide it): the task's pull request
+   found or opened, at the head its typed value names, the change given to
+   [on_change] (Pr_watch.record: the next pass reads it open). Once per
+   (task, head) a run, under the root's lock; a failure already said on the
+   task for that branch is logged, not said again (57hw6q1g's bounds). *)
+let open_pr t (v : Task_view.t) ~head ~on_change =
   let ctx = t.ctx in
-  match (ctx.ws.forge, ctx.ws.code ()) with
-  | Some _, Some c when due ctx ->
-      let vs = ctx.ws.views () in
-      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me vs in
-      let candidates =
-        Id.Map.filter
-          (fun id (v : Task_view.t) ->
-            Handle.equal v.task.owner ctx.ws.me
-            && (not (Hashtbl.mem ctx.pr_tried id))
-            && Host_fields.Export.head v <> None
-            && Host_fields.Pr.get v = None
-            && (not (Task.String_map.mem Task.Host.pr_outcome v.task.fields))
-            && (v.effective_status = Eff.Done || (Task.status v.task = Task.In_review && Host_fields.Export_round.current v)))
-          vs
-      in
-      if not (Id.Map.is_empty candidates) then (
-        match Code.fetch c with
-        (* The guard is on the mirror just fetched (coalesce-52): a fetch
-           that fails judges nothing and marks no one; the next pass tries
-           again. *)
-        | Error e -> ctx.ws.log ("pull requests missing after their push: not judged, the mirror's fetch failed: " ^ e)
-        | Ok () ->
-        Id.Map.iter
-          (fun id (v : Task_view.t) ->
-            Hashtbl.replace ctx.pr_tried id ();
-            let branch = Code.Task_branch.of_task id in
-            let ref_ = (branch :> string) in
-            match (Host_fields.Export.head v, Code.tip ~branch c) with
-            | Some head, Ok tip when Host_fields.Export.is_tip head ~tip && Code.ahead c ~head:tip > 0 ->
-                let root = Sandbox_rules.root_of idx id in
-                Eio.Mutex.use_ro (lock t root) @@ fun () ->
-                let said =
-                  match C.entries ctx.ws.client ctx.ws.project (Entry.Task id) with
-                  | Ok es -> List.exists (fun (e : Entry.t) -> Stringext.find_from e.body ~pattern:("**Pull request failed** for branch " ^ ref_) <> None) es
-                  | Error _ -> false
-                in
-                ctx.ws.log (Printf.sprintf "%s: its pull request, missing after its push: asked for" (Id.to_string id));
-                pull_request ~quiet:said ctx c v ~branch:ref_
-            | _ -> ())
-          candidates)
-  | _ -> ()
+  match ctx.ws.code () with
+  | None -> ()
+  | Some c ->
+      let key = (v.task.id, Hosted.head_to_string head) in
+      if not (Hashtbl.mem ctx.pr_tried key) then begin
+        Hashtbl.replace ctx.pr_tried key ();
+        let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
+        let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me (ctx.ws.views ()) in
+        Eio.Mutex.use_ro (lock t (Sandbox_rules.root_of idx v.task.id)) @@ fun () ->
+        let said =
+          match C.entries ctx.ws.client ctx.ws.project (Entry.Task v.task.id) with
+          | Ok es -> List.exists (fun (e : Entry.t) -> Stringext.find_from e.body ~pattern:("**Pull request failed** for branch " ^ ref_) <> None) es
+          | Error _ -> false
+        in
+        pull_request ~quiet:said ~on_change ctx c v ~branch:ref_
+      end

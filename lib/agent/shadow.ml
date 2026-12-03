@@ -46,10 +46,11 @@ type rows = {
   now : unit -> Timestamp.t;
   notice_after : float;  (** W-2's delay *)
   push : Task_view.t -> Hosted.head -> unit;  (** W-1: the mirror's pending ref pushed, if at that head *)
+  pull_request : Task_view.t -> Hosted.head -> unit;  (** F-2: its pull request found or opened, at that head (B3b) *)
   say : Task_view.t -> N.saying -> bool;  (** W-2, R-2: posted; [true] once it is *)
 }
 
-let no_rows = { forge = (fun () -> `Answering); has_forge = false; now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ())); notice_after = N.push_notice_after; push = (fun _ _ -> ()); say = (fun _ _ -> false) }
+let no_rows = { forge = (fun () -> `Answering); has_forge = false; now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ())); notice_after = N.push_notice_after; push = (fun _ _ -> ()); pull_request = (fun _ _ -> ()); say = (fun _ _ -> false) }
 
 let save t =
   match t.file with
@@ -584,12 +585,14 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                             export ~root:r [ (v, head, mark_turn) ]
                         | _ -> ())
                     | N.Push h -> rows.push v h
+                    (* F-2 (B3b): at the head its value names. *)
+                    | N.Pull_request -> ( match v.task.hosted.work with At_forge { head; _ } -> rows.pull_request v head | _ -> ())
                     | N.Record u -> ignore (write id [ u ])
                     (* The export's own sayings (cd446e07 §4): posted, then
                        the told mark, so a stop between says it twice,
                        never not at all. Every other saying is B4's. *)
                     | N.Say ((Push_waiting _ | Work_lost _) as sy) -> if rows.say v sy then ignore (write id [ Hosted.Add_told (N.told_key sy) ])
-                    | N.Say _ | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox | Pull_request -> ())
+                    | N.Say _ | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox -> ())
                   ns
               end)
             own_needs;

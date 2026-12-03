@@ -650,6 +650,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             now = (fun () -> Timestamp.of_unix_seconds (Eio.Time.now clock));
             notice_after = Exporter.notice_after exporter;
             push = Exporter.push_pending exporter;
+            pull_request = (fun v head -> Exporter.open_pr exporter v ~head ~on_change:(Pr_watch.record pr_watch v.task.id));
             say = Exporter.say exporter;
           };
       let following = Forge_follow.create ws in
@@ -734,7 +735,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                rows' (Shadow.pass, 80f2dfbq B2b-1 and B2b-2a): a turn's
                end, or an outcome, pokes it. The pull requests missing
                after their push stay here until B3. *)
-            if Option.is_some (get_code ()) then Exporter.open_missing_prs exporter;
+            (* The pull requests are the task rows' too (F-2, B3b). *)
             (* Reviews it owes without a session yet (its sandbox was not
                running when asked, or the host restarted). *)
             List.iter

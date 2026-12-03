@@ -5241,6 +5241,19 @@ let test_pr_watch () =
   let r2 = reads () in
   ignore (P.observe pw (v ()) ~head:h2);
   Alcotest.(check bool) "another head: read again" true (reads () > r2);
+  (* Closed is not final (coalesce-e8 on 4405b9a): a person reopens it,
+     then merges it; read again at the cadence, seen merged. *)
+  let w = create admin "Mend the fence" ~owner:bob in
+  let chw = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string w) ~base:"main" ~title:"Mend the fence" ~body:"") in
+  let pw_ = List.find (fun (p : Fake_github.pull) -> p.number = chw.number) github.pulls in
+  pw_.head <- hs;
+  pw_.state <- "closed";
+  Alcotest.(check bool) "closed" true (match P.observe pw (task admin w) ~head:h with N.Seen (N.Pr_obs.Closed _) -> true | _ -> false);
+  pw_.state <- "closed";
+  pw_.merged <- true;
+  Eio.Time.sleep (clock ()) 0.6;
+  Alcotest.(check bool) "  reopened and merged: seen merged after the cadence" true
+    (match P.observe pw (task admin w) ~head:h with N.Seen (N.Pr_obs.Merged _) -> true | _ -> false);
   (* A failed read: not known, not kept. *)
   let u = create admin "Oil the hinges" ~owner:bob in
   github.rate_limited <- true;
@@ -6875,15 +6888,28 @@ let mark_now ~client root =
 (* A pass as the host makes it since B2b-2a (80f2dfbq): the shadow's
    comparisons and task rows, wired to the exporter (its exports, W-1's
    pushes, W-2's and R-2's posts), no forge. *)
-let rows_pass ?fetch ~client ~control ~code sh ex =
+let rows_pass ?fetch ?pr_watch ~client ~control ~code sh ex =
   let module E = Coalesce_agent.Exporter in
   let module Sh = Coalesce_agent.Shadow in
+  let module P = Coalesce_agent.Pr_watch in
+  (* With [pr_watch] (B3): a forge, its pull requests observed and F-2's
+     opens recorded in it, as the host wires them. *)
+  let pull_request v head = match pr_watch with Some pw -> E.open_pr ex v ~head ~on_change:(P.record pw v.task.id) | None -> () in
+  let pr = match pr_watch with Some pw -> (fun v ~head -> P.observe pw v ~head) | None -> Sh.no_pr in
   let rows =
-    { Sh.forge = (fun () -> E.forge ex); has_forge = false; now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ())); notice_after = E.notice_after ex; push = E.push_pending ex; say = E.say ex }
+    {
+      Sh.forge = (fun () -> E.forge ex);
+      has_forge = pr_watch <> None;
+      now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ()));
+      notice_after = E.notice_after ex;
+      push = E.push_pending ex;
+      pull_request;
+      say = E.say ex;
+    }
   in
   let fetch = match fetch with Some f -> f | None -> fun () -> Coalesce_agent.Code.fetch code in
   Sh.pass sh ~client ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch
-    ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) ~export:(fun ~root items -> E.export_tasks ex ~root items) ~rows
+    ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) ~export:(fun ~root items -> E.export_tasks ex ~root items) ~rows ~pr
 
 let export_now ?view ~client ~workspaces ex ~root tasks =
   let read id = ok (C.task client "demo" id) in
@@ -7939,15 +7965,22 @@ let test_exporter () =
   Alcotest.(check bool) "the new head recorded" true (Task.String_map.find_opt "host.export" (fields ()) <> old_head);
   Alcotest.(check bool) "no longer pending" true (pending () = None)
 
-(* Pull requests missing after their push (57hw6q1g), against the fake
-   GitHub, the Exporter on its own (no sandbox needed): opened for a
-   branch at the forge at its recorded head; found, not opened twice, when
-   it exists; once per run; never for a branch gone, moved, or with
-   nothing over the base; a failure said once for good; in review, a
-   failure withdraws nothing. *)
-let test_missing_prs () =
+(* F-2 (80f2dfbq, B3b; 57hw6q1g's cases moved to it): against the fake
+   GitHub, through a pass wired as the host wires it (Pr_watch, open_pr).
+   A task at the forge at its head with none open: opened, field and link
+   set, recorded in the observation (the next pass reads it open: nothing
+   more). One that exists: found by the observation, not opened twice. The
+   branch gone or moved: none (F-4, F-3). A failure said once, then logged,
+   once per (task, head) a run; in review it withdraws nothing. The
+   repository away (the forge branch not known): none until it answers.
+   Point 2 of coalesce-e8's review: the newest change closed at the task's
+   head, a person's decision, not reopened; closed at an older head with
+   new work pushed since, a new one. *)
+let test_f2_prs () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let module E = Coalesce_agent.Exporter in
+  let module P = Coalesce_agent.Pr_watch in
+  let module Sh = Coalesce_agent.Shadow in
   let q = Filename.quote in
   let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
   let out cmd =
@@ -7960,18 +7993,19 @@ let test_missing_prs () =
   sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
   sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
   ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
-  (* A task of bob's, done, its branch pushed with [commits] over main and
-     its head recorded, as a stop after the push leaves it. *)
-  let exported ?(commits = 1) title =
+  let host = C.As_host.of_client bob_c in
+  (* A task of bob's, done, its branch pushed with a commit over main and
+     recorded at the forge in its typed value. *)
+  let head_of b = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) b) in
+  let at_forge t h = ignore (ok (C.As_host.update_hosted host "demo" t [ Set_work { expected = (task admin t).task.hosted.work; next = At_forge { head = Result.get_ok (Hosted.head_of_string h); round = None } } ])) in
+  let exported title =
     let t = create admin title ~owner:bob in
     ignore (ok (C.claim bob_c "demo" t ~steal:false));
     ignore (ok (C.complete bob_c "demo" t ~force:false ()));
     let b = "coalesce/" ^ Id.to_string t in
-    sh (Printf.sprintf "%s checkout -q -b %s main" git_c b);
-    for i = 1 to commits do sh (Printf.sprintf "%s commit -q --allow-empty -m c%d" git_c i) done;
+    sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m c1" git_c b git_c);
     sh (Printf.sprintf "git -C %s push -q origin %s && %s checkout -q main" (q work) b git_c);
-    let head = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) b) in
-    ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t (Coalesce_agent.Host_fields.Export.patch (Head head))));
+    at_forge t (head_of b);
     (t, b)
   in
   with_control @@ fun _fake control ->
@@ -7998,78 +8032,95 @@ let test_missing_prs () =
       log = (fun l -> logged := l :: !logged; if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline l);
     }
   in
-  let exporter () =
-    E.create ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
-      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
-      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  let clock_r = (Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
+  (* A host run: its exporter, its observation, its shadow. *)
+  let run () =
+    let ex =
+      E.create ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t) ~clock:clock_r
+        ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+    in
+    let pw = P.create ~cadence:0.3 ws ~clock:clock_r in
+    let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> logged := l :: !logged) in
+    fun () -> rows_pass ~pr_watch:pw ~client:bob_c ~control ~code shadow ex
   in
   let pulls b = List.length (List.filter (fun (p : Fake_github.pull) -> p.branch = b) github.pulls) in
+  let opens () = List.length (List.filter (fun c -> String.starts_with ~prefix:"POST /repos/o/shed/pulls" c && not (contains c "/requested")) github.calls) in
   let pr_field t = Task.String_map.find_opt "host.pr" (task admin t).task.fields in
   let has_link t = List.exists (fun (l : Task.link) -> l.rel = Task.Pr) (task admin t).task.links in
-  (* 1. A branch at the forge at its recorded head: opened, field and link
-     set. *)
+  (* 1. At the forge at its head, none open: opened, field and link. *)
   let a, ba = exported "Paint the shed" in
-  let ex = exporter () in
-  E.open_missing_prs ex;
+  let pass = run () in
+  pass ();
   Alcotest.(check int) "opened" 1 (pulls ba);
   Alcotest.(check bool) "its field and link" true (pr_field a <> None && has_link a);
-  (* 2. Called again: nothing more. *)
-  let calls = List.length github.calls in
-  E.open_missing_prs ex;
-  Alcotest.(check int) "once" calls (List.length github.calls);
-  (* 3. The pull request exists at the forge, host.pr unset (X3 8-9):
-     found by a new run, not opened twice. *)
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" a { Op.empty_patch with unset_fields = [ "host.pr" ] }));
-  E.open_missing_prs (exporter ());
+  (* 2. Recorded: the next pass reads it open, opens nothing. *)
+  let o = opens () in
+  pass ();
+  Alcotest.(check int) "once" o (opens ());
+  (* 3. A new run, host.pr unset: found by the observation, not opened
+     twice. *)
+  ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with unset_fields = [ "host.pr" ] }));
+  (run ()) ();
   Alcotest.(check int) "found, not opened twice" 1 (pulls ba);
-  Alcotest.(check bool) "the field again" true (pr_field a <> None);
-  (* 4. Not today's work: the branch gone, moved, or nothing over the
-     base. *)
+  (* 4. The branch gone, or moved by another: none. *)
   let gone, bgone = exported "Gone" in
   sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) bgone);
   let moved, bmoved = exported "Moved" in
   sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m later && git -C %s push -q origin %s && %s checkout -q main" git_c bmoved git_c (q work) bmoved git_c);
-  let empty, bempty = exported ~commits:0 "Empty" in
-  E.open_missing_prs (exporter ());
+  (run ()) ();
   List.iter
     (fun (t, b, what) ->
       Alcotest.(check int) (what ^ ": no pull request") 0 (pulls b);
       Alcotest.(check (option string)) (what ^ ": no field") None (pr_field t))
-    [ (gone, bgone, "the branch gone"); (moved, bmoved, "moved since"); (empty, bempty, "nothing over the base") ];
-  (* 5. The creation failing: said once, not again by a later run. *)
+    [ (gone, bgone, "the branch gone"); (moved, bmoved, "moved by another") ];
+  (* 5. The creation failing: said once, then logged; once per (task,
+     head) a run. *)
   let f, bf = exported "Fails" in
-  github.error_page <- true;
-  E.open_missing_prs (exporter ());
-  E.open_missing_prs (exporter ());
-  github.error_page <- false;
+  github.refuse_open <- true;
+  let pass5 = run () in
+  pass5 ();
+  Eio.Time.sleep (clock ()) 0.4;
+  pass5 ();
+  (run ()) ();
+  github.refuse_open <- false;
   Alcotest.(check int) "the failure said once" 1 (List.length (entries_with admin f ~sub:("**Pull request failed** for branch " ^ bf)));
   Alcotest.(check bool) "then logged" true (List.exists (fun l -> contains l ("**Pull request failed** for branch " ^ bf)) !logged);
-  (* 6. In review, its round pushed: a failure here withdraws nothing. *)
+  (* 6. In review, its round pushed: a failure withdraws nothing. *)
   ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
   let r, _ = exported "Reviewed" in
   Alcotest.(check string) "in review" "in_review" (status admin r);
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" r (Coalesce_agent.Host_fields.Export_round.patch (task admin r).task.round)));
-  github.error_page <- true;
-  E.open_missing_prs (exporter ());
-  github.error_page <- false;
+  ignore (ok (C.As_host.edit_task host "demo" r (Coalesce_agent.Host_fields.Export_round.patch (task admin r).task.round)));
+  github.refuse_open <- true;
+  (run ()) ();
+  github.refuse_open <- false;
   Alcotest.(check int) "tried" 1 (List.length (entries_with admin r ~sub:"**Pull request failed**"));
   Alcotest.(check string) "still in review" "in_review" (status admin r);
-  (* 7. The mirror's fetch failing (the repository away): nothing judged,
-     no one marked, no GitHub call; the repository back, the next pass
-     opens it (coalesce-52). *)
   ignore (ok (C.set_reviewers admin "demo" []));
+  (* 7. The repository away (the forge branch not known): none; back, the
+     next pass opens it. *)
   let h, bh = exported "Away" in
   let away = origin ^ ".away" in
   Sys.rename origin away;
-  let ex7 = exporter () in
-  let calls = List.length github.calls in
-  E.open_missing_prs ex7;
-  Alcotest.(check int) "no GitHub call while the fetch fails" calls (List.length github.calls);
-  Alcotest.(check bool) "said in the log" true (List.exists (fun l -> contains l "not judged, the mirror's fetch failed") !logged);
+  let pass7 = run () in
+  pass7 ();
+  Alcotest.(check int) "none while the forge branch is not known" 0 (pulls bh);
   Sys.rename away origin;
-  E.open_missing_prs ex7;
-  Alcotest.(check int) "opened at the next pass" 1 (pulls bh);
-  Alcotest.(check bool) "its field" true (pr_field h <> None)
+  pass7 ();
+  Alcotest.(check int) "opened once it is" 1 (pulls bh);
+  Alcotest.(check bool) "  its field" true (pr_field h <> None);
+  (* 8. Point 2: closed at its head (a person's decision): not reopened. *)
+  let c, bc = exported "Closed here" in
+  (run ()) ();
+  Alcotest.(check int) "c opened" 1 (pulls bc);
+  (List.find (fun (p : Fake_github.pull) -> p.branch = bc) github.pulls).head <- head_of bc;
+  (List.find (fun (p : Fake_github.pull) -> p.branch = bc) github.pulls).state <- "closed";
+  (run ()) ();
+  Alcotest.(check int) "closed at its head: not reopened" 1 (pulls bc);
+  (*    Closed at an older head, new work pushed since: a new one. *)
+  sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m more && git -C %s push -q origin %s && %s checkout -q main" git_c bc git_c (q work) bc git_c);
+  at_forge c (head_of bc);
+  (run ()) ();
+  Alcotest.(check int) "closed at an older head, new work: a new one" 2 (pulls bc)
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
@@ -10609,7 +10660,7 @@ let () =
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
-          Alcotest.test_case "pull requests missing after their push" `Quick test_missing_prs;
+          Alcotest.test_case "pull requests opened by F-2 (B3b)" `Quick test_f2_prs;
           Alcotest.test_case "reviews by an agent" `Quick (test_host_review ~under_own:false);
           Alcotest.test_case "a review under a task of its own" `Quick (test_host_review ~under_own:true);
           Alcotest.test_case "a review whose prompts fail" `Quick (test_host_review ~failing:2);

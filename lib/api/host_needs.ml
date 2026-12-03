@@ -292,6 +292,11 @@ let task_rows (o : observed) =
             let pr =
               match (o.forge_branch, o.pr) with
               | Seen (Some _), Seen None_open when o.has_forge -> [ Pull_request ]
+              (* The newest change closed or merged at an older head, new
+                 work pushed since: a new one, as the host did after each
+                 push (80f2dfbq, B3; coalesce-e8's point 2). Closed at this
+                 very head: a person's decision, not reopened. *)
+              | Seen (Some _), Seen (Closed { head; _ } | Merged { head; _ }) when o.has_forge && head <> Some a.head -> [ Pull_request ]
               | Seen (Some _), Seen None_open -> []
               | Seen (Some _), Seen (Open _ | Merged _ | Closed _) -> []
               | Seen (Some _), (Not_known _ | Not_asked) -> []

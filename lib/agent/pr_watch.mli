@@ -4,11 +4,12 @@
 
     One read per task, cached for the host's run, so that the reads stay
     bounded:
-    - a final state (merged, closed) is kept per (task, head): read again
-      only once the task's head changes (new work pushed);
-    - an open change, or none, is read again once [cadence] has passed (a
-      person's merge must be seen: SH-4 settles on it, and F-4 must not
-      take a merge for a deleted branch);
+    - a merge, final, is kept per (task, head): read again only once the
+      task's head changes (new work pushed);
+    - an open change, a closed one (a person may reopen it, then merge
+      it), or none, is read again once [cadence] has passed (a person's
+      merge must be seen: SH-4 settles on it, and F-4 must not take a merge
+      for a deleted branch);
     - a failed read is not kept: not known this time, read again next time.
     With no forge configured, or no repository: not asked. *)
 

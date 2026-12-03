@@ -164,6 +164,14 @@ let test_f () =
   check "F-1: pushed, not said: said" [ "say pushed" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Open { url = "u"; head = None })) (at ~keys:[] ())));
   check "F-2: at its head, none open: a pull request" [ "pr" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen N.Pr_obs.None_open) (at ())));
   check "F-2: no forge: none" [] (N.needs (obs ~has_forge:false ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen N.Pr_obs.None_open) (at ())));
+  (* B3 (coalesce-e8's point 2): closed at this very head, a person's
+     decision: not reopened; closed or merged at an older head, new work
+     pushed since: a new one, as after each push before. *)
+  let change h = { N.Pr_obs.url = "u"; head = Some (hd h) } in
+  check "F-2: closed at its head: none" [] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Closed (change 'a'))) (at ())));
+  check "F-2: closed at an older head: a new one" [ "pr" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Closed (change 'b'))) (at ())));
+  check "F-2: merged at an older head: a new one" [ "pr" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Merged (change 'b'))) (at ())));
+  check "F-2: merged at its head: none" [] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'a'))) ~pr:(N.Seen (N.Pr_obs.Merged (change 'a'))) (at ())));
   check "F-3: moved by another: said, alone" [ "say outcome" ] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'b'))) ~pr:(N.Seen N.Pr_obs.None_open) (at ~keys:[] ())));
   check "F-3: said once" [] (N.needs (obs ~forge_branch:(N.Seen (Some (hd 'b'))) (at ~keys:[ Forge_outcome (hd 'b') ] ())));
   check "F-4: the branch gone: said" [ "say outcome" ] (N.needs (obs ~forge_branch:(N.Seen None) (at ())));
