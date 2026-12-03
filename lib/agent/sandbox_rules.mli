@@ -35,7 +35,6 @@ val workstreams : Workstreams.t -> (Id.t * Task_view.t list) list
       feedback. *)
 val desired_ws : ?busy:bool -> ?attached:bool -> me:Handle.t -> Task_view.t list -> desired
 
-
 (** The reviews [me] does now ({!Owed.reviews}): a verdict owed this round
     on a leaf whose round's work is pushed, or which no host will push. *)
 val reviewing : expects_push:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t Id.Map.t -> Id.t list

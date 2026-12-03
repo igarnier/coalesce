@@ -58,5 +58,3 @@ let members t r =
   let l = Id.Map.fold (fun id (v : Task_view.t) acc -> if own t v && open_ v && Id.equal (root_of t id) r then v :: acc else acc) t.views [] in
   let root, rest = List.partition (fun (v : Task_view.t) -> Id.equal v.task.id r) (List.rev l) in
   root @ rest
-
-

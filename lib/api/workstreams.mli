@@ -42,5 +42,3 @@ val list : t -> (Id.t * V1.Task_view.t list) list
 
 (** [me]'s open tasks whose root is [r]. *)
 val members : t -> Id.t -> V1.Task_view.t list
-
-
