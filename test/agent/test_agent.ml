@@ -2114,6 +2114,91 @@ let test_collect_budget () =
     (List.for_all (fun x -> not (List.mem x !attempts)) held);
   ignore (collecting_mark, clean_at, shadow_pass, stop, fetch_fails)
 
+(* The hand-off (between B1 and B2; plan 063945fb). carol's root R, bob's
+   task t pinned to it, carol's kept volume on R's key and no sandbox:
+   - bob's shadow reads it as a volume seen (here unmarked, so markless,
+     seen: the observation's witness); another server's volume stays not
+     known (markless, maybe, never seen);
+   - R's mark dirty: bob's reconciler makes its sandbox on R's key, no
+     first mark written (a volume listed); bob's comparison writes its
+     Occupants on carol's root, accepted (O14's sandbox_host: t a member);
+   - a root whose mark is collecting: bob makes nothing (coalesce-e8 on
+     063945fb: carol's collector may be between Collecting and its
+     destroy). *)
+let test_handoff () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Coalesce_agent.Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
+  let module Sh = Coalesce_agent.Shadow in
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let server_url, _ = !last_server in
+  let carol_c = C.make ~sw ~net:(Eio.Stdenv.net env) ~server:server_url ~token:(snd (ok (C.create_token admin carol ~name:"t" ()))) () in
+  let server = Option.get (ok (C.server_id bob_c)) in
+  let key x = "demo/" ^ Id.to_string x and id_of x = "abscind-demo-" ^ Id.to_string x in
+  let slot x = (ok (C.task admin "demo" x)).task.hosted.slot in
+  (* carol's root, bob's task pinned to it (today's field and typed). *)
+  let pinned title =
+    let r = create admin ~owner:carol ("R " ^ title) and t = create admin ~owner:bob ("t " ^ title) in
+    ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r) ] }));
+    ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Set_pin (Some r) ]));
+    (r, t)
+  in
+  let carols_volume ?(server = server) r =
+    fake.kept <-
+      ( key r,
+        `Assoc [ (CP.label_project, `String "demo"); (CP.label_principal, `String "carol"); (CP.label_task, `String (Id.to_string r)); (CP.label_server, `String server) ] )
+      :: fake.kept
+  in
+  let markless () =
+    match Sh.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Ok ()) with Ok m -> m | Error e -> Alcotest.fail e
+  in
+  (* The observation: this server's label, seen; another server's, not. *)
+  let r1, _ = pinned "seen" and r2, _ = pinned "another server's" in
+  carols_volume r1;
+  carols_volume ~server:"another" r2;
+  let m = markless () in
+  Alcotest.(check bool) "carol's kept volume, this server's: seen" true (Id.Set.mem r1 m.seen);
+  Alcotest.(check (pair bool bool)) "another server's: not known (maybe, never seen)" (true, false) (Id.Set.mem r2 m.maybe, Id.Set.mem r2 m.seen);
+  (* The make and the marks: R's mark dirty (carol's turn), t's branch in
+     the volume. *)
+  let r, t = pinned "made" in
+  carols_volume r;
+  let carol_host = C.As_host.of_client carol_c in
+  ignore (ok (C.As_host.update_hosted carol_host "demo" r (Coalesce_api.Host_needs.first_mark @ [ Turn { expected = Some 1 } ])));
+  let ws = Filename.concat workspaces (id_of r) in
+  sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string t) (q ws) (q ws));
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  Alcotest.(check bool) "bob's sandbox on carol's volume" true (List.mem ("PUT " ^ key r) fake.calls);
+  Alcotest.(check (option int)) "  no first mark: the mark as carol left it" (Some 2) (Option.map (fun (s : Hosted.slot) -> s.turn) (slot r));
+  let sh_ = Sh.create ~file:None ~state_read:true ~log:ignore in
+  Sh.pass sh_ ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
+  Alcotest.(check bool) "bob's Occupants on carol's root: accepted, t recorded" true
+    (match slot r with Some { occupants = Some { at = 2; tasks }; _ } -> Id.Set.mem t tasks | _ -> false);
+  (* Collecting: nothing made. *)
+  let rc, _ = pinned "collecting" in
+  carols_volume rc;
+  ignore (ok (C.As_host.update_hosted carol_host "demo" rc (Coalesce_api.Host_needs.first_mark @ [ Collecting { turn = 1 } ])));
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  Alcotest.(check bool) "its mark collecting: bob makes nothing" false (List.mem ("PUT " ^ key rc) fake.calls)
+
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
 let test_sandboxes_lease () =
@@ -9613,6 +9698,7 @@ let () =
           Alcotest.test_case "where the code is read (B1a)" `Quick test_shadow_source;
           Alcotest.test_case "busy before the status (B1b)" `Quick test_busy_order;
           Alcotest.test_case "the collection's budget counts what went ahead" `Quick test_collect_budget;
+          Alcotest.test_case "the hand-off (before B2)" `Quick test_handoff;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);

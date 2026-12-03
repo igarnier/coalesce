@@ -431,18 +431,27 @@ let carrier t idx root =
    Refused (the root unreadable, a write refused): nothing made. *)
 let marked_first t idx task =
   let log m = t.log (Printf.sprintf "%s: no sandbox made this pass: %s" (Id.to_string task) m) in
-  match volumes t.control ~labels:[] with
-  | Error e -> log ("volumes: " ^ e); false
-  | Ok vs when List.exists (fun (v : volume) -> v.vkey = key ~project:t.config.project task) vs -> true
-  | Ok _ -> (
-      match Id.Map.find_opt task (Workstreams.views idx) with
-      | None -> log "its root is not readable"; false
-      | Some rv -> (
-          match rv.task.hosted.slot with
-          | Some sl when Hosted.collecting sl -> log "its volume is being collected"; false
-          | Some sl when Hosted.resetting sl -> log "a reset of its volume is under way"; false
-          | Some _ -> true
-          | None -> (
+  let root = Id.Map.find_opt task (Workstreams.views idx) in
+  match Option.bind root (fun (rv : Task_view.t) -> rv.task.hosted.slot) with
+  (* Never on a volume being collected or reset, whoever's it is: since
+     the hand-off another principal's collector may be between its
+     Collecting and its destroy, which would take this sandbox with it
+     (coalesce-e8 on 063945fb). *)
+  | Some sl when Hosted.collecting sl -> log "its volume is being collected"; false
+  | Some sl when Hosted.resetting sl -> log "a reset of its volume is under way"; false
+  | slot -> (
+      match volumes t.control ~labels:[] with
+      | Error e -> log ("volumes: " ^ e); false
+      (* An existing volume (this host's, or another principal's taken
+         over: the hand-off), or a root with a mark: nothing written. A
+         root known only by a pin (deleted, twfe5hap) is made again on its
+         volume. *)
+      | Ok vs when List.exists (fun (v : volume) -> v.vkey = key ~project:t.config.project task) vs -> true
+      | Ok _ when slot <> None -> true
+      | Ok _ -> (
+          match root with
+          | None -> log "its root is not readable"; false
+          | Some _ -> (
               let host = C.As_host.of_client t.client in
               Id.Map.iter
                 (fun id (v : Task_view.t) ->

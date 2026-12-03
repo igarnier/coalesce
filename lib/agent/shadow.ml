@@ -144,7 +144,7 @@ type world = {
   markless : N.markless;
 }
 
-let world ~views ~records ~volumes ~me ~code ~fetch =
+let world ~server ~views ~records ~volumes ~me ~code ~fetch =
   (* Today's rule, per owner (the scope and the members by it). *)
   let index = Hashtbl.create 4 in
   let root_of (v : Task_view.t) =
@@ -173,6 +173,25 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
       volumes
   in
   let has_volume r = volume_of ~mine:true r in
+  (* The hand-off (between B1 and B2): another principal's kept volume on
+     [r]'s key, of this server's label (another server's or an unlabelled
+     one stays not known), with no sandbox of anyone's on that key: seen,
+     so that a host with a member there may make its own sandbox on it
+     (U-2, SH-2) and compare it. Its collection stays its maker's (the
+     collector destroys only its own label's). *)
+  let others_kept r =
+    (match server with
+    | None -> false
+    | Some sv ->
+        List.exists
+          (fun (v : volume) ->
+            (not (own v.vlabels))
+            && List.assoc_opt Control_plane.label_server v.vlabels = Some sv
+            && (not (is_visit_volume v))
+            && match task_of (record_of_volume v) with Some x -> Id.equal x r | None -> false)
+          volumes)
+    && not (List.exists (fun (x : record) -> task_of x = Some r && not (is_visit x)) records)
+  in
   let others_there r =
     volume_of ~mine:false r || List.exists (fun (x : record) -> (not (own x.labels)) && task_of x = Some r && not (is_visit x)) records
   in
@@ -216,6 +235,7 @@ let world ~views ~records ~volumes ~me ~code ~fetch =
         | State.Creating -> N.Not_known "being made"
         | State.Deleting -> N.Not_known "being deleted: whether its volume stays is not said"
         | State.Unknown st -> N.Not_known ("a state not known: " ^ st))
+    | None when others_kept r -> N.Seen (Absent { volume = true })
     | None when others_there r -> N.Not_known "another principal's sandbox or volume"
     (* Only with a mark (found by the world's runs, 80f2dfbq): what this
        guards (SH-0b, SH-3's "lost", the sweep) all needs one, and with
@@ -244,7 +264,8 @@ let read_world ~client ~control ~project ~me ~code ~fetch =
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
   let* volumes = Control_plane.volumes control ~labels:[ (Control_plane.label_project, project) ] in
-  Ok (world ~views ~records ~volumes ~me ~code ~fetch)
+  let server = match C.server_id client with Ok s -> s | Error _ -> None in
+  Ok (world ~server ~views ~records ~volumes ~me ~code ~fetch)
 
 let markless ~client ~control ~project ~me ~code ~fetch =
   let* w = read_world ~client ~control ~project ~me ~code ~fetch in
@@ -286,7 +307,10 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
   let before = t.unknown in
   t.unknown <- List.filter (fun k -> not (stopped k)) t.unknown;
   if t.unknown <> before then save t;
-  let w = world ~views ~records ~volumes ~me ~code ~fetch in
+  (* This server's identity: its label on the volumes a host may take
+     over (the hand-off); not read, none taken over. *)
+  let server = match C.server_id client with Ok s -> s | Error _ -> None in
+  let w = world ~server ~views ~records ~volumes ~me ~code ~fetch in
   let { roots; record_of; by_rule; observe; markless; _ } = w in
   (* (b), the pin from the occupants: computed and logged where it differs
      from today's, never written until the session start moves (3.5). *)
@@ -468,9 +492,10 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
           if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
           if (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
     roots;
-  (* SH-2, the sweep (7a): this host's own slot with a kept volume of its
-     own and no sandbox (seen absent: never another principal's or one not
-     known), its mark dirty or none, and no other owner's member
+  (* SH-2, the sweep (7a): this host's own slot with a kept volume and no
+     sandbox (seen absent: its own volume, or since the hand-off another
+     principal's of this server's label; never one not known), its mark
+     dirty or none, and no other owner's member
      unsettled by its typed work: one at a time, the same while it is not
      released. *)
   let not_mine id = match Id.Map.find_opt id views with Some (v : Task_view.t) -> not (Handle.equal v.task.owner me) | None -> true in

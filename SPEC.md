@@ -1922,6 +1922,14 @@ reconciler does the same when it writes the typed value (`shadow`).
   - when it is a visit's (a review's or an answer's) and nothing is owed
     there any more;
   - never another principal's, nor another server's (by its labels).
+    The hand-off (80f2dfbq, between B1 and B2): another principal's kept
+    volume of this server's, with no sandbox on its key, under a root
+    where the caller has a member, is the caller's host's to make its own
+    sandbox on (no first mark: the volume exists) and to work and compare
+    there; it stays its maker's to collect. Nothing is made on a volume
+    being collected or reset, whoever's it is. A volume whose maker's host
+    never runs again stays kept (`agent volumes` as that principal lists
+    it, a reset removes it).
   Slowly: its reason must have held 10 minutes, over two passes at least,
   the time starting again if the reason changes or fails once; a pass with a failed read changes nothing; at most 3 a pass.
   In memory: a restart of the host starts the time again. Each is logged
