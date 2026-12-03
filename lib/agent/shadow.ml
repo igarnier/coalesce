@@ -612,6 +612,18 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                       | Hosted.Told.Unsettled_member _ as k when not unsettled_now -> ignore (write id [ Hosted.Remove_told k ])
                       | Start_held k when (k :> string) = "markless" && Id.Set.is_empty so.markless.maybe ->
                           ignore (write id [ Hosted.Remove_told (Start_held k) ])
+                      (* The rewrite under a waiting head (B4c-1;
+                         coalesce-e8 on f3051c6d): its branch back at that
+                         head, nothing new to export, the work still
+                         waiting there: taken back, so that a later rewrite
+                         under it is said again. New work on top of it is
+                         exported (another head: pruned). *)
+                      | Rewritten_under h as k
+                        when Handle.equal v.task.owner me
+                             && (match (v.task.hosted.work, status) with
+                             | Waiting w, N.Seen st -> w.head = h && (N.tip_of st id).head = Some h
+                             | _ -> false) ->
+                          ignore (write id [ Hosted.Remove_told k ])
                       | _ -> ())
                     (Hosted.Told.elements v.task.hosted.told))
                 so.members;

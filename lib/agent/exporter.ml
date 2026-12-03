@@ -646,13 +646,29 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
          from the mirror still pushes it. The typed work holds one case,
          so "h1 refused" is only logged; its own backoff keeps the
          comparison's decision, made again while the mark is dirty, from
-         exporting at every pass. Saying it on the task is B4's. *)
+         exporting at every pass. Said once on the task (B4c-1): a note,
+         then the told mark [Rewritten_under p], pruned with that head and
+         taken back by the comparison once the branch is back at it
+         (Shadow). *)
       | Error (Not_over_pending { pending = p; error }) ->
           let first, cap, _ = ctx.retry in
           let wait = grow (first, cap) (match Hashtbl.find_opt ctx.local v.task.id with Some (w, _) -> w | None -> 0.) in
           Hashtbl.replace ctx.local v.task.id (wait, Eio.Time.now ctx.clock +. wait);
           ctx.ws.log
-            (Printf.sprintf "%s: not exported over the head waiting in the mirror (%s), tried again in %.0f s: %s" id p wait error)
+            (Printf.sprintf "%s: not exported over the head waiting in the mirror (%s), tried again in %.0f s: %s" id p wait error);
+          (match Hosted.head_of_string p with
+          | Ok h when not (Hosted.Told.mem (Rewritten_under h) v.task.hosted.told) ->
+              let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
+              let short h = let h = Hosted.head_to_string h in String.sub h 0 (min 12 (String.length h)) in
+              if
+                Option.is_some
+                  (errors ctx "note"
+                     (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note
+                        (Printf.sprintf
+                           "**Branch rewritten** under the work waiting for its push: %s no longer contains %s, which waits in the host's mirror to be pushed. That work is pushed as it is; new work is taken only on top of it (commits after %s, never a rewrite of it)."
+                           ref_ (short h) (short h))))
+              then ignore (errors ctx "rewritten_under mark" (C.As_host.update_hosted ctx.ws.poster ctx.ws.project v.task.id [ Hosted.Add_told (Rewritten_under h) ]))
+          | Ok _ | Error _ -> ())
       | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out))
 
 (* A workstream's work out (SPEC §10.4, Code): after each of its

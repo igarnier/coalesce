@@ -2540,9 +2540,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      into the mirror and recorded waiting, it is exported as far as the
      agent is concerned; 80f2dfbq, F2 of b9f6750's review): then nothing
      moves, the task's typed value stays waiting at that head, which is
-     pushed as it is once the repository answers, and the rewrite is only
-     logged (the typed value holds one case; saying it on the task is
-     B4's), tried again after the task's own wait. The commands on the bundle
+     pushed as it is once the repository answers, and the rewrite is said
+     once on the task (`**Branch rewritten**`, then the told mark
+     `rewritten_under:<head>`; 80f2dfbq, B4c-1), tried again after the
+     task's own wait. The mark goes with that head (pushed, or new work on
+     top of it exported), and is taken back once the branch is back at it
+     (a comparison sees its tip there, the task still waiting there), so
+     that a later rewrite under it is said again. The commands on the bundle
      (verify, list its heads, the fetch from it) run without the
      operator's global and system git configuration: only those that talk
      to the repository (fetch from it, push) use the operator's git
@@ -2722,10 +2726,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     on the task, once a round: a message marked as its host's, beginning
     `**Waiting for the push** (round N)`, to the owner's sponsor (who can
     restart the owner's host, or withdraw and resubmit), or to the owner
-    without one, about its reviewers (not one of them). Found in the
-    task's log (any host's marked message for the round: no agent can
-    write one), it is not said again, by another reviewer's host or after
-    a restart either. The review starts when the push arrives, however late.
+    without one, about its reviewers (not one of them). Its told mark
+    `push_awaited:<round>` (a reviewer's host may write it; 80f2dfbq,
+    B4c-1, which replaced a search of the log for that message) keeps it
+    from being said again, by another reviewer's host or after a restart
+    either; two reviewers' hosts may both say it before either marks. The review starts when the push arrives, however late.
   - Its **review session** (on `review_requested`, or as soon as the
     sandbox runs) is told what to review and how (the task's acceptance
     criteria, the diff against the base branch; not to change the code),
@@ -2737,7 +2742,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     closes once the verdict is given. If a turn ends without it, the
     session is prompted once more; if the next turn ends without it too,
     the host ends the session and says so on the task in a note, and the
-    agent is not asked again until the next round.
+    agent is not asked again until the next round. The note is said once a
+    round (the told mark `visit_given_up:<round>`, after it; 80f2dfbq,
+    B4c-1), across the host's restarts.
   - The agent's verdict, given with `review`, is also posted on the task's
     pull request as a comment by the bot account. GitHub refuses approvals
     from a pull request's author, which the bot is; and the author's host

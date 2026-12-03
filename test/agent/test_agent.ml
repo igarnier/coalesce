@@ -4157,6 +4157,8 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
     eventually "the review asked" (fun () -> has "no verdict");
     ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev did you look at the colour?"));
     eventually "given up, said" (fun () -> by_rev_host "**No verdict**");
+    eventually "  marked Visit_given_up for the round (B4c-1)" (fun () ->
+        Hosted.Told.mem (Visit_given_up (Result.get_ok (Hosted.round_of_int (task admin a).task.round))) (task admin a).task.hosted.told);
     eventually "the question turned back" (fun () -> by_rev_host "the question is back with you" && not (waits_on_rev ()));
     (* Asked again after: turned back at once, no visit. *)
     let turned () = List.length (List.filter (fun (e : Entry.t) -> Handle.equal e.author rev && e.via_host && contains e.body "the question is back with you") (entries ())) in
@@ -7541,6 +7543,38 @@ let test_export_fence () =
   Alcotest.(check bool) "  still waiting at k0" true (waiting_at k k0);
   pass ();
   Alcotest.(check int) "  not again at the next pass (its backoff)" 1 (refusals ());
+  (* B4c-1: said once on the task, then marked; the branch back at k0
+     (nothing new to export, still waiting there): taken back; rewritten
+     again: said again (coalesce-e8 on f3051c6d). *)
+  let rewritten () = List.length (entries_with admin k ~sub:"**Branch rewritten**") in
+  let marked () = Hosted.Told.mem (Rewritten_under (Result.get_ok (Hosted.head_of_string k0))) (view k).task.hosted.told in
+  Alcotest.(check int) "  the rewrite said once" 1 (rewritten ());
+  Alcotest.(check bool) "  marked" true (marked ());
+  (* bob's writes in this long test come close to an agent's 120 a minute
+     (a bucket refilled at 2 a second): 10 s of headroom for the passes
+     below, and the test's own Turn waits out a rate limit (429) rather
+     than fail. *)
+  Eio.Time.sleep (clock ()) 10.;
+  let turn_k () =
+    let n = match (view k).task.hosted.slot with Some s -> s.turn | None -> Alcotest.fail "no mark" in
+    let rec go tries =
+      match C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" k [ Hosted.Turn { expected = Some n } ] with
+      | Error (C.Api { status = 429; _ }) when tries > 0 -> Eio.Time.sleep (clock ()) 1.; go (tries - 1)
+      | r -> ignore (ok r)
+    in
+    go 70
+  in
+  turn_k ();
+  sh (Printf.sprintf "cd %s && git reset -q --hard %s" (q dir_k) k0);
+  pass ();
+  Alcotest.(check bool) "  back at k0: taken back" false (marked ());
+  Alcotest.(check bool) "  still waiting at k0" true (waiting_at k k0);
+  turn_k ();
+  sh (Printf.sprintf "cd %s && echo again > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -a --amend -m again" (q dir_k));
+  Eio.Time.sleep (clock ()) 4.5;
+  pass ();
+  Alcotest.(check int) "  rewritten again: said again" 2 (rewritten ());
+  Alcotest.(check bool) "  marked again" true (marked ());
   Sys.rename away origin;
   Eio.Time.sleep (clock ()) 2.5;
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex;
@@ -8776,6 +8810,7 @@ let test_host_push_awaited () =
       (ok (C.entries admin "demo" (Entry.Task a)))
   in
   eventually "said, once the delay passed" (fun () -> List.length (said ()) = 1);
+  eventually "  marked Push_awaited for the round (B4c-1)" (fun () -> Hosted.Told.mem (Push_awaited (Result.get_ok (Hosted.round_of_int 1))) (task admin a).task.hosted.told);
   let e = List.hd (said ()) in
   Alcotest.(check bool) "to the owner's sponsor" true (contains e.body "@ilias");
   Alcotest.(check bool) "a message (it notifies)" true (e.kind = Message);
@@ -8798,7 +8833,11 @@ let test_host_push_awaited_once () =
   ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
   ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
   let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
-  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  (* rev2, another agent reviewer. *)
+  let rev2 = Handle.of_string_exn "rev2" in
+  ignore (ok (C.add_principal admin ~handle:rev2 ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev2 V1.Role.Member));
+  ignore (ok (C.set_reviewers admin "demo" [ rev; rev2 ]));
   ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = Filename.concat tmp "none.git"; branch = "main" })));
   let a = create admin "Paint the shed" ~owner:bob in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
@@ -8816,13 +8855,12 @@ let test_host_push_awaited_once () =
     }
   in
   let stop, stopper = Eio.Promise.create () in
-  (* rev2, another agent reviewer, its host's message already there. *)
-  let rev2 = Handle.of_string_exn "rev2" in
-  ignore (ok (C.add_principal admin ~handle:rev2 ~kind:V1.Principal.Agent ~sponsor:ilias ()));
-  ignore (ok (C.set_member admin "demo" rev2 V1.Role.Member));
+  (* rev2's host said it already: its message, then its told mark
+     (B4c-1: the mark, not the log, is what is read). *)
   let _, rev2_token = ok (C.create_token admin rev2 ~name:"t" ()) in
   let rev2_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev2_token () in
   ignore (ok (C.As_host.post (C.As_host.of_client rev2_c) "demo" (Entry.Task a) Message "**Waiting for the push** (round 1): said by rev2's host."));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client rev2_c) "demo" a [ Hosted.Add_told (Push_awaited (Result.get_ok (Hosted.round_of_int 1))) ]));
   run_host ~push_wait:1. ~sw ~client:rev_c config stop;
   let said () =
     List.filter
