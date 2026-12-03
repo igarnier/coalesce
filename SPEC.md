@@ -2545,7 +2545,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      instructions' "never rewrite" is this: a bundle that is not a
      fast-forward of the branch as already pushed (its own work, or a
      previous owner's) is refused, the note saying so, and the pushed work
-     is kept. The commands on the bundle
+     is kept. Nor of a head the mirror keeps waiting for its push (taken
+     into the mirror and recorded waiting, it is exported as far as the
+     agent is concerned; 80f2dfbq, F2 of b9f6750's review): then nothing
+     moves, the task's typed value stays waiting at that head, which is
+     pushed as it is once the repository answers, and the rewrite is only
+     logged (the typed value holds one case; saying it on the task is
+     B4's), tried again after the task's own wait. The commands on the bundle
      (verify, list its heads, the fetch from it) run without the
      operator's global and system git configuration: only those that talk
      to the repository (fetch from it, push) use the operator's git

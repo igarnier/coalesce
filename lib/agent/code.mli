@@ -135,13 +135,20 @@ val import_branch :
       push failed for a reason that may pass ([tried]: a connection, an
       authentication, the forge's server, the git ceiling), or was not
       tried ([receive ~push:false]); pushed again by {!push}, from the
-      mirror alone.
-    Trying again changes nothing for the first two. *)
+      mirror alone;
+    - [Not_over_pending]: the mirror keeps another head for the branch, not
+      pushed yet ([pending], its pending ref), which the bundle's head does
+      not contain (a rewrite of work exported but not pushed: 80f2dfbq,
+      coalesce-e8's F2 on b9f6750). Nothing is moved: the waiting head
+      stays, for {!push}.
+    Trying again changes nothing for the first two, nor for the last while
+    the branch stays as it is. *)
 type failure =
   | Refused of string
   | Rejected of string
   | Not_in_mirror of string
   | In_mirror of { head : string; error : string; tried : bool }
+  | Not_over_pending of { pending : string; error : string }
 
 (** Take a bundle a sandbox exported for branch [ref_] (e.g.
     coalesce/<task>), and push it: [git bundle verify] in the mirror (its

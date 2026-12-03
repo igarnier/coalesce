@@ -611,6 +611,19 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
       | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
       | Error (In_mirror { head; error; tried }) ->
           pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
+      (* F2 (coalesce-e8 on b9f6750): the branch rewritten under the head
+         waiting in the mirror. Nothing written: the typed value stays
+         Waiting at that head and its pending field with it, so the push
+         from the mirror still pushes it. The typed work holds one case,
+         so "h1 refused" is only logged; its own backoff keeps the
+         comparison's decision, made again while the mark is dirty, from
+         exporting at every pass. Saying it on the task is B4's. *)
+      | Error (Not_over_pending { pending = p; error }) ->
+          let first, cap, _ = ctx.retry in
+          let wait = grow (first, cap) (match Hashtbl.find_opt ctx.local v.task.id with Some (w, _) -> w | None -> 0.) in
+          Hashtbl.replace ctx.local v.task.id (wait, Eio.Time.now ctx.clock +. wait);
+          ctx.ws.log
+            (Printf.sprintf "%s: not exported over the head waiting in the mirror (%s), tried again in %.0f s: %s" id p wait error)
       | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out))
 
 (* A workstream's work out (SPEC §10.4, Code): after each of its
@@ -722,7 +735,9 @@ let retry_pending t =
                       refused ctx v ~round (Rejected { error = e; tip = Some head })
                   | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
                   | Error (In_mirror { head; error; tried }) ->
-                      pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried))
+                      pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
+                  (* Only a receive answers it, never a push. *)
+                  | Error (Not_over_pending _) -> ())
             (* Waiting for the forge's backoff, overdue: said all the
                same, each such task (only one makes the attempt). *)
             | Some ({ stage = Mirror _; told = false; _ } as p), export when not_given_up export && overdue ctx p ->

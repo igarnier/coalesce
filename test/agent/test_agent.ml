@@ -7075,7 +7075,43 @@ let test_export_fence () =
   pass ();
   Alcotest.(check bool) "  exported and pushed at its tip" true (at_forge_at j hj && tip origin j = hj);
   pass ();
-  Alcotest.(check bool) "  then compared clean" true (match (view j).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false)
+  Alcotest.(check bool) "  then compared clean" true (match (view j).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false);
+  (* 10. F2 (coalesce-e8 on b9f6750): waiting at h0 in the mirror (the
+     repository away), the branch rewritten (an amend: h1 does not contain
+     h0). The comparison's export of h1 is refused, nothing moved: the
+     pending ref stays at h0, the typed value Waiting at h0 (it holds one
+     case: the refusal of h1 is logged, B4 to say it), the task in its own
+     backoff (not exported again at the next pass). Back, h0 is pushed. *)
+  (* Its own exporter: a first backoff of 2 s, well over a pass. *)
+  let ex = E.create ~push_retry:(2., 4., 0.5) ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  in
+  let pass () =
+    Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
+      ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) ~export:(fun ~root items -> E.export_tasks ex ~root items)
+  in
+  let k, dir_k, _ = done_ "waiting, then rewritten" in
+  let k0 = tip dir_k k in
+  Sys.rename origin away;
+  pass ();
+  Alcotest.(check bool) "waiting at k0" true (waiting_at k k0 && pending k = Ok (Some k0));
+  (* The agent's turn (its Turn written first), which amends. *)
+  let nk = match (view k).task.hosted.slot with Some s -> s.turn | None -> Alcotest.fail "no mark" in
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" k [ Hosted.Turn { expected = Some nk } ]));
+  sh (Printf.sprintf "cd %s && echo rewritten > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -a --amend -m rewritten" (q dir_k));
+  let k1 = tip dir_k k in
+  let refusals () = List.length (List.filter (fun l -> contains l (Id.to_string k) && contains l "not exported over the head waiting") !logged) in
+  pass ();
+  Alcotest.(check int) "  the export of the rewrite refused" 1 (refusals ());
+  Alcotest.(check bool) "  the pending ref still at k0" true (pending k = Ok (Some k0) && k1 <> k0);
+  Alcotest.(check bool) "  still waiting at k0" true (waiting_at k k0);
+  pass ();
+  Alcotest.(check int) "  not again at the next pass (its backoff)" 1 (refusals ());
+  Sys.rename away origin;
+  Eio.Time.sleep (clock ()) 2.5;
+  E.retry_pending ex;
+  Alcotest.(check bool) "  back: k0 pushed" true (at_forge_at k k0 && tip origin k = k0)
 
 (* The Exporter on its own (SPEC §10.4, Code), over its context: the real
    server, the fake control plane, a real mirror; no host. Two exports of
@@ -8970,6 +9006,7 @@ let test_code_receive_refusals () =
     | Rejected e -> "rejected: " ^ e
     | Not_in_mirror e -> "not in the mirror: " ^ e
     | In_mirror { head; error; tried } -> Printf.sprintf "in the mirror at %s (%s): %s" head (if tried then "tried" else "not tried") error
+    | Not_over_pending { pending; error } -> Printf.sprintf "not over %s, waiting: %s" pending error
   in
   let mirror_dir = Filename.concat tmp "mirror.git" in
   let c = match Code.mirror ~git ~dir:mirror_dir ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in

@@ -288,6 +288,7 @@ type failure =
   | Rejected of string
   | Not_in_mirror of string
   | In_mirror of { head : string; error : string; tried : bool }
+  | Not_over_pending of { pending : string; error : string }
 
 (* Where the mirror keeps a branch moved for a push not done yet: out of
    refs/heads, which [fetch] resets to the forge's and prunes. *)
@@ -426,6 +427,33 @@ let receive ?(push = true) t ~(ref_ : Task_branch.t) file =
                 (ref_ :> string) (String.sub old 0 (min 12 (String.length old)))))
     in
     let* head = passing (Result.map String.trim (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; incoming ^ "^{commit}" ])) in
+    (* Over the head waiting in the mirror too (F2 of coalesce-e8's review
+       of b9f6750): work taken into the mirror and recorded waiting is
+       exported, as pushed work is; a bundle that does not contain it
+       would put the mirror's only copy of it out of every ref. Refused,
+       nothing moved: the waiting head is pushed as it is. *)
+    let* () =
+      match pending_head t ref_ with
+      | Error e -> Error (Not_in_mirror ("reading its pending ref: " ^ e))
+      | Ok None -> Ok ()
+      | Ok (Some p) when p = head -> Ok ()
+      | Ok (Some p) -> (
+          match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; p; head ] with
+          | Ok _ -> Ok ()
+          | Error e when ended e <> Exited 1 -> Error (Not_in_mirror ("comparing it with the waiting head: " ^ e))
+          | Error _ ->
+              Error
+                (Not_over_pending
+                   {
+                     pending = p;
+                     error =
+                       Printf.sprintf
+                         "not a fast-forward of %s as already exported (%s, waiting in the mirror for its push): that work \
+                          was rewritten. Nothing is moved; the waiting work is pushed as it is, and new commits go on top \
+                          of it"
+                         (ref_ :> string) (String.sub p 0 (min 12 (String.length p)));
+                   }))
+    in
     (* Kept for the push out of refs/heads (a fetch resets those), and
        only from the tip just compared. *)
     let* _ = passing (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; head ]) in
