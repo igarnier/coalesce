@@ -492,6 +492,39 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
           if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
           if (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
     roots;
+  (* SH-1 by this host's own records, not its scope (80f2dfbq, plan
+     48e1b4f6). An own running sandbox whose slot left this host's scope
+     (its task reassigned, a pin moved) is never compared here, so its
+     root has no verdict and the hold kept it running for ever, silently,
+     which also barred the hand-off (a running sandbox is not taken over).
+     Busy first, as for any read (B1b): false, released at its mark's turn
+     (no comparison, no mark written: the slot is not this host's to
+     judge); today's rule then stops or removes it, the volume kept, its
+     mark as it is (S1), another member's host takes it over and its
+     maker's collector judges it later. True, null or a failed read: kept,
+     said once. The same release path as an in-scope slot's, with its
+     window: a Turn an attach writes after this read makes [keep] true
+     again, unless today's stop read the turn before it; no committed work
+     is at risk there (the volume is kept), at most an attach's running
+     turn is cut short. A paused or exited sandbox is not released here:
+     the hold makes any existing work sandbox wanted running (Sandbox's
+     shadow_hold), so it is resumed, then read and released at a later
+     pass. *)
+  let mine_label (x : Control_plane.record) = List.assoc_opt Control_plane.label_principal x.labels = Some (Handle.to_string me) in
+  List.iter
+    (fun (x : Control_plane.record) ->
+      match Control_plane.task_of x with
+      | Some r when mine_label x && (not (Control_plane.is_visit x)) && (not (List.mem r roots)) && State.is_running x.state -> (
+          let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
+          match Control_plane.busy control x.id with
+          | `Busy (Some false) ->
+              Hashtbl.replace t.last r { at = mark_turn; releasable = true; read = false; seen = None }
+          | `Busy (Some true) -> once t (Printf.sprintf "%s: out of this host's scope, busy: kept running for now" x.id)
+          | `Busy None -> once t (Printf.sprintf "%s: out of this host's scope, busy not known: kept running for now" x.id)
+          | `Not_found -> once t (Printf.sprintf "%s: out of this host's scope, its busy read a 404: kept running for now" x.id)
+          | `Failed e -> once t (Printf.sprintf "%s: out of this host's scope, busy: %s: kept running for now" x.id e))
+      | _ -> ())
+    records;
   (* SH-2, the sweep (7a): this host's own slot with a kept volume and no
      sandbox (seen absent: its own volume, or since the hand-off another
      principal's of this server's label; never one not known), its mark

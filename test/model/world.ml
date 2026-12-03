@@ -778,7 +778,9 @@ module World (U : Under_test) = struct
                 true
             (* Only a volume this host made (abscind labels a volume once:
                the hand-off's sandbox on another's volume leaves it the
-               maker's to collect). *)
+               maker's to collect). No maker recorded: none of the world's
+               own actions makes such a volume, so any host may collect it
+               (a fixture's, if one leaves the maker out). *)
             | [] when Id.Map.mem r w.volumes && U.collectable so && (match Id.Map.find_opt r w.vol_made_by with Some q -> q = p | None -> true) ->
                 if (not U.collect_guarded) || N.collecting_at so <> None then destroy mark_turn
                 else begin
@@ -814,7 +816,20 @@ module World (U : Under_test) = struct
               if wants N.Compare then w.released_dirty <- w.released_dirty + 1;
               ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox))
             end)
-        seen
+        seen;
+      (* SH-1 by its own records, not its scope (plan 48e1b4f6): a running
+         sandbox this host made whose slot left its scope is released when
+         no turn runs there (the world's stand-in for busy false), its
+         volume kept; the hand-off then lets another member's host take it
+         over. *)
+      List.iter
+        (fun r ->
+          step ();
+          ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox)))
+        (Id.Map.fold
+           (fun r sb acc ->
+             if sb = Live && Id.Map.find_opt r w.made_by = Some p && (not (List.mem r roots)) && not (Id.Set.mem r w.turn) then r :: acc else acc)
+           w.sandbox [])
     with Stopped -> if !in_export then w.stopped_in_export <- w.stopped_in_export + 1
 
   (* ---------- The world's actions ---------- *)

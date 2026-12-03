@@ -309,19 +309,17 @@ let test_counts () =
   (* R-2 allows a remake only after a change; 0 over the suite's runs when
      it came in: at most one a run, so that churn shows. *)
   if extra "remakes" > n then count_fails "the sweep's remakes: %d over %d runs, over one a run" (extra "remakes") n;
-  (* What the hand-off leaves (between B1 and B2): work in a sandbox
-     another principal's host still runs. It was 8 to 12% of runs before
-     the hand-off (A1b: 11.8 to 12.1% of 20000); with it, 0.3% of the
-     suite's runs and 0.2 to 0.3% of 20000. The residue is a sandbox whose
-     maker's host no longer has its slot in scope (R-3's "not its maker's
-     slot now"), so never releases it, and a running sandbox is not
-     handed off. Ceiling at 1%: a change that brings the gap back fails
-     here. *)
-  if extra "the hand-off gap" * 100 > n * 1 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 1%%" (extra "the hand-off gap") n;
+  (* What the hand-off leaves: work in a sandbox another principal's host
+     still runs. 8 to 12% of runs before the hand-off (A1b: 11.8 to 12.1%
+     of 20000); 0.2 to 0.3% with it, the residue a sandbox whose maker's
+     host no longer had its slot in scope; with that host releasing its
+     own sandboxes by its records (plan 48e1b4f6), 0 of the suite's runs
+     and 0 to 2 of 20000. Ceiling 0.5%: one of the suite's 300. *)
+  if extra "the hand-off gap" * 1000 > n * 5 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 0.5%%" (extra "the hand-off gap") n;
   (* Where a task waits and nobody was told: 2.7% of the suite's runs and
-     3.6 to 4.0% of 20000 before the hand-off; with it, every gap run
-     left is unsaid (0.3%, and 0.2 to 0.3% of 20000). *)
-  if extra "the hand-off gap, unsaid" * 100 > n * 5 then count_fails "runs ending in the world's gap unsaid: %d of %d, over 5%%" (extra "the hand-off gap, unsaid") n
+     3.6 to 4.0% of 20000 before the hand-off; now every gap run left is
+     unsaid, 0 to 2 of 20000. Ceiling 0.5%. *)
+  if extra "the hand-off gap, unsaid" * 1000 > n * 5 then count_fails "runs ending in the world's gap unsaid: %d of %d, over 0.5%%" (extra "the hand-off gap, unsaid") n
 
 (* ---------- Wrong variants: each must fail (R9) ---------- *)
 

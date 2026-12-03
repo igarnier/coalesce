@@ -238,6 +238,22 @@ let test_collect_race () =
   in
   Alcotest.(check bool) "without Collecting: lost at some step" true lost
 
+(* SH-1 by its own records (plan 48e1b4f6): agent-a's root, worked in
+   agent-a's sandbox, reassigned to agent-b while it runs, then done.
+   Out of agent-a's scope, its sandbox is released (no turn there), its
+   volume kept; agent-b's host takes it over (the hand-off) and settles
+   it. Nothing left running, nothing in the gap. *)
+let test_released_out_of_scope () =
+  let w = W.make [ (0, []) ] in
+  no_break "worked, reassigned while its sandbox runs, done" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Reassign (0, 1); Complete 0 ];
+  Alcotest.(check bool) "agent-b's now" true (Handle.equal (State.get w.W.state (W.root w 0)).owner w.W.principals.(1));
+  no_break "agent-a's pass" w [ Pass 0 ];
+  Alcotest.(check bool) "released, its volume kept" true
+    (Id.Map.find_opt (W.root w 0) w.W.sandbox <> Some W.Live && Id.Map.mem (W.root w 0) w.W.volumes);
+  settles "P1" w ~rounds:5;
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 0));
+  Alcotest.(check bool) "not in the world's gap" false (Coalesce_core.Id.Set.mem (W.task w 0) w.W.handoff)
+
 (* Two hosts on one slot: B's member pinned to A's root, B's host made the
    sandbox. Only its maker reads a running sandbox (a0eb41a), and A's
    root, another owner's member to B, is A's to settle: B's host releases
@@ -712,7 +728,8 @@ let () =
           Alcotest.test_case "merged, more work, the branch deleted (P-2)" `Quick test_merged_then_more ] );
       ( "the collection (1a)",
         [ Alcotest.test_case "a turn at every step of the collecting pass" `Quick test_collect_race;
-          Alcotest.test_case "two hosts on one slot: neither collects (the world's gap)" `Quick test_two_hosts_collect;
+          Alcotest.test_case "two hosts on one slot: the hand-off, its maker collects" `Quick test_two_hosts_collect;
+          Alcotest.test_case "released out of its maker's scope (SH-1 by records)" `Quick test_released_out_of_scope;
           Alcotest.test_case "a stop at every step, finished" `Quick test_collect_stopped;
           Alcotest.test_case "the export stopped at every step" `Quick test_export_stopped;
           Alcotest.test_case "the finish with a fetch not known" `Quick test_collect_fetch_not_known ] );

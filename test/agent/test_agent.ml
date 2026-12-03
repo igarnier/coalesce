@@ -2199,6 +2199,40 @@ let test_handoff () =
   S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
   Alcotest.(check bool) "its mark collecting: bob makes nothing" false (List.mem ("PUT " ^ key rc) fake.calls)
 
+(* SH-1 by the host's own records, not its scope (plan 48e1b4f6): bob's
+   running sandbox on his root R, R reassigned to carol (out of bob's
+   scope). Busy false: released (keep false), no comparison, no mark
+   written. Busy true: kept, said once. *)
+let test_released_out_of_scope () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module Sh = Coalesce_agent.Shadow in
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let slot x = (ok (C.task admin "demo" x)).task.hosted.slot in
+  let id_of x = "abscind-demo-" ^ Id.to_string x in
+  let r = create admin ~owner:bob "R" and r2 = create admin ~owner:bob "R2" in
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  ignore (ok (C.assign admin "demo" r ~owner:carol ~steal:false ()));
+  ignore (ok (C.assign admin "demo" r2 ~owner:carol ~steal:false ()));
+  fake.busy <- [ (id_of r2, `Bool true) ];
+  let lines = ref [] in
+  let sh = Sh.create ~file:None ~state_read:true ~log:(fun l -> lines := l :: !lines) in
+  let p = ok (C.project admin "demo") in
+  let code = Sh.source_of_project (Ok { p with repository = None }) ~mirror:(fun _ -> Alcotest.fail "no mirror") in
+  let pass () = Sh.pass sh ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let before = slot r in
+  pass ();
+  pass ();
+  let turn x = Option.map (fun (s : Hosted.slot) -> s.turn) (slot x) in
+  Alcotest.(check bool) "out of scope, busy false: released" false (Sh.keep sh ~root:r ~turn:(turn r));
+  Alcotest.(check bool) "  no mark written" true (slot r = before);
+  Alcotest.(check bool) "  busy read first" true (List.mem ("BUSY " ^ id_of r) fake.calls);
+  Alcotest.(check bool) "out of scope, busy true: kept" true (Sh.keep sh ~root:r2 ~turn:(turn r2));
+  Alcotest.(check int) "  said once" 1 (List.length (List.filter (fun l -> contains l (id_of r2) && contains l "out of this host's scope, busy") !lines))
+
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
 let test_sandboxes_lease () =
@@ -9699,6 +9733,7 @@ let () =
           Alcotest.test_case "busy before the status (B1b)" `Quick test_busy_order;
           Alcotest.test_case "the collection's budget counts what went ahead" `Quick test_collect_budget;
           Alcotest.test_case "the hand-off (before B2)" `Quick test_handoff;
+          Alcotest.test_case "released out of its maker's scope (SH-1 by records)" `Quick test_released_out_of_scope;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
