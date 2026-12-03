@@ -47,10 +47,12 @@ type rows = {
   notice_after : float;  (** W-2's delay *)
   push : Task_view.t -> Hosted.head -> unit;  (** W-1: the mirror's pending ref pushed, if at that head *)
   pull_request : Task_view.t -> Hosted.head -> unit;  (** F-2: its pull request found or opened, at that head (B3b) *)
-  say : Task_view.t -> N.saying -> bool;  (** W-2, R-2: posted; [true] once it is *)
+  say : Task_view.t -> pr:N.Pr_obs.t N.seen -> N.saying -> bool;
+      (** every saying (B4a): posted, [true] once it is; the told mark is
+          the pass's write after it *)
 }
 
-let no_rows = { forge = (fun () -> `Answering); has_forge = false; now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ())); notice_after = N.push_notice_after; push = (fun _ _ -> ()); pull_request = (fun _ _ -> ()); say = (fun _ _ -> false) }
+let no_rows = { forge = (fun () -> `Answering); has_forge = false; now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ())); notice_after = N.push_notice_after; push = (fun _ _ -> ()); pull_request = (fun _ _ -> ()); say = (fun _ ~pr:_ _ -> false) }
 
 let save t =
   match t.file with
@@ -168,7 +170,11 @@ let merged_of ~(pr : pr_source) (v : Task_view.t) =
 let observed ?(notice_after = N.push_notice_after) ?(pr = no_pr) ~(code : source) ~fetched ~forge ~has_forge ~now ~(slot : N.slot_observed) (v : Task_view.t) : N.observed =
   let f, pr =
     match (v.task.hosted.work, work_head v) with
-    | (Waiting _ | At_forge _), Some head -> (member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of ~pr v) v.task.id, pr v ~head)
+    | (Waiting _ | At_forge _), Some head ->
+        let p = pr v ~head in
+        (* The watch ended (B4a: merged, or F-4 said): its forge not read. *)
+        if N.watch_ended v ~pr:p then ({ N.branch = N.Not_asked; merged = merged_of ~pr v; pending = N.Not_asked }, p)
+        else (member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of ~pr v) v.task.id, p)
     | _ -> ({ N.branch = N.Not_asked; merged = None; pending = N.Not_asked }, N.Not_asked)
   in
   { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr; forge; has_forge; now; notice_after }
@@ -413,6 +419,13 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
   (* The tasks whose rows were acted on this pass: each once, at its first
      slot (an occupant of two volumes is a member of both). *)
   let acted = Hashtbl.create 8 in
+  (* The members a slot observed this pass holds, and those that may wait
+     behind its hold: what keeps held_across and behind_held (B4a). *)
+  let held_seen = Hashtbl.create 4 and behind_possible = Hashtbl.create 4 in
+  (* What this pass said: the views were read before its told marks were
+     written, so a saying two slots make in one pass (held_across) is
+     said once (B4a). *)
+  let said_now = Hashtbl.create 8 in
   List.iter
     (fun r ->
       let key = Option.bind (record_of r) (fun x -> x.key) in
@@ -474,16 +487,39 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
           (* The task rows of this host's own members here (80f2dfbq,
              B2b-2a), as the world's pass: what they want of the slot
              (Compare, Make_sandbox, Export) and what they act on. *)
-          let own_needs =
+          let own_obs =
             Id.Map.fold
               (fun id (v : Task_view.t) acc ->
                 if Handle.equal v.task.owner me then
-                  (id, v, N.needs (observed ~notice_after:rows.notice_after ~pr ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v))
-                  :: acc
+                  let o = observed ~notice_after:rows.notice_after ~pr ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v in
+                  (id, o) :: acc
                 else acc)
               so.members []
             |> List.rev
           in
+          let own_needs = List.map (fun (id, (o : N.observed)) -> (id, o.task, N.needs o)) own_obs in
+          (* A saying posted, then its told mark (B4a): a stop between says
+             it twice, never not at all. *)
+          let say_on id (v : Task_view.t) ~pr sy =
+            let k = N.told_key sy in
+            if not (Hashtbl.mem said_now (id, k)) then begin
+              Hashtbl.replace said_now (id, k) ();
+              if rows.say v ~pr sy then ignore (write id [ Hosted.Add_told k ])
+            end
+          in
+          Id.Set.iter (fun id -> Hashtbl.replace held_seen id ()) so.held;
+          if not (Id.Set.is_empty so.held) then Id.Map.iter (fun id _ -> if not (Id.Set.mem id so.held) then Hashtbl.replace behind_possible id ()) so.members;
+          (* SH-3 (B4a), on the root: a dirty slot's volume gone outside
+             the host; taken back once the slot is no longer so. *)
+          (match Id.Map.find_opt r views with
+          | Some rv ->
+              let lost_now = N.dirty so && so.sandbox = N.Seen (Absent { volume = false }) in
+              if lost_now then List.iter (function N.Say (Lost _ as sy) -> say_on r rv ~pr:N.Not_asked sy | _ -> ()) (N.slot_needs so)
+              else
+                List.iter
+                  (function Hosted.Told.Lost _ as k -> ignore (write r [ Hosted.Remove_told k ]) | _ -> ())
+                  (Hosted.Told.elements rv.task.hosted.told)
+          | None -> ());
           let wants n = List.exists (fun (_, _, ns) -> List.mem n ns) own_needs in
           (* P1's bound (coalesce-e8 on 7d680576): a clean slot compared for
              its members' rows again only once the mark's turn or one of
@@ -540,7 +576,25 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                (point 7): [write] counts only a known success. *)
             let fresh = match c.occupants with Some (turn, occupants) -> write r [ Hosted.Occupants { turn; occupants } ] | None -> true in
             let all = List.for_all (fun (id, u) -> write id [ u ]) c.updates in
-            if fresh then List.iter (fun (id, _) -> once t (Printf.sprintf "%s: would say (on %s's slot)" (Id.to_string id) (Id.to_string r))) (N.to_say so c);
+            (* The comparison's sayings (B4a): another's member unsettled,
+               a held one, one behind a hold, a markless guard seen. *)
+            let says = if fresh then N.to_say so c else [] in
+            List.iter (fun (id, sy) -> match Id.Map.find_opt id views with Some v -> say_on id v ~pr:N.Not_asked sy | None -> ()) says;
+            (* Take-backs (B4a, 1bfb8cfc): a member no longer unsettled
+               here, or no longer guarded by a markless slot, has its mark
+               taken back, so that it is said again if it returns. *)
+            if fresh then
+              Id.Map.iter
+                (fun id (v : Task_view.t) ->
+                  let unsettled_now = List.exists (function x, N.Unsettled_member _ -> Id.equal x id | _ -> false) c.unsettled in
+                  List.iter
+                    (function
+                      | Hosted.Told.Unsettled_member _ as k when not unsettled_now -> ignore (write id [ Hosted.Remove_told k ])
+                      | Start_held k when (k :> string) = "markless" && Id.Set.is_empty so.markless.maybe ->
+                          ignore (write id [ Hosted.Remove_told (Start_held k) ])
+                      | _ -> ())
+                    (Hosted.Told.elements v.task.hosted.told))
+                so.members;
             let clean = match c.mark with `Compared n when all && fresh -> write r [ Hosted.Compared { turn = n } ] | _ -> false in
             (* Releasable (7a, H1): clean now, or nothing of this host's to
                write, export or mark, only another owner's unsettled member
@@ -591,8 +645,20 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                     (* The export's own sayings (cd446e07 §4): posted, then
                        the told mark, so a stop between says it twice,
                        never not at all. Every other saying is B4's. *)
-                    | N.Say ((Push_waiting _ | Work_lost _) as sy) -> if rows.say v sy then ignore (write id [ Hosted.Add_told (N.told_key sy) ])
-                    | N.Say _ | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox -> ())
+                    (* F-4 where the follower already said what became of
+                       the pull request at that head (B4b's pr_outcome):
+                       marked, not said twice. *)
+                    | N.Say (Forge_outcome _ as sy)
+                      when (match v.task.hosted.work with
+                           | At_forge a -> List.exists (function Hosted.Told.Pr_outcome (h, _) -> h = a.head | _ -> false) (Hosted.Told.elements v.task.hosted.told)
+                           | _ -> false) ->
+                        ignore (write id [ Hosted.Add_told (N.told_key sy) ])
+                    (* Every other saying of the rows (B4a): F-1, F-3,
+                       F-4, W-2, R-2, worded from its observation. *)
+                    | N.Say sy ->
+                        let pr = match List.assoc_opt id own_obs with Some (o : N.observed) -> o.pr | None -> N.Not_asked in
+                        say_on id v ~pr sy
+                    | Keep_volume | Work_in_sandbox | Session _ | Compare | Make_sandbox -> ())
                   ns
               end)
             own_needs;
@@ -602,6 +668,16 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
           if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
           if w.has_volume r && (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
     roots;
+  (* held_across and behind_held taken back once no slot observed this
+     pass holds the task, or has it behind a hold (B4a; Ilias's answer 2,
+     the follow-up to e7fddec): said again if it returns. *)
+  Id.Map.iter
+    (fun id (v : Task_view.t) ->
+      if Handle.equal v.task.owner me then begin
+        if Hosted.Told.mem Held_across v.task.hosted.told && not (Hashtbl.mem held_seen id) then ignore (write id [ Hosted.Remove_told Held_across ]);
+        if Hosted.Told.mem Behind_held v.task.hosted.told && not (Hashtbl.mem behind_possible id) then ignore (write id [ Hosted.Remove_told Behind_held ])
+      end)
+    views;
   (* SH-1 by this host's own records, not its scope (80f2dfbq, plan
      48e1b4f6). An own running sandbox whose slot left this host's scope
      (its task reassigned, a pin moved) is never compared here, so its

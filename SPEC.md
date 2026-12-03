@@ -231,7 +231,7 @@ The `[hosted]` table's keys:
 - `session`: the agent's session, to resume.
 - `pin`: the root whose sandbox holds the work.
 - `verdicts`: the host's verdicts on pushed rounds' pull requests, as `<round>:<verdict>`, with verdict `wrong_branch`, `moved` or `conflict`; at most one per round.
-- `told`: what was said once, each as `<kind>[:<argument>]`. A head argument is a full object id; a round is at least 1; another argument is a word of `[a-z0-9_-]`. The kinds: `pushed:<head>`, `push_waiting:<head>`, `pr_failed:<head>`, `forge_outcome:<head>`, `earlier_work:<head>`, `start_held:<word>`, `lost[:<head>]`, `unsettled_member[:<head>]`, `sandbox:<word>`, `push_awaited:<round>`, `visit_given_up:<round>`, `work_lost:<head>`, and since 80f2dfbq's B4 `pr_outcome:<head>:<word>` (what became of the pull request at the head the host pushed: `merged`, `closed`, `moved` or `conflict`) and `rewritten_under:<head>` (the branch rewritten under the head waiting in the host's mirror), and `held_across` (a member held across volumes, said once wherever it is held, taken back once held nowhere; `unsettled_member` is said only of a member not held). The set stays bounded: a work's change drops the marks about another head, and a round's the visitors' of earlier rounds (O14); `earlier_work`, `lost` and `unsettled_member` are one each, a new one replacing the old.
+- `told`: what was said once, each as `<kind>[:<argument>]`. A head argument is a full object id; a round is at least 1; another argument is a word of `[a-z0-9_-]`. The kinds: `pushed:<head>`, `push_waiting:<head>`, `pr_failed:<head>`, `forge_outcome:<head>`, `earlier_work:<head>`, `start_held:<word>`, `lost[:<head>]`, `unsettled_member[:<head>]`, `sandbox:<word>`, `push_awaited:<round>`, `visit_given_up:<round>`, `work_lost:<head>`, and since 80f2dfbq's B4 `pr_outcome:<head>:<word>` (what became of the pull request at the head the host pushed: `merged`, `closed`, `moved` or `conflict`) and `rewritten_under:<head>` (the branch rewritten under the head waiting in the host's mirror), and `held_across` (a member held across volumes, said once wherever it is held, taken back once held nowhere; `unsettled_member` is said only of a member not held), and `behind_held` (a member whose work waits in a sandbox a held member keeps running, taken back once it waits behind no hold). The set stays bounded: a work's change drops the marks about another head, and a round's the visitors' of earlier rounds (O14); `earlier_work`, `lost` and `unsettled_member` are one each, a new one replacing the old.
 
 A key a state does not use (a `since` with `at_forge`, say) is an error. So is a head that is not a full object id.
 
@@ -384,7 +384,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O15 give_up**(id, reason) | A person's, never an agent's (its own task's included: an agent ending its own attempt is its host's refusal, O14): the person behind the task's owner (the owner, for a person's task; its sponsor, for an agent's) or a project admin. `reason` is required, recorded in the commit message and shown on the timeline with its revision. | The agent host's work on it is refused, given up by the actor, at the head it was at (already given up: nothing). The host stops trying to push it until a lift (model 2.2); its sandbox's volume is kept until a reset (`coalesce agent reset`). |
 | **O16 lift**(id) | As O15. The work is refused (given up, or by the host or the repository). | The work becomes `unknown`: the host compares its sandbox again and acts on what it finds. |
 
-**Who writes what of `hosted`** (O14): the task's owner's host, any update; the host of one of the task's reviewers, or of someone its open question waits on (a visitor), only adding the told marks `push_awaited` and `visit_given_up`; on a slot's root, the host of a principal who owns the root, or a task under it or pinned to it, or a task the stored mark records as an occupant (whoever runs its sandbox: its key is the root's), only the mark's updates (`turn`, `occupants`, `compared`, `collecting`, `resetting`, `collected`, `not_collected`). An occupant's host has that right only once an entitled host has recorded it. Those same hosts of a root with a mark (the slot's hosts) may also add and remove the told marks `unsettled_member` and `held_across` on a member of that slot (a task under the root's tree top, pinned to it, or recorded on its mark): another owner's member they find unsettled is said once. An owner change (O6, a steal, a reassignment on leaving) sets the work to `unknown` and drops the session, the verdicts and the told marks, the previous owner's; it keeps the pin and the mark, which say where the work is, not whose. Leaving done drops nothing of it.
+**Who writes what of `hosted`** (O14): the task's owner's host, any update; the host of one of the task's reviewers, or of someone its open question waits on (a visitor), only adding the told marks `push_awaited` and `visit_given_up`; on a slot's root, the host of a principal who owns the root, or a task under it or pinned to it, or a task the stored mark records as an occupant (whoever runs its sandbox: its key is the root's), only the mark's updates (`turn`, `occupants`, `compared`, `collecting`, `resetting`, `collected`, `not_collected`). An occupant's host has that right only once an entitled host has recorded it. Those same hosts of a root with a mark (the slot's hosts) may also add and remove the told marks `unsettled_member`, `held_across` and `behind_held` on a member of that slot (a task under the root's tree top, pinned to it, or recorded on its mark): another owner's member they find unsettled is said once. An owner change (O6, a steal, a reassignment on leaving) sets the work to `unknown` and drops the session, the verdicts and the told marks, the previous owner's; it keeps the pin and the mark, which say where the work is, not whose. Leaving done drops nothing of it.
 
 An operation that changes nothing (e.g. assigning a task to its current owner)
 succeeds without creating a revision.
@@ -2550,7 +2550,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      sandbox reports, the start of an update's bundle, is used only if it
      is an object id: otherwise the bundle is complete.
   4. It links `coalesce/<task>@<sha>` from the task (`commit`), sets the
-     field `host.export` to that head, and posts a note on how to review it.
+     field `host.export` to that head; what was left out, if anything, is
+     said then. The note on how to review it ("The work is pushed") is the
+     task rows' (F-1, 80f2dfbq B4a): said once per head, at the pass after
+     the push.
   5. With a forge (below), it opens the branch's pull request, or finds
      the one already open.
 
@@ -2899,6 +2902,21 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   is at the next start. Only a host with sandboxes tells this: a local
   host's work stays in worktrees of its principal's repository, committed
   and linked, never pushed, so no branch of it goes from a forge.
+- **What is said, once** (80f2dfbq, B4a). Each notice the typed rules
+  decide is posted on its task, then recorded as a told mark (§3.1), so a
+  stop between the two says it twice, never not at all; one whose
+  condition ends is taken back, and said again if it returns:
+  - the work pushed (F-1), once per head;
+  - the forge's branch moved by another (F-3), or gone (F-4), worded from
+    the observed pull request; the watch ends once the task is merged at
+    the head pushed, or F-4 said (Ilias's answer 1 to d6aeafe2): a later
+    move or deletion of a merged task's branch is not said;
+  - a push waiting past 20 minutes (W-2), the work lost (R-2);
+  - a workstream's volume gone outside the host (SH-3), on its root;
+  - another owner's work unsettled in this sandbox; a member held across
+    volumes; a member waiting behind that hold (Ilias's answer 2); a
+    member's judgement held while a markless volume may hold its work.
+
 - **Feedback** (437pj1ya). Every `follow` seconds (120), the host looks
   at the pull request (the newest change of its branch, observed: 80f2dfbq
   B3c, not the field `host.pr`) of each of its principal's tasks

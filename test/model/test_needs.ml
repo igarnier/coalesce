@@ -98,7 +98,7 @@ let show_need : N.need -> string = function
   | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
   | Export -> "export" | Push _ -> "push" | Pull_request -> "pr" | Record u -> "record " ^ Hosted.update_name u
   | Say (Pushed _) -> "say pushed" | Say (Push_waiting _) -> "say waiting" | Say (Forge_outcome _) -> "say outcome"
-  | Say (Lost _) -> "say lost" | Say (Work_lost _) -> "say work lost" | Say (Unsettled_member _) -> "say unsettled" | Say Held_across -> "say held" | Say (Markless _) -> "say markless"
+  | Say (Lost _) -> "say lost" | Say (Work_lost _) -> "say work lost" | Say (Unsettled_member _) -> "say unsettled" | Say Held_across -> "say held" | Say Behind_held -> "say behind" | Say (Markless _) -> "say markless"
 
 let check name expected needs = Alcotest.(check (list string)) name expected (List.map show_need needs)
 let live = N.Seen (N.Sandbox_obs.Live { problems = [] })

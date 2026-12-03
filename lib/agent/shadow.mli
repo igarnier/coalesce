@@ -138,7 +138,7 @@ type rows = {
   notice_after : float;
   push : Coalesce_api.V1.Task_view.t -> Hosted.head -> unit;
   pull_request : Coalesce_api.V1.Task_view.t -> Hosted.head -> unit;
-  say : Coalesce_api.V1.Task_view.t -> Coalesce_api.Host_needs.saying -> bool;
+  say : Coalesce_api.V1.Task_view.t -> pr:Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen -> Coalesce_api.Host_needs.saying -> bool;
 }
 
 (** Nothing acted on: the forge answering, none configured, no push, no

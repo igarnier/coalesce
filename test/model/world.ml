@@ -512,7 +512,9 @@ module World (U : Under_test) = struct
     (* As the host's Shadow.observed (B2b-2c): the forge read only for a
        task whose rows read it, waiting or at the forge (a force). *)
     let task = view w id in
-    let reads = match task.task.hosted.work with Waiting _ | At_forge _ -> true | Unknown | Nothing_to_push _ | Refused _ -> false in
+    let pr : N.Pr_obs.t N.seen = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open) in
+    (* B4a: an ended watch (merged, or F-4 said) reads no forge. *)
+    let reads = match task.task.hosted.work with Waiting _ -> true | At_forge _ -> not (N.watch_ended task ~pr) | Unknown | Nothing_to_push _ | Refused _ -> false in
     if reads then w.forces <- w.forces + 1;
     let fetched_or v = if not reads then N.Not_asked else if fetched then N.Seen v else N.Not_known "fetch failed" in
     {
@@ -520,7 +522,7 @@ module World (U : Under_test) = struct
       slot;
       forge_branch = fetched_or (forge_head w id);
       pending_ref = fetched_or (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
-      pr = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open);
+      pr;
       forge = `Answering;
       has_forge = false;
       now = now w;
@@ -585,6 +587,12 @@ module World (U : Under_test) = struct
   let held_said_in w id r = held_in w id r && Hosted.Told.mem Held_across (view w id).task.hosted.told
 
   (* Held in no volume it has a branch in. *)
+  (* Behind no hold (B4a): in no slot's observation, read now, waiting
+     behind a held member. *)
+  let behind_nowhere w p id =
+    let roots = Id.Map.fold (fun r _ acc -> Id.Set.add r acc) w.volumes Id.Set.empty in
+    not (Id.Set.exists (fun r -> Id.Set.mem id (N.behind_held (slot_obs ~me:p ~markless:N.no_markless w r ~status:(status ~me:p w r)))) roots)
+
   let held_nowhere w id =
     (* As the comparisons judge it: held in no slot's observation (a root
        with a volume or a mark), exactly the held set that says it. *)
@@ -601,7 +609,16 @@ module World (U : Under_test) = struct
      at its end, so that what the pass itself changes (a record, a
      collection) is not read as a force without reader. *)
   let forge_reader w =
-    Id.Map.exists (fun _ (t : Task.t) -> match t.hosted.work with Waiting _ | At_forge _ -> true | _ -> false) (State.tasks w.state)
+    Id.Map.exists
+      (fun id (t : Task.t) ->
+        match t.hosted.work with
+        | Waiting _ -> true
+        (* B4a: a task at the forge whose watch ended reads nothing. *)
+        | At_forge _ ->
+            let pr : N.Pr_obs.t N.seen = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open) in
+            not (N.watch_ended (view w id) ~pr)
+        | _ -> false)
+      (State.tasks w.state)
     || Id.Map.exists
          (fun r (vol : volume) -> (not (Id.Map.is_empty (members w r))) || not (Id.Map.is_empty vol.branches))
          w.volumes
@@ -909,6 +926,11 @@ module World (U : Under_test) = struct
           if Hosted.Told.mem Held_across (view w id).task.hosted.told && Handle.equal (State.get w.state id).owner me && held_nowhere w id then begin
             step ();
             ignore (write w p id [ Hosted.Remove_told Held_across ])
+          end;
+          (* And Behind_held once it waits behind no hold (B4a). *)
+          if Hosted.Told.mem Behind_held (view w id).task.hosted.told && Handle.equal (State.get w.state id).owner me && behind_nowhere w p id then begin
+            step ();
+            ignore (write w p id [ Hosted.Remove_told Behind_held ])
           end)
         w.tasks;
       if w.forces > forces0 && not (reader0 || forge_reader w) then
@@ -1419,7 +1441,10 @@ module World (U : Under_test) = struct
             | Nothing_to_push _ -> List.for_all (fun c -> List.mem c w.base || List.mem c forge) ghost
             | At_forge { head; _ } -> (
                 (forge_head w id = Some head && List.for_all (fun c -> List.mem c forge || List.mem c w.base) ghost)
-                || (* the forge moved, deleted or merged by a person: said once *)
+                (* Merged at its head: the work in the base, the watch ended,
+                   nothing to say (B4a; Ilias's answer 1 to d6aeafe2). *)
+                || Id.Map.find_opt id w.merged = Some head
+                || (* the forge moved or deleted by a person: said once *)
                 match forge_head w id with
                 | Some h when h <> head -> Hosted.Told.mem (Forge_outcome h) v.task.hosted.told
                 | None -> Hosted.Told.mem (Forge_outcome head) v.task.hosted.told

@@ -647,7 +647,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
             notice_after = Exporter.notice_after exporter;
             push = Exporter.push_pending exporter;
             pull_request = (fun v head -> Exporter.open_pr exporter v ~head ~on_change:(Pr_watch.record pr_watch v.task.id));
-            say = Exporter.say exporter;
+            say = (fun v ~pr s -> Exporter.say exporter v ~pr s);
           };
       let following = Forge_follow.create ws in
       let follow_reviews () = Forge_follow.follow_reviews following in

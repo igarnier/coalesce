@@ -333,10 +333,10 @@ let record ctx c (v : Task_view.t) ~root ~sha ~n ~round ~left_out =
             unset_fields = (if Task.String_map.mem Task.Host.export_pending v.task.fields then [ Task.Host.export_pending ] else []);
           }));
   typed ctx v (Final o);
-  note
-    (Printf.sprintf
-       "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD%s"
-       ref_ n (if n = 1 then "" else "s") (Code.branch c) short (Code.url c) (Code.url c) ref_ (Code.branch c) left_out);
+  ignore n;
+  (* "The work is pushed" is F-1's, said once per head by the task rows
+     (80f2dfbq, B4a): what was left out, known only here, said here. *)
+  if left_out <> "" then note (Printf.sprintf "Pushed branch %s at %s.%s" ref_ short left_out);
   ctx.ws.log (Printf.sprintf "%s: pushed %s (%s) for workstream %s" id ref_ short (Id.to_string root));
   (* Its pull request is the task rows' (F-2, 80f2dfbq B3b), at the next
      pass. A forge configured whose client can't be made: none can be
@@ -754,7 +754,7 @@ let notice_after t = let _, _, n = t.ctx.retry in n
      restart may say it once more, coalesce-e8's point 4 on 7d680576).
    - R-2, the work lost (L1): in neither the mirror nor the forge, its
      volume gone. *)
-let say t (v : Task_view.t) (s : Host_needs.saying) =
+let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Host_needs.saying) =
   let ctx = t.ctx in
   let post body = errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body) <> None in
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
@@ -780,6 +780,51 @@ let say t (v : Task_view.t) (s : Host_needs.saying) =
                      (Timestamp.to_string since) (Code.url c) (Id.to_string v.task.id))))
       | _ -> ());
       posted
+  (* F-1: once per head (B4a), at the pass after its push. *)
+  | Pushed h, At_forge _ -> (
+      match ctx.ws.code () with
+      | Some c ->
+          let hs = Hosted.head_to_string h in
+          let n = Code.ahead c ~head:hs in
+          post
+            (Printf.sprintf
+               "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD"
+               ref_ n (if n = 1 then "" else "s") (Code.branch c) (short h) (Code.url c) (Code.url c) ref_ (Code.branch c))
+      | None -> false)
+  (* F-3, F-4: the forge's branch moved by another, or gone; worded from
+     the observed pull request. *)
+  | Forge_outcome h, At_forge a ->
+      if h <> a.head then
+        post
+          (Printf.sprintf
+             "**Branch moved** at the forge by someone else: %s is now at %s, not at %s, the head this host pushed. The work pushed is not what is there; nothing is merged from it until that is sorted out."
+             ref_ (short h) (short a.head))
+      else (
+        match pr with
+        | Seen (Merged _) -> post (Printf.sprintf "**Merged** at the forge: %s's work at %s is in the base; its branch was deleted." ref_ (short h))
+        | _ ->
+            post
+              (Printf.sprintf
+                 "**Branch deleted** at the forge: %s, pushed at %s, is gone and was not merged. If that was not meant, ask for the work to be exported again."
+                 ref_ (short h)))
+  (* SH-3, on the root: a dirty slot's volume gone outside the host. *)
+  | Lost _, _ ->
+      post
+        "**Sandbox volume lost:** this workstream's volume was removed outside the agent host, with work not compared since its last turn. What was in it and not pushed is lost."
+  | Unsettled_member _, _ ->
+      post
+        "**Work not settled here:** this task's branch, in a sandbox another principal's host runs, is not at what its value records. Its owner's host settles it at its next comparison."
+  | Held_across, _ ->
+      post
+        "**Held:** this task's work is in more than one sandbox (or in one other than its pin). Its sandboxes are kept running until a person ends the hold: delete its branch in one of them, move its pin, or reset one of them."
+  | Behind_held, _ ->
+      post
+        "**Waiting behind a hold:** this task's work is in a sandbox kept running for another task's hold. It is settled once that hold ends."
+  | Markless { slot; _ }, _ ->
+      post
+        (Printf.sprintf
+           "**Start held:** a volume from before the agent host's records (%s's) may hold this task's work; it is judged once that volume is read or removed."
+           (Id.to_string slot))
   | Work_lost h, _ ->
       post
         (Printf.sprintf

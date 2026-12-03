@@ -65,11 +65,15 @@ val forge : t -> [ `Answering | `Waited_for ]
     default). *)
 val notice_after : t -> float
 
-(** The export's own sayings, W-2 (a push waiting past the notice's delay,
-    and once an outage the sponsor's message: in memory, a restart may
-    repeat it once) and R-2 (the work lost), posted for the task rows
-    before their told mark: [true] once posted; any other saying [false]. *)
-val say : t -> Task_view.t -> Coalesce_api.Host_needs.saying -> bool
+(** Every saying the typed rules decide, posted for the pass before its
+    told mark: [true] once posted (80f2dfbq, B4a). W-2 (a push waiting past
+    the notice's delay, and once an outage the sponsor's message: in
+    memory, a restart may repeat it once), R-2 (the work lost), F-1 (the
+    work pushed), F-3 and F-4 (the forge's branch moved or gone, worded
+    from [pr], the observed pull request), SH-3 (a volume lost), and the
+    comparison's: another's work unsettled, held, waiting behind a hold, a
+    markless guard. *)
+val say : t -> Task_view.t -> pr:Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen -> Coalesce_api.Host_needs.saying -> bool
 
 (** F-2 (80f2dfbq, B3b; the task rows decide it): the task's pull request
     found or opened at [head], the one its typed value names; the change

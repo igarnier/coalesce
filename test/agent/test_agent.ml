@@ -4588,8 +4588,9 @@ let host_code ~forge ?(reviewers = true) () =
         (fun (l : Task.link) -> l.rel = Task.Commit && String.starts_with ~prefix:(branch ^ "@") l.target)
         (task admin a).task.links);
   eventually "said so" (fun () -> entries_with admin a ~sub:"The work is pushed" <> []);
+  (* Left out: said at the push, apart from F-1's note (B4a). *)
   Alcotest.(check bool) "the file left out, named" true
-    (List.exists (fun (e : Entry.t) -> contains e.body "The work is pushed" && contains e.body "- `NOTES`") (ok (C.entries admin "demo" (Entry.Task a))));
+    (List.exists (fun (e : Entry.t) -> contains e.body "Pushed branch" && contains e.body "- `NOTES`") (ok (C.entries admin "demo" (Entry.Task a))));
   if not with_forge then begin
     (* Without a forge, the round pushed is recorded all the same (it was
        above: [pushed]), so the sandbox is set aside while in review; and
@@ -7602,7 +7603,71 @@ let test_task_rows () =
   pass ();
   let after = view g in
   Alcotest.(check bool) "the six's shape: nothing made, exported or written" true
-    (puts () = 0 && exports g = 0 && after.task.fields = before.task.fields && after.task.hosted = before.task.hosted && after.task.hosted.work = Unknown)
+    (puts () = 0 && exports g = 0 && after.task.fields = before.task.fields && after.task.hosted = before.task.hosted && after.task.hosted.work = Unknown);
+  (* B4a: the sayings acted on, posted then marked. *)
+  let said t sub = List.length (entries_with admin t ~sub) in
+  (* 8. F-1: a's pushed work said once (case 1's), over every pass since. *)
+  Alcotest.(check int) "F-1: pushed, said once" 1 (said a "The work is pushed");
+  (* 9. F-4: a's branch deleted at the forge: said once, worded as a
+     deletion (no forge here, so no merge observed); its watch then ended. *)
+  sh (Printf.sprintf "git -C %s push -q origin --delete coalesce/%s" (q dir_a) (Id.to_string a));
+  pass ();
+  pass ();
+  Alcotest.(check int) "F-4: deleted, said once" 1 (said a "**Branch deleted**");
+  Alcotest.(check bool) "  its watch ended" true (Coalesce_api.Host_needs.watch_ended (view a) ~pr:Coalesce_api.Host_needs.Not_asked);
+  (* 10. Held across two volumes (coalesce-e8's test for the follow-up to
+     e7fddec): m's work in its own sandbox and in r2's; held in both,
+     said held_across once over two passes; r2's own work, waiting behind
+     that hold, said behind_held (Ilias's answer 2). *)
+  let m = done_ "held m" in
+  let _dir_m = sandbox m in
+  let r2 = done_ "r2" in
+  let dir_r2 = sandbox r2 in
+  sh (Printf.sprintf "cd %s && git checkout -q -b coalesce/%s origin/main && echo m > m && git add m && git -c user.name=bob -c user.email=bob@coalesce commit -q -m m && git checkout -q coalesce/%s"
+        (q dir_r2) (Id.to_string m) (Id.to_string r2));
+  for _ = 1 to 4 do pass () done;
+  Alcotest.(check int) "held across: said once" 1 (said m "**Held:**");
+  Alcotest.(check bool) "  marked" true (Hosted.Told.mem Held_across (view m).task.hosted.told);
+  Alcotest.(check int) "behind the hold: said once" 1 (said r2 "**Waiting behind a hold:**");
+  (* The hold ended (m's branch deleted in r2's volume, a turn there):
+     both taken back. *)
+  turn r2;
+  sh (Printf.sprintf "git -C %s branch -q -D coalesce/%s" (q dir_r2) (Id.to_string m));
+  for _ = 1 to 3 do pass () done;
+  Alcotest.(check bool) "held nowhere: held_across taken back" false (Hosted.Told.mem Held_across (view m).task.hosted.told);
+  Alcotest.(check bool) "  behind_held taken back" false (Hosted.Told.mem Behind_held (view r2).task.hosted.told);
+  (* 11. Another owner's member unsettled in its rule slot (carol's task
+     pinned to r2, its work in r2's volume): said once over two passes;
+     settled, taken back; a new commit (a new tip): said again. *)
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let server, _ = !last_server in
+  Eio.Switch.run @@ fun csw ->
+  let carol_c = C.make ~sw:csw ~net:(Eio.Stdenv.net env) ~server ~token:(snd (ok (C.create_token admin carol ~name:"t" ()))) () in
+  let cx = create admin "carol's" ~owner:carol in
+  ignore (ok (C.claim carol_c "demo" cx ~steal:false));
+  ignore (ok (C.complete carol_c "demo" cx ~force:false ()));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cx [ Set_pin (Some r2) ]));
+  turn r2;
+  sh (Printf.sprintf "cd %s && git checkout -q -b coalesce/%s origin/main && echo c > c && git add c && git -c user.name=carol -c user.email=carol@coalesce commit -q -m c && git checkout -q coalesce/%s"
+        (q dir_r2) (Id.to_string cx) (Id.to_string r2));
+  pass ();
+  pass ();
+  Alcotest.(check int) "another's, unsettled: said once" 1 (said cx "**Work not settled here:**");
+  (* Settled by its owner's host (at the forge at that tip, K-1 Same). *)
+  let tip_cx = tip dir_r2 cx in
+  ignore
+    (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cx [ Set_work { expected = (view cx).task.hosted.work; next = At_forge { head = Result.get_ok (Hosted.head_of_string tip_cx); round = None } } ]));
+  turn r2;
+  pass ();
+  Alcotest.(check bool) "  settled: taken back" false
+    (List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements (view cx).task.hosted.told));
+  turn r2;
+  sh (Printf.sprintf "cd %s && git checkout -q coalesce/%s && echo c2 >> c && git -c user.name=carol -c user.email=carol@coalesce commit -q -am c2 && git checkout -q coalesce/%s"
+        (q dir_r2) (Id.to_string cx) (Id.to_string r2));
+  pass ();
+  Alcotest.(check int) "  a new tip: said again" 2 (said cx "**Work not settled here:**")
 
 (* B2b-2c (80f2dfbq; coalesce-e8's conditions, (a) as restated for F's
    watches): the forge read only by the rules that read it, one fetch a
@@ -7785,6 +7850,10 @@ let test_exporter () =
       ignore (Eio.Promise.await_exn second));
   Alcotest.(check int) "exported once" 1 !exports;
   Alcotest.(check bool) "recorded" true (Task.String_map.mem "host.export" (task admin a).task.fields);
+  (* "The work is pushed" is F-1's (B4a): said by the task rows, once per
+     head, at the pass after the push (rows_pass here, twice). *)
+  rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex;
+  rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex;
   Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
   Alcotest.(check bool) "on the repository" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/coalesce/%s >/dev/null 2>&1" (q origin) (Id.to_string a)) = 0);
@@ -8190,7 +8259,22 @@ let test_f2_prs () =
   let calls_before = List.length github.calls in
   Coalesce_agent.Forge_follow.follow_reviews (Coalesce_agent.Forge_follow.create ws);
   Alcotest.(check bool) "  not followed: no call for its branch" true
-    (not (List.exists (fun c -> contains c (Id.to_string old_)) (List.filteri (fun i _ -> i < List.length github.calls - calls_before) github.calls)))
+    (not (List.exists (fun c -> contains c (Id.to_string old_)) (List.filteri (fun i _ -> i < List.length github.calls - calls_before) github.calls)));
+  (* 10. Ilias's answer 1 to d6aeafe2 (B4a): merged at its head, the
+     watch ends; its branch deleted after the merge, nothing said. *)
+  let mg, bmg = exported "Merged then deleted" in
+  let pass10 = run () in
+  pass10 ();
+  let pull = List.find (fun (p : Fake_github.pull) -> p.branch = bmg) github.pulls in
+  pull.head <- head_of bmg;
+  pull.state <- "closed";
+  pull.merged <- true;
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) bmg);
+  Eio.Time.sleep (clock ()) 0.4;
+  pass10 ();
+  pass10 ();
+  Alcotest.(check int) "merged, then its branch deleted: nothing said" 0
+    (List.length (entries_with admin mg ~sub:"**Branch deleted**") + List.length (entries_with admin mg ~sub:"**Merged**"))
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not

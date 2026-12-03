@@ -173,6 +173,7 @@ type saying =
   | Lost of head option
   | Unsettled_member of head option
   | Held_across
+  | Behind_held
   | Markless of { slot : Id.t; seen : bool }
   | Work_lost of head
 
@@ -183,6 +184,7 @@ let told_key : saying -> Hosted.Told.key = function
   | Lost h -> Lost h
   | Unsettled_member h -> Unsettled_member h
   | Held_across -> Held_across
+  | Behind_held -> Behind_held
   | Markless _ -> Start_held markless_kind
   | Work_lost h -> Work_lost h
 
@@ -209,6 +211,18 @@ let push_notice_after = 20. *. 60.
    A verdict never reads them (R1 of the review of ae05112). *)
 let untold (v : V1.Task_view.t) s = not (Hosted.Told.mem (told_key s) v.task.hosted.told)
 let say v s = if untold v s then [ Say s ] else []
+
+(* The forge watch over a task at the forge (F-3, F-4) ends once its
+   outcome is final (80f2dfbq, B4a; Ilias's answer 1 to d6aeafe2): merged
+   at the head pushed, as observed (the work is in the base: a later move
+   or deletion of its branch tells nobody anything), or F-4 said (its
+   branch gone). Then its forge is not read for its rows. *)
+let watch_ended (v : V1.Task_view.t) ~(pr : Pr_obs.t seen) =
+  match v.task.hosted.work with
+  | At_forge a -> (
+      (match pr with Seen (Merged { head = Some h; _ }) -> h = a.head | _ -> false)
+      || Hosted.Told.mem (Forge_outcome a.head) v.task.hosted.told)
+  | _ -> false
 
 let dirty (s : slot_observed) =
   match s.root.task.hosted.slot with
@@ -282,6 +296,9 @@ let task_rows (o : observed) =
           | Not_known _ | Not_asked -> []
         in
         act @ notice
+    | At_forge a when watch_ended o.task ~pr:o.pr ->
+        (* The watch ended (merged, or gone and said): F-1 alone. *)
+        say o.task (Pushed a.head)
     | At_forge a -> (
         let pushed = say o.task (Pushed a.head) (* F-1: adds up *) in
         match o.forge_branch with
@@ -613,13 +630,26 @@ end
 (* What a comparison leaves to say: its unsettled members not told yet;
    a markless guard only for a markless volume seen (a failed listing is
    no news for a person). *)
+(* The members waiting behind a hold (B4a; Ilias's answer 2 to d6aeafe2):
+   in a slot where a held member has commits ahead (its sandbox kept
+   running for the hold, 1.4), every other member with commits ahead, its
+   work waiting on that person too. *)
+let behind_held (s : slot_observed) =
+  match s.status with
+  | Seen st ->
+      let ahead id = (tip_of st id).ahead > 0 in
+      if Id.Set.exists ahead s.held then
+        Id.Map.fold (fun id _ acc -> if (not (Id.Set.mem id s.held)) && ahead id then Id.Set.add id acc else acc) s.members Id.Set.empty
+      else Id.Set.empty
+  | Not_known _ | Not_asked -> Id.Set.empty
+
 let to_say (s : slot_observed) (c : comparison) =
   List.filter
     (fun (id, sy) ->
       match sy with
       | Markless { seen = false; _ } -> false
       | _ -> ( match Id.Map.find_opt id s.members with Some v -> untold v sy | None -> true))
-    c.unsettled
+    (c.unsettled @ List.map (fun id -> (id, Behind_held)) (Id.Set.elements (behind_held s)))
 
 (* What nothing this host does will change: another owner's member
    unsettled there (said [Unsettled_member]). Neither a held occupant
