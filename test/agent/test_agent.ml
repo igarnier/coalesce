@@ -2007,6 +2007,100 @@ let test_busy_order () =
   | exception Coalesce_agent.Control_plane.No_busy_route _ -> ());
   fake.busy_route <- true
 
+let test_collect_budget () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let module Code = Coalesce_agent.Code in
+  let module Sh = Coalesce_agent.Shadow in
+  let code = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  let lines = ref [] in
+  let log l = lines := l :: !lines in
+  let shadow = Sh.create ~file:None ~state_read:true ~log in
+  let stop = ref 0 and fetch_fails = ref false in
+  let fetch () = if !fetch_fails then Error "the forge is away" else Code.fetch code in
+  let gate = { S.collect = (fun ~root ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~destroy);
+      (* The collector alone here: no hold, no sweep (7a's are tested apart). *)
+      keep = (fun ~root:_ ~turn:_ -> false);
+      sweep = (fun () -> None) } in
+  let collecting = S.collecting () in
+  let pass () = S.run ~gate ~collect:`On ~collect_hold:0.2 ~collecting ~log ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let shadow_pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let host = C.As_host.of_client bob_c in
+  let key x = "demo/" ^ Id.to_string x in
+  let id_of x = "abscind-" ^ String.map (function '/' -> '-' | c -> c) (key x) in
+  let destroyed x = List.mem ("DELETE " ^ id_of x) fake.calls in
+  let kept x = List.mem_assoc (key x) fake.kept in
+  let mark x = (ok (C.task bob_c "demo" x)).task.hosted.slot in
+  let clean_at n x = match mark x with Some s -> s.turn = n && s.compared = Some n && not (Hosted.collecting s) | None -> false in
+  let collecting_mark x = match mark x with Some s -> Hosted.collecting s | None -> false in
+  (* A done task, its work at the forge (today's field and the typed
+     value), its sandbox gone and its volume kept, its mark clean at 1
+     (its sandbox's first mark, B1a). *)
+  let exported title =
+    let a = create admin ~owner:bob title in
+    pass ();
+    let branch = "coalesce/" ^ Id.to_string a in
+    sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m %s && git -C %s push -q origin %s" git_c branch git_c (q title) (q work) branch);
+    let head = out (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
+    ignore (ok (C.claim bob_c "demo" a ~steal:false));
+    ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+    ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = [ (Task.Host.export, head) ] }));
+    let h = Result.get_ok (Hosted.head_of_string head) in
+    ignore
+      (ok
+         (C.As_host.update_hosted host "demo" a
+            [ Set_work { expected = Unknown; next = At_forge { head = h; round = None } }; Occupants { turn = 1; occupants = Id.Set.singleton a }; Compared { turn = 1 } ]));
+    pass ();
+    Alcotest.(check bool) (title ^ ": its volume kept") true (kept a && not (List.mem_assoc (key a) fake.sandboxes));
+    a
+  in
+  (* Ripe: the hold started at one pass, served by the next. *)
+  let ripen () = pass (); Eio.Time.sleep (clock ()) 0.3 in
+  (* coalesce-e8's finding on cd5b804: the budget of three a pass counts
+     the collections that go ahead, not the attempts. One collectable
+     volume, then four the typed rules keep for good (cancelled
+     workstreams, SH-4), made after it so listed before it; all ripe. The
+     collectable one is collected at the first ripe pass. *)
+  let held =
+    List.init 4 (fun i ->
+        let x = create admin ~owner:bob (Printf.sprintf "cancelled %d" i) in
+        pass ();
+        ignore (ok (C.cancel admin "demo" x ~reason:"not this way"));
+        pass ();
+        x)
+  in
+  let a = exported "collectable" in
+  (* The four listed before it (the fake lists in this order). *)
+  let first, rest = List.partition (fun (k, _) -> List.exists (fun x -> key x = k) held) fake.kept in
+  fake.kept <- first @ rest;
+  Alcotest.(check bool) "the four kept, listed before it" true
+    (List.for_all kept held && kept a
+    && match List.map fst fake.kept with ks -> (match List.find_index (( = ) (key a)) ks with Some i -> List.for_all (fun x -> match List.find_index (( = ) (key x)) ks with Some j -> j < i | None -> false) held | None -> false));
+  ripen ();
+  pass ();
+  Alcotest.(check bool) "collected at the first ripe pass" true (destroyed a);
+  Alcotest.(check bool) "  the four kept" true (List.for_all (fun x -> kept x && not (destroyed x)) held);
+  ignore (collecting_mark, clean_at, shadow_pass, stop, fetch_fails)
+
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
 let test_sandboxes_lease () =
@@ -9497,6 +9591,7 @@ let () =
           Alcotest.test_case "agent attach marks first (7b2b)" `Quick test_attach_marks_first;
           Alcotest.test_case "where the code is read (B1a)" `Quick test_shadow_source;
           Alcotest.test_case "busy before the status (B1b)" `Quick test_busy_order;
+          Alcotest.test_case "the collection's budget counts what went ahead" `Quick test_collect_budget;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);

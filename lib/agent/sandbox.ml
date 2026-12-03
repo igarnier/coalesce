@@ -882,13 +882,23 @@ let collect ~mode t idx ~acted =
                     | _ -> true)
                   ripe
             in
-            List.iteri
-              (fun i ((id, o, reason) as c) ->
-                if i >= max_destroyed then ()
-                else if mode = `Report then
+            (* At most [max_destroyed] collections a pass that go ahead:
+               a destroy (today's rule), or the typed protocol's attempt
+               that destroyed or got under way. One it keeps uses none, so
+               that volumes the typed rules hold for good (a cancelled or
+               open workstream's, SH-4), listed first, never starve a
+               collectable one (coalesce-e8's finding on cd5b804). *)
+            let went = ref 0 in
+            List.iter
+              (fun ((id, o, reason) as c) ->
+                if !went >= max_destroyed then ()
+                else if mode = `Report then begin
+                  incr went;
                   t.log (Printf.sprintf "would destroy %s's volumes (collection reports only): %s" id (reason_to_string reason))
+                end
                 else
                   let bare () =
+                    incr went;
                     match destroy t.control ~log:t.log reason o with
                     | Ok () -> Hashtbl.remove t.collecting (key c)
                     | Error e -> t.log (Printf.sprintf "%s: %s" id e)
@@ -901,10 +911,14 @@ let collect ~mode t idx ~acted =
                   | Some _, Settled _, None -> t.log (Printf.sprintf "%s: of no task: kept" id)
                   | Some g, Settled _, Some root -> (
                       match g.collect ~root ~destroy:(fun () -> destroy t.control ~log:t.log reason o) with
-                      | `Destroyed -> Hashtbl.remove t.collecting (key c)
+                      | `Destroyed ->
+                          incr went;
+                          Hashtbl.remove t.collecting (key c)
                       (* Said by the gate, once per volume and reason. *)
                       | `Kept _ -> ()
-                      | `Unfinished why -> t.log (Printf.sprintf "%s: the collection unfinished: %s" id why))
+                      | `Unfinished why ->
+                          incr went;
+                          t.log (Printf.sprintf "%s: the collection unfinished: %s" id why))
                   (* No mark to write: a deleted root's went with it (a
                      person's delete, S1's exception, F5); a visit's volume
                      is never a slot (A6). *)
