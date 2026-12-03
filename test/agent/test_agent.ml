@@ -4882,7 +4882,8 @@ let test_shadow_pass () =
   run t2' ~busy:false;
   Alcotest.(check bool) "then compared" true (mark_u () <> u0);
   (* The mirror's fetch failed: a done member's forge branch not known,
-     nothing judged, no Compared (its occupants still recorded). *)
+     judged all the same (coalesce-e8 on B2b-1): Unknown with a commit, an
+     export decided, so no Compared (its occupants still recorded). *)
   let dn = create admin ~owner:bob "dn" in
   pass ();
   turned dn;

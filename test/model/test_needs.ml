@@ -280,8 +280,21 @@ let test_comparison () =
   let c = run ~members:[ member "m" ] (status []) in
   Alcotest.(check bool) "absent from the status: no branch, nothing to push" true
     (c.updates = [ (id "m", Hosted.Set_work { expected = Unknown; next = Nothing_to_push { tip = None } }) ]);
-  Alcotest.(check string) "its forge branch not known: dirty" "dirty"
-    (mark (run ~members:[ member "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; pending = N.Not_asked }) ] (status [ ("m", tip ~head:(hd 'a') 2) ])));
+  (* Its forge branch not known (the repository away; coalesce-e8 on
+     B2b-1): judged all the same, with no forge branch. Unknown, commits
+     ahead: exported (K-4's adoption does not apply), dirty. *)
+  let unknown_forge = [ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; pending = N.Not_known "fetch failed" }) ] in
+  let c = run ~members:[ member "m" ] ~forges:unknown_forge (status [ ("m", tip ~head:(hd 'a') 2) ]) in
+  Alcotest.(check (triple string int int)) "its forge branch not known: exported, no adoption, dirty" ("dirty", 1, 0)
+    (mark c, List.length c.exports, List.length c.updates);
+  (* At the forge at the tip read: settled (K-1), clean, whatever the forge. *)
+  let c = run ~members:[ member ~work:at "m" ] ~forges:unknown_forge (status [ ("m", tip ~head:(hd 'a') 2) ]) in
+  Alcotest.(check (pair string int)) "  at the forge at its tip: compared, nothing to do" ("compared 3", 0) (mark c, List.length c.exports + List.length c.updates);
+  (* Waiting at a head with no branch here, the forge not known: L1 shut
+     (Same), never lost on a forge not seen. *)
+  let waiting = Hosted.Waiting { head = hd 'a'; round = None; since = Timestamp.of_string_exn "2026-11-27T12:00:00Z" } in
+  let c = run ~members:[ member ~work:waiting "m" ] ~forges:unknown_forge (status []) in
+  Alcotest.(check (pair string int)) "  waiting, no branch here: not lost (L1 wants both seen)" ("compared 3", 0) (mark c, List.length c.exports + List.length c.updates);
   let c = run ~members:[ member "m" ] (status [ ("m", tip ~head:(hd 'a') 2) ]) in
   Alcotest.(check (pair string int)) "own, adopted (K-4): written, clean at the turn read" ("compared 3", 1) (mark c, List.length c.updates);
   let c = run ~members:[ member ~work:at "m" ] (status [ ("m", tip ~head:(hd 'b') 2) ]) in
@@ -352,8 +365,13 @@ let test_releasable () =
     (rel ~members:[ member ~owner:other ~work:at "m" ] (status [ ("m", tip ~head:(hd 'b') 2) ]));
   Alcotest.(check bool) "another's unsettled, and an export of its own: held" false
     (rel ~members:[ member ~owner:other ~work:at "m"; member ~work:at "n" ] (status [ ("m", tip ~head:(hd 'b') 2); ("n", tip ~head:(hd 'c') 2) ]));
-  Alcotest.(check bool) "a forge branch not known: held" false
+  (* A forge branch not known: judged as any other (coalesce-e8 on B2b-1).
+     Settled at its tip: released; Unknown with commits: its export due,
+     held. *)
+  Alcotest.(check bool) "a forge branch not known, settled: released" true
     (rel ~members:[ member ~work:at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; pending = N.Not_asked }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
+  Alcotest.(check bool) "  Unknown with commits: its export due, held" false
+    (rel ~members:[ member "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; pending = N.Not_asked }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
   (* W1 (seed 39): the markless guard on its own member is not what waits
      on others: held. *)
   let members l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in

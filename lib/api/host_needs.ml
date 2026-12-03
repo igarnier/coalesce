@@ -506,11 +506,19 @@ let comparison ~me (s : slot_observed) =
             | Some (c, clean) when has_export_work m -> (
                 let tip = tip_of st id in
                 match Id.Map.find_opt id s.forges with
-                (* Its forge branch not seen (a failed fetch): judge nothing
-                   (an unknown member at the forge would be exported
-                   again). *)
-                | None | Some { branch = Not_known _ | Not_asked; _ } -> None
-                | Some ({ branch = Seen forge_branch; _ } as f) -> (
+                | None | Some { branch = Not_asked; _ } -> None
+                (* Its forge branch not known (a failed fetch, the
+                   repository away): judged all the same, with no forge
+                   branch (80f2dfbq, coalesce-e8 on B2b-1: an outage keeps
+                   no sandbox running, coalesce-52). Only K-4's adoption
+                   reads the forge branch, and it does not apply; an
+                   Unknown member with commits ahead is exported, which
+                   only ever ends in a fast-forward push: a head the forge
+                   has is a push of nothing recorded at the forge, a forge
+                   moved elsewhere refuses it. L1 stays shut ([lost_from]
+                   wants both seen). *)
+                | Some f -> (
+                    let forge_branch = match f.branch with Seen b -> b | Not_known _ | Not_asked -> None in
                     let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
                     let w = m.task.hosted.work in
                     let mine = Handle.equal m.task.owner me in
