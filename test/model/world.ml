@@ -1269,8 +1269,27 @@ module World (U : Under_test) = struct
         end)
       w.ever_volume
 
+  (* A task held in volume [r] and said there (1.4's fail-safe: pinned
+     elsewhere, or recorded on two marks without a pin; [Unsettled_member]
+     at that volume's tip): its commits there wait on a person. *)
+  let held_said_in w id r =
+    let v = view w id in
+    let tip = match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some (c :: _) -> Some (head_of c) | _ -> None) | None -> None in
+    let said = Hosted.Told.mem (Unsettled_member tip) v.task.hosted.told in
+    let recorded = Id.Map.fold (fun _ (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> n + 1 | _ -> n) (State.tasks w.state) 0 in
+    (match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2) && said
+
   (* The end condition per case (R10, P-5); [Error] names the task. *)
   let p1 w =
+    (* The slots a held member keeps running, its hold said: another
+       member waits on that hold too (a running sandbox is not handed off),
+       the held class, not the gap (B2a; coalesce-e8 on cf6d7601). A slot
+       kept by a held member never said stays in the gap, unsaid. *)
+    let held_slots =
+      Array.fold_left
+        (fun acc id -> Id.Map.fold (fun r vol acc -> if Id.Map.mem id vol.branches && held_said_in w id r then Id.Set.add r acc else acc) w.volumes acc)
+        Id.Set.empty w.tasks
+    in
     Array.iter
       (fun id ->
         let v = view w id in
@@ -1284,10 +1303,7 @@ module World (U : Under_test) = struct
             let tip = match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some (c :: _) -> Some (head_of c) | _ -> None) | None -> None in
             Hosted.Told.mem (Unsettled_member tip) v.task.hosted.told
           in
-          let held_pin r =
-            let recorded = Id.Map.fold (fun rid (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> ignore rid; n + 1 | _ -> n) (State.tasks w.state) 0 in
-            (match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2) && said r
-          in
+          let held_pin r = held_said_in w id r in
           (* The world's gap (coalesce-61 on 97c4e3b1), narrowed by the
              hand-off: its work in a sandbox another principal's host made
              and still runs (live, suspended or ended), which this task's
@@ -1310,10 +1326,13 @@ module World (U : Under_test) = struct
           let made_not_by_root r = (match Id.Map.find_opt r w.made_by with Some q -> Some q <> root_p r | None -> false) || match Id.Map.find_opt r w.vol_made_by with Some q -> Some q <> root_p r | None -> false in
           let running_another m r = (match Id.Map.find_opt r w.sandbox with Some (Live | Suspended | Ended) -> true | _ -> false) && m r in
           let gap r =
-            (running_another (another w.made_by) r && Id.equal (root_of w id) r || (running_another made_not_by_root r && has_work r)) && not (held_pin r)
+            (running_another (another w.made_by) r && Id.equal (root_of w id) r || (running_another made_not_by_root r && has_work r))
+            && (not (held_pin r)) && not (Id.Set.mem r held_slots)
           in
           if Id.Map.exists (fun r _ -> gap r && not (said r)) w.volumes then w.handoff_unsaid <- Id.Set.add id w.handoff_unsaid;
-          let held_said r = held_pin r || gap r in
+          (* Its commits wait on a person: it is held there, or another
+             member's said hold keeps that slot running (the held class). *)
+          let held_said r = held_pin r || gap r || Id.Set.mem r held_slots in
           if Id.Map.exists (fun r _ -> held_pin r) w.volumes then w.held <- Id.Set.add id w.held;
           if Id.Map.exists (fun r _ -> gap r) w.volumes then w.handoff <- Id.Set.add id w.handoff;
           let ghost = Id.Map.fold (fun r vol acc -> if held_said r then acc else match Id.Map.find_opt id vol.ghost with Some g -> g @ acc | None -> acc) w.volumes [] in

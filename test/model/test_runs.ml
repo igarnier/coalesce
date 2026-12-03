@@ -310,16 +310,15 @@ let test_counts () =
      it came in: at most one a run, so that churn shows. *)
   if extra "remakes" > n then count_fails "the sweep's remakes: %d over %d runs, over one a run" (extra "remakes") n;
   (* What the hand-off leaves: work in a sandbox another principal's host
-     still runs. 8 to 12% of runs before the hand-off (A1b: 11.8 to 12.1%
-     of 20000); 0.2 to 0.3% with it, the residue a sandbox whose maker's
-     host no longer had its slot in scope; with that host releasing its
-     own sandboxes by its records (plan 48e1b4f6), 0 of the suite's runs
-     and 0 to 2 of 20000. Ceiling 0.5%: one of the suite's 300. *)
-  if extra "the hand-off gap" * 1000 > n * 5 then count_fails "runs ending in the world's hand-off gap: %d of %d, over 0.5%%" (extra "the hand-off gap") n;
+     still runs, not held by a said hold. 8 to 12% of runs before the
+     hand-off; 0.2 to 0.3% with it; 0 to 2 of 20000 with SH-1 by records,
+     the two left a held member's slot (seeds 659816251 and 659820068, note
+     cf6d7601), the held class, since B2a not counted here when its hold is
+     said. Ceiling 0: any run in it fails. *)
+  if extra "the hand-off gap" > 0 then count_fails "runs ending in the world's hand-off gap: %d of %d" (extra "the hand-off gap") n;
   (* Where a task waits and nobody was told: 2.7% of the suite's runs and
-     3.6 to 4.0% of 20000 before the hand-off; now every gap run left is
-     unsaid, 0 to 2 of 20000. Ceiling 0.5%. *)
-  if extra "the hand-off gap, unsaid" * 1000 > n * 5 then count_fails "runs ending in the world's gap unsaid: %d of %d, over 0.5%%" (extra "the hand-off gap, unsaid") n
+     3.6 to 4.0% of 20000 before the hand-off; 0 since. Ceiling 0. *)
+  if extra "the hand-off gap, unsaid" > 0 then count_fails "runs ending in the world's gap unsaid: %d of %d" (extra "the hand-off gap, unsaid") n
 
 (* ---------- Wrong variants: each must fail (R9) ---------- *)
 
