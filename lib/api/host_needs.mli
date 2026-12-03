@@ -217,7 +217,6 @@ type saying =
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
   | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox, not held *)
   | Held_across  (** a member held across volumes (P3), said in every slot it is held in, one mark *)
-  | Behind_held  (** a member whose work waits in a slot a held member keeps running (B4a) *)
   | Markless of { slot : Id.t; seen : bool }
       (** a member's judgement held while that slot may be markless
           ({!markless}): said as [Start_held markless], and only when
@@ -342,12 +341,6 @@ val comparison : me:Handle.t -> slot_observed -> comparison
     {!releasable}, {!last_read} and {!sweep_again} are the same whether a
     saying was told or not; a told mark lost only makes it said again. *)
 val to_say : slot_observed -> comparison -> (Id.t * saying) list
-
-(** The members whose work waits behind a hold (B4a): in a slot where a
-    held member has commits ahead (its sandbox kept running for it, 1.4),
-    every other member with commits ahead; said [Behind_held] by
-    {!to_say}, taken back once it waits behind no hold. *)
-val behind_held : slot_observed -> Id.Set.t
 
 (** Whether the slot's volume may be collected (model 2.3): no hold among
     its needs (not dirty, every member settled at the forge, nothing not

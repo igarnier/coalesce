@@ -87,7 +87,6 @@ module Told = struct
     | Pr_outcome of head * kind
     | Rewritten_under of head
     | Held_across
-    | Behind_held
 
   let compare_key = Stdlib.compare
 
@@ -109,7 +108,6 @@ module Told = struct
     | Pr_outcome (h, k) -> "pr_outcome:" ^ h ^ ":" ^ k
     | Rewritten_under h -> "rewritten_under:" ^ h
     | Held_across -> "held_across"
-    | Behind_held -> "behind_held"
 
   let key_of_string s =
     let name, arg =
@@ -138,7 +136,6 @@ module Told = struct
       | "work_lost" -> head (fun h -> Work_lost h)
       | "rewritten_under" -> head (fun h -> Rewritten_under h)
       | "held_across" -> ( match arg with None -> Ok Held_across | Some _ -> Error "held_across: no argument")
-      | "behind_held" -> ( match arg with None -> Ok Behind_held | Some _ -> Error "behind_held: no argument")
       | "pr_outcome" -> (
           let* a = need () in
           match String.index_opt a ':' with
@@ -471,7 +468,7 @@ let prune ~round next told =
     | Push_awaited r | Visit_given_up r -> r >= round
     (* Bounded where they are added ([add_told]: one each), or by their
        kinds. *)
-    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ | Held_across | Behind_held -> true
+    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ | Held_across -> true
   in
   Told.S.filter keep told
 

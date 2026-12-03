@@ -124,11 +124,6 @@ module Told : sig
             elsewhere with commits here (P3, model 1.4's fail-safe), said
             once wherever it is held, taken back once it is held nowhere;
             "held_across" (80f2dfbq, the follow-up to e7fddec) *)
-    | Behind_held
-        (** its work waits in a sandbox a held member keeps running (the
-            held class, 1.4), said once, taken back once it waits behind
-            no hold; "behind_held" (80f2dfbq, B4a; Ilias's answer 2 to
-            d6aeafe2) *)
 
   val compare_key : key -> key -> int
 

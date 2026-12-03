@@ -1086,7 +1086,7 @@ let test_hosted () =
          head. *)
       Pr_outcome (hd '3', kind "merged"); Pr_outcome (hd '3', kind "moved"); Rewritten_under (hd '4');
       (* The follow-up to e7fddec: a held member's own kind. *)
-      Held_across; Behind_held ]
+      Held_across ]
   in
   List.iter
     (fun k ->

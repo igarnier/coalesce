@@ -71,8 +71,8 @@ val notice_after : t -> float
     memory, a restart may repeat it once), R-2 (the work lost), F-1 (the
     work pushed), F-3 and F-4 (the forge's branch moved or gone, worded
     from [pr], the observed pull request), SH-3 (a volume lost), and the
-    comparison's: another's work unsettled, held, waiting behind a hold, a
-    markless guard. *)
+    comparison's: another's work unsettled, held, a markless
+    guard. *)
 val say : t -> Task_view.t -> pr:Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen -> Coalesce_api.Host_needs.saying -> bool
 
 (** F-2 (80f2dfbq, B3b; the task rows decide it): the task's pull request

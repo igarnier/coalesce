@@ -154,9 +154,9 @@ let work_head (v : Task_view.t) = match v.task.hosted.work with At_forge { head;
 
 (* Merged by a person, at the head it was merged at, as observed: what
    SH-4's [settled] and L1 read as merged. *)
-let merged_of ~(pr : pr_source) (v : Task_view.t) =
+let merged_of ?gone ~(pr : pr_source) (v : Task_view.t) =
   match work_head v with
-  | Some head -> ( match pr v ~head with N.Seen (Merged { head = m; _ }) -> m | _ -> None)
+  | Some head -> ( match pr ?gone v ~head with N.Seen (Merged { head = m; _ }) -> m | _ -> None)
   | None -> None
 
 (* A task's observation for its needs (80f2dfbq, B2a; cc15e6d4, item 2):
@@ -178,8 +178,9 @@ let observed ?(notice_after = N.push_notice_after) ?(pr = no_pr) ~(code : source
         else (
           let f = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of ~pr v) v.task.id in
           (* Its branch seen gone: its pull request as read after that
-             (F-4 and L1 must not take a merge for a deletion: 03c21c6,
-             coalesce-e8's point 1); seen there: that ends. *)
+             (F-4 and the rows' L1 must not take a merge for a deletion:
+             03c21c6, coalesce-e8's point 1; the comparison's reads the
+             same way, through [world]'s [forge]); seen there: that ends. *)
           match f.branch with
           | N.Seen None -> (f, pr ~gone:true v ~head)
           | N.Seen (Some _) -> (f, pr ~gone:false v ~head)
@@ -313,7 +314,13 @@ let world ?(pr = no_pr) ~server ~views ~records ~volumes ~me ~code ~fetch () =
   (* The mirror's fetch, once a pass and only if a forge branch is read;
      failed, every member's forge branch is not known (1.6). *)
   let fetched = lazy (fetch ()) in
-  let forge id = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(Option.bind (Id.Map.find_opt id views) (merged_of ~pr)) id in
+  let forge id =
+    let view = Id.Map.find_opt id views in
+    let f = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(Option.bind view (merged_of ~pr)) id in
+    (* Its branch seen gone: merged as read after that, as for the rows
+       (the comparison's L1 and SH-4: coalesce-e8's nit 2 on 76a6188). *)
+    match (f.branch, view) with N.Seen None, Some v -> { f with merged = merged_of ~gone:true ~pr v } | _ -> f
+  in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
   let observe ~markless ~status r =
     match Id.Map.find_opt r views with
@@ -428,9 +435,9 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
   (* The tasks whose rows were acted on this pass: each once, at its first
      slot (an occupant of two volumes is a member of both). *)
   let acted = Hashtbl.create 8 in
-  (* The members a slot observed this pass holds, and those that may wait
-     behind its hold: what keeps held_across and behind_held (B4a). *)
-  let held_seen = Hashtbl.create 4 and behind_possible = Hashtbl.create 4 in
+  (* The members a slot observed this pass holds: what keeps held_across
+     (B4a). *)
+  let held_seen = Hashtbl.create 4 in
   (* What this pass said: the views were read before its told marks were
      written, so a saying two slots make in one pass (held_across) is
      said once (B4a). *)
@@ -517,7 +524,6 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
             end
           in
           Id.Set.iter (fun id -> Hashtbl.replace held_seen id ()) so.held;
-          if not (Id.Set.is_empty so.held) then Id.Map.iter (fun id _ -> if not (Id.Set.mem id so.held) then Hashtbl.replace behind_possible id ()) so.members;
           (* SH-3 (B4a), on the root: a dirty slot's volume gone outside
              the host; taken back once the slot is no longer so. *)
           (match Id.Map.find_opt r views with
@@ -586,7 +592,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
             let fresh = match c.occupants with Some (turn, occupants) -> write r [ Hosted.Occupants { turn; occupants } ] | None -> true in
             let all = List.for_all (fun (id, u) -> write id [ u ]) c.updates in
             (* The comparison's sayings (B4a): another's member unsettled,
-               a held one, one behind a hold, a markless guard seen. *)
+               a held one, a markless guard seen. *)
             let says = if fresh then N.to_say so c else [] in
             List.iter (fun (id, sy) -> match Id.Map.find_opt id views with Some v -> say_on id v ~pr:N.Not_asked sy | None -> ()) says;
             (* Take-backs (B4a, 1bfb8cfc): a member no longer unsettled
@@ -677,14 +683,12 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
           if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
           if w.has_volume r && (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
     roots;
-  (* held_across and behind_held taken back once no slot observed this
-     pass holds the task, or has it behind a hold (B4a; Ilias's answer 2,
-     the follow-up to e7fddec): said again if it returns. *)
+  (* held_across taken back once no slot observed this pass holds the
+     task (B4a, the follow-up to e7fddec): said again if it returns. *)
   Id.Map.iter
     (fun id (v : Task_view.t) ->
       if Handle.equal v.task.owner me then begin
-        if Hosted.Told.mem Held_across v.task.hosted.told && not (Hashtbl.mem held_seen id) then ignore (write id [ Hosted.Remove_told Held_across ]);
-        if Hosted.Told.mem Behind_held v.task.hosted.told && not (Hashtbl.mem behind_possible id) then ignore (write id [ Hosted.Remove_told Behind_held ])
+        if Hosted.Told.mem Held_across v.task.hosted.told && not (Hashtbl.mem held_seen id) then ignore (write id [ Hosted.Remove_told Held_across ])
       end)
     views;
   (* SH-1 by this host's own records, not its scope (80f2dfbq, plan

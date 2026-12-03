@@ -805,12 +805,14 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
            head pushed ends the watch, never said here), or with no forge
            configured (03c21c6, coalesce-e8's point 1). *)
         match pr with
-        | Not_asked ->
+        (* Not known: never said so by F-4 (Host_needs waits); worded
+           with no claim, should it be (coalesce-e8's nit 1 on 76a6188). *)
+        | Not_asked | Not_known _ ->
             post
               (Printf.sprintf
-                 "**Branch gone** at the forge: %s, pushed at %s, is no longer there. No forge is configured here, so whether it was merged is not known."
+                 "**Branch gone** at the forge: %s, pushed at %s, is no longer there; whether it was merged is not known here."
                  ref_ (short h))
-        | Seen _ | Not_known _ ->
+        | Seen _ ->
             post
               (Printf.sprintf
                  "**Branch deleted** at the forge: %s, pushed at %s, is gone; its work at %s was not merged. If that was not meant, ask for the work to be exported again."
@@ -825,9 +827,6 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
   | Held_across, _ ->
       post
         "**Held:** this task's work is in more than one sandbox (or in one other than its pin). Its sandboxes are kept running until a person ends the hold: delete its branch in one of them, move its pin, or reset one of them."
-  | Behind_held, _ ->
-      post
-        "**Waiting behind a hold:** this task's work is in a sandbox kept running for another task's hold. It is settled once that hold ends."
   | Markless { slot; _ }, _ ->
       post
         (Printf.sprintf

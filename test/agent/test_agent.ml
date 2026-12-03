@@ -7650,8 +7650,9 @@ let test_task_rows () =
   Alcotest.(check bool) "  its watch ended" true (Coalesce_api.Host_needs.watch_ended (view a) ~pr:Coalesce_api.Host_needs.Not_asked);
   (* 10. Held across two volumes (coalesce-e8's test for the follow-up to
      e7fddec): m's work in its own sandbox and in r2's; held in both,
-     said held_across once over two passes; r2's own work, waiting behind
-     that hold, said behind_held (Ilias's answer 2). *)
+     said held_across once over two passes. r2's own work is judged as
+     usual beside it, exported: nothing of it waits on the hold (Ilias's
+     (a) on f0de0736: no behind_held). *)
   let m = done_ "held m" in
   let _dir_m = sandbox m in
   let r2 = done_ "r2" in
@@ -7661,14 +7662,13 @@ let test_task_rows () =
   for _ = 1 to 4 do pass () done;
   Alcotest.(check int) "held across: said once" 1 (said m "**Held:**");
   Alcotest.(check bool) "  marked" true (Hosted.Told.mem Held_across (view m).task.hosted.told);
-  Alcotest.(check int) "behind the hold: said once" 1 (said r2 "**Waiting behind a hold:**");
+  Alcotest.(check bool) "beside the hold: r2's own work exported" true (match work r2 with At_forge _ | Waiting _ -> true | _ -> false);
   (* The hold ended (m's branch deleted in r2's volume, a turn there):
-     both taken back. *)
+     taken back. *)
   turn r2;
   sh (Printf.sprintf "git -C %s branch -q -D coalesce/%s" (q dir_r2) (Id.to_string m));
   for _ = 1 to 3 do pass () done;
   Alcotest.(check bool) "held nowhere: held_across taken back" false (Hosted.Told.mem Held_across (view m).task.hosted.told);
-  Alcotest.(check bool) "  behind_held taken back" false (Hosted.Told.mem Behind_held (view r2).task.hosted.told);
   (* 11. Another owner's member unsettled in its rule slot (carol's task
      pinned to r2, its work in r2's volume): said once over two passes;
      settled, taken back; a new commit (a new tip): said again. *)

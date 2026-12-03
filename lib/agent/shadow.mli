@@ -30,7 +30,7 @@ val no_pr : pr_source
 (** Merged by a person, at the head the observed pull request was merged
     at, for a task waiting or at the forge: what SH-4's [settled] and L1
     read as merged. *)
-val merged_of : pr:pr_source -> Coalesce_api.V1.Task_view.t -> Hosted.head option
+val merged_of : ?gone:bool -> pr:pr_source -> Coalesce_api.V1.Task_view.t -> Hosted.head option
 
 (** Where a pass reads the project's code (80f2dfbq, B1a):
     - [No_repository]: the project's configuration names none (its

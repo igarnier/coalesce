@@ -587,12 +587,6 @@ module World (U : Under_test) = struct
   let held_said_in w id r = held_in w id r && Hosted.Told.mem Held_across (view w id).task.hosted.told
 
   (* Held in no volume it has a branch in. *)
-  (* Behind no hold (B4a): in no slot's observation, read now, waiting
-     behind a held member. *)
-  let behind_nowhere w p id =
-    let roots = Id.Map.fold (fun r _ acc -> Id.Set.add r acc) w.volumes Id.Set.empty in
-    not (Id.Set.exists (fun r -> Id.Set.mem id (N.behind_held (slot_obs ~me:p ~markless:N.no_markless w r ~status:(status ~me:p w r)))) roots)
-
   let held_nowhere w id =
     (* As the comparisons judge it: held in no slot's observation (a root
        with a volume or a mark), exactly the held set that says it. *)
@@ -926,11 +920,6 @@ module World (U : Under_test) = struct
           if Hosted.Told.mem Held_across (view w id).task.hosted.told && Handle.equal (State.get w.state id).owner me && held_nowhere w id then begin
             step ();
             ignore (write w p id [ Hosted.Remove_told Held_across ])
-          end;
-          (* And Behind_held once it waits behind no hold (B4a). *)
-          if Hosted.Told.mem Behind_held (view w id).task.hosted.told && Handle.equal (State.get w.state id).owner me && behind_nowhere w p id then begin
-            step ();
-            ignore (write w p id [ Hosted.Remove_told Behind_held ])
           end)
         w.tasks;
       if w.forces > forces0 && not (reader0 || forge_reader w) then
