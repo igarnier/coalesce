@@ -166,8 +166,8 @@ let tell t id updates =
 let told (v : Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
 
 (* The states said once on entering them, each its told mark [Sandbox
-   <state>], taken back when the field leaves it (so said again if it
-   comes back). The field stays, for display only (Ilias's 2(a)): the
+   <state>], taken back when the state set (from the record) leaves it
+   (so said again if it comes back). The field stays, for display only (Ilias's 2(a)): the
    passes that read it (unreadable mended, the carrier) keep what it
    shows right. *)
 (* A told state's field value: an exhaustive match, so that a state

@@ -23,7 +23,7 @@ type warning = Invariants.warning =
   | Reviewer_missing of { task : Id.t; ancestor : Id.t; reviewers : Handle.t list }  (** W4 *)
   | Stale_pr of Id.t  (** W5 *)
 
-(** ["I1"] … ["I10"]. *)
+(** ["I1"] … ["I11"]. *)
 val invariant : violation -> string
 
 (** Its code in the API (["malformed"], …). *)
