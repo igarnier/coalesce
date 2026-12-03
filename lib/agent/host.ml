@@ -107,10 +107,6 @@ let agents t = (Eio.Promise.await t.stack).agents
 
 let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
 
-(* A done task whose push waits from the mirror (t56b6ag3): not exported
-   again from its sandbox. *)
-let pending_from_mirror (v : Task_view.t) =
-  match Task.Host.Export_pending.get v.task.fields with Some { stage = Mirror _; _ } -> true | _ -> false
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
 
 let ask_permission ?task t = Permissions.ask ?task t.asking

@@ -98,6 +98,38 @@ let minimal extra =
     "+++\ntitle = \"T\"\nowner = \"ilias\"\nstatus = \"todo\"\ncreated_at = 2026-11-11T15:37:00Z\ncreated_by = \"ilias\"\n%s+++\n\nBody\n"
     extra
 
+(* Live board data (80f2dfbq, B4; coalesce-e8's point 2 on 32b24088): a
+   task file with today's told keys, the new ones beside them, and today's
+   host.* fields loads unchanged, each key and field kept, its canonical
+   print a fixpoint. *)
+let test_told_live () =
+  let a40 = String.make 40 'a' and b40 = String.make 40 'b' in
+  let told =
+    [ "pushed:" ^ a40; "push_waiting:" ^ a40; "pr_failed:" ^ a40; "forge_outcome:" ^ b40; "earlier_work:" ^ b40;
+      "start_held:collecting"; "lost"; "unsettled_member:" ^ b40; "sandbox:egress"; "push_awaited:2"; "visit_given_up:2";
+      "work_lost:" ^ a40; "pr_outcome:" ^ a40 ^ ":moved"; "pr_outcome:" ^ a40 ^ ":closed"; "rewritten_under:" ^ a40 ]
+  in
+  let fields =
+    [ ("host.export", a40); ("host.export_round", "2"); ("host.pr", "https://github.com/o/r/pull/1"); ("host.pr_outcome", "merged");
+      ("host.export_pending", "since=2026-11-27T10:00:00Z stage=mirror head=" ^ a40 ^ " told"); ("host.earlier_work", b40);
+      ("host.acp.session", "b4afa64b-be38-48c5-91bb-56e445e1757c") ]
+  in
+  let src =
+    minimal
+      (Printf.sprintf "[fields]\n%s[hosted]\nwork = \"at_forge\"\nhead = %S\nround = 2\ntold = [%s]\n"
+         (String.concat "" (List.map (fun (k, v) -> Printf.sprintf "%S = %S\n" k v) fields))
+         a40
+         (String.concat ", " (List.map (Printf.sprintf "%S") told)))
+  in
+  let t = parse_ok src in
+  Alcotest.(check (list string)) "every told key kept" (List.sort compare told)
+    (List.sort compare (List.map Hosted.Told.key_to_string (Hosted.Told.elements t.hosted.told)));
+  List.iter (fun (k, v) -> Alcotest.(check (option string)) ("field " ^ k) (Some v) (Task.String_map.find_opt k t.fields)) fields;
+  let printed = Task_file.print t in
+  let t' = parse_ok printed in
+  Alcotest.check task_t "loads back unchanged" t t';
+  Alcotest.(check string) "its print a fixpoint" printed (Task_file.print t')
+
 let test_errors () =
   ignore (parse_ok (minimal ""));
   let expect sub src =
@@ -520,6 +552,7 @@ let () =
         [ Alcotest.test_case "SPEC example" `Quick test_spec_example;
           Alcotest.test_case "lenient inputs" `Quick test_lenient;
           Alcotest.test_case "errors" `Quick test_errors;
+          Alcotest.test_case "told keys and host fields on live data (B4)" `Quick test_told_live;
           Alcotest.test_case "round trip" `Quick test_roundtrip;
           Alcotest.test_case "every flat record of the state" `Quick test_flat_records ] );
       ( "other files",

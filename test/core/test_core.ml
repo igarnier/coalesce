@@ -1081,7 +1081,10 @@ let test_hosted () =
   let keys : Hosted.Told.key list =
     [ Pushed (hd 'a'); Push_waiting (hd 'b'); Pr_failed (hd 'c'); Forge_outcome (hd 'd'); Earlier_work (hd 'e');
       Start_held (kind "seed"); Lost None; Lost (Some (hd 'f')); Unsettled_member None; Unsettled_member (Some (hd '1'));
-      Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2') ]
+      Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2');
+      (* B4's: what became of a pull request, the rewrite under a waiting
+         head. *)
+      Pr_outcome (hd '3', kind "merged"); Pr_outcome (hd '3', kind "moved"); Rewritten_under (hd '4') ]
   in
   List.iter
     (fun k ->
@@ -1092,7 +1095,28 @@ let test_hosted () =
     keys;
   List.iter
     (fun s -> Alcotest.(check bool) ("refused: " ^ s) true (Result.is_error (Hosted.Told.key_of_string s)))
-    [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said" ];
+    [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said";
+      "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under" ];
+  Alcotest.(check (option string)) "pr_outcome's spelling" (Some ("pr_outcome:" ^ String.make 40 '3' ^ ":closed"))
+    (Some (Hosted.Told.key_to_string (Pr_outcome (hd '3', kind "closed"))));
+  (* The told set stays bounded (B4; coalesce-e8's point 1 on 32b24088):
+     over many pushes and rounds, the head-keyed marks of other heads
+     pruned with the work, the round-keyed ones below the round, and the
+     marks of other heads (an earlier work's, a lost one's, an unsettled
+     tip's) one of a kind. *)
+  let upd ~round t u = match Hosted.update ~round ~export_work:true t u with Ok t -> t | Error _ -> Alcotest.fail "an update refused" in
+  let final =
+    List.fold_left
+      (fun t i ->
+        let h = hd (Char.chr (Char.code 'a' + (i mod 6))) and h' = Result.get_ok (Hosted.head_of_string (Printf.sprintf "%040x" i)) in
+        let round = i + 1 in
+        let t = upd ~round t (Set_work { expected = t.Hosted.work; next = At_forge { head = h'; round = Some (r round) } }) in
+        List.fold_left (fun t k -> upd ~round t (Add_told k)) t
+          [ Pushed h'; Pr_outcome (h', kind "moved"); Pr_outcome (h', kind "closed"); Pr_failed h'; Forge_outcome h';
+            Earlier_work h; Lost (Some h); Unsettled_member (Some h); Push_awaited (r round); Visit_given_up (r round); Sandbox (kind "egress") ])
+      Hosted.empty (List.init 50 Fun.id)
+  in
+  Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 11);
   (* L1's stored forms (L2): the lost refusal and its told key, both ways;
      a lost refusal with a text, or a giver, refused; the old forms read
      as before (the rows above). *)

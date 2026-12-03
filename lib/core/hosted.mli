@@ -111,6 +111,14 @@ module Told : sig
     | Push_awaited of round  (** a review round's push awaited: a visitor's key *)
     | Visit_given_up of round  (** a review or answer given up, by round: a visitor's key *)
     | Work_lost of head  (** the task's work at that head found nowhere (L1): refused, lost *)
+    | Pr_outcome of head * kind
+        (** what became of the pull request at the head this host pushed
+            (merged by hand, closed, moved, conflict: by kind; 80f2dfbq,
+            B4); "pr_outcome:<head>:<kind>" *)
+    | Rewritten_under of head
+        (** the branch rewritten under the head waiting in the mirror (F2:
+            not exported over it; B4); taken back once it is pushed or
+            contained again *)
 
   val compare_key : key -> key -> int
 

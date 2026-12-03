@@ -84,6 +84,8 @@ module Told = struct
     | Push_awaited of round
     | Visit_given_up of round
     | Work_lost of head
+    | Pr_outcome of head * kind
+    | Rewritten_under of head
 
   let compare_key = Stdlib.compare
 
@@ -102,6 +104,8 @@ module Told = struct
     | Push_awaited n -> "push_awaited:" ^ string_of_int n
     | Visit_given_up n -> "visit_given_up:" ^ string_of_int n
     | Work_lost h -> "work_lost:" ^ h
+    | Pr_outcome (h, k) -> "pr_outcome:" ^ h ^ ":" ^ k
+    | Rewritten_under h -> "rewritten_under:" ^ h
 
   let key_of_string s =
     let name, arg =
@@ -128,6 +132,15 @@ module Told = struct
       | "push_awaited" -> round (fun n -> Push_awaited n)
       | "visit_given_up" -> round (fun n -> Visit_given_up n)
       | "work_lost" -> head (fun h -> Work_lost h)
+      | "rewritten_under" -> head (fun h -> Rewritten_under h)
+      | "pr_outcome" -> (
+          let* a = need () in
+          match String.index_opt a ':' with
+          | None -> Error "pr_outcome: a head and a kind are required"
+          | Some i ->
+              let* h = head_of_string (String.sub a 0 i) in
+              let* k = kind_of_string (String.sub a (i + 1) (String.length a - i - 1)) in
+              Ok (Pr_outcome (h, k)))
       | _ -> Error "not a told key"
     in
     Result.map_error (fun e -> Printf.sprintf "told key %S: %s" s e) r
@@ -448,11 +461,27 @@ let work_head = function
 let prune ~round next told =
   let head = work_head next in
   let keep : Told.key -> bool = function
-    | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h | Work_lost h -> head = Some h
+    | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h | Work_lost h | Pr_outcome (h, _) | Rewritten_under h -> head = Some h
     | Push_awaited r | Visit_given_up r -> r >= round
+    (* Bounded where they are added ([add_told]: one each), or by their
+       kinds. *)
     | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ -> true
   in
   Told.S.filter keep told
+
+(* The told set stays bounded (80f2dfbq, B4; coalesce-e8's point 1 on
+   32b24088): head-keyed marks are pruned with the work's head ([prune]),
+   round-keyed ones with the round; a mark whose head is not the work's
+   (an earlier work's, a volume's lost head, another's unsettled tip)
+   is one of its kind, the new one replacing the old. *)
+let add_told k told =
+  let one_of_a_kind : Told.key -> Told.key -> bool =
+   fun a b ->
+    match (a, b) with
+    | Earlier_work _, Earlier_work _ | Lost _, Lost _ | Unsettled_member _, Unsettled_member _ -> true
+    | _ -> false
+  in
+  Told.S.add k (Told.S.filter (fun x -> not (one_of_a_kind k x)) told)
 
 let update ~round ~export_work t u =
   let stale fmt = Printf.ksprintf (fun s -> Error (`Stale s)) fmt in
@@ -527,7 +556,7 @@ let update ~round ~export_work t u =
       match t.slot with
       | Some s when s.phase <> Open && s.turn = turn -> Ok { t with slot = Some { s with phase = Open } }
       | _ -> stale "the slot is not being collected or reset at turn %d" turn)
-  | Add_told k -> Ok { t with told = Told.add k t.told }
+  | Add_told k -> Ok { t with told = add_told k t.told }
   | Remove_told k -> Ok { t with told = Told.S.remove k t.told }
   | Set_session session -> Ok { t with session }
   | Set_pin pin -> Ok { t with pin }
