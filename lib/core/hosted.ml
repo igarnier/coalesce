@@ -460,7 +460,7 @@ type update =
   | Add_told of Told.key
   | Remove_told of Told.key
   | Set_session of line option
-  | Set_pin of Id.t option
+  | Set_pin of { expected : Id.t option; next : Id.t option }
   | Set_verdict of round * pr_verdict
 
 let update_name = function
@@ -632,7 +632,16 @@ let update ~round ~export_work t u =
   | Add_told k -> Ok { t with told = add_told k t.told }
   | Remove_told k -> Ok { t with told = Told.S.remove k t.told }
   | Set_session session -> Ok { t with session }
-  | Set_pin pin -> Ok { t with pin }
+  (* A compare-and-set (coalesce-e8's point 1 on 1a5cb56f): the pin's two
+     writers in a host (the runner's gate before a turn, the pass from the
+     volumes) read at different times; the second is stale, reads again and
+     follows the pin written. *)
+  | Set_pin { expected; next } ->
+      if t.pin <> expected then
+        stale "the pin is %s, not %s as read"
+          (match t.pin with Some p -> Id.to_string p | None -> "none")
+          (match expected with Some p -> Id.to_string p | None -> "none")
+      else Ok { t with pin = next }
   | Set_verdict (r, v) -> Ok { t with verdicts = Round_map.add r v t.verdicts }
 
 let owner_changed t = { empty with pin = t.pin; slot = t.slot }

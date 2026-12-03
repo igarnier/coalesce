@@ -219,7 +219,7 @@ let world ?(pr = no_pr) ~server ~views ~records ~volumes ~me ~code ~fetch () =
       match Hashtbl.find_opt index o with
       | Some i -> i
       | None ->
-          let i = Workstreams.index ~pin:Workstreams.Workspace_field ~me:o views in
+          let i = Workstreams.index ~me:o views in
           Hashtbl.add index o i;
           i
     in
@@ -389,16 +389,6 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
   let server = match C.server_id client with Ok s -> s | Error _ -> None in
   let w = world ~pr ~server ~views ~records ~volumes ~me ~code ~fetch () in
   let { roots; record_of; by_rule; observe; markless; _ } = w in
-  (* (b), the pin from the occupants: computed and logged where it differs
-     from today's, never written until the session start moves (3.5). *)
-  List.iter
-    (fun (id, u) ->
-      match (u, Id.Map.find_opt id views) with
-      | Hosted.Set_pin (Some p), Some v when Host_fields.Workspace.get v <> Some p ->
-          once t (Printf.sprintf "%s: the volumes would pin it to %s (today's pin: %s)" (Id.to_string id) (Id.to_string p)
-            (match Host_fields.Workspace.get v with Some w -> Id.to_string w | None -> "none"))
-      | _ -> ())
-    (N.pins ~me views);
   let write id updates =
     if refuse id updates then begin
       once t (Printf.sprintf "%s: %s refused by the test" (Id.to_string id) (String.concat "," (List.map Hosted.update_name updates)));
@@ -411,6 +401,13 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
         once t (Format.asprintf "%s: %s refused: %a" (Id.to_string id) (String.concat "," (List.map Hosted.update_name updates)) C.pp_error e);
         false
   in
+  (* (b), the pin from the occupants (model 1.4; 80f2dfbq, B5a): an
+     unpinned task of this host's recorded as an occupant on exactly one
+     mark is pinned to that root, written here, before the comparisons. A
+     compare-and-set from no pin: the runner's gate, the other writer,
+     may have pinned it meanwhile; then this one is stale, and the pin
+     written stands. *)
+  List.iter (fun (id, u) -> ignore (write id [ u ])) (N.pins ~me views);
   (* B1b (P1): a turn this host does not know of (an attach's, A10; a
      lost channel's, A9) is seen by the control plane's busy read. The
      order is an invariant: the mark (read with the views, above), then
@@ -710,7 +707,7 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
               end)
             own_needs;
           (* The disagreement on the volume (the log only, today decides). *)
-          let today_holds = Sandbox_rules.holds (Workstreams.index ~pin:Workstreams.Workspace_field ~me views) r in
+          let today_holds = Sandbox_rules.holds (Workstreams.index ~me views) r in
           let typed = w.has_volume r && N.collectable so in
           if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
           if w.has_volume r && (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))

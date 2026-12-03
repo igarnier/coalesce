@@ -77,7 +77,7 @@ let sandboxes ctx task = Control_plane.of_task ctx.control ~server:ctx.server ~p
 
 (* Over the views as they are now: an index built for this question, and
    dropped with it. *)
-let index ctx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.me (ctx.views ())
+let index ctx = Workstreams.index ~me:ctx.me (ctx.views ())
 let root_of ctx task = Sandbox_rules.root_of (index ctx) task
 
 (* What the task's sandbox is for: its own work (a task of its own, or one
@@ -213,7 +213,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                member's pushed branch the sandbox has neither there nor
                locally: by the sandbox's own refs, so a failed import is
                tried again at the next attach. *)
-            let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.me (ctx.views ()) in
+            let idx = Workstreams.index ~me:ctx.me (ctx.views ()) in
             let ours = match rv with Some v -> Handle.equal v.task.owner ctx.me | None -> false in
             let members =
               List.filter_map

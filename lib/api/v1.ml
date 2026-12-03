@@ -120,7 +120,7 @@ module Hosted_json = struct
         | Compared { turn } | Collecting { turn } | Resetting { turn } | Collected { turn } | Not_collected { turn } -> [ "turn" @: int turn ]
         | Add_told k | Remove_told k -> [ "key" @: told_to_json k ]
         | Set_session s -> [ opt "session" string (Option.map (fun (l : Hosted.line) -> (l :> string)) s) ]
-        | Set_pin p -> [ opt "pin" id p ]
+        | Set_pin { expected; next } -> [ opt "expected" id expected; opt "pin" id next ]
         | Set_verdict (r, v) ->
             [ "round" @: int (r :> int); "verdict" @: string (Hosted.pr_verdict_to_string v) ]))
 
@@ -134,7 +134,7 @@ module Hosted_json = struct
       | Some ("compared" | "collecting" | "resetting" | "collected" | "not_collected") -> [ "turn" ]
       | Some ("add_told" | "remove_told") -> [ "key" ]
       | Some "set_session" -> [ "session" ]
-      | Some "set_pin" -> [ "pin" ]
+      | Some "set_pin" -> [ "expected"; "pin" ]
       | Some "set_verdict" -> [ "round"; "verdict" ]
       | _ -> []
     in
@@ -152,7 +152,7 @@ module Hosted_json = struct
     | "remove_told" -> Remove_told (req "key" told_of_json j)
     | "set_session" ->
         Set_session (opt_field "session" (fun v -> of_result (Hosted.line_of_string (get_string v))) j)
-    | "set_pin" -> Set_pin (opt_field "pin" get_id j)
+    | "set_pin" -> Set_pin { expected = opt_field "expected" get_id j; next = opt_field "pin" get_id j }
     | "set_verdict" ->
         Set_verdict
           ( req "round" (fun v -> of_result (Hosted.round_of_int (get_int v))) j,

@@ -2163,8 +2163,7 @@ let test_handoff () =
   (* carol's root, bob's task pinned to it (today's field and typed). *)
   let pinned title =
     let r = create admin ~owner:carol ("R " ^ title) and t = create admin ~owner:bob ("t " ^ title) in
-    ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r) ] }));
-    ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Set_pin (Some r) ]));
+    ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Set_pin { expected = None; next = Some r } ]));
     (r, t)
   in
   let carols_volume ?(server = server) r =
@@ -2441,8 +2440,7 @@ let test_reset_mark () =
   ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
   let cr = create admin ~owner:carol "carol's root" in
   let bm = create admin ~owner:bob "bob's, pinned" in
-  ignore (ok (C.As_host.edit_task host "demo" bm { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string cr) ] }));
-  ignore (ok (C.As_host.update_hosted host "demo" bm [ Set_pin (Some cr) ]));
+  ignore (ok (C.As_host.update_hosted host "demo" bm [ Set_pin { expected = None; next = Some cr } ]));
   pass ();
   Alcotest.(check bool) "bob's sandbox on carol's root" true (List.mem_assoc (key cr) fake.sandboxes);
   ignore (ok (C.As_host.update_hosted host "demo" cr [ Occupants { turn = 1; occupants = Id.Set.singleton bm }; Compared { turn = 1 }; Turn { expected = Some 1 } ]));
@@ -2631,7 +2629,7 @@ let test_collect_pinned () =
   let t = create admin ~owner:bob ~parent:r1 ~deps:[ x ] "t" in
   ignore (create admin ~owner:bob ~parent:r2 "r2c");
   let k1 = "demo/" ^ Id.to_string r1 and id1 = "abscind-demo-" ^ Id.to_string r1 in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r1) ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Hosted.Set_pin { expected = None; next = Some r1 } ]));
   ignore (ok (C.move admin "demo" t (Some r2)));
   pass ();
   Alcotest.(check bool) "r1's sandbox, for itself" true (List.mem k1 (keys fake));
@@ -2653,6 +2651,12 @@ let test_collect_pinned () =
   let before = made () in
   pass ();
   Alcotest.(check bool) "made again for t" true (made () > before && List.mem k1 (keys fake));
+  (* A second member pinned there, before r1 goes: a pin names a task
+     that exists (O14; the typed pin since B5a), so none is made to a
+     deleted one. Blocked by x's twin, so that only t works for now. *)
+  let y = create admin "y" in
+  let t2 = create admin ~owner:bob ~parent:r2 ~deps:[ y ] "t2" in
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t2 [ Hosted.Set_pin { expected = None; next = Some r1 } ]));
   (* r1 deleted: its sandbox kept for t, made from its id, never collected. *)
   ignore (ok (C.delete_task admin "demo" r1));
   pass ();
@@ -2661,24 +2665,25 @@ let test_collect_pinned () =
   let before = made () in
   pass ();
   Alcotest.(check bool) "made from its id" true (made () > before);
-  (* Its state on its member, t, kept across passes (not cleared as if t
-     had no sandbox: the record is its root's). *)
+  (* Its state on its carrier, the root's first member by id (t, or t2
+     pinned there too), kept across passes (not cleared as if it had no
+     sandbox: the record is its root's). *)
+  let carrier = if Id.compare t t2 < 0 then t else t2 in
   pass ();
   pass ();
-  Alcotest.(check (option string)) "on its member, kept" (Some "running") (Task.String_map.find_opt Task.Host.sandbox (task admin t).task.fields);
+  Alcotest.(check (option string)) "on its member, kept" (Some "running") (Task.String_map.find_opt Task.Host.sandbox (task admin carrier).task.fields);
   (* Suspended (t's question waits on ilias), then resumed: said on its
-     member, the carrier of a deleted root's state, both ways. *)
-  let field () = Task.String_map.find_opt Task.Host.sandbox (task admin t).task.fields in
+     carrier, the member that carries a deleted root's state, both ways. *)
+  let field () = Task.String_map.find_opt Task.Host.sandbox (task admin carrier).task.fields in
   ignore (ok (C.post bob_c "demo" (Entry.Task t) Question "@ilias which colour?"));
   pass ();
   Alcotest.(check (option string)) "suspended, on its member" (Some "suspended") (field ());
   ignore (ok (C.post admin "demo" (Entry.Task t) Message "Blue."));
   pass ();
   Alcotest.(check (option string)) "resumed, on its member" (Some "running") (field ());
-  (* A second member pinned there; the first (the carrier) done: the field
-     moves to the next. *)
-  let t2 = create admin ~owner:bob ~parent:r2 "t2" in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t2 { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r1) ] }));
+  (* The second member (pinned there above) workable; the first (the
+     carrier) done: the field moves to the next. *)
+  ignore (ok (C.complete admin "demo" y ~force:false ()));
   pass ();
   let field_of x = Task.String_map.find_opt Task.Host.sandbox (task admin x).task.fields in
   let first, second = if Id.compare t t2 < 0 then (t, t2) else (t2, t) in
@@ -2714,8 +2719,8 @@ let test_collect_pinned_end () =
   let ra = create admin ~owner:bob "ra" and rb = create admin ~owner:bob "rb" and r2 = create admin ~owner:bob "r2" in
   let ta = create admin ~owner:bob ~parent:ra "ta" and tb = create admin ~owner:bob ~parent:rb "tb" in
   ignore (create admin ~owner:bob ~parent:r2 "r2c");
-  set ta Task.Host.workspace (Id.to_string ra);
-  set tb Task.Host.workspace (Id.to_string rb);
+  ignore (ok (C.As_host.update_hosted host "demo" ta [ Hosted.Set_pin { expected = None; next = Some ra } ]));
+  ignore (ok (C.As_host.update_hosted host "demo" tb [ Hosted.Set_pin { expected = None; next = Some rb } ]));
   pass ();
   ignore (ok (C.move admin "demo" ta (Some r2)));
   ignore (ok (C.move admin "demo" tb (Some r2)));
@@ -2761,7 +2766,7 @@ let test_sandbox_held () =
   let r1 = create admin ~owner:bob "r1" and r2 = create admin ~owner:bob "r2" in
   let t = create admin ~owner:bob ~parent:r1 "t" in
   ignore (create admin ~owner:bob ~parent:r2 "r2c");
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r1) ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Hosted.Set_pin { expected = None; next = Some r1 } ]));
   ignore (ok (C.move admin "demo" t (Some r2)));
   ignore (ok (C.assign admin "demo" r1 ~owner:rev ~steal:false ()));
   pass bob_c;
@@ -2808,7 +2813,7 @@ let test_two_slots () =
   let r1 = create admin ~owner:bob "r1" and r2 = create admin ~owner:bob "r2" in
   let t = create admin ~owner:bob ~parent:r1 "t" in
   ignore (create admin ~owner:bob ~parent:r2 "r2c");
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r1) ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Hosted.Set_pin { expected = None; next = Some r1 } ]));
   ignore (ok (C.move admin "demo" t (Some r2)));
   (* r1 given to rev, reviewed by bob; rev submits it, its round pushed. *)
   ignore (ok (C.assign admin "demo" r1 ~owner:rev ~steal:false ()));
@@ -3979,7 +3984,7 @@ let test_host_sandboxes () =
   eventually "the agent's question" (fun () -> List.mem a (waiting_on_ilias ()));
   (* Its session opened: pinned to its sandbox's root, itself (twfe5hap). *)
   Alcotest.(check (option string)) "pinned at its start" (Some (Id.to_string a))
-    (Task.String_map.find_opt Task.Host.workspace (task admin a).task.fields);
+    (Option.map Id.to_string (task admin a).task.hosted.pin);
   Alcotest.(check bool) "in relay mode" true
     (match List.assoc_opt key fake.sandboxes with
     | Some (spec, _) -> Yojson.Safe.Util.member "mode" spec = `String "relay"
@@ -4905,9 +4910,7 @@ let test_shadow_empty_root () =
   let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
   let carol_c = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token:carol_token () in
   let empty_root = create admin ~owner:bob "empty root" and cp = create admin ~owner:carol "cp" in
-  ignore (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cp [ Set_pin (Some empty_root) ]));
-  (* Today's pin too: the shadow's rule reads it. *)
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client carol_c) "demo" cp { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string empty_root) ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cp [ Set_pin { expected = None; next = Some empty_root } ]));
   let kk = create admin ~owner:bob "kk" in
   (* kk's sandbox, made by the reconciler while kk is open (the empty
      root's gone again: nothing listed for it); then kk done. *)
@@ -4999,12 +5002,12 @@ let test_shadow_pass () =
   (match (ok (C.task bob_c "demo" rr)).task.hosted.slot with
   | Some s -> Alcotest.(check bool) "a Turn between the read and Compared: dirty" true (Hosted.dirty s)
   | None -> Alcotest.fail "rr: no mark");
-  (* The next pass, on the mark it wrote: (b) logged, not written (r
-     recorded on its own mark, today unpinned); and the disagreement. *)
+  (* The next pass, on the mark it wrote: (b) written since B5a (r
+     recorded as an occupant on its own mark, unpinned: pinned there);
+     and the disagreement. *)
   run t1 ~busy:false;
   Alcotest.(check bool) "the disagreement logged" true (List.exists (fun l -> contains l "held by the typed rules, not by today's") !lines);
-  Alcotest.(check bool) "the pin from the volumes, logged" true (List.exists (fun l -> contains l "the volumes would pin it to") !lines);
-  Alcotest.(check bool) "  not written" true ((ok (C.task bob_c "demo" r)).task.hosted.pin = None);
+  Alcotest.(check bool) "the pin from the volumes, written" true ((ok (C.task bob_c "demo" r)).task.hosted.pin = Some r);
   (* A start without the state file: r's running sandbox not compared
      until seen stopped (on a fresh task, so that nothing is marked yet). *)
   let u = create admin ~owner:bob "u" in
@@ -5060,21 +5063,23 @@ let test_shadow_pass () =
   (match (ok (C.task bob_c "demo" dn)).task.hosted.slot with
   | Some { occupants = Some { at = 2; _ }; compared = Some 1; _ } -> ()
   | _ -> Alcotest.fail "a failed fetch: occupants at its turn, and no Compared there, expected");
-  (* An Occupants refused for its right: carol's root R, a sandbox of ours
-     keyed by it (a pin by today's field), no right on R's mark. *)
+  (* carol's root R, a sandbox of ours keyed by it, bob's w pinned to it:
+     until B5a a pin by today's field, which gave no right on R's mark, so
+     the Occupants was refused. The typed pin is the only pin now, and a
+     task pinned to a root gives its host the mark's right (O14): R's mark
+     written. *)
   let carol = Handle.of_string_exn "carol" in
   ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
   ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
   let big_r = create admin ~owner:carol "R" and w = create admin ~owner:bob "w" in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" w { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string big_r) ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" w [ Hosted.Set_pin { expected = None; next = Some big_r } ]));
   ignore (CP.put control ~key:(key big_r)
     (`Assoc [ ("agent", `String "mock"); ("labels", `Assoc [ (CP.label_project, `String "demo"); (CP.label_principal, `String "bob"); (CP.label_task, `String (Id.to_string big_r)); (CP.label_server, `String (Option.get (ok (C.server_id bob_c)))) ]) ]));
   let wsr = Filename.concat workspaces (id_of (key big_r)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string w) (q wsr) (q wsr));
   lines := [];
   run t2' ~busy:false;
-  Alcotest.(check bool) "refused: a log line" true (List.exists (fun l -> contains l "refused") !lines);
-  Alcotest.(check bool) "R's mark untouched" true ((ok (C.task bob_c "demo" big_r)).task.hosted.slot = None);
+  Alcotest.(check bool) "pinned there: R's mark written by bob's host" true ((ok (C.task bob_c "demo" big_r)).task.hosted.slot <> None);
   (* Q1: another principal's host never compares a sandbox ours runs: its
      listing does not hold it. carol's task pinned to r (by today's
      field), carol's pass: r's mark as it was. *)
@@ -5082,7 +5087,7 @@ let test_shadow_pass () =
   let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
   let carol_c = C.make ~sw ~net:(Eio.Stdenv.net env) ~server ~token:carol_token () in
   let cm = create admin ~owner:carol "cm" in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client carol_c) "demo" cm { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r) ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cm [ Hosted.Set_pin { expected = None; next = Some r } ]));
   let before = (ok (C.task bob_c "demo" r)).task.hosted.slot in
   Sh.pass (shadow ()) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
   Alcotest.(check bool) "another host's pass: r's mark as it was" true
@@ -5131,8 +5136,7 @@ let test_shadow_pass () =
   ignore
     (ok
        (C.As_host.update_hosted carol_host "demo" ck
-          [ Set_pin (Some rb); Set_work { expected = Unknown; next = At_forge { head = elsewhere; round = None } } ]));
-  ignore (ok (C.As_host.edit_task carol_host "demo" ck { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string rb) ] }));
+          [ Set_pin { expected = None; next = Some rb }; Set_work { expected = Unknown; next = At_forge { head = elsewhere; round = None } } ]));
   let wsrb = Filename.concat workspaces (id_of (key rb)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string ck) (q wsrb) (q wsrb));
   (* Only rb listed: no markless slot of bob's standing (the other cases'
@@ -5826,7 +5830,7 @@ let test_host_pinned_move () =
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop;
-  let pin_of x = Task.String_map.find_opt Task.Host.workspace (task admin x).task.fields in
+  let pin_of x = Option.map Id.to_string (task admin x).task.hosted.pin in
   let entries () = ok (C.entries admin "demo" (Entry.Task t)) in
   eventually "t's question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question) (entries ()));
   Alcotest.(check (option string)) "t pinned to r1" (Some (Id.to_string r1)) (pin_of t);
@@ -6625,7 +6629,7 @@ let test_shadow_moved_root () =
   let big_r = create admin ~owner:bob "R" in
   let m = create admin ~owner:bob ~parent:big_r "m" in
   let q = create admin ~owner:bob "Q" in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" m { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string big_r) ] }));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" m [ Hosted.Set_pin { expected = None; next = Some big_r } ]));
   ignore (ok (C.move admin "demo" big_r (Some q)));
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
@@ -6721,29 +6725,26 @@ let test_workstream_pins () =
     List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks admin "demo" C.no_filter))
   in
   let host = C.As_host.of_client bob_c in
-  let pin t r = ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r) ] })) in
+  (* The typed pin, the only one (80f2dfbq, B5a): a compare-and-set from
+     what the task holds. *)
+  let pin t r = ignore (ok (C.As_host.update_hosted host "demo" t [ Set_pin { expected = (task admin t).task.hosted.pin; next = Some r } ])) in
   let r1 = create admin ~owner:bob "r1" and r2 = create admin ~owner:bob "r2" in
   let t = create admin ~owner:bob ~parent:r1 "t" in
   let c = create admin ~owner:bob ~parent:t "c" in
   (* r2 keeps an open task of its own (else, with t done below it, it is
      effectively done itself). *)
   let r2c = create admin ~owner:bob ~parent:r2 "r2c" in
-  let idx () = W.index ~pin:W.Workspace_field ~me:bob (views ()) in
+  let idx () = W.index ~me:bob (views ()) in
   let s = Id.to_string in
   Alcotest.(check string) "unpinned: the tree" (s r1) (s (W.root_of (idx ()) c));
   pin t r1;
   ignore (ok (C.move admin "demo" t (Some r2)));
   Alcotest.(check string) "moved, pinned: its old root" (s r1) (s (W.root_of (idx ()) t));
   Alcotest.(check string) "its child follows its pin" (s r1) (s (W.root_of (idx ()) c));
-  (* Each source reads its own pin: the typed value's is empty here (the
-     tree decides), then set to r3 apart from the field. *)
-  let typed () = W.index ~pin:W.Hosted_pin ~me:bob (views ()) in
-  Alcotest.(check string) "typed pin empty: the tree" (s r2) (s (W.root_of (typed ()) t));
+  (* The field host.workspace, today's pin until B5a, read for nothing. *)
+  ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r2) ] }));
+  Alcotest.(check string) "the old field: read for nothing" (s r1) (s (W.root_of (idx ()) t));
   let r3 = create admin ~owner:bob "r3" in
-  ignore (ok (C.As_host.update_hosted host "demo" t [ Set_pin (Some r3) ]));
-  Alcotest.(check string) "typed pin: r3" (s r3) (s (W.root_of (typed ()) t));
-  Alcotest.(check string) "the field's: still r1" (s r1) (s (W.root_of (idx ()) t));
-  ignore (ok (C.As_host.update_hosted host "demo" t [ Set_pin None ]));
   (* Moved again (row 2): still r1. *)
   ignore (ok (C.move admin "demo" t (Some r3)));
   Alcotest.(check string) "moved twice: still its old root" (s r1) (s (W.root_of (idx ()) t));
@@ -6770,39 +6771,11 @@ let test_workstream_pins () =
   pin epic g;
   Alcotest.(check string) "the child: the epic's sandbox" (s epic) (s (W.root_of (idx ()) child));
   Alcotest.(check string) "the epic: g's" (s g) (s (W.root_of (idx ()) epic));
-  (* A pin that is no task's id: read as none, reported. *)
-  let odd = create admin ~owner:bob "odd" in
-  ignore (ok (C.As_host.edit_task host "demo" odd { Op.empty_patch with set_fields = [ (Task.Host.workspace, "not an id") ] }));
-  Alcotest.(check (list (pair string string))) "unreadable, reported" [ (s odd, "not an id") ]
-    (List.map (fun (a, b) -> (s a, b)) (W.unreadable_pins (idx ())));
-  Alcotest.(check string) "the tree decides" (s odd) (s (W.root_of (idx ()) odd));
   (* Another's task below bob's, its own (a visit's): only its owner's host
      could pin it, and that host's index is another. *)
   let theirs = create admin "theirs" ~parent:r2 in
   Alcotest.(check string) "another's: its own" (s theirs) (s (W.root_of (idx ()) theirs))
 
-
-(* The pin's write (twfe5hap): the root of the sandbox its session is
-   opened in, before any prompt; a failed write is [false] (no start, no
-   prompt); a task pinned already, or a session of no sandbox, needs
-   none. *)
-let test_pin () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  Eio.Switch.run @@ fun sw ->
-  let a = create admin ~owner:bob "a" and r = create admin ~owner:bob "r" in
-  let base client : Coalesce_agent.Host_ctx.t = { client; poster = C.As_host.of_client client; project = "demo"; me = bob; log = ignore } in
-  let pin_of () = Task.String_map.find_opt Task.Host.workspace (task admin a).task.fields in
-  let pin b root = Coalesce_agent.Starts.pin b (task admin a) ~root in
-  Alcotest.(check bool) "no sandbox: nothing to write" true (pin (base bob_c) None);
-  Alcotest.(check (option string)) "none written" None (pin_of ());
-  (* The write refused (a server out of reach): false, nothing pinned. *)
-  let away = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server:"http://127.0.0.1:9" ~token:"coa_x" () in
-  Alcotest.(check bool) "the write failed: no start" false (pin (base away) (Some r));
-  Alcotest.(check (option string)) "not pinned" None (pin_of ());
-  Alcotest.(check bool) "written" true (pin (base bob_c) (Some r));
-  Alcotest.(check (option string)) "pinned to the link's root" (Some (Id.to_string r)) (pin_of ());
-  Alcotest.(check bool) "pinned already: kept" true (pin (base bob_c) (Some a));
-  Alcotest.(check (option string)) "unchanged" (Some (Id.to_string r)) (pin_of ())
 
 (* The questions an agent owes on others' tasks (Sandbox_rules.answering,
    7rda5b1p), as the host sees them. *)
@@ -6826,9 +6799,9 @@ let test_answering () =
      visit's sandbox). *)
   let own_below = create admin "Saw the planks" ~parent:own ~owner:bob in
   Alcotest.(check string) "his own: the workstream's root" (Id.to_string own)
-    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())) own_below));
+    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~me:bob (views ())) own_below));
   Alcotest.(check string) "another's under his: its own" (Id.to_string below)
-    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())) below));
+    (Id.to_string (Coalesce_agent.Sandbox_rules.root_of (Coalesce_api.Workstreams.index ~me:bob (views ())) below));
   (* Under bob's own task never started (no session): nobody of his would
      answer, so it is owed. *)
   let idle = create admin "Paint the fence" ~owner:bob in
@@ -6838,13 +6811,13 @@ let test_answering () =
      one rule, xmtg3j0s): roots in id order; members his open tasks under
      each, the root first, then in id order; another's task under his is
      no member. *)
-  let ws = Coalesce_api.Workstreams.list (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())) in
+  let ws = Coalesce_api.Workstreams.list (Coalesce_api.Workstreams.index ~me:bob (views ())) in
   let ids l = String.concat "," (List.map Id.to_string l) in
   Alcotest.(check string) "roots, in id order" (ids (List.sort Id.compare [ own; idle ])) (ids (List.map fst ws));
   Alcotest.(check string) "members: the root first" (ids [ own; own_below ])
     (ids (List.map (fun (v : V1.Task_view.t) -> v.task.id) (List.assoc own ws)));
   Alcotest.(check bool) "the host's rule is the same" true
-    (List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) (Coalesce_agent.Sandbox_rules.workstreams (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob (views ())))
+    (List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) (Coalesce_agent.Sandbox_rules.workstreams (Coalesce_api.Workstreams.index ~me:bob (views ())))
     = List.map (fun (r, l) -> (r, List.map (fun (v : V1.Task_view.t) -> v.task.id) l)) ws);
   (* bob's own task: his own session's. *)
   let mine = create admin "Fix the gate" ~owner:bob in
@@ -7558,6 +7531,10 @@ let test_export_fence () =
     Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
       ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) ~export:(fun ~root items -> E.export_tasks ex ~root items)
   in
+  (* bob's writes in this long test (since B5a the pass writes the pins
+     from the volumes too) come close to an agent's 120 a minute: headroom
+     before this case (the bucket refills at 2 a second). *)
+  Eio.Time.sleep (clock ()) 10.;
   let k, dir_k, _ = done_ "waiting, then rewritten" in
   let k0 = tip dir_k k in
   Sys.rename origin away;
@@ -7711,7 +7688,20 @@ let test_task_rows () =
   let waiting_at t h = match work t with Waiting { head = x; _ } -> Hosted.head_to_string x = h | _ -> false in
   let at_forge_at t h = match work t with At_forge { head = x; _ } -> Hosted.head_to_string x = h | _ -> false in
   let host = C.As_host.of_client bob_c in
-  let turn t = match slot t with Some s -> ignore (ok (C.As_host.update_hosted host "demo" t [ Hosted.Turn { expected = Some s.turn } ])) | None -> () in
+  (* bob's writes in this long test (the pass's pins from the volumes on
+     top, since B5a) come close to an agent's 120 a minute: the test's own
+     Turn waits out a rate limit (429) rather than fail. *)
+  let turn t =
+    match slot t with
+    | Some s ->
+        let rec go tries =
+          match C.As_host.update_hosted host "demo" t [ Hosted.Turn { expected = Some s.turn } ] with
+          | Error (C.Api { status = 429; _ }) when tries > 0 -> Eio.Time.sleep (clock ()) 1.; go (tries - 1)
+          | r -> ignore (ok r)
+        in
+        go 70
+    | None -> ()
+  in
   let done_ title =
     let t = create admin title ~owner:bob in
     ignore (ok (C.claim bob_c "demo" t ~steal:false));
@@ -7870,6 +7860,9 @@ let test_task_rows () =
   sh (Printf.sprintf "git -C %s branch -q -D coalesce/%s" (q dir_r2) (Id.to_string m));
   for _ = 1 to 3 do pass () done;
   Alcotest.(check bool) "held nowhere: held_across taken back" false (Hosted.Told.mem Held_across (view m).task.hosted.told);
+  (* Headroom: bob's writes in this long test come close to an agent's 120
+     a minute (since B5a the pass writes the pins from the volumes too). *)
+  Eio.Time.sleep (clock ()) 10.;
   (* 11. Another owner's member unsettled in its rule slot (carol's task
      pinned to r2, its work in r2's volume): said once over two passes;
      settled, taken back; a new commit (a new tip): said again. *)
@@ -7882,7 +7875,7 @@ let test_task_rows () =
   let cx = create admin "carol's" ~owner:carol in
   ignore (ok (C.claim carol_c "demo" cx ~steal:false));
   ignore (ok (C.complete carol_c "demo" cx ~force:false ()));
-  ignore (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cx [ Set_pin (Some r2) ]));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" cx [ Set_pin { expected = None; next = Some r2 } ]));
   turn r2;
   sh (Printf.sprintf "cd %s && git checkout -q -b coalesce/%s origin/main && echo c > c && git add c && git -c user.name=carol -c user.email=carol@coalesce commit -q -m c && git checkout -q coalesce/%s"
         (q dir_r2) (Id.to_string cx) (Id.to_string r2));
@@ -11092,7 +11085,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the pin, written before any prompt" `Quick test_pin; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

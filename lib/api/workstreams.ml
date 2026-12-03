@@ -10,21 +10,12 @@ type t = {
   me : Handle.t;
   views : Task_view.t Id.Map.t;
   roots : Id.t Id.Map.t;  (** of every task in the views *)
-  unreadable : (Id.t * string) list;
 }
 
-type pin_source = Workspace_field | Hosted_pin
-
-let pin_text ~pin (v : Task_view.t) =
-  match pin with Workspace_field -> Task.String_map.find_opt Task.Host.workspace v.task.fields | Hosted_pin -> None
-
-let pin_of ~pin (v : Task_view.t) =
-  match pin with
-  | Workspace_field -> Option.bind (pin_text ~pin v) (fun s -> Result.to_option (Id.of_string s))
-  | Hosted_pin -> v.task.hosted.pin
-
-let index ~pin:source ~me (views : Task_view.t Id.Map.t) =
-  let pin_text = pin_text ~pin:source and pin = pin_of ~pin:source in
+(* The pin is the typed value's (80f2dfbq, B5a): the field
+   host.workspace, today's pin until then, is read for nothing. *)
+let index ~me (views : Task_view.t Id.Map.t) =
+  let pin (v : Task_view.t) = v.task.hosted.pin in
   let mine (v : Task_view.t) = Handle.equal v.task.owner me in
   let root_of id =
     match Id.Map.find_opt id views with
@@ -42,12 +33,7 @@ let index ~pin:source ~me (views : Task_view.t Id.Map.t) =
           id
   in
   let roots = Id.Map.mapi (fun id _ -> root_of id) views in
-  let unreadable =
-    Id.Map.fold
-      (fun id (v : Task_view.t) acc -> match pin_text v with Some s when mine v && pin v = None -> (id, s) :: acc | _ -> acc)
-      views []
-  in
-  { me; views; roots; unreadable = List.rev unreadable }
+  { me; views; roots }
 
 let views t = t.views
 let root_of t id = match Id.Map.find_opt id t.roots with Some r -> r | None -> id
@@ -86,4 +72,3 @@ let holds t r =
       && Id.equal (root_of t id) r)
     t.views
 
-let unreadable_pins t = t.unreadable

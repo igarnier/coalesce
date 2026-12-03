@@ -433,7 +433,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
          permission request again). The workstream root of a task (one
          sandbox per workstream): over one index of the views read now. *)
       let stale_turn_in r =
-        let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:me.handle (views ()) in
+        let idx = Workstreams.index ~me:me.handle (views ()) in
         Runner.stale_turn_in t.runner ~root_of:(Sandbox_rules.root_of idx) r
       in
       (* Two questions, on purpose (coalesce-a2's review of 9668aed):
@@ -599,7 +599,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
          that name), so nothing to remember, a restart forgetting nothing;
          said at each start while it holds. *)
       let pushed_beside (v : Task_view.t) =
-        let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:me.handle (views ()) in
+        let idx = Workstreams.index ~me:me.handle (views ()) in
         let root = Sandbox_rules.root_of idx v.task.id in
         if Id.equal root v.task.id then None
         else
@@ -685,7 +685,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                    a workstream's, the saved sessions of its own tasks whose
                    root it is; a visit's, the visit's session alone. Never
                    a session of the root's other sandbox. *)
-                let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:me.handle (views ()) in
+                let idx = Workstreams.index ~me:me.handle (views ()) in
                 let members =
                   match kind with
                   | Sessions.Own ->

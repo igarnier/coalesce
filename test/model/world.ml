@@ -269,7 +269,7 @@ module World (U : Under_test) = struct
       | Some (st, m) when st == w.state -> m
       | _ ->
           let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
-          let idx = Array.map (fun p -> Coalesce_api.Workstreams.index ~pin:Hosted_pin ~me:p views) w.principals in
+          let idx = Array.map (fun p -> Coalesce_api.Workstreams.index ~me:p views) w.principals in
           let m =
             Id.Map.mapi
               (fun id (t : Task.t) ->
@@ -992,8 +992,8 @@ module World (U : Under_test) = struct
           match U.first_prompt ~views (view w id) with
           | `Pinned -> true
           | `Occupant -> false
-          | `Pin r' -> write_ok w p id [ Set_pin (Some r') ]
-          | `Go -> write_ok w p id [ Set_pin (Some (slot w ri)) ]
+          | `Pin r' -> write_ok w p id [ Set_pin { expected = None; next = Some r' } ]
+          | `Go -> write_ok w p id [ Set_pin { expected = None; next = Some (slot w ri) } ]
         in
         let r = slot w ri in
         if go && not (Id.Set.mem r w.turn) then begin
@@ -1220,7 +1220,7 @@ module World (U : Under_test) = struct
       (fun (ti, ri) ->
         let id = task w ti and r = root w ri in
         let t = State.get w.state id in
-        ignore (write w (Array.find_index (Handle.equal t.owner) principals |> Option.get) id [ Set_pin (Some r) ]))
+        ignore (write w (Array.find_index (Handle.equal t.owner) principals |> Option.get) id [ Set_pin { expected = None; next = Some r } ]))
       pins;
     w
 

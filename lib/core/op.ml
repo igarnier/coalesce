@@ -498,7 +498,7 @@ let host ctx st tx task updates =
     else Ok ()
   in
   let* () =
-    match List.find_map (function Hosted.Set_pin (Some p) when not (State.mem st p) -> Some p | _ -> None) updates with
+    match List.find_map (function Hosted.Set_pin { next = Some p; _ } when not (State.mem st p) -> Some p | _ -> None) updates with
     | Some p -> precondition task (Printf.sprintf "pinned to %s, which does not exist" (Id.to_string p))
     | None -> Ok ()
   in

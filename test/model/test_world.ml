@@ -616,7 +616,7 @@ let test_real_loss_no_first_mark () =
    lost; the next start goes. *)
 let test_pin_then_stop () =
   let w = W.make [ (0, [ 0 ]) ] in
-  ignore (W.write w 0 (W.task w 0) [ Set_pin (Some (root_id w 0)) ]);
+  ignore (W.write w 0 (W.task w 0) [ Set_pin { expected = None; next = Some (root_id w 0) } ]);
   Alcotest.(check bool) "no turn" false (Id.Set.mem (root_id w 0) w.W.turn);
   no_break "the next start" w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ];
   settles "P1" w ~rounds:3;

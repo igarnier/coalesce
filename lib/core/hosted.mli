@@ -302,7 +302,7 @@ type update =
           back; the marks tied to a head or a round go by themselves
           (pruned at a change of work) *)
   | Set_session of line option
-  | Set_pin of Id.t option
+  | Set_pin of { expected : Id.t option; next : Id.t option }  (** a compare-and-set: stale unless the pin is [expected] *)
   | Set_verdict of round * pr_verdict
 
 (** The marks' protocol (80f2dfbq, 7b; Ilias's d of 860ef7ac): what an

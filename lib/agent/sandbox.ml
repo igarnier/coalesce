@@ -109,7 +109,6 @@ type t = {
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
   push : Push_expected.t;  (** whose rounds a host will push (refreshed each pass) *)
-  unreadable_pins : (Id.t, unit) Hashtbl.t;  (** the tasks whose unreadable pin was said *)
   mutable reviews : Id.Set.t;  (** the tasks it reviews now: their sandboxes are review ones *)
   mutable answers : Id.Set.t;  (** the tasks it answers on now: their sandboxes are answer ones *)
   ended : Task_view.t -> bool;
@@ -170,10 +169,15 @@ let told (v : Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
    <state>], taken back when the field leaves it (so said again if it
    comes back). The field stays, for display and for the passes that
    decide (unreadable mended, the carrier). *)
-(* Each state said once, its field's value and its told mark's, paired:
-   a total table, no partial map between the two types. *)
-let said_states : (Host_fields.Sandbox_state.t * Hosted.Told.sandbox_state) list =
-  [ (Refused, Refused); (Failed, Failed); (Unreadable, Unreadable); (Conflict, Conflict) ]
+(* A told state's field value: an exhaustive match, so that a state
+   added to the told type is the compiler's to place (coalesce-e8's nit on
+   b3ab88e). The scan below iterates the marks held, so no list of states
+   is kept. *)
+let field_state : Hosted.Told.sandbox_state -> Host_fields.Sandbox_state.t = function
+  | Refused -> Refused
+  | Failed -> Failed
+  | Unreadable -> Unreadable
+  | Conflict -> Conflict
 
 let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
   (* Only its own tasks: a task it reviews is someone else's. *)
@@ -182,8 +186,13 @@ let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
        match edit_fields t v.task.id (Host_fields.Sandbox_state.patch value) with
        | Ok _ -> ()
        | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e));
-    let stale = List.filter (fun (f, s) -> Some f <> value && told v (Hosted.Told.Sandbox s)) said_states in
-    if stale <> [] then ignore (tell t v.task.id (List.map (fun (_, s) -> Hosted.Remove_told (Sandbox s)) stale))
+    (* The state marks it holds whose state the field is not in now. *)
+    let stale =
+      List.filter_map
+        (function Hosted.Told.Sandbox s when Some (field_state s) <> value -> Some (Hosted.Remove_told (Sandbox s)) | _ -> None)
+        (Hosted.Told.elements v.task.hosted.told)
+    in
+    if stale <> [] then ignore (tell t v.task.id stale)
   end
 
 (* Said once on entering [s]: the note, then its told mark. *)
@@ -478,10 +487,10 @@ let carrier t idx root =
    so that no work volume of this host's is ever without one. Clean, not
    a dirty Turn: no turn has run, and a create that fails or is not
    known would otherwise leave a dirty mark and no volume, said lost
-   (seeds 57 and 2041845, coalesce-e8's finding on dd29b9c). The typed
-   pins of this host's tasks pinned to it by today's field go first, as a
-   prompt writes its own (a root only by such a pin takes no Turn
-   otherwise; B5 drops this with the old pin).
+   (seeds 57 and 2041845, coalesce-e8's finding on dd29b9c). (Until B5a
+   the typed pins of this host's tasks pinned to it by today's field went
+   first; the typed pin is the only one now, written by the runner's gate
+   before a turn.)
    - A root with a mark: nothing written. Clean (after a collection), a
      new empty volume beside it is what it says; dirty with no volume (a
      real loss), it stays so and SH-3 says it; the new volume is read
@@ -516,15 +525,10 @@ let marked_first t idx task =
           match root with
           | None -> log "its root is not readable"; false
           | Some _ -> (
+              (* 7b2a's bridge from today's pin (host.workspace) went with
+                 that field at B5a: the typed pin is the only one, written
+                 by the runner's gate before a turn. *)
               let host = C.As_host.of_client t.client in
-              Id.Map.iter
-                (fun id (v : Task_view.t) ->
-                  if Handle.equal v.task.owner t.me && v.task.hosted.pin = None && Host_fields.Workspace.get v = Some task && not (Id.equal id task)
-                  then
-                    match C.As_host.update_hosted host t.config.project id [ Set_pin (Some task) ] with
-                    | Ok _ -> ()
-                    | Error e -> t.log (Format.asprintf "%a: its pin refused: %a" Id.pp id C.pp_error e))
-                (Workstreams.views idx);
               match C.As_host.update_hosted host t.config.project task Coalesce_api.Host_needs.first_mark with
               | Ok _ -> true
               | Error e -> log (Format.asprintf "its first mark refused: %a" C.pp_error e); false)))
@@ -540,7 +544,7 @@ let make t idx (slot : Sandbox_rules.slot) =
   let holders =
     Id.Map.fold
       (fun _ (h : Task_view.t) acc ->
-        if (not (Handle.equal h.task.owner t.me)) && Host_fields.Workspace.get h = Some task then h :: acc else acc)
+        if (not (Handle.equal h.task.owner t.me)) && h.task.hosted.pin = Some task then h :: acc else acc)
       views []
   in
   match slot.purpose with
@@ -1328,15 +1332,8 @@ let pass ?(dry_run = false) t =
       let refused = refused t in
       let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views in
       (* One index of this pass's views (twfe5hap), for the plan and the
-         collector alike; its unreadable pins said once. *)
-      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:t.me views in
-      List.iter
-        (fun (task, text) ->
-          if not (Hashtbl.mem t.unreadable_pins task) then begin
-            Hashtbl.replace t.unreadable_pins task ();
-            t.log (Printf.sprintf "%s: its pin (%s) is no task's id: read as none, the tree decides" (Id.to_string task) (String.escaped text))
-          end)
-        (Workstreams.unreadable_pins idx);
+         collector alike. *)
+      let idx = Workstreams.index ~me:t.me views in
       let d =
         let mark_turn r = Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> Option.map (fun (s : Hosted.slot) -> s.turn) v.task.hosted.slot) in
         let shadow_hold r = match t.gate with Some g -> g.keep ~root:r ~turn:(mark_turn r) | None -> false in
@@ -1397,7 +1394,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; unreadable_pins = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log; gate } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

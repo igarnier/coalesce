@@ -144,7 +144,7 @@ let pins ~me (views : V1.Task_view.t Id.Map.t) =
   Id.Map.fold
     (fun id (v : V1.Task_view.t) acc ->
       if Handle.equal v.task.owner me && v.task.hosted.pin = None then
-        match recorded_on views id with [ r ] -> (id, Hosted.Set_pin (Some r)) :: acc | _ -> acc
+        match recorded_on views id with [ r ] -> (id, Hosted.Set_pin { expected = None; next = Some r }) :: acc | _ -> acc
       else acc)
     views []
   |> List.rev

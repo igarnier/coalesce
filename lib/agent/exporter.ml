@@ -745,7 +745,7 @@ let push_pending t (v : Task_view.t) head =
   match ctx.ws.code () with
   | None -> ()
   | Some c when due ctx -> (
-      let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me (ctx.ws.views ()) in
+      let idx = Workstreams.index ~me:ctx.ws.me (ctx.ws.views ()) in
       let root = Sandbox_rules.root_of idx v.task.id in
       let head = Hosted.head_to_string head in
       let round = match v.task.hosted.work with Waiting { round; _ } -> Option.map (fun (r : Hosted.round) -> (r :> int)) round | _ -> None in
@@ -849,7 +849,7 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
         "**Work not settled here:** this task's branch, in a sandbox another principal's host runs, is not at what its value records. Its owner's host settles it at its next comparison."
   | Held_across, _ ->
       post
-        "**Held:** this task's work is in more than one sandbox (or in one other than its pin). Its sandboxes are kept running until a person ends the hold: delete its branch in one of them, move its pin, or reset one of them."
+        "**Held:** this task's work is in more than one sandbox (or in one other than its pin). Its sandboxes are kept running until a person ends the hold: delete its branch in one of them, or reset one of them."
   | Markless { slot; _ }, _ ->
       post
         (Printf.sprintf
@@ -877,7 +877,7 @@ let open_pr t (v : Task_view.t) ~head ~on_change =
       if not (Hashtbl.mem ctx.pr_tried key) then begin
         Hashtbl.replace ctx.pr_tried key ();
         let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
-        let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me (ctx.ws.views ()) in
+        let idx = Workstreams.index ~me:ctx.ws.me (ctx.ws.views ()) in
         Eio.Mutex.use_ro (lock t (Sandbox_rules.root_of idx v.task.id)) @@ fun () ->
         let said = Hosted.Told.mem (Pr_failed head) v.task.hosted.told in
         let on_failed () = ignore (errors ctx "pr_failed mark" (C.As_host.update_hosted ctx.ws.poster ctx.ws.project v.task.id [ Hosted.Add_told (Pr_failed head) ])) in

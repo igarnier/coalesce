@@ -190,18 +190,48 @@ let turn_gate t s =
         match C.task base.client base.project s.task with
         | Error e -> log (Format.asprintf "its view: %a" C.pp_error e); false
         | Ok v -> (
+            (* The typed pin is the only pin (80f2dfbq, B5a): its sandbox
+               is its pin's, so a turn goes nowhere else (way 2 of
+               d560407d closed). A first prompt of an unpinned task goes
+               by occupancy first (model 1.4): recorded in one volume, its
+               pin goes there; in two, held; else its root by the rule.
+               The pin is written before the turn, a compare-and-set from
+               none: the pass (the pin from the volumes) may have pinned it
+               meanwhile; then the pin written decides. *)
+            let pin_to r =
+              match write s.task [ Set_pin { expected = None; next = Some r } ] with
+              | Ok _ -> Some r
+              | Error _ as e when stale e -> Option.bind (Result.to_option (C.task base.client base.project s.task)) (fun v -> v.task.hosted.pin)
+              | Error e -> log (Format.asprintf "its pin refused: %a" C.pp_error e); None
+            in
+            let here = function
+              | Some p when Id.equal p root -> true
+              | Some p ->
+                  if not (Hashtbl.mem t.pin_logged s.task) then begin
+                    Hashtbl.replace t.pin_logged s.task ();
+                    log (Printf.sprintf "pinned to %s, not this sandbox's root %s: no turn here, its turn goes to its pin" (Id.to_string p) (Id.to_string root))
+                  end;
+                  false
+              | None -> false
+            in
             match v.task.hosted.pin with
-            | Some p when Id.equal p root -> true
-            | Some p ->
-                if not (Hashtbl.mem t.pin_logged s.task) then begin
-                  Hashtbl.replace t.pin_logged s.task ();
-                  log (Printf.sprintf "its typed pin %s, not today's root %s: the turn on today's" (Id.to_string p) (Id.to_string root))
-                end;
-                true
+            | Some _ as p -> here p
             | None -> (
-                match write s.task [ Set_pin (Some root) ] with
-                | Ok _ -> true
-                | Error e -> log (Format.asprintf "its pin refused: %a" C.pp_error e); false))
+                let views () =
+                  match C.tasks base.client base.project C.no_filter with
+                  | Ok l -> Some (List.fold_left (fun m (x : Task_view.t) -> Id.Map.add x.task.id x m) Id.Map.empty l)
+                  | Error e -> log (Format.asprintf "the views: %a" C.pp_error e); None
+                in
+                match views () with
+                | None -> false
+                | Some views -> (
+                    match Coalesce_api.Host_needs.first_prompt ~views v with
+                    | `Pinned -> false
+                    | `Occupant ->
+                        log "its work is in two volumes: held, no turn (the comparisons say it)";
+                        false
+                    | `Pin r -> here (pin_to r)
+                    | `Go -> here (pin_to root))))
       in
       let said (v : Task_view.t) = List.filter (fun k -> Hosted.Told.mem (Start_held k) v.task.hosted.told) [ collecting_kind; resetting_kind ] in
       let rec turn tries =

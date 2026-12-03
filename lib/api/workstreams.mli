@@ -13,18 +13,14 @@ open Coalesce_core
 (** Not terminal. *)
 val open_ : V1.Task_view.t -> bool
 
-(** Where a pin is read: today's [host.workspace] field, or the typed
-    value's [pin] (g028244k's model, step 3). Each caller says which, so
-    that no default changes meaning under it. *)
-type pin_source = Workspace_field | Hosted_pin
-
 (** The workstreams of [me] over one pass's views: built once, from those
     views, and handed down; nothing outlives the pass. Every question about
     which sandbox a task is in goes through it, so that no caller climbs
     the parent chain for this on its own. *)
 type t
 
-val index : pin:pin_source -> me:Handle.t -> V1.Task_view.t Id.Map.t -> t
+(** The pin read is the typed value's [pin] (80f2dfbq, B5a). *)
+val index : me:Handle.t -> V1.Task_view.t Id.Map.t -> t
 
 (** The views it was built from. *)
 val views : t -> V1.Task_view.t Id.Map.t
@@ -55,9 +51,3 @@ val members : t -> Id.t -> V1.Task_view.t list
     (B6). *)
 val holds : t -> Id.t -> bool
 
-(** [me]'s tasks whose pin is no task's id: (task, its text). Read as no
-    pin (the tree decides), the one case where it would for a task already
-    worked; only the host writes the field, so it is a corrupted value, for
-    the caller to report. Always [[]] from [Hosted_pin], whose pin is an
-    id by its type. *)
-val unreadable_pins : t -> (Id.t * string) list

@@ -1754,7 +1754,7 @@ let test_hosted_road () =
       Turn { expected = None }; Turn { expected = Some 3 }; Compared { turn = 3 };
       Occupants { turn = 3; occupants = Id.Set.of_list [ mine; Id.of_string_exn "zz000000" ] }; Occupants { turn = 0; occupants = Id.Set.empty };
       Collecting { turn = 3 }; Collected { turn = 3 }; Not_collected { turn = 3 }; Add_told k; Remove_told k;
-      Set_session (Some (Result.get_ok (Hosted.line_of_string "sess"))); Set_session None; Set_pin (Some mine); Set_pin None;
+      Set_session (Some (Result.get_ok (Hosted.line_of_string "sess"))); Set_session None; Set_pin { expected = None; next = Some mine }; Set_pin { expected = Some mine; next = None };
       Set_verdict (r 1, Moved) ];
   (* A collecting mark, on the wire and back. *)
   let collecting =

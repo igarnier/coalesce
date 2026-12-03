@@ -911,11 +911,21 @@ let test_op_host () =
          Climb.continues ~owner:agent ~start_open ~parent_owner:(if same then agent else agent2) ~parent_open)
        [ (true, true, true); (true, false, true); (false, false, true); (false, true, true); (false, true, false) ]);
   err "a mark by a stranger" right (host agent2) st "s" [ Turn { expected = None } ];
-  err "a pin to nothing" pre (host agent) st "r" [ Set_pin (Some (id "zz")) ];
+  err "a pin to nothing" pre (host agent) st "r" [ Set_pin { expected = None; next = Some (id "zz") } ];
+  (* The pin, a compare-and-set (80f2dfbq, B5a; coalesce-e8's point 1 on
+     1a5cb56f): from none, taken; a second writer from none, stale once
+     it is set; from the pin as read, taken. *)
+  let stp = build [ create ~owner:agent "pa"; create ~owner:agent "pb"; create ~owner:agent "pt" ] in
+  let stp = ok (host agent) stp "pt" [ Set_pin { expected = None; next = Some (id "pa") } ] in
+  Alcotest.(check bool) "pinned from none" true ((hosted stp "pt").pin = Some (id "pa"));
+  err "a second writer from none: stale" stale (host agent) stp "pt" [ Set_pin { expected = None; next = Some (id "pb") } ];
+  err "from another pin than it holds: stale" stale (host agent) stp "pt" [ Set_pin { expected = Some (id "pb"); next = None } ];
+  let stp = ok (host agent) stp "pt" [ Set_pin { expected = Some (id "pa"); next = None } ] in
+  Alcotest.(check bool) "from the pin as read: taken" true ((hosted stp "pt").pin = None);
   (* A slot's root moved under another task: its pinned members' hosts
      still write its mark (the sandbox's key is still its own). *)
   let st7 = build [ create ~owner:agent "p"; create ~owner:agent2 "m"; create "q" ] in
-  let st7 = ok (host agent2) st7 "m" [ Set_pin (Some (id "p")) ] in
+  let st7 = ok (host agent2) st7 "m" [ Set_pin { expected = None; next = Some (id "p") } ] in
   let st7 = apply st7 (Op.Move { task = id "p"; parent = Some (id "q") }) in
   let st7 = ok (host agent2) st7 "p" [ Turn { expected = None } ] in
   let st7 = ok (host agent2) st7 "p" [ Occupants { turn = 1; occupants = Id.Set.empty }; Compared { turn = 1 } ] in
@@ -947,7 +957,7 @@ let test_op_host () =
   (* A member by today's rule through its parent's pin (seed 1123): m
      under a, a pinned to b; b's host may say m unsettled. *)
   let st12 = build [ create ~owner:agent "a"; create ~owner:agent ~parent:"a" "m"; create ~owner:agent2 "b" ] in
-  let st12 = ok (host agent) st12 "a" [ Set_pin (Some (id "b")) ] in
+  let st12 = ok (host agent) st12 "a" [ Set_pin { expected = None; next = Some (id "b") } ] in
   let st12 = ok (host agent2) st12 "b" [ Occupants { turn = 0; occupants = Id.Set.empty } ] in
   ignore (ok (host agent2) st12 "m" [ Add_told said ]);
   (* The climb's root (Climb.root, Workstreams' and core's): the first pin
@@ -974,7 +984,7 @@ let test_op_host () =
   (* An owner change: the work unknown, the rest dropped but pin and mark. *)
   let st5 =
     ok (host agent) st3 "r"
-      [ Set_work { expected = Unknown; next = at 'a' }; Set_pin (Some (id "r")); Add_told (Pushed (hd 'a')) ]
+      [ Set_work { expected = Unknown; next = at 'a' }; Set_pin { expected = None; next = Some (id "r") }; Add_told (Pushed (hd 'a')) ]
   in
   let st5 = apply st5 (Op.Assign { task = id "r"; owner = bob; steal = true }) in
   let v = hosted st5 "r" in

@@ -45,12 +45,6 @@ val create : ctx -> t
     kept until its session is resumed, which is asked for. *)
 val give_feedback : t -> Task_view.t -> Coalesce_core.Shown.t -> unit
 
-(** The task's pin (twfe5hap): [root], the root of the sandbox its session
-    is opened in, written if the task has none ([None]: a local agent, no
-    sandbox). [false] when the write failed: the session is then not
-    started, nor prompted, and what it was given waits for the next try. *)
-val pin : Host_ctx.t -> Task_view.t -> root:Id.t option -> bool
-
 (** A session on its own task: claimed if still todo, then prompted with
     the protocol; [acks] delivered by that first turn. *)
 val start_session : t -> Id.t -> acks:string list -> unit

@@ -30,7 +30,7 @@ let set_tasks t project views =
     rule): each root with the tasks below it that are [agent]'s, the root
     first. *)
 let workstreams agent (views : V1.Task_view.t list) =
-  Workstreams.list @@ Workstreams.index ~pin:Workstreams.Workspace_field ~me:agent (List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views)
+  Workstreams.list @@ Workstreams.index ~me:agent (List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty views)
 
 (* ---------- View ---------- *)
 
