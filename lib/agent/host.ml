@@ -464,6 +464,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       let shadow_export = ref None in
       (* And the task rows' hooks (B2b-2a), from the same exporter. *)
       let shadow_rows = ref None in
+      (* And the pull requests observed at the forge (B3: Pr_watch). *)
+      let shadow_pr = ref None in
+      let pr_source () = Option.value !shadow_pr ~default:Shadow.no_pr in
       let gate =
         {
           Sandbox.collect =
@@ -549,7 +552,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
              (fun ~root ~destroy ->
                let code = get_source () in
                let fetch () = match Shadow.mirror_of code with Some c -> Code.fetch c | None -> Error "no mirror" in
-               Shadow.collect sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~root ~destroy));
+               Shadow.collect ~pr:(pr_source ()) sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~root ~destroy));
         Eio.Fiber.fork_daemon ~sw (fun () ->
             let rec loop () =
               let code = get_source () in
@@ -558,7 +561,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
               let earlier_turn () = Runner.any_stale_turn t.runner in
               let export ~root items = Option.iter (fun f -> f ~root items) !shadow_export in
               let rows = Option.value !shadow_rows ~default:Shadow.no_rows in
-              Shadow.pass sh ~changed:poke ~export ~rows ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
+              Shadow.pass sh ~changed:poke ~export ~rows ~pr:(pr_source ()) ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
               Shadow.wait sh ~clock ~interval:profile_interval;
               loop ()
             in
@@ -637,6 +640,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       in
       (* The exports the typed comparison decides (80f2dfbq, B2b-1). *)
       shadow_export := Some (Exporter.export_tasks exporter);
+      let pr_watch = Pr_watch.create ws ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) in
+      shadow_pr := Some (fun v ~head -> Pr_watch.observe pr_watch v ~head);
       shadow_rows :=
         Some
           {

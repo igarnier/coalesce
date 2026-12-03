@@ -116,7 +116,8 @@ let handle t meth path query (body : Yojson.Safe.t) =
             (state = "all" || p.state = state) && match head with Some h -> h = t.owner ^ ":" ^ p.branch | None -> true)
           t.pulls
       in
-      (200, Some (`List (List.map (pull_json t) l)))
+      (* Newest first, as GitHub's default order (created, descending). *)
+      (200, Some (`List (List.map (pull_json t) (List.rev l))))
   | `POST, [ "repos"; _; _; "pulls" ] -> (
       match (str "head", str "base", str "title") with
       | Some branch, Some base, Some title ->

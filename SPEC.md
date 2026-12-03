@@ -2630,6 +2630,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - the branch's open pull request, if any, is the task's; otherwise one
     is opened against the project's branch, titled with the task's title,
     its body the task's description and a link to the task's page;
+  - a task's pull request is observed at the forge, never stored
+    (80f2dfbq, B3; model 1.1): the newest change of its branch in any
+    state (open, merged, closed), at the head its typed value names. It is
+    read only for a task waiting or at the forge, and the reads are
+    bounded per host run: a merged or closed one once per head (read
+    again only after new work is pushed); an open one, or none, again
+    after two minutes, so that a person's merge is seen; a failed read is
+    not kept, and is read again next time. At a host's start that is one
+    read per such task, a burst under GitHub's rate limit (one paginated
+    listing of the repository's pull requests is a later option). What
+    the comparison's holds (SH-4) and the lost-work check (L1) take for
+    merged is that observation's merged head, not the fields `host.pr`
+    and `host.pr_outcome`;
   - a push whose pull request did not follow (the host stopped between
     the two, or the opening failed: 57hw6q1g) gets it later, from the
     host's loop: a task of the principal's, done or in review with its

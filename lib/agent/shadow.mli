@@ -20,10 +20,17 @@ val create : file:string option -> state_read:bool -> log:(string -> unit) -> t
 (** The sandboxes not compared for now, their turns not known (by key). *)
 val unknown_turns : t -> string list
 
-(** Merged by a person at the head today's fields say was pushed
-    ([host.pr_outcome] merged, [host.export]'s head): what SH-4 reads as
-    merged at that very head. *)
-val merged_of : Coalesce_api.V1.Task_view.t -> Hosted.head option
+(** A task's pull request, observed at the forge ({!Pr_watch.observe}),
+    at the head its typed value names (80f2dfbq, B3). *)
+type pr_source = Coalesce_api.V1.Task_view.t -> head:Hosted.head -> Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen
+
+(** Not asked: no forge, or a test's. *)
+val no_pr : pr_source
+
+(** Merged by a person, at the head the observed pull request was merged
+    at, for a task waiting or at the forge: what SH-4's [settled] and L1
+    read as merged. *)
+val merged_of : pr:pr_source -> Coalesce_api.V1.Task_view.t -> Hosted.head option
 
 (** Where a pass reads the project's code (80f2dfbq, B1a):
     - [No_repository]: the project's configuration names none (its
@@ -72,6 +79,7 @@ val member_forge :
     asked, which its rows never read (80f2dfbq, B2b-2c). *)
 val observed :
   ?notice_after:float ->
+  ?pr:pr_source ->
   code:source ->
   fetched:(unit, string) result Lazy.t ->
   forge:[ `Answering | `Waited_for ] ->
@@ -108,12 +116,14 @@ val wait : t -> clock:_ Eio.Time.clock -> interval:float -> unit
     check: none, but a volume left from before the typed value or made
     outside coalesce; 80f2dfbq, 7b2). *)
 val markless :
+  ?pr:pr_source ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->
   project:string ->
   me:Handle.t ->
   code:source ->
   fetch:(unit -> (unit, string) result) ->
+  unit ->
   (Coalesce_api.Host_needs.markless, string) result
 
 (** What the task rows act through (80f2dfbq, B2b-2a), the host's
@@ -154,6 +164,7 @@ val pass :
   ?changed:(unit -> unit) ->
   ?export:(root:Id.t -> (Coalesce_api.V1.Task_view.t * Hosted.head * int) list -> unit) ->
   ?rows:rows ->
+  ?pr:pr_source ->
   t ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->
@@ -180,6 +191,7 @@ type collected = [ `Destroyed | `Kept of string | `Unfinished of string ]
     needed here. [stop_after]: a test's, returns after that step. *)
 val collect :
   ?stop_after:int ->
+  ?pr:pr_source ->
   t ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->

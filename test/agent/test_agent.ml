@@ -1764,7 +1764,7 @@ let test_create_marks_first () =
   let key t = "demo/" ^ Id.to_string t in
   let put t = List.mem ("PUT " ^ key t) fake.calls in
   let markless () =
-    match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.not_ready "no mirror in this test") ~fetch:(fun () -> Ok ()) with
+    match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.not_ready "no mirror in this test") ~fetch:(fun () -> Ok ()) () with
     | Ok m -> m
     | Error e -> Alcotest.fail e
   in
@@ -1809,7 +1809,7 @@ let test_create_marks_first () =
   Alcotest.(check bool) "  the mark clean at 1" true (match slot e with Some s -> s.turn = 1 && not (Hosted.dirty s) | None -> false);
   (* (Nothing said lost: the world's fixtures check it, by its truth.) *)
   Alcotest.(check bool) "  marked: not markless" true
-    (match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.not_ready "no mirror in this test") ~fetch:(fun () -> Ok ()) with
+    (match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.not_ready "no mirror in this test") ~fetch:(fun () -> Ok ()) () with
     | Ok m -> not (Id.Set.mem e m.maybe)
     | Error err -> Alcotest.fail err);
   pass ();
@@ -2172,7 +2172,7 @@ let test_handoff () =
       :: fake.kept
   in
   let markless () =
-    match Sh.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Ok ()) with Ok m -> m | Error e -> Alcotest.fail e
+    match Sh.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Ok ()) () with Ok m -> m | Error e -> Alcotest.fail e
   in
   (* The observation: this server's label, seen; another server's, not. *)
   let r1, _ = pinned "seen" and r2, _ = pinned "another server's" in
@@ -2291,18 +2291,18 @@ let test_shadow_observed () =
      caller's own values passed through. *)
   let o = observe codeless ~fetched:(Ok ()) in
   Alcotest.(check bool) "no repository: forge branch and pending seen, none" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
-  Alcotest.(check bool) "  no pull request open" true (o.pr = N.Seen N.Pr_obs.None_open);
+  Alcotest.(check bool) "  no forge asked: not asked" true (o.pr = N.Not_asked);
   Alcotest.(check bool) "  the caller's: waited for, a forge, now, the task and its slot" true
     (o.forge = `Waited_for && o.has_forge && o.now = now && Id.equal o.task.task.id t && Id.equal o.slot.root.task.id t);
-  (* A mirror: no branch of it, none pending; a pull request merged at the
-     head pushed (today's fields). *)
-  let h = String.make 40 'a' in
-  ignore (ok (C.As_host.edit_task host "demo" t (HF.Pr.patch "https://forge.test/pr/1")));
-  ignore (ok (C.As_host.edit_task host "demo" t (HF.Pr_outcome.patch Merged)));
-  ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ (Task.Host.export, h) ] }));
-  let o = observe (Sh.of_mirror code) ~fetched:(Ok ()) in
+  (* A mirror: no branch of it, none pending; the pull request as the
+     forge's observation gives it (B3: Pr_watch), at the task's head; the
+     fields host.pr and host.pr_outcome not read. *)
+  let h = String.make 40 'c' in
+  ignore (ok (C.As_host.edit_task host "demo" t (HF.Pr_outcome.patch Closed)));
+  let pr : Sh.pr_source = fun _ ~head -> if Hosted.head_to_string head = h then N.Seen (N.Pr_obs.Merged { url = "u"; head = Some head }) else N.Not_known "another head" in
+  let o = Sh.observed ~pr ~code:(Sh.of_mirror code) ~fetched:(Lazy.from_val (Ok ())) ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
   Alcotest.(check bool) "a mirror: no branch, none pending (seen)" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
-  Alcotest.(check bool) "  merged at the head pushed" true
+  Alcotest.(check bool) "  the observed pull request, at its head (merged)" true
     (match o.pr with N.Seen (N.Pr_obs.Merged { head = Some m; _ }) -> Hosted.head_to_string m = h | _ -> false);
   (* Not ready, or a failed fetch: not known. *)
   let o = observe (Sh.not_ready "no mirror") ~fetched:(Ok ()) in
@@ -5161,20 +5161,115 @@ let test_shadow_pass () =
   Alcotest.(check bool) "  then read: its mark" true (z_turn () <> None);
   fake.kept <- kept_before
 
-(* Merged by a person, as today's fields say it (80f2dfbq's review of
-   1bec2e9, R4): at the head pushed. *)
+(* Pr_watch (80f2dfbq, B3; coalesce-e8's point 1 on 6768545c): the pull
+   request observed at the forge, the newest change of the task's branch.
+   An open change is read again after the cadence, so a person's merge
+   (the branch then deleted) is seen within it, and SH-4 settles on it; a
+   final state is kept per (task, head), read again once the head changes;
+   a failed read is not kept; a change F-2 found or opened is recorded. *)
+let test_pr_watch () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module N = Coalesce_api.Host_needs in
+  let module Sh = Coalesce_agent.Shadow in
+  let module P = Coalesce_agent.Pr_watch in
+  let env = env () in
+  Eio.Switch.run @@ fun gsw ->
+  Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
+  let forge = Coalesce_forge.Github.make ~api ~insecure_http_for_tests:true ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed" in
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let code =
+    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:"https://github.com/o/shed" ~branch:"main" () with
+    | Ok c -> c
+    | Error e -> Alcotest.failf "mirror: %s" e
+  in
+  let ws : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge = Some (fun ~url:_ -> Ok forge);
+      code = (fun () -> Some code);
+      views = (fun () -> Id.Map.empty);
+      feedback = (fun _ _ -> ());
+      log = ignore;
+    }
+  in
+  let pw = P.create ~cadence:0.5 ws ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t) in
+  let t = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" t ~steal:false));
+  ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+  let host = C.As_host.of_client bob_c in
+  let hs = String.make 40 'a' in
+  let h = Result.get_ok (Hosted.head_of_string hs) in
+  ignore (ok (C.As_host.update_hosted host "demo" t Coalesce_api.Host_needs.first_mark));
+  ignore (ok (C.As_host.update_hosted host "demo" t [ Set_work { expected = Unknown; next = At_forge { head = h; round = None } } ]));
+  let branch = "coalesce/" ^ Id.to_string t in
+  let reads () = List.length (List.filter (fun c -> String.starts_with ~prefix:"GET /repos/o/shed/pulls" c) github.calls) in
+  let v () = task admin t in
+  let obs () = P.observe pw (v ()) ~head:h in
+  Alcotest.(check bool) "none yet: none open" true (obs () = N.Seen N.Pr_obs.None_open);
+  let ch = Result.get_ok (forge.open_change ~branch ~base:"main" ~title:"Paint the shed" ~body:"") in
+  let pull = List.find (fun (p : Fake_github.pull) -> p.number = ch.number) github.pulls in
+  pull.head <- hs;
+  (* Recorded (F-2's open): read open with no call. *)
+  P.record pw t { ch with head = hs };
+  let r0 = reads () in
+  Alcotest.(check bool) "recorded: open, no read" true ((match obs () with N.Seen (N.Pr_obs.Open { head = Some x; _ }) -> x = h | _ -> false) && reads () = r0);
+  (* A person merges it, the branch deleted: within the cadence, read
+     merged; then kept (no read). *)
+  pull.state <- "closed";
+  pull.merged <- true;
+  Alcotest.(check bool) "  merged meanwhile, still open within the cadence" true (match obs () with N.Seen (N.Pr_obs.Open _) -> true | _ -> false);
+  Eio.Time.sleep (clock ()) 0.6;
+  Alcotest.(check bool) "  after it: merged at its head" true (match obs () with N.Seen (N.Pr_obs.Merged { head = Some x; _ }) -> x = h | _ -> false);
+  let r1 = reads () in
+  Eio.Time.sleep (clock ()) 0.6;
+  Alcotest.(check bool) "  final: kept, no read" true ((match obs () with N.Seen (N.Pr_obs.Merged _) -> true | _ -> false) && reads () = r1);
+  (* SH-4 on it: the forge's branch gone, merged at the head pushed:
+     settled, the volume collectable. *)
+  let pr : Sh.pr_source = fun v ~head -> P.observe pw v ~head in
+  let vt = v () in
+  let slot =
+    N.Testing.unchecked_slot ~root:vt ~members:(Id.Map.singleton t vt) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked
+      ~forges:(Id.Map.singleton t { N.branch = N.Seen None; merged = Sh.merged_of ~pr vt; pending = N.Seen None })
+      ()
+  in
+  Alcotest.(check bool) "  SH-4 settled on the merge: collectable" true (N.collectable slot);
+  (* Another head (new work pushed): read again. *)
+  let h2 = Result.get_ok (Hosted.head_of_string (String.make 40 'b')) in
+  let r2 = reads () in
+  ignore (P.observe pw (v ()) ~head:h2);
+  Alcotest.(check bool) "another head: read again" true (reads () > r2);
+  (* A failed read: not known, not kept. *)
+  let u = create admin "Oil the hinges" ~owner:bob in
+  github.rate_limited <- true;
+  Alcotest.(check bool) "a failed read: not known" true (match P.observe pw (task admin u) ~head:h with N.Not_known _ -> true | _ -> false);
+  github.rate_limited <- false;
+  let r3 = reads () in
+  Alcotest.(check bool) "  not kept: read again" true (P.observe pw (task admin u) ~head:h = N.Seen N.Pr_obs.None_open && reads () > r3)
+
+(* merged_of, what SH-4 and L1 read as a merge (80f2dfbq, B3): the head
+   the observed pull request was merged at, for a task at the forge or
+   waiting; the fields host.pr_outcome and host.export no longer read. *)
 let test_shadow_merged () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let module N = Coalesce_api.Host_needs in
   let a = create admin ~owner:bob "a" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   let host = C.As_host.of_client bob_c in
-  let h = String.make 40 'a' in
-  let set f = ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = f })) in
-  let merged () = Coalesce_agent.Shadow.merged_of (task admin a) in
-  set [ ("host.export", h) ];
-  Alcotest.(check bool) "pushed, not merged" true (merged () = None);
-  set [ ("host.pr_outcome", "merged") ];
-  Alcotest.(check (option string)) "merged at the head pushed" (Some h) (Option.map Hosted.head_to_string (merged ()));
-  set [ ("host.pr_outcome", "closed") ];
+  let h = Result.get_ok (Hosted.head_of_string (String.make 40 'a')) in
+  let observed = ref N.Pr_obs.None_open in
+  let pr : Coalesce_agent.Shadow.pr_source = fun _ ~head -> if head = h then N.Seen !observed else N.Not_asked in
+  let merged () = Coalesce_agent.Shadow.merged_of ~pr (task admin a) in
+  Alcotest.(check bool) "Unknown: not read, not merged" true (merged () = None);
+  ignore (ok (C.As_host.update_hosted host "demo" a [ Set_work { expected = Unknown; next = At_forge { head = h; round = None } } ]));
+  ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = [ ("host.pr_outcome", "merged") ] }));
+  Alcotest.(check bool) "at the forge, none open (the field ignored): not merged" true (merged () = None);
+  observed := Merged { url = "u"; head = Some h };
+  Alcotest.(check (option string)) "observed merged at its head" (Some (Hosted.head_to_string h)) (Option.map Hosted.head_to_string (merged ()));
+  observed := Closed { url = "u"; head = Some h };
   Alcotest.(check bool) "closed: not merged" true (merged () = None)
 
 let test_earlier_work () =
@@ -10530,7 +10625,7 @@ let () =
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
-          Alcotest.test_case "the shadow: merged, as today's fields say" `Quick test_shadow_merged;
+          Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch;
           Alcotest.test_case "a host's lease renewal refused: it stops (7b)" `Quick test_host_lease_refused;
           Alcotest.test_case "the shadow: Turn before a prompt, held while collecting" `Quick test_shadow_turn;
           Alcotest.test_case "the shadow: a moved root's Turn" `Quick test_shadow_moved_root;

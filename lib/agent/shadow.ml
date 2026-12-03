@@ -138,25 +138,22 @@ let member_forge ~(code : source) ~(fetched : (unit, string) result) ~merged id 
       in
       { branch; merged; pending }
 
-(* Merged by a person, at the head today's fields say was pushed (a1:
-   today's [host.pr_outcome] and [host.export] are the truth): what SH-4's
-   [settled] reads as merged at that very head. *)
-let merged_of (v : Task_view.t) =
-  match Host_fields.Pr_outcome.get v with
-  | Some Merged -> Option.bind (Host_fields.Export.head v) (fun h -> Result.to_option (Hosted.head_of_string h))
-  | Some (Closed | Wrong_branch | Moved _ | Conflict _) | None -> None
+(* A task's pull request, observed at the forge (80f2dfbq, B3: Pr_watch),
+   at the head its typed value names; [no_pr]: not asked (no forge, a
+   test's). Read only for a task waiting or at the forge, whose rows and
+   holds read it. *)
+type pr_source = Task_view.t -> head:Hosted.head -> N.Pr_obs.t N.seen
 
-(* A task's pull request as today's fields say it (host.pr,
-   host.pr_outcome), until B3 moves the pull requests to the typed value:
-   merged (at the head it was pushed, [merged_of]), closed, else open while
-   a URL is recorded, else none open. *)
-let pr_of (v : Task_view.t) : N.Pr_obs.t =
-  let url = Option.value (Host_fields.Pr.get v) ~default:"" in
-  match Host_fields.Pr_outcome.get v with
-  | Some Merged -> Merged { url; head = merged_of v }
-  | Some Closed -> Closed { url; head = None }
-  | Some (Wrong_branch | Moved _ | Conflict _) -> Open { url; head = None }
-  | None -> ( match Host_fields.Pr.get v with Some url -> Open { url; head = None } | None -> None_open)
+let no_pr : pr_source = fun _ ~head:_ -> N.Not_asked
+
+let work_head (v : Task_view.t) = match v.task.hosted.work with At_forge { head; _ } | Waiting { head; _ } -> Some head | _ -> None
+
+(* Merged by a person, at the head it was merged at, as observed: what
+   SH-4's [settled] and L1 read as merged. *)
+let merged_of ~(pr : pr_source) (v : Task_view.t) =
+  match work_head v with
+  | Some head -> ( match pr v ~head with N.Seen (Merged { head = m; _ }) -> m | _ -> None)
+  | None -> None
 
 (* A task's observation for its needs (80f2dfbq, B2a; cc15e6d4, item 2):
    the one host function that fills [N.observed], as [member_forge] fills a
@@ -167,13 +164,13 @@ let pr_of (v : Task_view.t) : N.Pr_obs.t =
    ([fetched], the pass's one, lazy) is forced only for a task whose rows
    read the forge: waiting (W) or at the forge (F); any other's forge
    fields are not asked, which its rows never read (80f2dfbq, B2b-2c). *)
-let observed ?(notice_after = N.push_notice_after) ~(code : source) ~fetched ~forge ~has_forge ~now ~(slot : N.slot_observed) (v : Task_view.t) : N.observed =
-  let f =
-    match v.task.hosted.work with
-    | Waiting _ | At_forge _ -> member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of v) v.task.id
-    | Unknown | Nothing_to_push _ | Refused _ -> { N.branch = N.Not_asked; merged = merged_of v; pending = N.Not_asked }
+let observed ?(notice_after = N.push_notice_after) ?(pr = no_pr) ~(code : source) ~fetched ~forge ~has_forge ~now ~(slot : N.slot_observed) (v : Task_view.t) : N.observed =
+  let f, pr =
+    match (v.task.hosted.work, work_head v) with
+    | (Waiting _ | At_forge _), Some head -> (member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of ~pr v) v.task.id, pr v ~head)
+    | _ -> ({ N.branch = N.Not_asked; merged = None; pending = N.Not_asked }, N.Not_asked)
   in
-  { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr = N.Seen (pr_of v); forge; has_forge; now; notice_after }
+  { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr; forge; has_forge; now; notice_after }
 
 (* What a pass, or the collector's gate, reads of the slots: from the
    views, the listing and its volumes, and the mirror's fetch (once, lazily,
@@ -196,7 +193,7 @@ type world = {
    matters, by [Owned.classify] or the hand-off's label check). *)
 let own_by ~me labels = List.assoc_opt Control_plane.label_principal labels = Some (Handle.to_string me)
 
-let world ~server ~views ~records ~volumes ~me ~code ~fetch =
+let world ?(pr = no_pr) ~server ~views ~records ~volumes ~me ~code ~fetch () =
   (* Today's rule, per owner (the scope and the members by it). *)
   let index = Hashtbl.create 4 in
   let root_of (v : Task_view.t) =
@@ -300,7 +297,7 @@ let world ~server ~views ~records ~volumes ~me ~code ~fetch =
   (* The mirror's fetch, once a pass and only if a forge branch is read;
      failed, every member's forge branch is not known (1.6). *)
   let fetched = lazy (fetch ()) in
-  let forge id = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(Option.bind (Id.Map.find_opt id views) merged_of) id in
+  let forge id = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(Option.bind (Id.Map.find_opt id views) (merged_of ~pr)) id in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
   let observe ~markless ~status r =
     match Id.Map.find_opt r views with
@@ -311,19 +308,19 @@ let world ~server ~views ~records ~volumes ~me ~code ~fetch =
   let markless = N.markless (List.filter_map (observe ~markless:N.no_markless ~status:N.Not_asked) roots) in
   { views; records; volumes; roots; record_of; has_volume; by_rule; observe; markless; fetched }
 
-let read_world ~client ~control ~project ~me ~code ~fetch =
+let read_world ?pr ~client ~control ~project ~me ~code ~fetch () =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
   let* volumes = Control_plane.volumes control ~labels:[ (Control_plane.label_project, project) ] in
   let server = match C.server_id client with Ok s -> s | Error _ -> None in
-  Ok (world ~server ~views ~records ~volumes ~me ~code ~fetch)
+  Ok (world ?pr ~server ~views ~records ~volumes ~me ~code ~fetch ())
 
-let markless ~client ~control ~project ~me ~code ~fetch =
-  let* w = read_world ~client ~control ~project ~me ~code ~fetch in
+let markless ?pr ~client ~control ~project ~me ~code ~fetch () =
+  let* w = read_world ?pr ~client ~control ~project ~me ~code ~fetch () in
   Ok w.markless
 
-let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_ _ -> ()) ?(rows = no_rows) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_ _ -> ()) ?(rows = no_rows) ?(pr = no_pr) t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
   let* l = api "tasks" (C.tasks client project C.no_filter) in
   let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
   let* records = Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] in
@@ -362,7 +359,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
   (* This server's identity: its label on the volumes a host may take
      over (the hand-off); not read, none taken over. *)
   let server = match C.server_id client with Ok s -> s | Error _ -> None in
-  let w = world ~server ~views ~records ~volumes ~me ~code ~fetch in
+  let w = world ~pr ~server ~views ~records ~volumes ~me ~code ~fetch () in
   let { roots; record_of; by_rule; observe; markless; _ } = w in
   (* (b), the pin from the occupants: computed and logged where it differs
      from today's, never written until the session start moves (3.5). *)
@@ -480,7 +477,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
             Id.Map.fold
               (fun id (v : Task_view.t) acc ->
                 if Handle.equal v.task.owner me then
-                  (id, v, N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v))
+                  (id, v, N.needs (observed ~notice_after:rows.notice_after ~pr ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v))
                   :: acc
                 else acc)
               so.members []
@@ -669,7 +666,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
       (fun _ (v : Task_view.t) ->
         Handle.equal v.task.owner me
         && List.mem N.Make_sandbox
-             (N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v)))
+             (N.needs (observed ~notice_after:rows.notice_after ~pr ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v)))
       so.members
   in
   let candidate r =
@@ -713,8 +710,8 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
   if released_after <> released_before || t.sweep <> sweep_before then changed ();
   Ok ()
 
-let pass ?after_status ?changed ?export ?rows t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
-  match pass_exn ?after_status ?changed ?export ?rows t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
+let pass ?after_status ?changed ?export ?rows ?pr t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn =
+  match pass_exn ?after_status ?changed ?export ?rows ?pr t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
   | exception (Control_plane.No_busy_route _ as e) -> raise e
@@ -724,7 +721,7 @@ let pass ?after_status ?changed ?export ?rows t ~client ~control ~project ~me ~c
 
 type collected = [ `Destroyed | `Kept of string | `Unfinished of string ]
 
-let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root ~destroy : collected =
+let collect ?(stop_after = 0) ?pr t ~client ~control ~project ~me ~code ~fetch ~root ~destroy : collected =
   let write us =
     match C.As_host.update_hosted (C.As_host.of_client client) project root us with
     | Ok _ -> Ok ()
@@ -739,7 +736,7 @@ let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root
   in
   (* Steps 2 to 4, on a collecting mark at [n]. *)
   let finish n : collected =
-    match read_world ~client ~control ~project ~me ~code ~fetch with
+    match read_world ?pr ~client ~control ~project ~me ~code ~fetch () with
     | Error e -> `Unfinished ("the re-read: " ^ e)
     | Ok w -> (
         let sandbox_there = match w.record_of root with Some r -> r.state <> State.Gone | None -> false in
@@ -774,7 +771,7 @@ let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root
     once t (Printf.sprintf "%s: the collection: kept: %s" (Id.to_string root) why);
     `Kept why
   in
-  match read_world ~client ~control ~project ~me ~code ~fetch with
+  match read_world ?pr ~client ~control ~project ~me ~code ~fetch () with
   | Error e -> kept e
   | Ok w -> (
       match Option.bind (Id.Map.find_opt root w.views) (fun (v : Task_view.t) -> v.task.hosted.slot) with

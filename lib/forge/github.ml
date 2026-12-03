@@ -200,6 +200,17 @@ let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Co
     | `List [] -> Ok None
     | _ -> Error (Other "GitHub: unexpected list of pull requests")
   in
+  let changes ~branch =
+    let q =
+      Uri.encoded_of_query
+        [ ("head", [ owner ^ ":" ^ branch ]); ("state", [ "all" ]); ("sort", [ "created" ]); ("direction", [ "desc" ]) ]
+    in
+    let* j = call c `GET (pulls ^ "?" ^ q) in
+    match j with
+    | `List ps ->
+        List.fold_right (fun p acc -> let* l = acc in let* ch = change_of_json p in Ok (ch :: l)) ps (Ok [])
+    | _ -> Error (Other "GitHub: unexpected list of pull requests")
+  in
   let open_change ~branch ~base ~title ~body =
     let* j =
       call c `POST pulls
@@ -335,6 +346,7 @@ let make ?(api = default_api) ?(insecure_http_for_tests = false) ?(deadline = Co
     request_review;
     comment;
     find_change;
+    changes;
     get_change;
     change_number;
     events;

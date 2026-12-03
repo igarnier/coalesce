@@ -66,6 +66,16 @@ let changes () =
       Alcotest.(check string) "the reviewed head" ch.head (s "sha")
   | _ -> Alcotest.fail "one merge expected");
   Alcotest.(check bool) "no longer open" true (ok (forge.find_change ~branch:"coalesce/t1") = None);
+  (* Its changes in any state, newest first (80f2dfbq, B3): merged; then a
+     second one opened on the same branch, newest. *)
+  (match ok (forge.changes ~branch:"coalesce/t1") with
+  | [ c ] -> Alcotest.(check bool) "changes: the merged one" true (c.number = 1 && c.state = Forge.Merged)
+  | l -> Alcotest.failf "changes: %d" (List.length l));
+  let ch2 = ok (forge.open_change ~branch:"coalesce/t1" ~base:"main" ~title:"Again" ~body:"") in
+  (match ok (forge.changes ~branch:"coalesce/t1") with
+  | [ a; b ] -> Alcotest.(check bool) "  newest first: open, then merged" true (a.number = ch2.number && a.state = Forge.Open && b.number = 1 && b.state = Forge.Merged)
+  | l -> Alcotest.failf "changes: %d" (List.length l));
+  Alcotest.(check bool) "  another branch's: none" true (ok (forge.changes ~branch:"coalesce/t9") = []);
   ok (forge.delete_branch "coalesce/t1");
   Alcotest.(check (list string)) "deleted" [ "coalesce/t1" ] fake.deleted;
   ok (forge.delete_branch "coalesce/t1");
