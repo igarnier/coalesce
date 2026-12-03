@@ -5698,9 +5698,11 @@ let test_host_prerequisite () =
   Alcotest.(check bool) "the prerequisite there" true (has_up bd);
   Alcotest.(check string) "at its pushed head" head1 (up bd);
   Alcotest.(check string) "the member's too" mhead (up bm);
-  Alcotest.(check bool) "the member's by the members' rule" true (Watchdog.said_since m0 (bm ^ ", its pushed work, in its sandbox"));
+  (* The attach imports a branch, then logs it: the line may follow the
+     ref by a moment, so waited for (the flake of 81c6d33's first suite). *)
+  eventually "the member's by the members' rule" (fun () -> Watchdog.said_since m0 (bm ^ ", its pushed work, in its sandbox"));
   Alcotest.(check bool) "not as a prerequisite" false (Watchdog.said_since m0 (bm ^ ", a prerequisite's"));
-  Alcotest.(check bool) "the prerequisite's, said" true (Watchdog.said_since m0 (bd ^ ", a prerequisite's pushed work, in its sandbox"));
+  eventually "the prerequisite's, said" (fun () -> Watchdog.said_since m0 (bd ^ ", a prerequisite's pushed work, in its sandbox"));
   (* 2. The prerequisite pushed again: the next attach brings it up to
      date. m's question set the sandbox aside (it waits on ilias); the
      answer brings it back, and attaches again. *)
@@ -5709,7 +5711,7 @@ let test_host_prerequisite () =
   let m1 = Watchdog.mark () in
   answer admin m "Go on.";
   eventually "brought up to date" (fun () -> has_up bd && up bd = head2);
-  Alcotest.(check bool) "said" true (Watchdog.said_since m1 (bd ^ ", a prerequisite's pushed work, brought up to date in its sandbox"));
+  eventually "said" (fun () -> Watchdog.said_since m1 (bd ^ ", a prerequisite's pushed work, brought up to date in its sandbox"));
   (* m's permission allowed: m done, t's turn; its question sets the
      sandbox aside again. *)
   eventually "the permission question" (fun () ->
