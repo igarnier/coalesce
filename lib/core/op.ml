@@ -834,10 +834,11 @@ let may_create_cycle = function
    after, so that there is no set of candidates to get wrong and a new
    operation cannot forget one. *)
 
-(* No exit from done keeps the export (22he4gt9): a task whose effective
-   status was done and is not loses its export state
-   (Task.Host.No_longer_done): a reopen, a reopen below it, a new child, a
-   move in or out, a deletion. *)
+(* No exit from done keeps the merge gate (22he4gt9): a task whose
+   effective status was done and is not loses host.pr, its export state
+   since 80f2dfbq's B6 (Task.Host.No_longer_done), so that its pull
+   request's merge cannot close it: a reopen, a reopen below it, a new
+   child, a move in or out, a deletion. *)
 let leaving_done before tx =
   Id.Map.fold
     (fun id (t : Task.t) tx ->
@@ -980,7 +981,7 @@ let leave ctx st ?reassign_to ~keep_tasks h =
               (if b.waiting <> None && after.waiting = None then [ "its question closed: the task ended" ] else [])
               @
               if Task.Host.has_export_state b.fields && not (Task.Host.has_export_state after.fields) then
-                [ "its export state dropped: no longer done" ]
+                [ "its host.pr (the merge gate) dropped: no longer done" ]
               else []
         in
         Ok (tx.st, List.map (fun id -> (State.get tx.st id, said_of id @ by_keep id)) (Id.Set.elements tx.change.upserted))

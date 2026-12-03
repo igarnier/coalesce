@@ -35,13 +35,20 @@ let earlier_head (v : Task_view.t) branch =
        None v.task.links)
     Head.of_link
 
+(* A recorded head (12 hex at least) against a tip: a full id (40 or 64)
+   by equality, an older 12-character prefix (or any shorter than a full
+   one) as a prefix. Once host.export's rule (gone at 80f2dfbq's B6). *)
+let is_tip h ~tip =
+  let n = String.length h in
+  if n = 40 || n = 64 then String.equal h tip else n >= 12 && String.starts_with ~prefix:h tip
+
 (* Its pull request, believed only if it is about this work (coalesce-4c):
    a link is the task's, which its agent may edit, so the forge's answer
    must name the task's branch and a head that is the earlier work's (by
-   Export.is_tip's rule) or contains it (the mirror's ancestry). *)
+   is_tip's rule) or contains it (the mirror's ancestry). *)
 let believed c ~branch ~(head : Head.t) (ch : F.change) =
   let head = (head :> string) in
-  ch.branch = branch && (Host_fields.Export.is_tip head ~tip:ch.head || Code.contains c ~ancestor:head ~descendant:ch.head)
+  ch.branch = branch && (is_tip head ~tip:ch.head || Code.contains c ~ancestor:head ~descendant:ch.head)
 
 let case (ws : Workstream.t) c (v : Task_view.t) ~branch ~(head : Head.t) =
   if not (Code.has_commit c (head :> string)) then Unknown

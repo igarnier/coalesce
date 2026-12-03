@@ -228,21 +228,16 @@ module Host : sig
   val is_key : string -> bool
 
   val pr : string  (** the task's pull request: its merge closes the task *)
-  val pr_outcome : string
-  val export : string
-  val export_round : string
 
   (** The root whose sandbox holds the task's work: where its session was
       first opened (twfe5hap). The sandbox's own state: kept when the task
       leaves done, dropped by an owner change, as every host field. *)
   val workspace : string
 
-  (** The head of the task's earlier work, gone from the repository (merged
-      or dropped), that its agent was told of, so that it is told once a
-      round (76bc52rg). Set while the task is not done, so not export state
-      (W5 would warn); dropped with it when the task leaves done again, and
-      by an owner change, as every host field. *)
-  val earlier_work : string
+  (** The agent's session of before 80f2dfbq's B5b (now the typed value's):
+      written by no host, read by nothing; kept as a name for the tasks
+      that still carry it (four in the sandbox project, by Ilias's (b) on
+      a69ea220). *)
   val acp_session : string
   val sandbox : string
   val sandbox_problems : string
@@ -263,31 +258,13 @@ module Host : sig
   (** The host's fields only. *)
   val only : 'a String_map.t -> 'a String_map.t
 
-  (** A push not done yet (t56b6ag3): the work exported, its push failed
-      for a reason that may pass, tried again. Set beside no [export]. *)
-  val export_pending : string
-
-  (** The fields that say the task's work was pushed (or is being pushed)
-      and what became of its pull request: [export], [export_round],
-      [export_pending], [pr], [pr_outcome]. True of the work as it was when
-      done (22he4gt9). *)
+  (** What says the task's work was pushed: since 80f2dfbq's B6, [pr]
+      alone, the merge gate. True of the work as it was when done
+      (22he4gt9), so dropped when it leaves done. The export keys of
+      before ([host.export], [host.export_round], [host.export_pending],
+      [host.pr_outcome], [host.earlier_work]) are written by no host and
+      read by nothing. *)
   val export_state : string list
-
-  (** [export_pending]'s value: since when (the first failure), and what a
-      retry does. [Sandbox]: the work never reached the host's mirror, so
-      exported again from the sandbox. [Mirror]: the mirror's branch was
-      moved to [head] (for a task in review, its round [round]), so pushed
-      from there, and exactly that recorded. [told]: the sponsor was told.
-      One line, "since=… stage=… [head=… [round=…]] [told]"; a value that
-      does not read so is [None]. *)
-  module Export_pending : sig
-    type stage = Sandbox | Mirror of { head : string; round : int option }
-    type t = { since : Timestamp.t; stage : stage; told : bool }
-
-    val to_string : t -> string
-    val of_string : string -> t option
-    val get : string String_map.t -> t option
-  end
 
   val has_export_state : 'a String_map.t -> bool
 
@@ -296,7 +273,7 @@ module Host : sig
         previous owner's host's state;
       - [No_longer_done] (the task's effective status was done and is not:
         a reopen, or a descendant's reopen, a new child, a move in or out):
-        {!export_state}, and {!earlier_work}. The sandbox's own state ([sandbox],
+        {!export_state}. The sandbox's own state ([sandbox],
         [sandbox.problems], [acp.session]) stays. *)
   type transition = Owner_change | No_longer_done
 

@@ -1126,8 +1126,7 @@ let test_local_command () =
 
 (* The host's own fields by type (rgt4g15b, Host_fields): each value
    written is read back the same; a value it does not know (a hand edit)
-   reads as absent; a head is hex of 12 digits or more, so "none" and
-   "failed" are never taken for a pushed head. *)
+   reads as absent. *)
 let test_host_fields () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   let module H = Coalesce_agent.Host_fields in
@@ -1140,18 +1139,11 @@ let test_host_fields () =
     (fun s -> Alcotest.(check bool) ("sandbox " ^ H.Sandbox_state.to_string s) true (H.Sandbox_state.get (written (H.Sandbox_state.patch (Some s))) = Some s))
     H.Sandbox_state.[ Running; Suspended; Refused; Conflict; Failed ];
   Alcotest.(check bool) "sandbox unset" true (H.Sandbox_state.get (written (H.Sandbox_state.patch None)) = None);
-  List.iter
-    (fun e -> Alcotest.(check bool) "export" true (H.Export.get (written (H.Export.patch e)) = Some e))
-    H.Export.[ Head "0123456789abcdef0123456789abcdef01234567"; Head "0123456789ab"; Nothing; Failed ];
   Alcotest.(check (list string)) "problems" [ "proxy-down"; "egress-refused:x" ] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [ "proxy-down"; "egress-refused:x" ])));
   Alcotest.(check (list string)) "problems: none, unset" [] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [])));
   (* Hand edits it does not know: absent. *)
   Alcotest.(check bool) "sandbox: unknown" true (H.Sandbox_state.get (with_ Task.Host.sandbox "Running") = None);
   Alcotest.(check bool) "sandbox: unknown, still replaced" false (H.Sandbox_state.is (with_ Task.Host.sandbox "Running") None);
-  List.iter
-    (fun s -> Alcotest.(check bool) ("export not a head: " ^ s) true (H.Export.head (with_ Task.Host.export s) = None))
-    [ "none"; "failed"; "abc"; "0123456789a"; "0123456789ABCDEF"; "" ];
-  Alcotest.(check bool) "export: unknown, absent" true (H.Export.get (with_ Task.Host.export "pushed") = None);
   (* A problem's kind (rgt4g15b, step 7; w22czbnj): abscind's ten by name,
      from a kind or a key; another kept. *)
   let module K = CP.Problem_kind in
@@ -2074,8 +2066,8 @@ let test_collect_budget () =
   let mark x = (ok (C.task bob_c "demo" x)).task.hosted.slot in
   let clean_at n x = match mark x with Some s -> s.turn = n && s.compared = Some n && not (Hosted.collecting s) | None -> false in
   let collecting_mark x = match mark x with Some s -> Hosted.collecting s | None -> false in
-  (* A done task, its work at the forge (today's field and the typed
-     value), its sandbox gone and its volume kept, its mark clean at 1
+  (* A done task, its work at the forge (the typed value), its sandbox
+     gone and its volume kept, its mark clean at 1
      (its sandbox's first mark, B1a). *)
   let exported title =
     let a = create admin ~owner:bob title in
@@ -2085,7 +2077,6 @@ let test_collect_budget () =
     let head = out (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
     ignore (ok (C.claim bob_c "demo" a ~steal:false));
     ignore (ok (C.complete bob_c "demo" a ~force:false ()));
-    ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = [ (Task.Host.export, head) ] }));
     let h = Result.get_ok (Hosted.head_of_string head) in
     ignore
       (ok
@@ -2307,7 +2298,7 @@ let test_shadow_observed () =
      forge's observation gives it (B3: Pr_watch), at the task's head; the
      fields host.pr and host.pr_outcome not read. *)
   let h = String.make 40 'c' in
-  ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ (Task.Host.pr_outcome, "closed") ] }));
+  ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ ("host.pr_outcome", "closed") ] }));
   let pr : Sh.pr_source = fun ?gone:_ _ ~head -> if Hosted.head_to_string head = h then N.Seen (N.Pr_obs.Merged { url = "u"; head = Some head }) else N.Not_known "another head" in
   let o = Sh.observed ~pr ~code:(Sh.of_mirror code) ~fetched:(Lazy.from_val (Ok ())) ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
   Alcotest.(check bool) "a mirror: no branch, none pending (seen)" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
@@ -2559,15 +2550,12 @@ let test_collect () =
   let key x = "demo/" ^ Id.to_string x in
   pass ();
   Alcotest.(check int) "four sandboxes" 4 (List.length fake.sandboxes);
-  (* a done, its work exported (a head); b done, its export failed; c
-     cancelled; d deleted. Their sandboxes go, their volumes kept. *)
-  let set x f v = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" x { Op.empty_patch with set_fields = [ (f, v) ] })) in
+  (* a and b done; c cancelled; d deleted. Their sandboxes go, their
+     volumes kept. *)
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   ignore (ok (C.complete bob_c "demo" a ~force:false ()));
-  set a Task.Host.export "0123456789abcdef0123";
   ignore (ok (C.claim bob_c "demo" b ~steal:false));
   ignore (ok (C.complete bob_c "demo" b ~force:false ()));
-  set b Task.Host.export "failed";
   ignore (ok (C.cancel bob_c "demo" c ~reason:"no longer"));
   ignore (ok (C.delete_task admin "demo" d));
   pass ();
@@ -2644,7 +2632,7 @@ let test_collect_pinned () =
   ignore (ok (C.claim bob_c "demo" r1 ~steal:false));
   ignore (ok (C.complete bob_c "demo" r1 ~force:false ()));
   (* r1's own work exported: by the old rule, its volume collectable. *)
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" r1 { Op.empty_patch with set_fields = [ (Task.Host.export, "aaaaaaaaaaaa1111") ] }));
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" r1 { Op.empty_patch with set_fields = [ ("host.export", "aaaaaaaaaaaa1111") ] }));
   let destroyed () = List.mem ("DELETE " ^ id1) fake.calls in
   let made () = List.length (List.filter (( = ) ("PUT " ^ k1)) fake.calls) in
   pass ();
@@ -2735,7 +2723,7 @@ let test_collect_pinned_end () =
   (* rA done and exported. *)
   ignore (ok (C.claim bob_c "demo" ra ~steal:false));
   ignore (ok (C.complete bob_c "demo" ra ~force:false ()));
-  set ra Task.Host.export "aaaaaaaaaaaa1111";
+  set ra "host.export" "aaaaaaaaaaaa1111";
   (* rB cancelled. *)
   ignore (ok (C.cancel admin "demo" rb ~reason:"not this way"));
   pass ();
@@ -2745,7 +2733,7 @@ let test_collect_pinned_end () =
   (* ta done and exported: nothing left in rA's. *)
   ignore (ok (C.claim bob_c "demo" ta ~steal:false));
   ignore (ok (C.complete bob_c "demo" ta ~force:false ()));
-  set ta Task.Host.export "bbbbbbbbbbbb2222";
+  set ta "host.export" "bbbbbbbbbbbb2222";
   pass ();
   pass ();
   Eio.Time.sleep (clock ()) 0.3;
@@ -3180,7 +3168,7 @@ let test_held_runs () =
   let count c = List.length (List.filter (( = ) c) fake.calls) in
   let x = create admin "ilias's, open" in
   let finish t = ignore (ok (C.claim bob_c "demo" t ~steal:false)); ignore (ok (C.complete bob_c "demo" t ~force:false ())) in
-  let exported t = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t (Coalesce_agent.Host_fields.Export.patch Nothing))) in
+  let exported t = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t { Op.empty_patch with set_fields = [ ("host.export", "none") ] })) in
   (* r: c workable, d waiting on ilias's x. *)
   let r = create admin ~owner:bob "r" in
   let c = create admin ~owner:bob ~parent:r "c" in
@@ -3215,7 +3203,7 @@ let test_held_runs () =
     ignore
       (ok
          (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" t
-            { Op.empty_patch with set_fields = [ (Task.Host.export_pending, v) ] }))
+            { Op.empty_patch with set_fields = [ ("host.export_pending", v) ] }))
   in
   let r5 = create admin ~owner:bob "r5" in
   let c5 = create admin ~owner:bob ~parent:r5 "c5" in
@@ -4346,8 +4334,8 @@ let test_host_push_pending () =
      longer written). *)
   let waiting_round r = match (task admin a).task.hosted.work with Waiting { round = Some x; _ } -> (x :> int) = r | _ -> false in
   eventually "pending, from the mirror, round 1" (fun () -> waiting_round 1);
-  Alcotest.(check (option string)) "no export field written" None (field Task.Host.export);
-  Alcotest.(check (option string)) "  nor its pending one" None (field Task.Host.export_pending);
+  Alcotest.(check (option string)) "no export field written" None (field "host.export");
+  Alcotest.(check (option string)) "  nor its pending one" None (field "host.export_pending");
   Alcotest.(check int) "nothing said at once" 0 (notes "**Push failed**");
   (* Past the delay: said once, on the task and to the sponsor. *)
   eventually "said" (fun () -> notes "**Push not done yet**" = 1);
@@ -4471,7 +4459,7 @@ let test_shadow_hold () =
   let dir = Filename.concat workspaces (id_of b) in
   sh (Printf.sprintf "git clone -q -o upstream -b %s %s %s" branch (q origin) (q dir));
   let head = String.trim (In_channel.with_open_bin (let f = Filename.temp_file "head" "" in ignore (Sys.command (Printf.sprintf "git -C %s rev-parse HEAD > %s" (q dir) (q f))); f) In_channel.input_all) in
-  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" b { Op.empty_patch with set_fields = [ (Task.Host.export, head) ] }));
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" b { Op.empty_patch with set_fields = [ ("host.export", head) ] }));
   fake.kept <-
     ( key b,
       `Assoc
@@ -5198,7 +5186,7 @@ let test_shadow_pass () =
   pass ();
   ignore (ok (C.claim bob_c "demo" x ~steal:false));
   ignore (ok (C.complete bob_c "demo" x ~force:false ()));
-  ignore (ok (C.As_host.edit_task hostc "demo" x { Op.empty_patch with set_fields = [ (Task.Host.export, String.make 40 'd') ] }));
+  ignore (ok (C.As_host.edit_task hostc "demo" x { Op.empty_patch with set_fields = [ ("host.export", String.make 40 'd') ] }));
   let wsx = Filename.concat workspaces (id_of (key x)) in
   turned x;
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string x) (q wsx) (q wsx));
@@ -5699,7 +5687,7 @@ let test_earlier_work () =
   let v = task admin a in
   (* The told mark, at the full head the link's short one names. *)
   Alcotest.(check bool) "the mark: Earlier_work at the full head" true (Hosted.Told.mem (Earlier_work (Result.get_ok (Hosted.head_of_string head))) v.task.hosted.told);
-  Alcotest.(check bool) "  no field written" true (Task.String_map.find_opt Task.Host.earlier_work v.task.fields = None);
+  Alcotest.(check bool) "  no field written" true (Task.String_map.find_opt "host.earlier_work" v.task.fields = None);
   Alcotest.(check bool) "told once: a resumed session, nothing" true (E.check (ws (Some forge)) ~fresh:false v = None);
   Alcotest.(check bool) "  a new session: told, whatever the mark" true (E.check (ws (Some forge)) ~fresh:true v <> None);
   (match E.in_body (ws (Some forge)) c v with
@@ -6527,8 +6515,8 @@ let test_shadow_collect () =
   let mark x = (ok (C.task bob_c "demo" x)).task.hosted.slot in
   let clean_at n x = match mark x with Some s -> s.turn = n && s.compared = Some n && not (Hosted.collecting s) | None -> false in
   let collecting_mark x = match mark x with Some s -> Hosted.collecting s | None -> false in
-  (* A done task, its work at the forge (today's field and the typed
-     value), its sandbox gone and its volume kept, its mark clean at 1
+  (* A done task, its work at the forge (the typed value), its sandbox
+     gone and its volume kept, its mark clean at 1
      (its sandbox's first mark, B1a). *)
   let exported title =
     let a = create admin ~owner:bob title in
@@ -6538,7 +6526,6 @@ let test_shadow_collect () =
     let head = out (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
     ignore (ok (C.claim bob_c "demo" a ~steal:false));
     ignore (ok (C.complete bob_c "demo" a ~force:false ()));
-    ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = [ (Task.Host.export, head) ] }));
     let h = Result.get_ok (Hosted.head_of_string head) in
     ignore
       (ok
@@ -8346,7 +8333,7 @@ let test_exporter () =
        (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" pr
           {
             Op.empty_patch with
-            set_fields = [ ("host.export", "failed"); (Task.Host.export_pending, "since=2026-11-27T10:00:00Z stage=mirror head=0123456789abcdef0123456789abcdef01234567") ];
+            set_fields = [ ("host.export", "failed"); ("host.export_pending", "since=2026-11-27T10:00:00Z stage=mirror head=0123456789abcdef0123456789abcdef01234567") ];
           }));
   let before = (task admin pr).task.hosted.work in
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex3;
@@ -8554,7 +8541,7 @@ let test_f2_prs () =
   let bo = "coalesce/" ^ Id.to_string old_ in
   sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m old" git_c bo git_c);
   sh (Printf.sprintf "git -C %s push -q origin %s && %s checkout -q main" (q work) bo git_c);
-  ignore (ok (C.As_host.edit_task host "demo" old_ (Coalesce_agent.Host_fields.Export.patch (Head (head_of bo)))));
+  ignore (ok (C.As_host.edit_task host "demo" old_ { Op.empty_patch with set_fields = [ ("host.export", head_of bo) ] }));
   Alcotest.(check bool) "  typed Unknown" true ((task admin old_).task.hosted.work = Unknown);
   let pass9 = run () in
   pass9 ();

@@ -842,17 +842,19 @@ let test_push_hook () =
   let c = commit_on repo ~parent:base [ (file "dddddddd", Some (Task_file.print sub)); (file "cccccccc", Some (Task_file.print { cc with state = Open })) ] in
   rejected store "a subtask by a push" ~expect:[ "a subtask of a task with reviewers" ] (push repo store (c :> string));
   (* The host's fields kept true (22he4gt9): a push may not take a task
-     exported out of done (the API's reopen drops its export), nor give a
-     task with host fields another owner (assign drops them). *)
+     with a pull request out of done (the API's reopen drops host.pr, the
+     merge gate), nor give a task with host fields another owner (assign
+     drops them). *)
   let _ = create store "eeeeeeee" "E" ~owner:bob in
   let _ = apply ~actor:bob store (Op.Complete { task = id "eeeeeeee"; force = false; reason = None }) in
-  let _ = apply ~actor:bob store (Op.Edit { task = id "eeeeeeee"; patch = { Op.empty_patch with set_fields = [ (Task.Host.export, "0123456789abcdef") ] } }) in
+  let _ = apply ~actor:bob store (Op.Edit { task = id "eeeeeeee"; patch = { Op.empty_patch with set_fields = [ (Task.Host.pr, "https://github.com/o/r/pull/1") ] } }) in
   (match Git.For_tests.run repo [ "--git-dir=" ^ Git.git_dir repo; "fetch"; "--quiet"; Git.git_dir (store_git store); "+refs/heads/coalesce:refs/heads/coalesce" ] with
   | 0, _, _ -> ()
   | _, _, e -> Alcotest.failf "fetch: %s" e);
   let ee = State.get (Store.snapshot store).state (id "eeeeeeee") in
   let c = commit_on repo ~parent:(head store) [ (file "eeeeeeee", Some (Task_file.print { ee with state = Todo })) ] in
-  rejected store "exported, reopened by a push" ~expect:[ "eeeeeeee: done with its work exported (host.export): taken back to work through the API only (reopen drops the export)" ]
+  rejected store "with a pull request, reopened by a push"
+    ~expect:[ "eeeeeeee: done with a pull request (host.pr, the merge gate): taken back to work through the API only (reopen drops it)" ]
     (push repo store (c :> string));
   let c = commit_on repo ~parent:(head store) [ (file "eeeeeeee", Some (Task_file.print { ee with owner = ilias })) ] in
   rejected store "host fields, another owner by a push" ~expect:[ "eeeeeeee: its owner changes through the API only while it has host.* fields (assign drops them)" ]
@@ -889,8 +891,8 @@ let test_push_hook () =
     (push repo store (c :> string));
   (* Through the API, the reopen drops it. *)
   let _ = apply ~actor:bob store (Op.Reopen { task = id "eeeeeeee"; reason = "again" }) in
-  Alcotest.(check bool) "reopened through the API: its export dropped" false
-    (Task.String_map.mem Task.Host.export (State.get (Store.snapshot store).state (id "eeeeeeee")).fields);
+  Alcotest.(check bool) "reopened through the API: its host.pr dropped" false
+    (Task.String_map.mem Task.Host.pr (State.get (Store.snapshot store).state (id "eeeeeeee")).fields);
   (* Past the limit before the push (lowered through the store, as the API
      does): two artifacts added to a task allowed one, refused. *)
   let _ = ok (Store.set_project store ~actor:ilias (fun pf -> Ok { pf with max_artifacts = Some 1 })) in

@@ -39,7 +39,15 @@ type ctx = {
   on_outcome : unit -> unit;  (** after the typed write: the shadow asked for a pass (7a) *)
 }
 
-module Pending = Task.Host.Export_pending
+(* A push not done yet (t56b6ag3), in memory since 80f2dfbq's B6a (the
+   typed work holds what is kept). [Sandbox]: the work never reached the
+   host's mirror, so exported again from the sandbox. [Mirror]: the
+   mirror's branch was moved to [head] (for a task in review, its round
+   [round]), so pushed from there. [told]: the sponsor was told. *)
+module Pending = struct
+  type stage = Sandbox | Mirror of { head : string; round : int option }
+  type t = { since : Timestamp.t; stage : stage; told : bool }
+end
 
 (* ---------- An export's outcome, in both records (80f2dfbq, commit 6) ----------
 

@@ -687,37 +687,6 @@ let test_rights () =
   ignore (apply st (edit "m"));
   ignore (apply st (Op.Cancel { task = id "k"; reason = "no" }))
 
-(* host.export_pending's value (t56b6ag3), both ways, and strictly. *)
-let test_export_pending () =
-  let module P = Task.Host.Export_pending in
-  let since = Timestamp.of_string_exn "2026-11-27T10:00:00Z" in
-  let head = "0123456789abcdef0123456789abcdef01234567" in
-  List.iter
-    (fun (t, text) ->
-      Alcotest.(check string) ("written: " ^ text) text (P.to_string t);
-      Alcotest.(check bool) ("read: " ^ text) true (P.of_string text = Some t))
-    [
-      ({ P.since; stage = Sandbox; told = false }, "since=2026-11-27T10:00:00Z stage=sandbox");
-      ({ P.since; stage = Mirror { head; round = None }; told = false }, "since=2026-11-27T10:00:00Z stage=mirror head=" ^ head);
-      ({ P.since; stage = Mirror { head; round = Some 2 }; told = true }, "since=2026-11-27T10:00:00Z stage=mirror head=" ^ head ^ " round=2 told");
-      ({ P.since; stage = Sandbox; told = true }, "since=2026-11-27T10:00:00Z stage=sandbox told");
-    ];
-  List.iter
-    (fun text -> Alcotest.(check bool) ("not read: " ^ text) true (P.of_string text = None))
-    [
-      "";
-      "stage=sandbox";
-      "since=yesterday stage=sandbox";
-      "since=2026-11-27T10:00:00Z stage=mirror";
-      "since=2026-11-27T10:00:00Z stage=mirror head=xyz";
-      "since=2026-11-27T10:00:00Z stage=mirror head=0123456789ABCDEF";
-      "since=2026-11-27T10:00:00Z stage=mirror head=" ^ head ^ " round=-1";
-      "since=2026-11-27T10:00:00Z stage=sandbox head=" ^ head;
-      "since=2026-11-27T10:00:00Z stage=other";
-      "since=2026-11-27T10:00:00Z  stage=sandbox";
-    ];
-  Alcotest.(check bool) "export state" true (List.mem Task.Host.export_pending Task.Host.export_state)
-
 (* No exit from done keeps the host's export state (22he4gt9): a reopen,
    below too, a new child, a move in; the sandbox's own state stays; an
    owner change drops all; staying done keeps it. W5 reports one left. *)
@@ -754,10 +723,12 @@ let test_export_state () =
   let st' = apply st (Op.Reopen { task = id "a"; reason = "again" }) in
   Alcotest.check l "reopened: dropped" [] (export_state st' "a");
   Alcotest.check l "reopened: its sandbox's kept" sandbox (kept st' "a");
-  (* The earlier work told (76bc52rg), not export state, dropped with it:
-     the next round's is told anew. *)
-  Alcotest.(check bool) "reopened: the earlier work's mark dropped" false (Task.String_map.mem "host.earlier_work" (fields st' "a"));
-  Alcotest.(check bool) "not export state" false (List.mem "host.earlier_work" Task.Host.export_state);
+  (* Since 80f2dfbq's B6 the export state is host.pr alone, the merge
+     gate; the keys of before, inert, are left as they are. *)
+  Alcotest.check l "export state: host.pr" [ "host.pr" ] Task.Host.export_state;
+  List.iter
+    (fun k -> Alcotest.(check bool) ("reopened: " ^ k ^ " of before, inert, left") true (Task.String_map.mem k (fields st' "a")))
+    [ "host.export"; "host.export_round"; "host.export_pending"; "host.pr_outcome"; "host.earlier_work" ];
   (* The pin (twfe5hap, row 7, Ilias's Q1): the sandbox's own state, kept
      when the task leaves done... *)
   Alcotest.(check bool) "reopened: its pin kept" true (Task.String_map.mem "host.workspace" (fields st' "a"));
@@ -2000,7 +1971,6 @@ let () =
         [ Alcotest.test_case "malformed" `Quick test_validate_malformed; Alcotest.test_case "review state, cancelled_via" `Quick test_validate_review;
           Alcotest.test_case "W2 after reopen" `Quick test_w2;
           Alcotest.test_case "the host's export state, out of done (22he4gt9)" `Quick test_export_state;
-          Alcotest.test_case "host.export_pending's value (t56b6ag3)" `Quick test_export_pending;
           Alcotest.test_case "the host's value and I11 (g028244k)" `Quick test_hosted;
           Alcotest.test_case "O14: the host's writes, their rights" `Quick test_op_host;
           Alcotest.test_case "O14: the host's edges, every pair" `Quick test_hosted_edges;

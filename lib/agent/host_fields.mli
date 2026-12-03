@@ -31,30 +31,6 @@ module Sandbox_state : sig
   val patch : t option -> Op.patch
 end
 
-(** [host.export]: what the export of the task's work gave: the head it
-    pushed (hex, 12 digits at least: a full sha now, a 12-character prefix
-    from before), nothing to export, or a failure. Absent: not exported,
-    so the sandbox is kept and nothing is collected (the safe side). *)
-module Export : sig
-  type t = Head of string | Nothing | Failed
-
-  val get : Task_view.t -> t option
-
-  (** Its head, if it is one. *)
-  val head : Task_view.t -> string option
-
-  (** Whether a recorded head (as {!head} gives it) is [tip]: a full id
-      (40 or 64 hex) by equality, a shorter one (an older 12-character
-      prefix) as a prefix. A value shorter than 12 hex never is one: it
-      reads as absent. *)
-  val is_tip : string -> tip:string -> bool
-
-  (** The field and its value, for a patch that sets more. *)
-  val set : t -> string * string
-
-  val patch : t -> Op.patch
-end
-
 (** [host.pr]: the task's pull request, a URL (free-form: no proof of
     anything, 84jyqfmf §2.1). *)
 module Pr : sig

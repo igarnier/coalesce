@@ -426,7 +426,7 @@ operation names; refused, `403 forbidden`, `reason: not_yours`.
 | O15 give_up, O16 lift | never: a person's decision about the host's work |
 
 What an operation on its own task changes on others' is allowed: a
-parent's derived status, the export state dropped from an ancestor no
+parent's derived status, `host.pr` dropped from an ancestor no
 longer done (§9.2), notifications, a dependent's readiness. Three
 properties, said so that they are known:
 - **Claiming makes a task one's own.** An agent can make any ready `todo`
@@ -1981,7 +1981,7 @@ reconciler does the same when it writes the typed value (`shadow`).
     the workspace holds what was not pushed, as the sandbox's git endpoint
     shows it (erring towards refusing): uncommitted or untracked files, or
     a local branch whose tip is neither a head pushed for one of the
-    workstream's tasks (`host.export`) nor an upstream tip; and when that
+    workstream's tasks (its typed work at the forge) nor an upstream tip; and when that
     cannot be told (the sandbox not running, no repository, the endpoint
     failing). Stashes are not shown by the endpoint, so not checked. With
     `--force`, the note lists what was lost as the check saw it. Where
@@ -2852,43 +2852,39 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   own (`coalesce/<task>`) is acted on, and merged only at the head this
   host pushed (its typed work at the forge for the round, 80f2dfbq B3c):
   otherwise a note says why, once.
-- **The host's fields** (`host.pr`, `host.pr_outcome`, `host.export`,
-  `host.export_round`, `host.export_pending`, `host.acp.session`, `host.sandbox`,
-  `host.sandbox.problems`, `host.earlier_work`) are its state between
-  runs, under the reserved prefix `host.`. Since 80f2dfbq's move the
-  typed value (§3.1) holds the host's state, and of these only `host.pr`
-  (the merge gate, §3.2), `host.sandbox` and `host.sandbox.problems`
-  (shown to people, read for no decision but their own display) are
-  still written (B6a: `host.export`, `host.export_round` and
-  `host.export_pending` no longer); the others stay readable on tasks
-  from before:
+- **The host's fields** (`host.pr`, `host.workspace`, `host.sandbox`,
+  `host.sandbox.problems`) are its state between runs, under the
+  reserved prefix `host.`. Since 80f2dfbq's move the typed value (§3.1)
+  holds the host's state, and of these only `host.pr` (the merge gate,
+  §3.2), `host.sandbox` and `host.sandbox.problems` (shown to people,
+  read for no decision but their own display) are still written. The
+  fields of before (`host.export`, `host.export_round`,
+  `host.export_pending`, `host.pr_outcome`, `host.earlier_work`,
+  `host.acp.session`) are written by no host and read by nothing: four
+  tasks of the sandbox project keep `host.acp.session`, inert (Ilias's
+  (b) on a69ea220). All of them:
   - only the task's owner writes them (the host acts as it), by PATCH or at
     creation; others get `not_owner`;
   - they are dropped whenever the owner changes (assign, steal,
     reassignment on leaving), and a task in review is then withdrawn from
     review in the same operation (its verdicts and force cleared): the new
     owner submits again, its host records its own push and pull request;
-  - the export state (`host.export`, `host.export_round`,
-    `host.export_pending`, `host.pr`, `host.pr_outcome`), true of the
-    work as it was when done, is dropped
-    whenever a task's effective status was done before an operation and
-    is not after it, whatever the operation (22he4gt9): a reopen (O8), a
-    reopen below it, a new child (O1), a move in or out (O3), a deletion
-    (O10). `host.earlier_work` (below) is dropped with it, though not
-    export state (it was set while the task is not done, so W5 does not
-    count it); since 80f2dfbq's B4b no host writes it: what was told of
-    earlier work is the told mark `earlier_work`, kept across a reopen. The sandbox's
-    own state (`host.sandbox`,
-    `host.sandbox.problems`, `host.acp.session`) stays. Dropping `host.pr`
-    matters too: kept, a merged pull request's merge would close the
-    reopened task again. The host's next push finds the branch's open
+  - the export state, `host.pr` alone since 80f2dfbq's B6 (the merge
+    gate), true of the work as it was when done, is dropped whenever a
+    task's effective status was done before an operation and is not
+    after it, whatever the operation (22he4gt9): a reopen (O8), a reopen
+    below it, a new child (O1), a move in or out (O3), a deletion (O10).
+    Kept, a merged pull request's merge would close the reopened task
+    again. What was told of earlier work is the told mark
+    `earlier_work`, kept across a reopen. The sandbox's own state
+    (`host.sandbox`, `host.sandbox.problems`, `host.workspace`) stays. The host's next push finds the branch's open
     pull request, or opens one. The other ways a task moves:
 
     | From | To | The host's fields |
     |---|---|---|
-    | done | not done (any operation) | the export state dropped, and `host.earlier_work` |
+    | done | not done (any operation) | `host.pr` dropped |
     | any | another owner | all dropped |
-    | in review | in progress (changes requested, withdrawn) | kept: the round says what was pushed (`host.export_round` is the round's), and a resubmission starts a new round, pushed again |
+    | in review | in progress (changes requested, withdrawn) | kept: the round says what was pushed (the typed work's round), and a resubmission starts a new round, pushed again |
     | cancelled | any | only by `revert` (§8.5), validated as a push |
     | under one root | under another (O3) | kept: the work stays in the old root's sandbox (a gap: twfe5hap) |
 
@@ -2958,7 +2954,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
 
   Links are the task's, which its agent may edit: the forge's answer is
   believed only when its pull request's branch is `coalesce/<task>` and
-  its head is the earlier head (`host.export`'s rule for a short one) or
+  its head is the earlier head (a short one, from before, as a prefix) or
   contains it in the mirror; otherwise the case is unknown, never merged.
   A head not in the mirror is unknown too.
   The told mark `earlier_work:<head>` (the full name the mirror gives the

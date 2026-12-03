@@ -436,7 +436,7 @@ let check_push ~sizes git ~branch updates =
                            && State.eff before.state id = Eff.Done
                            && State.eff snap.state id <> Eff.Done ->
                         Printf.sprintf
-                          "%s: done with its work exported (host.export): taken back to work through the API only (reopen drops the export)"
+                          "%s: done with a pull request (host.pr, the merge gate): taken back to work through the API only (reopen drops it)"
                           (Id.to_string id)
                         :: acc
                     | Some _ -> acc
