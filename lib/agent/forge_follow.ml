@@ -78,7 +78,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   let id = v.task.id and ids = Id.to_string v.task.id in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.poster ctx.project (Entry.Task id) Note body)) in
   let pushed_head = match v.task.hosted.work with At_forge { head; _ } -> Some head | _ -> None in
-  let key o = Option.map (fun h -> Hosted.Told.Pr_outcome (h, Result.get_ok (Hosted.kind_of_string o))) pushed_head in
+  let key o = Option.map (fun h -> Hosted.Told.Pr_outcome (h, o)) pushed_head in
   (* Each outcome said once at its head: not said again while marked. *)
   let said o = match key o with Some k -> Hosted.Told.mem k v.task.hosted.told | None -> true in
   let mark o = Option.iter (fun k -> ignore (errors ctx "pr_outcome mark" (C.As_host.update_hosted ctx.poster ctx.project id [ Hosted.Add_told k ]))) (key o) in
@@ -101,10 +101,15 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
     | At_forge { head; round = Some r } when (r :> int) = v.task.round -> ch.head = Hosted.head_to_string head
     | _ -> false
   in
+  (* The note first, then the withdraw (as a conflict's): a stop after the
+     withdraw and before the note would leave the task out of review, where
+     the follower never comes back, and the note lost (coalesce-e8's point
+     2 on cf47207). A withdraw that fails (a concurrent change) is logged;
+     the note stands, and the mark keeps it from being said again. *)
   let back_to_agent o text why =
-    if (not (said o)) && Option.is_some (errors ctx "withdraw from review" (C.start ctx.client ctx.project id))
-    then begin
+    if not (said o) then begin
       note (Printf.sprintf "**Not merged:** %s (%s). Back to its agent." why ch.url);
+      ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
       ctx.feedback v text;
       mark o
     end
@@ -116,7 +121,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   (* Approved before this round's work was pushed: wait for the push. *)
   | F.Open when approved && Exporter.submitted v -> ()
   | F.Open when approved && not reviewed_head ->
-      back_to_agent "moved"
+      back_to_agent Moved
         (Shown.concat Shown.empty
            [
              Shown.literal "Your pull request ";
@@ -136,7 +141,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
           (* Not mergeable as reviewed: back to its agent, to bring the
              base branch in (new commits: never rewritten), then a new
              round of review. *)
-          if not (said "conflict") then begin
+          if not (said Conflict) then begin
             note (Printf.sprintf "**Cannot merge** %s. Back to its agent. GitHub said:\n\n%s" ch.url (quoted why));
             ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
             (* The forge's words (its reason) are outside text: framed. *)
@@ -152,32 +157,35 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
                       of review. The forge said:\n\n";
                    Shown.framed why;
                  ]);
-            mark "conflict"
+            mark Conflict
           end
       | Error e -> ctx.log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
   | F.Merged when approved -> finish "by hand, on GitHub"
   | F.Merged ->
-      if not (said "merged") then begin
+      if not (said Merged) then begin
         note
           (Printf.sprintf
              "**Merged by hand** on GitHub (%s), before every reviewer approved: the task is done once they do (or \
               once a project admin changes its reviewers)."
              ch.url);
-        mark "merged"
+        mark Merged
       end
   | F.Closed ->
-      if not (said "closed") then begin
-        if (Task.status v.task) = Task.In_review then ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
-        ignore (errors ctx "give back" (C.release ctx.client ctx.project id));
+      (* The question first, then the give-back: a stop between the
+         give-back and the question would leave a task out of review that
+         the follower never comes back to (coalesce-e8's point 2). *)
+      if not (said Closed) then begin
         ignore
           (errors ctx "ask"
              (C.As_host.post ctx.poster ctx.project (Entry.Task id) Question
                 (Printf.sprintf
-                   "**Pull request closed without merging:** %s. The task is back to todo. What now: drop the task \
-                    (cancel it), redo it differently (say how), or reopen the pull request?"
+                   "**Pull request closed without merging:** %s. The task is given back to todo. What now: drop the \
+                    task (cancel it), redo it differently (say how), or reopen the pull request?"
                    ch.url)));
+        if (Task.status v.task) = Task.In_review then ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
+        ignore (errors ctx "give back" (C.release ctx.client ctx.project id));
         ctx.log (Printf.sprintf "%s: pull request closed without merging" ids);
-        mark "closed"
+        mark Closed
       end
   | F.Open -> ()
 

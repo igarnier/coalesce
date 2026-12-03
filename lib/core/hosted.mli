@@ -98,6 +98,13 @@ val resetting : slot -> bool
 
 (** A said-once mark: what was said, on the thing it is about. *)
 module Told : sig
+  (** What became of a pull request at the head this host pushed
+      (80f2dfbq, B4b): merged by hand, closed, its head moved off the work
+      pushed, or not mergeable. A closed set: any other word is refused. *)
+  type pr_kind = Merged | Closed | Moved | Conflict
+
+  val pr_kind_to_string : pr_kind -> string
+
   type key =
     | Pushed of head
     | Push_waiting of head
@@ -116,10 +123,11 @@ module Told : sig
     | Push_awaited of round  (** a review round's push awaited: a visitor's key *)
     | Visit_given_up of round  (** a review or answer given up, by round: a visitor's key *)
     | Work_lost of head  (** the task's work at that head found nowhere (L1): refused, lost *)
-    | Pr_outcome of head * kind
+    | Pr_outcome of head * pr_kind
         (** what became of the pull request at the head this host pushed
-            (merged by hand, closed, moved, conflict: by kind; 80f2dfbq,
-            B4); "pr_outcome:<head>:<kind>" *)
+            (80f2dfbq, B4); "pr_outcome:<head>:<kind>". [Merged] and
+            [Closed] once per head; [Moved] and [Conflict] once per round
+            pushed (pruned when the round recorded changes, B4b). *)
     | Rewritten_under of head
         (** the branch rewritten under the head waiting in the mirror (F2:
             not exported over it; B4); taken back once it is pushed or

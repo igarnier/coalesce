@@ -5385,7 +5385,7 @@ let test_follow_marks () =
     (a, pull, Result.get_ok (Hosted.head_of_string head))
   in
   let said t sub = List.length (entries_with admin t ~sub) in
-  let marked t h k = Hosted.Told.mem (Pr_outcome (h, Result.get_ok (Hosted.kind_of_string k))) (task admin t).task.hosted.told in
+  let marked t h k = Hosted.Told.mem (Pr_outcome (h, k)) (task admin t).task.hosted.told in
   (* Merged by hand before the approvals: said once over two follows,
      marked; the mark gone (a stop between post and mark): said again. *)
   let hand, ph, hh = submitted "Paint the door" in
@@ -5394,8 +5394,8 @@ let test_follow_marks () =
   follow ();
   follow ();
   Alcotest.(check int) "merged by hand: said once" 1 (said hand "**Merged by hand**");
-  Alcotest.(check bool) "  marked merged at the head pushed" true (marked hand hh "merged");
-  ignore (ok (C.As_host.update_hosted host "demo" hand [ Hosted.Remove_told (Pr_outcome (hh, Result.get_ok (Hosted.kind_of_string "merged"))) ]));
+  Alcotest.(check bool) "  marked merged at the head pushed" true (marked hand hh Merged);
+  ignore (ok (C.As_host.update_hosted host "demo" hand [ Hosted.Remove_told (Pr_outcome (hh, Merged)) ]));
   follow ();
   Alcotest.(check int) "  the mark lost (a stop between): said twice, never not at all" 2 (said hand "**Merged by hand**");
   (* Closed without merging: said once, marked closed. *)
@@ -5404,7 +5404,7 @@ let test_follow_marks () =
   follow ();
   follow ();
   Alcotest.(check int) "closed: asked once" 1 (said cl "**Pull request closed without merging:**");
-  Alcotest.(check bool) "  marked closed" true (marked cl hc "closed");
+  Alcotest.(check bool) "  marked closed" true (marked cl hc Closed);
   (* A conflict: said, withdrawn, marked; resubmitted at the same head,
      the round recorded, approved again, then one follow: said again. *)
   let cf, _, hf = submitted "Paint the roof" in
@@ -5413,10 +5413,10 @@ let test_follow_marks () =
   follow ();
   Alcotest.(check int) "conflict: said" 1 (said cf "**Cannot merge**");
   Alcotest.(check string) "  back to its agent" "in_progress" (status admin cf);
-  Alcotest.(check bool) "  marked conflict" true (marked cf hf "conflict");
+  Alcotest.(check bool) "  marked conflict" true (marked cf hf Conflict);
   ignore (ok (C.complete bob_c "demo" cf ~force:false ()));
   push_round ~client:bob_c ~head:(Hosted.head_to_string hf) cf;
-  Alcotest.(check bool) "  resubmitted, another round recorded: taken back" false (marked cf hf "conflict");
+  Alcotest.(check bool) "  resubmitted, another round recorded: taken back" false (marked cf hf Conflict);
   ignore (ok (C.review admin "demo" cf ~approve:true ()));
   follow ();
   Alcotest.(check int) "  approved again at the same head: said again" 2 (said cf "**Cannot merge**");

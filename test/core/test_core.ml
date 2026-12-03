@@ -1084,7 +1084,7 @@ let test_hosted () =
       Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2');
       (* B4's: what became of a pull request, the rewrite under a waiting
          head. *)
-      Pr_outcome (hd '3', kind "merged"); Pr_outcome (hd '3', kind "moved"); Rewritten_under (hd '4');
+      Pr_outcome (hd '3', Merged); Pr_outcome (hd '3', Moved); Rewritten_under (hd '4');
       (* The follow-up to e7fddec: a held member's own kind. *)
       Held_across ]
   in
@@ -1098,9 +1098,11 @@ let test_hosted () =
   List.iter
     (fun s -> Alcotest.(check bool) ("refused: " ^ s) true (Result.is_error (Hosted.Told.key_of_string s)))
     [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said";
-      "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under"; "held_across:x" ];
+      "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under"; "held_across:x";
+      (* A pull request's outcome is one of four (coalesce-e8 on cf47207). *)
+      "pr_outcome:" ^ String.make 40 'a' ^ ":reopened"; "pr_outcome:" ^ String.make 40 'a' ^ ":Merged" ];
   Alcotest.(check (option string)) "pr_outcome's spelling" (Some ("pr_outcome:" ^ String.make 40 '3' ^ ":closed"))
-    (Some (Hosted.Told.key_to_string (Pr_outcome (hd '3', kind "closed"))));
+    (Some (Hosted.Told.key_to_string (Pr_outcome (hd '3', Closed))));
   (* The told set stays bounded (B4; coalesce-e8's point 1 on 32b24088):
      over many pushes and rounds, the head-keyed marks of other heads
      pruned with the work, the round-keyed ones below the round, and the
@@ -1114,7 +1116,7 @@ let test_hosted () =
         let round = i + 1 in
         let t = upd ~round t (Set_work { expected = t.Hosted.work; next = At_forge { head = h'; round = Some (r round) } }) in
         List.fold_left (fun t k -> upd ~round t (Add_told k)) t
-          [ Pushed h'; Pr_outcome (h', kind "moved"); Pr_outcome (h', kind "closed"); Pr_failed h'; Forge_outcome h';
+          [ Pushed h'; Pr_outcome (h', Moved); Pr_outcome (h', Closed); Pr_failed h'; Forge_outcome h';
             Earlier_work h; Lost (Some h); Unsettled_member (Some h); Push_awaited (r round); Visit_given_up (r round); Sandbox (kind "egress") ])
       Hosted.empty (List.init 50 Fun.id)
   in
@@ -1124,9 +1126,9 @@ let test_hosted () =
      another round at the same head takes them back; merged and closed
      stay. A push landing (waiting, then at the forge, the same round)
      keeps them all. *)
-  let outcomes = [ Hosted.Told.Pr_outcome (hd 'a', kind "moved"); Pr_outcome (hd 'a', kind "conflict"); Pr_outcome (hd 'a', kind "merged"); Pr_outcome (hd 'a', kind "closed") ] in
+  let outcomes = [ Hosted.Told.Pr_outcome (hd 'a', Moved); Pr_outcome (hd 'a', Conflict); Pr_outcome (hd 'a', Merged); Pr_outcome (hd 'a', Closed) ] in
   let with_outcomes w = Hosted.with_told (Hosted.Told.of_list outcomes) (Hosted.with_work w Hosted.empty) in
-  let kinds t = List.filter_map (function Hosted.Told.Pr_outcome (_, k) -> Some (k :> string) | _ -> None) (Hosted.Told.elements t.Hosted.told) in
+  let kinds t = List.filter_map (function Hosted.Told.Pr_outcome (_, k) -> Some (Hosted.Told.pr_kind_to_string k) | _ -> None) (Hosted.Told.elements t.Hosted.told) in
   let at1 = with_outcomes (At_forge { head = hd 'a'; round = Some (r 1) }) in
   let t = upd ~round:2 at1 (Set_work { expected = at1.work; next = At_forge { head = hd 'a'; round = Some (r 2) } }) in
   Alcotest.(check (list string)) "another round: moved and conflict taken back" [ "closed"; "merged" ] (List.sort compare (kinds t));

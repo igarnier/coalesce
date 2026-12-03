@@ -71,6 +71,19 @@ let resetting s = s.phase = Being_reset
 let settling_stale s = match s.phase with Open -> None | Being_collected -> Some "the slot is being collected" | Being_reset -> Some "the slot is being reset"
 
 module Told = struct
+  (* What became of a pull request (80f2dfbq, B4b; coalesce-e8 on cf47207):
+     a closed set, so that the prune and its readers match constructors. *)
+  type pr_kind = Merged | Closed | Moved | Conflict
+
+  let pr_kind_to_string = function Merged -> "merged" | Closed -> "closed" | Moved -> "moved" | Conflict -> "conflict"
+
+  let pr_kind_of_string = function
+    | "merged" -> Ok Merged
+    | "closed" -> Ok Closed
+    | "moved" -> Ok Moved
+    | "conflict" -> Ok Conflict
+    | s -> Error (Printf.sprintf "%S is not a pull request's outcome (merged, closed, moved, conflict)" s)
+
   type key =
     | Pushed of head
     | Push_waiting of head
@@ -84,7 +97,7 @@ module Told = struct
     | Push_awaited of round
     | Visit_given_up of round
     | Work_lost of head
-    | Pr_outcome of head * kind
+    | Pr_outcome of head * pr_kind
     | Rewritten_under of head
     | Held_across
 
@@ -105,7 +118,7 @@ module Told = struct
     | Push_awaited n -> "push_awaited:" ^ string_of_int n
     | Visit_given_up n -> "visit_given_up:" ^ string_of_int n
     | Work_lost h -> "work_lost:" ^ h
-    | Pr_outcome (h, k) -> "pr_outcome:" ^ h ^ ":" ^ k
+    | Pr_outcome (h, k) -> "pr_outcome:" ^ h ^ ":" ^ pr_kind_to_string k
     | Rewritten_under h -> "rewritten_under:" ^ h
     | Held_across -> "held_across"
 
@@ -142,7 +155,7 @@ module Told = struct
           | None -> Error "pr_outcome: a head and a kind are required"
           | Some i ->
               let* h = head_of_string (String.sub a 0 i) in
-              let* k = kind_of_string (String.sub a (i + 1) (String.length a - i - 1)) in
+              let* k = pr_kind_of_string (String.sub a (i + 1) (String.length a - i - 1)) in
               Ok (Pr_outcome (h, k)))
       | _ -> Error "not a told key"
     in
@@ -472,7 +485,7 @@ let prune ~round ~prev next told =
        approval is told again. The follower acts on them only once the
        work records the task's current round (Owed.pushed), so this prune
        comes first. *)
-    | Pr_outcome (h, k) when ((k :> string) = "moved" || (k :> string) = "conflict") && work_round prev <> work_round next -> false
+    | Pr_outcome (_, (Moved | Conflict)) when work_round prev <> work_round next -> false
     | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h | Work_lost h | Pr_outcome (h, _) | Rewritten_under h -> head = Some h
     | Push_awaited r | Visit_given_up r -> r >= round
     (* Bounded where they are added ([add_told]: one each), or by their

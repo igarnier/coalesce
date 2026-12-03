@@ -2868,7 +2868,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   What was said is the told mark `pr_outcome:<head>:<kind>` (80f2dfbq,
   B4b), at the head the host pushed (the follower acts only on a task at
   the forge), written after the note, so a stop between says it twice,
-  never not at all. `merged` and `closed` are said once per head; `moved`
+  never not at all; the note (or the sponsor's question) is posted before
+  the task is withdrawn or given back, since the follower does not come
+  back to a task out of review (coalesce-e8 on cf47207). The kind is one
+  of the four; any other word is refused. `merged` and `closed` are said once per head; `moved`
   and `conflict` once per round pushed, taken back when a resubmission
   records another round (the follower acts on them only once the work
   records the task's current round, so the take-back comes first). The

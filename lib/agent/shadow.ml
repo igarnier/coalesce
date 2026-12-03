@@ -673,7 +673,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                       when (match v.task.hosted.work with
                            | At_forge a ->
                                List.exists
-                                 (function Hosted.Told.Pr_outcome (h, k) -> h = a.head && ((k :> string) = "merged" || (k :> string) = "closed") | _ -> false)
+                                 (function Hosted.Told.Pr_outcome (h, (Merged | Closed)) -> h = a.head | _ -> false)
                                  (Hosted.Told.elements v.task.hosted.told)
                            | _ -> false) ->
                         ignore (write id [ Hosted.Add_told (N.told_key sy) ])
