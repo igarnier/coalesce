@@ -101,14 +101,23 @@ let message c ~branch ~(head : Head.t) case =
          and continue on your branch."
         head branch (Code.branch c) (Code.branch c)
 
-let check (ws : Workstream.t) (v : Task_view.t) =
+(* The told mark: the session that has it in its history was told
+   (80f2dfbq, B4b). A new session ([fresh]) is told whatever it says. The
+   mark holds the full name; a link, the export's short one: the same
+   commit when the full name starts with it. *)
+let told_head (v : Task_view.t) =
+  List.find_map (function Hosted.Told.Earlier_work h -> Some (Hosted.head_to_string h) | _ -> None) (Hosted.Told.elements v.task.hosted.told)
+
+let told_of v (head : Head.t) = match told_head v with Some h -> String.starts_with ~prefix:(head :> string) h | None -> false
+
+let check (ws : Workstream.t) ~fresh (v : Task_view.t) =
   if (not (Handle.equal v.task.owner ws.me)) || Eff.is_terminal v.effective_status then None
   else
     let tb = Code.Task_branch.of_task v.task.id in
     let branch = (tb :> string) in
     match earlier_head v branch with
     | None -> None
-    | Some head when Host_fields.Earlier_work.get v = Some (head :> string) -> None
+    | Some head when (not fresh) && told_of v head -> None
     | Some head -> (
         match ws.code () with
         | None -> None
@@ -125,7 +134,9 @@ let check (ws : Workstream.t) (v : Task_view.t) =
    the forge's answer is believed (case's rule), so a reviewer sees what
    was already reviewed. *)
 let in_body (ws : Workstream.t) c (v : Task_view.t) =
-  match Option.bind (Host_fields.Earlier_work.get v) Head.of_link with
+  (* The earlier work its agent was told of: the link's head, if marked. *)
+  let branch = (Code.Task_branch.of_task v.task.id :> string) in
+  match Option.bind (earlier_head v branch) (fun h -> if told_of v h then Some h else None) with
   | None -> None
   | Some h -> (
       let head = (h :> string) in
@@ -138,5 +149,10 @@ let in_body (ws : Workstream.t) c (v : Task_view.t) =
           Some (Printf.sprintf "This follows earlier work on the task, up to %s, proposed as #%d (%s) and closed without being merged: it is proposed again here." head ch.number ch.url)
       | Unknown -> Some (Printf.sprintf "This follows earlier work on the task, up to %s, no longer a branch here: it may already have been merged (squashed)." head))
 
+(* The link's short head, resolved by the mirror to the full name a told
+   mark holds; a commit the mirror lacks is not marked (logged), so it is
+   told again at the next start. *)
 let mark (ws : Workstream.t) (v : Task_view.t) head =
-  ignore (Workstream.errors ws "earlier work" (Coalesce_client.Client.As_host.edit_task ws.poster ws.project v.task.id (Host_fields.Earlier_work.patch head)))
+  match Option.bind (Option.bind (ws.code ()) (fun c -> Code.full_commit c head)) (fun s -> Result.to_option (Hosted.head_of_string s)) with
+  | None -> ws.log (Printf.sprintf "%s: earlier work %s: not in the mirror, not marked" (Id.to_string v.task.id) head)
+  | Some h -> ignore (Workstream.errors ws "earlier work" (Coalesce_client.Client.As_host.update_hosted ws.poster ws.project v.task.id [ Hosted.Add_told (Earlier_work h) ]))

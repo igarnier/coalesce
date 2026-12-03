@@ -319,7 +319,12 @@ let world ?(pr = no_pr) ~server ~views ~records ~volumes ~me ~code ~fetch () =
     let f = member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(Option.bind view (merged_of ~pr)) id in
     (* Its branch seen gone: merged as read after that, as for the rows
        (the comparison's L1 and SH-4: coalesce-e8's nit 2 on 76a6188). *)
-    match (f.branch, view) with N.Seen None, Some v -> { f with merged = merged_of ~gone:true ~pr v } | _ -> f
+    match (f.branch, view) with
+    | N.Seen None, Some v -> { f with merged = merged_of ~gone:true ~pr v }
+    (* Seen there: the gone serial cleared, as [observed] does (coalesce-e8's
+       nit on fdab3a0). *)
+    | N.Seen (Some _), Some v -> { f with merged = merged_of ~gone:false ~pr v }
+    | _ -> f
   in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
   let observe ~markless ~status r =
@@ -660,12 +665,16 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                     (* The export's own sayings (cd446e07 §4): posted, then
                        the told mark, so a stop between says it twice,
                        never not at all. Every other saying is B4's. *)
-                    (* F-4 where the follower already said what became of
-                       the pull request at that head (B4b's pr_outcome):
-                       marked, not said twice. *)
+                    (* F-4 where the follower already said the pull
+                       request merged or closed at that head (B4b), whose
+                       branch may then go: marked, not said twice. Moved
+                       and conflict leave the branch where it is. *)
                     | N.Say (Forge_outcome _ as sy)
                       when (match v.task.hosted.work with
-                           | At_forge a -> List.exists (function Hosted.Told.Pr_outcome (h, _) -> h = a.head | _ -> false) (Hosted.Told.elements v.task.hosted.told)
+                           | At_forge a ->
+                               List.exists
+                                 (function Hosted.Told.Pr_outcome (h, k) -> h = a.head && ((k :> string) = "merged" || (k :> string) = "closed") | _ -> false)
+                                 (Hosted.Told.elements v.task.hosted.told)
                            | _ -> false) ->
                         ignore (write id [ Hosted.Add_told (N.told_key sy) ])
                     (* Every other saying of the rows (B4a): F-1, F-3,

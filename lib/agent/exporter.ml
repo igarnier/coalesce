@@ -202,16 +202,23 @@ let set_review ctx (v : Task_view.t) value =
     end
   end
 
-(* [quiet]: a failure is logged, not noted again (open_missing_prs, for a
-   failure already said for that branch). *)
-let pull_request ?(quiet = false) ?(on_change = ignore) ctx (c : Code.t) (v : Task_view.t) ~branch =
+(* [quiet]: a failure is logged, not noted again (one already said at that
+   head). [on_failed]: called once a failure is noted (the told mark
+   [Pr_failed head], after the post: 80f2dfbq, B4b). *)
+let pull_request ?(quiet = false) ?(on_change = ignore) ?(on_failed = ignore) ctx (c : Code.t) (v : Task_view.t) ~branch =
   let module F = Coalesce_forge.Forge in
   match ctx.ws.forge with
   | None -> ()
   | Some make -> (
       let id = Id.to_string v.task.id in
       let note body = ignore (errors ctx "note" (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note body)) in
-      let failed body = if quiet then ctx.ws.log (id ^ ": " ^ body) else note body in
+      let failed body =
+        if quiet then ctx.ws.log (id ^ ": " ^ body)
+        else begin
+          note body;
+          on_failed ()
+        end
+      in
       (* The pull request, recorded twice: the host's field (host.pr, its
          state, dropped when the task leaves done) and a link on the task,
          which a reopen keeps, so that the work's later rounds can learn
@@ -266,7 +273,7 @@ let pull_request ?(quiet = false) ?(on_change = ignore) ctx (c : Code.t) (v : Ta
           ctx.ws.log (Printf.sprintf "%s: no pull request: %s" id why);
           if submitted v then (
             set_review ctx v `Failed;
-            note (Printf.sprintf "**Not submitted for review:** no pull request can be opened (%s)." why))
+            failed (Printf.sprintf "**Not submitted for review:** no pull request can be opened (%s)." why))
       | Ok f -> (
           match retrying 2 (fun () -> f.find_change ~branch) with
           | Ok (Some ch) ->
@@ -842,8 +849,9 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
 (* F-2 (80f2dfbq, B3b; the task rows decide it): the task's pull request
    found or opened, at the head its typed value names, the change given to
    [on_change] (Pr_watch.record: the next pass reads it open). Once per
-   (task, head) a run, under the root's lock; a failure already said on the
-   task for that branch is logged, not said again (57hw6q1g's bounds). *)
+   (task, head) a run, under the root's lock; a failure already said at
+   that head (its told mark [Pr_failed head], 80f2dfbq B4b) is logged, not
+   said again (57hw6q1g's bounds). *)
 let open_pr t (v : Task_view.t) ~head ~on_change =
   let ctx = t.ctx in
   match ctx.ws.code () with
@@ -855,10 +863,7 @@ let open_pr t (v : Task_view.t) ~head ~on_change =
         let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
         let idx = Workstreams.index ~pin:Workstreams.Workspace_field ~me:ctx.ws.me (ctx.ws.views ()) in
         Eio.Mutex.use_ro (lock t (Sandbox_rules.root_of idx v.task.id)) @@ fun () ->
-        let said =
-          match C.entries ctx.ws.client ctx.ws.project (Entry.Task v.task.id) with
-          | Ok es -> List.exists (fun (e : Entry.t) -> Stringext.find_from e.body ~pattern:("**Pull request failed** for branch " ^ ref_) <> None) es
-          | Error _ -> false
-        in
-        pull_request ~quiet:said ~on_change ctx c v ~branch:ref_
+        let said = Hosted.Told.mem (Pr_failed head) v.task.hosted.told in
+        let on_failed () = ignore (errors ctx "pr_failed mark" (C.As_host.update_hosted ctx.ws.poster ctx.ws.project v.task.id [ Hosted.Add_told (Pr_failed head) ])) in
+        pull_request ~quiet:said ~on_change ~on_failed ctx c v ~branch:ref_
       end

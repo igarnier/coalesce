@@ -104,6 +104,11 @@ module Told : sig
     | Pr_failed of head
     | Forge_outcome of head  (** merged by hand, closed, moved by another *)
     | Earlier_work of head
+        (** what became of the task's earlier work at that head, told to
+            its agent at a start: the session that has it in its history
+            was told. A new session is told whatever this says; it spares
+            only a session resumed with its history (80f2dfbq, B4b;
+            coalesce-e8's point 2 on c5efb575). One of its kind. *)
     | Start_held of kind  (** by its reason's kind *)
     | Lost of head option  (** a dirty slot's volume gone outside the host *)
     | Unsettled_member of head option  (** another owner's member, unsettled in a sandbox *)
@@ -303,8 +308,11 @@ val host_edge : export_work:bool -> work -> work -> bool
 
 (** One update on a value, for a task at review [round]. A [Set_work]
     that changes the work prunes the told marks about another head
-    (pushed, push waiting, pull request failed, forge outcome) and the
-    visitor's marks of earlier rounds. *)
+    (pushed, push waiting, pull request failed, forge outcome, pull
+    request outcome, rewritten under) and the visitor's marks of earlier
+    rounds; one that changes the round the work records (a resubmission
+    recorded) also prunes a pull request's [moved] and [conflict], said
+    once per round pushed (80f2dfbq, B4b). *)
 val update : round:int -> export_work:bool -> t -> update -> (t, [ `Stale of string | `Refused of string ]) result
 
 (** What an owner change leaves (model 2.2): the work unknown; the

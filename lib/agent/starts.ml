@@ -13,9 +13,9 @@ open Sessions
 (* What became of a task's earlier work (Earlier_work, 76bc52rg), told
    before the first prompt of the task's next session: the host's, once
    its workstreams' context exists (it needs the mirror and the forge). *)
-type earlier = { check : Task_view.t -> (Shown.t * (unit -> unit)) option }
+type earlier = { check : fresh:bool -> Task_view.t -> (Shown.t * (unit -> unit)) option }
 
-let no_earlier = { check = (fun _ -> None) }
+let no_earlier = { check = (fun ~fresh:_ _ -> None) }
 
 type ctx = {
   base : Host_ctx.t;
@@ -103,7 +103,7 @@ let start_session t task ~acks =
             | Some s ->
                 (* Before the first prompt, what became of its earlier work
                    (coalesce-4c: where to start from, so first). *)
-                let earlier = (t.earlier ()).check v in
+                let earlier = (t.earlier ()).check ~fresh:true v in
                 Runner.enqueue s
                   {
                     text =
@@ -406,7 +406,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           (* What became of its earlier work, leading the prompt queued
              (76bc52rg); marked told once queued, so a host stopping before
              is told again at the next start. *)
-          let earlier = (t.earlier ()).check v in
+          let earlier = (t.earlier ()).check ~fresh v in
           let enqueue text =
             let text = match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
             Runner.enqueue s { text; acks; close = false };

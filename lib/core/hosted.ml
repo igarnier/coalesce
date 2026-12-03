@@ -461,9 +461,18 @@ let work_head = function
   | Refused { head; _ } -> head
   | Unknown -> None
 
-let prune ~round next told =
+let work_round = function Waiting { round; _ } | At_forge { round; _ } -> round | Unknown | Nothing_to_push _ | Refused _ -> None
+
+let prune ~round ~prev next told =
   let head = work_head next in
   let keep : Told.key -> bool = function
+    (* A pull request's [moved] or [conflict]: said once per round pushed
+       at the head (80f2dfbq, B4b; coalesce-e8's point 1 on c5efb575): a
+       resubmission recording another round takes them back, so that its
+       approval is told again. The follower acts on them only once the
+       work records the task's current round (Owed.pushed), so this prune
+       comes first. *)
+    | Pr_outcome (h, k) when ((k :> string) = "moved" || (k :> string) = "conflict") && work_round prev <> work_round next -> false
     | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h | Work_lost h | Pr_outcome (h, _) | Rewritten_under h -> head = Some h
     | Push_awaited r | Visit_given_up r -> r >= round
     (* Bounded where they are added ([add_told]: one each), or by their
@@ -504,7 +513,7 @@ let update ~round ~export_work t u =
       else if not (host_edge ~export_work expected next) then
         refused "%s -> %s is not a host's edge" (work_name expected) (work_name next)
       else if next = t.work then Ok t
-      else Ok { t with work = next; told = prune ~round next t.told }
+      else Ok { t with work = next; told = prune ~round ~prev:t.work next t.told }
   | Turn { expected } -> (
       match (t.slot, expected) with
       (* No mark (never compared): a mark that says no

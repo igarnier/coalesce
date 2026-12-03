@@ -67,16 +67,6 @@ module Export_round : sig
   val patch : int -> Op.patch
 end
 
-(** [host.pr_outcome]: the outcome of the task's pull request already said
-    (each said once). Absent: an outcome may be said twice (noise only). *)
-module Pr_outcome : sig
-  type t = Merged | Closed | Wrong_branch | Moved of int | Conflict of int
-
-  val to_string : t -> string
-  val get : Task_view.t -> t option
-  val patch : t -> Op.patch
-end
-
 (** [host.pr]: the task's pull request, a URL (free-form: no proof of
     anything, 84jyqfmf §2.1). *)
 module Pr : sig
@@ -89,13 +79,6 @@ end
 module Workspace : sig
   val get : Task_view.t -> Id.t option
   val patch : Id.t -> Op.patch
-end
-
-(** [host.earlier_work]: the head of the task's earlier work (gone from the
-    repository) that its agent was told of (76bc52rg). *)
-module Earlier_work : sig
-  val get : Task_view.t -> string option
-  val patch : string -> Op.patch
 end
 
 (** [host.acp.session]: the agent's session on the task, an id

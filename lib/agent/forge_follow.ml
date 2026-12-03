@@ -66,16 +66,22 @@ let pr_number url =
    review that every reviewer approved is squash-merged, the head they
    reviewed, then completed; a merge by hand completes it too (once
    approved); a pull request closed without merging gives the task
-   back, and its sponsor is asked what to do. Notes that should be
-   said once are marked by the field [pr_outcome]. *)
+   back, and its sponsor is asked what to do. Notes said once are
+   marked by the told mark [Pr_outcome (head, kind)], at the head this
+   host pushed (the follower acts only on a task at the forge), posted
+   first, then marked: a stop between says it twice, never not at all
+   (80f2dfbq, B4b). [moved] and [conflict] are said once per round pushed
+   (Hosted.prune takes them back when a resubmission records another
+   round); [merged] and [closed] once per head. *)
 let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) (ch : Coalesce_forge.Forge.change) =
   let module F = Coalesce_forge.Forge in
   let id = v.task.id and ids = Id.to_string v.task.id in
   let note body = ignore (errors ctx "note" (C.As_host.post ctx.poster ctx.project (Entry.Task id) Note body)) in
-  let module O = Host_fields.Pr_outcome in
-  (* Each outcome said once: marked, and not said again while marked. *)
-  let said o = O.get v = Some o in
-  let mark o = ignore (errors ctx "pr_outcome field" (C.As_host.edit_task ctx.poster ctx.project id (O.patch o))) in
+  let pushed_head = match v.task.hosted.work with At_forge { head; _ } -> Some head | _ -> None in
+  let key o = Option.map (fun h -> Hosted.Told.Pr_outcome (h, Result.get_ok (Hosted.kind_of_string o))) pushed_head in
+  (* Each outcome said once at its head: not said again while marked. *)
+  let said o = match key o with Some k -> Hosted.Told.mem k v.task.hosted.told | None -> true in
+  let mark o = Option.iter (fun k -> ignore (errors ctx "pr_outcome mark" (C.As_host.update_hosted ctx.poster ctx.project id [ Hosted.Add_told k ]))) (key o) in
   let finish how =
     match C.complete ctx.client ctx.project id ~force:false () with
     | Ok _ ->
@@ -98,27 +104,19 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
   let back_to_agent o text why =
     if (not (said o)) && Option.is_some (errors ctx "withdraw from review" (C.start ctx.client ctx.project id))
     then begin
-      mark o;
       note (Printf.sprintf "**Not merged:** %s (%s). Back to its agent." why ch.url);
-      ctx.feedback v text
+      ctx.feedback v text;
+      mark o
     end
   in
-  let refuse o why =
-    if not (said o) then begin
-      mark o;
-      note (Printf.sprintf "**Not merged:** %s (%s)." why ch.url);
-      ctx.log (Printf.sprintf "%s: not merged: %s" ids why)
-    end
-  in
-  if not own_branch then
-    refuse Wrong_branch
-      (Printf.sprintf "the pull request is for branch %s, not this task's coalesce/%s" (code ch.branch) ids)
+  (* Found by its branch (B3c): never another's. *)
+  if not own_branch then ctx.log (Printf.sprintf "%s: the change found is for branch %s, not its own" ids ch.branch)
   else
   match ch.state with
   (* Approved before this round's work was pushed: wait for the push. *)
   | F.Open when approved && Exporter.submitted v -> ()
   | F.Open when approved && not reviewed_head ->
-      back_to_agent (Moved v.task.round)
+      back_to_agent "moved"
         (Shown.concat Shown.empty
            [
              Shown.literal "Your pull request ";
@@ -138,8 +136,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
           (* Not mergeable as reviewed: back to its agent, to bring the
              base branch in (new commits: never rewritten), then a new
              round of review. *)
-          if not (said (Conflict v.task.round)) then begin
-            mark (Conflict v.task.round);
+          if not (said "conflict") then begin
             note (Printf.sprintf "**Cannot merge** %s. Back to its agent. GitHub said:\n\n%s" ch.url (quoted why));
             ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
             (* The forge's words (its reason) are outside text: framed. *)
@@ -154,22 +151,22 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
                      ": new commits, never a rewrite), resolve any conflicts, commit, then call complete: a new round \
                       of review. The forge said:\n\n";
                    Shown.framed why;
-                 ])
+                 ]);
+            mark "conflict"
           end
       | Error e -> ctx.log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
   | F.Merged when approved -> finish "by hand, on GitHub"
   | F.Merged ->
-      if not (said Merged) then begin
-        mark Merged;
+      if not (said "merged") then begin
         note
           (Printf.sprintf
              "**Merged by hand** on GitHub (%s), before every reviewer approved: the task is done once they do (or \
               once a project admin changes its reviewers)."
-             ch.url)
+             ch.url);
+        mark "merged"
       end
   | F.Closed ->
-      if not (said Closed) then begin
-        mark Closed;
+      if not (said "closed") then begin
         if (Task.status v.task) = Task.In_review then ignore (errors ctx "withdraw from review" (C.start ctx.client ctx.project id));
         ignore (errors ctx "give back" (C.release ctx.client ctx.project id));
         ignore
@@ -179,7 +176,8 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
                    "**Pull request closed without merging:** %s. The task is back to todo. What now: drop the task \
                     (cancel it), redo it differently (say how), or reopen the pull request?"
                    ch.url)));
-        ctx.log (Printf.sprintf "%s: pull request closed without merging" ids)
+        ctx.log (Printf.sprintf "%s: pull request closed without merging" ids);
+        mark "closed"
       end
   | F.Open -> ()
 

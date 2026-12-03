@@ -16,8 +16,9 @@ open V1
 (** What to tell a task's agent before its next session's first prompt
     (what became of its earlier work, 76bc52rg; where its pushed work is,
     twfe5hap): [check] gives the message and what to do once it is queued
-    (record it told), or nothing. *)
-type earlier = { check : Task_view.t -> (Shown.t * (unit -> unit)) option }
+    (record it told), or nothing. [fresh]: a new session, which has no
+    history, so is told whatever was told before (80f2dfbq, B4b). *)
+type earlier = { check : fresh:bool -> Task_view.t -> (Shown.t * (unit -> unit)) option }
 
 (** Tells nothing (until the host knows its mirror and forge). *)
 val no_earlier : earlier

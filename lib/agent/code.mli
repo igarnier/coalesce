@@ -82,6 +82,10 @@ val commit_name : string -> bool
     anything else is no). *)
 val has_commit : t -> string -> bool
 
+(** The commit [sha] names (hex, 7 to 64 characters: a link's short head),
+    as its full name, if the mirror has it. *)
+val full_commit : t -> string -> string option
+
 (** Whether [ancestor] is [descendant] or one of its ancestors, in the
     mirror; [false] when either is not a commit's hex name there. *)
 val contains : t -> ancestor:string -> descendant:string -> bool

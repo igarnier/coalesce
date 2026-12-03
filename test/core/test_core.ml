@@ -1119,6 +1119,22 @@ let test_hosted () =
       Hosted.empty (List.init 50 Fun.id)
   in
   Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 11);
+  (* A pull request's moved and conflict: once per round pushed at a head
+     (B4b; coalesce-e8's point 1 on c5efb575). A resubmission recording
+     another round at the same head takes them back; merged and closed
+     stay. A push landing (waiting, then at the forge, the same round)
+     keeps them all. *)
+  let outcomes = [ Hosted.Told.Pr_outcome (hd 'a', kind "moved"); Pr_outcome (hd 'a', kind "conflict"); Pr_outcome (hd 'a', kind "merged"); Pr_outcome (hd 'a', kind "closed") ] in
+  let with_outcomes w = Hosted.with_told (Hosted.Told.of_list outcomes) (Hosted.with_work w Hosted.empty) in
+  let kinds t = List.filter_map (function Hosted.Told.Pr_outcome (_, k) -> Some (k :> string) | _ -> None) (Hosted.Told.elements t.Hosted.told) in
+  let at1 = with_outcomes (At_forge { head = hd 'a'; round = Some (r 1) }) in
+  let t = upd ~round:2 at1 (Set_work { expected = at1.work; next = At_forge { head = hd 'a'; round = Some (r 2) } }) in
+  Alcotest.(check (list string)) "another round: moved and conflict taken back" [ "closed"; "merged" ] (List.sort compare (kinds t));
+  let w1 = with_outcomes (Waiting { head = hd 'a'; round = Some (r 1); since = now }) in
+  let t = upd ~round:1 w1 (Set_work { expected = w1.work; next = At_forge { head = hd 'a'; round = Some (r 1) } }) in
+  Alcotest.(check (list string)) "a push landing, the same round: all kept" [ "closed"; "conflict"; "merged"; "moved" ] (List.sort compare (kinds t));
+  let t = upd ~round:1 at1 (Set_work { expected = at1.work; next = At_forge { head = hd 'b'; round = Some (r 1) } }) in
+  Alcotest.(check (list string)) "another head: all pruned" [] (kinds t);
   (* L1's stored forms (L2): the lost refusal and its told key, both ways;
      a lost refusal with a text, or a giver, refused; the old forms read
      as before (the rows above). *)

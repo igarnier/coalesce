@@ -75,38 +75,6 @@ module Export_round = struct
   let patch n = set_patch key (string_of_int n)
 end
 
-module Pr_outcome = struct
-  type t = Merged | Closed | Wrong_branch | Moved of int | Conflict of int
-
-  let key = Task.Host.pr_outcome
-
-  let to_string = function
-    | Merged -> "merged"
-    | Closed -> "closed"
-    | Wrong_branch -> "wrong-branch"
-    | Moved n -> "moved-" ^ string_of_int n
-    | Conflict n -> "conflict-" ^ string_of_int n
-
-  let round prefix s =
-    if String.starts_with ~prefix s then
-      let r = String.sub s (String.length prefix) (String.length s - String.length prefix) in
-      match int_of_string_opt r with Some n when n >= 0 && string_of_int n = r -> Some n | _ -> None
-    else None
-
-  let of_string = function
-    | "merged" -> Some Merged
-    | "closed" -> Some Closed
-    | "wrong-branch" -> Some Wrong_branch
-    | s -> (
-        match (round "moved-" s, round "conflict-" s) with
-        | Some n, _ -> Some (Moved n)
-        | None, Some n -> Some (Conflict n)
-        | None, None -> None)
-
-  let get v = Option.bind (raw key v) of_string
-  let patch o = set_patch key (to_string o)
-end
-
 module Pr = struct
   let key = Task.Host.pr
   let get = raw key
@@ -117,12 +85,6 @@ module Workspace = struct
   let key = Task.Host.workspace
   let get v = Option.bind (raw key v) (fun s -> Result.to_option (Id.of_string s))
   let patch root = set_patch key (Id.to_string root)
-end
-
-module Earlier_work = struct
-  let key = Task.Host.earlier_work
-  let get = raw key
-  let patch head = set_patch key head
 end
 
 module Acp_session = struct

@@ -1130,9 +1130,6 @@ let test_host_fields () =
   List.iter
     (fun e -> Alcotest.(check bool) "export" true (H.Export.get (written (H.Export.patch e)) = Some e))
     H.Export.[ Head "0123456789abcdef0123456789abcdef01234567"; Head "0123456789ab"; Nothing; Failed ];
-  List.iter
-    (fun o -> Alcotest.(check bool) ("pr_outcome " ^ H.Pr_outcome.to_string o) true (H.Pr_outcome.get (written (H.Pr_outcome.patch o)) = Some o))
-    H.Pr_outcome.[ Merged; Closed; Wrong_branch; Moved 3; Conflict 0 ];
   Alcotest.(check (option int)) "export_round" (Some 2) (H.Export_round.get (written (H.Export_round.patch 2)));
   Alcotest.(check (list string)) "problems" [ "proxy-down"; "egress-refused:x" ] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [ "proxy-down"; "egress-refused:x" ])));
   Alcotest.(check (list string)) "problems: none, unset" [] (H.Sandbox_problems.get (written (H.Sandbox_problems.patch [])));
@@ -1146,9 +1143,6 @@ let test_host_fields () =
   List.iter
     (fun s -> Alcotest.(check (option int)) ("export_round " ^ s) None (H.Export_round.get (with_ Task.Host.export_round s)))
     [ "07"; "-1"; "x"; "" ];
-  List.iter
-    (fun s -> Alcotest.(check bool) ("pr_outcome " ^ s) true (H.Pr_outcome.get (with_ Task.Host.pr_outcome s) = None))
-    [ "moved-"; "conflict-x"; "Merged"; "moved-01" ];
   Alcotest.(check bool) "current round" true (H.Export_round.current (with_ Task.Host.export_round (string_of_int v.task.round)));
   (* A problem's kind (rgt4g15b, step 7; w22czbnj): abscind's ten by name,
      from a kind or a key; another kept. *)
@@ -2306,7 +2300,7 @@ let test_shadow_observed () =
      forge's observation gives it (B3: Pr_watch), at the task's head; the
      fields host.pr and host.pr_outcome not read. *)
   let h = String.make 40 'c' in
-  ignore (ok (C.As_host.edit_task host "demo" t (HF.Pr_outcome.patch Closed)));
+  ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ (Task.Host.pr_outcome, "closed") ] }));
   let pr : Sh.pr_source = fun ?gone:_ _ ~head -> if Hosted.head_to_string head = h then N.Seen (N.Pr_obs.Merged { url = "u"; head = Some head }) else N.Not_known "another head" in
   let o = Sh.observed ~pr ~code:(Sh.of_mirror code) ~fetched:(Lazy.from_val (Ok ())) ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
   Alcotest.(check bool) "a mirror: no branch, none pending (seen)" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
@@ -4770,7 +4764,8 @@ let test_host_earlier_work () =
   (match told () with
   | [ l ] -> Alcotest.(check bool) ("merged, first: " ^ l) true (contains l ("(up to " ^ short ^ ") was merged into main;"))
   | l -> Alcotest.failf "told %d times before the protocol" (List.length l));
-  eventually "marked" (fun () -> Task.String_map.find_opt Task.Host.earlier_work (task admin a).task.fields = Some short);
+  eventually "marked" (fun () ->
+      List.exists (function Hosted.Told.Earlier_work h -> String.starts_with ~prefix:short (Hosted.head_to_string h) | _ -> false) (Hosted.Told.elements (task admin a).task.hosted.told));
   (* The agent starts afresh from the base (its branch rewritten: it is no
      longer pushed), then is resumed by the answer and finishes. *)
   sh (Printf.sprintf "cd %s && git reset -q --hard refs/remotes/upstream/main && echo door > door && git add door && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Door" (q dir));
@@ -5338,6 +5333,95 @@ let test_pr_watch () =
   ignore (P.observe ~gone:true pg (task admin o) ~head:h);
   Alcotest.(check int) "  gone again: one read more" (r5 + 2) (reads ())
 
+(* The follower's outcomes as told marks (80f2dfbq, B4b): posted, then
+   marked Pr_outcome (head, kind) at the head this host pushed; said once.
+   A stop between post and mark says it twice (the mark removed by hand
+   stands for it). A conflict, resubmitted at the same head (another round
+   recorded) and approved again with no follow between, is said again:
+   the resubmission's Set_work took the mark back (coalesce-e8's point 1
+   on c5efb575). *)
+let test_follow_marks () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = "https://github.com/o/shed"; branch = "main" })));
+  ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
+  let env = env () in
+  Eio.Switch.run @@ fun gsw ->
+  Fake_github.with_github ~sw:gsw ~net:(Eio.Stdenv.net env) ~owner:"o" ~repo:"shed" @@ fun github api ->
+  let forge = Coalesce_forge.Github.make ~api ~insecure_http_for_tests:true ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ~token:"gh-token" "o/shed" in
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let code =
+    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:"https://github.com/o/shed" ~branch:"main" () with
+    | Ok c -> c
+    | Error e -> Alcotest.failf "mirror: %s" e
+  in
+  let ws : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge = Some (fun ~url:_ -> Ok forge);
+      code = (fun () -> Some code);
+      views = (fun () -> List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)));
+      feedback = (fun _ _ -> ());
+      log = ignore;
+    }
+  in
+  let follow () = Coalesce_agent.Forge_follow.follow_reviews (Coalesce_agent.Forge_follow.create ws) in
+  let host = C.As_host.of_client bob_c in
+  (* In review, its pull request open at the head pushed for its round. *)
+  let submitted title =
+    let a = create admin title ~owner:bob in
+    let ch = Result.get_ok (forge.open_change ~branch:("coalesce/" ^ Id.to_string a) ~base:"main" ~title ~body:"") in
+    ignore (ok (C.claim bob_c "demo" a ~steal:false));
+    (* Its pull request recorded: an approval waits for the host's merge
+       (Task.awaits_merge). *)
+    ignore (ok (C.As_host.edit_task host "demo" a { Op.empty_patch with set_fields = [ ("host.pr", ch.url) ] }));
+    ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+    let head = ch.head ^ "00000000" in
+    let pull = List.find (fun (p : Fake_github.pull) -> p.number = ch.number) github.pulls in
+    pull.head <- head;
+    push_round ~client:bob_c ~head a;
+    (a, pull, Result.get_ok (Hosted.head_of_string head))
+  in
+  let said t sub = List.length (entries_with admin t ~sub) in
+  let marked t h k = Hosted.Told.mem (Pr_outcome (h, Result.get_ok (Hosted.kind_of_string k))) (task admin t).task.hosted.told in
+  (* Merged by hand before the approvals: said once over two follows,
+     marked; the mark gone (a stop between post and mark): said again. *)
+  let hand, ph, hh = submitted "Paint the door" in
+  ph.state <- "closed";
+  ph.merged <- true;
+  follow ();
+  follow ();
+  Alcotest.(check int) "merged by hand: said once" 1 (said hand "**Merged by hand**");
+  Alcotest.(check bool) "  marked merged at the head pushed" true (marked hand hh "merged");
+  ignore (ok (C.As_host.update_hosted host "demo" hand [ Hosted.Remove_told (Pr_outcome (hh, Result.get_ok (Hosted.kind_of_string "merged"))) ]));
+  follow ();
+  Alcotest.(check int) "  the mark lost (a stop between): said twice, never not at all" 2 (said hand "**Merged by hand**");
+  (* Closed without merging: said once, marked closed. *)
+  let cl, pc, hc = submitted "Paint the fence" in
+  pc.state <- "closed";
+  follow ();
+  follow ();
+  Alcotest.(check int) "closed: asked once" 1 (said cl "**Pull request closed without merging:**");
+  Alcotest.(check bool) "  marked closed" true (marked cl hc "closed");
+  (* A conflict: said, withdrawn, marked; resubmitted at the same head,
+     the round recorded, approved again, then one follow: said again. *)
+  let cf, _, hf = submitted "Paint the roof" in
+  github.mergeable <- false;
+  ignore (ok (C.review admin "demo" cf ~approve:true ()));
+  follow ();
+  Alcotest.(check int) "conflict: said" 1 (said cf "**Cannot merge**");
+  Alcotest.(check string) "  back to its agent" "in_progress" (status admin cf);
+  Alcotest.(check bool) "  marked conflict" true (marked cf hf "conflict");
+  ignore (ok (C.complete bob_c "demo" cf ~force:false ()));
+  push_round ~client:bob_c ~head:(Hosted.head_to_string hf) cf;
+  Alcotest.(check bool) "  resubmitted, another round recorded: taken back" false (marked cf hf "conflict");
+  ignore (ok (C.review admin "demo" cf ~approve:true ()));
+  follow ();
+  Alcotest.(check int) "  approved again at the same head: said again" 2 (said cf "**Cannot merge**");
+  github.mergeable <- true
+
 (* merged_of, what SH-4 and L1 read as a merge (80f2dfbq, B3): the head
    the observed pull request was merged at, for a task at the forge or
    waiting; the fields host.pr_outcome and host.export no longer read. *)
@@ -5419,11 +5503,8 @@ let test_earlier_work () =
       log = ignore;
     }
   in
-  let unmarked () =
-    let v = task admin a in
-    { v with task = { v.task with fields = Task.String_map.remove Task.Host.earlier_work v.task.fields } }
-  in
-  let said ?(forge = Some forge) () = Option.map (fun (h, m) -> (h, Coalesce_core.Shown.to_string m)) (E.check (ws forge) (unmarked ())) in
+  (* A new session: told whatever was marked (80f2dfbq, B4b). *)
+  let said ?(forge = Some forge) () = Option.map (fun (h, m) -> (h, Coalesce_core.Shown.to_string m)) (E.check (ws forge) ~fresh:true (task admin a)) in
   let says what sub = match said () with Some (h, m) -> Alcotest.(check string) (what ^ ": the head") short h; Alcotest.(check bool) (what ^ ": " ^ m) true (contains m sub) | None -> Alcotest.failf "%s: nothing said" what in
   (* The branch still in the repository: nothing to say. *)
   Alcotest.(check bool) "the branch there: nothing" true (said () = None);
@@ -5455,13 +5536,23 @@ let test_earlier_work () =
      names it, with its pull request. *)
   let v = task admin a in
   Alcotest.(check bool) "nothing for the body before" true (E.in_body (ws (Some forge)) c v = None);
-  (match E.check (ws (Some forge)) v with Some (h, _) -> E.mark (ws (Some forge)) v h | None -> Alcotest.fail "nothing to tell");
+  (match E.check (ws (Some forge)) ~fresh:false v with Some (h, _) -> E.mark (ws (Some forge)) v h | None -> Alcotest.fail "nothing to tell");
   let v = task admin a in
-  Alcotest.(check (option string)) "the mark" (Some short) (Task.String_map.find_opt Task.Host.earlier_work v.task.fields);
-  Alcotest.(check bool) "told once" true (E.check (ws (Some forge)) v = None);
+  (* The told mark, at the full head the link's short one names. *)
+  Alcotest.(check bool) "the mark: Earlier_work at the full head" true (Hosted.Told.mem (Earlier_work (Result.get_ok (Hosted.head_of_string head))) v.task.hosted.told);
+  Alcotest.(check bool) "  no field written" true (Task.String_map.find_opt Task.Host.earlier_work v.task.fields = None);
+  Alcotest.(check bool) "told once: a resumed session, nothing" true (E.check (ws (Some forge)) ~fresh:false v = None);
+  Alcotest.(check bool) "  a new session: told, whatever the mark" true (E.check (ws (Some forge)) ~fresh:true v <> None);
   (match E.in_body (ws (Some forge)) c v with
   | Some s -> Alcotest.(check bool) ("the body: " ^ s) true (contains s ("up to " ^ short ^ ", merged as #1 (" ^ pr_url ^ ")"))
   | None -> Alcotest.fail "the body names nothing");
+  (* Another earlier head (a later round's link): told, the mark naming
+     the first one only. *)
+  let init_short = String.sub init 0 12 in
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ init_short } ] }));
+  (match E.check (ws (Some forge)) ~fresh:false (task admin a) with
+  | Some (h, _) -> Alcotest.(check string) "another head: told" init_short h
+  | None -> Alcotest.fail "another head: nothing told");
   (* A link an agent may write: a head that is no commit's name. *)
   ignore
     (ok
@@ -8237,6 +8328,15 @@ let test_f2_prs () =
   github.refuse_open <- false;
   Alcotest.(check int) "the failure said once" 1 (List.length (entries_with admin f ~sub:("**Pull request failed** for branch " ^ bf)));
   Alcotest.(check bool) "then logged" true (List.exists (fun l -> contains l ("**Pull request failed** for branch " ^ bf)) !logged);
+  Alcotest.(check bool) "  marked Pr_failed at its head (B4b), no scan of the log" true
+    (Hosted.Told.mem (Pr_failed (Result.get_ok (Hosted.head_of_string (head_of bf)))) (task admin f).task.hosted.told);
+  (* New work pushed (another head): its failure said again. *)
+  sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m more && git -C %s push -q origin %s && %s checkout -q main" git_c bf git_c (q work) bf git_c);
+  at_forge f (head_of bf);
+  github.refuse_open <- true;
+  (run ()) ();
+  github.refuse_open <- false;
+  Alcotest.(check int) "  another head: said again" 2 (List.length (entries_with admin f ~sub:("**Pull request failed** for branch " ^ bf)));
   (* 6. In review, its round pushed: a failure withdraws nothing. *)
   ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
   let r, _ = exported "Reviewed" in
@@ -10913,7 +11013,7 @@ let () =
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
-          Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch;
+          Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch; Alcotest.test_case "the follower's outcomes as told marks (B4b)" `Quick test_follow_marks;
           Alcotest.test_case "a host's lease renewal refused: it stops (7b)" `Quick test_host_lease_refused;
           Alcotest.test_case "the shadow: Turn before a prompt, held while collecting" `Quick test_shadow_turn;
           Alcotest.test_case "the shadow: a moved root's Turn" `Quick test_shadow_moved_root;

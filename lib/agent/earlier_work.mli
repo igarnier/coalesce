@@ -31,13 +31,16 @@ open V1
 type case = Merged of Coalesce_forge.Forge.change option | Kept of Coalesce_forge.Forge.change | Unknown
 
 (** The earlier head and what to tell the agent, if there is something to
-    tell and it has not been told of that head ({!mark}). *)
-val check : Workstream.t -> Task_view.t -> (string * Coalesce_core.Shown.t) option
+    tell and the session starting has not been told of that head: a new
+    session ([fresh]) always is; a session resumed with its history, unless
+    the told mark ({!mark}) names that head. *)
+val check : Workstream.t -> fresh:bool -> Task_view.t -> (string * Coalesce_core.Shown.t) option
 
 (** For a new pull request's body: a sentence naming the earlier work the
     agent was told of, with its pull request only when the forge's answer
     about it is believed; [None] when the agent was told of none. *)
 val in_body : Workstream.t -> Code.t -> Task_view.t -> string option
 
-(** Said: the agent was told of [head] (the field [host.earlier_work]). *)
+(** Said: the session starting was told of [head], the told mark
+    [Earlier_work head] (one of its kind; 80f2dfbq, B4b). *)
 val mark : Workstream.t -> Task_view.t -> string -> unit

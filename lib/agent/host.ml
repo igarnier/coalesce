@@ -622,8 +622,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       earlier :=
         {
           Starts.check =
-            (fun v ->
-              let earlier = Earlier_work.check ws v in
+            (fun ~fresh v ->
+              let earlier = Earlier_work.check ws ~fresh v in
               let told () = Option.iter (fun (head, _) -> Earlier_work.mark ws v head) earlier in
               match (Option.map snd earlier, pushed_beside v) with
               | None, None -> None

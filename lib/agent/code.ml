@@ -151,6 +151,13 @@ let commit_name s = String.length s >= 7 && String.length s <= 64 && String.for_
 
 let has_commit t sha = commit_name sha && has t sha
 
+let full_commit t sha =
+  if not (commit_name sha) then None
+  else
+    match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; sha ^ "^{commit}" ] with
+    | Ok s -> Some (String.trim s)
+    | Error _ -> None
+
 let contains t ~ancestor ~descendant =
   commit_name ancestor && commit_name descendant
   && Result.is_ok (git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; ancestor; descendant ])
