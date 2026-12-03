@@ -3375,8 +3375,26 @@ let test_sandboxes () =
   Alcotest.(check bool) "  at most fifteen told, the blocking one among them" true
     (List.length (told_problems ()) <= Hosted.Told.problems_max - 1 && List.mem "proxy-down" (told_problems ()));
   Alcotest.(check int) "nothing said twice" first (notes ());
+  (* The record's problems turned over (coalesce-e8 on 632bdbb): the
+     fifteen told go, others come. Two are enough: added before the
+     fifteen went, the second would be the seventeenth, refused by core.
+     The cleared taken back first, each new one is said once and marked in
+     the same pass. *)
+  Alcotest.(check int) "  fifteen told" (Hosted.Told.problems_max - 1) (List.length (told_problems ()));
+  let others = List.init 2 (fun i -> (Printf.sprintf "egress-refused:other-%02d.example:443" i, "egress-refused")) in
+  set_problems others;
+  pass ();
+  Alcotest.(check (list string)) "turned over: the others told, in one pass" (List.sort compare (List.map fst others)) (List.sort compare (told_problems ()));
+  Alcotest.(check bool) "  each said once" true
+    (List.for_all (fun (k, _) -> List.length (entries_with admin a ~sub:("(`" ^ k ^ "`)")) = 1) others);
+  pass ();
+  Alcotest.(check bool) "  and not again" true
+    (List.for_all (fun (k, _) -> List.length (entries_with admin a ~sub:("(`" ^ k ^ "`)")) = 1) others);
   set_problems [];
   pass ();
+  (* bob's writes in this test come close to an agent's 120 a minute (a
+     bucket refilled at 2 a second): headroom for the recreate's note. *)
+  Eio.Time.sleep (clock ()) 10.;
   (* It exits: recreated, and said so on the task. *)
   fake.sandboxes <-
     List.map
@@ -6053,7 +6071,7 @@ let test_unreadable_record () =
   Alcotest.(check (option string)) "the field" (Some "unreadable") (Option.map Coalesce_agent.Host_fields.Sandbox_state.to_string (Coalesce_agent.Host_fields.Sandbox_state.get (task admin a)));
   (* What was said: the told mark sandbox:unreadable (B4c-2), taken back
      when the state leaves it. *)
-  let unreadable_told () = Hosted.Told.mem (Sandbox (Result.get_ok (Hosted.kind_of_string "unreadable"))) (task admin a).task.hosted.told in
+  let unreadable_told () = Hosted.Told.mem (Sandbox Unreadable) (task admin a).task.hosted.told in
   Alcotest.(check bool) "  told" true (unreadable_told ());
   (* Readable again: the field follows the record, in one pass. *)
   fake.sandboxes <- List.map (fun (k, (s, f)) -> (k, (s, List.map (function "id", `Int _ -> ("id", `String ("abscind-demo-" ^ Id.to_string a)) | x -> x) f))) fake.sandboxes;

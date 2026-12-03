@@ -967,9 +967,9 @@ let test_op_host () =
   err "all or none" stale (host agent) st "r"
     [ Set_session (Some (line "x")); Set_work { expected = at 'e'; next = at 'a' } ];
   (* Changing the work prunes the marks of another head. *)
-  let st4 = ok (host agent) st1 "r" [ Add_told (Pushed (hd 'a')); Add_told (Sandbox (Result.get_ok (Hosted.kind_of_string "egress"))) ] in
+  let st4 = ok (host agent) st1 "r" [ Add_told (Pushed (hd 'a')); Add_told (Sandbox Refused) ] in
   let st4 = ok (host agent) st4 "r" [ Set_work { expected = at 'a'; next = at 'b' } ] in
-  Alcotest.(check (list string)) "pruned" [ "sandbox:egress" ]
+  Alcotest.(check (list string)) "pruned" [ "sandbox:refused" ]
     (List.map Hosted.Told.key_to_string (Hosted.Told.elements (hosted st4 "r").told));
   (* An owner change: the work unknown, the rest dropped but pin and mark. *)
   let st5 =
@@ -1081,7 +1081,7 @@ let test_hosted () =
   let keys : Hosted.Told.key list =
     [ Pushed (hd 'a'); Push_waiting (hd 'b'); Pr_failed (hd 'c'); Forge_outcome (hd 'd'); Earlier_work (hd 'e');
       Start_held (kind "seed"); Lost None; Lost (Some (hd 'f')); Unsettled_member None; Unsettled_member (Some (hd '1'));
-      Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2');
+      Sandbox Refused; Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2');
       (* B4's: what became of a pull request, the rewrite under a waiting
          head. *)
       Pr_outcome (hd '3', Merged); Pr_outcome (hd '3', Moved); Rewritten_under (hd '4');
@@ -1100,7 +1100,9 @@ let test_hosted () =
     [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said";
       "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under"; "held_across:x";
       (* A pull request's outcome is one of four (coalesce-e8 on cf47207). *)
-      "pr_outcome:" ^ String.make 40 'a' ^ ":reopened"; "pr_outcome:" ^ String.make 40 'a' ^ ":Merged" ];
+      "pr_outcome:" ^ String.make 40 'a' ^ ":reopened"; "pr_outcome:" ^ String.make 40 'a' ^ ":Merged";
+      (* A sandbox's state said is one of four (coalesce-e8 on 632bdbb). *)
+      "sandbox:egress"; "sandbox:running"; "sandbox:Refused"; "sandbox" ];
   Alcotest.(check (option string)) "pr_outcome's spelling" (Some ("pr_outcome:" ^ String.make 40 '3' ^ ":closed"))
     (Some (Hosted.Told.key_to_string (Pr_outcome (hd '3', Closed))));
   (* The told set stays bounded (B4; coalesce-e8's point 1 on 32b24088):
@@ -1117,7 +1119,7 @@ let test_hosted () =
         let t = upd ~round t (Set_work { expected = t.Hosted.work; next = At_forge { head = h'; round = Some (r round) } }) in
         List.fold_left (fun t k -> upd ~round t (Add_told k)) t
           [ Pushed h'; Pr_outcome (h', Moved); Pr_outcome (h', Closed); Pr_failed h'; Forge_outcome h';
-            Earlier_work h; Lost (Some h); Unsettled_member (Some h); Push_awaited (r round); Visit_given_up (r round); Sandbox (kind "egress") ])
+            Earlier_work h; Lost (Some h); Unsettled_member (Some h); Push_awaited (r round); Visit_given_up (r round); Sandbox Refused ])
       Hosted.empty (List.init 50 Fun.id)
   in
   Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 11);

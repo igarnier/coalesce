@@ -106,7 +106,7 @@ let test_told_live () =
   let a40 = String.make 40 'a' and b40 = String.make 40 'b' in
   let told =
     [ "pushed:" ^ a40; "push_waiting:" ^ a40; "pr_failed:" ^ a40; "forge_outcome:" ^ b40; "earlier_work:" ^ b40;
-      "start_held:collecting"; "lost"; "unsettled_member:" ^ b40; "sandbox:egress"; "push_awaited:2"; "visit_given_up:2";
+      "start_held:collecting"; "lost"; "unsettled_member:" ^ b40; "sandbox:refused"; "push_awaited:2"; "visit_given_up:2";
       "work_lost:" ^ a40; "pr_outcome:" ^ a40 ^ ":moved"; "pr_outcome:" ^ a40 ^ ":closed"; "rewritten_under:" ^ a40 ]
   in
   let fields =
@@ -219,7 +219,7 @@ let random_hosted rs =
     | 5 -> Start_held (kind "seed-failed")
     | 6 -> Lost (opt head)
     | 7 -> Unsettled_member (opt head)
-    | 8 -> Sandbox (kind "egress_not_accepted")
+    | 8 -> Sandbox Refused
     | 9 -> Push_awaited (round ())
     | _ -> Visit_given_up (round ())
   in

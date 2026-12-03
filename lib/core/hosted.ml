@@ -84,6 +84,19 @@ module Told = struct
     | "conflict" -> Ok Conflict
     | s -> Error (Printf.sprintf "%S is not a pull request's outcome (merged, closed, moved, conflict)" s)
 
+  (* A sandbox's state said once on entering it (80f2dfbq, B4c-2;
+     coalesce-e8 on 632bdbb): a closed set, as pr_kind. *)
+  type sandbox_state = Refused | Failed | Unreadable | Conflict
+
+  let sandbox_state_to_string = function Refused -> "refused" | Failed -> "failed" | Unreadable -> "unreadable" | Conflict -> "conflict"
+
+  let sandbox_state_of_string = function
+    | "refused" -> Ok Refused
+    | "failed" -> Ok Failed
+    | "unreadable" -> Ok Unreadable
+    | "conflict" -> Ok Conflict
+    | s -> Error (Printf.sprintf "%S is not a sandbox state said (refused, failed, unreadable, conflict)" s)
+
   (* A sandbox problem's key, as its record (or the host) names it: text
      partly the sandbox's (an egress host is whatever the agent asked for),
      so bounded by the type (coalesce-e8's condition 1 on f3051c6d). *)
@@ -109,7 +122,7 @@ module Told = struct
     | Start_held of kind
     | Lost of head option
     | Unsettled_member of head option
-    | Sandbox of kind
+    | Sandbox of sandbox_state
     | Push_awaited of round
     | Visit_given_up of round
     | Work_lost of head
@@ -131,7 +144,7 @@ module Told = struct
     | Lost (Some h) -> "lost:" ^ h
     | Unsettled_member None -> "unsettled_member"
     | Unsettled_member (Some h) -> "unsettled_member:" ^ h
-    | Sandbox k -> "sandbox:" ^ k
+    | Sandbox s -> "sandbox:" ^ sandbox_state_to_string s
     | Push_awaited n -> "push_awaited:" ^ string_of_int n
     | Visit_given_up n -> "visit_given_up:" ^ string_of_int n
     | Work_lost h -> "work_lost:" ^ h
@@ -161,7 +174,7 @@ module Told = struct
       | "start_held" -> kind (fun k -> Start_held k)
       | "lost" -> head_opt (fun h -> Lost h)
       | "unsettled_member" -> head_opt (fun h -> Unsettled_member h)
-      | "sandbox" -> kind (fun k -> Sandbox k)
+      | "sandbox" -> let* a = need () in Result.map (fun s -> Sandbox s) (sandbox_state_of_string a)
       | "push_awaited" -> round (fun n -> Push_awaited n)
       | "visit_given_up" -> round (fun n -> Visit_given_up n)
       | "work_lost" -> head (fun h -> Work_lost h)

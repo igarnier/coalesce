@@ -105,6 +105,12 @@ module Told : sig
 
   val pr_kind_to_string : pr_kind -> string
 
+  (** A sandbox's state said once on entering it, taken back when it leaves
+      it (80f2dfbq, B4c-2): a closed set; any other word is refused. *)
+  type sandbox_state = Refused | Failed | Unreadable | Conflict
+
+  val sandbox_state_to_string : sandbox_state -> string
+
   (** A sandbox problem's key (its record's, or the host's own, e.g.
       [egress-refused:example.com:443]): text partly the sandbox's, so
       bounded: non-blank, at most {!problem_max} bytes of UTF-8, no
@@ -132,7 +138,7 @@ module Told : sig
     | Start_held of kind  (** by its reason's kind *)
     | Lost of head option  (** a dirty slot's volume gone outside the host *)
     | Unsettled_member of head option  (** another owner's member, unsettled in a sandbox *)
-    | Sandbox of kind  (** a sandbox's problem, or its staying down, by kind *)
+    | Sandbox of sandbox_state  (** a sandbox's state said: refused, failed, unreadable, conflict *)
     | Push_awaited of round  (** a review round's push awaited: a visitor's key *)
     | Visit_given_up of round  (** a review or answer given up, by round: a visitor's key *)
     | Work_lost of head  (** the task's work at that head found nowhere (L1): refused, lost *)

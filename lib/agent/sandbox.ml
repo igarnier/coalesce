@@ -170,10 +170,10 @@ let told (v : Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
    <state>], taken back when the field leaves it (so said again if it
    comes back). The field stays, for display and for the passes that
    decide (unreadable mended, the carrier). *)
-let said_states = Host_fields.Sandbox_state.[ Refused; Failed; Unreadable; Conflict ]
-
-let state_told (s : Host_fields.Sandbox_state.t) =
-  Hosted.Told.Sandbox (Result.get_ok (Hosted.kind_of_string (Host_fields.Sandbox_state.to_string s)))
+(* Each state said once, its field's value and its told mark's, paired:
+   a total table, no partial map between the two types. *)
+let said_states : (Host_fields.Sandbox_state.t * Hosted.Told.sandbox_state) list =
+  [ (Refused, Refused); (Failed, Failed); (Unreadable, Unreadable); (Conflict, Conflict) ]
 
 let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
   (* Only its own tasks: a task it reviews is someone else's. *)
@@ -182,13 +182,15 @@ let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
        match edit_fields t v.task.id (Host_fields.Sandbox_state.patch value) with
        | Ok _ -> ()
        | Error e -> t.log (Format.asprintf "%a: setting %s: %a" Id.pp v.task.id field C.pp_error e));
-    let stale = List.filter (fun s -> Some s <> value && told v (state_told s)) said_states in
-    if stale <> [] then ignore (tell t v.task.id (List.map (fun s -> Hosted.Remove_told (state_told s)) stale))
+    let stale = List.filter (fun (f, s) -> Some f <> value && told v (Hosted.Told.Sandbox s)) said_states in
+    if stale <> [] then ignore (tell t v.task.id (List.map (fun (_, s) -> Hosted.Remove_told (Sandbox s)) stale))
   end
 
 (* Said once on entering [s]: the note, then its told mark. *)
-let said_state (v : Task_view.t) s = told v (state_told s)
-let mark_state t (v : Task_view.t) s = if Handle.equal v.task.owner t.me then ignore (tell t v.task.id [ Hosted.Add_told (state_told s) ])
+let said_state (v : Task_view.t) (s : Hosted.Told.sandbox_state) = told v (Sandbox s)
+
+let mark_state t (v : Task_view.t) (s : Hosted.Told.sandbox_state) =
+  if Handle.equal v.task.owner t.me then ignore (tell t v.task.id [ Hosted.Add_told (Sandbox s) ])
 
 let post_entry t target kind body =
   match t.poster with
@@ -273,6 +275,26 @@ let report_problems t ?refused (v : Task_view.t) (r : record) =
   let current = List.map (fun p -> p.pkey) tracked in
   let appeared = List.filter (fun p -> not (List.mem p.pkey reported)) tracked in
   let gone = List.filter (fun k -> not (List.mem k current)) reported in
+  (* The cleared first, then the new: the told set then never holds more
+     than the tracked count plus the host's one, so a record whose problems
+     all turn over is told in one pass, within core's bound (coalesce-e8
+     on 632bdbb). *)
+  List.iter
+    (fun k ->
+      (match Problem_kind.handling (Problem_kind.of_key k) with
+      | Needs_person ->
+          post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem cleared** (`%s`)." k);
+          post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
+      | Recreate _ -> ()
+      (* A refused host expires: nothing said. The rest (a stale policy, a
+         kind not known yet) would otherwise leave a reader of the task a
+         problem standing (coalesce-4c). *)
+      | Note_only -> (
+          match Problem_kind.of_key k with
+          | Egress_refused | Egress_refused_more -> ()
+          | _ -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** cleared (`%s`)." k)));
+      tell_problem t v false k)
+    gone;
   List.iter
     (fun p ->
       let message = if p.message = "" then p.pkey else p.message in
@@ -294,22 +316,6 @@ let report_problems t ?refused (v : Task_view.t) (r : record) =
       | Note_only -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey));
       tell_problem t v true p.pkey)
     appeared;
-  List.iter
-    (fun k ->
-      (match Problem_kind.handling (Problem_kind.of_key k) with
-      | Needs_person ->
-          post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem cleared** (`%s`)." k);
-          post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem cleared** for %s (`%s`)." (Id.to_string v.task.id) k)
-      | Recreate _ -> ()
-      (* A refused host expires: nothing said. The rest (a stale policy, a
-         kind not known yet) would otherwise leave a reader of the task a
-         problem standing (coalesce-4c). *)
-      | Note_only -> (
-          match Problem_kind.of_key k with
-          | Egress_refused | Egress_refused_more -> ()
-          | _ -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** cleared (`%s`)." k)));
-      tell_problem t v false k)
-    gone;
   current
 
 (* The field written once a task, from the record's keys (for a root whose
