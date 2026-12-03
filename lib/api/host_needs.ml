@@ -21,7 +21,7 @@ type slot_observed = {
   members : V1.Task_view.t Id.Map.t;
   sandbox : Sandbox_obs.t seen;
   status : status seen;
-  forges : member_forge Id.Map.t;
+  forges : member_forge Lazy.t Id.Map.t;
   held : Id.Set.t;
   markless : markless;
 }
@@ -94,7 +94,7 @@ let slot_of ~markless ~root ~by_rule ~views ~sandbox ~status ~forge () =
             | `Out -> (m, h)))
       candidates (Id.Map.empty, Id.Set.empty)
   in
-  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> forge id) members; held; markless = { maybe = Id.Set.remove r markless.maybe; seen = Id.Set.remove r markless.seen } }
+  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> lazy (forge id)) members; held; markless = { maybe = Id.Set.remove r markless.maybe; seen = Id.Set.remove r markless.seen } }
 
 (* A slot with no mark beside a volume (model A-row "every volume has a
    mark"): the assumption broken, never made by the hosts (a [Turn] is
@@ -343,15 +343,22 @@ let settled (w : Hosted.work) (f : member_forge) =
 (* The slot's rows (model 1.4). *)
 let slot_needs (s : slot_observed) =
   let not_known = function Not_known _ | Not_asked -> true | Seen _ -> false in
-  let unsettled =
-    Id.Map.exists
-      (fun id (m : V1.Task_view.t) ->
-        let f = Option.value (Id.Map.find_opt id s.forges) ~default:{ branch = Not_asked; merged = None; pending = Not_asked } in
-        (* An open member (no export work: reopened, a new round's work
-           going on) is not compared, so never settled: its work may be
-           newer than any value (model 4.1, "open, not compared"). *)
-        (not (has_export_work m)) || Id.Set.mem id s.held || not (settled m.task.hosted.work f))
-      s.members
+  let forge id = match Id.Map.find_opt id s.forges with Some f -> Lazy.force f | None -> { branch = Not_asked; merged = None; pending = Not_asked } in
+  (* SH-4 and SH-5 hold a volume: with none and no sandbox (seen absent),
+     there is nothing to hold, and the forge is not read for them (B2b-2c:
+     a collected slot reads nothing). *)
+  let holds_something = match s.sandbox with Seen (Absent { volume = false }) -> false | _ -> true in
+  let unsettled () =
+    holds_something
+    && Id.Map.exists
+         (fun id (m : V1.Task_view.t) ->
+           (* An open member (no export work: reopened, a new round's work
+              going on) is not compared, so never settled: its work may be
+              newer than any value (model 4.1, "open, not compared"). Its
+              forge read only when its value's settledness needs it. *)
+           (not (has_export_work m)) || Id.Set.mem id s.held
+           || match m.task.hosted.work with Nothing_to_push _ -> false | At_forge _ -> not (settled m.task.hosted.work (forge id)) | Unknown | Waiting _ | Refused _ -> true)
+         s.members
   in
   let dirty_rows =
     if not (dirty s) then []
@@ -375,10 +382,10 @@ let slot_needs (s : slot_observed) =
       | Not_known _ | Not_asked -> [ Keep_volume ]
   in
   (* SH-4: a member, any owner's, not settled at the forge: hold. *)
-  let sh4 = if unsettled then [ Keep_volume ] else [] in
+  let sh4 () = if unsettled () then [ Keep_volume ] else [] in
   (* SH-5: an input not known: hold. *)
-  let sh5 =
-    if not_known s.sandbox || Id.Map.exists (fun _ (f : member_forge) -> not_known f.branch) s.forges then [ Keep_volume ] else []
+  let sh5 () =
+    if not_known s.sandbox || (holds_something && Id.Map.exists (fun id _ -> not_known (forge id).branch) s.forges) then [ Keep_volume ] else []
   in
   match (resetting_at s, collecting_at s) with
   | Some turn, _ -> (
@@ -401,12 +408,14 @@ let slot_needs (s : slot_observed) =
          mark clean again. Otherwise collectable: the destroy, then
          [Collected]. *)
       | Seen (Absent { volume = true } | Live _ | Suspended _ | Ended _) | Not_known _ | Not_asked ->
-          if sh5 <> [] then [ Keep_volume ]
-          else if sh4 <> [] then [ Keep_volume; Record (Hosted.Not_collected { turn }) ]
+          if sh5 () <> [] then [ Keep_volume ]
+          else if sh4 () <> [] then [ Keep_volume; Record (Hosted.Not_collected { turn }) ]
           else [])
   | None, None ->
       (* SH-6: otherwise, nothing: collectable. One hold is enough. *)
-      let holds = if List.mem Keep_volume (dirty_rows @ sh4 @ sh5) then [ Keep_volume ] else [] in
+      (* One hold is enough: SH-4 and SH-5 (which read the forge) only
+         when the dirty rows hold nothing. *)
+      let holds = if List.mem Keep_volume dirty_rows || sh4 () <> [] || sh5 () <> [] then [ Keep_volume ] else [] in
       holds @ List.filter (fun n -> not (is_hold n)) dirty_rows
 
 (* The K rows (model 1.4), first that applies wins. *)
@@ -506,7 +515,9 @@ let comparison ~me (s : slot_observed) =
                 Some ({ c with unsettled = (id, Markless { slot; seen }) :: c.unsettled }, false)
             | Some (c, clean) when has_export_work m -> (
                 let tip = tip_of st id in
-                match Id.Map.find_opt id s.forges with
+                (* The comparison reads its members' forges (with export
+                   work only): forced here. *)
+                match Option.map Lazy.force (Id.Map.find_opt id s.forges) with
                 | None | Some { branch = Not_asked; _ } -> None
                 (* Its forge branch not known (a failed fetch, the
                    repository away): judged all the same, with no forge
@@ -571,7 +582,7 @@ let collectable s = not (List.exists is_hold (slot_needs s))
 
 module Testing = struct
   let unchecked_slot ?(held = Id.Set.empty) ?(markless = no_markless) ~root ~members ~sandbox ~status ~forges () =
-    { root; members; sandbox; status; forges; held; markless }
+    { root; members; sandbox; status; forges = Id.Map.map Lazy.from_val forges; held; markless }
 
   let markless ~maybe ~seen = { maybe = Id.Set.union maybe seen; seen }
 
@@ -582,7 +593,7 @@ module Testing = struct
       members = members |? s.members;
       sandbox = sandbox |? s.sandbox;
       status = status |? s.status;
-      forges = forges |? s.forges;
+      forges = (match forges with Some f -> Id.Map.map Lazy.from_val f | None -> s.forges);
       held = held |? s.held;
       markless = markless |? s.markless;
     }
@@ -655,7 +666,9 @@ let inputs (s : slot_observed) =
     members =
       Id.Map.bindings s.members
       |> List.map (fun (id, (v : V1.Task_view.t)) ->
-             let f = Id.Map.find_opt id s.forges in
+             (* Read only for a member the comparison judges by it (with
+                export work, B2b-2c): another's forge decides nothing. *)
+             let f = if has_export_work v then Option.map Lazy.force (Id.Map.find_opt id s.forges) else None in
              ( id,
                {
                  m_owner = v.task.owner;

@@ -58,7 +58,15 @@ type slot_observed = private {
   members : V1.Task_view.t Id.Map.t;  (** the root included when it is a task of the slot *)
   sandbox : Sandbox_obs.t seen;
   status : status seen;
-  forges : member_forge Id.Map.t;  (** each member's branch at the forge (SH-4, collectable) *)
+  forges : member_forge Lazy.t Id.Map.t;
+      (** each member's branch at the forge (SH-4, collectable, the
+          comparison), read lazily (80f2dfbq, B2b-2c): forced only by the
+          rule that reads it (the comparison's members with export work,
+          SH-4's and SH-5's holds on a slot with a volume or sandbox).
+          Each member's reads the pass's one fetch, at most one a pass and
+          shared: a failed fetch, memoised for the pass, gives every reader
+          the same [Not_known]. Forcing it changes no decision but through
+          its value. *)
   held : Id.Set.t;
       (** members judged by no slot (P3, R4): an occupant in two volumes
           without a pin, or pinned elsewhere with commits here. Unsettled

@@ -66,11 +66,14 @@ val member_forge :
     while a URL is recorded, else none open), until B3; the repository's
     wait ([forge]) and whether a forge is configured ([has_forge]) the
     caller's. Every field the world model fills, this fills too: the world
-    must never test needs with more than the host gives them. *)
+    must never test needs with more than the host gives them. [fetched],
+    the pass's one fetch, is forced only for a task whose rows read the
+    forge (waiting, or at the forge); any other's forge fields are not
+    asked, which its rows never read (80f2dfbq, B2b-2c). *)
 val observed :
   ?notice_after:float ->
   code:source ->
-  fetched:(unit, string) result ->
+  fetched:(unit, string) result Lazy.t ->
   forge:[ `Answering | `Waited_for ] ->
   has_forge:bool ->
   now:Timestamp.t ->

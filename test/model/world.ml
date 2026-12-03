@@ -238,6 +238,10 @@ module World (U : Under_test) = struct
         (** a host's last verdict on a root: the mark's turn, releasable,
             what its last read left unsettled (7a; W1) *)
     mutable remakes : int;  (** the sweep's remakes of a slot read before *)
+    mutable forces : int;
+        (** members' forges read (B2b-2c: each force sits in the rule that
+            reads it), every pass's; a pass that forces any must have a
+            reader for it *)
     mutable forge_unknown : int;
         (** comparisons judged with the fetch failed, a member with export
             work among them: the forge branch not known (2a75eef) *)
@@ -465,6 +469,7 @@ module World (U : Under_test) = struct
       ~sandbox:(if listed then sandbox else Not_known "listing failed")
       ~status
       ~forge:(fun id ->
+        w.forces <- w.forces + 1;
         {
           N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed");
           merged = Id.Map.find_opt id w.merged;
@@ -504,9 +509,14 @@ module World (U : Under_test) = struct
     | _ -> Not_known "no running sandbox"
 
   let obs ?(listed = true) ?(fetched = true) ~slot w id : N.observed =
-    let fetched_or v = if fetched then N.Seen v else N.Not_known "fetch failed" in
+    (* As the host's Shadow.observed (B2b-2c): the forge read only for a
+       task whose rows read it, waiting or at the forge (a force). *)
+    let task = view w id in
+    let reads = match task.task.hosted.work with Waiting _ | At_forge _ -> true | Unknown | Nothing_to_push _ | Refused _ -> false in
+    if reads then w.forces <- w.forces + 1;
+    let fetched_or v = if not reads then N.Not_asked else if fetched then N.Seen v else N.Not_known "fetch failed" in
     {
-      task = view w id;
+      task;
       slot;
       forge_branch = fetched_or (forge_head w id);
       pending_ref = fetched_or (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
@@ -557,8 +567,22 @@ module World (U : Under_test) = struct
             in_export := false)
 
   (* [act]: a world action, for those that fall during the pass. *)
+  (* A reader of the members' forges (B2b-2c): a task waiting or at the
+     forge (its rows), or a volume holding a member (its comparison reads
+     those with export work; SH-5 every member's, since while collecting
+     its "not known" waits where SH-4's "unsettled" gives up). A pass is checked against it at its start and
+     at its end, so that what the pass itself changes (a record, a
+     collection) is not read as a force without reader. *)
+  let forge_reader w =
+    Id.Map.exists (fun _ (t : Task.t) -> match t.hosted.work with Waiting _ | At_forge _ -> true | _ -> false) (State.tasks w.state)
+    || Id.Map.exists
+         (fun r (vol : volume) -> (not (Id.Map.is_empty (members w r))) || not (Id.Map.is_empty vol.branches))
+         w.volumes
+
   let pass w p ~act =
     let me = w.principals.(p) in
+    let forces0 = w.forces in
+    let reader0 = forge_reader w in
     let steps = ref 0 in
     let budget = List.assoc_opt p w.stop in
     w.stop <- List.remove_assoc p w.stop;
@@ -614,8 +638,10 @@ module World (U : Under_test) = struct
           let verdict () = match List.assoc_opt (p, r) w.last with Some (at, rel, _) when at = turn_now () -> Some rel | _ -> None in
           let seen = match List.assoc_opt (p, r) w.last with Some (_, _, sn) -> sn | None -> None in
           (* SH-2: the sweep leaves alone a slot its last verdict says so of. *)
-          let swept_off = not (U.sweep_again so seen) in
-          if wants N.Make_sandbox && (not swept_off) && Id.Map.find_opt r w.sandbox <> Some Live then begin
+          (* Read only when a make is wanted (B2b-2c: sweep_again reads the
+             members' forges, as the host's sweep after its volume check). *)
+          let swept_off () = not (U.sweep_again so seen) in
+          if wants N.Make_sandbox && Id.Map.find_opt r w.sandbox <> Some Live && not (swept_off ()) then begin
             (* R-2 (W1): the sweep makes a slot it read before again only
                when something it was read from changed, by the real rule
                (a remake for nothing costs a sandbox); its remakes
@@ -843,7 +869,13 @@ module World (U : Under_test) = struct
         (Id.Map.fold
            (fun r sb acc ->
              if sb = Live && Id.Map.find_opt r w.made_by = Some p && (not (List.mem r roots)) && not (Id.Set.mem r w.turn) then r :: acc else acc)
-           w.sandbox [])
+           w.sandbox []);
+      (* B2b-2c's gating (coalesce-e8's condition 2, as restated for F's
+         watches): a pass forces a member's forge only when some task is
+         waiting or at the forge, or some volume holds a task with export
+         work (its comparison, its holds). *)
+      if w.forces > forces0 && not (reader0 || forge_reader w) then
+        raise (Broken (Printf.sprintf "B2b-2c: %d forge reads in a pass with no reader for them" (w.forces - forces0)))
     with Stopped -> if !in_export then w.stopped_in_export <- w.stopped_in_export + 1
 
   (* ---------- The world's actions ---------- *)
@@ -1107,7 +1139,7 @@ module World (U : Under_test) = struct
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
         made_by = Id.Map.empty; vol_made_by = Id.Map.empty; resetting = []; last = []; resets = 0; resets_stopped = 0; resets_refused = 0;
-        others_listed = 0; released_dirty = 0; remakes = 0; forge_unknown = 0; ever_volume = Id.Set.empty; p5 = []; r3 = [];
+        others_listed = 0; released_dirty = 0; remakes = 0; forces = 0; forge_unknown = 0; ever_volume = Id.Set.empty; p5 = []; r3 = [];
       }
     in
     let roots = ref [] and tasks = ref [] in

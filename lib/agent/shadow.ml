@@ -163,9 +163,16 @@ let pr_of (v : Task_view.t) : N.Pr_obs.t =
    member's forge. Its forge branch and pending ref are [member_forge]'s
    (one fetch, read as there); its pull request [pr_of]; the repository's
    wait ([forge]) and whether a forge is configured ([has_forge]) the
-   caller's. Every field the world fills, this fills too. *)
+   caller's. Every field the world fills, this fills too. The fetch
+   ([fetched], the pass's one, lazy) is forced only for a task whose rows
+   read the forge: waiting (W) or at the forge (F); any other's forge
+   fields are not asked, which its rows never read (80f2dfbq, B2b-2c). *)
 let observed ?(notice_after = N.push_notice_after) ~(code : source) ~fetched ~forge ~has_forge ~now ~(slot : N.slot_observed) (v : Task_view.t) : N.observed =
-  let f = member_forge ~code ~fetched ~merged:(merged_of v) v.task.id in
+  let f =
+    match v.task.hosted.work with
+    | Waiting _ | At_forge _ -> member_forge ~code ~fetched:(Lazy.force fetched) ~merged:(merged_of v) v.task.id
+    | Unknown | Nothing_to_push _ | Refused _ -> { N.branch = N.Not_asked; merged = merged_of v; pending = N.Not_asked }
+  in
   { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr = N.Seen (pr_of v); forge; has_forge; now; notice_after }
 
 (* What a pass, or the collector's gate, reads of the slots: from the
@@ -429,6 +436,10 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                          any earlier turn still awaited holds it. *)
                       let unmapped = Id.Map.is_empty (by_rule r) in
                       let turn_running = busy r || (unmapped && earlier_turn ()) in
+                      (* The status reads the sandbox's branches against the
+                         mirror's base: a reader of the pass's one fetch
+                         (B2b-2c), forced before it, its outcome shared. *)
+                      ignore (Lazy.force w.fetched);
                       match Status_read.of_git ~code:c ~turn_running g with Ok st -> N.Seen st | Error e -> N.Not_known e)))
         (* A project with no repository: no task branch, nothing to
            export, nothing S1 keeps; a running sandbox reads as seen with
@@ -447,7 +458,9 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
       match observe ~markless ~status r with
       | None -> ()
       | Some so ->
-          if N.collectable so then Hashtbl.replace t.collectable r ();
+          (* Only a slot with a volume is the collector's (and only its
+             holds read the forge: B2b-2c), as the world asks it. *)
+          if w.has_volume r && N.collectable so then Hashtbl.replace t.collectable r ();
           (match status with
           | N.Seen { turn_running = true; _ } -> once t (Printf.sprintf "%s: a turn running: not compared" (Id.to_string r))
           | _ -> ());
@@ -467,7 +480,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
             Id.Map.fold
               (fun id (v : Task_view.t) acc ->
                 if Handle.equal v.task.owner me then
-                  (id, v, N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:(Lazy.force w.fetched) ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v))
+                  (id, v, N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v))
                   :: acc
                 else acc)
               so.members []
@@ -585,9 +598,9 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
             own_needs;
           (* The disagreement on the volume (the log only, today decides). *)
           let today_holds = Sandbox_rules.holds (Workstreams.index ~pin:Workstreams.Workspace_field ~me views) r in
-          let typed = N.collectable so in
+          let typed = w.has_volume r && N.collectable so in
           if typed && today_holds then once t (Printf.sprintf "%s: collectable by the typed rules, held by today's" (Id.to_string r));
-          if (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
+          if w.has_volume r && (not typed) && (not today_holds) && not (N.dirty so) then once t (Printf.sprintf "%s: held by the typed rules, not by today's" (Id.to_string r)))
     roots;
   (* SH-1 by this host's own records, not its scope (80f2dfbq, plan
      48e1b4f6). An own running sandbox whose slot left this host's scope
@@ -656,7 +669,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
       (fun _ (v : Task_view.t) ->
         Handle.equal v.task.owner me
         && List.mem N.Make_sandbox
-             (N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:(Lazy.force w.fetched) ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v)))
+             (N.needs (observed ~notice_after:rows.notice_after ~code ~fetched:w.fetched ~forge:(rows.forge ()) ~has_forge:rows.has_forge ~now:(rows.now ()) ~slot:so v)))
       so.members
   in
   let candidate r =

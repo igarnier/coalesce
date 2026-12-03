@@ -2272,9 +2272,21 @@ let test_shadow_observed () =
       ~forges:Id.Map.empty ()
   in
   let now = Timestamp.of_string_exn "2026-12-03T12:00:00Z" in
-  let observe code ~fetched = Sh.observed ~code ~fetched ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
+  let observe code ~fetched = Sh.observed ~code ~fetched:(Lazy.from_val fetched) ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
   let p = ok (C.project admin "demo") in
   let codeless = Sh.source_of_project (Ok { p with repository = None }) ~mirror:(fun _ -> Alcotest.fail "no mirror asked") in
+  (* B2b-2c: a task whose rows read no forge (Unknown here): the fetch not
+     forced, its forge fields not asked. *)
+  let o =
+    Sh.observed ~code:(Sh.of_mirror code) ~fetched:(lazy (Alcotest.fail "the fetch forced for an Unknown task")) ~forge:`Waited_for ~has_forge:true ~now
+      ~slot:(slot ()) (view ())
+  in
+  Alcotest.(check bool) "Unknown: no fetch, its forge not asked" true (o.forge_branch = N.Not_asked && o.pending_ref = N.Not_asked);
+  (* Waiting (its rows read the forge), for the fields below. *)
+  ignore
+    (ok
+       (C.As_host.update_hosted host "demo" t
+          [ Set_work { expected = Unknown; next = Waiting { head = Result.get_ok (Hosted.head_of_string (String.make 40 'c')); round = None; since = now } } ]));
   (* No repository: no branch, nothing pending, no pull request; the
      caller's own values passed through. *)
   let o = observe codeless ~fetched:(Ok ()) in
@@ -6695,13 +6707,14 @@ let mark_now ~client root =
 (* A pass as the host makes it since B2b-2a (80f2dfbq): the shadow's
    comparisons and task rows, wired to the exporter (its exports, W-1's
    pushes, W-2's and R-2's posts), no forge. *)
-let rows_pass ~client ~control ~code sh ex =
+let rows_pass ?fetch ~client ~control ~code sh ex =
   let module E = Coalesce_agent.Exporter in
   let module Sh = Coalesce_agent.Shadow in
   let rows =
     { Sh.forge = (fun () -> E.forge ex); has_forge = false; now = (fun () -> Timestamp.of_unix_seconds (Unix.gettimeofday ())); notice_after = E.notice_after ex; push = E.push_pending ex; say = E.say ex }
   in
-  Sh.pass sh ~client ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
+  let fetch = match fetch with Some f -> f | None -> fun () -> Coalesce_agent.Code.fetch code in
+  Sh.pass sh ~client ~control ~project:"demo" ~me:bob ~code:(Sh.of_mirror code) ~fetch
     ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) ~export:(fun ~root items -> E.export_tasks ex ~root items) ~rows
 
 let export_now ?view ~client ~workspaces ex ~root tasks =
@@ -7346,6 +7359,98 @@ let test_task_rows () =
   let after = view g in
   Alcotest.(check bool) "the six's shape: nothing made, exported or written" true
     (puts () = 0 && exports g = 0 && after.task.fields = before.task.fields && after.task.hosted = before.task.hosted && after.task.hosted.work = Unknown)
+
+(* B2b-2c (80f2dfbq; coalesce-e8's conditions, (a) as restated for F's
+   watches): the forge read only by the rules that read it, one fetch a
+   pass at most, shared. Done tasks with no pushed work and no volume (one
+   of each case: Unknown, nothing to push, given up): no fetch. A kept
+   volume: one fetch a pass (SH-5) until it is gone. One waiting (W) and
+   then at the forge (F's watch): one fetch a pass, never two, the sweep
+   and the rows reading the same. *)
+let test_fetch_gating () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module E = Coalesce_agent.Exporter in
+  let module Sh = Coalesce_agent.Shadow in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work_dir = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work_dir) (q work_dir));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work_dir) (q work_dir));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  with_control @@ fun fake control ->
+  let env = env () in
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let code =
+    match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with
+    | Ok c -> c
+    | Error e -> Alcotest.failf "mirror: %s" e
+  in
+  let ws : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge = None;
+      code = (fun () -> Some code);
+      views = (fun () -> List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)));
+      feedback = (fun _ _ -> ());
+      log = ignore;
+    }
+  in
+  let ex =
+    E.create ws ~server:"http://coalesce.test" ~control ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  in
+  let shadow = Sh.create ~file:None ~state_read:true ~log:ignore in
+  let fetches = ref 0 in
+  let fetch () = incr fetches; Coalesce_agent.Code.fetch code in
+  (* Fetches over two passes. *)
+  let two_passes () =
+    let before = !fetches in
+    rows_pass ~fetch ~client:bob_c ~control ~code shadow ex;
+    let one = !fetches - before in
+    rows_pass ~fetch ~client:bob_c ~control ~code shadow ex;
+    (one, !fetches - before - one)
+  in
+  let host = C.As_host.of_client bob_c in
+  let set_work t expected next = ignore (ok (C.As_host.update_hosted host "demo" t [ Hosted.Set_work { expected; next } ])) in
+  let head c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
+  let done_ title =
+    let t = create admin title ~owner:bob in
+    ignore (ok (C.claim bob_c "demo" t ~steal:false));
+    ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+    t
+  in
+  (* 1. Unknown, nothing to push, given up; no volume, no sandbox. *)
+  let _unknown = done_ "unknown" in
+  let ntp = done_ "nothing to push" in
+  set_work ntp Unknown (Nothing_to_push { tip = None });
+  let refused = done_ "given up" in
+  ignore (ok (C.give_up admin "demo" refused ~reason:"not this"));
+  Alcotest.(check (pair int int)) "no pushed work, no volume: no fetch" (0, 0) (two_passes ());
+  (* 2. A kept volume, its mark clean (A11: a volume has a mark from before
+     it was made): its slot's holds (SH-5) read its members' forges. A
+     dirty one needs no read, SH-2 holding it already. *)
+  ignore (ok (C.As_host.update_hosted host "demo" ntp Coalesce_api.Host_needs.first_mark));
+  let k = "demo/" ^ Id.to_string ntp in
+  fake.kept <- (k, `Assoc (List.map (fun (a, b) -> (a, `String b)) (CP.labels ~project:"demo" ~me:bob ~task:ntp ()))) :: fake.kept;
+  Alcotest.(check (pair int int)) "a kept volume: one fetch a pass" (1, 1) (two_passes ());
+  fake.kept <- List.filter (fun (k', _) -> k' <> k) fake.kept;
+  Alcotest.(check (pair int int)) "  gone: none" (0, 0) (two_passes ());
+  (* 3. Waiting (W), then at the forge (F's watch): one a pass, never two.
+     Its volume kept (with no volume, in neither the mirror nor the forge,
+     W-6 would record it lost at the first pass): the rows (W-3), the
+     sweep and the slot's holds all read the forge, the same fetch. *)
+  let w = done_ "waiting" in
+  ignore (ok (C.As_host.update_hosted host "demo" w Coalesce_api.Host_needs.first_mark));
+  fake.kept <- ("demo/" ^ Id.to_string w, `Assoc (List.map (fun (a, b) -> (a, `String b)) (CP.labels ~project:"demo" ~me:bob ~task:w ()))) :: fake.kept;
+  let since = Timestamp.of_unix_seconds (Unix.gettimeofday ()) in
+  set_work w Unknown (Waiting { head = head 'a'; round = None; since });
+  Alcotest.(check (pair int int)) "waiting: one fetch a pass, never two" (1, 1) (two_passes ());
+  set_work w (Waiting { head = head 'a'; round = None; since }) (At_forge { head = head 'a'; round = None });
+  Alcotest.(check (pair int int)) "at the forge (F's watch): one fetch a pass" (1, 1) (two_passes ())
 
 (* The Exporter on its own (SPEC §10.4, Code), over its context: the real
    server, the fake control plane, a real mirror; no host. Two exports of
@@ -10363,6 +10468,7 @@ let () =
           Alcotest.test_case "the shadow: the export outcomes, typed" `Quick test_exporter_typed;
           Alcotest.test_case "an export decided: the fence, an outage (B2b-1)" `Quick test_export_fence;
           Alcotest.test_case "the task rows acted on (B2b-2a)" `Quick test_task_rows;
+          Alcotest.test_case "the forge read only where a rule reads it (B2b-2c)" `Quick test_fetch_gating;
           Alcotest.test_case "the shadow: kept until clean, swept, collected" `Quick test_shadow_hold;
           Alcotest.test_case "the shadow: an empty root with another's member pinned" `Quick test_shadow_empty_root;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
