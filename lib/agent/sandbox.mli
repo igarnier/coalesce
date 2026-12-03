@@ -81,15 +81,15 @@ type gate = {
     [client]), refreshed each pass; [current]: the settings now, followed
     when they change. [collecting]: for a caller that runs single passes
     and wants the memory kept across them (tests); a run otherwise keeps
-    its own. [marks] (model.md's A11; 80f2dfbq, 7b2a): a work sandbox that
-    makes a new volume (none under its key) on a root with no mark writes
+    its own. Marks (model.md's A11; 80f2dfbq, 7b2a; always since B1a): a
+    work sandbox that makes a new volume (none under its key) on a root
+    with no mark writes
     {!Coalesce_api.Host_needs.first_mark} first (clean at turn 1), through
     [client] marked as the host's; refused, or the root being collected
     or reset, nothing is made that pass. A root with a mark, a recreate,
     the sweep's make and a leftover volume write none. *)
 val run :
   ?gate:gate ->
-  ?marks:bool ->
   ?collect:collect_mode ->
   ?collect_hold:float ->
   ?collecting:collecting ->

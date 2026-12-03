@@ -78,11 +78,28 @@ let api what r = Result.map_error (fun e -> Format.asprintf "%s: %a" what C.pp_e
    fetch. The pending ref is local and could be read after a failed
    fetch, but L1 also needs the forge's branch seen, which a failed fetch
    leaves not known: reading it then would change no verdict. *)
-let member_forge ~(code : Code.t option) ~(fetched : (unit, string) result) ~merged id : N.member_forge =
+(* Where a pass reads the project's code (80f2dfbq, B1a). No_repository
+   is a fact, read from the project's configuration alone
+   ([source_of_project]); a mirror not there is not known. *)
+type source = No_repository | Mirror of Code.t | Not_ready of string
+
+let source_of_project (p : (V1.Project_info.t, string) result) ~mirror =
+  match p with
+  | Error e -> Not_ready ("the project's configuration: " ^ e)
+  | Ok { repository = None; _ } -> No_repository
+  | Ok { repository = Some r; _ } -> ( match mirror r with Ok c -> Mirror c | Error e -> Not_ready ("the project's mirror: " ^ e))
+
+let of_mirror c = Mirror c
+let not_ready why = Not_ready why
+let mirror_of = function Mirror c -> Some c | No_repository | Not_ready _ -> None
+
+let member_forge ~(code : source) ~(fetched : (unit, string) result) ~merged id : N.member_forge =
   match (code, fetched) with
-  | None, _ -> { branch = N.Not_known "no mirror"; merged; pending = N.Not_known "no mirror" }
-  | Some _, Error e -> { branch = N.Not_known ("the mirror's fetch: " ^ e); merged; pending = N.Not_known ("the mirror's fetch: " ^ e) }
-  | Some c, Ok () ->
+  (* No repository: no task has a branch, at a forge or pending. *)
+  | No_repository, _ -> { branch = N.Seen None; merged; pending = N.Seen None }
+  | Not_ready why, _ -> { branch = N.Not_known why; merged; pending = N.Not_known why }
+  | Mirror _, Error e -> { branch = N.Not_known ("the mirror's fetch: " ^ e); merged; pending = N.Not_known ("the mirror's fetch: " ^ e) }
+  | Mirror c, Ok () ->
       let b = Code.Task_branch.of_task id in
       let pending =
         match Code.pending_head c b with
@@ -287,7 +304,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
       let key = Option.bind (record_of r) (fun x -> x.key) in
       let status =
         match (record_of r, code) with
-        | Some x, Some c when State.is_running x.state ->
+        | Some x, Mirror c when State.is_running x.state ->
             if (match key with Some k -> List.mem k t.unknown | None -> false) then N.Not_known "turns not known since a start without the state file"
             else (
               match git_status control x.id with
@@ -301,6 +318,14 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
                   let unmapped = Id.Map.is_empty (by_rule r) in
                   let turn_running = busy r || (unmapped && earlier_turn ()) in
                   match Status_read.of_git ~code:c ~turn_running g with Ok st -> N.Seen st | Error e -> N.Not_known e))
+        (* A project with no repository: no task branch, nothing to
+           export, nothing S1 keeps; a running sandbox reads as seen with
+           no branches, its turn as known (80f2dfbq, B1a: unread, the slot
+           was never compared and SH-1 kept it running for ever). *)
+        | Some x, No_repository when State.is_running x.state ->
+            if (match key with Some k -> List.mem k t.unknown | None -> false) then N.Not_known "turns not known since a start without the state file"
+            else N.Seen { tips = Id.Map.empty; turn_running = busy r || (Id.Map.is_empty (by_rule r) && earlier_turn ()) }
+        | Some x, Not_ready why when State.is_running x.state -> N.Not_known why
         | _ -> N.Not_asked
       in
       (match status with N.Seen _ -> after_status r | _ -> ());

@@ -1724,7 +1724,8 @@ let test_hosted_road () =
   status_is "If-Match on the host's value" 400
     (request ~sw ~meth:`POST
        ~headers:
-         [ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host"); ("if-match", "\"x\"");
+         [ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host");
+           ("x-coalesce-marks", string_of_int Coalesce_core.Hosted.marks_version); ("if-match", "\"x\"");
            ("content-type", "application/json") ]
        ~body:(J.to_string (V1.Hosted_json.updates_to_json (set_work (at 'a') (at 'b'))))
        (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/hosted" server (Id.to_string mine)));
@@ -1807,7 +1808,9 @@ let test_hosted_road () =
   expect_api 403 (C.give_up carol_c "demo" ilias_own ~reason:why);
   status_is "over the road: 400" 400
     (request ~sw ~meth:`POST
-       ~headers:[ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host"); ("content-type", "application/json") ]
+       ~headers:
+         [ ("authorization", "Bearer " ^ bob_token); ("x-coalesce-via", "host");
+           ("x-coalesce-marks", string_of_int Coalesce_core.Hosted.marks_version); ("content-type", "application/json") ]
        ~body:{|{"updates":[{"op":"turn","expected":1,"force":true}]}|}
        (Printf.sprintf "%s/api/v1/projects/demo/tasks/%s/hosted" server (Id.to_string mine)))
 
@@ -2041,17 +2044,21 @@ let test_host_mark () =
       let entries_path = Printf.sprintf "tasks/%s/entries" (Id.to_string !a) in
       status_is "an unknown mark" 400 (raw ~headers:[ ("x-coalesce-via", "agent") ] entries_path {|{"kind":"note","body":"?"}|});
       (* Idempotent: the replay keeps the mark; without it, another request. *)
-      let via = [ ("x-coalesce-via", "host") ] in
+      let via_bare = [ ("x-coalesce-via", "host") ] in
+      let via = ("x-coalesce-marks", string_of_int Coalesce_core.Hosted.marks_version) :: via_bare in
       status_is "marked, keyed" 200 (raw ~headers:via ~key:"m-1" entries_path {|{"kind":"note","body":"Once, marked."}|});
       let (_, replayed, _) as again = raw ~headers:via ~key:"m-1" entries_path {|{"kind":"note","body":"Once, marked."}|} in
       status_is "replayed" 200 again;
       Alcotest.(check (option string)) "a replay" (Some "true") (replayed "idempotent-replayed");
       status_is "the same key, unmarked" 422 (raw ~key:"m-1" entries_path {|{"kind":"note","body":"Once, marked."}|});
       (* 7b: a host below the server's minimum of marks is refused, on a
-         host-marked request and at its lease; at it, or with none sent
-         while the minimum is 0, it passes. *)
+         host-marked request and at its lease; at it, it passes. Below is
+         1 since B1a: a host from before the typed value is always
+         written. None sent reads 0: refused too. *)
       let below = string_of_int (Coalesce_core.Hosted.min_host_marks - 1) in
-      let (st, hd, body) as r = raw ~headers:(("x-coalesce-marks", below) :: via) entries_path {|{"kind":"note","body":"Too old."}|} in
+      Alcotest.(check string) "below: a pre-B1 host's version" "1" below;
+      status_is "a host-marked request with no marks: refused" 409 (raw ~headers:via_bare entries_path {|{"kind":"note","body":"No marks."}|});
+      let (st, hd, body) as r = raw ~headers:(("x-coalesce-marks", below) :: via_bare) entries_path {|{"kind":"note","body":"Too old."}|} in
       ignore hd;
       status_is "a host-marked request below the minimum: refused" 409 r;
       Alcotest.(check bool) "  host_too_old, said" true (contains body "host_too_old" && contains body "upgrade coalesce");
@@ -2060,12 +2067,12 @@ let test_host_mark () =
          host_too_old once the minimum is 1). *)
       List.iter
         (fun v ->
-          let (_, _, body) as r = raw ~headers:(("x-coalesce-marks", v) :: via) entries_path {|{"kind":"note","body":"Unreadable."}|} in
+          let (_, _, body) as r = raw ~headers:(("x-coalesce-marks", v) :: via_bare) entries_path {|{"kind":"note","body":"Unreadable."}|} in
           status_is (Printf.sprintf "marks %S: a 400" v) 400 r;
           Alcotest.(check bool) "  not an integer, said" true (contains body "not an integer"))
         [ "abc"; ""; "1.5" ];
       status_is "at the minimum: passes" 200
-        (raw ~headers:(("x-coalesce-marks", string_of_int Coalesce_core.Hosted.min_host_marks) :: via) entries_path {|{"kind":"note","body":"New enough."}|});
+        (raw ~headers:(("x-coalesce-marks", string_of_int Coalesce_core.Hosted.min_host_marks) :: via_bare) entries_path {|{"kind":"note","body":"New enough."}|});
       let lease marks =
         request ~sw ~meth:`POST
           ~headers:[ ("authorization", "Bearer " ^ bob_tok); ("content-type", "application/json") ]

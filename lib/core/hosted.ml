@@ -542,5 +542,5 @@ let given_up ~by t =
 
 let lifted t = match t.work with Refused _ -> Some { t with work = Unknown } | _ -> None
 
-let marks_version = 1
-let min_host_marks = 0
+let marks_version = 2
+let min_host_marks = 2

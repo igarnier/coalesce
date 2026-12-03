@@ -177,7 +177,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(shadow = false) ?collect_hold ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?collect_hold ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -298,7 +298,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         model = (fun () -> !model);
         poke;
         take_feedback = Waiting.take waiting;
-        shadow;
         turn_ended = poke_shadow;
       }
   in
@@ -461,24 +460,21 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       (* The shadow's gate on a destroy, set once the shadow is made below. *)
       let shadow_collect = ref None in
       let gate =
-        if shadow then
-          Some
-            {
-              Sandbox.collect =
-                (fun ~root ~today ~destroy ->
-                  match !shadow_collect with Some f -> f ~root ~today ~destroy | None -> `Kept "the shadow is not started yet");
-              (* Before the shadow's first comparison: kept, nothing swept. *)
-              keep = (fun ~root ~turn -> match !shadow_t with Some sh -> Shadow.keep sh ~root ~turn | None -> true);
-              sweep = (fun () -> Option.bind !shadow_t Shadow.sweep);
-            }
-        else None
+        {
+          Sandbox.collect =
+            (fun ~root ~today ~destroy ->
+              match !shadow_collect with Some f -> f ~root ~today ~destroy | None -> `Kept "the shadow is not started yet");
+          (* Before the shadow's first comparison: kept, nothing swept. *)
+          keep = (fun ~root ~turn -> match !shadow_t with Some sh -> Shadow.keep sh ~root ~turn | None -> true);
+          sweep = (fun () -> Option.bind !shadow_t Shadow.sweep);
+        }
       in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           (* By workstream root: a session of the workstream in a turn, or open. *)
           let on_root r f = Sessions.exists sessions (fun s -> s.link.root = Some r && f s) in
           (* It keeps itself going (each pass guarded); called once, as
              it forks its event streams. *)
-          Sandbox.run ?gate ~marks:shadow ?collect_hold ~collect:(if sb.spec.collect_volumes then `On else `Report)
+          Sandbox.run ~gate ?collect_hold ~collect:(if sb.spec.collect_volumes then `On else `Report)
             ~recreates:(Recreate_log.create ~file:(Some (Recreate_log.file_for ~state_file:sb.state_file)) ~log)
             ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
@@ -511,30 +507,32 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       (* The project's mirror: set up once, by one fiber at a time (the
          reconciler's pass and a session's attach could both be first); only
          a success is kept, so a failure (the network down) is tried again. *)
-      let get_code () =
+      (* Where the code is read (80f2dfbq, B1a): no repository only as the
+         project's configuration says so; its mirror once made; else not
+         ready. *)
+      let get_source () =
         Eio.Mutex.use_ro code_lock @@ fun () ->
         match !code with
-        | Some _ as c -> c
-        | None -> (
-            match errors t "project" (C.project client config.project) with
-            | Some { repository = Some r; _ } -> (
+        | Some c -> Shadow.of_mirror c
+        | None ->
+            Shadow.source_of_project
+              (Result.map_error (Format.asprintf "%a" C.pp_error) (C.project client config.project))
+              ~mirror:(fun (r : V1.Project_info.repository) ->
                 (try Sys.mkdir (Filename.dirname sb.state_file) 0o700 with Sys_error _ -> ());
                 (try Sys.mkdir mirrors 0o700 with Sys_error _ -> ());
                 match Code.mirror ~isolated:t.git_isolated ~git:t.git ~dir ~url:r.url ~branch:r.branch () with
                 | Ok c ->
                     code := Some c;
-                    !code
+                    Ok c
                 | Error e ->
                     log ("the project's repository: " ^ e);
-                    None)
-            | Some { repository = None; _ } -> None
-            | None -> None)
+                    Error e)
       in
+      let get_code () = Shadow.mirror_of (get_source ()) in
       (has_code := fun () -> Option.is_some (get_code ()));
-      (* Step 3.0's shadow (g028244k's model §6): the typed value written
-         beside today's fields, which decide everything. A test's argument
-         only until step 3.0's commit 7, which adds its config key. *)
-      if shadow then begin
+      (* The typed value, always written (80f2dfbq, B1a: no shadow
+         setting); today's fields still decide what B1b to B5 move. *)
+      begin
         let sh =
           Shadow.create ~file:(Some (Filename.concat (Filename.dirname sb.state_file) "shadow-unknown-turns")) ~state_read:(Host_state.read state)
             ~log
@@ -543,13 +541,13 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         (shadow_collect :=
            Some
              (fun ~root ~today ~destroy ->
-               let code = get_code () in
-               let fetch () = match code with Some c -> Code.fetch c | None -> Error "no mirror" in
+               let code = get_source () in
+               let fetch () = match Shadow.mirror_of code with Some c -> Code.fetch c | None -> Error "no mirror" in
                Shadow.collect sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~root ~today ~destroy));
         Eio.Fiber.fork_daemon ~sw (fun () ->
             let rec loop () =
-              let code = get_code () in
-              let fetch () = match code with Some c -> Code.fetch c | None -> Error "no mirror" in
+              let code = get_source () in
+              let fetch () = match Shadow.mirror_of code with Some c -> Code.fetch c | None -> Error "no mirror" in
               (* Any earlier run's turn still awaited, whatever its root. *)
               let earlier_turn () = Runner.any_stale_turn t.runner in
               Shadow.pass sh ~changed:poke ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~busy:may_be_in_turn ~earlier_turn;
@@ -627,7 +625,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         };
       let submitted = Exporter.submitted in
       let exporter =
-        Exporter.create ?sponsor:me.sponsor ?push_retry ~typed:shadow ~on_outcome:poke_shadow ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
+        Exporter.create ?sponsor:me.sponsor ?push_retry ~on_outcome:poke_shadow ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
           ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~sandboxes
       in
       let export_root = Exporter.export_root exporter in

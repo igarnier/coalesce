@@ -977,11 +977,13 @@ that one host at a time drives a principal's agents. The principal is
     and stops, within a third of its lease. The same version goes on every
     host-marked request (`X-Coalesce-Marks`, below), with the same
     refusal, so that an old agent command fails at its first write to the
-    board. The minimum is 0 until the typed value becomes the truth (the
-    move's first step, 80f2dfbq's B1), which makes it 1: from then no host
-    runs without them. There is no switch (no agent host was live); the
-    version is kept for a later change of the stored host state with
-    hosts live, so that an old host is refused.
+    board. The versions: 1, the header exists (the typed value written
+    only under a host setting production never set); 2, the typed value
+    always written, and the typed collector the authority on a work
+    volume (80f2dfbq's B1). The minimum is 2: a host from before is
+    refused. There is no switch (no agent host was live); the version is
+    kept for a later change of the stored host state with hosts live, so
+    that an old host is refused.
 - **Releasing it:** `DELETE /api/v1/principals/{h}/lease` with
   `{holder}`. The principal goes offline at once.
 - **Presence:** `GET /api/v1/presence` lists every principal that has had

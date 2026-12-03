@@ -86,9 +86,9 @@ val migrate_state : log:(string -> unit) -> legacy:string -> sandboxes -> unit
     {!Exporter.create}). [legacy_state_file]: the
     state file's name before 6wfv0g6f (after the token, not the
     principal), renamed once to [state_file], with its mirror, once the
-    lease is taken, if the new one is absent. [shadow] (default [false]):
-    step 3.0's shadow pass ({!Shadow}), each [profile_interval]; a test's
-    argument only until step 3.0's commit 7 adds its config key. *)
+    lease is taken, if the new one is absent. The typed value is always
+    written (80f2dfbq, B1a): the shadow pass ({!Shadow}) runs each
+    [profile_interval]. *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
@@ -98,7 +98,6 @@ val run :
   ?push_wait:float ->
   ?git_ceiling:float ->
   ?push_retry:float * float * float ->
-  ?shadow:bool ->
   ?collect_hold:float ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->

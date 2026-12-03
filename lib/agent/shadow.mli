@@ -28,19 +28,45 @@ val unknown_turns : t -> string list
     merged at that very head. *)
 val merged_of : Coalesce_api.V1.Task_view.t -> Hosted.head option
 
+(** Where a pass reads the project's code (80f2dfbq, B1a):
+    - [No_repository]: the project's configuration names none (its
+      [repository] absent): no task has a branch, at a forge or pending;
+    - [Mirror c]: its mirror;
+    - [Not_ready why]: a project with one whose mirror is not there, or its
+      configuration not read: nothing about the code is known.
+    Private: [No_repository] comes only from {!source_of_project}, never
+    from a failure. *)
+type source = private No_repository | Mirror of Code.t | Not_ready of string
+
+(** From the project's configuration as read ([Error]: [Not_ready]) and,
+    when it names a repository, its mirror ([mirror]'s error:
+    [Not_ready]). *)
+val source_of_project :
+  (Coalesce_api.V1.Project_info.t, string) result -> mirror:(Coalesce_api.V1.Project_info.repository -> (Code.t, string) result) -> source
+
+(** A mirror ready ([Mirror]), and a source not known ([Not_ready]). *)
+val of_mirror : Code.t -> source
+
+val not_ready : string -> source
+
+(** The mirror, if any. *)
+val mirror_of : source -> Code.t option
+
 (** A member's forge observation for a comparison: its branch at the
-    forge and its pending ref in the mirror (L1), from [code] once
-    [fetched]; [merged] as given; not known without a mirror or after a
+    forge and its pending ref in the mirror (L1), from [code]'s mirror once
+    [fetched]; [merged] as given. No repository: no branch, nothing
+    pending (seen). Not known when the source is not ready or after a
     failed fetch. The one host function for it: every field the world
     fills, this fills too. *)
 val member_forge :
-  code:Code.t option -> fetched:(unit, string) result -> merged:Hosted.head option -> Id.t -> Coalesce_api.Host_needs.member_forge
+  code:source -> fetched:(unit, string) result -> merged:Hosted.head option -> Id.t -> Coalesce_api.Host_needs.member_forge
 
 (** One pass. [busy root]: a turn this run, or an earlier one, still
     awaits in [root]'s sandbox (the host's [may_be_in_turn]).
     [earlier_turn ()]: any earlier run's turn still awaited, for a slot no
-    task's rule gives any more. [code]: the mirror ([None]: none, nothing
-    compared); [fetch] fetches it, called at most once a pass and only if
+    task's rule gives any more. [code]: where the code is read ({!source}:
+    with no repository, a running sandbox reads as no branches; not ready,
+    nothing compared); [fetch] fetches it, called at most once a pass and only if
     a forge branch is read; failed, every forge branch is not known.
     [after_status]: a test's hook, called with a slot's root once its
     status is read, before its writes. Never raises; what fails is
@@ -70,7 +96,7 @@ val markless :
   control:Control_plane.control ->
   project:string ->
   me:Handle.t ->
-  code:Code.t option ->
+  code:source ->
   fetch:(unit -> (unit, string) result) ->
   (Coalesce_api.Host_needs.markless, string) result
 
@@ -82,7 +108,7 @@ val pass :
   control:Control_plane.control ->
   project:string ->
   me:Handle.t ->
-  code:Code.t option ->
+  code:source ->
   fetch:(unit -> (unit, string) result) ->
   busy:(Id.t -> bool) ->
   earlier_turn:(unit -> bool) ->
@@ -107,7 +133,7 @@ val collect :
   control:Control_plane.control ->
   project:string ->
   me:Handle.t ->
-  code:Code.t option ->
+  code:source ->
   fetch:(unit -> (unit, string) result) ->
   root:Id.t ->
   today:(unit -> (bool, string) result) ->

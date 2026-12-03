@@ -16,7 +16,9 @@ type t
     [sponsor]: told when pushes wait too long. [push_retry] (t56b6ag3):
     the mirror's backoff after a push that may pass, its first wait and
     its longest, and the delay before it is said (default 60 s, 30 min,
-    20 min). *)
+    20 min). [typed] (default [true], as for every host since 80f2dfbq's
+    B1a): each outcome also written in the typed value; [false] only in
+    tests, for the lag a stop between the two writes leaves. *)
 val create :
   ?sponsor:Handle.t ->
   ?push_retry:float * float * float ->

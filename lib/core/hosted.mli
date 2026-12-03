@@ -256,15 +256,20 @@ type update =
   | Set_verdict of round * pr_verdict
 
 (** The marks' protocol (80f2dfbq, 7b; Ilias's d of 860ef7ac): what an
-    agent host that writes the typed marks says it writes, on its lease and
-    on every host-marked request. Not the build's version. *)
+    agent host says it writes, on its lease and on every host-marked
+    request. Not the build's version.
+    - 1 (7b1a): the header exists; the typed value is written only under
+      the host's [shadow] setting, which production never set.
+    - 2 (B1a): the typed value always written, and from B1b the typed
+      collector the authority on a work volume. *)
 val marks_version : int
 
 (** The server's minimum: a host below it is refused (409 host_too_old)
-    at its lease and at every host-marked request. 0 until the typed value
-    becomes the truth (80f2dfbq's B1), which makes it 1. Kept with no
-    switch (no host was live): a later change of the stored host state,
-    with hosts live, raises it to refuse an old host. *)
+    at its lease and at every host-marked request. 2 since B1a (80f2dfbq;
+    0 before): a host from before the typed value is always written is
+    refused. Kept with no switch (no host was live): a later change of
+    the stored host state, with hosts live, raises it to refuse an old
+    host. *)
 val min_host_marks : int
 
 (** Its name, for messages and the rights' refusals. *)

@@ -1736,7 +1736,7 @@ let agent_cmds =
          with
          | Ok () -> ()
          | Error e -> die 1 "%s" e);
-       Coalesce_agent.Sandbox.run ~marks:(not dry_run) ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
+       Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
          (sandbox_options ~project:p ~relay
             ~settings:
               (match Coalesce_agent.Ceiling.of_flags Coalesce_agent.Ceiling.none ~open_egress ?image () with

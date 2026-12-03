@@ -452,7 +452,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?shadow ?collect_hold ~sw ~client config stop =
+let run_host ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -462,7 +462,7 @@ let run_host ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_sta
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?shadow ?collect_hold ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -1734,19 +1734,18 @@ let test_volumes () =
    and its create goes ahead; on an existing volume (a pass after, a
    leftover with no mark) none; on a collecting mark, nothing is made.
    Through Shadow's read, the host's scope then has no markless
-   slot, a visit's volume not counted; without marks (before 7b2), the
-   fresh volume reads as markless, seen. *)
+   slot, a visit's volume not counted. *)
 let test_create_marks_first () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
-  let pass ?(marks = true) () = S.run ~marks ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let slot t = (ok (C.task admin "demo" t)).task.hosted.slot in
   let turn t = Option.map (fun (s : Hosted.slot) -> s.turn) (slot t) in
   let key t = "demo/" ^ Id.to_string t in
   let put t = List.mem ("PUT " ^ key t) fake.calls in
   let markless () =
-    match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:None ~fetch:(fun () -> Ok ()) with
+    match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.not_ready "no mirror in this test") ~fetch:(fun () -> Ok ()) with
     | Ok m -> m
     | Error e -> Alcotest.fail e
   in
@@ -1791,7 +1790,7 @@ let test_create_marks_first () =
   Alcotest.(check bool) "  the mark clean at 1" true (match slot e with Some s -> s.turn = 1 && not (Hosted.dirty s) | None -> false);
   (* (Nothing said lost: the world's fixtures check it, by its truth.) *)
   Alcotest.(check bool) "  marked: not markless" true
-    (match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:None ~fetch:(fun () -> Ok ()) with
+    (match Coalesce_agent.Shadow.markless ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.not_ready "no mirror in this test") ~fetch:(fun () -> Ok ()) with
     | Ok m -> not (Id.Set.mem e m.maybe)
     | Error err -> Alcotest.fail err);
   pass ();
@@ -1803,11 +1802,12 @@ let test_create_marks_first () =
   pass ();
   Alcotest.(check (pair bool (option int))) "a real loss: made, the mark as it was" (true, Some 1) (put f, turn f);
   Alcotest.(check bool) "  still dirty" true (match slot f with Some s -> Hosted.dirty s | None -> false);
-  (* Without marks (as before 7b2): the fresh volume has no mark, and
-     Shadow reads it as markless, seen: A11 broken by the host itself. *)
+  (* A volume with no mark (a leftover): Shadow reads it as markless,
+     seen, the A11 check's case. *)
   let d = create admin ~owner:bob "d" in
-  pass ~marks:false ();
-  Alcotest.(check (pair bool (option int))) "without marks: made, no mark" (true, None) (put d, turn d);
+  fake.kept <- (key d, labels) :: fake.kept;
+  pass ();
+  Alcotest.(check (pair bool (option int))) "a leftover: made on, no mark" (true, None) (put d, turn d);
   Alcotest.(check bool) "  seen markless" true (Id.Set.mem d (markless ()).seen)
 
 (* 7b2b (A10, A11): [agent attach]'s turn, written before any relay, as
@@ -1821,7 +1821,7 @@ let test_attach_marks_first () =
   with_control @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
   let module A = Coalesce_agent.Sandbox_admin in
-  let pass () = S.run ~marks:true ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
   let slot t = (ok (C.task admin "demo" t)).task.hosted.slot in
   let key t = "demo/" ^ Id.to_string t in
   let attach client sandbox = A.mark_attach ~client ~control ~project:"demo" ~sandbox in
@@ -1844,9 +1844,14 @@ let test_attach_marks_first () =
   | Error e -> Alcotest.(check bool) "collecting: refused" true (contains e "being collected")
   | Ok () -> Alcotest.fail "attached while collecting");
   Alcotest.(check bool) "  still collecting at 1" true (match slot b with Some s -> s.turn = 1 && Hosted.collecting s | None -> false);
-  (* A work volume with no mark (made without marks): refused, unmarked. *)
+  (* A work sandbox whose volume has no mark (a leftover's): refused,
+     unmarked. *)
   let c = create admin ~owner:bob "c" in
-  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  fake.sandboxes <-
+    ( key c,
+      ( `Assoc [ ("labels", `Assoc [ (CP.label_project, `String "demo"); (CP.label_principal, `String "bob"); (CP.label_task, `String (Id.to_string c)) ]) ],
+        [ ("id", `String ("abscind-demo-" ^ Id.to_string c)); ("state", `String "running") ] ) )
+    :: fake.sandboxes;
   (match attach bob_c (key c) with
   | Error e -> Alcotest.(check bool) "no mark: refused" true (contains e "has no mark")
   | Ok () -> Alcotest.fail "attached to a markless volume");
@@ -1860,6 +1865,46 @@ let test_attach_marks_first () =
     :: fake.sandboxes;
   Alcotest.(check bool) "a visit's: nothing to write" true (attach bob_c review = Ok ());
   Alcotest.(check bool) "  a's mark untouched" true (match slot a with Some s -> s.turn = 2 | None -> false)
+
+(* B1a (coalesce-e8's cut): where the code is read. No repository only as
+   the project's configuration says so; its configuration unreadable, or
+   its mirror failing: not ready, never no repository. Not ready, a
+   running sandbox is not compared, kept running (SH-1), and its volume
+   not collected. *)
+let test_shadow_source () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun _fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module Sh = Coalesce_agent.Shadow in
+  let p = ok (C.project admin "demo") in
+  let never _ = Alcotest.fail "the mirror asked for" in
+  Alcotest.(check bool) "configuration unreadable: not ready" true
+    (match Sh.source_of_project (Error "refused") ~mirror:never with Not_ready _ -> true | _ -> false);
+  Alcotest.(check bool) "no repository named: no repository" true
+    (match Sh.source_of_project (Ok { p with repository = None }) ~mirror:never with No_repository -> true | _ -> false);
+  let repo = { V1.Project_info.kind = "git"; url = "/nowhere"; branch = "main" } in
+  Alcotest.(check bool) "a repository whose mirror fails: not ready" true
+    (match Sh.source_of_project (Ok { p with repository = Some repo }) ~mirror:(fun _ -> Error "unreachable") with Not_ready _ -> true | _ -> false);
+  (* Not ready: a running sandbox, its first mark clean at 1, a turn's
+     Turn at 2: not compared, kept, not collected. *)
+  let a = create admin ~owner:bob "a" in
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" a [ Turn { expected = Some 1 } ]));
+  let mark () = (ok (C.task admin "demo" a)).task.hosted.slot in
+  let before = mark () in
+  let sh = Sh.create ~file:None ~state_read:true ~log:ignore in
+  let code = Sh.not_ready "the mirror failed" in
+  Sh.pass sh ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Error "no mirror") ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
+  Alcotest.(check bool) "not ready: not compared" true (mark () = before);
+  Alcotest.(check bool) "  kept running (SH-1)" true (Sh.keep sh ~root:a ~turn:(Some 2));
+  let destroyed = ref false in
+  (match
+     Sh.collect sh ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Error "no mirror") ~root:a
+       ~today:(fun () -> Ok true) ~destroy:(fun () -> destroyed := true; Ok ())
+   with
+  | `Destroyed -> Alcotest.fail "collected while not ready"
+  | `Kept _ | `Unfinished _ -> ());
+  Alcotest.(check bool) "  not collected" false !destroyed
 
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
@@ -1939,14 +1984,15 @@ let test_reset_mark () =
     let ws = Filename.concat workspaces (id_of m) in
     let sh c = if Sys.command (c ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" c in
     sh (Printf.sprintf "git init -q -b work %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Filename.quote ws) (Filename.quote ws));
-    ignore (ok (C.As_host.update_hosted host "demo" m [ Occupants { turn = 0; occupants = Id.Set.singleton m }; Compared { turn = 0 }; Turn { expected = Some 0 } ]));
+    (* From its sandbox's first mark, clean at 1 (B1a). *)
+    ignore (ok (C.As_host.update_hosted host "demo" m [ Occupants { turn = 1; occupants = Id.Set.singleton m }; Compared { turn = 1 }; Turn { expected = Some 1 } ]));
     m
   in
   let m = workstream "m" in
   let dirty = Option.get (mark m) in
   (* A reset stopped before its destroy (its Resetting written, as a
      stopped run leaves it): the mark kept, dirty, occupants and all. *)
-  ignore (ok (C.As_host.update_hosted host "demo" m [ Resetting { turn = 1 } ]));
+  ignore (ok (C.As_host.update_hosted host "demo" m [ Resetting { turn = 2 } ]));
   (match mark m with
   | Some s -> Alcotest.(check bool) "resetting: dirty, its occupants kept" true (Hosted.resetting s && Hosted.dirty s && occ_of (Some s) = occ_of (Some dirty))
   | None -> Alcotest.fail "no mark");
@@ -1959,7 +2005,7 @@ let test_reset_mark () =
   Alcotest.(check bool) "nothing destroyed" false (List.mem ("DELETE " ^ id_of m) fake.calls);
   (* A Turn landing between reset's read and its Resetting: refused,
      nothing destroyed. *)
-  (match reset ~force:true ~before_mark:(fun () -> ignore (ok (C.As_host.update_hosted host "demo" m [ Turn { expected = Some 1 } ]))) m with
+  (match reset ~force:true ~before_mark:(fun () -> ignore (ok (C.As_host.update_hosted host "demo" m [ Turn { expected = Some 2 } ]))) m with
   | Error e -> Alcotest.(check bool) ("a turn meanwhile: " ^ e) true (contains e "a turn started")
   | Ok _ -> Alcotest.fail "reset over a turn");
   Alcotest.(check bool) "  nothing destroyed" false (List.mem ("DELETE " ^ id_of m) fake.calls);
@@ -1972,15 +2018,15 @@ let test_reset_mark () =
   (match reset ~force:true m with Ok _ -> () | Error e -> Alcotest.fail e);
   Alcotest.(check bool) "destroyed" true (List.mem ("DELETE " ^ id_of m) fake.calls);
   (match mark m with
-  | Some s -> Alcotest.(check bool) "clean at 3, no occupants" true (s.turn = 3 && (not (Hosted.dirty s)) && s.phase = Open && occ_of (Some s) = Some Id.Set.empty)
+  | Some s -> Alcotest.(check bool) "clean at 4, no occupants" true (s.turn = 4 && (not (Hosted.dirty s)) && s.phase = Open && occ_of (Some s) = Some Id.Set.empty)
   | None -> Alcotest.fail "no mark");
   (* Stopped after its destroy: the next reset writes Collected. *)
   let n = workstream "n" in
-  ignore (ok (C.As_host.update_hosted host "demo" n [ Resetting { turn = 1 } ]));
+  ignore (ok (C.As_host.update_hosted host "demo" n [ Resetting { turn = 2 } ]));
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key n) fake.sandboxes;
   fake.kept <- List.filter (fun (k, _) -> k <> key n) fake.kept;
   (match reset n with Ok _ -> () | Error e -> Alcotest.fail e);
-  Alcotest.(check bool) "the earlier reset's record written" true (match mark n with Some s -> s.turn = 2 && s.phase = Open && not (Hosted.dirty s) | None -> false);
+  Alcotest.(check bool) "the earlier reset's record written" true (match mark n with Some s -> s.turn = 3 && s.phase = Open && not (Hosted.dirty s) | None -> false);
   (* A workstream whose root is another principal's (the review of
      9b19ad7, R1): bob's task pinned to carol's root; bob's reset writes
      its mark there as a slot host. *)
@@ -1993,9 +2039,9 @@ let test_reset_mark () =
   ignore (ok (C.As_host.update_hosted host "demo" bm [ Set_pin (Some cr) ]));
   pass ();
   Alcotest.(check bool) "bob's sandbox on carol's root" true (List.mem_assoc (key cr) fake.sandboxes);
-  ignore (ok (C.As_host.update_hosted host "demo" cr [ Occupants { turn = 0; occupants = Id.Set.singleton bm }; Compared { turn = 0 }; Turn { expected = Some 0 } ]));
+  ignore (ok (C.As_host.update_hosted host "demo" cr [ Occupants { turn = 1; occupants = Id.Set.singleton bm }; Compared { turn = 1 }; Turn { expected = Some 1 } ]));
   (match reset ~force:true bm with Ok _ -> () | Error e -> Alcotest.fail ("reset on another's root: " ^ e));
-  Alcotest.(check bool) "carol's root's mark: clean at 2, open" true (match mark cr with Some s -> s.turn = 2 && s.phase = Open && not (Hosted.dirty s) | None -> false)
+  Alcotest.(check bool) "carol's root's mark: clean at 3, open" true (match mark cr with Some s -> s.turn = 3 && s.phase = Open && not (Hosted.dirty s) | None -> false)
 
 let test_reset () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -3850,7 +3896,7 @@ let test_shadow_hold () =
     eventually "done, exported" (fun () -> status admin t = "done" && Task.String_map.mem "host.export" (task admin t).task.fields)
   in
   let stop, stopper = Eio.Promise.create () in
-  run_host ~shadow:true ~collect_hold:0.5 ~profile_interval:1. ~sw ~client:bob_c config stop;
+  run_host ~collect_hold:0.5 ~profile_interval:1. ~sw ~client:bob_c config stop;
   let a = create admin "Paint the shed" ~owner:bob in
   eventually "a's prompt" (fun () -> has "begin");
   work_through a;
@@ -3862,19 +3908,29 @@ let test_shadow_hold () =
   Alcotest.(check int) "a's sandbox made once: kept until clean, never swept" 1 (puts a);
   Eio.Promise.resolve stopper ();
   released admin bob;
-  (* SH-2: b worked through by a host without shadow (no mark), its
-     sandbox removed, its volume kept. *)
-  let stop2, stopper2 = Eio.Promise.create () in
-  run_host ~collect_hold:0.5 ~profile_interval:1. ~sw ~client:bob_c config stop2;
+  (* SH-2: b's volume left with no mark (A11's leftover: made before the
+     typed value; no host makes one since B1a), its work exported (at the
+     forge, today's field), no sandbox. *)
   let b = create admin "Paint the fence" ~owner:bob in
-  work_through b;
-  eventually "b's sandbox removed, its volume kept" (fun () -> (not (List.mem_assoc (key b) fake.sandboxes)) && List.mem_assoc (key b) fake.kept);
+  ignore (ok (C.claim bob_c "demo" b ~steal:false));
+  ignore (ok (C.complete bob_c "demo" b ~force:false ()));
+  let branch = "coalesce/" ^ Id.to_string b in
+  sh (Printf.sprintf "git -C %s checkout -q -b %s main && git -C %s -c user.name=bob -c user.email=bob@coalesce commit -q --allow-empty -m Fence && git -C %s push -q origin %s"
+        (q work) branch (q work) (q work) branch);
+  let dir = Filename.concat workspaces (id_of b) in
+  sh (Printf.sprintf "git clone -q -o upstream -b %s %s %s" branch (q origin) (q dir));
+  let head = String.trim (In_channel.with_open_bin (let f = Filename.temp_file "head" "" in ignore (Sys.command (Printf.sprintf "git -C %s rev-parse HEAD > %s" (q dir) (q f))); f) In_channel.input_all) in
+  ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" b { Op.empty_patch with set_fields = [ (Task.Host.export, head) ] }));
+  fake.kept <-
+    ( key b,
+      `Assoc
+        [ (CP.label_project, `String "demo"); (CP.label_principal, `String "bob"); (CP.label_task, `String (Id.to_string b));
+          (CP.label_server, `String (Option.get (ok (C.server_id bob_c)))) ] )
+    :: fake.kept;
   Alcotest.(check bool) "no mark" true (mark b = None);
-  Eio.Promise.resolve stopper2 ();
-  released admin bob;
   let made = puts b in
   let stop3, stopper3 = Eio.Promise.create () in
-  run_host ~shadow:true ~collect_hold:0.5 ~profile_interval:1. ~sw ~client:bob_c config stop3;
+  run_host ~collect_hold:0.5 ~profile_interval:1. ~sw ~client:bob_c config stop3;
   eventually "b swept: made again on its volume" (fun () -> puts b > made);
   eventually "b's volume collected" (fun () -> destroyed b);
   eventually "b: clean, its mark there" (fun () -> match mark b with Some s -> not (Hosted.dirty s) | None -> false);
@@ -4312,15 +4368,17 @@ let test_shadow_empty_root () =
   S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
   fake.sandboxes <- List.filter (fun (k, _) -> k = key kk) fake.sandboxes;
   fake.kept <- List.filter (fun (k, _) -> k = key kk) fake.kept;
+  (* Done in a turn (its Turn over the sandbox's first mark, B1a). *)
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" kk [ Turn { expected = Some 1 } ]));
   ignore (ok (C.claim bob_c "demo" kk ~steal:false));
   ignore (ok (C.complete bob_c "demo" kk ~force:false ()));
   let wskk = Filename.concat workspaces (id_of (key kk)) in
   sh (Printf.sprintf "git init -q -b main %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (q wskk) (q wskk));
   let lines = ref [] in
   let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> lines := l :: !lines) in
-  (* Two passes: kk's own slot, with no mark, is markless until the first
-     writes its occupants. *)
-  let pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  (* Two passes, as before B1a, when kk's slot had no mark until the first
+     wrote its occupants; it has its first mark now. *)
+  let pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
   pass ();
   pass ();
   Alcotest.(check bool) "the empty root not markless: kk not held, nothing to push" true
@@ -4348,8 +4406,16 @@ let test_shadow_pass () =
   let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
   (match Coalesce_agent.Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
   let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  (* A prompt's Turn before a turn's commits (A4): each sandbox made has
+     its first mark, clean at 1 (B1a), and a turn moves it on. *)
+  let hostc = C.As_host.of_client bob_c in
+  let turned x =
+    let at = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" x)).task.hosted.slot in
+    ignore (ok (C.As_host.update_hosted hostc "demo" x [ Turn { expected = at } ]))
+  in
   let r = create admin ~owner:bob "r" in
   pass ();
+  turned r;
   let key t = "demo/" ^ Id.to_string t in
   let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
   (* r's workspace: its branch with a commit the base does not hold. *)
@@ -4360,29 +4426,30 @@ let test_shadow_pass () =
   let log l = lines := l :: !lines in
   let shadow ?(state_read = true) () = Sh.create ~file:(Some (Filename.concat tmp "unknown")) ~state_read ~log in
   let run ?(fetch = fun () -> Ok ()) t ~busy =
-    Sh.pass t ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch ~busy:(fun _ -> busy) ~earlier_turn:(fun () -> false)
+    Sh.pass t ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~busy:(fun _ -> busy) ~earlier_turn:(fun () -> false)
   in
   let mark () = (ok (C.task bob_c "demo" r)).task.hosted.slot in
   (* A turn running: nothing written. *)
   let t1 = shadow () in
+  let before = mark () in
   run t1 ~busy:true;
-  Alcotest.(check bool) "a turn running: no mark" true (mark () = None);
+  Alcotest.(check bool) "a turn running: the mark as it was" true (mark () = before);
   (* No turn: the occupants and the mark. *)
   run t1 ~busy:false;
   (match mark () with
-  | Some { occupants = Some { tasks; _ }; compared = Some 0; _ } -> Alcotest.(check bool) "r's branch, an occupant" true (Id.Set.mem r tasks)
+  | Some { occupants = Some { tasks; _ }; compared = Some 2; _ } -> Alcotest.(check bool) "r's branch, an occupant" true (Id.Set.mem r tasks)
   | _ -> Alcotest.fail "no occupants or mark written");
   (* The disagreement, logged once: r open holds its volume by the typed
      rules (SH-4), not by today's (nothing done to export). *)
   (* A prompt between the status read and Compared (its Turn landing
      there): Compared stale, the slot left dirty. *)
-  let hostc = C.As_host.of_client bob_c in
   let rr = create admin ~owner:bob "rr" in
   pass ();
+  turned rr;
   let wsrr = Filename.concat workspaces (id_of (key rr)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string rr) (q wsrr) (q wsrr));
-  Sh.pass t1 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
-    ~after_status:(fun x -> if Id.equal x rr then ignore (ok (C.As_host.update_hosted hostc "demo" rr [ Turn { expected = None } ])));
+  Sh.pass t1 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
+    ~after_status:(fun x -> if Id.equal x rr then turned rr);
   (match (ok (C.task bob_c "demo" rr)).task.hosted.slot with
   | Some s -> Alcotest.(check bool) "a Turn between the read and Compared: dirty" true (Hosted.dirty s)
   | None -> Alcotest.fail "rr: no mark");
@@ -4396,9 +4463,11 @@ let test_shadow_pass () =
      until seen stopped (on a fresh task, so that nothing is marked yet). *)
   let u = create admin ~owner:bob "u" in
   pass ();
+  turned u;
   let wsu = Filename.concat workspaces (id_of (key u)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string u) (q wsu) (q wsu));
   let mark_u () = (ok (C.task bob_c "demo" u)).task.hosted.slot in
+  let u0 = mark_u () in
   (try Sys.remove (Filename.concat tmp "unknown") with Sys_error _ -> ());
   (* Another principal's sandbox running then (the listing is the
      project's): not this host's turns, not in its list. *)
@@ -4407,15 +4476,15 @@ let test_shadow_pass () =
   fake.sandboxes <- (key other, (other_spec, [ ("id", `String (id_of (key other))); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
   let t2 = shadow ~state_read:false () in
   run t2 ~busy:false;
-  Alcotest.(check bool) "turns not known: u not compared" true (mark_u () = None && List.mem (key u) (Sh.unknown_turns t2));
+  Alcotest.(check bool) "turns not known: u not compared" true (mark_u () = u0 && List.mem (key u) (Sh.unknown_turns t2));
   (* R1 of the review of fb209d8: not held either, so that today's rule
      may stop it, which is what makes its turns known. *)
-  Alcotest.(check bool) "  and not held" false (Sh.keep t2 ~root:u ~turn:None);
+  Alcotest.(check bool) "  and not held" false (Sh.keep t2 ~root:u ~turn:(Some 2));
   Alcotest.(check bool) "  another principal's sandbox not in the list" false (List.mem (key other) (Sh.unknown_turns t2));
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key other) fake.sandboxes;
   let t2' = shadow () in
   run t2' ~busy:false;
-  Alcotest.(check bool) "kept across a start" true (mark_u () = None);
+  Alcotest.(check bool) "kept across a start" true (mark_u () = u0);
   let set_state t st =
     fake.sandboxes <-
       List.map (fun (k, (sb, f)) -> if k = key t then (k, (sb, List.map (function "state", _ -> ("state", `String st) | x -> x) f)) else (k, (sb, f))) fake.sandboxes
@@ -4430,19 +4499,20 @@ let test_shadow_pass () =
   Alcotest.(check bool) "exited: known again" false (List.mem (key u) (Sh.unknown_turns t2'));
   set_state u "running";
   run t2' ~busy:false;
-  Alcotest.(check bool) "then compared" true (mark_u () <> None);
+  Alcotest.(check bool) "then compared" true (mark_u () <> u0);
   (* The mirror's fetch failed: a done member's forge branch not known,
      nothing judged, no Compared (its occupants still recorded). *)
   let dn = create admin ~owner:bob "dn" in
   pass ();
+  turned dn;
   let wsd = Filename.concat workspaces (id_of (key dn)) in
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string dn) (q wsd) (q wsd));
   ignore (ok (C.claim bob_c "demo" dn ~steal:false));
   ignore (ok (C.complete bob_c "demo" dn ~force:false ()));
   run ~fetch:(fun () -> Error "the network down") t2' ~busy:false;
   (match (ok (C.task bob_c "demo" dn)).task.hosted.slot with
-  | Some { occupants = Some _; compared = None; _ } -> ()
-  | _ -> Alcotest.fail "a failed fetch: occupants and no Compared expected");
+  | Some { occupants = Some { at = 2; _ }; compared = Some 1; _ } -> ()
+  | _ -> Alcotest.fail "a failed fetch: occupants at its turn, and no Compared there, expected");
   (* An Occupants refused for its right: carol's root R, a sandbox of ours
      keyed by it (a pin by today's field), no right on R's mark. *)
   let carol = Handle.of_string_exn "carol" in
@@ -4467,21 +4537,22 @@ let test_shadow_pass () =
   let cm = create admin ~owner:carol "cm" in
   ignore (ok (C.As_host.edit_task (C.As_host.of_client carol_c) "demo" cm { Op.empty_patch with set_fields = [ (Task.Host.workspace, Id.to_string r) ] }));
   let before = (ok (C.task bob_c "demo" r)).task.hosted.slot in
-  Sh.pass (shadow ()) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
+  Sh.pass (shadow ()) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
   Alcotest.(check bool) "another host's pass: r's mark as it was" true
     (Option.equal Hosted.slot_equal before (ok (C.task bob_c "demo" r)).task.hosted.slot);
   (* R1 of the review of 5b3961c: what carol's host cannot list is not
      known, never absent. bob's root r2, collecting, carol's task an
      occupant on its mark (so in carol's scope). *)
   let carol_pass () =
-    Sh.pass (Sh.create ~file:None ~state_read:true ~log) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Some code) ~fetch:(fun () -> Ok ())
+    Sh.pass (Sh.create ~file:None ~state_read:true ~log) ~client:carol_c ~control ~project:"demo" ~me:carol ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ())
       ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
   in
   let r2 = create admin ~owner:bob "r2" and cx = create admin ~owner:carol "cx" in
   pass ();
-  ignore (ok (C.As_host.update_hosted hostc "demo" r2 [ Occupants { turn = 0; occupants = Id.Set.of_list [ r2; cx ] }; Compared { turn = 0 }; Collecting { turn = 0 } ]));
+  (* Its first mark at 1 (B1a): collecting there. *)
+  ignore (ok (C.As_host.update_hosted hostc "demo" r2 [ Occupants { turn = 1; occupants = Id.Set.of_list [ r2; cx ] }; Compared { turn = 1 }; Collecting { turn = 1 } ]));
   let r2_mark () = (ok (C.task bob_c "demo" r2)).task.hosted.slot in
-  let collecting_0 () = match r2_mark () with Some s -> Hosted.collecting s && s.turn = 0 | None -> false in
+  let collecting_0 () = match r2_mark () with Some s -> Hosted.collecting s && s.turn = 1 | None -> false in
   Alcotest.(check bool) "r2: bob's sandbox listed" true (List.mem_assoc (key r2) fake.sandboxes);
   lines := [];
   carol_pass ();
@@ -4520,12 +4591,13 @@ let test_shadow_pass () =
   (* Only rb listed: no markless slot of bob's standing (the other cases'
      leave some), which would keep rb whatever carol's member does
      (releasable, while a markless guard stands). *)
+  turned rb;
   let sandboxes_before = fake.sandboxes and kept_before7 = fake.kept in
   fake.sandboxes <- List.filter (fun (k, _) -> k = key rb) fake.sandboxes;
   fake.kept <- List.filter (fun (k, _) -> k = key rb) fake.kept;
   let sh7 = Sh.create ~file:None ~state_read:true ~log in
   let bob_pass () =
-    Sh.pass sh7 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
+    Sh.pass sh7 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
   in
   let rb_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" rb)).task.hosted.slot in
   Alcotest.(check bool) "before any comparison: held" true (Sh.keep sh7 ~root:rb ~turn:(rb_turn ()));
@@ -4548,6 +4620,7 @@ let test_shadow_pass () =
   ignore (ok (C.complete bob_c "demo" x ~force:false ()));
   ignore (ok (C.As_host.edit_task hostc "demo" x { Op.empty_patch with set_fields = [ (Task.Host.export, String.make 40 'd') ] }));
   let wsx = Filename.concat workspaces (id_of (key x)) in
+  turned x;
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string x) (q wsx) (q wsx));
   let x_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" x)).task.hosted.slot in
   (* Only x listed, as for rb above. *)
@@ -4566,7 +4639,7 @@ let test_shadow_pass () =
   pass ();
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key y1 && k <> key y2) fake.sandboxes;
   let sh8 = Sh.create ~file:None ~state_read:true ~log in
-  let p8 () = Sh.pass sh8 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let p8 () = Sh.pass sh8 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
   p8 ();
   let first = Sh.sweep sh8 in
   Alcotest.(check bool) "one swept" true (first = Some y1 || first = Some y2 || first <> None);
@@ -4578,10 +4651,11 @@ let test_shadow_pass () =
   let z = create admin ~owner:bob "z" in
   pass ();
   let wsz = Filename.concat workspaces (id_of (key z)) in
+  turned z;
   sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string z) (q wsz) (q wsz));
   let z_spec, z_fields = List.assoc (key z) fake.sandboxes in
   let sh9 = Sh.create ~file:None ~state_read:false ~log in
-  let p9 () = Sh.pass sh9 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let p9 () = Sh.pass sh9 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
   let z_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" z)).task.hosted.slot in
   p9 ();
   Alcotest.(check bool) "turns not known: not held" false (Sh.keep sh9 ~root:z ~turn:(z_turn ()));
@@ -5388,8 +5462,8 @@ let test_host_restart_after_complete () =
    prompt saved before it was sent): a commit meanwhile, its passes see the
    turn running and write no mark. (After the turn the second host exports
    the task and removes its sandbox: the slot is compared again only by the
-   sweep, step 3.0's commit 7.) With shadow off (the first host), nothing of
-   the typed value is written. *)
+   sweep, step 3.0's commit 7.) Both hosts write the typed value (B1a): the
+   second leaves the first's mark as it was, uncompared. *)
 let test_shadow_restart () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
@@ -5419,22 +5493,23 @@ let test_shadow_restart () =
   (* Done (no reviewers), the turn still running: nothing prompts it again. *)
   eventually "completed, the turn lingering" (fun () -> status admin a = "done" && has "lingering");
   let mark () = (task admin a).task.hosted.slot in
-  Alcotest.(check bool) "shadow off: nothing of the typed value" true (mark () = None);
+  let first = mark () in
+  Alcotest.(check bool) "the first host's mark, dirty (its turn lingering)" true (match first with Some s -> Hosted.dirty s | None -> false);
   Eio.Promise.resolve stopper1 ();
   released admin bob;
   let stop2, stopper2 = Eio.Promise.create () in
   let since = Watchdog.mark () in
-  run_host ~shadow:true ~profile_interval:0.5 ~stale_timeout:30. ~sw ~client:bob_c config stop2;
+  run_host ~profile_interval:0.5 ~stale_timeout:30. ~sw ~client:bob_c config stop2;
   (* The turn still awaited: a commit by it, and passes, no mark. *)
   sh (Printf.sprintf "cd %s && echo red > door && git add door && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Door" (q dir));
   eventually "the shadow pass sees the earlier run's turn" (fun () -> Watchdog.said_since since "a turn running: not compared");
-  Alcotest.(check bool) "an earlier run's turn awaited: no mark" true (mark () = None);
+  Alcotest.(check bool) "an earlier run's turn awaited: the mark as it was" true (mark () = first);
   Eio.Promise.resolve stopper2 ()
 
 (* 7b (H4): a host whose lease renewal is refused with a 409 stops at
    once, within a third of its lease: what the server's host_too_old does
-   to an old host after B1 (the minimum is 0 until then, so here another
-   holder takes the lease by force, the same path). *)
+   to a host below the minimum (here another holder takes the lease by
+   force, the same path). *)
 let test_host_lease_refused () =
   with_server @@ fun ~tmp ~admin:_ ~bob:bob_c ->
   let base, _, _ = fake_host ~tmp () in
@@ -5462,7 +5537,7 @@ let test_shadow_turn () =
   let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None } in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
-  run_host ~shadow:true ~sw ~client:bob_c config stop;
+  run_host ~sw ~client:bob_c config stop;
   let a = create admin "Paint the shed" ~owner:bob in
   let waiting_on_ilias () = List.map (fun (v : V1.Task_view.t) -> v.task.id) (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some ilias })) in
   eventually "the agent's question" (fun () -> List.mem a (waiting_on_ilias ()));
@@ -5535,13 +5610,13 @@ let test_shadow_collect () =
   let shadow = Sh.create ~file:None ~state_read:true ~log in
   let stop = ref 0 and fetch_fails = ref false in
   let fetch () = if !fetch_fails then Error "the forge is away" else Code.fetch code in
-  let gate = { S.collect = (fun ~root ~today ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch ~root ~today ~destroy);
+  let gate = { S.collect = (fun ~root ~today ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~today ~destroy);
       (* The collector alone here: no hold, no sweep (7a's are tested apart). *)
       keep = (fun ~root:_ ~turn:_ -> false);
       sweep = (fun () -> None) } in
   let collecting = S.collecting () in
   let pass () = S.run ~gate ~collect:`On ~collect_hold:0.2 ~collecting ~log ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
-  let shadow_pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let shadow_pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
   let host = C.As_host.of_client bob_c in
   let key x = "demo/" ^ Id.to_string x in
   let id_of x = "abscind-" ^ String.map (function '/' -> '-' | c -> c) (key x) in
@@ -5551,7 +5626,8 @@ let test_shadow_collect () =
   let clean_at n x = match mark x with Some s -> s.turn = n && s.compared = Some n && not (Hosted.collecting s) | None -> false in
   let collecting_mark x = match mark x with Some s -> Hosted.collecting s | None -> false in
   (* A done task, its work at the forge (today's field and the typed
-     value), its sandbox gone and its volume kept, its mark clean at 0. *)
+     value), its sandbox gone and its volume kept, its mark clean at 1
+     (its sandbox's first mark, B1a). *)
   let exported title =
     let a = create admin ~owner:bob title in
     pass ();
@@ -5565,19 +5641,19 @@ let test_shadow_collect () =
     ignore
       (ok
          (C.As_host.update_hosted host "demo" a
-            [ Set_work { expected = Unknown; next = At_forge { head = h; round = None } }; Occupants { turn = 0; occupants = Id.Set.singleton a }; Compared { turn = 0 } ]));
+            [ Set_work { expected = Unknown; next = At_forge { head = h; round = None } }; Occupants { turn = 1; occupants = Id.Set.singleton a }; Compared { turn = 1 } ]));
     pass ();
     Alcotest.(check bool) (title ^ ": its volume kept") true (kept a && not (List.mem_assoc (key a) fake.sandboxes));
     a
   in
   (* Ripe: the hold started at one pass, served by the next. *)
   let ripen () = pass (); Eio.Time.sleep (clock ()) 0.3 in
-  (* The protocol whole: destroyed, the mark clean at 1, no occupants. *)
+  (* The protocol whole: destroyed, the mark clean at 2, no occupants. *)
   let a = exported "whole" in
   ripen ();
   pass ();
   Alcotest.(check bool) "destroyed" true (destroyed a && not (kept a));
-  Alcotest.(check bool) "clean at 1" true (clean_at 1 a);
+  Alcotest.(check bool) "clean at 2" true (clean_at 2 a);
   Alcotest.(check bool) "no occupants" true (match mark a with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.is_empty tasks | _ -> false);
   (* A stop after steps 1 and 2: the next collector pass finishes it,
      with no hold. *)
@@ -5590,7 +5666,7 @@ let test_shadow_collect () =
       Alcotest.(check bool) (Printf.sprintf "stopped after %d: collecting, kept" k) true (collecting_mark b && kept b);
       stop := 0;
       pass ();
-      Alcotest.(check bool) (Printf.sprintf "stopped after %d: finished at the next pass" k) true (destroyed b && clean_at 1 b))
+      Alcotest.(check bool) (Printf.sprintf "stopped after %d: finished at the next pass" k) true (destroyed b && clean_at 2 b))
     [ 1; 2 ];
   (* After step 3: the volume gone, the mark collecting; the shadow pass
      writes Collected (SH-0b). *)
@@ -5601,7 +5677,7 @@ let test_shadow_collect () =
   stop := 0;
   Alcotest.(check bool) "stopped after 3: destroyed, collecting" true (destroyed c && collecting_mark c);
   shadow_pass ();
-  Alcotest.(check bool) "SH-0b: Collected by the pass" true (clean_at 1 c);
+  Alcotest.(check bool) "SH-0b: Collected by the pass" true (clean_at 2 c);
   (* The re-read: a member reopened after Collecting: given up, kept. *)
   let d = exported "reopened" in
   stop := 1;
@@ -5610,7 +5686,7 @@ let test_shadow_collect () =
   stop := 0;
   ignore (ok (C.reopen admin "demo" d ~reason:"one more coat"));
   pass ();
-  Alcotest.(check bool) "reopened: given up, kept" true (clean_at 0 d && kept d && not (destroyed d));
+  Alcotest.(check bool) "reopened: given up, kept" true (clean_at 1 d && kept d && not (destroyed d));
   (* The fetch failing at the re-read: left collecting, finished after. *)
   let e = exported "fetch" in
   stop := 1;
@@ -5622,7 +5698,7 @@ let test_shadow_collect () =
   Alcotest.(check bool) "the fetch failing: still collecting, kept" true (collecting_mark e && kept e);
   fetch_fails := false;
   pass ();
-  Alcotest.(check bool) "then finished" true (destroyed e && clean_at 1 e);
+  Alcotest.(check bool) "then finished" true (destroyed e && clean_at 2 e);
   (* A sandbox on the volume while collecting: given up. *)
   let f = exported "in use" in
   stop := 1;
@@ -5632,12 +5708,12 @@ let test_shadow_collect () =
   let spec, _ = (`Assoc [], ()) in
   fake.sandboxes <- (key f, (spec, [ ("id", `String (id_of f)); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
   pass ();
-  Alcotest.(check bool) "in use: given up" true (clean_at 0 f && not (destroyed f));
+  Alcotest.(check bool) "in use: given up" true (clean_at 1 f && not (destroyed f));
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key f) fake.sandboxes;
   (* Typed holds, today allows: the mark dirty (a turn since), nothing
      destroyed (both records). *)
   let g = exported "dirty" in
-  ignore (ok (C.As_host.update_hosted host "demo" g [ Turn { expected = Some 0 } ]));
+  ignore (ok (C.As_host.update_hosted host "demo" g [ Turn { expected = Some 1 } ]));
   ripen ();
   pass ();
   Alcotest.(check bool) "dirty: not collected" true (kept g && not (destroyed g) && not (collecting_mark g));
@@ -5645,7 +5721,7 @@ let test_shadow_collect () =
   (* A resetting mark (a person's reset, stopped): never given up by the
      collector, though today's verdict keeps the volume (5b). *)
   let h = exported "resetting" in
-  ignore (ok (C.As_host.update_hosted host "demo" h [ Resetting { turn = 0 } ]));
+  ignore (ok (C.As_host.update_hosted host "demo" h [ Resetting { turn = 1 } ]));
   ignore (ok (C.reopen admin "demo" h ~reason:"again"));
   pass ();
   Alcotest.(check bool) "resetting: left to reset" true (match mark h with Some s -> Hosted.resetting s | None -> false);
@@ -5669,7 +5745,7 @@ let test_shadow_local () =
   let config, _, has = fake_host ~tmp () in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
-  run_host ~shadow:true ~sw ~client:bob_c config stop;
+  run_host ~sw ~client:bob_c config stop;
   let a = create admin "Paint the shed" ~owner:bob in
   eventually "the prompt goes" (fun () -> has "begin");
   let h = (task admin a).task.hosted in
@@ -5708,7 +5784,7 @@ let test_shadow_review () =
   let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
   let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. }; repo = None } in
   let stop, stopper = Eio.Promise.create () in
-  run_host ~shadow:true ~sw ~client:rev_c config stop;
+  run_host ~sw ~client:rev_c config stop;
   let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
   eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
   eventually "its verdict" (fun () -> (task admin a).task.verdicts <> []);
@@ -5732,7 +5808,7 @@ let test_shadow_moved_root () =
   ignore (ok (C.move admin "demo" big_r (Some q)));
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
-  run_host ~shadow:true ~sw ~client:bob_c config stop;
+  run_host ~sw ~client:bob_c config stop;
   eventually "m's prompt" (fun () -> has "begin");
   eventually "R's Turn taken" (fun () -> match (task admin big_r).task.hosted.slot with Some s -> s.turn >= 1 | None -> false);
   Alcotest.(check bool) "m's typed pin, R" true ((task admin m).task.hosted.pin = Some big_r);
@@ -6335,7 +6411,7 @@ let test_exporter_typed () =
      the next shadow pass brings it to At_forge with no export. *)
   let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> logged := l :: !logged) in
   let shadow_pass () =
-    Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Some code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
+    Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
       ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
   in
   shadow_pass ();
@@ -8343,12 +8419,12 @@ let test_code_receive_refusals () =
   Alcotest.(check (result (option string) string)) "pending_head: kept, at its head" (Ok (Some head)) (Code.pending_head c ref_);
   (* The shadow's forge observation reads it the same way (L5). *)
   let task = Id.of_string_exn "aaaa0001" in
-  let pending () = (Coalesce_agent.Shadow.member_forge ~code:(Some c) ~fetched:(Ok ()) ~merged:None task).pending in
+  let pending () = (Coalesce_agent.Shadow.member_forge ~code:(Coalesce_agent.Shadow.of_mirror c) ~fetched:(Ok ()) ~merged:None task).pending in
   Alcotest.(check bool) "member_forge: pending at its head" true (pending () = Coalesce_api.Host_needs.Seen (Some (Result.get_ok (Hosted.head_of_string head))));
   Alcotest.(check bool) "member_forge: no mirror, not known" true
-    (match (Coalesce_agent.Shadow.member_forge ~code:None ~fetched:(Ok ()) ~merged:None task).pending with Not_known _ -> true | _ -> false);
+    (match (Coalesce_agent.Shadow.member_forge ~code:(Coalesce_agent.Shadow.not_ready "no mirror") ~fetched:(Ok ()) ~merged:None task).pending with Not_known _ -> true | _ -> false);
   Alcotest.(check bool) "member_forge: a failed fetch, not known" true
-    (match (Coalesce_agent.Shadow.member_forge ~code:(Some c) ~fetched:(Error "x") ~merged:None task).pending with Not_known _ -> true | _ -> false);
+    (match (Coalesce_agent.Shadow.member_forge ~code:(Coalesce_agent.Shadow.of_mirror c) ~fetched:(Error "x") ~merged:None task).pending with Not_known _ -> true | _ -> false);
   (match Code.push c ~ref_ ~head with
   | Error (Code.In_mirror _) -> ()
   | Ok _ -> Alcotest.fail "pushed to no repository"
@@ -9318,6 +9394,7 @@ let () =
           Alcotest.test_case "a new work volume marked first (7b2, A11)" `Quick test_create_marks_first;
           Alcotest.test_case "agent sandboxes holds the lease (7b2)" `Quick test_sandboxes_lease;
           Alcotest.test_case "agent attach marks first (7b2b)" `Quick test_attach_marks_first;
+          Alcotest.test_case "where the code is read (B1a)" `Quick test_shadow_source;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);

@@ -27,7 +27,7 @@ type ctx = {
           up the others) *)
   unreadable_said : (Id.t, unit) Hashtbl.t;  (** the pending values that do not read, logged *)
   pr_tried : (Id.t, unit) Hashtbl.t;  (** the tasks whose pull request was asked for in this run (57hw6q1g) *)
-  typed : bool;  (** step 3.0's shadow: each outcome also written in the typed value (commit 6) *)
+  typed : bool;  (** each outcome also written in the typed value: always for a host (B1a); off only in tests, for the lag a stop leaves *)
   on_outcome : unit -> unit;  (** after the typed write: the shadow asked for a pass (7a) *)
 }
 
@@ -94,10 +94,6 @@ let work_of_outcome o : (Hosted.work, string) result =
       let* t = opt head tip in
       Ok (Hosted.Nothing_to_push { tip = t })
 
-(* The outcome in the typed value, after today's field: [expected] the
-   view's work; stale, read again and tried once more. A refused edge
-   that is not from a person's give-up is a finding (said so in the log,
-   which the tests fail on); a give-up is left. Never fails today's path. *)
 let work_name : Hosted.work -> string = function
   | Unknown -> "unknown"
   | Nothing_to_push _ -> "nothing_to_push"
@@ -105,6 +101,11 @@ let work_name : Hosted.work -> string = function
   | At_forge _ -> "at_forge"
   | Refused _ -> "refused"
 
+(* The outcome in the typed value, after today's field (always for a
+   host since 80f2dfbq's B1a; [ctx.typed] off only in tests): [expected] the view's work; stale, read again and
+   tried once more. A refused edge that is not from a person's give-up is
+   a finding (said so in the log, which the tests fail on); a give-up is
+   left. Never fails today's path. *)
 let typed ctx (v : Task_view.t) o =
   if ctx.typed then
     let id = Id.to_string v.task.id in
@@ -543,7 +544,7 @@ let export_task ctx c ~root ~sandbox (v : Task_view.t) =
    finds the work pushed. *)
 type t = { ctx : ctx; exporting : (Id.t, Eio.Mutex.t) Hashtbl.t  (** one export at a time per workstream *) }
 
-let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(typed = false) ?(on_outcome = ignore) ws ~server ~control ~fs ~clock ~sandboxes =
+let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(typed = true) ?(on_outcome = ignore) ws ~server ~control ~fs ~clock ~sandboxes =
   {
     ctx =
       {

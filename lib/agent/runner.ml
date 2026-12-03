@@ -23,7 +23,6 @@ type ctx = {
   model : unit -> string option;  (** the profile's model now *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   take_feedback : Id.t -> Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
-  shadow : bool;
   turn_ended : unit -> unit;  (** a turn over: the shadow asked for a pass (7a) *)
 }
 
@@ -298,7 +297,10 @@ let run_session t s =
        [Turn] then finds this run busy; one that read it before finds its
        [Compared] stale. *)
     Sessions.begin_turn t.ctx.sessions s acks;
-    if t.ctx.shadow && not (turn_gate t s) then begin
+    (* Before each prompt of a task's own session, its pin (if it has
+       none) and the root's [Turn], binding: not taken, the prompt is held
+       (always, since 80f2dfbq's B1a). *)
+    if not (turn_gate t s) then begin
       ignore (Sessions.end_turn s);
       loop items
     end
@@ -430,6 +432,10 @@ let await_earlier_turns t ~timeout =
                  | Error `Timeout ->
                      log (Printf.sprintf "%s: the turn an earlier run started did not end; given up" (Id.to_string task));
                      end_stale t task);
+                 (* Awaited no more, ended or given up: a pass asked for, as
+                    at a turn's end, so that its slot is compared and SH-1
+                    may release it (80f2dfbq, B1a). *)
+                 t.ctx.turn_ended ();
                  (* Its saved prompt cleared, unless a session took the
                     turn over (it clears it itself): a later run must not
                     await it again. *)
