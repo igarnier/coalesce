@@ -2519,8 +2519,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   collecting nor resetting. Every way to prompt an agent writes `turn`
   first and commits happen only in a turn, so with the turn still `n`
   that commit can only be the export's own. Otherwise the mirror's
-  pending ref is dropped, nothing is recorded, and it is logged (a head
-  that is neither, as a finding); the next comparison decides.
+  pending ref is put back as it was before the export (read first, and
+  moved back only if still at the bundle's head; none, removed), so
+  that a waiting push keeps the work it names; nothing is recorded, and
+  it is logged (a head that is neither, as a finding); the next
+  comparison decides.
   Exporting again is safe: a tip already pushed pushes nothing and is
   recorded again, and a rewrite is refused (step 3):
   1. It exports `<upstream base>..coalesce/<task>` (abscind A3), committing
@@ -2571,8 +2574,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     keeps the work (under `refs/coalesce-pending/coalesce/<task>`, which
     the mirror's pruning fetch leaves alone), pushed again from there
     alone, no sandbox needed, and recorded as exactly that head and round
-    (a task sent back and submitted again meanwhile has its new round
-    exported after it); `stage=sandbox` before it (or once the mirror no
+    (a task whose branch moved past the waiting head meanwhile, a new
+    round say, is exported again by the comparison, K-5: into the mirror
+    over the waiting one, its head carrying the old one's commits, so one
+    push records the new round); `stage=sandbox` before it (or once the mirror no
     longer keeps it at that head: made again, say), exported again from
     the sandbox, which is made again on its volume for it (*Sandboxes*).
     Two waits, in memory: the repository's, one for every push (a forge

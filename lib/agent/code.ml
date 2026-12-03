@@ -314,12 +314,15 @@ let parents t sha =
     | s :: ps when s = sha -> Ok ps
     | _ -> Error ("rev-list --parents: " ^ String.trim out)
 
-(* The pending ref of [ref_] dropped, if it is still at [head] (a push the
-   host decided against: B2b-1's fence), so that nothing pushes it later. *)
-let drop_pending t (ref_ : Task_branch.t) ~head =
-  match pending_head t ref_ with
-  | Ok (Some h) when h = head -> ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending_ref ref_; head ])
-  | _ -> ()
+(* The pending ref of [ref_] put back as it was before a receive moved it
+   to [head] (a push the host decided against: B2b-1's fence), only if it
+   is still at [head] (git's compare-and-swap): at [was], the work a
+   waiting push still names (coalesce-e8 on 4de3607, F1: deleting it lost
+   the mirror's only copy); none, removed. *)
+let restore_pending t (ref_ : Task_branch.t) ~was ~head =
+  match was with
+  | Some prev -> ignore (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; prev; head ])
+  | None -> ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending_ref ref_; head ])
 
 (* The forge's refusal of [ref_], from git push --porcelain's status
    lines (kept in the error by [process_runner]): a line "!", tab, the

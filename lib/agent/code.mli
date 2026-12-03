@@ -158,9 +158,11 @@ val receive : ?push:bool -> t -> ref_:Task_branch.t -> string -> (string * int, 
     first). *)
 val parents : t -> string -> (string list, string) result
 
-(** Drop [ref_]'s pending ref if it is still at [head]: a push the host
-    decided against (80f2dfbq, B2b-1's fence), never pushed later. *)
-val drop_pending : t -> Task_branch.t -> head:string -> unit
+(** Put [ref_]'s pending ref back to [was] (none: removed), only if it is
+    still at [head] where a {!receive} moved it: a push the host decided
+    against (80f2dfbq, B2b-1's fence), the mirror left as it was, the work
+    a waiting push names kept. *)
+val restore_pending : t -> Task_branch.t -> was:string option -> head:string -> unit
 
 (** Push what the mirror keeps for [ref_], if it keeps it at [head]
     (otherwise [Not_in_mirror]: the mirror was made again, or lost it), to

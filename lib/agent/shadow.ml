@@ -503,7 +503,6 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) ?(export = fun ~root:_
                       | _ -> None)
                     c.exports
                 in
-                once t (Printf.sprintf "%s: the typed rules export %s" (Id.to_string r) (String.concat "," (List.map Id.to_string c.exports)));
                 export ~root:r items
             | _ -> ()
           end;

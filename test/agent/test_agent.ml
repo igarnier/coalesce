@@ -4138,9 +4138,9 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
    away while the agent's round is pushed. Kept in the mirror, pending
    (not failed, nothing said at once); said once past the delay, across a
    restart too; the task sent back and submitted again meanwhile, its new
-   round not exported while the old one waits; the repository back: the
-   old round pushed from the mirror and recorded as that round, then the
-   new one exported from the sandbox. *)
+   round exported into the mirror over the old one (K-5: its tip moved
+   past the waiting head; since 80f2dfbq's B2b-1); the repository back:
+   the new round's head pushed from the mirror, recorded as that round. *)
 let test_host_push_pending () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
@@ -4198,8 +4198,10 @@ let test_host_push_pending () =
   run_host ~push_retry ~sw ~client:bob_c config stop2;
   Eio.Time.sleep (clock ()) 3.;
   Alcotest.(check int) "not said again after a restart" 1 (notes "**Push not done yet**");
-  (* Sent back and submitted again: round 2, not exported while round 1
-     waits in the mirror. *)
+  (* Sent back and submitted again: round 2. Its tip moved past the
+     waiting head, so the comparison exports it (K-5, model 1.3; 80f2dfbq
+     B2b-1): into the mirror, the pending ref moved to round 2's head, which
+     carries round 1's commits. *)
   let permissions () =
     List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a))))
   in
@@ -4212,21 +4214,23 @@ let test_host_push_pending () =
   sh (Printf.sprintf "cd %s && echo navy > colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -am Darker" (q dir));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "round 2 in review" (fun () -> status admin a = "in_review" && (task admin a).task.round = 2);
-  Eio.Time.sleep (clock ()) 2.;
-  Alcotest.(check int) "round 2 not exported meanwhile" exported_before !exports;
-  (* The repository back: round 1 pushed from the mirror, recorded as
-     round 1, then round 2 exported from the sandbox. *)
+  eventually "round 2 exported meanwhile, pending from the mirror" (fun () ->
+      !exports > exported_before
+      && match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with
+         | Some { stage = Mirror { round = Some 2; _ }; _ } -> true
+         | _ -> false);
   let pending_head =
     match Option.bind (field Task.Host.export_pending) Task.Host.Export_pending.of_string with
     | Some { stage = Mirror { head; _ }; _ } -> head
     | _ -> Alcotest.fail "no longer pending from the mirror"
   in
+  (* The repository back: round 2's head pushed from the mirror, recorded
+     as round 2, in one push. *)
   Sys.rename away origin;
   let m = Watchdog.mark () in
-  eventually "round 1 pushed, as round 1" (fun () -> Watchdog.said_since m ("pushed coalesce/" ^ Id.to_string a ^ " (" ^ String.sub pending_head 0 12));
-  eventually "then round 2" (fun () -> field Task.Host.export_round = Some "2");
+  eventually "round 2 pushed, as round 2" (fun () ->
+      Watchdog.said_since m ("pushed coalesce/" ^ Id.to_string a ^ " (" ^ String.sub pending_head 0 12) && field Task.Host.export_round = Some "2");
   Alcotest.(check (option string)) "no longer pending" None (field Task.Host.export_pending);
-  Alcotest.(check bool) "round 2 exported from the sandbox" true (!exports > exported_before);
   Alcotest.(check int) "never failed" 0 (notes "**Push failed**");
   Eio.Promise.resolve stopper2 ()
 
@@ -4982,6 +4986,7 @@ let test_shadow_pass () =
   let sh7 = Sh.create ~file:None ~state_read:true ~log in
   let bob_pass () =
     Sh.pass sh7 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
+      ~export:(fun ~root:_ items -> List.iter (fun ((v : V1.Task_view.t), _, _) -> lines := (Id.to_string v.task.id ^ ": the typed rules export it") :: !lines) items)
   in
   let rb_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" rb)).task.hosted.slot in
   Alcotest.(check bool) "before any comparison: held" true (Sh.keep sh7 ~root:rb ~turn:(rb_turn ()));
@@ -6820,8 +6825,11 @@ let test_exporter_typed () =
   (* The lag a stop leaves (pushed, the typed value still Unknown, as g):
      the next shadow pass brings it to At_forge with no export. *)
   let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> logged := l :: !logged) in
+  (* The exports the passes decided (not made: no exporter here). *)
+  let decided = ref [] in
   let shadow_pass () =
     Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Coalesce_agent.Code.fetch code)
+      ~export:(fun ~root:_ items -> List.iter (fun ((v : V1.Task_view.t), _, _) -> decided := v.task.id :: !decided) items)
       ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
   in
   shadow_pass ();
@@ -6831,8 +6839,8 @@ let test_exporter_typed () =
      until a person acts): the mark clean, nothing to export. *)
   Alcotest.(check bool) "refused at its tip: the mark clean" true
     (match (task admin e).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false);
-  Alcotest.(check bool) "  no export of it" false (List.exists (fun l -> contains l (Id.to_string e) && contains l "rules export") !logged);
-  Alcotest.(check bool) "  with no export" false (List.exists (fun l -> contains l (Id.to_string g) && contains l "rules export") !logged);
+  Alcotest.(check bool) "  no export of it" false (List.mem e !decided);
+  Alcotest.(check bool) "  with no export" false (List.mem g !decided);
   (* Waiting in the mirror, the typed value Unknown: the comparison would
      export (logged, not acted on); the later push's Set_work lands on
      whatever it then is. *)
@@ -6842,7 +6850,7 @@ let test_exporter_typed () =
   Sys.rename away origin;
   Alcotest.(check bool) "h waiting today, Unknown typed" true (work h = Unknown);
   shadow_pass ();
-  Alcotest.(check bool) "  the comparison would export it" true (List.exists (fun l -> contains l (Id.to_string h) && contains l "rules export") !logged);
+  Alcotest.(check bool) "  the comparison decides its export" true (List.mem h !decided);
   Eio.Time.sleep (clock ()) 1.;
   E.retry_pending ex;
   Alcotest.(check bool) "  then pushed: At_forge" true (at_forge_at h);
@@ -7030,7 +7038,44 @@ let test_export_fence () =
   pass ();
   pass ();
   Alcotest.(check int) "  no export again (K-1 Same at h): no loop" exports_before (List.length (List.filter (fun l -> contains l "rules export") !logged));
-  Alcotest.(check bool) "  the forge's other head kept" true (tip origin g <> hg)
+  Alcotest.(check bool) "  the forge's other head kept" true (tip origin g <> hg);
+  (* 8. F1 (coalesce-e8 on 4de3607): waiting at h0 in the mirror (the
+     repository away), then an export of h1 refused by the fence (a Turn
+     written while it runs): the pending ref put back at h0, the work the
+     waiting push names kept; then, back, h0 pushed. *)
+  let i, dir_i, _ = done_ "waiting, then fenced" in
+  let h0 = tip dir_i i in
+  Sys.rename origin away;
+  pass ();
+  Alcotest.(check bool) "waiting at h0, its pending ref there" true (waiting_at i h0 && pending i = Ok (Some h0));
+  commit dir_i 5;
+  let h1 = tip dir_i i in
+  let n = match (view i).task.hosted.slot with Some s -> s.turn | None -> Alcotest.fail "no mark" in
+  fake.on_export <-
+    (fun _ -> ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" i [ Hosted.Turn { expected = Some n } ])));
+  E.export_tasks ex ~root:i [ (view i, head h1, n) ];
+  fake.on_export <- ignore;
+  Alcotest.(check bool) "  the export of h1 refused" true (said i "moved past turn");
+  Alcotest.(check bool) "  the pending ref back at h0" true (pending i = Ok (Some h0));
+  Alcotest.(check bool) "  still waiting at h0" true (waiting_at i h0);
+  Sys.rename away origin;
+  Eio.Time.sleep (clock ()) 1.;
+  E.retry_pending ex;
+  Alcotest.(check bool) "  back: h0 pushed" true (at_forge_at i h0 && tip origin i = h0);
+  (* 9. Q1 (coalesce-e8 on 4de3607): a root with no mark (a volume from
+     before the typed value) is compared; the comparison's Occupants make
+     its mark at turn 0 before the export, so the fence reads the turn it
+     was given: exported, pushed, then compared clean. *)
+  let j = create admin "no mark" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" j ~steal:false));
+  ignore (ok (C.complete bob_c "demo" j ~force:false ()));
+  let dir_j = sandbox j in
+  let hj = tip dir_j j in
+  Alcotest.(check bool) "no mark" true ((view j).task.hosted.slot = None);
+  pass ();
+  Alcotest.(check bool) "  exported and pushed at its tip" true (at_forge_at j hj && tip origin j = hj);
+  pass ();
+  Alcotest.(check bool) "  then compared clean" true (match (view j).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false)
 
 (* The Exporter on its own (SPEC §10.4, Code), over its context: the real
    server, the fake control plane, a real mirror; no host. Two exports of

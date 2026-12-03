@@ -461,8 +461,14 @@ let round_of (v : Task_view.t) = if Task.status v.task = Task.In_review then Som
    agent writes Turn first, and commits happen only in a turn (A4), so with
    the turn still [n] that one commit can only be the export's own: the
    host never pushes a head the comparison did not decide (S2). Otherwise
-   the pending ref is dropped, nothing recorded, and the next comparison
-   decides. *)
+   the pending ref is put back as it was (read before the receive: the
+   work a waiting push names kept, coalesce-e8's F1 on 4de3607), nothing
+   recorded, and the next comparison decides. A root with no mark (a
+   volume from before the typed value) has one at turn 0 by the time it
+   is exported: the comparison's Occupants make it, and its exports run
+   only once those are taken; a root not among the views is never
+   compared. So only a root's read failing refuses for want of a mark,
+   until the next comparison (Q1 of the same review). *)
 let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
   let branch = Code.Task_branch.of_task v.task.id in
@@ -548,11 +554,17 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
          until the branch moves; with none, K-5 would export it again at
          every comparison). *)
       let tried = ref sandbox_tip in
-      (* Fenced: into the mirror unpushed, checked, then pushed. *)
-      let fenced () =
+      (* Fenced: into the mirror unpushed, checked, then pushed. The
+         pending ref read first, put back as it was on a refusal (F1). *)
+      let through_fence () =
         match fence with
         | None -> `Received (Code.receive ~push:(due ctx) c ~ref_:branch file)
         | Some (h, n) -> (
+            match Code.pending_head c branch with
+            | Error e ->
+                fence_log ("its pending ref not read: " ^ e);
+                `Fenced
+            | Ok was -> (
             match Code.receive ~push:false c ~ref_:branch file with
             | Error (In_mirror { head = h'; _ }) as received -> (
                 let after =
@@ -570,25 +582,25 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                       | None -> false)
                   | Error _ -> false
                 in
-                let fenced why =
-                  Code.drop_pending c branch ~head:h';
+                let refuse why =
+                  Code.restore_pending c branch ~was ~head:h';
                   why ();
                   `Fenced
                 in
                 if after <> Some h' then
-                  fenced (fun () -> fence_log (Printf.sprintf "the sandbox's tip %s is not the bundle's head %s" (Option.value after ~default:"none") h'))
+                  refuse (fun () -> fence_log (Printf.sprintf "the sandbox's tip %s is not the bundle's head %s" (Option.value after ~default:"none") h'))
                 else if not shape then
-                  fenced (fun () -> ctx.ws.log (Printf.sprintf "%s: FINDING: the bundle's head %s is neither %s nor one commit on it" id h' hs))
+                  refuse (fun () -> ctx.ws.log (Printf.sprintf "%s: FINDING: the bundle's head %s is neither %s nor one commit on it" id h' hs))
                 else if not turn_still then
-                  fenced (fun () -> fence_log (Printf.sprintf "the root's mark moved past turn %d (a turn since the comparison)" n))
+                  refuse (fun () -> fence_log (Printf.sprintf "the root's mark moved past turn %d (a turn since the comparison)" n))
                 else if due ctx then begin
                   tried := Some h';
                   `Received (Code.push c ~ref_:branch ~head:h')
                 end
                 else `Received received)
-            | r -> `Received r)
+            | r -> `Received r))
       in
-      match fenced () with
+      match through_fence () with
       | `Fenced -> ()
       | `Received r ->
       match r with
@@ -629,18 +641,16 @@ let lock t root =
       Hashtbl.replace t.exporting root m;
       m
 
-(* Its push waits from the mirror: pushed from there ([retry_pending]),
-   not exported again from the sandbox. *)
-let from_mirror (v : Task_view.t) = match Pending.get v.task.fields with Some { stage = Mirror _; _ } -> true | _ -> false
-
 (* The exports the typed comparison decided (80f2dfbq, B2b-1): each
    [(task, h, n)], its head [h] read at the root mark's turn [n], exported
    through the fence ([export_task ~fence]) from the root's running
    sandbox, one at a time per workstream. Each task read again inside the
    lock: its typed work changed since the comparison (another export of the
    same decision recorded it, a person), the decision is stale, and the
-   next comparison decides. A task whose push waits from the mirror, or
-   within its backoff, is left to those. *)
+   next comparison decides. A task within its own backoff is left to it.
+   One whose push waits from the mirror is exported all the same: the
+   comparison decided its tip moved past the waiting head (K-5, model
+   1.3: the export overwrites the pending ref). *)
 let export_tasks t ~root items =
   let ctx = t.ctx in
   Eio.Mutex.use_ro (lock t root) @@ fun () ->
@@ -657,7 +667,9 @@ let export_tasks t ~root items =
                   ctx.ws.log
                     (Printf.sprintf "%s: not exported: its typed work changed since the comparison (the next one decides)" (Id.to_string v.task.id))
               | Ok v ->
-                  if Handle.equal v.task.owner ctx.ws.me && (not (from_mirror v)) && task_due ctx v then begin
+                  if Handle.equal v.task.owner ctx.ws.me && task_due ctx v then begin
+                    ctx.ws.log
+                      (Printf.sprintf "%s: the typed rules export it at %s (the mark at turn %d)" (Id.to_string v.task.id) (Hosted.head_to_string h) n);
                     ignore (Code.fetch c);
                     export_task ~fence:(h, n) ctx c ~root ~sandbox:r.id v
                   end)

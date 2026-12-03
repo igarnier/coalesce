@@ -50,7 +50,8 @@ val submitted : Task_view.t -> bool
     collecting nor resetting. Every way to prompt the agent writes Turn
     first and commits happen only in a turn (A4), so the host never pushes
     a head the comparison did not decide (S2). Otherwise nothing is pushed
-    nor recorded, the pending ref dropped. The outcome records the head
+    nor recorded, the pending ref put back as it was before the export (a
+    waiting push keeps the work it names). The outcome records the head
     actually pushed ([h], or the export's commit on it). *)
 val export_tasks : t -> root:Id.t -> (Task_view.t * Hosted.head * int) list -> unit
 
