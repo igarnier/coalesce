@@ -167,8 +167,9 @@ let told (v : Task_view.t) k = Hosted.Told.mem k v.task.hosted.told
 
 (* The states said once on entering them, each its told mark [Sandbox
    <state>], taken back when the field leaves it (so said again if it
-   comes back). The field stays, for display and for the passes that
-   decide (unreadable mended, the carrier). *)
+   comes back). The field stays, for display only (Ilias's 2(a)): the
+   passes that read it (unreadable mended, the carrier) keep what it
+   shows right. *)
 (* A told state's field value: an exhaustive match, so that a state
    added to the told type is the compiler's to place (coalesce-e8's nit on
    b3ab88e). The scan below iterates the marks held, so no list of states
@@ -1249,7 +1250,7 @@ let after t idx ~held ~refused ~tasks ~acted records =
       records
   in
   write_problems t views ~recs ~held;
-  (* host.sandbox is a display field (80f2dfbq, B6; Ilias's 2(a) pending):
+  (* host.sandbox is a display field (80f2dfbq, B6; Ilias's 2(a)):
      the reads of it below decide only what it shows (stale states
      cleared, the carrier's set from the record), never an action on a
      sandbox; what was said is the told marks' (B4c-2).
