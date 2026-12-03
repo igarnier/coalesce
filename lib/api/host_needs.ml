@@ -172,6 +172,7 @@ type saying =
   | Forge_outcome of head
   | Lost of head option
   | Unsettled_member of head option
+  | Held_across
   | Markless of { slot : Id.t; seen : bool }
   | Work_lost of head
 
@@ -181,6 +182,7 @@ let told_key : saying -> Hosted.Told.key = function
   | Forge_outcome h -> Forge_outcome h
   | Lost h -> Lost h
   | Unsettled_member h -> Unsettled_member h
+  | Held_across -> Held_across
   | Markless _ -> Start_held markless_kind
   | Work_lost h -> Work_lost h
 
@@ -505,7 +507,11 @@ let comparison ~me (s : slot_observed) =
                 let tip = tip_of st id in
                 if tip.ahead = 0 then Some (c, clean)
                 else
-                  Some ({ c with unsettled = (id, Unsettled_member tip.head) :: c.unsettled }, false)
+                  (* Held across volumes: the same saying in every slot it
+                     is held in (a kind of its own, so [Unsettled_member],
+                     one of a kind, is said by one slot only: the
+                     follow-up to e7fddec). *)
+                  Some ({ c with unsettled = (id, Held_across) :: c.unsettled }, false)
             (* R2, the markless guard: an unpinned [Unknown] member with no
                branch here may have its work in a markless volume; not
                judged "nothing to push" while one may be in scope. Said

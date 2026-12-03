@@ -98,7 +98,7 @@ let show_need : N.need -> string = function
   | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
   | Export -> "export" | Push _ -> "push" | Pull_request -> "pr" | Record u -> "record " ^ Hosted.update_name u
   | Say (Pushed _) -> "say pushed" | Say (Push_waiting _) -> "say waiting" | Say (Forge_outcome _) -> "say outcome"
-  | Say (Lost _) -> "say lost" | Say (Work_lost _) -> "say work lost" | Say (Unsettled_member _) -> "say unsettled" | Say (Markless _) -> "say markless"
+  | Say (Lost _) -> "say lost" | Say (Work_lost _) -> "say work lost" | Say (Unsettled_member _) -> "say unsettled" | Say Held_across -> "say held" | Say (Markless _) -> "say markless"
 
 let check name expected needs = Alcotest.(check (list string)) name expected (List.map show_need needs)
 let live = N.Seen (N.Sandbox_obs.Live { problems = [] })
@@ -572,7 +572,8 @@ let test_occupancy () =
       let cmp = N.comparison ~me s in
       Alcotest.(check bool) ("two marks, " ^ name ^ ": held, unsettled, dirty, not judged") true
         (Id.Set.mem (id "c") s.held && cmp.mark = `Stays_dirty && cmp.updates = [] && cmp.exports = []
-         && List.exists (function _, N.Unsettled_member _ -> true | _ -> false) cmp.unsettled);
+         && List.exists (function _, N.Held_across -> true | _ -> false) cmp.unsettled
+         && not (List.exists (function _, N.Unsettled_member _ -> true | _ -> false) cmp.unsettled));
       let clean = N.Testing.unchecked ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked s in
       Alcotest.(check bool) ("two marks, " ^ name ^ ": the volume held (SH-4)") false (N.collectable clean))
     [ ("R1", r1); ("R2", r2') ];

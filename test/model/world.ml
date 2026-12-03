@@ -567,6 +567,33 @@ module World (U : Under_test) = struct
             in_export := false)
 
   (* [act]: a world action, for those that fall during the pass. *)
+  (* A task held in volume [r] (1.4's fail-safe: pinned elsewhere, or
+     recorded on two marks without a pin). *)
+  let held_in w id r =
+    let v = view w id in
+    (* Its work there: a branch in that volume (the comparison's held arm
+       says nothing with nothing ahead; the follow-up to e7fddec: without
+       it, a task pinned elsewhere read as held in every other volume). *)
+    (match Id.Map.find_opt r w.volumes with Some vol -> Id.Map.mem id vol.branches | None -> false)
+    &&
+    let recorded = Id.Map.fold (fun _ (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> n + 1 | _ -> n) (State.tasks w.state) 0 in
+    match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2
+
+  (* Held there and said ([Held_across], one mark wherever it is held:
+     the follow-up to e7fddec; taken back once held nowhere, so a mark
+     never excuses a later hold): its commits there wait on a person. *)
+  let held_said_in w id r = held_in w id r && Hosted.Told.mem Held_across (view w id).task.hosted.told
+
+  (* Held in no volume it has a branch in. *)
+  let held_nowhere w id =
+    (* As the comparisons judge it: held in no slot's observation (a root
+       with a volume or a mark), exactly the held set that says it. *)
+    let roots =
+      Id.Map.fold (fun r _ acc -> Id.Set.add r acc) w.volumes
+        (Id.Map.fold (fun r (t : Task.t) acc -> if t.hosted.slot <> None then Id.Set.add r acc else acc) (State.tasks w.state) Id.Set.empty)
+    in
+    not (Id.Set.exists (fun r -> Id.Set.mem id (slot_obs ~markless:N.no_markless w r ~status:Not_asked).held) roots)
+
   (* A reader of the members' forges (B2b-2c): a task waiting or at the
      forge (its rows), or a volume holding a member (its comparison reads
      those with export work; SH-5 every member's, since while collecting
@@ -874,6 +901,16 @@ module World (U : Under_test) = struct
          watches): a pass forces a member's forge only when some task is
          waiting or at the forge, or some volume holds a task with export
          work (its comparison, its holds). *)
+      (* Held_across taken back once its task is held nowhere (the
+         follow-up to e7fddec), so that a later hold is said again: by
+         the task's owner's host, as the host's B4a does. *)
+      Array.iter
+        (fun id ->
+          if Hosted.Told.mem Held_across (view w id).task.hosted.told && Handle.equal (State.get w.state id).owner me && held_nowhere w id then begin
+            step ();
+            ignore (write w p id [ Hosted.Remove_told Held_across ])
+          end)
+        w.tasks;
       if w.forces > forces0 && not (reader0 || forge_reader w) then
         raise (Broken (Printf.sprintf "B2b-2c: %d forge reads in a pass with no reader for them" (w.forces - forces0)))
     with Stopped -> if !in_export then w.stopped_in_export <- w.stopped_in_export + 1
@@ -1318,15 +1355,7 @@ module World (U : Under_test) = struct
         end)
       w.ever_volume
 
-  (* A task held in volume [r] and said there (1.4's fail-safe: pinned
-     elsewhere, or recorded on two marks without a pin; [Unsettled_member]
-     at that volume's tip): its commits there wait on a person. *)
-  let held_said_in w id r =
-    let v = view w id in
-    let tip = match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some (c :: _) -> Some (head_of c) | _ -> None) | None -> None in
-    let said = Hosted.Told.mem (Unsettled_member tip) v.task.hosted.told in
-    let recorded = Id.Map.fold (fun _ (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> n + 1 | _ -> n) (State.tasks w.state) 0 in
-    (match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2) && said
+
 
   (* The end condition per case (R10, P-5); [Error] names the task. *)
   let p1 w =
@@ -1347,11 +1376,8 @@ module World (U : Under_test) = struct
              on two marks without a pin: 1.4's fail-safe) and said so: its
              commits there wait on a person, kept (S1), not lost. Outside
              what P1 asks. *)
-          (* Said at that volume's tip: an older say does not excuse it. *)
-          let said r =
-            let tip = match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some (c :: _) -> Some (head_of c) | _ -> None) | None -> None in
-            Hosted.Told.mem (Unsettled_member tip) v.task.hosted.told
-          in
+          (* Said ([Held_across], taken back once held nowhere). *)
+          let said _r = Hosted.Told.mem Held_across v.task.hosted.told in
           let held_pin r = held_said_in w id r in
           (* The world's gap (coalesce-61 on 97c4e3b1), narrowed by the
              hand-off: its work in a sandbox another principal's host made

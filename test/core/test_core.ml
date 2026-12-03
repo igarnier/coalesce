@@ -1084,7 +1084,9 @@ let test_hosted () =
       Sandbox (kind "egress"); Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2');
       (* B4's: what became of a pull request, the rewrite under a waiting
          head. *)
-      Pr_outcome (hd '3', kind "merged"); Pr_outcome (hd '3', kind "moved"); Rewritten_under (hd '4') ]
+      Pr_outcome (hd '3', kind "merged"); Pr_outcome (hd '3', kind "moved"); Rewritten_under (hd '4');
+      (* The follow-up to e7fddec: a held member's own kind. *)
+      Held_across ]
   in
   List.iter
     (fun k ->
@@ -1096,7 +1098,7 @@ let test_hosted () =
   List.iter
     (fun s -> Alcotest.(check bool) ("refused: " ^ s) true (Result.is_error (Hosted.Told.key_of_string s)))
     [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said";
-      "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under" ];
+      "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under"; "held_across:x" ];
   Alcotest.(check (option string)) "pr_outcome's spelling" (Some ("pr_outcome:" ^ String.make 40 '3' ^ ":closed"))
     (Some (Hosted.Told.key_to_string (Pr_outcome (hd '3', kind "closed"))));
   (* The told set stays bounded (B4; coalesce-e8's point 1 on 32b24088):

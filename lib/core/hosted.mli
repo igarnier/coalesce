@@ -119,6 +119,11 @@ module Told : sig
         (** the branch rewritten under the head waiting in the mirror (F2:
             not exported over it; B4); taken back once it is pushed or
             contained again *)
+    | Held_across
+        (** held: its work in two volumes without a pin, or pinned
+            elsewhere with commits here (P3, model 1.4's fail-safe), said
+            once wherever it is held, taken back once it is held nowhere;
+            "held_across" (80f2dfbq, the follow-up to e7fddec) *)
 
   val compare_key : key -> key -> int
 

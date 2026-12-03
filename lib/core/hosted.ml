@@ -86,6 +86,7 @@ module Told = struct
     | Work_lost of head
     | Pr_outcome of head * kind
     | Rewritten_under of head
+    | Held_across
 
   let compare_key = Stdlib.compare
 
@@ -106,6 +107,7 @@ module Told = struct
     | Work_lost h -> "work_lost:" ^ h
     | Pr_outcome (h, k) -> "pr_outcome:" ^ h ^ ":" ^ k
     | Rewritten_under h -> "rewritten_under:" ^ h
+    | Held_across -> "held_across"
 
   let key_of_string s =
     let name, arg =
@@ -133,6 +135,7 @@ module Told = struct
       | "visit_given_up" -> round (fun n -> Visit_given_up n)
       | "work_lost" -> head (fun h -> Work_lost h)
       | "rewritten_under" -> head (fun h -> Rewritten_under h)
+      | "held_across" -> ( match arg with None -> Ok Held_across | Some _ -> Error "held_across: no argument")
       | "pr_outcome" -> (
           let* a = need () in
           match String.index_opt a ':' with
@@ -465,7 +468,7 @@ let prune ~round next told =
     | Push_awaited r | Visit_given_up r -> r >= round
     (* Bounded where they are added ([add_told]: one each), or by their
        kinds. *)
-    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ -> true
+    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ | Held_across -> true
   in
   Told.S.filter keep told
 
@@ -473,7 +476,16 @@ let prune ~round next told =
    32b24088): head-keyed marks are pruned with the work's head ([prune]),
    round-keyed ones with the round; a mark whose head is not the work's
    (an earlier work's, a volume's lost head, another's unsettled tip)
-   is one of its kind, the new one replacing the old. *)
+   is one of its kind, the new one replacing the old. That is sound only
+   if a task is never owed two of a kind at once: else they would replace
+   each other and be said again at every pass. [Unsettled_member] is said
+   only of a member not held (Host_needs.comparison: a held one, judged
+   held in every slot it is in, says [Held_across] instead, the same
+   wherever it is said: a kind of its own, so that this holds by
+   construction; 80f2dfbq, the follow-up to e7fddec), and a member not
+   held is in one slot only, its rule's (P3), so one slot says it;
+   [Earlier_work] is said of the one earlier work a start finds; [Lost]
+   of the root's own slot. *)
 let add_told k told =
   let one_of_a_kind : Told.key -> Told.key -> bool =
    fun a b ->

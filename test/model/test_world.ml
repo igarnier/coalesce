@@ -634,9 +634,10 @@ let test_pinned_elsewhere () =
   let r2 = root_id w 1 and m = W.task w 1 in
   Alcotest.(check bool) "R2's volume kept" true (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "R2 dirty" true (match W.mark w 1 with Some s -> Hosted.dirty s | None -> true);
-  Alcotest.(check bool) "said once" true
-    (List.exists (function Hosted.Told.Unsettled_member _ -> true | _ -> false) (Hosted.Told.elements (State.get w.W.state m).hosted.told));
+  (* Held: said once as held across volumes (the follow-up to e7fddec). *)
+  Alcotest.(check bool) "said once" true (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
   no_break "a person deletes it" w [ Delete_branch (2, 1); Pass 0; Pass 0 ];
+  Alcotest.(check bool) "held nowhere since: taken back" false (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
   Alcotest.(check bool) "R2's volume collected (R2 done with m)" false (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "still at the forge" true (is_at (W.work w 1))
 
