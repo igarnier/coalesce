@@ -1447,10 +1447,10 @@ let sandbox_options =
       (fun (flag, given) -> if given then Some flag else None)
       [ ("--agent", agent <> None); ("--image", image <> None); ("--allow-open-egress", allow_open_egress) ],
     (image, allow_open_egress),
-    fun ~project ~relay ~settings ->
+    fun ~project ~settings ->
       let agent = Option.value agent ~default:"claude" in
       let credentials = match (credentials, agent) with [], "claude" -> [ "CLAUDE_CODE_OAUTH_TOKEN" ] | l, _ -> l in
-      { Coalesce_agent.Sandbox.project; agent; credentials; settings; model = None; interval; relay; collect_volumes } )
+      { Coalesce_agent.Sandbox.project; agent; credentials; settings; model = None; interval; collect_volumes } )
 
 (* The operator's ceilings over what a profile decides on this host
    (d1pma4vc, SPEC §10.4, Profile). *)
@@ -1597,8 +1597,8 @@ let agent_cmds =
                 lowered is said by the host's watch of the profile, at
                 start (its log, on stderr, and the board). *)
              let settings, _ = Coalesce_agent.Ceiling.of_profile ceiling prof in
-             let spec ~project ~relay =
-               let s = sandbox_options ~project ~relay ~settings in
+             let spec ~project =
+               let s = sandbox_options ~project ~settings in
                { s with agent = prof.agent; model = prof.model }
              in
              (* A local agent's command: the operator's. *)
@@ -1648,7 +1648,7 @@ let agent_cmds =
                      lowered;
                    settings
              in
-             (sandboxes, exec, Coalesce_agent.Ceiling.permissions settings, fun ~project ~relay -> sandbox_options ~project ~relay ~settings)
+             (sandboxes, exec, Coalesce_agent.Ceiling.permissions settings, fun ~project -> sandbox_options ~project ~settings)
        in
        (* One state file (and mirror) per server, principal and project
           (6wfv0g6f: by handle, so that a new token of the same principal
@@ -1684,7 +1684,7 @@ let agent_cmds =
                   {
                     control = Coalesce_agent.Control_plane.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ()) ();
                     forge = forge_options ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env);
-                    spec = sandbox_spec ~project:p ~relay:true;
+                    spec = sandbox_spec ~project:p;
                     follow = 120.;
                     state_file = state_file (Handle.to_string me.handle);
                   }
@@ -1710,11 +1710,6 @@ let agent_cmds =
     @@ let+ c = common
        and+ control, control_token = control_plane
        and+ _, (image, open_egress), sandbox_options = sandbox_options
-       and+ relay =
-         Arg.(
-           value & flag
-           & info [ "relay" ]
-               ~doc:"Create the sandboxes in relay mode, for an agent host attaching to them (see $(b,agent host --sandboxes)).")
        and+ once = Arg.(value & flag & info [ "once" ] ~doc:"Run a single pass, then exit.")
        and+ dry_run = Arg.(value & flag & info [ "dry-run" ] ~doc:"Only say what a pass would do.") in
        run @@ fun () ->
@@ -1737,7 +1732,7 @@ let agent_cmds =
          | Ok () -> ()
          | Error e -> die 1 "%s" e);
        Coalesce_agent.Sandbox.run ~once ~dry_run ~sw ~clock:(Eio.Stdenv.clock env) ~client ~control
-         (sandbox_options ~project:p ~relay
+         (sandbox_options ~project:p
             ~settings:
               (match Coalesce_agent.Ceiling.of_flags Coalesce_agent.Ceiling.none ~open_egress ?image () with
               | Ok (s, _) -> s

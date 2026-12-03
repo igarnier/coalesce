@@ -29,7 +29,6 @@ type config = {
   settings : Ceiling.settings;  (** image, open egress, egress.allow: under the operator's ceilings (d1pma4vc) *)
   model : string option;  (** the model sessions start on (the spec's [model]); none or "default": the agent's own *)
   interval : float;  (** seconds between passes without events *)
-  relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)
   collect_volumes : bool;
       (** the agent host destroys the kept volumes it finds collectable;
           without it, it only reports them (xjqryv5a) *)
@@ -48,7 +47,10 @@ let spec ?server config ~me task : Yojson.Safe.t =
   let s x = `String x and h = Handle.to_string me in
   `Assoc
     ([ ("agent", s config.agent) ]
-    @ (if config.relay then [ ("mode", s "relay") ] else [])
+    (* Relay mode, always (80f2dfbq, B1b): the host attaches to the
+       agent, and the control plane can say whether it is busy (http
+       mode never can, so its sandbox would never be compared). *)
+    @ [ ("mode", s "relay") ]
     (* A refused image creates nothing ([refused]): never sent. *)
     @ (match Ceiling.image config.settings with Ok (Some i) -> [ ("image", s i) ] | Ok None | Error _ -> [])
     @ [
@@ -80,7 +82,7 @@ type collect_mode = [ `Off | `Report | `On ]
 (* Step 3.0's shadow's gate on a destroy (Shadow.collect, closed over the
    host's reads). *)
 type gate = {
-  collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+  collect : root:Id.t -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
   keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept *)
   sweep : unit -> Id.t option;  (** SH-2: the slot to make, to be read *)
 }
@@ -756,24 +758,15 @@ let verdict j (idx : Workstreams.t) ~acted (r : record) : (verdict, unit) result
       (* A visit's, left behind (the host stopped before removing it): over
          when nothing is owed there any more. *)
       Ok (if Id.Set.mem task j.j_reviews || Id.Set.mem task j.j_answers then Keep "its visit is still owed" else Collect Visit_over)
-  (* A workstream's (twfe5hap): collectable only when no task of its is
-     open there (a pinned one waiting or blocked keeps it, though its
-     sandbox is removed) and none it holds is unexported. Asked before its
-     own task's state, which may be done, another's or deleted (a root
-     known only by a pin: the 404 path would collect under its work). *)
-  | Some task when Workstreams.members idx task <> [] -> Ok (Keep "a task of this workstream is open")
-  | Some task when holds idx task -> Ok (Keep "done work of this workstream is not exported")
+  (* A workstream's: an existing root's volume is the typed collector's
+     (80f2dfbq, B1b; Shadow.collect: collectable, then Collecting, the
+     re-read, the destroy, Collected): a candidate here, judged there.
+     Today's reasons (a task open, done work not exported by host.export,
+     a cancelled workstream) are its rules' business now (SH-4: an open,
+     cancelled or unsettled member holds the volume). *)
   | Some task -> (
       match Id.Map.find_opt task views with
-      | Some v ->
-          Ok
-            (match Host_fields.Export.head v with
-            | Some head when v.effective_status = Eff.Done && not (holds idx task) ->
-                Collect (Exported { task; head })
-            | _ when v.effective_status = Eff.Cancelled ->
-                Keep "a cancelled workstream's: its unpushed work is only there (until a reset or the task's deletion)"
-            | _ when v.effective_status = Eff.Done -> Keep "done, its work not all exported"
-            | _ -> Keep "its task is open")
+      | Some _ -> Ok (Collect (Settled { task }))
       | None -> (
           (* Not in the list read this pass: asked for itself. Only a 404
              saying the task is what was not found (details.what = task)
@@ -875,6 +868,20 @@ let collect ~mode t idx ~acted =
                       false)
                 found
             in
+            (* Without the typed collector, a work volume is kept, and
+               takes no place among the pass's [max_destroyed]. *)
+            let ripe =
+              if t.gate <> None then ripe
+              else
+                List.filter
+                  (fun (id, _, reason) ->
+                    match reason with
+                    | Settled _ ->
+                        t.log (Printf.sprintf "%s: no typed collector: kept" id);
+                        false
+                    | _ -> true)
+                  ripe
+            in
             List.iteri
               (fun i ((id, o, reason) as c) ->
                 if i >= max_destroyed then ()
@@ -887,23 +894,13 @@ let collect ~mode t idx ~acted =
                     | Error e -> t.log (Printf.sprintf "%s: %s" id e)
                   in
                   match (t.gate, reason, task_of (Owned.record o)) with
+                  (* A work volume without the typed collector (a test's
+                     reconciler): filtered above; kept. *)
+                  | None, Settled _, _ -> ()
                   | None, _, _ -> bare ()
-                  | Some _, Exported _, None -> t.log (Printf.sprintf "%s: exported, but of no task: kept" id)
-                  | Some g, Exported _, Some root -> (
-                      (* Today's verdict again, on a fresh read, for the
-                         re-read (both records). *)
-                      let today () =
-                        match C.tasks t.client t.config.project C.no_filter with
-                        | Error e -> Error (Format.asprintf "the tasks: %a" C.pp_error e)
-                        | Ok l -> (
-                            let views = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l in
-                            let idx' = Workstreams.index ~pin:Workstreams.Workspace_field ~me:t.me views in
-                            match verdict (judge_of t) idx' ~acted:Id.Set.empty (Owned.record o) with
-                            | Ok (Collect _) -> Ok true
-                            | Ok (Keep _) -> Ok false
-                            | Error () -> Error "a task could not be read")
-                      in
-                      match g.collect ~root ~today ~destroy:(fun () -> destroy t.control ~log:t.log reason o) with
+                  | Some _, Settled _, None -> t.log (Printf.sprintf "%s: of no task: kept" id)
+                  | Some g, Settled _, Some root -> (
+                      match g.collect ~root ~destroy:(fun () -> destroy t.control ~log:t.log reason o) with
                       | `Destroyed -> Hashtbl.remove t.collecting (key c)
                       (* Said by the gate, once per volume and reason. *)
                       | `Kept _ -> ()

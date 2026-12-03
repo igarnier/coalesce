@@ -339,7 +339,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       policy;
       asking =
         { client; poster; project = config.project; me; clock = clock_r; sessions; state; policy = (fun () -> !policy); log };
-      sandbox_spec = Option.map (fun (sb : sandboxes) -> { sb.spec with relay = true }) config.sandboxes;
+      sandbox_spec = Option.map (fun (sb : sandboxes) -> sb.spec) config.sandboxes;
       model;
       opening;
       sw;
@@ -424,7 +424,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
   | Some sb ->
       (* A sandbox per task, kept here (so that one is not suspended in the
          middle of a turn), and an agent connection per sandbox. *)
-      let spec = { sb.spec with relay = true } in
+      let spec = sb.spec in
       let views () =
         match errors t "tasks" (C.tasks client config.project C.no_filter) with
         | Some l -> List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l
@@ -462,8 +462,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       let gate =
         {
           Sandbox.collect =
-            (fun ~root ~today ~destroy ->
-              match !shadow_collect with Some f -> f ~root ~today ~destroy | None -> `Kept "the shadow is not started yet");
+            (fun ~root ~destroy ->
+              match !shadow_collect with Some f -> f ~root ~destroy | None -> `Kept "the shadow is not started yet");
           (* Before the shadow's first comparison: kept, nothing swept. *)
           keep = (fun ~root ~turn -> match !shadow_t with Some sh -> Shadow.keep sh ~root ~turn | None -> true);
           sweep = (fun () -> Option.bind !shadow_t Shadow.sweep);
@@ -540,10 +540,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         shadow_t := Some sh;
         (shadow_collect :=
            Some
-             (fun ~root ~today ~destroy ->
+             (fun ~root ~destroy ->
                let code = get_source () in
                let fetch () = match Shadow.mirror_of code with Some c -> Code.fetch c | None -> Error "no mirror" in
-               Shadow.collect sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~root ~today ~destroy));
+               Shadow.collect sh ~client ~control:sb.control ~project:config.project ~me:me.handle ~code ~fetch ~root ~destroy));
         Eio.Fiber.fork_daemon ~sw (fun () ->
             let rec loop () =
               let code = get_source () in

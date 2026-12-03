@@ -1870,10 +1870,12 @@ instruction to work on it; questions and answers go through the board
 
 #### Sandboxes
 
-`coalesce agent sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S] [--relay] [--once] [--dry-run]`
+`coalesce agent sandboxes [--control URL] [--control-token-file F] [--agent KIND] [--image I] [--credential VAR]… [--allow-open-egress] [--interval S] [--once] [--dry-run]`
 keeps one sandbox per workstream of the caller's on a sandbox control plane
 (abscind's API v1: `PUT`/`GET`/`DELETE /v1/sandboxes`), lifecycle only:
-nothing drives their agents. `--relay` creates them in relay mode. The
+nothing drives their agents. They are created in relay mode, always
+(the agent host attaches to them, and only relay mode lets the control
+plane say whether a sandbox is busy: 80f2dfbq, B1b). The
 agent host with `--sandboxes` runs the same reconciler itself (*Sessions
 in sandboxes*), and then this command is not needed. Without `--dry-run`
 it holds the caller's lease (§9.2) while it runs, renewed as a host's:
@@ -1896,22 +1898,22 @@ reconciler does the same when it writes the typed value (`shadow`).
   fresh listing:
   - only this server's (its label), not in use, and of no task the pass
     acted on or with a session or a turn;
-  - when its workstream is done and all its work exported (`host.export`
-    a pushed head, nothing under it unexported), and no open task of the
-    caller's has it as its root (twfe5hap: a task pinned there and moved
-    away, waiting or blocked, keeps the volume though its sandbox is
-    removed). A root known only by a pin (done, another's, or deleted: no
-    task to read) is judged by those, before its own task is looked up,
-    and its sandbox is made again from its id when a member needs it. The field is that
-    guarantee: it is set only by its owner's host's export, and dropped by
-    every exit from done and every change of owner (§9.2), which a push
-    may not make (§8.4). So a task done with a recorded head had no work
-    after it while out of done; work committed while it stays done is
-    the exporter's to catch, by its tip (Code out). What collection costs is
-    what the volume held beside the pushed head, the files the agent never
-    committed and its own session (the conversation `host.acp.session`
-    names); a task reopened later starts in a fresh sandbox from its
-    branch, with a new session reading the log;
+  - a workstream's volume, its root a task that exists: by the typed
+    rules alone (80f2dfbq, B1b; g028244k's model 2.3), never by
+    `host.export`. Its slot must be collectable as the host's comparison
+    reads it: the mark clean at its turn, every member settled (at the
+    forge at its head, merged there, or nothing to push), nothing not
+    known. Then `collecting` on the mark, a fresh re-read (a sandbox on
+    the volume, or a member unsettled, gives the collection up:
+    `not_collected`), the destroy, and `collected`. An open, cancelled or
+    refused member holds the volume, as a task pinned there and moved away
+    does (twfe5hap). What collection costs is what the volume held beside
+    the pushed heads: the files the agent never committed and its own
+    session (the conversation `host.acp.session` names); a task reopened
+    later starts in a fresh sandbox from its branch, with a new session
+    reading the log. In a project with no repository no task has a
+    branch: a done one is nothing to push, and its volume goes once its
+    session is over;
   - when its task no longer exists: the server answers 404 with
     `details.what` = `task` for it, asked for itself in a pass that has
     just read the project's tasks (a project the principal cannot read
@@ -1919,20 +1921,31 @@ reconciler does the same when it writes the typed value (`shadow`).
     collects nothing);
   - when it is a visit's (a review's or an answer's) and nothing is owed
     there any more;
-  - never a cancelled workstream's, nor one whose export failed or has
-    not happened: its unpushed work is only there.
+  - never another principal's, nor another server's (by its labels).
   Slowly: its reason must have held 10 minutes, over two passes at least,
-  the time starting again if the reason changes (a head that moves) or
-  fails once; a pass with a failed read changes nothing; at most 3 a pass.
+  the time starting again if the reason changes or fails once; a pass with a failed read changes nothing; at most 3 a pass.
   In memory: a restart of the host starts the time again. Each is logged
   with its key and reason before it acts. Without `--collect-volumes` the
   host only reports what it would collect, and why (Ilias on xjqryv5a:
   report only for now).
+- **Read only when not busy** (80f2dfbq, B1b): the host compares a
+  running sandbox's work (its git status) only after the control plane
+  says nothing of its agent's runs (`GET /v1/sandboxes/ID/busy` answers
+  `false`), read after the mark and before the status, so that a turn the
+  host does not know of (a person's attach, a lost channel) is never read
+  half done. `true`, `null` (paused, http mode, or a read that did not
+  settle) or a failed read: not compared that pass; `null` is said once
+  in the log. Sandboxes are made in relay mode only, the one mode that
+  can answer. A 404 for a sandbox a fresh listing still shows running is
+  a control plane without that route (abscind before pt6w50dr): the host
+  stops, saying so, rather than never compare.
 - **By hand** (xjqryv5a), by whoever runs the agent host, with the agent's
   configuration and the control plane's token:
   - `coalesce agent volumes` lists the principal's volumes in the project,
     in use or kept, each with its status: this server's, with the
-    collector's own verdict (collectable, and why; or kept, and why); made
+    collector's own verdict (collectable, and why; or kept, and why; a
+    workstream's volume of an existing root said to be the typed
+    collector's, which this listing does not judge); made
     before the label under one of its tasks' keys (never collected; a reset
     removes it); another server's (never touched); or unlabelled, of no
     task of ours (its task gone, or another server's from before the label:

@@ -266,7 +266,9 @@ val delete : control -> Owned.t -> (unit, string) result
 type reason =
   | Visit_over  (** a review's or an answer's sandbox, its visit over *)
   | Task_gone of { task : Id.t; answer : string }  (** the server said, for that task, that it no longer exists *)
-  | Exported of { task : Id.t; head : string }  (** its workstream done, its work exported (the head pushed) *)
+  | Settled of { task : Id.t }
+      (** a work volume of an existing root, the typed collector's to judge
+          (80f2dfbq, B1b): destroyed once its slot is collectable *)
   | Reset_by of Handle.t  (** recreated from scratch, at that person's request *)
 
 val reason_to_string : reason -> string
@@ -293,6 +295,20 @@ type git_state = {
 }
 
 val git_status : control -> string -> (git_state option, string) result
+
+(** Whether anything of the sandbox's agent runs, read live (abscind's
+    [GET /v1/sandboxes/ID/busy], pt6w50dr): [`Busy (Some b)], or
+    [`Busy None] when it cannot tell (paused, http mode, a read that
+    failed or did not settle); [`Not_found] for its 404, no such sandbox
+    (or a control plane with no such route); [`Failed] otherwise. The
+    order for a comparison: busy, then the git status, and only on
+    [`Busy (Some false)] (abscind's README, "the order for a client"). *)
+val busy : control -> string -> [ `Busy of bool option | `Not_found | `Failed of string ]
+
+(** A busy read's 404 on a sandbox a fresh listing still shows running:
+    a control plane with no busy route (abscind before pt6w50dr). The host
+    stops with it rather than never compare (80f2dfbq, B1b). *)
+exception No_busy_route of string
 
 (** Import a bundle into the sandbox's workspace, on [branch]. *)
 val import : control -> fs:[> Eio.Fs.dir_ty ] Eio.Path.t -> string -> branch:string -> ?start:string -> string -> (unit, string) result

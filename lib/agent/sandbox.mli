@@ -26,7 +26,6 @@ type config = {
           they may reach besides the model API (abscind's egress.allow) *)
   model : string option;  (** the model sessions start on (the spec's [model]); none or "default": the agent's own *)
   interval : float;  (** seconds between passes without events *)
-  relay : bool;  (** relay mode: the host attaches to the agent (SPEC §10.4) *)
   collect_volumes : bool;
       (** the agent host destroys the kept volumes it finds collectable;
           without it, it only reports them (xjqryv5a) *)
@@ -65,7 +64,7 @@ val collecting : unit -> collecting
 (** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
     the host's reads. *)
 type gate = {
-  collect : root:Id.t -> today:(unit -> (bool, string) result) -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
+  collect : root:Id.t -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
   keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept, its slot not releasable *)
   sweep : unit -> Id.t option;  (** SH-2: the slot whose sandbox is made on its kept volume, to be read *)
 }

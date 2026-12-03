@@ -27,6 +27,10 @@ let own_key ~project ~me views k =
   Id.Map.exists (fun id (v : Task_view.t) -> Handle.equal v.task.owner me && List.mem k (task_keys ~project ~me id)) views
 
 let status_to_string = function
+  (* A work volume: the typed collector's to judge at the host's pass
+     (B1b), not judged here (no comparison is made by this listing). *)
+  | Ours (Sandbox.Collect (Settled _)) ->
+      "this server's; the typed collector's: destroyed once its slot is collectable (every member settled), as the host's pass judges it"
   | Ours (Sandbox.Collect reason) -> "this server's; collectable: " ^ reason_to_string reason
   | Ours (Sandbox.Keep why) -> "this server's; kept: " ^ why
   | Made_before_label id ->

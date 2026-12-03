@@ -1206,6 +1206,9 @@ type fake = {
   mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
   mutable on_put : string -> unit;  (** called with a PUT's key before it is answered (7b2's order) *)
   mutable refuse_put : string list;  (** keys whose next create is refused (once per occurrence), nothing made *)
+  mutable busy : (string * Yojson.Safe.t) list;  (** a sandbox's busy answer, by id ([`Bool false] when absent) *)
+  mutable busy_route : bool;  (** the busy route exists (abscind since pt6w50dr) *)
+  mutable on_busy : string -> unit;  (** called with the id after a busy read is answered *)
   mutable starting : string list;  (** keys whose sandbox stays "creating" *)
   mutable kept : (string * Yojson.Safe.t) list;
       (** the volumes, by key, with their labels: as abscind, labelled when
@@ -1246,7 +1249,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1482,6 +1485,18 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                             else None)
                           fake.sandboxes) );
                  ]))
+      | `GET, [ "v1"; "sandboxes"; id; "busy" ] when not fake.busy_route ->
+          (* An older control plane: no such route, its 404. *)
+          fake.calls <- ("BUSY 404 " ^ id) :: fake.calls;
+          let r = respond 404 (Some (`Assoc [ ("error", `String "no such route") ])) in
+          fake.on_busy id;
+          r
+      | `GET, [ "v1"; "sandboxes"; id; "busy" ] ->
+          fake.calls <- ("BUSY " ^ id) :: fake.calls;
+          let b = Option.value (List.assoc_opt id fake.busy) ~default:(`Bool false) in
+          let r = respond 200 (Some (`Assoc [ ("busy", b); ("activity", `Null) ])) in
+          fake.on_busy id;
+          r
       | `PUT, [ "v1"; "sandboxes"; key ] when List.mem key fake.refuse_put ->
           fake.calls <- ("PUT refused " ^ key) :: fake.calls;
           fake.refuse_put <- (let rec drop = function [] -> [] | k :: r when k = key -> r | k :: r -> k :: drop r in drop fake.refuse_put);
@@ -1682,7 +1697,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   Fun.protect ~finally:(fun () -> teardown := Some (Watchdog.arm "the fake control plane's switch")) @@ fun () -> f fake control
 
 let sandbox_config =
-  { S.project = "demo"; agent = "mock"; credentials = []; settings = settings (); model = None; interval = 30.; relay = false; collect_volumes = false }
+  { S.project = "demo"; agent = "mock"; credentials = []; settings = settings (); model = None; interval = 30.; collect_volumes = false }
 
 let field c id = Task.String_map.find_opt Coalesce_agent.Host_fields.Sandbox_state.key (task c id).task.fields
 let keys fake = List.sort compare (List.map fst fake.sandboxes)
@@ -1900,11 +1915,97 @@ let test_shadow_source () =
   let destroyed = ref false in
   (match
      Sh.collect sh ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Error "no mirror") ~root:a
-       ~today:(fun () -> Ok true) ~destroy:(fun () -> destroyed := true; Ok ())
+       ~destroy:(fun () -> destroyed := true; Ok ())
    with
   | `Destroyed -> Alcotest.fail "collected while not ready"
   | `Kept _ | `Unfinished _ -> ());
   Alcotest.(check bool) "  not collected" false !destroyed
+
+(* B1b (P1): the control plane's busy read, before the git status. A turn
+   running at the busy read that ends just after it (the fake's answer
+   flips once read): nothing compared, though the status read after it
+   would find no turn; the next pass, busy false, compares. The same for
+   a project with no repository (the code-less source reads busy too).
+   Busy null: not compared, said once. A busy route's 404 on a sandbox
+   still listed: an older control plane, the host stops
+   (No_busy_route); one gone since the listing: not compared, no stop. *)
+let test_busy_order () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Coalesce_agent.Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
+  let module Sh = Coalesce_agent.Shadow in
+  let mirror = Sh.of_mirror code in
+  let p = ok (C.project admin "demo") in
+  let codeless = Sh.source_of_project (Ok { p with repository = None }) ~mirror:(fun _ -> Alcotest.fail "no mirror asked") in
+  let made () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let key x = "demo/" ^ Id.to_string x in
+  let id_of x = "abscind-demo-" ^ Id.to_string x in
+  let host = C.As_host.of_client bob_c in
+  let slot x = (ok (C.task bob_c "demo" x)).task.hosted.slot in
+  (* A task's sandbox made (its first mark), then a turn's Turn and a
+     commit in it: dirty at 2. *)
+  let worked title =
+    let x = create admin ~owner:bob title in
+    made ();
+    ignore (ok (C.As_host.update_hosted host "demo" x [ Turn { expected = Some 1 } ]));
+    let ws = Filename.concat workspaces (id_of x) in
+    sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string x) (q ws) (q ws));
+    x
+  in
+  let lines = ref [] in
+  let shadow = Sh.create ~file:None ~state_read:true ~log:(fun l -> lines := l :: !lines) in
+  let pass code = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let compared_at n x = match slot x with Some s -> s.compared = Some n | None -> false in
+  let turn_ends_after_read x = fake.busy <- [ (id_of x, `Bool true) ]; fake.on_busy <- (fun i -> if i = id_of x then fake.busy <- []) in
+  List.iter
+    (fun (name, code) ->
+      let x = worked name in
+      turn_ends_after_read x;
+      pass code;
+      Alcotest.(check bool) (name ^ ": busy at the read, its turn over just after: not compared") true (compared_at 1 x);
+      Alcotest.(check bool) "  busy read" true (List.mem ("BUSY " ^ id_of x) fake.calls);
+      fake.on_busy <- ignore;
+      pass code;
+      Alcotest.(check bool) (name ^ ": then busy false: compared") true (compared_at 2 x))
+    [ ("a mirror", mirror); ("no repository", codeless) ];
+  (* Busy null: not compared, said once. *)
+  let n = worked "null" in
+  fake.busy <- [ (id_of n, `Null) ];
+  pass mirror;
+  pass mirror;
+  Alcotest.(check bool) "busy null: not compared" true (compared_at 1 n);
+  Alcotest.(check int) "  said once" 1 (List.length (List.filter (fun l -> contains l (id_of n) && contains l "busy not known") !lines));
+  fake.busy <- [];
+  pass mirror;
+  (* An older control plane: no busy route. A sandbox gone since the
+     listing: no stop. One still listed: the host stops. *)
+  let g = worked "gone" in
+  fake.busy_route <- false;
+  fake.on_busy <- (fun i -> if i = id_of g then fake.sandboxes <- List.filter (fun (k, _) -> k <> key g) fake.sandboxes);
+  (try pass mirror with Coalesce_agent.Control_plane.No_busy_route i when i = id_of g -> Alcotest.fail "stopped for a sandbox gone since the listing" | Coalesce_agent.Control_plane.No_busy_route _ -> ());
+  fake.on_busy <- ignore;
+  ignore (worked "old");
+  fake.busy_route <- false;
+  (match pass mirror with
+  | () -> Alcotest.fail "an older control plane: the host goes on, never comparing"
+  | exception Coalesce_agent.Control_plane.No_busy_route _ -> ());
+  fake.busy_route <- true
 
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
@@ -2109,7 +2210,10 @@ let test_reset () =
 
 (* Kept volumes collected (xjqryv5a): only this server's, not in use, once
    their reason has held [hold] over two passes, at most three a pass;
-   reported only without --collect-volumes. *)
+   reported only without --collect-volumes. A work volume of an existing
+   root is the typed collector's alone since B1b (test_shadow_collect):
+   this reconciler has none, so it keeps them all; a deleted root's goes
+   on today's rule. *)
 let test_collect () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -2148,13 +2252,13 @@ let test_collect () =
   Alcotest.(check bool) "reported, not destroyed" true
     (List.exists (fun l -> contains l "would destroy") !lines && not (destroyed (key a)));
   pass ();
-  Alcotest.(check bool) "exported: destroyed" true (destroyed (key a) && not (kept (key a)));
+  Alcotest.(check bool) "a work volume, no typed collector: kept" true (kept (key a) && not (destroyed (key a)));
+  Alcotest.(check bool) "  said" true (List.exists (fun l -> contains l "no typed collector: kept") !lines);
   Alcotest.(check bool) "deleted task: destroyed" true (destroyed (key d) && not (kept (key d)));
   Alcotest.(check bool) "export failed: kept" true (kept (key b) && not (destroyed (key b)));
   Alcotest.(check bool) "cancelled: kept" true (kept (key c) && not (destroyed (key c)));
-  Alcotest.(check bool) "each with its reason" true
-    (List.exists (fun l -> contains l "destroyed with its volumes: its workstream") !lines
-    && List.exists (fun l -> contains l "no longer exists (the server: 404 no such task") !lines);
+  Alcotest.(check bool) "with its reason" true
+    (List.exists (fun l -> contains l "no longer exists (the server: 404 no such task") !lines);
   (* Not ours (another server's label): never, however long. *)
   fake.kept <- ("demo/zzzzzzz7", `Assoc [ ("coalesce.project", `String "demo"); ("coalesce.principal", `String "bob"); ("coalesce.task", `String "zzzzzzz7"); ("coalesce.server", `String "another") ]) :: fake.kept;
   pass ();
@@ -2162,8 +2266,11 @@ let test_collect () =
   pass ();
   Alcotest.(check bool) "another server's: kept" true (kept "demo/zzzzzzz7")
 
-(* At most three a pass, and a reason that changes starts its time again.
-   A pass with a failed read changes nothing: covered by reading only (the
+(* At most three a pass (on deleted roots: today's rule). A reason that
+   changes starts its time again (the key is the volume and its reason;
+   no reason of today's changes on a work volume since B1b, whose
+   collection is the typed protocol's). A pass with a failed read changes
+   nothing: covered by reading only (the
    fake cannot fail a read on demand; the path is collectable's Error and
    collect's one log line). *)
 let test_collect_bounds () =
@@ -2182,23 +2289,7 @@ let test_collect_bounds () =
   let destroyed () = List.length (List.filter (fun c -> String.starts_with ~prefix:"DELETE" c && not (String.ends_with ~suffix:" keep" c)) fake.calls) in
   Alcotest.(check int) "three a pass" 3 (destroyed ());
   pass ();
-  Alcotest.(check int) "the fourth on the next" 4 (destroyed ());
-  (* A head that moves: its reason changed, its time starts again. *)
-  let e = create admin ~owner:bob "e" in
-  pass ();
-  ignore (ok (C.claim bob_c "demo" e ~steal:false));
-  ignore (ok (C.complete bob_c "demo" e ~force:false ()));
-  let set v = ignore (ok (C.As_host.edit_task (C.As_host.of_client bob_c) "demo" e { Op.empty_patch with set_fields = [ (Task.Host.export, v) ] })) in
-  set "aaaaaaaaaaaa1111";
-  pass ();
-  pass ();
-  Eio.Time.sleep (clock ()) 0.5;
-  set "bbbbbbbbbbbb2222";
-  pass ();
-  Alcotest.(check int) "moved: not yet" 4 (destroyed ());
-  Eio.Time.sleep (clock ()) 0.5;
-  pass ();
-  Alcotest.(check int) "then, once it held" 5 (destroyed ())
+  Alcotest.(check int) "the fourth on the next" 4 (destroyed ())
 
 (* The collector and a pinned workstream (twfe5hap, rows 4 and 5b): the
    old root done and its pinned member blocked, the sandbox removed but its
@@ -2281,10 +2372,13 @@ let test_collect_pinned () =
   pass ();
   Alcotest.(check bool) "never collected" false (destroyed ())
 
-(* Rows 4 (its end) and 5a of twfe5hap: a pinned workstream's volume is
-   not kept for ever. rA done, its pinned member done and exported too,
-   nothing left in it: collected once the hold has passed. rB cancelled,
-   its pinned member still workable: its sandbox wanted, its volume kept. *)
+(* Rows 4 (its end) and 5a of twfe5hap: a pinned workstream's volume. rA
+   done, its pinned member done and exported too: since B1b its volume is
+   the typed collector's (its members settled as the comparison reads
+   them; the world model's P5 judges that over its runs), and this
+   reconciler has none, so it is kept, never destroyed on today's
+   host.export. rB cancelled, its pinned member still workable: its
+   sandbox wanted, its volume kept. *)
 let test_collect_pinned_end () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -2321,7 +2415,7 @@ let test_collect_pinned_end () =
   pass ();
   pass ();
   let destroyed k = List.mem ("DELETE abscind-" ^ String.map (function '/' -> '-' | c -> c) k) fake.calls in
-  Alcotest.(check bool) "rA's: collected, once nothing is left" true (destroyed ka);
+  Alcotest.(check bool) "rA's: the typed collector's, kept without it" false (destroyed ka);
   Alcotest.(check bool) "rB's: kept, tb workable there" false (destroyed kb);
   Alcotest.(check bool) "rB's sandbox still there" true (List.mem kb (keys fake))
 
@@ -5364,34 +5458,12 @@ let test_host_reopened () =
   eventually "done, exported" (fun () -> status admin a = "done" && Task.String_map.mem "host.export" (task admin a).task.fields);
   eventually "said so" (fun () -> pushed_notes () = 1);
   let first = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
-  (* The collector's verdict on the workstream's kept volume (with
-     collection on, what decides it), on views as read, or as given. *)
-  let module CP = Coalesce_agent.Control_plane in
-  let views () = List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)) in
-  let volume =
-    {
-      CP.id = "kept"; key = Some ("demo/" ^ Id.to_string a); state = CP.State.Gone; detail = ""; exit_status = None;
-      egress = CP.Egress.Allowlist; labels = [ (CP.label_task, Id.to_string a) ]; problems = []; suspended = None;
-    }
-  in
-  let collected views =
-    match
-      Coalesce_agent.Sandbox.listing_verdict ~client:bob_c ~project:"demo" ~me:bob ~reviews:Id.Set.empty ~answers:Id.Set.empty
-        (Coalesce_api.Workstreams.index ~pin:Coalesce_api.Workstreams.Workspace_field ~me:bob views) volume
-    with
-    | Ok (Coalesce_agent.Sandbox.Collect _) -> true
-    | Ok (Keep _) -> false
-    | Error () -> Alcotest.fail "the verdict: a read failed"
-  in
-  Alcotest.(check bool) "exported: collectable" true (collected (views ()));
-  (* Reopened: its export dropped at once, by the server. *)
+  (* Reopened: its export dropped at once, by the server. Its volume is
+     held by the typed rules while it is open (SH-4; test_shadow_collect's
+     "reopened" and the fresh sandbox's pure case), no longer by today's
+     verdict (B1b). *)
   ignore (ok (C.reopen admin "demo" a ~reason:"the door too"));
   Alcotest.(check bool) "reopened: its export dropped" false (Task.String_map.mem "host.export" (task admin a).task.fields);
-  Alcotest.(check bool) "reopened: not collected" false (collected (views ()));
-  (* Done again, not exported yet (the window before its export, made by
-     hand on the views): not collected, its new work only there. *)
-  let done_again = Id.Map.update a (Option.map (fun (v : V1.Task_view.t) -> { v with effective_status = Eff.Done })) (views ()) in
-  Alcotest.(check bool) "done again, not exported: not collected" false (collected done_again);
   (* The agent again, in its sandbox on the branch as pushed (d9v64j5b):
      a commit on top, done again. *)
   round ~turn:2 ~work:(commit "Door" "door" "red");
@@ -5610,7 +5682,7 @@ let test_shadow_collect () =
   let shadow = Sh.create ~file:None ~state_read:true ~log in
   let stop = ref 0 and fetch_fails = ref false in
   let fetch () = if !fetch_fails then Error "the forge is away" else Code.fetch code in
-  let gate = { S.collect = (fun ~root ~today ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~today ~destroy);
+  let gate = { S.collect = (fun ~root ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~destroy);
       (* The collector alone here: no hold, no sweep (7a's are tested apart). *)
       keep = (fun ~root:_ ~turn:_ -> false);
       sweep = (fun () -> None) } in
@@ -5725,12 +5797,41 @@ let test_shadow_collect () =
   ignore (ok (C.reopen admin "demo" h ~reason:"again"));
   pass ();
   Alcotest.(check bool) "resetting: left to reset" true (match mark h with Some s -> Hosted.resetting s | None -> false);
+  (* B1b: the collector destroys only volumes of its own label and server
+     (model 3.1's condition): another principal's and another server's,
+     their slots read collectable, never. *)
+  let relabel x k v =
+    fake.kept <-
+      List.map
+        (fun (key', labels) ->
+          if key' = key x then (key', match labels with `Assoc l -> `Assoc ((k, `String v) :: List.remove_assoc k l) | j -> j) else (key', labels))
+        fake.kept
+  in
+  let o1 = exported "another principal's" and o2 = exported "another server's" in
+  relabel o1 CP.label_principal "carol";
+  relabel o2 CP.label_server "another";
+  ripen ();
+  pass ();
+  pass ();
+  Alcotest.(check (pair bool bool)) "another principal's, another server's: never destroyed" (false, false) (destroyed o1, destroyed o2);
+  Alcotest.(check (pair bool bool)) "  nor collecting" (false, false) (collecting_mark o1, collecting_mark o2);
+  (* A fresh sandbox, made for a ready task (its first mark clean at 1,
+     its member open), through the typed collector: never collected, and
+     made once over the passes (no make, collect, make loop). *)
+  let fresh = create admin ~owner:bob "fresh" in
+  pass ();
+  ripen ();
+  pass ();
+  pass ();
+  let puts x = List.length (List.filter (( = ) ("PUT " ^ key x)) fake.calls) in
+  Alcotest.(check (triple bool bool int)) "a ready task's fresh sandbox: not destroyed, not collecting, made once" (false, false, 1)
+    (destroyed fresh, collecting_mark fresh, puts fresh);
   (* Every reason a volume is destroyed for, by a match with no wildcard:
      a fourth one fails to compile here, and this table says where each
      goes (the protocol, or none: a visit has no mark, a deleted root's
      mark went with it, a reset is S1's exception). *)
   let where : Coalesce_agent.Control_plane.reason -> string = function
-    | Exported _ -> "the protocol"
+    | Settled _ -> "the protocol"
     | Visit_over -> "no mark"
     | Task_gone _ -> "today's verdict alone"
     | Reset_by _ -> "reset"
@@ -9395,6 +9496,7 @@ let () =
           Alcotest.test_case "agent sandboxes holds the lease (7b2)" `Quick test_sandboxes_lease;
           Alcotest.test_case "agent attach marks first (7b2b)" `Quick test_attach_marks_first;
           Alcotest.test_case "where the code is read (B1a)" `Quick test_shadow_source;
+          Alcotest.test_case "busy before the status (B1b)" `Quick test_busy_order;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);

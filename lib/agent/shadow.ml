@@ -299,6 +299,35 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
         once t (Format.asprintf "%s: %s refused: %a" (Id.to_string id) (String.concat "," (List.map Hosted.update_name updates)) C.pp_error e);
         false
   in
+  (* B1b (P1): a turn this host does not know of (an attach's, A10; a
+     lost channel's, A9) is seen by the control plane's busy read. The
+     order is an invariant: the mark (read with the views, above), then
+     busy, then the git status, and the status only on busy false. A turn
+     running at the busy read: nothing compared. A turn that starts after
+     it has written its Turn after the mark was read, so this pass's
+     Occupants and Compared at that mark's turn are stale. Busy true, not
+     known (null: paused, http mode, a failed or unsettled read) or a
+     failed call: not compared ([Some why]). Its 404 on a sandbox a fresh
+     listing still shows running: a control plane with no busy route,
+     which stops the host ([No_busy_route]); not listed any more: gone
+     since the listing, not compared. *)
+  let busy_first (x : Control_plane.record) =
+    match Control_plane.busy control x.id with
+    | `Busy (Some false) -> None
+    | `Busy (Some true) -> Some "busy: a turn or a process running"
+    | `Busy None ->
+        (* Said once: an http-mode sandbox (none made since B1b) is never
+           compared while it runs. *)
+        once t (Printf.sprintf "%s: busy not known (paused, http mode, or a read that did not settle): not compared" x.id);
+        Some "busy: the control plane cannot tell (paused, http mode, or a read that did not settle)"
+    | `Failed e -> Some ("busy: " ^ e)
+    | `Not_found -> (
+        match Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] with
+        | Ok rs when List.exists (fun (r : Control_plane.record) -> r.id = x.id && State.is_running r.state) rs ->
+            raise (Control_plane.No_busy_route x.id)
+        | Ok _ -> Some "gone since the listing"
+        | Error e -> Some ("busy: a 404, then the listing: " ^ e))
+  in
   List.iter
     (fun r ->
       let key = Option.bind (record_of r) (fun x -> x.key) in
@@ -307,24 +336,30 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
         | Some x, Mirror c when State.is_running x.state ->
             if (match key with Some k -> List.mem k t.unknown | None -> false) then N.Not_known "turns not known since a start without the state file"
             else (
-              match git_status control x.id with
-              | Error e -> N.Not_known ("git status: " ^ e)
-              | Ok None -> N.Not_known "no git repository"
-              | Ok (Some g) -> (
-                  (* A slot no task's rule gives any more (in the scope by its
-                     volume): an earlier run's turn in it would be mapped to
-                     its task's root as it is now, not to this sandbox, so
-                     any earlier turn still awaited holds it. *)
-                  let unmapped = Id.Map.is_empty (by_rule r) in
-                  let turn_running = busy r || (unmapped && earlier_turn ()) in
-                  match Status_read.of_git ~code:c ~turn_running g with Ok st -> N.Seen st | Error e -> N.Not_known e))
+              match busy_first x with
+              | Some why -> N.Not_known why
+              | None -> (
+                  match git_status control x.id with
+                  | Error e -> N.Not_known ("git status: " ^ e)
+                  | Ok None -> N.Not_known "no git repository"
+                  | Ok (Some g) -> (
+                      (* A slot no task's rule gives any more (in the scope by its
+                         volume): an earlier run's turn in it would be mapped to
+                         its task's root as it is now, not to this sandbox, so
+                         any earlier turn still awaited holds it. *)
+                      let unmapped = Id.Map.is_empty (by_rule r) in
+                      let turn_running = busy r || (unmapped && earlier_turn ()) in
+                      match Status_read.of_git ~code:c ~turn_running g with Ok st -> N.Seen st | Error e -> N.Not_known e)))
         (* A project with no repository: no task branch, nothing to
            export, nothing S1 keeps; a running sandbox reads as seen with
            no branches, its turn as known (80f2dfbq, B1a: unread, the slot
            was never compared and SH-1 kept it running for ever). *)
         | Some x, No_repository when State.is_running x.state ->
             if (match key with Some k -> List.mem k t.unknown | None -> false) then N.Not_known "turns not known since a start without the state file"
-            else N.Seen { tips = Id.Map.empty; turn_running = busy r || (Id.Map.is_empty (by_rule r) && earlier_turn ()) }
+            else (
+              match busy_first x with
+              | Some why -> N.Not_known why
+              | None -> N.Seen { tips = Id.Map.empty; turn_running = busy r || (Id.Map.is_empty (by_rule r) && earlier_turn ()) })
         | Some x, Not_ready why when State.is_running x.state -> N.Not_known why
         | _ -> N.Not_asked
       in
@@ -492,13 +527,14 @@ let pass ?after_status ?changed t ~client ~control ~project ~me ~code ~fetch ~bu
   match pass_exn ?after_status ?changed t ~client ~control ~project ~me ~code ~fetch ~busy ~earlier_turn with
   | Ok () -> ()
   | Error e -> t.log ("shadow: pass not made: " ^ e)
+  | exception (Control_plane.No_busy_route _ as e) -> raise e
   | exception e -> t.log ("shadow: pass failed: " ^ Printexc.to_string e)
 
 (* ---------- The collection's protocol (model 2.3; 80f2dfbq, commit 5a) ---------- *)
 
 type collected = [ `Destroyed | `Kept of string | `Unfinished of string ]
 
-let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root ~today ~destroy : collected =
+let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root ~destroy : collected =
   let write us =
     match C.As_host.update_hosted (C.As_host.of_client client) project root us with
     | Ok _ -> Ok ()
@@ -529,12 +565,7 @@ let collect ?(stop_after = 0) t ~client ~control ~project ~me ~code ~fetch ~root
                 `Destroyed)
               else if List.mem (N.Record (Hosted.Not_collected { turn = n })) needs then give_up n "a member is unsettled"
               else if List.exists N.is_hold needs || not (N.collectable so) then `Unfinished "an input is not known: read again at the next pass"
-              else
-              match today () with
-              | Ok false -> give_up n "today's verdict keeps it"
-              | Error e -> give_up n ("today's verdict could not be read (" ^ e ^ ")")
-              | Ok true ->
-              if stop_after = 2 then `Unfinished "stopped (a test's)"
+              else if stop_after = 2 then `Unfinished "stopped (a test's)"
               else (
                 log "destroying its volumes (with its sandbox, if one was made since the re-read)";
                 match destroy () with

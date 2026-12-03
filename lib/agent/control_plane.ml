@@ -650,17 +650,17 @@ let delete c o = delete_raw c ~keep_volume:true o
 type reason =
   | Visit_over
   | Task_gone of { task : Id.t; answer : string }
-  | Exported of { task : Id.t; head : string }
+  | Settled of { task : Id.t }
   | Reset_by of Handle.t
 
 let reason_to_string = function
   | Visit_over -> "a visit's sandbox, its visit over"
   | Task_gone { task; answer } -> Printf.sprintf "its task %s no longer exists (the server: %s)" (Id.to_string task) answer
-  | Exported { task; head } ->
+  | Settled { task } ->
       Printf.sprintf
-        "its workstream %s done, its work exported (%s: its tracked changes committed into it; files never committed, \
-         and the agent's session, not kept)"
-        (Id.to_string task) head
+        "its slot %s collectable by the typed rules: every member settled (at the forge, merged, or nothing to push); \
+         files never committed, and the agent's session, not kept"
+        (Id.to_string task)
   | Reset_by h -> "reset by " ^ Handle.to_string h
 
 let destroy c ~log reason (o : Owned.t) =
@@ -724,6 +724,31 @@ type git_state = {
 }
 
 (** The sandbox's repository: [None] before any import. *)
+exception No_busy_route of string
+
+let () =
+  Printexc.register_printer (function
+    | No_busy_route id ->
+        Some
+          (Printf.sprintf
+             "the control plane has no busy route (sandbox %s listed running, its busy read a 404): abscind before pt6w50dr; upgrade it: the host stops rather than never compare"
+             id)
+    | _ -> None)
+
+let busy c id =
+  match request c `GET ("/v1/sandboxes/" ^ enc id ^ "/busy") with
+  | Error e -> `Failed e
+  | Ok (404, _) -> `Not_found
+  | Ok (200, text) -> (
+      match json text with
+      | Error e -> `Failed e
+      | Ok j -> (
+          match Yojson.Safe.Util.member "busy" j with
+          | `Bool b -> `Busy (Some b)
+          | `Null -> `Busy None
+          | _ -> `Failed "busy: not a boolean or null"))
+  | Ok (status, text) -> `Failed (error_of status text)
+
 let git_status c id =
   let* status, text = request c `GET ("/v1/sandboxes/" ^ enc id ^ "/git") in
   if status <> 200 then Error (error_of status text)

@@ -118,14 +118,15 @@ val pass :
 
 type collected = [ `Destroyed | `Kept of string | `Unfinished of string ]
 
-(** The four steps around a destroy that today's verdict allows (both
-    records): on fresh reads, [collectable] on the clean mark at turn n,
-    then [Collecting n]; a re-read (a fresh listing, views and fetch): a
-    sandbox made on the volume, a member unsettled, or [today ()] no
-    longer allowing it gives [Not_collected]; an input not known leaves
-    the mark collecting ([`Unfinished]); else [destroy ()], then
-    [Collected n]. A collecting mark (a stop's) goes straight to the
-    re-read. [stop_after]: a test's, returns after that step. *)
+(** The four steps around a work volume's destroy, the typed collector's
+    alone since 80f2dfbq's B1b: on fresh reads, [collectable] on the clean
+    mark at turn n, then [Collecting n]; a re-read (a fresh listing, views
+    and fetch): a sandbox made on the volume, or a member unsettled, gives
+    [Not_collected]; an input not known leaves the mark collecting
+    ([`Unfinished]); else [destroy ()], then [Collected n]. A collecting
+    mark (a stop's) goes straight to the re-read. The volume has no running
+    sandbox (one on it gives the collection up), so no busy read is
+    needed here. [stop_after]: a test's, returns after that step. *)
 val collect :
   ?stop_after:int ->
   t ->
@@ -136,10 +137,10 @@ val collect :
   code:source ->
   fetch:(unit -> (unit, string) result) ->
   root:Id.t ->
-  today:(unit -> (bool, string) result) ->
   destroy:(unit -> (unit, string) result) ->
   collected
 
-(** [Not_collected turn] on [root]: a collecting mark today's verdict now
-    keeps, or whose volume is in use. *)
+(** [Not_collected turn] on [root]: a collecting mark whose volume is in
+    use, or that the collector no longer judges (not this server's, its
+    root gone). *)
 val give_up_collection : client:Coalesce_client.Client.t -> project:string -> root:Id.t -> turn:int -> (unit, string) result
