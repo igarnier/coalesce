@@ -5982,6 +5982,14 @@ let test_host_pinned_move () =
      (the branch still not made locally). *)
   let told () = List.length (List.filter (fun l -> contains l "leads fake-" && contains l "is not checked out") (lines ())) in
   let before = told () in
+  (* Its question on the board before the host stops (coalesce-e8 on
+     05edaa7): stopped between the first prompt and the question, the next
+     host resumes t's session fresh with the restart prompt ("taking over
+     from an earlier session that was lost"), on which the fake agent asks
+     nothing (it asks on "Begin." only), so no question would come to
+     answer. A real agent reads the log and goes on; the race is the
+     test's. *)
+  eventually "t's question, on the board, before the stop" (fun () -> (task admin t).task.waiting <> None);
   Eio.Promise.resolve stopper ();
   released admin bob;
   let stop, stopper = Eio.Promise.create () in
