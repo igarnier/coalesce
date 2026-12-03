@@ -29,7 +29,8 @@ val create :
   sandboxes:(Id.t -> (Control_plane.record list, string) result) ->
   t
 
-(** In review, its round not pushed yet ([host.export_round]). *)
+(** In review, its round not pushed yet (not {!Owed.pushed}: the typed
+    work at the forge for another round, or not at the forge). *)
 val submitted : Task_view.t -> bool
 
 

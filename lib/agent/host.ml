@@ -565,14 +565,14 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       end;
       (* A done task's work out: export coalesce/<task> from the sandbox,
          check it, fetch it into the mirror and push it; then link it from
-         the task and say so. The task's field [export] records it (the
-         head pushed, or why there is nothing), so that each task is
-         exported once. *)
+         the task and say so. The task's typed work records it (at the
+         forge at the head pushed, or nothing to push), so that each task
+         is exported once. *)
       (* Its pull request (SPEC §10.4, Pull requests): after a push, the
          open one for the branch, or a new one; the task's field [pr] says
          which. *)
       (* A task in review (SPEC §3.2) whose current round's work this host
-         has not pushed yet (its field [export_round]). *)
+         has not pushed yet (its typed work not at the forge for that round). *)
       (* The exports (Exporter), over their context. *)
       (* The workstreams' code (Workstream): their exports (Exporter) and
          their pull requests' following (Forge_follow). *)

@@ -58,7 +58,8 @@ type at_risk = {
   untracked_truncated : bool;
   unpushed : (string * string) list;
       (** local branches whose tip is neither a head pushed for one of the
-          workstream's tasks ([host.export]) nor an upstream tip *)
+          workstream's tasks (its typed work at the forge, [At_forge.head]) nor
+          an upstream tip *)
   cannot_tell : string option;  (** why it could not be inspected (not running, the endpoint failed) *)
 }
 

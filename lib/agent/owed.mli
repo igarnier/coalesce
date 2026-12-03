@@ -15,8 +15,9 @@ val asked : me:Handle.t -> Task_view.t -> bool
 (** Another's task on which [me] owes this round's verdict. *)
 val awaiting_verdict : me:Handle.t -> Task_view.t -> bool
 
-(** This round's work pushed by its host ([host.export_round]): the only
-    signal that an agent's round is there to review. *)
+(** This round's work pushed by its host (the typed work at the forge,
+    its round the task's): the only signal that an agent's round is there
+    to review. *)
 val pushed : Task_view.t -> bool
 
 (** A review [me] does now: a verdict owed on a leaf whose round's work is
