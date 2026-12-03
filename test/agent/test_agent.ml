@@ -4148,6 +4148,79 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
   Eio.Promise.resolve stopper ()
   end
 
+(* B2c (80f2dfbq, cc15e6d4 item 1; plan 7107f468): the lost-work loop
+   through the real host, P1-a of the deep run's seed 659808004. A done
+   task's work exported while the repository is away: waiting, its sandbox
+   released (its volume kept). Then its volume reset (gone, as a person's
+   reset leaves it) and its pending ref gone from the mirror, the
+   repository back: within a few passes the host records it refused as
+   lost (W-6) and says it once (R-2), and makes no sandbox for it again
+   (no endless remake). *)
+let test_host_lost_loop () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let state_file = Filename.concat tmp "host-state.json" in
+  let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None } in
+  let mirror = Filename.concat (Filename.concat tmp "mirrors") "host-state.git" in
+  (* A done task, its work in a sandbox the host's (the server's label),
+     its volume kept, its mark clean (A11). *)
+  let t = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" t ~steal:false));
+  ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+  let server = Option.get (ok (C.server_id bob_c)) in
+  let key = "demo/" ^ Id.to_string t and id = "abscind-demo-" ^ Id.to_string t in
+  let labels = `Assoc (List.map (fun (k, v) -> (k, `String v)) (CP.labels ~server ~project:"demo" ~me:bob ~task:t ())) in
+  fake.sandboxes <- (key, (`Assoc [ ("labels", labels) ], [ ("id", `String id); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
+  fake.kept <- (key, labels) :: fake.kept;
+  let dir = Filename.concat workspaces id in
+  sh (Printf.sprintf "git clone -q %s %s && git -C %s update-ref refs/remotes/upstream/main origin/main && git -C %s checkout -q -b coalesce/%s"
+        (q origin) (q dir) (q dir) (q dir) (Id.to_string t));
+  sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t Coalesce_api.Host_needs.first_mark));
+  let work () = (task admin t).task.hosted.work in
+  let puts () = List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) in
+  (* The host's mirror, fetched once before the outage (as a host that ran
+     before it): the status reads the sandbox against its base. *)
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~isolated:false in
+  (match Coalesce_agent.Code.mirror ~git ~dir:mirror ~url:origin ~branch:"main" () with
+  | Ok c -> ( match Coalesce_agent.Code.fetch c with Ok () -> () | Error e -> Alcotest.failf "fetch: %s" e)
+  | Error e -> Alcotest.failf "mirror: %s" e);
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~profile_interval:1. ~push_retry:(0.2, 0.4, 60.) ~sw ~client:bob_c config stop;
+  (* Exported into the mirror, the repository away: waiting; then, its
+     export done, the sandbox released, its volume kept. *)
+  eventually "waiting" (fun () -> match work () with Waiting _ -> true | _ -> false);
+  eventually "its sandbox released, its volume kept" (fun () ->
+      List.mem ("DELETE " ^ id ^ " keep") fake.calls && not (List.mem_assoc key fake.sandboxes));
+  Alcotest.(check bool) "  the volume still kept" true (List.mem_assoc key fake.kept);
+  (* The reset (its volume gone, as a person's reset leaves it, the mark
+     kept) and the mirror's pending ref gone; then the repository back. *)
+  sh (Printf.sprintf "git -C %s update-ref -d refs/coalesce-pending/coalesce/%s" (q mirror) (Id.to_string t));
+  fake.kept <- List.filter (fun (k, _) -> k <> key) fake.kept;
+  let puts_before = puts () in
+  Sys.rename away origin;
+  (* Within a few passes (profile_interval 1 s): lost, said once. *)
+  eventually ~timeout:15. "recorded lost (W-6)" (fun () -> match work () with Refused { refusal = Lost; head = Some _ } -> true | _ -> false);
+  eventually "said once (R-2)" (fun () -> List.length (entries_with admin t ~sub:"**Work lost**") = 1);
+  (* And it stays so: no sandbox made again, not said again. *)
+  Eio.Time.sleep (clock ()) 4.;
+  Alcotest.(check int) "no sandbox made again" puts_before (puts ());
+  Alcotest.(check int) "said once only" 1 (List.length (entries_with admin t ~sub:"**Work lost**"));
+  Alcotest.(check bool) "still lost" true (match work () with Refused { refusal = Lost; _ } -> true | _ -> false);
+  Eio.Promise.resolve stopper ()
+
 (* A push that fails for a reason that may pass (t56b6ag3): the repository
    away while the agent's round is pushed. Kept in the mirror, pending
    (not failed, nothing said at once); said once past the delay, across a
@@ -10469,6 +10542,7 @@ let () =
           Alcotest.test_case "an export decided: the fence, an outage (B2b-1)" `Quick test_export_fence;
           Alcotest.test_case "the task rows acted on (B2b-2a)" `Quick test_task_rows;
           Alcotest.test_case "the forge read only where a rule reads it (B2b-2c)" `Quick test_fetch_gating;
+          Alcotest.test_case "lost work through the host: recorded, said, no remake (B2c)" `Quick test_host_lost_loop;
           Alcotest.test_case "the shadow: kept until clean, swept, collected" `Quick test_shadow_hold;
           Alcotest.test_case "the shadow: an empty root with another's member pinned" `Quick test_shadow_empty_root;
           Alcotest.test_case "tell and wait: said once, reviewed on the push" `Quick test_host_push_awaited;
