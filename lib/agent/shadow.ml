@@ -129,6 +129,28 @@ let merged_of (v : Task_view.t) =
   | Some Merged -> Option.bind (Host_fields.Export.head v) (fun h -> Result.to_option (Hosted.head_of_string h))
   | Some (Closed | Wrong_branch | Moved _ | Conflict _) | None -> None
 
+(* A task's pull request as today's fields say it (host.pr,
+   host.pr_outcome), until B3 moves the pull requests to the typed value:
+   merged (at the head it was pushed, [merged_of]), closed, else open while
+   a URL is recorded, else none open. *)
+let pr_of (v : Task_view.t) : N.Pr_obs.t =
+  let url = Option.value (Host_fields.Pr.get v) ~default:"" in
+  match Host_fields.Pr_outcome.get v with
+  | Some Merged -> Merged { url; head = merged_of v }
+  | Some Closed -> Closed { url; head = None }
+  | Some (Wrong_branch | Moved _ | Conflict _) -> Open { url; head = None }
+  | None -> ( match Host_fields.Pr.get v with Some url -> Open { url; head = None } | None -> None_open)
+
+(* A task's observation for its needs (80f2dfbq, B2a; cc15e6d4, item 2):
+   the one host function that fills [N.observed], as [member_forge] fills a
+   member's forge. Its forge branch and pending ref are [member_forge]'s
+   (one fetch, read as there); its pull request [pr_of]; the repository's
+   wait ([forge]) and whether a forge is configured ([has_forge]) the
+   caller's. Every field the world fills, this fills too. *)
+let observed ~(code : source) ~fetched ~forge ~has_forge ~now ~(slot : N.slot_observed) (v : Task_view.t) : N.observed =
+  let f = member_forge ~code ~fetched ~merged:(merged_of v) v.task.id in
+  { task = v; slot; forge_branch = f.branch; pending_ref = f.pending; pr = N.Seen (pr_of v); forge; has_forge; now }
+
 (* What a pass, or the collector's gate, reads of the slots: from the
    views, the listing and its volumes, and the mirror's fetch (once, lazily,
    only if a forge branch is read). *)
@@ -143,6 +165,11 @@ type world = {
   observe : markless:N.markless -> status:N.status N.seen -> Id.t -> N.slot_observed option;
   markless : N.markless;
 }
+
+(* Whether labels are [me]'s, by the principal's label: the one test of
+   "this host's own" record or volume (its server is told apart where it
+   matters, by [Owned.classify] or the hand-off's label check). *)
+let own_by ~me labels = List.assoc_opt Control_plane.label_principal labels = Some (Handle.to_string me)
 
 let world ~server ~views ~records ~volumes ~me ~code ~fetch =
   (* Today's rule, per owner (the scope and the members by it). *)
@@ -164,7 +191,7 @@ let world ~server ~views ~records ~volumes ~me ~code ~fetch =
      principal (the review of 5b3961c, R1): this host's own records and
      volumes are read as before; another principal's are known to be
      there, never read. *)
-  let own labels = List.assoc_opt Control_plane.label_principal labels = Some (Handle.to_string me) in
+  let own labels = own_by ~me labels in
   let record_of r = List.find_opt (fun (x : record) -> own x.labels && task_of x = Some r && not (is_visit x)) records in
   let volume_of ~mine r =
     List.exists
@@ -282,7 +309,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
     t.mark_first <- false;
     (* This host's own (the listing is the project's): the turns it may
        not know of are its own sandboxes'. *)
-    let own (r : record) = List.assoc_opt Control_plane.label_principal r.labels = Some (Handle.to_string me) in
+    let own (r : record) = own_by ~me r.labels in
     let running = List.filter_map (fun r -> if State.is_running r.state && own r then r.key else None) records in
     t.unknown <- List.sort_uniq compare (running @ t.unknown);
     if running <> [] then t.log (Printf.sprintf "shadow: state file not read at start: %d sandboxes not compared until stopped once" (List.length running));
@@ -510,7 +537,7 @@ let pass_exn ?(after_status = ignore) ?(changed = ignore) t ~client ~control ~pr
      the hold makes any existing work sandbox wanted running (Sandbox's
      shadow_hold), so it is resumed, then read and released at a later
      pass. *)
-  let mine_label (x : Control_plane.record) = List.assoc_opt Control_plane.label_principal x.labels = Some (Handle.to_string me) in
+  let mine_label (x : Control_plane.record) = own_by ~me x.labels in
   List.iter
     (fun (x : Control_plane.record) ->
       match Control_plane.task_of x with

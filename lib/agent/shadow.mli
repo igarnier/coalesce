@@ -61,6 +61,25 @@ val mirror_of : source -> Code.t option
 val member_forge :
   code:source -> fetched:(unit, string) result -> merged:Hosted.head option -> Id.t -> Coalesce_api.Host_needs.member_forge
 
+(** A task's observation for its needs (80f2dfbq, B2a; cc15e6d4, item 2):
+    the one host function that fills {!Coalesce_api.Host_needs.observed},
+    as {!member_forge} fills a member's forge. Its forge branch and
+    pending ref are {!member_forge}'s; its pull request today's fields'
+    ([host.pr], [host.pr_outcome]: merged at the head pushed, closed, open
+    while a URL is recorded, else none open), until B3; the repository's
+    wait ([forge]) and whether a forge is configured ([has_forge]) the
+    caller's. Every field the world model fills, this fills too: the world
+    must never test needs with more than the host gives them. *)
+val observed :
+  code:source ->
+  fetched:(unit, string) result ->
+  forge:[ `Answering | `Waited_for ] ->
+  has_forge:bool ->
+  now:Timestamp.t ->
+  slot:Coalesce_api.Host_needs.slot_observed ->
+  Coalesce_api.V1.Task_view.t ->
+  Coalesce_api.Host_needs.observed
+
 (** One pass. [busy root]: a turn this run, or an earlier one, still
     awaits in [root]'s sandbox (the host's [may_be_in_turn]).
     [earlier_turn ()]: any earlier run's turn still awaited, for a slot no

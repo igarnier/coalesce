@@ -2233,6 +2233,67 @@ let test_released_out_of_scope () =
   Alcotest.(check bool) "out of scope, busy true: kept" true (Sh.keep sh ~root:r2 ~turn:(turn r2));
   Alcotest.(check int) "  said once" 1 (List.length (List.filter (fun l -> contains l (id_of r2) && contains l "out of this host's scope, busy") !lines))
 
+(* B2a (cc15e6d4, item 2): Shadow.observed, the one host function that
+   fills a task's N.observed, field by field as the world model's [obs]
+   fills them: forge branch and pending ref as member_forge reads them (no
+   repository: none, seen; a mirror: as read; not ready: not known), the
+   pull request from today's fields (merged at the head pushed), the
+   repository's wait and the forge's presence as given. *)
+let test_shadow_observed () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun _sw ->
+  let module Sh = Coalesce_agent.Shadow in
+  let module HF = Coalesce_agent.Host_fields in
+  let module N = Coalesce_api.Host_needs in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  let env = env () in
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Coalesce_agent.Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
+  let host = C.As_host.of_client bob_c in
+  let t = create admin ~owner:bob "t" in
+  let view () = (ok (C.task admin "demo" t)) in
+  let slot () =
+    let v = view () in
+    N.Testing.unchecked_slot ~root:v ~members:(Id.Map.singleton t v) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = false })) ~status:N.Not_asked
+      ~forges:Id.Map.empty ()
+  in
+  let now = Timestamp.of_string_exn "2026-12-03T12:00:00Z" in
+  let observe code ~fetched = Sh.observed ~code ~fetched ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
+  let p = ok (C.project admin "demo") in
+  let codeless = Sh.source_of_project (Ok { p with repository = None }) ~mirror:(fun _ -> Alcotest.fail "no mirror asked") in
+  (* No repository: no branch, nothing pending, no pull request; the
+     caller's own values passed through. *)
+  let o = observe codeless ~fetched:(Ok ()) in
+  Alcotest.(check bool) "no repository: forge branch and pending seen, none" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
+  Alcotest.(check bool) "  no pull request open" true (o.pr = N.Seen N.Pr_obs.None_open);
+  Alcotest.(check bool) "  the caller's: waited for, a forge, now, the task and its slot" true
+    (o.forge = `Waited_for && o.has_forge && o.now = now && Id.equal o.task.task.id t && Id.equal o.slot.root.task.id t);
+  (* A mirror: no branch of it, none pending; a pull request merged at the
+     head pushed (today's fields). *)
+  let h = String.make 40 'a' in
+  ignore (ok (C.As_host.edit_task host "demo" t (HF.Pr.patch "https://forge.test/pr/1")));
+  ignore (ok (C.As_host.edit_task host "demo" t (HF.Pr_outcome.patch Merged)));
+  ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ (Task.Host.export, h) ] }));
+  let o = observe (Sh.of_mirror code) ~fetched:(Ok ()) in
+  Alcotest.(check bool) "a mirror: no branch, none pending (seen)" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
+  Alcotest.(check bool) "  merged at the head pushed" true
+    (match o.pr with N.Seen (N.Pr_obs.Merged { head = Some m; _ }) -> Hosted.head_to_string m = h | _ -> false);
+  (* Not ready, or a failed fetch: not known. *)
+  let o = observe (Sh.not_ready "no mirror") ~fetched:(Ok ()) in
+  Alcotest.(check bool) "not ready: not known" true (match (o.forge_branch, o.pending_ref) with N.Not_known _, N.Not_known _ -> true | _ -> false);
+  let o = observe (Sh.of_mirror code) ~fetched:(Error "the forge is away") in
+  Alcotest.(check bool) "a failed fetch: not known" true (match (o.forge_branch, o.pending_ref) with N.Not_known _, N.Not_known _ -> true | _ -> false)
+
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
 let test_sandboxes_lease () =
@@ -9734,6 +9795,7 @@ let () =
           Alcotest.test_case "the collection's budget counts what went ahead" `Quick test_collect_budget;
           Alcotest.test_case "the hand-off (before B2)" `Quick test_handoff;
           Alcotest.test_case "released out of its maker's scope (SH-1 by records)" `Quick test_released_out_of_scope;
+          Alcotest.test_case "a task's observation, the one builder (B2a)" `Quick test_shadow_observed;
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
