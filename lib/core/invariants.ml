@@ -21,7 +21,7 @@ type warning =
   | Done_with_unsatisfied of { task : Id.t; prereqs : Id.t list }  (** W2 *)
   | Not_member of { task : Id.t; field : string; handle : Handle.t }  (** W3 *)
   | Reviewer_missing of { task : Id.t; ancestor : Id.t; reviewers : Handle.t list }  (** W4 *)
-  | Stale_export of Id.t  (** W5 *)
+  | Stale_pr of Id.t  (** W5 *)
 
 let invariant = function
   | Malformed _ -> "I1"
@@ -88,11 +88,10 @@ let pp_warning ppf = function
         Id.pp ancestor
         (Format.pp_print_list ~pp_sep:(fun ppf () -> Format.pp_print_string ppf ", ") Handle.pp)
         reviewers
-  | Stale_export task ->
+  | Stale_pr task ->
       Format.fprintf ppf
-        "%a is not done but its host.* fields say its work was exported (export, pr...): stale, so new work there would \
-         be taken for exported (22he4gt9). Remove them with the agent's token: coalesce task edit %a --unset host.export \
-         --as-host"
+        "%a is not done but carries host.pr, the merge gate of work done: stale, so that pull request's merge would \
+         close it (22he4gt9). Remove it with the agent's token: coalesce task edit %a --unset host.pr --as-host"
         Id.pp task Id.pp task
 
 (* I1 *)
@@ -352,19 +351,20 @@ let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st 
               w (Reviewer_missing { task = id; ancestor = a; reviewers = Handle.Set.elements missing }))
           (State.ancestors st id))
     (State.tasks st);
-  (* W5: a task not effectively done with the export state of one done
-     (22he4gt9): every operation that leaves done drops it, so this comes
+  (* W5: a task not effectively done with the merge gate of one done,
+     host.pr (22he4gt9; since 80f2dfbq's B6a the one export key a host
+     writes): every operation that leaves done drops it, so this comes
      from a road nobody listed. Never in review: a task without reviewers
      and no round (a review round's push records it, and stays through
      changes requested). *)
   Id.Map.iter
     (fun id (t : Task.t) ->
       if
-        Task.Host.has_export_state t.fields
+        Task.String_map.mem Task.Host.pr t.fields
         && State.eff st id <> Eff.Done
         && Handle.Set.is_empty (Task.effective_reviewers t)
         && t.round = 0
-      then w (Stale_export id))
+      then w (Stale_pr id))
     (State.tasks st);
   List.rev !warnings
 

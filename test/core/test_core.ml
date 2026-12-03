@@ -778,14 +778,33 @@ let test_export_state () =
   Alcotest.check l "another owner: all dropped" [] (export_state st' "a" @ kept st' "a");
   (* ... and dropped by an owner change. *)
   Alcotest.(check bool) "another owner: its pin dropped" false (Task.String_map.mem "host.workspace" (fields st' "a"));
-  (* W5: one left on a task not done (a store from before, or a road not
-     foreseen); not in review, nor done. *)
+  (* W5: host.pr, the merge gate, left on a task not done (a store from
+     before, or a road not foreseen); not in review, nor done. Since
+     80f2dfbq's B6c, host.pr alone: the other export keys are inert. *)
   let t = State.get st (id "a") in
-  let w5 t = List.exists (function Validate.Stale_export _ -> true | _ -> false) (Validate.warnings (State.of_tasks [ t ])) in
+  let w5 t = List.exists (function Validate.Stale_pr _ -> true | _ -> false) (Validate.warnings (State.of_tasks [ t ])) in
+  let only keys (t : Task.t) = { t with fields = Task.String_map.filter (fun k _ -> List.mem k keys) t.fields } in
   Alcotest.(check bool) "W5: not done, exported" true (w5 { t with state = Todo; parent = None });
+  Alcotest.(check bool) "W5: not done, host.pr alone" true (w5 (only [ "host.pr" ] { t with state = Todo; parent = None }));
+  Alcotest.(check bool) "no W5: not done, host.export alone" false
+    (w5 (only [ "host.export" ] { t with state = Todo; parent = None }));
   Alcotest.(check bool) "no W5: done" false (w5 { t with parent = None });
   Alcotest.(check bool) "no W5: a review round's" false
-    (w5 { t with state = In_progress; parent = None; reviewers = Handle.Set.singleton bob; round = 1 })
+    (w5 { t with state = In_progress; parent = None; reviewers = Handle.Set.singleton bob; round = 1 });
+  (* What host.pr is for: in review, approved, its merge awaited. *)
+  let awaiting =
+    only [ "host.pr" ]
+      {
+        t with
+        state = In_review { reason = Plain };
+        parent = None;
+        reviewers = Handle.Set.singleton bob;
+        round = 1;
+        verdicts = [ { Task.reviewer = bob; approve = true; at = t.created_at } ];
+      }
+  in
+  Alcotest.(check bool) "approved, awaiting its merge" true (Task.approved awaiting && Task.awaits_merge awaiting);
+  Alcotest.(check bool) "no W5: approved, awaiting its merge" false (w5 awaiting)
 
 (* I11 and the host's value (g028244k, model 1.2): its told keys' stored
    form, the visitor's keys, and what it names against the task. *)
