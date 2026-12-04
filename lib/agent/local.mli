@@ -17,7 +17,35 @@ type ctx = {
   log : string -> unit;
 }
 
+(** The integration's invariant (vaz0thbc): **a done task of ours with no
+    session open has its worktree committed and its branch head linked,
+    or its failure said once per run.** A worktree is committed only by
+    its session's turn end ([Agents.finished]) or by the {!sweep} while no
+    session is registered on its task, never both at once: both hold the
+    task's lock, which a session's registration takes too
+    ([Agents.exclusive]). A commit the sweep makes says so, in its message
+    and its note: nobody's turn ended there, nobody reviewed it. What is
+    left to merge counts the commits on [coalesce/<task>] that none of the
+    repository's other local branches holds, whatever is checked out. *)
+
+(** The sweep's memory, a run's: the tasks' locks, the tasks found settled
+    (by their etag: any change to the task looks again, as does a new
+    run), the failures said. *)
+type sweep
+
+val sweep_state : unit -> sweep
+
+(** One pass: each done task of ours with a worktree, not settled at its
+    etag and with no session [registered], integrated if it has something
+    to integrate (a worktree not clean, or commits to merge at a head the
+    task does not link); a pass over 10 s is logged. *)
+val sweep : ctx -> sweep -> registered:(Coalesce_core.Id.t -> bool) -> unit
+
 (** The local agent's place, for its one [link]: every task's session on
     it, in its worktree, integrated once done; no reviews (they need a
     sandbox holding the reviewed branch). *)
-val agents : ctx -> protocol:(Coalesce_core.Id.t -> string) -> Sessions.link -> Agents.t
+val agents : ctx -> sweep -> protocol:(Coalesce_core.Id.t -> string) -> Sessions.link -> Agents.t
+
+(** The task's lock, as the sweep and a session's registration take it
+    (for tests). *)
+val exclusive : sweep -> Coalesce_core.Id.t -> (unit -> 'a) -> 'a

@@ -7,6 +7,11 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
+(** Work on a task that excludes a session's registration on it
+    (vaz0thbc): the local sweep's integration; a session registers inside
+    it. Identity where nothing needs it (sandboxes). *)
+type exclusive = { run : 'a. Id.t -> (unit -> 'a) -> 'a }
+
 type t = {
   protocol : Id.t -> string;  (** the agent protocol for a session on a task (its variant applied) *)
   reviews : bool;  (** agents can review here (a sandbox holds the reviewed branch) *)
@@ -19,4 +24,5 @@ type t = {
   workdir : Id.t -> (string, string) result;  (** a session's working directory *)
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)
+  exclusive : exclusive;  (** a session registers inside it (Runner.register) *)
 }

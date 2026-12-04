@@ -2749,6 +2749,103 @@ let test_collect_pinned_end () =
   Alcotest.(check bool) "rB's: kept, tb workable there" false (destroyed kb);
   Alcotest.(check bool) "rB's sandbox still there" true (List.mem kb (keys fake))
 
+(* vaz0thbc: the local integration's sweep. A done task of ours with no
+   session open has its worktree committed (saying the sweep did it) and
+   its head linked, once; a failure said once a run; what is left to merge
+   counted against the repository's other branches; a session registering
+   meanwhile waits for the task's lock. *)
+let test_local_sweep () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module L = Coalesce_agent.Local in
+  let env = env () in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let repo = Filename.concat tmp "repo" and worktrees = Filename.concat tmp "worktrees" in
+  sh (Printf.sprintf "git init -q -b main %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init" (q repo) (q repo));
+  Unix.mkdir worktrees 0o755;
+  let runner = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  (* A commit made slow on demand: the race below. *)
+  let slow_commit = ref 0. and committed = ref false in
+  let git args =
+    let r = runner args in
+    if List.mem "commit" args then begin
+      if !slow_commit > 0. then Eio.Time.sleep (clock ()) !slow_commit;
+      committed := true
+    end;
+    r
+  in
+  let logged = ref [] in
+  let ctx : L.ctx =
+    { client = bob_c; poster = C.As_host.of_client bob_c; project = "demo"; me = bob; repo = Some repo; worktrees; git; log = (fun l -> logged := l :: !logged) }
+  in
+  let sw = L.sweep_state () in
+  let sweep ?(registered = fun _ -> false) () = L.sweep ctx sw ~registered in
+  let done_with_work title =
+    let t = create admin ~owner:bob title in
+    let dir = Filename.concat worktrees (Id.to_string t) in
+    sh (Printf.sprintf "git -C %s worktree add -q -b coalesce/%s %s" (q repo) (Id.to_string t) (q dir));
+    sh (Printf.sprintf "echo paint > %s" (q (Filename.concat dir "shed")));
+    ignore (ok (C.claim bob_c "demo" t ~steal:false));
+    ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+    (t, dir)
+  in
+  let notes t sub = List.length (entries_with admin t ~sub) in
+  let links t = List.filter (fun (l : Task.link) -> l.rel = Task.Commit) (task admin t).task.links in
+  (* 1. Done by someone else, no session: integrated by the sweep, once. *)
+  let a, dir_a = done_with_work "a" in
+  sweep ();
+  Alcotest.(check int) "linked" 1 (List.length (links a));
+  Alcotest.(check int) "the note says the sweep did it" 1 (notes a "Committed by the coalesce host's sweep (no session open)");
+  let msg = Sys.command (Printf.sprintf "git -C %s log -1 --format=%%B | grep -q 'not reviewed'" (q dir_a)) = 0 in
+  Alcotest.(check bool) "and so does the commit" true msg;
+  sweep ();
+  sweep ();
+  Alcotest.(check int) "nothing more" 1 (notes a "The work is on branch");
+  (* The head's full name linked; a link written before with a short one
+     still reads as linked (board data is live). *)
+  let full = match links a with [ l ] -> l.target | _ -> "" in
+  Alcotest.(check int) "the full sha" (String.length ("coalesce/" ^ Id.to_string a ^ "@") + 40) (String.length full);
+  let short = String.sub full 0 (String.length full - 33) in
+  ignore (ok (C.edit_task bob_c "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = short } ] }));
+  sweep ();
+  Alcotest.(check int) "a short link: still linked, nothing more" 1 (notes a "The work is on branch");
+  (* 4. A session registered: left alone. *)
+  let b, _ = done_with_work "b" in
+  sweep ~registered:(fun t -> Id.equal t b) ();
+  Alcotest.(check int) "a session's: untouched" 0 (List.length (links b));
+  (* The race: a registration while the sweep holds the task waits for
+     its commit. *)
+  slow_commit := 0.3;
+  committed := false;
+  let seen = ref None in
+  Eio.Fiber.both
+    (fun () -> sweep ())
+    (fun () ->
+      Eio.Time.sleep (clock ()) 0.1;
+      L.exclusive sw b (fun () -> seen := Some !committed));
+  Alcotest.(check (option bool)) "registered only after the sweep's commit" (Some true) !seen;
+  slow_commit := 0.;
+  (* 2. A failure said once a run, until it passes. *)
+  let c, dir_c = done_with_work "c" in
+  let gitfile = Filename.concat dir_c ".git" in
+  let saved = In_channel.with_open_bin gitfile In_channel.input_all in
+  Out_channel.with_open_bin gitfile (fun oc -> output_string oc "gitdir: /nonexistent\n");
+  sweep ();
+  sweep ();
+  Alcotest.(check int) "said once" 1 (notes c "**Integration failed:**");
+  Out_channel.with_open_bin gitfile (fun oc -> output_string oc saved);
+  sweep ();
+  Alcotest.(check int) "then integrated" 1 (List.length (links c));
+  (* 3. Merged into another branch already, HEAD elsewhere: nothing to
+     merge, nothing said, nothing linked. *)
+  let d, dir_d = done_with_work "d" in
+  sh (Printf.sprintf "cd %s && git add -A && git -c user.name=t -c user.email=t@t commit -q -m work" (q dir_d));
+  sh (Printf.sprintf "git -C %s branch other coalesce/%s && git -C %s checkout -q -b elsewhere main" (q repo) (Id.to_string d) (q repo));
+  sweep ();
+  Alcotest.(check int) "in another branch: not linked" 0 (List.length (links d));
+  Alcotest.(check int) "nor said" 0 (notes d "The work is on branch");
+  ignore logged
+
 (* fzjz78pg: every problem of a sandbox this host runs is said on one
    task. A workstream whose root is another's: on its carrier, our first
    open member, moving without a "cleared" note when that one closes; a
@@ -9868,9 +9965,11 @@ let test_host_silent_first_prompt () =
   released admin bob;
   (* Its turn in flight carries on by itself, given up after a second. *)
   let stop2, stopper2 = Eio.Promise.create () in
+  let m = Watchdog.mark () in
   run_host ~stale_timeout:1. ~sw ~client:bob_c config stop2;
-  eventually "the turn given up" (fun () -> true);
-  Eio.Time.sleep (clock ()) 2.5;
+  (* The line the give-up writes (Runner.await_earlier_turns), not a
+     sleep: the check below then runs after it (coalesce-e8 on 1eba78f). *)
+  eventually "the turn given up" (fun () -> Watchdog.said_since m "the turn an earlier run started did not end; given up");
   Alcotest.(check (option bool)) "still not prompted" (Some false) (saved_prompted state_file a);
   Eio.Promise.resolve stopper2 ();
   released admin bob;
@@ -11785,7 +11884,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

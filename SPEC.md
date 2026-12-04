@@ -1625,9 +1625,25 @@ instruction to work on it; questions and answers go through the board
   Once it is done (`eff = done`, including through subtasks), the host
   commits whatever is left in the worktree on `coalesce/<task>`, under the
   agent's name (trailer `Coalesce-Task: <task>`), links the branch's head
-  from the task (`links`, `rel = commit`, target `coalesce/<task>@<sha>`),
+  from the task (`links`, `rel = commit`, target `coalesce/<task>@<sha>`,
+  the head's full name; one written before with a short name still reads
+  as linking the head it names),
   posts a note saying how to review and merge it, and ends the session.
   Merging stays with humans. Without `--repo`, nothing is committed.
+  **A done task of the host's with no session open has its worktree
+  committed and its branch head linked, or its failure said once per
+  run** (vaz0thbc): a task done without a later turn (completed by a
+  person, or through its subtasks) is integrated by the host's sweep,
+  every 60 s, when its worktree is not clean or its branch has commits to
+  merge at a head the task does not link; the sweep's commit and note say
+  it made them (no turn ended there, nobody reviewed it). A worktree is
+  committed by its session's turn end or by the sweep while no session is
+  registered on its task, never both at once (a lock per task, which a
+  session's registration takes too). A task found settled is looked at
+  again when it changes, or at the host's next start. A failure (git's
+  error, bounded) is a note on the task, once while the host runs. What
+  is left to merge counts the commits on `coalesce/<task>` that none of
+  the repository's other local branches holds, whatever is checked out.
 - **Transcript:** the agent's messages are kept as the task artifact
   `transcripts/<session>.md` (the last 256 KiB), updated after each turn.
 - **Profile:** when the host's principal names a profile (§9.2,

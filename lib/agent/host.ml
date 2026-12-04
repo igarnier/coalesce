@@ -180,7 +180,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?collect_hold ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?collect_hold ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -428,12 +428,18 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
           ~root:(None) ~confined:(false)
       in
+      let local : Local.ctx = { client; poster; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log } in
+      let swept = Local.sweep_state () in
+      (* A done task integrated without a later turn (vaz0thbc). *)
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          let rec loop () =
+            Eio.Time.sleep clock local_sweep;
+            (try Local.sweep local swept ~registered:(Sessions.mem sessions) with Eio.Io _ as e -> log ("the integration sweep: " ^ Printexc.to_string e));
+            loop ()
+          in
+          forever log "the integration sweep" loop);
       {
-        agents =
-          Local.agents
-            { client; poster; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log }
-            ~protocol:(Host_text.protocol ~sandboxes:false ~project:config.project ~me)
-            link;
+        agents = Local.agents local swept ~protocol:(Host_text.protocol ~sandboxes:false ~project:config.project ~me) link;
         following = None;
       }
   | Some sb ->
@@ -806,6 +812,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
           workdir = (fun _ -> Ok "/workspace");
           after_turn = (fun _ -> poke_shadow ());
           finished = (fun _ _ -> ());
+          exclusive = { run = (fun _ f -> f ()) };
         }
       in
       log

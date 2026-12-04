@@ -89,7 +89,9 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     minutes, e576j2md). [git_ceiling]: the longest a git command of the
     mirror may run (default an hour, 28c7mr40). [push_retry]: the backoff
     of a push that may pass and the delay before it is said (t56b6ag3,
-    {!Exporter.create}). [legacy_state_file]: the
+    {!Exporter.create}). [local_sweep]: without sandboxes, the period of
+    the integration sweep ({!Local.sweep}, default 60 s, vaz0thbc).
+    [legacy_state_file]: the
     state file's name before 6wfv0g6f (after the token, not the
     principal), renamed once to [state_file], with its mirror, once the
     lease is taken, if the new one is absent. The typed value is always
@@ -98,6 +100,7 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
+  ?local_sweep:float ->
   ?legacy_state_file:string ->
   ?profile_interval:float ->
   ?stale_timeout:float ->

@@ -395,7 +395,8 @@ let apply_model t s =
    earlier one. *)
 let register ~kind ?tools t link task sid ~transcript =
   let s = Sessions.make_session ~task ~sid ~link ~kind ~tools ~transcript in
-  Sessions.add t.ctx.sessions s;
+  (* Never while the local sweep integrates its task (vaz0thbc). *)
+  (t.ctx.agents ()).exclusive.run task (fun () -> Sessions.add t.ctx.sessions s);
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
   let tools_name = Option.map fst tools in
