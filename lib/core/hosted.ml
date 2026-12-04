@@ -608,9 +608,19 @@ let update ~round ~export_work t u =
          reused for a root, and every write read before the collection is
          stale after it, an Occupants or a Compared at [turn] straight
          after included (T1 and R1 of the reviews of c9861df, 3ba6271). *)
+      (* Its strays go with the volume, in the same update (kx0m7ttm,
+         S2; coalesce-e8 on 0c18105): no read of a volume that is gone
+         would take them back, and a later stray of the same task in the
+         next volume would never be said. A collection never runs with a
+         stray (SH-4): in practice a reset's. *)
       | Some s when s.phase <> Open && s.turn = turn ->
           let n = turn + 1 in
-          Ok { t with slot = Some { turn = n; compared = Some n; phase = Open; occupants = Some { at = n; tasks = Id.Set.empty } } }
+          Ok
+            {
+              t with
+              slot = Some { turn = n; compared = Some n; phase = Open; occupants = Some { at = n; tasks = Id.Set.empty } };
+              told = Told.S.filter (function Told.Stray _ | Strays_more -> false | _ -> true) t.told;
+            }
       | _ -> stale "the slot is not being collected or reset at turn %d" turn)
   (* A person's reset (model 2.3; 5b of 80f2dfbq): on a mark at [turn],
      dirty or clean, all else kept as it is, so that a reset given up

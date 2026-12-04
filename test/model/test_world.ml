@@ -641,10 +641,27 @@ let test_pinned_elsewhere () =
   Alcotest.(check bool) "R2 clean" false (match W.mark w 1 with Some s -> Hosted.dirty s | None -> true);
   Alcotest.(check bool) "R2's sandbox released" true (Id.Map.find_opt r2 w.W.sandbox <> Some W.Live);
   Alcotest.(check bool) "m still at the forge, judged at its pin" true (is_at (W.work w 1));
-  no_break "a person deletes it" w [ Delete_branch (2, 1); Pass 0; Pass 0 ];
+  no_break "a person deletes it" w [ Delete_stray; Pass 0; Pass 0 ];
   Alcotest.(check bool) "gone: taken back" false (said ());
+  Alcotest.(check int) "  counted" 1 w.W.strays_taken_back;
   Alcotest.(check bool) "R2's volume collected (R2 done with m)" false (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "still at the forge" true (is_at (W.work w 1))
+
+(* A stray's volume reset (coalesce-e8 on 0c18105): its Collected takes
+   R2's stray mark with the volume, at once; a later stray of m in R2's
+   next volume is said again. *)
+let test_stray_reset () =
+  let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
+  no_break "m worked in R1, done" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
+  let r2 = root_id w 1 and m = W.task w 1 in
+  let said () = Hosted.Told.mem (Stray m) (State.get w.W.state r2).hosted.told in
+  no_break "a stray commit in R2" w [ Turn_start 2; Stray_commit (2, 1); Turn_end 2; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "said" true (said ());
+  no_break "R2 reset" w [ Reset 2 ];
+  Alcotest.(check bool) "the volume gone" false (Id.Map.mem r2 w.W.volumes);
+  Alcotest.(check bool) "  and its stray's mark with it" false (said ());
+  no_break "m strays into R2's next volume" w [ Turn_start 2; Stray_commit (2, 1); Turn_end 2; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "said again" true (said ())
 
 (* S1 (kx0m7ttm): m pinned to R1 and pushed from there; an agent in R2
    checks out m's pushed branch to read it, no commit of its own: a copy,
@@ -794,6 +811,7 @@ let () =
           Alcotest.test_case "the pin, then a stop before the turn" `Quick test_pin_then_stop;
           Alcotest.test_case "pinned elsewhere: a stray, kept (R4, S2)" `Quick test_pinned_elsewhere;
           Alcotest.test_case "a copy elsewhere: no hold (S1)" `Quick test_copy_elsewhere;
+          Alcotest.test_case "a stray's volume reset: its mark gone (S2)" `Quick test_stray_reset;
           Alcotest.test_case "a copy whose ref is gone: a stray (S1, S2)" `Quick test_copy_ref_gone;
           Alcotest.test_case "D1: says of a stale comparison" `Quick test_d1;
           Alcotest.test_case "D1b: a right taken away mid-pass" `Quick test_d1b;

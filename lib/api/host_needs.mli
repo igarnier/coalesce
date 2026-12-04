@@ -83,9 +83,15 @@ type slot_observed = private {
           with commits over the base and no copy, of a task pinned to
           another root, or unpinned and recorded in another volume too,
           this not its root by the rule. Not members: judged by no rule
-          here. A stray keeps the volume (SH-4),
-          not the sandbox running; it is said on the root ([Stray]), and
-          ended by a person, inside the volume or by a reset. *)
+          here. A stray keeps the volume (SH-4), not the sandbox running
+          (but an unpinned task's: [strays_unpinned]); it is said on the
+          root ([Stray]), and ended by a person, inside the volume or by a
+          reset. *)
+  strays_unpinned : Id.Set.t;
+      (** of [strays], an unpinned task's: found by a read, it keeps the
+          slot dirty ({!comparison}), so that its becoming a member by the
+          mark alone (its other volume collected) is judged by a
+          comparison, never by a clean slot's collection *)
   markless : markless;
       (** the other slots in the host's scope with no mark beside a
           volume, maybe or seen ({!markless}) *)

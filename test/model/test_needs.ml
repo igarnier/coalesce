@@ -574,8 +574,10 @@ let test_occupancy () =
   let s1 = slot ~root:r1 ~by_rule:[] ~all (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
   Alcotest.(check bool) "  that slot's member, judged there" true (Id.Map.mem (id "c") s1.members && not (Id.Set.mem (id "c") s1.strays));
   (* Two volumes, no pin (S2): its rule's root's member, judged there; in
-     the other volume a stray, said on that root, keeping nothing dirty,
-     the volume kept (SH-4). *)
+     the other volume a stray, said on that root, the volume kept (SH-4);
+     an unpinned task's, so the slot kept dirty and its sandbox running,
+     read again each pass (its other volume collected, it becomes this
+     slot's member by the mark alone). *)
   let r2' = root "r2" (mark [ "c" ]) in
   let all2 = [ r1; r2'; c ] in
   let s = slot ~root:r2' ~by_rule:[ c ] ~all:all2 (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
@@ -583,9 +585,12 @@ let test_occupancy () =
   let s = slot ~root:r1 ~by_rule:[] ~all:all2 (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
   let cmp = N.comparison ~me s in
   Alcotest.(check bool) "  in the other: a stray, not a member" true (Id.Set.mem (id "c") s.strays && not (Id.Map.mem (id "c") s.members));
-  Alcotest.(check bool) "  said on the root, clean" true
-    (List.mem (id "r1", N.Stray (id "c")) cmp.unsettled && cmp.mark = `Compared 2 && List.mem (id "r1", N.Stray (id "c")) (N.to_say s cmp));
-  Alcotest.(check bool) "  releasable (the volume kept, not the sandbox)" true (N.releasable s cmp);
+  Alcotest.(check bool) "  said on the root, the slot dirty (unpinned)" true
+    (List.mem (id "r1", N.Stray (id "c")) cmp.unsettled && cmp.mark = `Stays_dirty && List.mem (id "r1", N.Stray (id "c")) (N.to_say s cmp));
+  (* Read dirty (a turn made it), it stays so: not released. *)
+  let r1d = root "r1" (mark ~compared:false [ "c" ]) in
+  let sd = slot ~root:r1d ~by_rule:[] ~all:[ r1d; r2'; c ] (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
+  Alcotest.(check bool) "  read dirty: not releasable (unpinned)" false (N.releasable sd (N.comparison ~me sd));
   let kept = N.Testing.unchecked ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked s in
   Alcotest.(check bool) "  the volume kept (SH-4)" false (N.collectable kept);
   (* R4: pinned elsewhere, commits here: a stray; nothing ahead: nothing. *)

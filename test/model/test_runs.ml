@@ -3,8 +3,9 @@
    code under test, each required to fail; counts with minimums, so that
    S1 is not passed by never collecting.
 
-   Move is drawn. Stray_commit (F4), Checkout (a copy, S1) and Delete_branch (a person's,
-   inside a volume) are drawn at a low rate since kx0m7ttm's step S2 (coalesce-e8's ask), so
+   Move is drawn. Stray_commit (F4), Checkout (a copy, S1), Delete_stray and Delete_some (a
+   person's deletion of a stray's branch, or of any branch there is, as Delete_branch) are
+   drawn at a low rate since kx0m7ttm's step S2 (coalesce-e8's ask), so
    that the deep runs check S1's stray guard (no collection destroys a stray) over copies and
    strays.
 
@@ -57,7 +58,10 @@ let plain : action Gen.t =
       ( 1,
         frequency
           [ (1, map2' (fun r t -> Stray_commit (r, t)) idx idx); (1, map2' (fun r t -> Checkout (r, t)) idx idx);
-            (1, map2' (fun r t -> Delete_branch (r, t)) idx idx) ] );
+            (* A person's deletion, of a stray (the take-back's way), or
+               of any branch there is, a member's own included
+               (coalesce-e8 on 0c18105). *)
+            (1, return Delete_stray); (1, map (fun k -> Delete_some k) (int (Range.constant 0 7))) ] );
       (* A person's reset (5b): whole, stopped before its destroy, or a
          stopped one refused (A1); the fair suffix closes any left open. *)
       (1, map (fun t -> Reset t) idx);
@@ -196,7 +200,10 @@ module Run (U : Under_test) = struct
         let broke =
           match
             W.run w actions;
-            W.fair_suffix w ~rounds:4;
+            (* Five rounds (four before kx0m7ttm's S2): an unpinned task's
+               stray, its other volume collected, is pinned by the mark
+               and compared a pass later (deep seed 2029946). *)
+            W.fair_suffix w ~rounds:5;
             W.p1 w;
             W.r3 w;
             W.p5 w
@@ -545,6 +552,27 @@ let late_case =
   in
   pair (return ([ (0, [ 0 ]) ], [])) (list (Range.linear 0 30) a)
 
+(* Strays' own runs (kx0m7ttm, S2; coalesce-e8 on 0c18105): the general
+   generator draws a stray, a copy and a deletion of a stray at one low
+   weight, and most of its stray commits fall outside a turn or on a
+   member (no stray): a deletion after a real stray is about one run in
+   20000. This one weights the stray's life on the pinned-elsewhere shape
+   (m pinned to R1, R2 another tree): its commits and its push, stray
+   commits and checkouts in R2's turns, deletions of strays, resets, the
+   forge's deletion, so that strays are said, taken back, reset and
+   collected. *)
+let stray_case =
+  let open Gen in
+  let i3 = int (Range.constant 0 2) in
+  let a =
+    frequency
+      [ (4, map (fun t -> Turn_start t) i3); (4, map2' (fun r t -> Commit (r, t)) i3 i3); (3, map (fun r -> Turn_end r) i3);
+        (3, map (fun t -> Complete t) i3); (4, map2' (fun r t -> Stray_commit (r, t)) i3 i3); (2, map2' (fun r t -> Checkout (r, t)) i3 i3);
+        (3, return Delete_stray); (1, map (fun t -> Reset t) i3); (1, map (fun t -> Forge_delete t) i3); (1, map (fun t -> Reopen t) i3);
+        (8, map (fun p -> Pass p) (int (Range.constant 0 0))); (1, map (fun k -> Stop_after (0, k)) (int (Range.constant 1 8))) ]
+  in
+  pair (return ([ (0, []); (0, [ 0 ]) ], [ (1, 0) ])) (list (Range.linear 0 40) a)
+
 (* One root's collections with turns falling between a collection's
    judgement and its destroy (R3): the race Collecting closes. The
    general generator reaches it in most deep runs but not all (a deep run
@@ -564,6 +592,28 @@ let test_late_properties () =
   match search late_case (fun c -> (Real_run.run c).broke <> None) with
   | None -> ()
   | Some (seed, c) -> Alcotest.failf "late answers, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
+
+(* Over strays' own runs: S1, P1 and P1's converse, and the take-back
+   reached (a floor, not a target). *)
+let test_stray_properties () =
+  (match search stray_case (fun c -> (Real_run.run c).broke <> None) with
+  | None -> ()
+  | Some (seed, c) -> Alcotest.failf "strays, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c));
+  let n = Option.value deep ~default:3000 in
+  let said = ref 0 and back = ref 0 and copies = ref 0 and resets = ref 0 in
+  for i = 1 to n do
+    match stray_case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
+    | Some t ->
+        let o = Real_run.run (Tree.value t) in
+        said := !said + o.strays_said;
+        back := !back + o.strays_taken_back;
+        copies := !copies + o.copies_collected;
+        if o.strays_said > 0 && o.resets > 0 then incr resets
+    | None -> ()
+  done;
+  Printf.eprintf "strays' own runs (kx0m7ttm) over %d: said %d, taken back %d, volumes collected holding a copy %d, runs with a stray said and a reset %d\n%!"
+    n !said !back !copies !resets;
+  if !back = 0 then count_fails "strays' own runs: none taken back over %d" n
 
 let test_lost_properties () =
   match search lost_case (fun c -> (Real_run.run c).broke <> None) with
@@ -644,7 +694,8 @@ let () =
         [ Alcotest.test_case "S1, P1 over generated runs" `Quick test_properties;
           Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts;
           Alcotest.test_case "S1, P1 over late answers (T1)" `Quick test_late_properties;
-          Alcotest.test_case "S1, P1 over lost work (L1)" `Quick test_lost_properties ] );
+          Alcotest.test_case "S1, P1 over lost work (L1)" `Quick test_lost_properties;
+          Alcotest.test_case "S1, P1 and its converse over strays (S2)" `Quick test_stray_properties ] );
       ( "wrong variants fail",
         [ Alcotest.test_case "SH-4 dropped" `Quick (must_fail "SH-4 dropped" (module Sh4_dropped));
           Alcotest.test_case "Compared while a turn runs" `Quick (must_fail "compared during a turn" (module Compared_during_turn));

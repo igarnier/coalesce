@@ -112,6 +112,13 @@ type action =
       (** a person deletes a task's branch in the volume of the slot a
           task's index names, its commits with it (as a reset, F5: S1's
           stated exception; fixed runs only) *)
+  | Delete_some of int
+      (** a person deletes an existing branch, the [k]-th (modulo) of every
+          volume's, a member's own included, as [Delete_branch] does *)
+  | Delete_stray
+      (** a person deletes a stray's branch (kx0m7ttm, S2), the first one
+          of the first volume holding one, as [Delete_branch] does; none,
+          nothing *)
   | Reassign of int * int
   | Reopen of int
   | Ask_review of int  (** the person made its reviewer: its next Complete submits it *)
@@ -162,6 +169,8 @@ let rec show_action = function
   | Stray_commit (r, t) -> Printf.sprintf "Stray_commit (%d, %d)" r t
   | Checkout (r, t) -> Printf.sprintf "Checkout (%d, %d)" r t
   | Delete_branch (r, t) -> Printf.sprintf "Delete_branch (%d, %d)" r t
+  | Delete_stray -> "Delete_stray"
+  | Delete_some k -> Printf.sprintf "Delete_some %d" k
   | Reassign (t, p) -> Printf.sprintf "Reassign (%d, %d)" t p
   | Reopen t -> Printf.sprintf "Reopen %d" t
   | Cancel t -> Printf.sprintf "Cancel %d" t
@@ -819,6 +828,22 @@ module World (U : Under_test) = struct
                   write_ok w p r [ Hosted.Compared { turn = n } ]
               | `Compared _ | `Stays_dirty -> false
             in
+            (* P1's converse for strays (S2): a slot marked clean by a read
+               tells no stray that read did not find (its take-backs are
+               among the updates, written before the mark). *)
+            (if marked then
+               match so_now.status with
+               | Seen st ->
+                   let found = Id.Set.inter so_now.strays (N.occupants_of st) in
+                   List.iter
+                     (function
+                       | Hosted.Told.Stray s when not (Id.Set.mem s found) ->
+                           raise (Broken (Printf.sprintf "Strays told: %s's stray of %s told, not found by the read that marked it clean" (Id.to_string r) (Id.to_string s)))
+                       | Strays_more when Id.Set.cardinal found <= Hosted.Told.strays_max ->
+                           raise (Broken (Printf.sprintf "Strays told: %s's more strays told, %d found" (Id.to_string r) (Id.Set.cardinal found)))
+                       | _ -> ())
+                     (Hosted.Told.elements (State.get w.state r).hosted.told)
+               | Not_asked | Not_known _ -> ());
             (* Its verdict (7a), with this comparison's writes taken: kept
                at the mark's turn as read. *)
             let at = match so_now.root.task.hosted.slot with Some sl -> sl.turn | None -> 0 in
@@ -877,12 +902,22 @@ module World (U : Under_test) = struct
               call w p Collect (fun () ->
                   s1_at_collection w r v;
                   (* S1's guard for strays (kx0m7ttm's step S2): no
-                     collection destroys a stray, by the volume as it is
-                     (a person's reset may: S1's stated exception). *)
-                  (match Id.Set.elements (strays_in w r) with
-                  | [] -> ()
-                  | t :: _ ->
-                      raise (Broken (Printf.sprintf "S1, a stray: the volume of %s collected holding a stray of %s" (Id.to_string r) (Id.to_string t))));
+                     collection destroys a stray with commits of its own,
+                     found neither at the forge, in the mirror nor in the
+                     base, by the volume as it is (a person's reset may:
+                     S1's stated exception). A branch whose commits are all
+                     there loses nothing: a checkout whose task's work left
+                     the pushed head reads as no copy by the rule, and is
+                     still one in substance (the strays' own runs' seed
+                     6684). *)
+                  (let own t =
+                     let at m = Option.value (Id.Map.find_opt t m) ~default:[] in
+                     List.exists (fun c -> not (List.mem c (at w.forge) || List.mem c (at w.mirror) || List.mem c w.base)) (Option.value (Id.Map.find_opt t v.branches) ~default:[])
+                   in
+                   match List.filter own (Id.Set.elements (strays_in w r)) with
+                   | [] -> ()
+                   | t :: _ ->
+                       raise (Broken (Printf.sprintf "S1, a stray: the volume of %s collected holding a stray of %s with commits of its own" (Id.to_string r) (Id.to_string t))));
                   if Id.Map.exists (fun id _ -> (tip_of w r v id).copy) v.branches then w.copies_collected <- w.copies_collected + 1;
                   w.volumes <- Id.Map.remove r w.volumes;
                   w.sandbox <- Id.Map.remove r w.sandbox;
@@ -1107,6 +1142,24 @@ module World (U : Under_test) = struct
         | Some v, Some (_ :: _ as l) when Id.Set.mem r w.turn && not (Id.Map.mem id v.branches) ->
             w.volumes <- Id.Map.add r { v with branches = Id.Map.add id l v.branches } w.volumes
         | _ -> ())
+    | Delete_some k -> (
+        let all = Id.Map.fold (fun r (v : volume) acc -> Id.Map.fold (fun t _ acc -> (r, t) :: acc) v.branches acc) w.volumes [] |> List.rev in
+        match all with
+        | [] -> ()
+        | _ -> (
+            let r, t = List.nth all (k mod List.length all) in
+            let index id = Array.find_index (Id.equal id) w.tasks in
+            let ri = Array.find_index (fun id -> Id.equal (slot w (Option.get (index id))) r) w.tasks in
+            match (ri, index t) with Some ri, Some ti -> act w (Delete_branch (ri, ti)) | _ -> ()))
+    | Delete_stray -> (
+        (* The slot's index: a task of it whose root is that volume's. *)
+        let found = Id.Map.fold (fun r _ acc -> match acc with Some _ -> acc | None -> Option.map (fun t -> (r, t)) (Id.Set.min_elt_opt (strays_in w r))) w.volumes None in
+        match found with
+        | Some (r, t) -> (
+            let index id = Array.find_index (Id.equal id) w.tasks in
+            let ri = Array.find_index (fun id -> Id.equal (slot w (Option.get (index id))) r) w.tasks in
+            match (ri, index t) with Some ri, Some ti -> act w (Delete_branch (ri, ti)) | _ -> ())
+        | None -> ())
     | Delete_branch (ri, ti) -> (
         let r = slot w ri and id = task w ti in
         (* A person's edit inside a volume goes through an attach, which
@@ -1287,7 +1340,26 @@ module World (U : Under_test) = struct
       pins;
     w
 
-  let run w actions = List.iter (act w) actions
+  (* P1's converse for strays (kx0m7ttm, S2; coalesce-e8 on 0c18105):
+     a stray told on a root whose volume is gone, the slot neither being
+     collected nor reset (their [Collected] drops it at once), is a told
+     stray not there. The other half, a read that finds it gone, is
+     checked where a comparison marks the slot clean. *)
+  let told_strays_present w =
+    Id.Map.iter
+      (fun r (t : Task.t) ->
+        let settling = match t.hosted.slot with Some s -> Hosted.collecting s || Hosted.resetting s | None -> false in
+        if (not (Id.Map.mem r w.volumes)) && not settling then
+          List.iter
+            (function
+              | Hosted.Told.Stray s ->
+                  raise (Broken (Printf.sprintf "Strays told: %s's stray of %s told, its volume gone" (Id.to_string r) (Id.to_string s)))
+              | Strays_more -> raise (Broken (Printf.sprintf "Strays told: %s's more strays told, its volume gone" (Id.to_string r)))
+              | _ -> ())
+            (Hosted.Told.elements t.hosted.told))
+      (State.tasks w.state)
+
+  let run w actions = List.iter (fun a -> act w a; told_strays_present w) actions
 
   (* A volume with no mark beside it (model.md's A-row broken: one left
      from before the typed value, or made outside coalesce): on root
@@ -1329,7 +1401,7 @@ module World (U : Under_test) = struct
         match Array.find_index (Handle.equal (State.get w.state r).owner) w.principals with Some p -> refuse_reset w p r | None -> ())
       w.resetting;
     for _ = 1 to rounds do
-      Array.iteri (fun p _ -> act w (Pass p)) w.principals
+      Array.iteri (fun p _ -> act w (Pass p); told_strays_present w) w.principals
     done
 
   (* P5 (model 1.5): collection goes on. After a fair suffix no volume is
@@ -1362,7 +1434,8 @@ module World (U : Under_test) = struct
               let count k = w.r3 <- (k, 1 + Option.value (List.assoc_opt k w.r3) ~default:0) :: List.remove_assoc k w.r3 in
               (* A stray keeps the volume, not the sandbox (S2): not among
                  what may keep it running. *)
-              let strays = (slot_obs ~markless:N.no_markless w r ~status:Not_asked).strays in
+              let so = slot_obs ~markless:N.no_markless w r ~status:Not_asked in
+              let strays = so.strays in
               let occupants = match (State.get w.state r).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.elements tasks | _ -> [] in
               let ids = List.sort_uniq Id.compare ((r :: List.map fst (Id.Map.bindings (members w r))) @ occupants) in
               let ids = List.filter (fun id -> State.find w.state id <> None && not (Id.Set.mem id strays)) ids in
@@ -1375,6 +1448,9 @@ module World (U : Under_test) = struct
                  (the root another's now): another principal's sandbox,
                  which no host here deletes, the world's hand-off gap. *)
               if not (List.exists (Id.equal r) (host_roots w me)) then count "kept: not its maker's slot now (the hand-off gap)"
+              (* An unpinned task's stray keeps its slot dirty, read each
+                 pass (kx0m7ttm, S2): its sandbox kept running. *)
+              else if not (Id.Set.is_empty so.strays_unpinned) then count "kept: an unpinned task's stray"
               else if List.exists (fun id -> Handle.equal (State.get w.state id).owner me && not (settled id)) ids then count "kept: its own member not settled"
               else begin
                 count "judged";

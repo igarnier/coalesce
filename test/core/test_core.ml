@@ -1192,6 +1192,16 @@ let test_hosted () =
     (match Hosted.update ~round:1 ~export_work:true strays (Add_told (stray 99)) with Error (`Refused _) -> true | _ -> false);
   Alcotest.(check bool) "  one already there: taken again" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true strays (Add_told (stray 3))));
   Alcotest.(check bool) "  the more one taken" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true strays (Add_told Strays_more)));
+  (* A volume collected or reset takes its strays with it (coalesce-e8 on
+     0c18105): Collected drops them, and keeps the other marks. *)
+  let resetting =
+    let t = upd ~round:1 Hosted.empty (Turn { expected = None }) in
+    let t = List.fold_left (fun t k -> upd ~round:1 t (Add_told k)) t [ stray 1; Strays_more; Lost None ] in
+    upd ~round:1 t (Resetting { turn = (Option.get t.slot).turn })
+  in
+  let after = upd ~round:1 resetting (Collected { turn = (Option.get resetting.slot).turn }) in
+  Alcotest.(check (list string)) "collected: its strays dropped, the rest kept" [ "lost" ]
+    (List.map Hosted.Told.key_to_string (Hosted.Told.elements after.told));
   (* A pull request's moved and conflict: once per round pushed at a head
      (B4b; coalesce-e8's point 1 on c5efb575). A resubmission recording
      another round at the same head takes them back; merged and closed

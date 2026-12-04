@@ -23,6 +23,7 @@ type slot_observed = {
   status : status seen;
   forges : member_forge Lazy.t Id.Map.t;
   strays : Id.Set.t;
+  strays_unpinned : Id.Set.t;
   markless : markless;
 }
 
@@ -114,7 +115,8 @@ let slot_of ~markless ~root ~by_rule ~views ~sandbox ~status ~forge () =
             | `Out -> (m, h)))
       candidates (Id.Map.empty, Id.Set.empty)
   in
-  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> lazy (forge id)) members; strays; markless = { maybe = Id.Set.remove r markless.maybe; seen = Id.Set.remove r markless.seen } }
+  let strays_unpinned = Id.Set.filter (fun id -> match Id.Map.find_opt id views with Some v -> v.task.hosted.pin = None | None -> false) strays in
+  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> lazy (forge id)) members; strays; strays_unpinned; markless = { maybe = Id.Set.remove r markless.maybe; seen = Id.Set.remove r markless.seen } }
 
 (* A slot with no mark beside a volume (model A-row "every volume has a
    mark"): the assumption broken, never made by the hosts (a [Turn] is
@@ -652,9 +654,17 @@ let comparison ~me (s : slot_observed) =
             | _ -> None)
           (Hosted.Told.elements s.root.task.hosted.told)
       in
+      (* An unpinned task's stray keeps the slot dirty, read each pass
+         (and its sandbox running), as the hold did, for that case alone:
+         its other volume collected, it becomes this slot's member by the
+         mark alone, and only a comparison may judge its branch here, never
+         a clean slot's collection (the strays' own runs' seed 2744). A
+         pinned one never becomes a member here: a pin never moves. *)
+      let unpinned_found = List.exists (fun t -> Id.Set.mem t s.strays_unpinned) found in
       match judged with
       | None -> { nothing with occupants }
       | Some (c, clean) ->
+          let clean = clean && not unpinned_found in
           {
             updates = List.rev c.updates @ taken_back;
             exports = List.rev c.exports;
@@ -667,7 +677,7 @@ let collectable s = not (List.exists is_hold (slot_needs s))
 
 module Testing = struct
   let unchecked_slot ?(strays = Id.Set.empty) ?(markless = no_markless) ~root ~members ~sandbox ~status ~forges () =
-    { root; members; sandbox; status; forges = Id.Map.map Lazy.from_val forges; strays; markless }
+    { root; members; sandbox; status; forges = Id.Map.map Lazy.from_val forges; strays; strays_unpinned = Id.Set.empty; markless }
 
   let markless ~maybe ~seen = { maybe = Id.Set.union maybe seen; seen }
 
@@ -680,6 +690,7 @@ module Testing = struct
       status = status |? s.status;
       forges = (match forges with Some f -> Id.Map.map Lazy.from_val f | None -> s.forges);
       strays = strays |? s.strays;
+      strays_unpinned = s.strays_unpinned;
       markless = markless |? s.markless;
     }
 end

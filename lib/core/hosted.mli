@@ -300,7 +300,9 @@ type update =
           [Collecting] are stale. Ended by [Collected] (the destroy done)
           or [Not_collected] (given up: the mark exactly as it was). *)
   | Collected of { turn : int }
-      (** the volume destroyed, known done: the mark kept, its turn moved
+      (** the volume destroyed, known done: its strays' marks ([Stray],
+          [Strays_more]) dropped with it (a collection never runs with a
+          stray, so in practice after a reset), the mark kept, its turn moved
           on to [turn + 1], clean with no occupants, so that the next turn
           goes on from it, no turn number is reused for a root, and every
           write read before (at [turn]) is stale after it. Stale unless
