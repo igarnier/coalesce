@@ -1638,6 +1638,9 @@ let test_questions () =
   let replied = { asked with waiting = Option.map (fun w -> { w with Task.turn = Task.By }) asked.waiting } in
   check "the asker replies: their turn" "agent-1 asked ilias; turn ilias" (after ~t:replied Message "SQLite is.");
   check "a choice closes it" "closed" (after ~author:ilias Message " postgres ");
+  (* Only a message closes with a choice (85c6z24k, A D9): a question by the
+     one asked, its body a choice, asks back: the turn passes, still open. *)
+  check "a question whose body is a choice passes the turn and leaves the question open" "agent-1 asked ilias; turn agent-1" (after ~author:ilias Question "Postgres");
   check "someone else's message: unchanged" "agent-1 asked ilias; turn ilias" (after ~author:bob Message "Hi");
   check "a note: unchanged" "agent-1 asked ilias; turn ilias" (after ~author:ilias Note "thinking");
   check "someone else's question: refused" "open by agent-1" (after ~author:bob Question "@ilias and mine?");

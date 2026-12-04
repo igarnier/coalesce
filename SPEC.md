@@ -497,7 +497,10 @@ the store.
   notes, decisions and handoffs, leave it as it is.
 - **Closing.** A question is closed (`waiting` cleared) when:
   - one of those it waits on replies with a `message` that is one of its
-    choices (case and surrounding blanks aside);
+    choices (case and surrounding blanks aside); a `question` by them
+    whose body is one of the choices does not close it: it passes the
+    turn as any question by them does (*Turns*), since asking back is not
+    answering (85c6z24k);
   - its asker, one of those it waits on, or the task's owner posts an
     entry with `resolve` (any kind; stored as `resolves = true`; anyone
     else gets `400`, and so does `resolve` with no open question). For one
