@@ -593,27 +593,39 @@ let test_late_properties () =
   | None -> ()
   | Some (seed, c) -> Alcotest.failf "late answers, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
 
+(* Strays' own counts, once, over the suite's 3000 seeds or a deep run's
+   own: printed with the others before the tests run (print_counts), so
+   that a deep run's output shows them (coalesce-e8 on 280b3ab), and read
+   by their test's floor. *)
+let stray_counts =
+  lazy
+    (let n = Option.value deep ~default:3000 in
+     let said = ref 0 and back = ref 0 and copies = ref 0 and resets = ref 0 in
+     for i = 1 to n do
+       match stray_case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
+       | Some t ->
+           let o = Real_run.run (Tree.value t) in
+           said := !said + o.strays_said;
+           back := !back + o.strays_taken_back;
+           copies := !copies + o.copies_collected;
+           if o.strays_said > 0 && o.resets > 0 then incr resets
+       | None -> ()
+     done;
+     (n, !said, !back, !copies, !resets))
+
+let print_stray_counts () =
+  let n, said, back, copies, resets = Lazy.force stray_counts in
+  Printf.eprintf "  strays' own runs (kx0m7ttm) over %d: said %d, taken back %d, volumes collected holding a copy %d, runs with a stray said and a reset %d\n%!"
+    n said back copies resets
+
 (* Over strays' own runs: S1, P1 and P1's converse, and the take-back
    reached (a floor, not a target). *)
 let test_stray_properties () =
   (match search stray_case (fun c -> (Real_run.run c).broke <> None) with
   | None -> ()
   | Some (seed, c) -> Alcotest.failf "strays, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c));
-  let n = Option.value deep ~default:3000 in
-  let said = ref 0 and back = ref 0 and copies = ref 0 and resets = ref 0 in
-  for i = 1 to n do
-    match stray_case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
-    | Some t ->
-        let o = Real_run.run (Tree.value t) in
-        said := !said + o.strays_said;
-        back := !back + o.strays_taken_back;
-        copies := !copies + o.copies_collected;
-        if o.strays_said > 0 && o.resets > 0 then incr resets
-    | None -> ()
-  done;
-  Printf.eprintf "strays' own runs (kx0m7ttm) over %d: said %d, taken back %d, volumes collected holding a copy %d, runs with a stray said and a reset %d\n%!"
-    n !said !back !copies !resets;
-  if !back = 0 then count_fails "strays' own runs: none taken back over %d" n
+  let n, _, back, _, _ = Lazy.force stray_counts in
+  if back = 0 then count_fails "strays' own runs: none taken back over %d" n
 
 let test_lost_properties () =
   match search lost_case (fun c -> (Real_run.run c).broke <> None) with
@@ -688,6 +700,7 @@ let resweep_case =
 
 let () =
   print_counts ();
+  print_stray_counts ();
   Alcotest.run "coalesce.runs"
     [
       ( "properties",
