@@ -356,7 +356,7 @@ let test_wakeup () =
         wait_until "z done" (fun () -> status admin z = "done");
         W.Stop.request stop)
   in
-  Alcotest.(check bool) "stopped" true s.stopped;
+  Alcotest.(check bool) "stopped" true (s.ended = W.Stopped);
   Alcotest.(check int) "ran" 2 s.ran;
   let left = List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox bob_c)) in
   Alcotest.(check (list string)) "consumed notifications acknowledged" [] left
@@ -378,9 +378,46 @@ let test_stop () =
         W.Stop.request stop)
   in
   Alcotest.(check bool) "stopped quickly" true (Unix.gettimeofday () -. t0 < 10.);
-  Alcotest.(check bool) "stopped" true s.stopped;
+  Alcotest.(check bool) "stopped" true (s.ended = W.Stopped);
   Alcotest.(check int) "failed" 1 s.failed;
   Alcotest.(check int) "interruption recorded" 1 (List.length (entries_with admin x ~sub:"interrupted"))
+
+(* One runner per principal (acan3ace): with its agent host online (the
+   principal's lease held), the dispatcher refuses at its start, running
+   and claiming nothing. *)
+let test_watch_host_online_at_start () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let x = create admin "Ready" ~owner:bob in
+  ignore (ok (C.lease bob_c bob ~holder:"a-host" ~host:"elsewhere" ~ttl:60));
+  let ran = ref false in
+  let runner _ ~env:_ ~stop:_ = ran := true; `Exited 0 in
+  let s = ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~once:true "demo") runner) in
+  Alcotest.(check bool) "refused: its host online" true (s.ended = W.Host_online);
+  Alcotest.(check bool) "nothing run" false !ran;
+  Alcotest.(check string) "nothing claimed" "todo" (status admin x);
+  ignore (ok (C.release_lease bob_c bob ~holder:"a-host"));
+  let s = ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~once:true "demo") runner) in
+  Alcotest.(check bool) "its host gone: it runs" true (s.ended = W.Finished && !ran)
+
+(* Its agent host coming online while a command runs: at its next pass the
+   dispatcher stops as a signal does, its command interrupted and the
+   reason noted on the task. *)
+let test_watch_host_comes_online () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let x = create admin "Long" ~owner:bob in
+  let runner = W.shell ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) "exec sleep 30" in
+  let s, () =
+    Eio.Fiber.pair
+      (fun () -> ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~interval:1. "demo") runner))
+      (fun () ->
+        let rec wait n = if status admin x <> "in_progress" && n > 0 then (Eio.Time.sleep (clock ()) 0.05; wait (n - 1)) in
+        wait 200;
+        ignore (ok (C.lease bob_c bob ~holder:"a-host" ~host:"elsewhere" ~ttl:60)))
+  in
+  Alcotest.(check bool) "stopped: its host online" true (s.ended = W.Host_online);
+  Alcotest.(check int) "its command interrupted" 1 s.failed;
+  Alcotest.(check int) "the reason noted" 1 (List.length (entries_with admin x ~sub:"its principal's agent host came online"));
+  Alcotest.(check string) "the task stays in progress" "in_progress" (status admin x)
 
 (* An unreachable server: bounded retries in --once mode, then an error. *)
 let test_unreachable () =
@@ -11975,6 +12012,8 @@ let () =
           Alcotest.test_case "failing command" `Quick test_failure;
           Alcotest.test_case "inbox wake-up" `Quick test_wakeup;
           Alcotest.test_case "stop" `Quick test_stop;
+          Alcotest.test_case "refused: its host online" `Quick test_watch_host_online_at_start;
+          Alcotest.test_case "stopped: its host came online" `Quick test_watch_host_comes_online;
           Alcotest.test_case "unreachable server" `Quick test_unreachable;
         ] );
       ( "host",

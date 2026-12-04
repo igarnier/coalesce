@@ -66,11 +66,19 @@ let shell ~process_mgr ~clock ?(grace = 10.) command : runner =
       Eio.Process.signal p Sys.sigkill;
       Eio.Process.await p)
 
-type summary = {
-  ran : int;  (** commands started *)
-  failed : int;  (** of which did not exit with status 0 *)
-  stopped : bool;  (** a stop was requested *)
-}
+type ending = Finished | Stopped | Host_online
+type summary = { ran : int; failed : int; ended : ending }
+
+(* Whether [me]'s agent host is online: it holds [me]'s lease (SPEC §9.2),
+   as the server's presence says. *)
+let host_online (l : Presence.t list) me = List.exists (fun (p : Presence.t) -> Handle.equal p.handle me && p.online) l
+
+(* Why it refuses, or stops (acan3ace). *)
+let host_online_text me =
+  Printf.sprintf
+    "%s's agent host is online: a dispatcher and an agent host of one principal would both work its tasks (SPEC §10.3); \
+     stop one of them (a host that stopped shows online until its lease lapses, at most 60 s)"
+    (Handle.to_string me)
 
 let describe_status = function
   | `Exited n -> Printf.sprintf "exited with status %d" n
@@ -124,9 +132,18 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
     go 1 retry_delay
   in
   match retrying "whoami" (fun () -> C.whoami client) with
-  | Error e -> if Stop.requested stop then Ok { ran = 0; failed = 0; stopped = true } else Error e
-  | Ok principal ->
+  | Error e -> if Stop.requested stop then Ok { ran = 0; failed = 0; ended = Stopped } else Error e
+  | Ok principal -> (
       let me = principal.handle in
+      (* One runner per principal (acan3ace): none while its agent host is
+         online, at the start and at each pass (below). *)
+      match retrying "presence" (fun () -> C.presence client) with
+      | Error e -> if Stop.requested stop then Ok { ran = 0; failed = 0; ended = Stopped } else Error e
+      | Ok l when host_online l me ->
+          logf "refusing: %s" (host_online_text me);
+          Ok { ran = 0; failed = 0; ended = Host_online }
+      | Ok _ ->
+      let host_came = ref false in
       let running = Hashtbl.create 8 in
       let tried = ref Id.Set.empty and skip = ref Id.Set.empty in
       let ran = ref 0 and failed = ref 0 in
@@ -183,7 +200,9 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
                  "`coalesce watch`: the command %s%s. The task stays in progress: the dispatcher does not \
                   run it again, except when restarted with `--resume`."
                  (describe_status s)
-                 (if interrupted then ", interrupted because the dispatcher was stopped" else ""))
+                 (if not interrupted then ""
+                  else if !host_came then ", interrupted because its principal's agent host came online"
+                  else ", interrupted because the dispatcher was stopped"))
         | Error m ->
             incr failed;
             logf "%s: could not run the command: %s" ids m;
@@ -269,6 +288,17 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
         if Stop.requested stop then Ok ()
         else begin
           kicked := false;
+          (* Its agent host come online: stop as a signal does. Presence
+             unread: retried like any read (each retry logged, nothing
+             claimed meanwhile; a rejected token, fatal). *)
+          match retrying "presence" (fun () -> C.presence client) with
+          | Error e -> Error e
+          | Ok l when host_online l me ->
+              logf "stopping: %s" (host_online_text me);
+              host_came := true;
+              Stop.request stop;
+              Ok ()
+          | Ok _ ->
           match
             retrying "listing ready tasks" (fun () ->
                 C.tasks client p { C.no_filter with readiness = Some State.Readiness.Ready; leaf = Some true; owner })
@@ -338,4 +368,8 @@ let run ~clock ~(client : C.t) ?(log = default_log) ?(stop = Stop.create ()) ?(r
         if Hashtbl.length running > 0 then logf "waiting for %d running command(s)" (Hashtbl.length running);
         fatal
       in
-      match fatal with Some e -> Error e | None -> Ok { ran = !ran; failed = !failed; stopped = Stop.requested stop }
+      match fatal with
+      | Some e -> Error e
+      | None ->
+          let ended = if !host_came then Host_online else if Stop.requested stop then Stopped else Finished in
+          Ok { ran = !ran; failed = !failed; ended })

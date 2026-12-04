@@ -1528,6 +1528,19 @@ beyond §9.2.
   token or an unknown project stops the dispatcher as a signal does (its
   running commands get SIGTERM, noted on their tasks), with exit code 6
   or 3.
+- **One runner per principal** (acan3ace): the dispatcher claims and runs
+  nothing while its principal's agent host is online (it holds the
+  principal's lease, §9.2; as `GET /presence` says), since both would work
+  the same tasks. At its start it then refuses, saying why, and exits with
+  code 4 (conflict); at each pass, before listing the ready tasks (each
+  wake-up, at least every `--interval`), a host found online stops it as a
+  signal does (below: its running commands get SIGTERM, the reason noted on
+  their tasks, which stay `in_progress`), with exit code 4. Presence is read
+  as any request is (retried, nothing claimed meanwhile; a rejected token
+  is fatal). A host that stopped shows online until its lease lapses (at
+  most 60 s), and the dispatcher refuses until then. A host that comes
+  online while a command runs overlaps it for at most one pass: the host
+  does not look for a dispatcher, which holds no lease.
 - **Stopping:** on SIGINT or SIGTERM it starts no new command, sends SIGTERM to
   the running ones (SIGKILL 10 s later), records the interruption on their
   tasks (which stay `in_progress`), and exits with code 130. A second signal

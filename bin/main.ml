@@ -1292,9 +1292,10 @@ let watch =
      in
      match result with
      | Error e -> ignore (ok (Error e))
-     | Ok { stopped = true; _ } -> raise (Exit_with 130)
+     | Ok { ended = Host_online; _ } -> raise (Exit_with 4)
+     | Ok { ended = Stopped; _ } -> raise (Exit_with 130)
      | Ok { failed; _ } when failed > 0 && once -> raise (Exit_with 1)
-     | Ok _ -> ()
+     | Ok { ended = Finished; _ } -> ()
 
 let mcp =
   cmd "mcp"

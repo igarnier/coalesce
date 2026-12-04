@@ -59,10 +59,19 @@ val shell :
   string ->
   runner
 
+(** Why it ended: one reason (acan3ace). *)
+type ending =
+  | Finished  (** with [once], nothing left ready or running *)
+  | Stopped  (** a stop was requested *)
+  | Host_online
+      (** its principal's agent host is online (it holds the principal's
+          lease): refused at the start, or stopped as by a signal when it
+          came online (SPEC §10.3, one runner per principal) *)
+
 type summary = {
   ran : int;  (** commands started *)
   failed : int;  (** of which did not exit with status 0 *)
-  stopped : bool;  (** a stop was requested *)
+  ended : ending;
 }
 
 (** Work the tree (SPEC §10.3) until [config.once] finds nothing left, a
