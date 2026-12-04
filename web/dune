@@ -6,7 +6,7 @@
 
 (library
  (name coalesce_web)
- (modules dom api route effects common markdown tree task_page project_log new_task settings members principals profiles me ready inbox waiting agents app surface)
+ (modules dom api route effects common markdown mentions tree task_page project_log new_task settings members principals profiles me ready inbox waiting agents app surface)
  (libraries coalesce.core coalesce.api vdom.base))
 
 (executable

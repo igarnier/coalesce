@@ -42,6 +42,11 @@ let handler =
         | Effects.Copy text ->
             Transport.copy text;
             true
+        | Effects.Set_caret { selector; caret } ->
+            (* After the render that sets the value (a timeout of 0 runs
+               after it), or the value's update would move the caret. *)
+            Transport.after 0 (fun () -> Transport.set_caret selector caret);
+            true
         | Effects.After (ms, msg) ->
             Transport.after ms (fun () -> Vdom_blit.Cmd.send_msg ctx msg);
             true

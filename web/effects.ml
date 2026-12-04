@@ -17,6 +17,12 @@ type 'msg Dom.Cmd.t +=
   | Live_close  (** close the stream; its [on_closed] is not called *)
   | After of int * 'msg  (** send the message after this many milliseconds *)
   | Copy of string  (** put this text on the clipboard *)
+  | Set_caret of { selector : string; caret : int }
+        (** After the page is drawn: focus the first element matching
+            [selector] (a textarea) and put its caret at [caret], in UTF-16
+            code units, as the browser counts them (e6mqzxka: after a
+            mention is picked; the DOM's diff alone does not move a
+            caret). *)
   | Set_page_token of string option
         (** The web session's page token, sent with every request (SPEC
             §9.2, Web sessions; jttk1nm8): kept in this origin's storage;

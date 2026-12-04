@@ -68,6 +68,18 @@ let origin () =
 
 (* The clipboard (navigator.clipboard, secure contexts only: https or
    localhost); nothing happens without it. *)
+(* Focus the first element matching [selector] and put its caret at [n]
+   (UTF-16 code units); nothing if there is none. *)
+let set_caret selector n =
+  try
+    let doc = Ojs.get_prop_ascii (window ()) "document" in
+    let el = Ojs.call doc "querySelector" [| str selector |] in
+    if not (Ojs.is_null el) then begin
+      ignore (Ojs.call el "focus" [||]);
+      ignore (Ojs.call el "setSelectionRange" [| Ojs.int_to_js n; Ojs.int_to_js n |])
+    end
+  with _ -> ()
+
 let copy text =
   try
     let clip = Ojs.get_prop_ascii (Ojs.get_prop_ascii (window ()) "navigator") "clipboard" in

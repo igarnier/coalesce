@@ -164,6 +164,7 @@ let lift (m : model) slot f cmds =
       | Api.Http (req, k) -> http req (fun r -> stamp (k r))
       | Api.Download (req, name, k) -> Api.Download (req, name, fun r -> Response (r, fun r -> stamp (k r)))
       | Effects.Copy s -> Effects.Copy s
+      | Effects.Set_caret c -> Effects.Set_caret c
       | _ -> invalid_arg "App.lift: unknown command")
     cmds
 

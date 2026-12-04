@@ -322,6 +322,7 @@ let rec perform h cmd =
           h.log <- "live close" :: h.log;
           h.live <- None
       | Effects.Copy text -> h.log <- ("copy " ^ text) :: h.log
+      | Effects.Set_caret { selector; caret } -> h.log <- Printf.sprintf "caret %s %d" selector caret :: h.log
       | Effects.Set_page_token c ->
           h.session <- c <> None;
           h.log <- (match c with Some c -> "page token " ^ c | None -> "page token cleared") :: h.log
@@ -799,7 +800,7 @@ let test_form_conflicts () =
   Alcotest.(check bool) "said" true (said ());
   Alcotest.(check bool) "the edit kept" true (match (page h).form with Some f -> f.title = "Mine" | None -> false);
   (* Another action of the page (a post) does not clear it. *)
-  task_msg h (Task_page.Composer_input "A note.");
+  task_msg h (Task_page.Composer_input ("A note.", 7));
   task_msg h Task_page.Post;
   (* Right away (its refetch, settled below, would find it again). *)
   Alcotest.(check bool) "still said after a post" true (said ());
@@ -1148,7 +1149,7 @@ let test_post_and_close () =
   Alcotest.(check int) "replied: ilias's turn" 1 (count (html h) "Question by ilias, open since 2026-11-11 10:00 UTC; your turn.");
   Alcotest.(check int) "post and close offered" 1 (count (html h) "Post and close");
   h.log <- [];
-  task_msg h (Task_page.Composer_input "Thanks, settled.");
+  task_msg h (Task_page.Composer_input ("Thanks, settled.", 16));
   task_msg h Task_page.Post_and_close;
   settle h;
   Alcotest.check strings "posted, closing"
@@ -1158,16 +1159,116 @@ let test_post_and_close () =
     ]
     (log h)
 
+(* Mentions (e6mqzxka): the token at the caret, by core's own parser; the
+   members a mention notifies; a pick that core reads as a mention; offsets
+   in UTF-16 at the boundary. *)
+let test_mentions () =
+  let module M = Coalesce_web.Mentions in
+  let tok text = Option.map (fun (t : M.token) -> (t.start, t.prefix)) (M.token ~text ~caret:(String.length text)) in
+  let check what want text = Alcotest.(check (option (pair int string))) what want (tok text) in
+  check "at the end" (Some (4, "al")) "Ask @al";
+  check "just the @" (Some (4, "")) "Ask @";
+  check "after punctuation" (Some (1, "cl")) "(@cl";
+  check "upper case typed: lower case prefix" (Some (0, "cl")) "@Cl";
+  check "after a word's character: not a mention" None "a@b";
+  check "a space before the caret: none" None "@al ";
+  Alcotest.(check (option (pair int string))) "in a closed code span: none" None
+    (Option.map (fun (t : M.token) -> (t.start, t.prefix)) (M.token ~text:"see `@al x`" ~caret:8));
+  (* An unclosed backtick is no span for core: a mention there, so one here. *)
+  check "after an unclosed backtick, as core reads it" (Some (5, "al")) "see `@al";
+  check "in a fenced block: none" None "```\n@al";
+  check "after the span closed: one" (Some (6, "al")) "`x` a @al";
+  Alcotest.(check (option (pair int string))) "the caret inside a word" (Some (0, "cl"))
+    (Option.map (fun (t : M.token) -> (t.start, t.prefix)) (M.token ~text:"@claude" ~caret:3));
+  let h = Handle.of_string_exn in
+  let members = [ h "claude"; h "claude-abscind"; h "coalesce-e8"; h "ilias" ] in
+  Alcotest.(check (list string)) "matches by prefix" [ "claude"; "claude-abscind" ] (List.map Handle.to_string (M.matches members ~prefix:"cl"));
+  Alcotest.(check int) "at most 8" 8 (List.length (M.matches (List.init 12 (fun i -> h (Printf.sprintf "a%d" i))) ~prefix:"a"));
+  Alcotest.(check (list string)) "who a mention notifies: works there, not disabled"
+    [ "agent-2"; "ilias" ]
+    (List.map Handle.to_string
+       (M.notified
+          [ { V1.Member.handle = h "ilias"; role = V1.Role.Admin }; { handle = h "agent-1"; role = V1.Role.Member };
+            { handle = h "agent-2"; role = V1.Role.Member }; { handle = h "guest"; role = V1.Role.Viewer } ]
+          [ { V1.Principal.handle = h "agent-1"; kind = Agent; display_name = ""; sponsor = None; disabled = true; server_admin = false; profile = None; github = None } ]));
+  (* A picked suggestion notifies: core finds the handle in the result. *)
+  List.iter
+    (fun (text, caret) ->
+      match M.token ~text ~caret with
+      | None -> Alcotest.failf "no token in %S" text
+      | Some t ->
+          let out, c = M.insert ~text t (h "claude") in
+          Alcotest.(check bool) ("core reads the pick in " ^ String.escaped text) true (Handle.Set.mem (h "claude") (Entry.mentions out));
+          Alcotest.(check string) ("  the caret after the space, in " ^ String.escaped text) " " (String.sub out (c - 1) 1))
+    [ ("@", 1); ("Ask @cl", 7); ("(@cl) please", 4); ("@cl and more", 3); ("line one\n@c", 11); ("`code` @c", 9); ("x\n```\ny\n```\n@c", 16) ];
+  (* UTF-16 at the boundary. *)
+  Alcotest.(check (pair int int)) "é is one unit, two bytes" (2, 1) (M.utf16_to_byte "\xc3\xa9x" 1, M.byte_to_utf16 "\xc3\xa9x" 2);
+  Alcotest.(check (pair int int)) "an emoji is two units, four bytes" (4, 2) (M.utf16_to_byte "\xf0\x9f\x99\x82x" 2, M.byte_to_utf16 "\xf0\x9f\x99\x82x" 4)
+
+(* The task page's composer: members loaded once at the first token, the
+   suggestions shown, a pick in place of the token and the caret set after
+   it, in UTF-16; the project log's composer the same. *)
+let test_composer_mentions () =
+  let principals = {|[{"handle":"agent-1","kind":"agent","display_name":"","sponsor":"ilias","disabled":true,"server_admin":false}]|} in
+  let srv (r : Api.request) = match (r.meth, r.path) with Api.GET, [ "principals" ] -> json 200 principals | _ -> server r in
+  let tsrv (r : Api.request) = match (r.meth, r.path) with Api.GET, [ "principals" ] -> srv r | _ -> task_server r in
+  let h = start ~hash:"#/p/demo/tasks/aaaa0001" tsrv in
+  settle h;
+  h.log <- [];
+  task_msg h (Task_page.Composer_input ("Ask @", 5));
+  settle h;
+  Alcotest.check strings "the members, then the principals, once" [ "GET /api/v1/projects/demo/members"; "GET /api/v1/principals" ] (log h);
+  let html () = html h in
+  Alcotest.(check (list int)) "every one who works there, no viewer, none disabled" [ 1; 1; 0; 0 ]
+    (List.map (fun s -> count (html ()) (">@" ^ s ^ "<")) [ "claude"; "ilias"; "agent-1"; "guest" ]);
+  h.log <- [];
+  task_msg h (Task_page.Composer_input ("Ask @c", 6));
+  Alcotest.(check int) "narrowed" 0 (count (html ()) ">@ilias<");
+  task_msg h (Task_page.Pick_mention (Handle.of_string_exn "claude"));
+  Alcotest.(check string) "picked in place" "Ask @claude " (page h).composer;
+  Alcotest.check strings "not loaded again; the caret after the space" [ "caret textarea.composer-body 12" ] (log h);
+  Alcotest.(check int) "no suggestion after the space" 0 (count (html ()) "mention-suggestions");
+  (* UTF-16 offsets: an é (1 unit) and an emoji (2) before the token. *)
+  List.iter
+    (fun (text, units, want) ->
+      h.log <- [];
+      task_msg h (Task_page.Composer_input (text, units));
+      task_msg h (Task_page.Pick_mention (Handle.of_string_exn "claude"));
+      Alcotest.(check string) ("picked after " ^ String.escaped text) want (page h).composer;
+      Alcotest.check strings ("  the caret in UTF-16 after " ^ String.escaped text)
+        [ Printf.sprintf "caret textarea.composer-body %d" (units - 3 + 8) ] (log h))
+    [ ("\xc3\xa9 @cl", 5, "\xc3\xa9 @claude "); ("\xf0\x9f\x99\x82 @cl", 6, "\xf0\x9f\x99\x82 @claude ") ];
+  task_msg h Task_page.Post;
+  settle h;
+  Alcotest.(check int) "posted: no suggestion" 0 (count (html ()) "mention-suggestions");
+  (* The project log's composer. *)
+  let h = start ~hash:"#/p/demo/log" srv in
+  settle h;
+  h.log <- [];
+  send h (App.Project_log_msg (Project_log.Composer_input ("Hello @il", 9)));
+  settle h;
+  Alcotest.(check int) "the project log's suggestion" 1 (count (Vdom.to_html (App.view h.model)) ">@ilias<");
+  h.log <- [];
+  send h (App.Project_log_msg (Project_log.Pick_mention (Handle.of_string_exn "ilias")));
+  Alcotest.check strings "  picked, the caret set" [ "caret textarea.composer-input 13" ] (log h)
+
 let test_task_log () =
   let h = open_a () in
   let timeline () = match (page h).ctx with Some c -> c.timeline | None -> [] in
   let before = timeline () in
-  task_msg h (Task_page.Composer_input "Looks good @claude");
+  task_msg h (Task_page.Composer_input ("Looks good @claude", 18));
   task_msg h (Task_page.Composer_kind "note");
   task_msg h Task_page.Post;
   settle h;
   Alcotest.check strings "post"
-    [ {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"note","body":"Looks good @claude"}|}; "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300" ]
+    [
+      (* The members a mention notifies, loaded at the first "@" typed
+         (e6mqzxka). *)
+      "GET /api/v1/projects/demo/members";
+      {|POST /api/v1/projects/demo/tasks/aaaa0001/entries {"kind":"note","body":"Looks good @claude"}|};
+      "GET /api/v1/principals";
+      "GET /api/v1/projects/demo/tasks/aaaa0001/context?limit=300";
+    ]
     (log h);
   Alcotest.(check string) "composer cleared" "" (page h).composer;
   (* The refetched timeline reuses the unchanged items. *)
@@ -2148,6 +2249,8 @@ let () =
           Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;
           Alcotest.test_case "operations" `Quick test_task_operations;
           Alcotest.test_case "log and artifacts" `Quick test_task_log;
+          Alcotest.test_case "mentions: the token, the members, the pick (e6mqzxka)" `Quick test_mentions;
+          Alcotest.test_case "the composers' mention suggestions" `Quick test_composer_mentions;
         ] );
       ( "live",
         [

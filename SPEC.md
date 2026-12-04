@@ -1376,6 +1376,13 @@ browser. The page uses API v1 from the same origin.
     fetches the earlier ones (kept while the page is open); the rest of the
     page (enclosing tasks, lists, artifacts) in full, not `bounded`: a
     person may want every subtask;
+  - mentions completed in a composer (the task page's and the project
+    log's; e6mqzxka): typing `@` offers, by the prefix typed, the members a
+    mention notifies (those who work in the project, not disabled; the
+    server's delivery rule), as buttons under the text, at most 8; a pick
+    puts `@handle ` in place of the token at the caret. A token counts only
+    where core's mention parser reads one (not in code), so a picked
+    suggestion notifies;
   - browsing and uploading artifacts.
 - Ready view and inbox.
 - Live updates over SSE.

@@ -105,11 +105,11 @@ let surface : offer Operations.offer Operations.t =
     task_list = offered "the project's tree" (fun e -> Route.Tree e.project) (fun _ -> []) (fun e -> get [ "projects"; e.project; "tasks" ]);
     post =
       offered "a task's composer" on_task
-        (fun _ -> [ tm (Task_page.Composer_input "Done with the walls."); tm (Task_page.Composer_kind "note"); tm Task_page.Post ])
+        (fun _ -> [ tm (Task_page.Composer_input ("Done with the walls.", 20)); tm (Task_page.Composer_kind "note"); tm Task_page.Post ])
         (fun e -> "POST " ^ api (task_path e [ "entries" ]));
     ask =
       offered "a task's composer, kind question" on_task
-        (fun _ -> [ tm (Task_page.Composer_input "Which colour?"); tm (Task_page.Composer_kind "question"); tm Task_page.Post ])
+        (fun _ -> [ tm (Task_page.Composer_input ("Which colour?", 13)); tm (Task_page.Composer_kind "question"); tm Task_page.Post ])
         (fun e -> "POST " ^ api (task_path e [ "entries" ]));
     resolve = Via "post";
     project_log_read =
@@ -117,7 +117,7 @@ let surface : offer Operations.offer Operations.t =
     project_log_post =
       offered "the project's Log: its composer"
         (fun e -> Route.Project_log e.project)
-        (fun _ -> [ App.Project_log_msg (Project_log.Composer_input "Editing SPEC.md."); App.Project_log_msg Project_log.Post ])
+        (fun _ -> [ App.Project_log_msg (Project_log.Composer_input ("Editing SPEC.md.", 16)); App.Project_log_msg Project_log.Post ])
         (fun e -> "POST " ^ api [ "projects"; e.project; "project"; "entries" ]);
     artifact_put =
       offered "a task's Artifacts: Upload a file" on_task

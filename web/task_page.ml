@@ -54,6 +54,7 @@ type t = {
   assign : assign option;  (** the assign prompt, when open *)
   composer : string;
   composer_kind : string;
+  mentions : Mentions.state;  (** the composer's caret and the members a mention notifies (e6mqzxka) *)
   upload : string option;  (** status line of the last upload or download *)
   project_ids : Id.Set.t;
       (** Every task of the project, fetched once, so that any id in text
@@ -106,7 +107,10 @@ type msg =
   | Artifact_removed of string * (unit, Api.error) result
   | Add_prereq
   | Remove_prereq of Id.t
-  | Composer_input of string
+  | Composer_input of string * int  (** the composer's text, and its caret in UTF-16 units *)
+  | Got_mention_members of (V1.Member.t list, Api.error) result
+  | Got_mention_principals of V1.Member.t list * (V1.Principal.t list, Api.error) result
+  | Pick_mention of Handle.t  (** a suggested handle, in place of the [@token] at the caret *)
   | Composer_kind of string
   | Post
   | Answer of string  (** post this choice as the answer to the open question *)
@@ -145,6 +149,7 @@ let init ~project id =
       assign = None;
       composer = "";
       composer_kind = "message";
+      mentions = Mentions.init;
       upload = None;
       rows = [];
       offline = Handle.Set.empty;
@@ -603,7 +608,23 @@ let update m = function
       write m
         ( "remove the prerequisite",
           Api.request Api.DELETE [ "projects"; m.project; "tasks"; Id.to_string m.id; "deps"; Id.to_string p ] )
-  | Composer_input s -> ({ m with composer = s }, [])
+  | Composer_input (s, caret) ->
+      let mentions, load = Mentions.typed m.mentions ~text:s ~caret_utf16:caret in
+      ({ m with composer = s; mentions }, if load then [ Api.read (Api.members m.project) (fun r -> Got_mention_members r) ] else [])
+  (* The members a mention notifies (Mentions.notified): the list, then the
+     principals for who is disabled; none on a failure (no suggestion). *)
+  | Got_mention_members (Ok l) -> (m, [ Api.read Api.principals (fun r -> Got_mention_principals (l, r)) ])
+  | Got_mention_members (Error _) -> ({ m with mentions = Mentions.loaded m.mentions [] }, [])
+  | Got_mention_principals (l, r) ->
+      ({ m with mentions = Mentions.loaded m.mentions (Mentions.notified l (match r with Ok p -> p | Error _ -> [])) }, [])
+  | Pick_mention h -> (
+      match Mentions.token ~text:m.composer ~caret:(Mentions.caret m.mentions) with
+      | None -> (m, [])
+      | Some t ->
+          let text, caret = Mentions.insert ~text:m.composer t h in
+          let caret16 = Mentions.byte_to_utf16 text caret in
+          let mentions, _ = Mentions.typed m.mentions ~text ~caret_utf16:caret16 in
+          ({ m with composer = text; mentions }, [ Effects.Set_caret { selector = "textarea.composer-body"; caret = caret16 } ]))
   | Show_earlier ->
       (* Fetched now, not revealed: the page held only the latest. *)
       let m = { m with show_all = true } in
@@ -634,7 +655,7 @@ let update m = function
             ( Api.post_entry m.project m.id "message" choice,
               fun r -> Posted (Result.map ignore (Api.decode (fun _ -> ()) r)) );
         ] )
-  | Posted (Ok ()) -> ({ m with busy = false; composer = "" }, [ refetch m ])
+  | Posted (Ok ()) -> ({ m with busy = false; composer = ""; mentions = Mentions.reset m.mentions }, [ refetch m ])
   | Posted (Error e) -> ({ m with busy = false; error = Some ("Cannot post: " ^ Api.describe e) }, [])
   | Download path ->
       let name = match List.rev (String.split_on_char '/' path) with n :: _ -> n | [] -> path in
@@ -1249,9 +1270,15 @@ let view ~me m =
                         Dom.attr "rows" "4";
                         Dom.attr "placeholder" "Write a message (markdown; @handle mentions)";
                         Dom.value m.composer;
-                        Dom.oninput (fun s -> Composer_input s);
+                        (* The text and the caret, wherever it moves
+                           (typing, the arrows, a click): the token for the
+                           mentions is the one at the caret. *)
+                        Dom.on "input" (Mentions.decoder (fun s c -> Composer_input (s, c)));
+                        Dom.on "keyup" (Mentions.decoder (fun s c -> Composer_input (s, c)));
+                        Dom.on "click" (Mentions.decoder (fun s c -> Composer_input (s, c)));
                       ]
                     [];
+                  Mentions.view m.mentions ~text:m.composer ~pick:(fun h -> Pick_mention h);
                   Dom.div
                     ~a:[ Dom.class_ "buttons" ]
                     [
