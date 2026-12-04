@@ -39,8 +39,10 @@ type ctx = {
   on_outcome : unit -> unit;  (** after the typed write: the shadow asked for a pass (7a) *)
   counted : (Id.t, int) Hashtbl.t;
       (** a task's consecutive export answers of the counted kinds (git
-          failing, an answer not known: 6v1cmcg2), reset by any other; in
-          memory: a host restarted in between tries afresh *)
+          failing, an answer not known: 6v1cmcg2), reset by any other but
+          a turn in progress, which neither counts nor resets (no export
+          ran: it says nothing of git); in memory: a host restarted in
+          between tries afresh *)
 }
 
 (* A push not done yet (t56b6ag3), in memory since 80f2dfbq's B6a (the
@@ -590,7 +592,9 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
     end
   in
   match exported with
-  | Error A.Turn_in_progress -> () (* after the turn running in the workstream *)
+  (* After the turn running in the workstream; it neither counts nor
+     resets the count: no export ran. *)
+  | Error A.Turn_in_progress -> ()
   | Error A.Nothing_to_export ->
       Hashtbl.remove ctx.counted v.task.id;
       mark (Nothing_to_export { tip = sandbox_tip });

@@ -785,11 +785,6 @@ let import c ~fs id ~branch ?start bundle =
   let* status, text = request_file c `PUT ~upload:(fs, bundle) ("/v1/sandboxes/" ^ enc id ^ "/import?" ^ query) in
   if status = 200 then Ok () else Error (error_of status text)
 
-(** The work on [ref_] since [base], as a bundle written to [file];
-    [commit_dirty] commits what is not yet (with [message]) when HEAD is on
-    [ref_]: [`Tracked] the tracked files' changes only, [`All] untracked
-    files too. [Error (reason, message)]: reason "turn_in_progress",
-    "not_on_ref", "nothing_to_export", "not_running", … *)
 module Export_answer = struct
   type t =
     | Turn_in_progress
@@ -841,6 +836,11 @@ module Export_answer = struct
         Printf.sprintf "an answer the host does not know: %d%s, %s" status (match reason with Some r -> " (" ^ r ^ ")" | None -> "") message
 end
 
+(** The work on [ref_] since [base], as a bundle written to [file];
+    [commit_dirty] commits what is not yet (with [message]) when HEAD is on
+    [ref_]: [`Tracked] the tracked files' changes only, [`All] untracked
+    files too. [Error a]: the control plane's answer, an
+    {!Export_answer.t}. *)
 let export ?(max_bytes = max_export_bundle) c ~fs id ~ref_ ?base ?(commit_dirty = `No) ?(message = "") file =
   let q k v = k ^ "=" ^ Uri.pct_encode ~component:`Query_value v in
   let query =
