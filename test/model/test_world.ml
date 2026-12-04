@@ -644,8 +644,8 @@ let test_pinned_elsewhere () =
 (* S1 (kx0m7ttm): m pinned to R1 and pushed from there; an agent in R2
    checks out m's pushed branch to read it, no commit of its own: a copy,
    no hold. m is judged at its pin as usual: a later turn's commit there
-   is exported. R2's volume does not wait on m: the copy is in the
-   mirror, and R2's volume is collected with it. *)
+   is exported. R2's volume does not wait on m: the copy is reachable
+   from m's branch as the mirror fetched it, and R2's volume is collected with it. *)
 let test_copy_elsewhere () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
   no_break "m worked in R1, done" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
@@ -662,6 +662,18 @@ let test_copy_elsewhere () =
   let before = W.work w 1 in
   no_break "another commit in R1" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Pass 0; Pass 0 ];
   Alcotest.(check bool) "exported again from its pin" true (is_at (W.work w 1) && W.work w 1 <> before)
+
+(* S1 against the ref, not the head (coalesce-e8 on d0ec638): the same
+   checkout, then m's branch deleted at the forge (the fetch prunes it,
+   the head's objects outliving it): no copy any more, held as before,
+   R2's volume kept. *)
+let test_copy_ref_gone () =
+  let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
+  no_break "m worked in R1, done" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
+  let r2 = root_id w 1 and m = W.task w 1 in
+  no_break "a checkout in R2, then m's branch deleted at the forge" w [ Turn_start 2; Checkout (2, 1); Forge_delete 1; Turn_end 2; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "held, said" true (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
+  Alcotest.(check bool) "R2's volume kept" true (Id.Map.mem r2 w.W.volumes)
 
 (* The review of d2a48e1's deep runs. D1: a reassign in the middle of
    agent-a's pass, then the says of its stale comparison: dropped with it
@@ -777,6 +789,7 @@ let () =
           Alcotest.test_case "the pin, then a stop before the turn" `Quick test_pin_then_stop;
           Alcotest.test_case "pinned elsewhere: held, kept (R4)" `Quick test_pinned_elsewhere;
           Alcotest.test_case "a copy elsewhere: no hold (S1)" `Quick test_copy_elsewhere;
+          Alcotest.test_case "a copy whose ref is gone: held (S1)" `Quick test_copy_ref_gone;
           Alcotest.test_case "D1: says of a stale comparison" `Quick test_d1;
           Alcotest.test_case "D1b: a right taken away mid-pass" `Quick test_d1b;
           Alcotest.test_case "D2: a reassign, the next start" `Quick test_d2 ] );

@@ -10,10 +10,12 @@
     The base is the project's base branch as the mirror has it after its
     fetch.
 
-    [copy] (kx0m7ttm, S1): the tip is contained in the head [copy_head]
-    gives for its task ({!Coalesce_api.Host_needs.copy_head}), in the
-    mirror. A head whose objects the mirror lacks, or a tip it never saw,
-    reads as not contained, so as no copy: the safe side. *)
+    [copy] (kx0m7ttm, S1): the tip is reachable from the mirror's ref
+    [copy_ref] names for its task ({!Coalesce_api.Host_needs.copy_ref}),
+    read after the pass's fetch: its pending ref, or its branch as fetched
+    from the forge (pruned with it; the caller asks for it only after a
+    fetch that answered). That ref absent or unreadable, or a
+    tip the mirror never saw: no copy, the safe side. *)
 
 (** [turn_running]: a turn this host, or an earlier run of it, still
     awaits (the record carries none). Branches that are not
@@ -26,6 +28,6 @@
 val of_git :
   code:Code.t ->
   turn_running:bool ->
-  copy_head:(Coalesce_core.Id.t -> Coalesce_core.Hosted.head option) ->
+  copy_ref:(Coalesce_core.Id.t -> Coalesce_api.Host_needs.copy_ref option) ->
   Control_plane.git_state ->
   (Coalesce_api.Host_needs.status, string) result

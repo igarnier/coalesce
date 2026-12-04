@@ -4874,26 +4874,39 @@ let test_status_read () =
     { upstream = []; untracked = []; untracked_truncated = false; dirty = None; modified = None;
       branches = [ (br a, base); (br b, over); (br n, String.make 40 'e'); ("work", base); ("coalesce/nope", base) ] }
   in
-  let head s = Result.get_ok (Hosted.head_of_string s) in
   let no_copy _ = None in
-  (* S1 (kx0m7ttm): a copy, the tip contained in the head [copy_head]
-     gives, in the mirror; one commit past it, or a head whose objects
-     the mirror lacks: no copy. *)
-  let copy ~tip h =
-    match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false ~copy_head:(fun _ -> h) { g with branches = [ (br b, tip) ] } with
+  (* S1 (kx0m7ttm): a copy, the tip reachable from the mirror's ref the
+     typed work names: the task's branch as fetched (Pushed), or its
+     pending ref (Pending). One commit past it, or that ref gone (the
+     forge's branch deleted, the fetch pruning it, its objects still in
+     the mirror): no copy. *)
+  let copy ~tip r =
+    match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false ~copy_ref:(fun _ -> r) { g with branches = [ (br b, tip) ] } with
     | Error e -> Alcotest.fail e
     | Ok st -> (Id.Map.find b st.tips).copy
   in
-  Alcotest.(check bool) "S1: the tip at the pushed head: a copy" true (copy ~tip:over (Some (head over)));
-  Alcotest.(check bool) "  an ancestor of it: a copy" true (copy ~tip:base (Some (head over)));
-  Alcotest.(check bool) "  one commit past it: no copy" false (copy ~tip:past (Some (head over)));
-  Alcotest.(check bool) "  its objects not in the mirror: no copy" false (copy ~tip:over (Some (head (String.make 40 'd'))));
-  Alcotest.(check bool) "  no head given: no copy" false (copy ~tip:over None);
+  let module N = Coalesce_api.Host_needs in
+  let mirror = Filename.concat tmp "mirror.git" in
+  Alcotest.(check bool) "S1: no branch of b pushed: no copy" false (copy ~tip:over (Some N.Pushed));
+  sh (Printf.sprintf "git -C %s push -q origin %s:refs/heads/%s" (q work) over (br b));
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "  the tip at the pushed branch: a copy" true (copy ~tip:over (Some N.Pushed));
+  Alcotest.(check bool) "  an ancestor of it: a copy" true (copy ~tip:base (Some N.Pushed));
+  Alcotest.(check bool) "  one commit past it: no copy" false (copy ~tip:past (Some N.Pushed));
+  Alcotest.(check bool) "  no ref asked: no copy" false (copy ~tip:over None);
+  Alcotest.(check bool) "  no pending ref: no copy" false (copy ~tip:over (Some N.Pending));
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) (br b));
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "  the branch deleted and pruned, its objects kept" true (Code.has_commit c over);
+  Alcotest.(check bool) "  then: no copy" false (copy ~tip:over (Some N.Pushed));
+  sh (Printf.sprintf "git -C %s update-ref refs/coalesce-pending/%s %s" (q mirror) (br b) over);
+  Alcotest.(check bool) "  the tip at the pending ref: a copy" true (copy ~tip:over (Some N.Pending));
+  Alcotest.(check bool) "  one commit past it: no copy" false (copy ~tip:past (Some N.Pending));
   (* A task's branch whose tip cannot be read: the read not known. *)
-  (match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false ~copy_head:no_copy { g with branches = (br (Id.of_string_exn "d0000000"), "short") :: g.branches } with
+  (match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false ~copy_ref:no_copy { g with branches = (br (Id.of_string_exn "d0000000"), "short") :: g.branches } with
   | Error _ -> ()
   | Ok _ -> Alcotest.fail "a task branch's unreadable tip: read");
-  match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:true ~copy_head:no_copy g with
+  match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:true ~copy_ref:no_copy g with
   | Error e -> Alcotest.fail e
   | Ok st ->
       let ahead id = Option.map (fun (t : Coalesce_api.Host_needs.tip) -> t.ahead) (Id.Map.find_opt id st.tips) in

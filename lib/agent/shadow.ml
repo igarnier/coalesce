@@ -473,11 +473,17 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
                       (* The status reads the sandbox's branches against the
                          mirror's base: a reader of the pass's one fetch
                          (B2b-2c), forced before it, its outcome shared. *)
-                      ignore (Lazy.force w.fetched);
+                      let fetched = Result.is_ok (Lazy.force w.fetched) in
                       (* A copy of a task pinned elsewhere (kx0m7ttm, S1), by
-                         the views this pass read. *)
-                      let copy_head id = Option.bind (Id.Map.find_opt id views) (N.copy_head ~root:r) in
-                      match Status_read.of_git ~code:c ~turn_running ~copy_head g with Ok st -> N.Seen st | Error e -> N.Not_known e)))
+                         the views this pass read. Its branch as fetched only
+                         after a fetch that answered: else the mirror's ref
+                         may be one the forge deleted, pruned at the next. *)
+                      let copy_ref id =
+                        match Option.bind (Id.Map.find_opt id views) (N.copy_ref ~root:r) with
+                        | Some N.Pushed when not fetched -> None
+                        | r -> r
+                      in
+                      match Status_read.of_git ~code:c ~turn_running ~copy_ref g with Ok st -> N.Seen st | Error e -> N.Not_known e)))
         (* A project with no repository: no task branch, nothing to
            export, nothing S1 keeps; a running sandbox reads as seen with
            no branches, its turn as known (80f2dfbq, B1a: unread, the slot

@@ -54,10 +54,12 @@ let tip_of (st : status) id = Option.value (Id.Map.find_opt id st.tips) ~default
    read records. *)
 let occupants_of (st : status) = Id.Map.fold (fun id (t : tip) acc -> if t.ahead > 0 && not t.copy then Id.Set.add id acc else acc) st.tips Id.Set.empty
 
-let copy_head ~root (v : V1.Task_view.t) =
+type copy_ref = Pending | Pushed
+
+let copy_ref ~root (v : V1.Task_view.t) =
   match v.task.hosted.pin with
   | Some p when not (Id.equal p root) -> (
-      match v.task.hosted.work with Waiting { head; _ } | At_forge { head; _ } -> Some head | Unknown | Nothing_to_push _ | Refused _ -> None)
+      match v.task.hosted.work with Waiting _ -> Some Pending | At_forge _ -> Some Pushed | Unknown | Nothing_to_push _ | Refused _ -> None)
   | Some _ | None -> None
 
 let recorded_occupants (root : V1.Task_view.t) =

@@ -37,14 +37,17 @@ module Pr_obs : sig
 end
 
 (** A member's branch in the sandbox: its tip ([None]: no such branch),
-    its commits over the base, and [copy]: the tip is in the task's pushed
-    work, in a volume other than its pin's ({!copy_head}), as the mirror has it (kx0m7ttm,
-    S1). A copy is no occupant ({!occupants_of}): a checkout of another
-    task's pushed branch holds nothing. Its commits are all reachable from
-    a ref the mirror keeps (the pending ref, or the forge's branch it
-    fetches), so collecting a volume whose only branches of a task are
-    copies loses nothing of it. Not known (the head's objects not in the
-    mirror, the tip never seen): not a copy, an occupant, the safe side. *)
+    its commits over the base, and [copy]: the tip is reachable from the
+    ref of the task's typed work that the mirror keeps ({!copy_ref}), in a
+    volume other than its pin's (kx0m7ttm, S1). A copy is no occupant
+    ({!occupants_of}): a checkout of another task's pushed branch holds
+    nothing. Its commits are all reachable from that ref, so collecting a
+    volume whose only branches of a task are copies loses nothing of it.
+    The ref, not the typed head: a head can outlive its ref (the forge's
+    branch deleted after a merge or a close, the fetch pruning it), its
+    objects left unreachable until git prunes them. Not known (the ref
+    absent or unreadable, the tip never seen): not a copy, an occupant,
+    the safe side. *)
 type tip = { head : head option; ahead : int; copy : bool }
 
 (** One status read of a running sandbox: [tips], every [coalesce/<task>]
@@ -114,14 +117,20 @@ val tip_of : status -> Id.t -> tip
     occupants. *)
 val occupants_of : status -> Id.Set.t
 
-(** The head a branch of [v]'s task in [root]'s volume is a copy of, when
-    its tip is contained in it (kx0m7ttm, S1): its typed work's head,
-    [Waiting]'s or [At_forge]'s (any round), for a task pinned to another
-    root only. In its pin's volume, with no work pushed or waiting, or
-    unpinned, [None]: no copy. An unpinned task's volumes are where
-    occupancy places it (P3): a copy there would take it off a mark and
-    move it (the pass pins it by the marks). *)
-val copy_head : root:Id.t -> V1.Task_view.t -> head option
+(** The mirror's ref a copy is read against (kx0m7ttm, S1): [Pending],
+    the pending ref of the task's branch ([Waiting]: the head exported, the
+    push not done); [Pushed], the task's branch as the mirror fetched it
+    from the forge ([At_forge], any round). A ref moved past the typed
+    head still holds it: still a copy. *)
+type copy_ref = Pending | Pushed
+
+(** The ref a branch of [v]'s task in [root]'s volume is read against for
+    a copy, by its typed work, for a task pinned to another root only. In
+    its pin's volume, with no work pushed or waiting, or unpinned, [None]:
+    no copy, nothing read. An unpinned task's volumes are where occupancy
+    places it (P3): a copy there would take it off a mark and move it (the
+    pass pins it by the marks). *)
+val copy_ref : root:Id.t -> V1.Task_view.t -> copy_ref option
 
 (** A slot's observation, its members made here (model 1.3): [by_rule], the
     tasks whose root it is by today's rule; to them, the occupants on the

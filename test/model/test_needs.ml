@@ -600,16 +600,16 @@ let test_occupancy () =
     ((not (Id.Set.mem (id "p") s.held)) && not (Id.Map.mem (id "p") s.members));
   Alcotest.(check bool) "  not recorded as an occupant" true
     (match (N.comparison ~me s).occupants with Some (_, o) -> not (Id.Set.mem (id "p") o) | None -> false);
-  (* The copy's head: its typed work's, pushed or waiting, pinned elsewhere. *)
+  (* The ref a copy is read against: by its typed work, pinned elsewhere. *)
   let since = Timestamp.of_string_exn "2026-11-27T12:00:00Z" in
-  let head_of name expected ~root v = Alcotest.(check (option string)) name expected (Option.map Hosted.head_to_string (N.copy_head ~root:(id root) v)) in
-  let f = Some (String.make 40 'f') in
-  head_of "copy head: at the forge, pinned elsewhere" f ~root:"r2" (task ~pin:"r1" ~work:(At_forge { head = hd 'f'; round = None }) "p");
-  head_of "  waiting" f ~root:"r2" (task ~pin:"r1" ~work:(Waiting { head = hd 'f'; round = Some (r 1); since }) "p");
-  head_of "  unpinned: none (occupancy places it)" None ~root:"r2" (task ~work:(At_forge { head = hd 'f'; round = Some (r 1) }) "p");
-  head_of "  in its pin: none" None ~root:"r1" (task ~pin:"r1" ~work:(At_forge { head = hd 'f'; round = None }) "p");
-  head_of "  nothing pushed: none" None ~root:"r2" (task ~pin:"r1" ~work:(Nothing_to_push { tip = Some (hd 'f') }) "p");
-  head_of "  refused: none" None ~root:"r2" (task ~pin:"r1" ~work:(Refused { head = Some (hd 'f'); refusal = Ours (line "x") }) "p");
+  let show = function Some N.Pending -> "pending" | Some N.Pushed -> "pushed" | None -> "none" in
+  let ref_of name expected ~root v = Alcotest.(check string) name expected (show (N.copy_ref ~root:(id root) v)) in
+  ref_of "copy ref: at the forge, pinned elsewhere" "pushed" ~root:"r2" (task ~pin:"r1" ~work:(At_forge { head = hd 'f'; round = None }) "p");
+  ref_of "  waiting: the pending ref" "pending" ~root:"r2" (task ~pin:"r1" ~work:(Waiting { head = hd 'f'; round = Some (r 1); since }) "p");
+  ref_of "  unpinned: none (occupancy places it)" "none" ~root:"r2" (task ~work:(At_forge { head = hd 'f'; round = Some (r 1) }) "p");
+  ref_of "  in its pin: none" "none" ~root:"r1" (task ~pin:"r1" ~work:(At_forge { head = hd 'f'; round = None }) "p");
+  ref_of "  nothing pushed: none" "none" ~root:"r2" (task ~pin:"r1" ~work:(Nothing_to_push { tip = Some (hd 'f') }) "p");
+  ref_of "  refused: none" "none" ~root:"r2" (task ~pin:"r1" ~work:(Refused { head = Some (hd 'f'); refusal = Ours (line "x") }) "p");
   (* (b): one mark, a pin; two, none; pinned or another's, none. *)
   let pins vs = List.map (fun (i, u) -> (Id.to_string i, Hosted.update_name u)) (N.pins ~me (views vs)) in
   Alcotest.(check (list (pair string string))) "pins: one mark" [ (Id.to_string (id "c"), "set_pin") ] (pins all);

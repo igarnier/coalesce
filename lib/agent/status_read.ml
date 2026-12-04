@@ -3,7 +3,7 @@
 open Coalesce_core
 module N = Coalesce_api.Host_needs
 
-let of_git ~code ~turn_running ~copy_head (g : Control_plane.git_state) =
+let of_git ~code ~turn_running ~copy_ref (g : Control_plane.git_state) =
   match Code.tip code with
   | Error e -> Error ("the base's tip in the mirror: " ^ e)
   | Ok base ->
@@ -24,10 +24,17 @@ let of_git ~code ~turn_running ~copy_head (g : Control_plane.git_state) =
                     | Error e -> Error (Printf.sprintf "branch %s: its tip %S: %s" name tip e)
                     | Ok head ->
                         let ahead = if Code.contains code ~ancestor:tip ~descendant:base then 0 else 1 in
+                        (* Against the ref, not the typed head: the head's
+                           objects may outlive it (S1). *)
                         let copy =
-                          match copy_head id with
-                          | Some h -> Code.contains code ~ancestor:tip ~descendant:(Hosted.head_to_string h)
-                          | None -> false
+                          let branch = Code.Task_branch.of_task id in
+                          let held_by =
+                            match copy_ref id with
+                            | Some N.Pending -> ( match Code.pending_head code branch with Ok h -> h | Error _ -> None)
+                            | Some N.Pushed -> Result.to_option (Code.tip ~branch code)
+                            | None -> None
+                          in
+                          match held_by with Some h -> Code.contains code ~ancestor:tip ~descendant:h | None -> false
                         in
                         Ok (Id.Map.add id { N.head = Some head; ahead; copy } m)))
             | _ -> Ok m)

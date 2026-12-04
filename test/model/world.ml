@@ -434,22 +434,23 @@ module World (U : Under_test) = struct
   (* ---------- The observation ---------- *)
 
   (* S1's copy (kx0m7ttm), as the host's mirror reads it: the tip in the
-     history of the head [N.copy_head] gives, that head the mirror's
-     pending ref's or the forge's branch's (which the mirror fetches);
-     else no copy. *)
-  let copy_in w r task b =
-    match (b, N.copy_head ~root:r (view w task)) with
-    | c :: _, Some h ->
-        let at m = match Id.Map.find_opt task m with Some (c' :: _ as l) when head_of c' = h -> List.mem c l | _ -> false in
-        at w.mirror || at w.forge
+     history of the ref [N.copy_ref] names, the pending ref (the world's
+     mirror map) or the forge's branch (which the mirror fetches, pruned
+     with it), at whatever head; that ref gone, no copy. *)
+  let copy_in ?(fetched = true) w r task b =
+    let at m = match Id.Map.find_opt task m with Some l -> l | None -> [] in
+    match (b, N.copy_ref ~root:r (view w task)) with
+    | c :: _, Some Pending -> List.mem c (at w.mirror)
+    (* The branch only after a fetch that answered, as the host. *)
+    | c :: _, Some Pushed -> fetched && List.mem c (at w.forge)
     | _ -> false
 
-  let tip_of w r v task : N.tip =
+  let tip_of ?fetched w r v task : N.tip =
     let b = Option.value (Id.Map.find_opt task v.branches) ~default:[] in
     {
       head = (match b with c :: _ -> Some (head_of c) | [] -> None);
       ahead = List.length (List.filter (fun c -> not (List.mem c w.base)) b);
-      copy = copy_in w r task b;
+      copy = copy_in ?fetched w r task b;
     }
 
   let forge_head w task = match Id.Map.find_opt task w.forge with Some (c :: _) -> Some (head_of c) | _ -> None
@@ -543,13 +544,13 @@ module World (U : Under_test) = struct
     let p = Array.find_index (Handle.equal me) w.principals in
     N.markless (List.map (fun r -> slot_obs ~listed ~fetched ?me:p ~markless:N.no_markless w r ~status:Not_asked) (host_roots ~listed w me))
 
-  let status ?me w r : N.status N.seen =
+  let status ?fetched ?me w r : N.status N.seen =
     let others = match (me, Id.Map.find_opt r w.made_by) with Some p, Some q -> p <> q | _ -> false in
     match (Id.Map.find_opt r w.sandbox, Id.Map.find_opt r w.volumes) with
     (* Only a sandbox of its own is read (Q1 of commit 4). *)
     | Some Live, Some _ when others -> Not_known "another principal's sandbox"
     (* Every branch in the volume, a member's or not. *)
-    | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w r v id) v.branches; turn_running = Id.Set.mem r w.turn }
+    | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of ?fetched w r v id) v.branches; turn_running = Id.Set.mem r w.turn }
     | _ -> Not_known "no running sandbox"
 
   let obs ?(listed = true) ?(fetched = true) ~slot w id : N.observed =
@@ -752,7 +753,7 @@ module World (U : Under_test) = struct
                observation (right), or after the status (variant 4). *)
             (* The pass's observation, with a fresh status (R4); the root
                re-read only by variant 4's order. *)
-            let st = if call w p Status (fun () -> ()) then status ~me:p w r else Not_known "status failed" in
+            let st = if call w p Status (fun () -> ()) then status ~fetched ~me:p w r else Not_known "status failed" in
             (* A step between the status and what follows: a real host
                has that gap, where variant 4 reads the mark. *)
             step ();
