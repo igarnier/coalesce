@@ -76,10 +76,17 @@ module Transcript = struct
     end
 end
 
+(** How a permission's wait ends: a reply, or the end of the wait without
+    one. [final]: the request cannot come back (the session ended for
+    good: stopped, failed, its agent exited, SPEC §10.4 Permissions), so
+    the host closes the question; otherwise (the link lost, the relay may
+    resend it to the next host) the question stays open. *)
+type answer = Replied of reply | Ended of { final : bool }
+
 (** A permission question's answer, awaited: the resolver, and whom the
     question was put to, once posted (the promise is made before, so that
     no early answer is missed). *)
-type pending = { answer : reply option Eio.Promise.u; mutable asked : Handle.Set.t option }
+type pending = { answer : answer Eio.Promise.u; mutable asked : Handle.Set.t option }
 
 type session = {
   task : Id.t;
@@ -147,7 +154,7 @@ let permission_asked s asked = Option.iter (fun p -> p.asked <- Some asked) s.pe
 let resolve_permission s answer =
   match (s.pending, answer) with
   (* A reply by someone the question was not put to: not its answer. *)
-  | Some { asked = Some a; _ }, Some (r : reply) when not (Handle.Set.mem r.author a) -> false
+  | Some { asked = Some a; _ }, Replied r when not (Handle.Set.mem r.author a) -> false
   | Some p, _ ->
       s.pending <- None;
       Eio.Promise.resolve p.answer answer;

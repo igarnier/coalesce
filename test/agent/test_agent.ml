@@ -9735,6 +9735,155 @@ let test_host_restart_in_permission ?own () =
   Alcotest.(check int) "still not suspended" before (suspensions ());
   Eio.Promise.resolve stopper2 ()
 
+(* ---------- A permission question's end (5cwtj0p0) ---------- *)
+
+(* The host's permission question on [task], as the server returns it. *)
+let permission_question admin task =
+  List.find_opt
+    (fun (l : Entry.logged) -> l.entry.kind = Question && l.entry.choices <> [])
+    (ok (C.log admin "demo" (Entry.Task task)))
+
+let open_question admin task = match C.task admin "demo" task with Ok v -> v.task.waiting <> None | Error _ -> true
+
+(* Whether [task]'s open question is the entry [key]. *)
+let still_waiting_on admin task key =
+  match C.task admin "demo" task with
+  | Ok { task = { waiting = Some w; _ }; _ } -> Entry.Key.equal w.entry key
+  | Ok _ -> false
+  | Error _ -> true
+
+(* The host's notes closing a permission question, saying [why]. *)
+let cancel_notes admin task why =
+  List.filter
+    (fun (e : Entry.t) -> e.kind = Note && e.via_host && contains e.body "Permission cancelled" && contains e.body why)
+    (ok (C.entries admin "demo" (Entry.Task task)))
+
+let sandboxed_config ~tmp base control =
+  { base with Coalesce_agent.Host.sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. }; repo = None }
+
+(* The task reassigned while its permission waits: the session stops for
+   good, the agent is answered cancelled and the question closed with one
+   note. Before that, the rule on the entry as the server returns it (its
+   text normalised as stored): ours for bob, not for another principal
+   (whose host, ilias's here, leaves it alone), and not an agent's own
+   question, a person's, or the host's question without choices. *)
+let test_permission_reassigned () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _ control ->
+  let config = sandboxed_config ~tmp base control in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () -> permission_question admin a <> None);
+  let q = (Option.get (permission_question admin a)).entry in
+  let module P = Coalesce_agent.Permissions in
+  Alcotest.(check bool) "ours, as read back" true (P.is_ours ~me:bob q);
+  Alcotest.(check bool) "not another principal's" false (P.is_ours ~me:ilias q);
+  (* Lookalikes, posted and read back, on another task. *)
+  let posted c ?(choices = [ "Allow once"; "Reject" ]) () =
+    (* Each on a task of its own: only a host replaces its question. *)
+    let b = create admin "Elsewhere" ~owner:ilias in
+    let body = P.intro ^ "\n\n```\nrm -rf build\n```" in
+    (match c with
+    | `Host -> ignore (ok (C.As_host.post ~choices (C.As_host.of_client bob_c) "demo" (Entry.Task b) Question body))
+    | `Agent -> ignore (ok (C.post ~choices bob_c "demo" (Entry.Task b) Question body))
+    | `Person -> ignore (ok (C.post ~choices admin "demo" (Entry.Task b) Question (body ^ "\n\n@bob"))));
+    (List.hd (List.rev (ok (C.log admin "demo" (Entry.Task b))))).entry
+  in
+  Alcotest.(check bool) "a lookalike of the host's, ours" true (P.is_ours ~me:bob (posted `Host ()));
+  Alcotest.(check bool) "not without choices" false (P.is_ours ~me:bob (posted `Host ~choices:[] ()));
+  Alcotest.(check bool) "not the agent's own question" false (P.is_ours ~me:bob (posted `Agent ()));
+  Alcotest.(check bool) "not a person's" false (P.is_ours ~me:ilias (posted `Person ()));
+  let ilias_host : Coalesce_agent.Host_ctx.t = { client = admin; poster = C.As_host.of_client admin; project = "demo"; me = ilias; log = ignore } in
+  P.close_if_ours ilias_host a ~why:"another principal's host";
+  Alcotest.(check bool) "left open by another principal's host" true (open_question admin a);
+  ignore (ok (C.assign admin "demo" a ~owner:ilias ~steal:true ()));
+  eventually "closed with a note" (fun () -> (not (open_question admin a)) && cancel_notes admin a "reassigned" <> []);
+  eventually "the agent answered cancelled" (fun () -> has "permission cancelled");
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
+  Eio.Promise.resolve stopper ()
+
+(* The agent exits while its permission waits (a real exit: its link ends
+   first, then its session): closed once, as the exit's. *)
+let test_permission_agent_exits () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  let go = Filename.concat tmp "exit-now" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_PERMISSION", go) :: base.env) @@ fun _ control ->
+  let config = sandboxed_config ~tmp base control in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  Out_channel.with_open_bin go ignore;
+  eventually "the agent exited" (fun () -> has "exiting in its permission");
+  eventually "closed with a note" (fun () -> (not (open_question admin a)) && cancel_notes admin a "its agent exited" <> []);
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
+  Eio.Promise.resolve stopper ()
+
+(* A permission waiting, the host stopped (its link lost, so the question
+   kept for the relay), and the sandbox gone meanwhile (its record exited:
+   remade at the next start, a new agent process): the next session on the
+   task is a new one, which the old request cannot reach, so its start
+   closes the question, once, before its first prompt. *)
+let test_permission_new_session () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let config = sandboxed_config ~tmp base control in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a in
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  let q = (Option.get (permission_question admin a)).key in
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  Alcotest.(check bool) "kept while the link is only lost" true (still_waiting_on admin a q);
+  fake.sandboxes <-
+    List.map (fun (k, (s, f)) -> if k = key then (k, (s, List.map (function "state", _ -> ("state", `String "exited") | x -> x) f)) else (k, (s, f))) fake.sandboxes;
+  let prompts_before = List.length (List.filter (fun l -> contains l "prompt fake-") (lines ())) in
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  eventually "closed by the new session, with a note" (fun () -> (not (still_waiting_on admin a q)) && cancel_notes admin a "new session" <> []);
+  eventually "the new session prompted" (fun () -> List.length (List.filter (fun l -> contains l "prompt fake-") (lines ())) > prompts_before);
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
+  Eio.Promise.resolve stopper2 ()
+
+(* A local host stopped while its agent's permission waits: nothing will
+   resend the request, so its next start closes the question, once. (The
+   resumed agent, given its pending message again, may ask anew: another
+   question.) *)
+let test_permission_local_restart () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, _ = fake_host ~tmp ~load:true () in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  let q = (Option.get (permission_question admin a)).key in
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  Alcotest.(check bool) "still open after the stop" true (still_waiting_on admin a q);
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  eventually "closed at the start, with a note" (fun () -> (not (still_waiting_on admin a q)) && cancel_notes admin a "restarted" <> []);
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
+  Eio.Promise.resolve stopper2 ()
+
 (* A permission answered while no host runs (ymjr1x7s): the new host finds
    its question by the entry saved with the request's id, and takes the
    answer that follows it in the log. [`Legacy]: the state holds the id
@@ -11952,6 +12101,10 @@ let () =
           Alcotest.test_case "restart: a session of an earlier host" `Quick (test_host_restart_in_permission ~own:"legacy");
           Alcotest.test_case "restart: a permission answered meanwhile" `Quick (test_host_permission_answered_down `Saved);
           Alcotest.test_case "restart: a request saved without its question" `Quick (test_host_permission_answered_down `Legacy);
+          Alcotest.test_case "permission: the task reassigned" `Quick test_permission_reassigned;
+          Alcotest.test_case "permission: the agent exits" `Quick test_permission_agent_exits;
+          Alcotest.test_case "permission: a local host restarted" `Quick test_permission_local_restart;
+          Alcotest.test_case "permission: a new session on the task" `Quick test_permission_new_session;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
           Alcotest.test_case "ceilings over its profile" `Quick test_host_ceiling;

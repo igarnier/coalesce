@@ -34,6 +34,44 @@ type t = {
     command itself). *)
 val own_tool : (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
 
+(** {1 The question's end (5cwtj0p0)}
+
+    The invariant (SPEC §10.4 Permissions): a permission question this
+    host posted is open only while a request can still be answered through
+    it: its session waits on it, or (a sandboxed host) the relay may
+    resend the request to the next attach. Its final ends close it with a
+    note: the session stopped ([Starts.stop_session]: the task reassigned;
+    a cancelled or done task's question the server closes), or failed on a
+    live link (its agent was answered cancelled), the agent's exit (an
+    attach ending [Exited]), a new session's start on the task (the old
+    request cannot come back into it), and a local host's start (no relay:
+    a local agent's requests are never resent). A lost link, and a session
+    left on a dead link (a sandbox suspended or stopped), are not: the
+    question stays open.
+
+    Decided by the board, not by the host's memory: whatever ended the wait
+    first, in this run or an earlier one, the task's open question is read
+    and closed if it is ours. *)
+
+(** The first line of a permission question's body. The question is
+    recognised by its text: this one constant, which the question's post
+    and {!is_ours} share; a change to the body's first line is a change to
+    this rule. *)
+val intro : string
+
+(** A permission question this host posted ([me]: its principal): a
+    [question], marked as a host's ([via_host], set only by the server),
+    by [me] (another principal's host's question is not ours, on a task
+    now ours or not), with choices (the host's one other question, a pull
+    request closed, has none), its body starting with {!intro}. *)
+val is_ours : me:Handle.t -> Entry.t -> bool
+
+(** If [task]'s open question is ours ({!is_ours}), close it with a note
+    saying [why] (a host's note, resolving it); otherwise nothing. A
+    failure is logged. Called again, it finds the question closed: one
+    note. *)
+val close_if_ours : Host_ctx.t -> Id.t -> why:string -> unit
+
 (** {1 Which question a reply answers (ymjr1x7s)} *)
 
 (** [author]'s latest entry in a task's [log], as a reply: with the question

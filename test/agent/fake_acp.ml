@@ -398,6 +398,45 @@ let () =
                 in
                 work ()
             | None -> ());
+            (* FAKE_ACP_EXIT_IN_PERMISSION=<file>: the permission asked,
+               the agent exits once <file> exists, its request unanswered
+               (5cwtj0p0: an agent gone while its permission waits). *)
+            (match Sys.getenv_opt "FAKE_ACP_EXIT_IN_PERMISSION" with
+            | Some file ->
+                incr next_id;
+                send
+                  (`Assoc
+                     [
+                       ("jsonrpc", `String "2.0");
+                       ("id", `Int !next_id);
+                       ("method", `String "session/request_permission");
+                       ( "params",
+                         `Assoc
+                           [
+                             ("sessionId", `String sid);
+                             ( "toolCall",
+                               `Assoc
+                                 [
+                                   ("toolCallId", `String "call-1");
+                                   ("title", `String "rm -rf build");
+                                   ("kind", `String "execute");
+                                   ("rawInput", `Assoc [ ("command", `String "rm -rf build") ]);
+                                 ] );
+                             ( "options",
+                               `List
+                                 [
+                                   `Assoc [ ("optionId", `String "allow-once"); ("name", `String "Allow once"); ("kind", `String "allow_once") ];
+                                   `Assoc [ ("optionId", `String "reject-once"); ("name", `String "Reject"); ("kind", `String "reject_once") ];
+                                 ] );
+                           ] );
+                     ]);
+                log "permission asked, exiting once %s exists" file;
+                while not (Sys.file_exists file) do
+                  Unix.sleepf 0.1
+                done;
+                log "exiting in its permission";
+                exit 7
+            | None -> ());
             log "permission %s" (request_permission sid "dune build @runtest && git commit -m work");
             (* FAKE_ACP_OWN: then a coalesce tool, by the name its server was
                given ("legacy": the fixed name hosts gave before). *)

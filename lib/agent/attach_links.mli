@@ -32,9 +32,10 @@ type ctx = {
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
           earlier run's turns over if [conn] is another agent *)
-  on_link_end : root:Id.t -> Sessions.link -> string -> unit;
+  on_link_end : root:Id.t -> exited:bool -> Sessions.link -> string -> unit;
       (** the link's agent is gone (the link already marked so and
-          forgotten), and why: what becomes of its sessions *)
+          forgotten), and why: what becomes of its sessions. [exited]: the
+          attach ended with its agent's exit ([Exited]), not lost *)
   on_attached : unit -> unit;  (** an agent became reachable *)
   log : string -> unit;
 }

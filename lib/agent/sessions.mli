@@ -65,10 +65,17 @@ module Transcript : sig
   val contents : t -> string
 end
 
+(** How a permission's wait ends: a reply, or the end of the wait without
+    one. [final]: the request cannot come back (the session ended for
+    good: stopped, failed, its agent exited, SPEC §10.4 Permissions), so
+    the host closes the question; otherwise (the link lost, the relay may
+    resend it to the next host) the question stays open. *)
+type answer = Replied of reply | Ended of { final : bool }
+
 (** A permission question's answer, awaited: the resolver, and whom the
     question was put to, once posted (the promise is made before, so that
     no early answer is missed). *)
-type pending = { answer : reply option Eio.Promise.u; mutable asked : Handle.Set.t option }
+type pending = { answer : answer Eio.Promise.u; mutable asked : Handle.Set.t option }
 
 type session = private {
   task : Id.t;
@@ -132,8 +139,8 @@ val in_turn : session -> bool
 (** One at a time: [f] under the session's lock. *)
 val permission_lock : session -> (unit -> 'a) -> 'a
 
-(** A question asked: its answer, when it comes, or [None] (released). *)
-val await_permission : t -> session -> reply option Eio.Promise.t
+(** A question asked: its answer, when it comes, or the wait's end. *)
+val await_permission : t -> session -> answer Eio.Promise.t
 
 (** Whom the question waiting was put to: from then on, only their replies
     reach it. *)
@@ -141,7 +148,7 @@ val permission_asked : session -> Handle.Set.t -> unit
 
 (** The answer, to the question waiting (if any): [false] if none waits,
     or the reply is by someone it was not put to (then it still waits). *)
-val resolve_permission : session -> reply option -> bool
+val resolve_permission : session -> answer -> bool
 
 (** No longer waiting (answered otherwise, or not asked after all). *)
 val clear_permission : session -> unit

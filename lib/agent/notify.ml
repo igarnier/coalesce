@@ -62,6 +62,9 @@ let owes_answer t task =
 let resolve_pending t task answer =
   match Sessions.find t.sessions task with
   | Some s ->
+      (* No reply read (no author, the log unread): the wait ends, not for
+         good (as before 5cwtj0p0: the question stays open). *)
+      let answer = match answer with Some r -> Sessions.Replied r | None -> Ended { final = false } in
       if not (Sessions.resolve_permission s answer) then
         t.base.log (Id.to_string task ^ ": a reply by someone the permission was not asked of, or none waiting: not its answer")
   | None -> ()

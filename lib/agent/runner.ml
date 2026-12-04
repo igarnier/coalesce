@@ -95,8 +95,14 @@ let enqueue s item = Eio.Stream.add s.queue item
    handled again; the session is forgotten; the retry loop resumes the
    task with a new one. *)
 let abandon t s ~queued =
-  (* The end of a session rejects its permission request (SPEC §10.4). *)
-  ignore (Sessions.resolve_permission s None);
+  (* The end of a session rejects its permission request (SPEC §10.4):
+     for good on a live link (its fiber failed: the agent, answered
+     cancelled, will not ask it again), its question closed; on a dead
+     one, not (a sandbox suspended or stopped: the relay may resend it;
+     the link's end said whether its agent exited, 5cwtj0p0). *)
+  let final = s.link.alive in
+  ignore (Sessions.resolve_permission s (Ended { final }));
+  if final then Permissions.close_if_ours t.ctx.base s.task ~why:"its session failed";
   List.iter (fun i -> List.iter (hold t) i.acks) queued;
   List.iter (hold t) (Sessions.end_turn s);
   let rec drain () =
@@ -436,7 +442,12 @@ let open_and_register ~kind t link task ~cwd ~transcript =
      refuse the registration after). *)
   if Sessions.mem t.ctx.sessions task then raise (Sessions.Already_registered task);
   Option.map
-    (fun (sid, tools) -> register ~kind ?tools t link task sid ~transcript)
+    (fun (sid, tools) ->
+      (* A new session: an earlier one's permission request cannot come
+         into it, so a question of ours still open on the task is closed,
+         before anything is asked or prompted (5cwtj0p0). *)
+      Permissions.close_if_ours t.ctx.base task ~why:"a new session started on the task, which the earlier request cannot reach";
+      register ~kind ?tools t link task sid ~transcript)
     (Session_open.open_session ~kind t.ctx.opening link task ~cwd)
 
 

@@ -1728,9 +1728,24 @@ instruction to work on it; questions and answers go through the board
   title, which Claude cuts short for long commands, in a fenced code block
   (so `dune build @runtest` mentions no one). The answer goes back to
   the agent as the option of that name (picking it closes the question);
-  any other reply, a cancellation or the end of the session rejects, and
-  the host then closes the question with a note (`resolve`), unless the
-  reply closed it already. Only a reply to that very question answers
+  any other reply rejects, and the host then closes the question with a
+  note (`resolve`), unless the reply closed it already. The end of the
+  wait without a reply rejects too, and the question stays open only
+  while a request can still be answered through it (5cwtj0p0): its
+  session waits on it, or, for a sandboxed host, the relay may resend the
+  request to the next attach (a link lost, a sandbox suspended or
+  stopped, the host restarted). Its final ends close it with a note, if
+  it is still open: the session stopped (its task reassigned; a cancelled
+  or done task's question the server closes, §5.1), or failed with its
+  link alive (its agent, answered cancelled, does not ask again); the
+  agent's exit (an attach ending with an exit frame); a new session's
+  start on the task (an earlier session's request cannot come into it);
+  a local host's start (no relay: a local agent's requests are never
+  resent). That is decided from the board, whatever ended the wait first:
+  the task's open question is closed if it is this host's permission
+  question (a `question` by the host's principal, marked as the host's,
+  with choices, its body starting "The agent asks permission to run:",
+  the one text both its post and this rule use). Only a reply to that very question answers
   it: the host knows it by its entry (the key the post returns, §9.2), and
   takes a reply only if the question it follows (the latest asked before
   it) is that entry, marked as the host's (§5.1), and its author is one of

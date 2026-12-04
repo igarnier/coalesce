@@ -429,6 +429,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           ~root:(None) ~confined:(false)
       in
       let local : Local.ctx = { client; poster; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log } in
+      (* No relay: a local agent's permission requests are never resent,
+         so a question of ours open at the start is one nobody waits on
+         (5cwtj0p0). *)
+      (match C.tasks client config.project { C.no_filter with owner = Some me.handle } with
+      | Error e -> log (Format.asprintf "listing tasks for open permission questions: %a" C.pp_error e)
+      | Ok l ->
+          List.iter
+            (fun (v : Task_view.t) ->
+              if v.task.waiting <> None then
+                Permissions.close_if_ours base v.task.id ~why:"the agent host restarted, and a local agent's requests are not resent")
+            l);
       let swept = Local.sweep_state () in
       (* A done task integrated without a later turn (vaz0thbc). *)
       Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -725,11 +736,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                     Session_open.register ~kind:(Session_open.kind_of t.opening st) t.opening st)
                   (List.sort_uniq Id.compare members));
             on_link_end =
-              (fun ~root link why ->
+              (fun ~root ~exited link why ->
                 (* Its permission requests will never be answered through
-                   it: released (the relay resends them to the next
-                   attach). *)
-                Sessions.iter sessions (fun s -> if s.link == link then ignore (Sessions.resolve_permission s None));
+                   it: released. Lost, the relay resends them to the next
+                   attach, which finds their questions open; the agent
+                   exited, nothing will: for good, their questions closed
+                   (5cwtj0p0). *)
+                Sessions.iter sessions (fun s ->
+                    if s.link == link then begin
+                      ignore (Sessions.resolve_permission s (Ended { final = exited }));
+                      if exited then Permissions.close_if_ours base s.task ~why:"its agent exited"
+                    end);
                 Sessions.iter sessions (fun s -> if s.link == link then Runner.end_stale t.runner s.task);
                 (* By task, and safe: the root's own stale turn is the
                    ending link's whatever its kind. A visit's link: the

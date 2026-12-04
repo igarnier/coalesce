@@ -31,9 +31,10 @@ type ctx = {
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
           earlier run's turns over if [conn] is another agent *)
-  on_link_end : root:Id.t -> Sessions.link -> string -> unit;
+  on_link_end : root:Id.t -> exited:bool -> Sessions.link -> string -> unit;
       (** the link's agent is gone (the link already marked so and
-          forgotten), and why: what becomes of its sessions *)
+          forgotten), and why: what becomes of its sessions. [exited]: the
+          attach ended with its agent's exit ([Exited]), not lost *)
   on_attached : unit -> unit;  (** an agent became reachable *)
   log : string -> unit;
 }
@@ -363,15 +364,14 @@ let attach t ((kind, task) : slot) =
                   ~root:(Some task) ~confined:(Control_plane.Egress.confined r.egress)
               in
               Eio.Fiber.fork_daemon ~sw:ctx.sw (fun () ->
-                  let why =
+                  let exited, why =
                     match Eio.Promise.await (Attach.ending a) with
-                    | Attach.Exited status ->
-                        "the agent exited: " ^ Exit_status.describe status
-                    | Attach.Lost why -> why
+                    | Attach.Exited status -> (true, "the agent exited: " ^ Exit_status.describe status)
+                    | Attach.Lost why -> (false, why)
                   in
                   Sessions.link_gone link;
                   (match Hashtbl.find_opt t.links (kind, task) with Some l when l == link -> Hashtbl.remove t.links (kind, task) | _ -> ());
-                  ctx.on_link_end ~root:task link why;
+                  ctx.on_link_end ~root:task ~exited link why;
                   `Stop_daemon);
               (* The code, before any session starts in it: the link is
                  handed out (in the table, which link_for answers from) only

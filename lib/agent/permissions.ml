@@ -38,6 +38,29 @@ let own_tool (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission)
       let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
       List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) (Coalesce_mcp.Mcp.tools m)
 
+(* ---------- The question's end (5cwtj0p0) ---------- *)
+
+let intro = "The agent asks permission to run:"
+
+let is_ours ~me (e : Entry.t) =
+  e.kind = Question && e.via_host && Handle.equal e.author me && e.choices <> [] && String.starts_with ~prefix:intro e.body
+
+let close_if_ours (base : Host_ctx.t) task ~why =
+  let what = Id.to_string task ^ ": closing a permission question" in
+  match Host_ctx.errors base what (C.task base.client base.project task) with
+  | Some { task = { waiting = Some w; _ }; _ } -> (
+      match Host_ctx.errors base what (C.log base.client base.project (Entry.Task task)) with
+      | Some log
+        when List.exists (fun (l : Entry.logged) -> Entry.Key.equal l.key w.entry && is_ours ~me:base.me l.entry) log -> (
+          match
+            C.As_host.post ~resolve:true base.poster base.project (Entry.Task task) Note
+              (Printf.sprintf "Permission cancelled: %s. The agent was answered cancelled; if it still needs it, it asks again." why)
+          with
+          | Ok _ -> base.log (Printf.sprintf "%s: permission question closed: %s" (Id.to_string task) why)
+          | Error e -> base.log (Format.asprintf "%s: %a" what C.pp_error e))
+      | _ -> ())
+  | _ -> ()
+
 (* ---------- Which question a reply answers (ymjr1x7s) ---------- *)
 
 let reply_in log ~author ~closed =
@@ -132,7 +155,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
           let choices = List.map fst labels in
           let long = List.filter (fun ((l, o) : string * Acp.option_) -> l <> o.name) labels in
           let body =
-            Printf.sprintf "The agent asks permission to run:\n\n%s\n\nAnswer with one of the choices (anything else rejects).%s"
+            Printf.sprintf "%s\n\n%s\n\nAnswer with one of the choices (anything else rejects).%s" intro
               (* The full command when the request has it (Claude's title
                  is a summary, cut short for long commands), in a fenced
                  block: rendered as code, and its "@..." are not mentions
@@ -217,13 +240,23 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
               t.log
                 (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
                    (match st with `Open _ -> "still asked" | `Ask -> "asked") p.title);
+              (* Ended for good while its question was being posted: the
+                 end may have found none to close; this closes it
+                 (5cwtj0p0). Both read the board, so whichever comes
+                 second finds it closed: one note. *)
+              (match Eio.Promise.peek promise with
+              | Some (Ended { final = true }) ->
+                  close_if_ours
+                    { client = t.client; poster = t.poster; project = t.project; me = t.me.handle; log = t.log }
+                    s.task ~why:"its session ended while it was being asked"
+              | _ -> ());
               match Eio.Promise.await promise with
-              | None -> None
+              | Ended _ -> None
               (* Only a reply to that very question, the host's own, answers
                  it (ymjr1x7s): one to another question (one its agent
                  asked, swapped in) rejects the permission, said in a note,
                  which closes the permission's question if still open. *)
-              | Some r when not (answers ~question ~asked r) ->
+              | Replied r when not (answers ~question ~asked r) ->
                   t.log (Printf.sprintf "%s: a reply to another question than the permission's: rejected" (Id.to_string s.task));
                   let still_open =
                     match C.task t.client t.project s.task with
@@ -237,5 +270,5 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
                   | Ok _ -> ()
                   | Error e -> t.log (Format.asprintf "rejecting the permission: %a" C.pp_error e));
                   reject ()
-              | Some r -> decide r ~closed:r.closed))))
+              | Replied r -> decide r ~closed:r.closed))))
 
