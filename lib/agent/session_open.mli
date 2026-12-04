@@ -13,6 +13,9 @@ type ctx = {
   base : Host_ctx.t;  (** client, project, principal, log *)
   session_kind : Id.t -> Sessions.kind option;  (** the kind of the task's live session, if any *)
   verdict_given : Id.t -> approve:bool -> string -> unit;  (** an agent's verdict, said on the pull request too *)
+  opened : Id.t -> channel:string -> session:string -> unit;
+      (** a session just opened, before the board records it: the host's
+          saved state ([Host_state.opened], e9qa1d9t) *)
 }
 
 type t

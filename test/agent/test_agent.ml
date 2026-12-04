@@ -7228,7 +7228,7 @@ let test_limits_per_task () =
   let base : Coalesce_agent.Host_ctx.t =
     { client = bob_c; poster = C.As_host.of_client bob_c; project = "demo"; me = bob; log = ignore }
   in
-  let so = SO.create { base; session_kind = (fun _ -> Some Coalesce_agent.Sessions.Own); verdict_given = (fun _ ~approve:_ _ -> ()) } in
+  let so = SO.create { base; session_kind = (fun _ -> Some Coalesce_agent.Sessions.Own); verdict_given = (fun _ ~approve:_ _ -> ()); opened = (fun _ ~channel:_ ~session:_ -> ()) } in
   let post () =
     let server = Option.get (SO.registered so a) in
     let tool = List.find (fun (t : Coalesce_mcp.Mcp.tool) -> t.name = "post") (Coalesce_mcp.Mcp.tools server) in
@@ -9613,6 +9613,153 @@ let test_host_sandboxes_restart () =
   Eio.Promise.resolve stopper2 ()
 
 
+(* e9qa1d9t: the saved state's [prompted], its encoding and its rules. *)
+let test_host_state_prompted () =
+  let module HS = Coalesce_agent.Host_state in
+  let tmp = Filename.temp_dir "coalesce-state" "" in
+  Fun.protect ~finally:(fun () -> rm_rf tmp) @@ fun () ->
+  let file = Filename.concat tmp "state.json" in
+  let load () = HS.create ~file:(Some file) ~log:quiet in
+  let a = Id.of_string_exn "aaaa0001" and b = Id.of_string_exn "bbbb0002" in
+  let t = load () in
+  HS.opened t a ~channel:"c1" ~session:"s1";
+  let prompted t = Option.map (fun (x : HS.agent_state) -> x.prompted) (HS.find t a) in
+  Alcotest.(check (option bool)) "opened: not prompted" (Some false) (prompted t);
+  Alcotest.(check (option bool)) "opened: saved so" (Some false) (prompted (load ()));
+  HS.prompt_taken t a ~session:"s0";
+  Alcotest.(check (option bool)) "another session's evidence: nothing" (Some false) (prompted t);
+  HS.prompt_taken t a ~session:"s1";
+  Alcotest.(check (option bool)) "taken" (Some true) (prompted (load ()));
+  (* Every field round-trips. *)
+  let full : HS.agent_state =
+    {
+      channel = "c2";
+      session = "s2";
+      prompt = Some "7";
+      acks = [ "n1"; "n2" ];
+      permission = Some { request = "\"r1\""; question = Result.get_ok (Entry.Key.of_string "20261124T100000Z-0001"); asked = Handle.Set.singleton ilias };
+      tools_name = Some "coalesce_x";
+      prompted = false;
+    }
+  in
+  HS.set t b (fun _ -> Some full);
+  let back = HS.find (load ()) b in
+  Alcotest.(check bool) "round trip" true
+    (match back with
+    | Some x ->
+        x.channel = full.channel && x.session = full.session && x.prompt = full.prompt && x.acks = full.acks
+        && x.tools_name = full.tools_name && x.prompted = full.prompted
+        && (match (x.permission, full.permission) with
+           | Some p, Some q -> p.request = q.request && Entry.Key.equal p.question q.question && Handle.Set.equal p.asked q.asked
+           | _ -> false)
+    | None -> false);
+  (* A record without [prompted]: left out, as any malformed one. *)
+  let oc = open_out file in
+  output_string oc {|{"aaaa0001":{"channel":"c","session":"s"},"bbbb0002":{"channel":"c","session":"s","prompted":true}}|};
+  close_out oc;
+  let t = load () in
+  Alcotest.(check bool) "no prompted: left out" true (HS.find t a = None);
+  Alcotest.(check bool) "the other kept" true (Option.map (fun (x : HS.agent_state) -> x.prompted) (HS.find t b) = Some true);
+  List.iter (fun k -> Alcotest.(check bool) ("took: " ^ k) true (HS.took_kind k)) [ "agent_message_chunk"; "agent_thought_chunk"; "tool_call"; "tool_call_update"; "plan" ];
+  List.iter (fun k -> Alcotest.(check bool) ("not took: " ^ k) false (HS.took_kind k)) [ "available_commands_update"; "current_mode_update"; "" ]
+
+(* e9qa1d9t: the saved [prompted] of a task's session in [file]. *)
+let saved_prompted file task =
+  match Yojson.Safe.from_file file with
+  | `Assoc l -> (
+      match List.assoc_opt (Id.to_string task) l with
+      | Some (`Assoc r) -> ( match List.assoc_opt "prompted" r with Some (`Bool b) -> Some b | _ -> None)
+      | _ -> None)
+  | _ -> None
+  | exception _ -> None
+
+let sandboxed_fake ~tmp ?(env = []) () =
+  let base, lines, has = fake_host ~tmp () in
+  let agent = (base.argv, env @ base.env) in
+  let state_file = Filename.concat tmp "host-state.json" in
+  (base, agent, state_file, lines, has)
+
+(* e9qa1d9t: a session the board names, which the saved state says was
+   never prompted (a stop between its opening and its first prompt), is
+   given its first prompt on resume, not told to continue. *)
+let test_host_resume_unprompted () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, agent, state_file, lines, has = sandboxed_fake ~tmp () in
+  with_control ~agent @@ fun _fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None; permissions = policy `Allow }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "the agent's question" (fun () -> has "begin");
+  (* Its update and its response: evidence it took the first prompt. *)
+  eventually "prompted, saved" (fun () -> saved_prompted state_file a = Some true);
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  (* As a stop before the first prompt leaves it: never prompted. *)
+  (match Yojson.Safe.from_file state_file with
+  | `Assoc l ->
+      Yojson.Safe.to_file state_file
+        (`Assoc
+           (List.map
+              (fun (k, v) ->
+                match v with
+                | `Assoc r when k = Id.to_string a ->
+                    (k, `Assoc (List.map (fun (f, x) -> if f = "prompted" then (f, `Bool false) else (f, x)) (List.remove_assoc "prompt" r)))
+                | _ -> (k, v))
+              l))
+  | _ -> Alcotest.fail "no state file");
+  let begins () = List.length (List.filter (fun l -> contains l "prompt fake-1: begin") (lines ())) in
+  Alcotest.(check int) "one first prompt" 1 (begins ());
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  (* Its question waits on ilias: the reply resumes it. *)
+  answer admin a "Blue.";
+  eventually "its first prompt again" (fun () -> begins () = 2);
+  Alcotest.(check bool) "not told to continue" false (has "left off");
+  Alcotest.(check bool) "the same session" false (has "fake-2");
+  eventually "prompted again" (fun () -> saved_prompted state_file a = Some true);
+  Eio.Promise.resolve stopper2 ()
+
+(* e9qa1d9t: a first prompt the agent shows no evidence of having taken
+   (no update, no response) leaves the session not prompted: saved so from
+   its opening on, through a restart that finds its turn in flight (which
+   carries on by itself) and a turn given up, until a resume gives it its
+   first prompt again. *)
+let test_host_silent_first_prompt () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, agent, state_file, lines, has = sandboxed_fake ~tmp ~env:[ ("FAKE_ACP_SILENT_BEGIN", "1") ] () in
+  with_control ~agent @@ fun _fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None; permissions = policy `Allow }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "taken in silence" (fun () -> has "silent begin fake-1");
+  Alcotest.(check (option bool)) "not prompted" (Some false) (saved_prompted state_file a);
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  (* Its turn in flight carries on by itself, given up after a second. *)
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~stale_timeout:1. ~sw ~client:bob_c config stop2;
+  eventually "the turn given up" (fun () -> true);
+  Eio.Time.sleep (clock ()) 2.5;
+  Alcotest.(check (option bool)) "still not prompted" (Some false) (saved_prompted state_file a);
+  Eio.Promise.resolve stopper2 ();
+  released admin bob;
+  let stop3, stopper3 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop3;
+  eventually "its first prompt again" (fun () -> has "prompt fake-1: begin");
+  Alcotest.(check bool) "never told to continue" false (has "left off");
+  eventually "prompted" (fun () -> saved_prompted state_file a = Some true);
+  ignore lines;
+  Eio.Promise.resolve stopper3 ()
+
+
 (* An attach's epoch at [n] ms: from a generator of its own, started then
    (half a millisecond in, so that no rounding gives n - 1). *)
 let epoch_at n = Coalesce_agent.Epoch.(next (generator ~now:(fun () -> (float n +. 0.5) /. 1000.)))
@@ -11520,6 +11667,9 @@ let () =
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
+          Alcotest.test_case "a session resumed before its first prompt (e9qa1d9t)" `Quick test_host_resume_unprompted;
+          Alcotest.test_case "a first prompt taken in silence (e9qa1d9t)" `Quick test_host_silent_first_prompt;
+          Alcotest.test_case "the saved state's prompted (e9qa1d9t)" `Quick test_host_state_prompted;
           Alcotest.test_case "the code in, following main" `Quick (host_code ~forge:true);
           Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
           Alcotest.test_case "a push that may pass, pending" `Quick test_host_push_pending;

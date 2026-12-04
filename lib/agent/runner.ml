@@ -340,6 +340,8 @@ let run_session t s =
     let outcome =
       match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
       | stop ->
+          (* Its response, a stop reason: the prompt taken (e9qa1d9t). *)
+          Host_state.prompt_taken t.ctx.state s.task ~session:s.sid;
           t.ctx.base.log (Printf.sprintf "%s: turn ended (%s)" (Id.to_string s.task) (Acp.Stop_reason.to_string stop));
           `Ended
       | exception (Acp.Rpc_error { message; _ } as e) ->
@@ -397,9 +399,15 @@ let register ~kind ?tools t link task sid ~transcript =
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
   let tools_name = Option.map fst tools in
+  (* [prompted] (e9qa1d9t) is the session's, on any channel: kept from its
+     record (a new session's, written at its opening; a resumed one's, from
+     an earlier run). A session reattached with no record of it was told to
+     continue, as one prompted: so it is recorded. *)
   Host_state.set t.ctx.state task (function
     | Some a when a.channel = link.conn && a.session = sid -> Some { a with tools_name }
-    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name });
+    | Some a when a.session = sid ->
+        Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name; prompted = a.prompted }
+    | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name; prompted = true });
   (* The profile's model, if this session is on another. *)
   apply_model t s;
   (* Review feedback waiting for it (its sandbox was suspended). *)
@@ -490,6 +498,11 @@ let on_stale t ~task id (msg : Yojson.Safe.t) =
         | _ -> "?"
       in
       log (Printf.sprintf "%s: the turn an earlier run started ended (%s)" (Id.to_string task) stop);
+      (* Its response, a stop reason: the prompt taken (e9qa1d9t), by the
+         session the saved state names (the one that prompt went to). *)
+      (match (stop, Host_state.find t.ctx.state task) with
+      | ("failed" | "?"), _ | _, None -> ()
+      | _, Some a -> Host_state.prompt_taken t.ctx.state task ~session:a.session);
       settle_delivered t task ~ended:true;
       if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u ();
       Hashtbl.remove t.stale (Yojson.Safe.to_string id)

@@ -245,12 +245,24 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
   (* A session's update, to its transcript. One for a session this link
      has not opened (an earlier link's, replayed to a later attach) is
      dropped, unlogged: a log per chunk would be noise. *)
+  let state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log in
+  (* An update of the agent's own work while a prompt is in flight: it
+     took that prompt (e9qa1d9t; Host_state.prompted). *)
+  let took ~conn ~session =
+    match Sessions.find_sid sessions ~conn ~sid:session with
+    | Some s' -> (
+        match Host_state.find state s'.task with
+        | Some a when a.session = session && a.prompt <> None && not a.prompted -> Host_state.prompt_taken state s'.task ~session
+        | _ -> ())
+    | None -> ()
+  in
   let on_update ~conn ~session = function
     | Acp.Message_chunk s -> (
+        took ~conn ~session;
         match Sessions.find_sid sessions ~conn ~sid:session with
         | Some s' -> Sessions.Transcript.add s'.transcript s
         | None -> ())
-    | Acp.Other _ -> ()
+    | Acp.Other kind -> if Host_state.took_kind kind then took ~conn ~session
   in
   (* The stack is built after the host (its callbacks reach it): the
      verdict hook reads it then. *)
@@ -271,10 +283,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
         verdict_given =
           (fun task ~approve body ->
             Option.iter (fun f -> Forge_follow.verdict f task ~approve body) (Eio.Promise.await stack).following);
+        opened = (fun task ~channel ~session -> Host_state.opened state task ~channel ~session);
       }
   in
   let visit_end = Visit_end.create base in
-  let state = Host_state.create ~file:(Option.map (fun (sb : sandboxes) -> sb.state_file) config.sandboxes) ~log in
   let policy = ref config.permissions in
   let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* The sandbox reconciler's wake-up (read only with sandboxes). *)

@@ -15,6 +15,7 @@
 let log_file = Sys.getenv "FAKE_ACP_LOG"
 let can_load = Sys.getenv_opt "FAKE_ACP_LOAD" = Some "1"
 let can_resume = Sys.getenv_opt "FAKE_ACP_RESUME" = Some "1"
+let silenced = ref false
 let mcp_mode = Option.value (Sys.getenv_opt "FAKE_ACP_MCP") ~default:"acp"
 
 let log fmt =
@@ -286,6 +287,15 @@ let () =
           Hashtbl.replace cwds sid (str (member "cwd" params));
           record_server sid params;
           respond id (`Assoc [])
+      (* FAKE_ACP_SILENT_BEGIN=1: the first "Begin." prompt is taken in
+         silence, no update and no response (e9qa1d9t: an agent that shows
+         no evidence of having taken it). *)
+      | "session/prompt"
+        when Sys.getenv_opt "FAKE_ACP_SILENT_BEGIN" = Some "1"
+             && (not !silenced)
+             && (match member "prompt" params with Some (`List (b :: _)) -> contains (str (member "text" b)) "Begin." | _ -> false) ->
+          silenced := true;
+          log "silent begin %s" (str (member "sessionId" params))
       | "session/prompt" ->
           let sid = str (member "sessionId" params) in
           let text =

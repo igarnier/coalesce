@@ -23,6 +23,19 @@ type agent_state = {
       (** the name the session knows the coalesce tools' server by
           (the session's [tools]): a session still live in its agent after a
           restart of the host keeps it *)
+  prompted : bool;
+      (** [false]: this host has no evidence that the session received its
+          first prompt (e9qa1d9t); a resume then sends it its first prompt,
+          not "continue". Written [false] when the session is opened,
+          before the board records it, so that a stop anywhere between its
+          opening and its first prompt leaves [false]; [true] at the first
+          evidence the agent took a prompt: an update of its own work
+          ({!took_kind}) while a prompt is in flight, or the prompt's
+          response with a stop reason. Not on the request's sending alone:
+          a prompt lost with its agent would leave a session told to
+          continue without its protocol, the worse failure; the cost is a
+          first prompt sent twice to an agent that took it and died before
+          showing it. *)
 }
 
 type t = { file : string option; tbl : (Id.t, agent_state) Hashtbl.t; log : string -> unit; read : bool }
@@ -53,8 +66,9 @@ let load file =
       List.iter
         (fun (id, v) ->
           let str k = match v with `Assoc l -> ( match List.assoc_opt k l with Some (`String s) -> Some s | _ -> None) | _ -> None in
-          match (Id.of_string id, str "channel", str "session") with
-          | Ok id, Some channel, Some session ->
+          let prompted = match v with `Assoc l -> ( match List.assoc_opt "prompted" l with Some (`Bool b) -> Some b | _ -> None) | _ -> None in
+          match (Id.of_string id, str "channel", str "session", prompted) with
+          | Ok id, Some channel, Some session, Some prompted ->
               let acks =
                 match v with
                 | `Assoc l -> (
@@ -63,7 +77,7 @@ let load file =
                     | _ -> [])
                 | _ -> []
               in
-              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = permission v; tools_name = str "tools_name" }
+              Hashtbl.replace tbl id { channel; session; prompt = str "prompt"; acks; permission = permission v; tools_name = str "tools_name"; prompted }
           | _ -> ())
         tasks;
       read := true
@@ -87,7 +101,7 @@ let save t =
              (fun id a acc ->
                ( Id.to_string id,
                  `Assoc
-                   ([ ("channel", `String a.channel); ("session", `String a.session) ]
+                   ([ ("channel", `String a.channel); ("session", `String a.session); ("prompted", `Bool a.prompted) ]
                    @ (match a.prompt with Some p -> [ ("prompt", `String p) ] | None -> [])
                    @ (if a.acks = [] then [] else [ ("acks", `List (List.map (fun x -> `String x) a.acks)) ])
                    @ (match a.permission with
@@ -122,6 +136,16 @@ let set t task f =
     | None -> Hashtbl.remove t.tbl task);
     save t
   end
+
+let opened t task ~channel ~session =
+  set t task (fun _ -> Some { channel; session; prompt = None; acks = []; permission = None; tools_name = None; prompted = false })
+
+let prompt_taken t task ~session =
+  match find t task with
+  | Some a when a.session = session && not a.prompted -> set t task (fun _ -> Some { a with prompted = true })
+  | _ -> ()
+
+let took_kind = function "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan" -> true | _ -> false
 
 let iter t f = Hashtbl.iter f t.tbl
 let tasks t = Hashtbl.fold (fun id _ acc -> id :: acc) t.tbl []

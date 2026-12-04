@@ -13,6 +13,9 @@ type ctx = {
   base : Host_ctx.t;
   session_kind : Id.t -> Sessions.kind option;  (** the kind of the task's live session, if any *)
   verdict_given : Id.t -> approve:bool -> string -> unit;  (** an agent's verdict, said on the pull request too *)
+  opened : Id.t -> channel:string -> session:string -> unit;
+      (** a session just opened, before the board records it: the host's
+          saved state ([Host_state.opened], e9qa1d9t) *)
 }
 
 (* [limits]: what each task's sessions may write through the tools
@@ -107,6 +110,9 @@ let open_session ~kind t (link : Sessions.link) task ~cwd =
       None
   | sid ->
       t.ctx.base.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) (Log_text.shown sid) cwd);
+      (* Saved first, not yet prompted (e9qa1d9t): a stop anywhere from
+         here to its first prompt leaves a record a resume reads as such. *)
+      t.ctx.opened task ~channel:link.conn ~session:sid;
       (* Recorded on its own tasks only: a visit's task is someone
          else's. *)
       if match kind with Sessions.Own -> true | Review | Answer -> false then

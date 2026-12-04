@@ -55,6 +55,19 @@ let give_feedback t (v : Task_view.t) text =
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. *)
+(* A session's first prompt (start_session's, and a resume's of a session
+   never prompted, e9qa1d9t): what became of its earlier work if any, then
+   the protocol and the task. *)
+let first_prompt t (v : Task_view.t) earlier =
+  Shown.concat Shown.empty
+    ((match earlier with Some (m, _) -> [ m; Shown.literal "\n\n" ] | None -> [])
+    @ [
+        Shown.literal ((t.agents ()).protocol v.task.id);
+        Shown.literal "\n\nYour task: ";
+        Shown.inline v.task.title;
+        Shown.literal (Printf.sprintf " (%s). Begin." (Id.to_string v.task.id));
+      ])
+
 let start_session t task ~acks =
   let p = t.base.project in
   match Host_ctx.errors t.base "task" (C.task t.base.client p task) with
@@ -82,20 +95,7 @@ let start_session t task ~acks =
                 (* Before the first prompt, what became of its earlier work
                    (coalesce-4c: where to start from, so first). *)
                 let earlier = (t.earlier ()).check ~fresh:true v in
-                Runner.enqueue s
-                  {
-                    text =
-                      Shown.concat Shown.empty
-                        ((match earlier with Some (m, _) -> [ m; Shown.literal "\n\n" ] | None -> [])
-                        @ [
-                            Shown.literal ((t.agents ()).protocol task);
-                            Shown.literal "\n\nYour task: ";
-                            Shown.inline v.task.title;
-                            Shown.literal (Printf.sprintf " (%s). Begin." (Id.to_string task));
-                          ]);
-                    acks;
-                    close = false;
-                  };
+                Runner.enqueue s { text = first_prompt t v earlier; acks; close = false };
                 Option.iter (fun (_, told) -> told ()) earlier))
 
 (* Where a review finds the work: the round its host pushed, checked out;
@@ -297,6 +297,14 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | Ok s -> s
         | Error _ -> ""
       in
+      (* The session the board names, never prompted by the host's saved
+         state (e9qa1d9t): a stop came between its opening and its first
+         prompt. Its record unknown (none of it, the file unreadable, or
+         a local host, which keeps no file: 5ebk0g4g): as one prompted,
+         told to continue. *)
+      let unprompted =
+        match (previous, Runner.saved t.runner task) with Some sid, Some a when a.session = sid -> not a.prompted | _ -> false
+      in
       (* The same agent, still holding the session (a restart of the host,
          not of its sandbox): nothing to load. *)
       let live =
@@ -377,17 +385,28 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           let in_turn = (not fresh) && Runner.stale_turn t.runner task <> None in
           (* What became of its earlier work, leading the prompt queued
              (76bc52rg); marked told once queued, so a host stopping before
-             is told again at the next start. *)
-          let earlier = (t.earlier ()).check ~fresh v in
+             is told again at the next start. A session never prompted has
+             no history: told as a new one. *)
+          let earlier = (t.earlier ()).check ~fresh:(fresh || unprompted) v in
           let enqueue text =
             let text = match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
             Runner.enqueue s { text; acks; close = false };
             Option.iter (fun (_, told) -> told ()) earlier
           in
           (match prompt with
+          (* In a turn an earlier run started: that turn may be its first
+             prompt's, unshown yet; it carries on by itself. *)
+          | None when in_turn -> Runner.ack t.runner acks
+          (* Never prompted: its first prompt, then what came with the
+             resume. Not through [enqueue], which leads with the earlier
+             work: the first prompt carries it. *)
+          | _ when unprompted && not fresh ->
+              let text = first_prompt t v earlier in
+              let text = match prompt with Some p -> Shown.concat (Shown.literal "\n\n") [ text; p ] | None -> text in
+              Runner.enqueue s { text; acks; close = false };
+              Option.iter (fun (_, told) -> told ()) earlier
           | Some p when feedback <> None && not fresh -> enqueue p
           | Some p -> enqueue (Shown.concat (Shown.literal "\n\n") [ restart; p ])
-          | None when in_turn -> Runner.ack t.runner acks
           | None when fresh || not waiting ->
               enqueue (Shown.( ^ ) restart (Shown.literal (if fresh then "" else " Continue where you left off.")))
           | None -> Runner.ack t.runner acks);
