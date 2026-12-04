@@ -3,8 +3,8 @@
    code under test, each required to fail; counts with minimums, so that
    S1 is not passed by never collecting.
 
-   Move is drawn. The generator does not draw Stray_commit (F4) or Delete_branch (a person's,
-   as a reset): fixed runs only.
+   Move is drawn. The generator does not draw Stray_commit (F4), Checkout (a copy, S1) or
+   Delete_branch (a person's, as a reset): fixed runs only.
 
    COALESCE_DEEP=n (the alias @model-deep, by hand) draws n runs from a
    random base, instead of the suite's fixed seeds. A failure prints its

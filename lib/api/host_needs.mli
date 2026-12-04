@@ -36,9 +36,16 @@ module Pr_obs : sig
   type t = None_open | Open of change | Merged of change | Closed of change
 end
 
-(** A member's branch in the sandbox: its tip ([None]: no such branch) and
-    its commits over the base. *)
-type tip = { head : head option; ahead : int }
+(** A member's branch in the sandbox: its tip ([None]: no such branch),
+    its commits over the base, and [copy]: the tip is in the task's pushed
+    work, in a volume other than its pin's ({!copy_head}), as the mirror has it (kx0m7ttm,
+    S1). A copy is no occupant ({!occupants_of}): a checkout of another
+    task's pushed branch holds nothing. Its commits are all reachable from
+    a ref the mirror keeps (the pending ref, or the forge's branch it
+    fetches), so collecting a volume whose only branches of a task are
+    copies loses nothing of it. Not known (the head's objects not in the
+    mirror, the tip never seen): not a copy, an occupant, the safe side. *)
+type tip = { head : head option; ahead : int; copy : bool }
 
 (** One status read of a running sandbox: [tips], every [coalesce/<task>]
     branch in its volume, a member's or not (a task absent has no branch
@@ -103,8 +110,18 @@ val no_branch : tip
     head an export the comparison decides is made at). *)
 val tip_of : status -> Id.t -> tip
 
-(** The tasks with commits ahead in a status read: its occupants. *)
+(** The tasks with commits ahead in a status read, copies left out: its
+    occupants. *)
 val occupants_of : status -> Id.Set.t
+
+(** The head a branch of [v]'s task in [root]'s volume is a copy of, when
+    its tip is contained in it (kx0m7ttm, S1): its typed work's head,
+    [Waiting]'s or [At_forge]'s (any round), for a task pinned to another
+    root only. In its pin's volume, with no work pushed or waiting, or
+    unpinned, [None]: no copy. An unpinned task's volumes are where
+    occupancy places it (P3): a copy there would take it off a mark and
+    move it (the pass pins it by the marks). *)
+val copy_head : root:Id.t -> V1.Task_view.t -> head option
 
 (** A slot's observation, its members made here (model 1.3): [by_rule], the
     tasks whose root it is by today's rule; to them, the occupants on the

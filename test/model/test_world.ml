@@ -641,6 +641,28 @@ let test_pinned_elsewhere () =
   Alcotest.(check bool) "R2's volume collected (R2 done with m)" false (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "still at the forge" true (is_at (W.work w 1))
 
+(* S1 (kx0m7ttm): m pinned to R1 and pushed from there; an agent in R2
+   checks out m's pushed branch to read it, no commit of its own: a copy,
+   no hold. m is judged at its pin as usual: a later turn's commit there
+   is exported. R2's volume does not wait on m: the copy is in the
+   mirror, and R2's volume is collected with it. *)
+let test_copy_elsewhere () =
+  let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
+  no_break "m worked in R1, done" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "at the forge" true (is_at (W.work w 1));
+  let r2 = root_id w 1 and m = W.task w 1 in
+  let in_r2 () = match Id.Map.find_opt r2 w.W.volumes with Some v -> Id.Map.mem m v.branches | None -> false in
+  no_break "a checkout in R2" w [ Turn_start 2; Checkout (2, 1) ];
+  Alcotest.(check bool) "the copy in R2's volume" true (in_r2 ());
+  no_break "the turn ends" w [ Turn_end 2; Pass 0 ];
+  Alcotest.(check bool) "not held, nothing said" false (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
+  Alcotest.(check bool) "R2's volume collected (R2 done with, the copy no occupant)" false (Id.Map.mem r2 w.W.volumes);
+  Alcotest.(check bool) "  R2's mark records no m" false
+    (match (State.get w.W.state r2).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.mem m tasks | _ -> false);
+  let before = W.work w 1 in
+  no_break "another commit in R1" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "exported again from its pin" true (is_at (W.work w 1) && W.work w 1 <> before)
+
 (* The review of d2a48e1's deep runs. D1: a reassign in the middle of
    agent-a's pass, then the says of its stale comparison: dropped with it
    (its Occupants stale), not refused. D2: a second start of the same
@@ -754,6 +776,7 @@ let () =
           Alcotest.test_case "a real loss: no first mark, said once (7b2a)" `Quick test_real_loss_no_first_mark;
           Alcotest.test_case "the pin, then a stop before the turn" `Quick test_pin_then_stop;
           Alcotest.test_case "pinned elsewhere: held, kept (R4)" `Quick test_pinned_elsewhere;
+          Alcotest.test_case "a copy elsewhere: no hold (S1)" `Quick test_copy_elsewhere;
           Alcotest.test_case "D1: says of a stale comparison" `Quick test_d1;
           Alcotest.test_case "D1b: a right taken away mid-pass" `Quick test_d1b;
           Alcotest.test_case "D2: a reassign, the next start" `Quick test_d2 ] );

@@ -4855,6 +4855,9 @@ let test_status_read () =
   let base = out (Printf.sprintf "git -C %s rev-parse main" (q work)) in
   sh (Printf.sprintf "%s checkout -q -b side && %s commit -q --allow-empty -m w && git -C %s push -q origin side" git_c git_c (q work));
   let over = out (Printf.sprintf "git -C %s rev-parse side" (q work)) in
+  (* One commit past [over], in the mirror too (S1's "still held"). *)
+  sh (Printf.sprintf "%s checkout -q -b past && %s commit -q --allow-empty -m p && git -C %s push -q origin past" git_c git_c (q work));
+  let past = out (Printf.sprintf "git -C %s rev-parse past" (q work)) in
   let env = env () in
   let git args =
     let o = Buffer.create 64 in
@@ -4871,11 +4874,26 @@ let test_status_read () =
     { upstream = []; untracked = []; untracked_truncated = false; dirty = None; modified = None;
       branches = [ (br a, base); (br b, over); (br n, String.make 40 'e'); ("work", base); ("coalesce/nope", base) ] }
   in
+  let head s = Result.get_ok (Hosted.head_of_string s) in
+  let no_copy _ = None in
+  (* S1 (kx0m7ttm): a copy, the tip contained in the head [copy_head]
+     gives, in the mirror; one commit past it, or a head whose objects
+     the mirror lacks: no copy. *)
+  let copy ~tip h =
+    match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false ~copy_head:(fun _ -> h) { g with branches = [ (br b, tip) ] } with
+    | Error e -> Alcotest.fail e
+    | Ok st -> (Id.Map.find b st.tips).copy
+  in
+  Alcotest.(check bool) "S1: the tip at the pushed head: a copy" true (copy ~tip:over (Some (head over)));
+  Alcotest.(check bool) "  an ancestor of it: a copy" true (copy ~tip:base (Some (head over)));
+  Alcotest.(check bool) "  one commit past it: no copy" false (copy ~tip:past (Some (head over)));
+  Alcotest.(check bool) "  its objects not in the mirror: no copy" false (copy ~tip:over (Some (head (String.make 40 'd'))));
+  Alcotest.(check bool) "  no head given: no copy" false (copy ~tip:over None);
   (* A task's branch whose tip cannot be read: the read not known. *)
-  (match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false { g with branches = (br (Id.of_string_exn "d0000000"), "short") :: g.branches } with
+  (match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:false ~copy_head:no_copy { g with branches = (br (Id.of_string_exn "d0000000"), "short") :: g.branches } with
   | Error _ -> ()
   | Ok _ -> Alcotest.fail "a task branch's unreadable tip: read");
-  match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:true g with
+  match Coalesce_agent.Status_read.of_git ~code:c ~turn_running:true ~copy_head:no_copy g with
   | Error e -> Alcotest.fail e
   | Ok st ->
       let ahead id = Option.map (fun (t : Coalesce_api.Host_needs.tip) -> t.ahead) (Id.Map.find_opt id st.tips) in

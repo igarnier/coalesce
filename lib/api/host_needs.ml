@@ -13,7 +13,7 @@ module Pr_obs = struct
   type t = None_open | Open of change | Merged of change | Closed of change
 end
 
-type tip = { head : head option; ahead : int }
+type tip = { head : head option; ahead : int; copy : bool }
 type status = { tips : tip Id.Map.t; turn_running : bool }
 
 type slot_observed = {
@@ -47,11 +47,18 @@ let lost_from (w : Hosted.work) ~pending ~forge_branch ~merged =
    head (said once by its row, R-2). *)
 let lost_work (w : Hosted.work) = match w with Waiting { head; _ } -> Some (Hosted.Refused { head = Some head; refusal = Lost }) | _ -> None
 
-let no_branch = { head = None; ahead = 0 }
+let no_branch = { head = None; ahead = 0; copy = false }
 let tip_of (st : status) id = Option.value (Id.Map.find_opt id st.tips) ~default:no_branch
 
-(* The branches with commits ahead: what a status read records. *)
-let occupants_of (st : status) = Id.Map.fold (fun id (t : tip) acc -> if t.ahead > 0 then Id.Set.add id acc else acc) st.tips Id.Set.empty
+(* The branches with commits ahead, copies left out (S1): what a status
+   read records. *)
+let occupants_of (st : status) = Id.Map.fold (fun id (t : tip) acc -> if t.ahead > 0 && not t.copy then Id.Set.add id acc else acc) st.tips Id.Set.empty
+
+let copy_head ~root (v : V1.Task_view.t) =
+  match v.task.hosted.pin with
+  | Some p when not (Id.equal p root) -> (
+      match v.task.hosted.work with Waiting { head; _ } | At_forge { head; _ } -> Some head | Unknown | Nothing_to_push _ | Refused _ -> None)
+  | Some _ | None -> None
 
 let recorded_occupants (root : V1.Task_view.t) =
   match root.task.hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> tasks | _ -> Id.Set.empty

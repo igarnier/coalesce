@@ -103,6 +103,10 @@ type action =
   | Stray_commit of int * int
       (** F4: during a turn in the slot a task's index names, a commit on
           another task's branch, member or not (fixed runs only) *)
+  | Checkout of int * int
+      (** during a turn in the slot a task's index names, another task's
+          branch checked out as the forge has it, no commit of its own: a
+          copy (kx0m7ttm, S1; fixed runs only) *)
   (* A person's *)
   | Delete_branch of int * int
       (** a person deletes a task's branch in the volume of the slot a
@@ -156,6 +160,7 @@ let rec show_action = function
   | Turn_end r -> Printf.sprintf "Turn_end %d" r
   | Complete t -> Printf.sprintf "Complete %d" t
   | Stray_commit (r, t) -> Printf.sprintf "Stray_commit (%d, %d)" r t
+  | Checkout (r, t) -> Printf.sprintf "Checkout (%d, %d)" r t
   | Delete_branch (r, t) -> Printf.sprintf "Delete_branch (%d, %d)" r t
   | Reassign (t, p) -> Printf.sprintf "Reassign (%d, %d)" t p
   | Reopen t -> Printf.sprintf "Reopen %d" t
@@ -428,9 +433,24 @@ module World (U : Under_test) = struct
 
   (* ---------- The observation ---------- *)
 
-  let tip_of w v task : N.tip =
+  (* S1's copy (kx0m7ttm), as the host's mirror reads it: the tip in the
+     history of the head [N.copy_head] gives, that head the mirror's
+     pending ref's or the forge's branch's (which the mirror fetches);
+     else no copy. *)
+  let copy_in w r task b =
+    match (b, N.copy_head ~root:r (view w task)) with
+    | c :: _, Some h ->
+        let at m = match Id.Map.find_opt task m with Some (c' :: _ as l) when head_of c' = h -> List.mem c l | _ -> false in
+        at w.mirror || at w.forge
+    | _ -> false
+
+  let tip_of w r v task : N.tip =
     let b = Option.value (Id.Map.find_opt task v.branches) ~default:[] in
-    { head = (match b with c :: _ -> Some (head_of c) | [] -> None); ahead = List.length (List.filter (fun c -> not (List.mem c w.base)) b) }
+    {
+      head = (match b with c :: _ -> Some (head_of c) | [] -> None);
+      ahead = List.length (List.filter (fun c -> not (List.mem c w.base)) b);
+      copy = copy_in w r task b;
+    }
 
   let forge_head w task = match Id.Map.find_opt task w.forge with Some (c :: _) -> Some (head_of c) | _ -> None
 
@@ -529,7 +549,7 @@ module World (U : Under_test) = struct
     (* Only a sandbox of its own is read (Q1 of commit 4). *)
     | Some Live, Some _ when others -> Not_known "another principal's sandbox"
     (* Every branch in the volume, a member's or not. *)
-    | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w v id) v.branches; turn_running = Id.Set.mem r w.turn }
+    | Some Live, Some v -> Seen { tips = Id.Map.mapi (fun id _ -> tip_of w r v id) v.branches; turn_running = Id.Set.mem r w.turn }
     | _ -> Not_known "no running sandbox"
 
   let obs ?(listed = true) ?(fetched = true) ~slot w id : N.observed =
@@ -599,8 +619,9 @@ module World (U : Under_test) = struct
     let v = view w id in
     (* Its work there: a branch in that volume (the comparison's held arm
        says nothing with nothing ahead; the follow-up to e7fddec: without
-       it, a task pinned elsewhere read as held in every other volume). *)
-    (match Id.Map.find_opt r w.volumes with Some vol -> Id.Map.mem id vol.branches | None -> false)
+       it, a task pinned elsewhere read as held in every other volume),
+       and not a copy (kx0m7ttm, S1). *)
+    (match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some b -> not (copy_in w r id b) | None -> false) | None -> false)
     &&
     let recorded = Id.Map.fold (fun _ (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> n + 1 | _ -> n) (State.tasks w.state) 0 in
     match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2
@@ -1079,6 +1100,11 @@ module World (U : Under_test) = struct
             let c = new_commit w in
             let add m = Id.Map.update id (fun l -> Some (c :: Option.value l ~default:[])) m in
             w.volumes <- Id.Map.add r { branches = add v.branches; ghost = add v.ghost } w.volumes
+        | _ -> ())
+    | Checkout (ri, ti) -> (
+        let r = slot w ri and id = task w ti in
+        match (Id.Map.find_opt r w.volumes, Id.Map.find_opt id w.forge) with
+        | Some v, Some (_ :: _ as l) when Id.Set.mem r w.turn -> w.volumes <- Id.Map.add r { v with branches = Id.Map.add id l v.branches } w.volumes
         | _ -> ())
     | Delete_branch (ri, ti) -> (
         let r = slot w ri and id = task w ti in

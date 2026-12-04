@@ -8,7 +8,12 @@
     contains is zero; any other tip, one the mirror never saw included, is
     not zero ([ahead = 1]), which is the safe side (it holds the volume).
     The base is the project's base branch as the mirror has it after its
-    fetch. *)
+    fetch.
+
+    [copy] (kx0m7ttm, S1): the tip is contained in the head [copy_head]
+    gives for its task ({!Coalesce_api.Host_needs.copy_head}), in the
+    mirror. A head whose objects the mirror lacks, or a tip it never saw,
+    reads as not contained, so as no copy: the safe side. *)
 
 (** [turn_running]: a turn this host, or an earlier run of it, still
     awaits (the record carries none). Branches that are not
@@ -19,4 +24,8 @@
     mirror's containment test answers "not contained", so "not zero": the
     safe side. *)
 val of_git :
-  code:Code.t -> turn_running:bool -> Control_plane.git_state -> (Coalesce_api.Host_needs.status, string) result
+  code:Code.t ->
+  turn_running:bool ->
+  copy_head:(Coalesce_core.Id.t -> Coalesce_core.Hosted.head option) ->
+  Control_plane.git_state ->
+  (Coalesce_api.Host_needs.status, string) result

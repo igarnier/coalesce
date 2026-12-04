@@ -7,7 +7,7 @@ module N = Coalesce_api.Host_needs
 let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c))
 let r n = Result.get_ok (Hosted.round_of_int n)
 let line s = Result.get_ok (Hosted.line_of_string s)
-let tip ?head ahead : N.tip = { head; ahead }
+let tip ?head ?(copy = false) ahead : N.tip = { head; ahead; copy }
 let show = function `Same -> "same" | `Export -> "export" | `Update w -> "update to " ^ (Hosted.to_flat (Hosted.with_work w Hosted.empty)).f_work
 let result = Alcotest.testable (fun ppf x -> Format.pp_print_string ppf (show x)) ( = )
 let k name expected w ~tip ?forge ?round () = Alcotest.check result name expected (N.compare w ~tip ~forge_branch:forge ~round)
@@ -593,6 +593,23 @@ let test_occupancy () =
   Alcotest.(check bool) "pinned elsewhere, commits here: held" true (Id.Set.mem (id "p") s.held);
   let s = slot ~root:r2 ~by_rule:[] ~all:[ r1; r2; p ] (tips [ ("p", tip ~head:(hd 'f') 0) ]) in
   Alcotest.(check bool) "pinned elsewhere, nothing ahead: not a member" false (Id.Map.mem (id "p") s.members);
+  (* S1 (kx0m7ttm): a copy of its pushed work there, commits ahead and
+     all: no occupant, not held, not a member, not recorded. *)
+  let s = slot ~root:r2 ~by_rule:[] ~all:[ r1; r2; p ] (tips [ ("p", tip ~head:(hd 'f') ~copy:true 2) ]) in
+  Alcotest.(check bool) "pinned elsewhere, a copy here: not held, not a member" true
+    ((not (Id.Set.mem (id "p") s.held)) && not (Id.Map.mem (id "p") s.members));
+  Alcotest.(check bool) "  not recorded as an occupant" true
+    (match (N.comparison ~me s).occupants with Some (_, o) -> not (Id.Set.mem (id "p") o) | None -> false);
+  (* The copy's head: its typed work's, pushed or waiting, pinned elsewhere. *)
+  let since = Timestamp.of_string_exn "2026-11-27T12:00:00Z" in
+  let head_of name expected ~root v = Alcotest.(check (option string)) name expected (Option.map Hosted.head_to_string (N.copy_head ~root:(id root) v)) in
+  let f = Some (String.make 40 'f') in
+  head_of "copy head: at the forge, pinned elsewhere" f ~root:"r2" (task ~pin:"r1" ~work:(At_forge { head = hd 'f'; round = None }) "p");
+  head_of "  waiting" f ~root:"r2" (task ~pin:"r1" ~work:(Waiting { head = hd 'f'; round = Some (r 1); since }) "p");
+  head_of "  unpinned: none (occupancy places it)" None ~root:"r2" (task ~work:(At_forge { head = hd 'f'; round = Some (r 1) }) "p");
+  head_of "  in its pin: none" None ~root:"r1" (task ~pin:"r1" ~work:(At_forge { head = hd 'f'; round = None }) "p");
+  head_of "  nothing pushed: none" None ~root:"r2" (task ~pin:"r1" ~work:(Nothing_to_push { tip = Some (hd 'f') }) "p");
+  head_of "  refused: none" None ~root:"r2" (task ~pin:"r1" ~work:(Refused { head = Some (hd 'f'); refusal = Ours (line "x") }) "p");
   (* (b): one mark, a pin; two, none; pinned or another's, none. *)
   let pins vs = List.map (fun (i, u) -> (Id.to_string i, Hosted.update_name u)) (N.pins ~me (views vs)) in
   Alcotest.(check (list (pair string string))) "pins: one mark" [ (Id.to_string (id "c"), "set_pin") ] (pins all);
