@@ -290,11 +290,6 @@ let say_appeared t ~on ~whose ?refused p =
       | Some _ | None -> ())
   | Note_only -> post t (Entry.Task on) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey)
 
-(* By the invariant in sandbox.mli (fzjz78pg): [v] is the work sandbox's
-   carrier. *)
-(* What changed in [r]'s problems since they were last reported on [v]
-   (its workstream's root): said on the task. Returns the keys tracked now,
-   for write_problems; writes nothing. *)
 (* The problems said on a task: its told marks [Sandbox_problem key]
    (80f2dfbq, B4c-2), the one record of what was said; the field
    [host.sandbox.problems] is written from the same keys, for display
@@ -307,6 +302,10 @@ let tell_problem t (v : Task_view.t) add k =
   | Ok p -> ignore (tell t v.task.id [ (if add then Hosted.Add_told (Sandbox_problem p) else Hosted.Remove_told (Sandbox_problem p)) ])
   | Error e -> t.log (Printf.sprintf "%s: sandbox problem not told: %s" (Id.to_string v.task.id) e)
 
+(* What changed in [r]'s problems since they were last reported on [v],
+   the work sandbox's carrier (the invariant in sandbox.mli, fzjz78pg):
+   said on it. Returns the keys tracked now, for write_problems; writes
+   nothing else. *)
 let report_problems t ?refused (v : Task_view.t) (r : record) =
   let reported = List.filter (fun k -> not (is_reassigned_key k)) (told_problems v) in
   (* Those tracked: at most the told set's bound for them, less one for
@@ -1289,7 +1288,7 @@ let acted actions =
    as many kept said: past it, the oldest not standing now go first (at
    worst a problem said again, never one said no more). Clearing is not
    said: a visit ends with its round. *)
-let report_visit t ?refused (purpose : Sandbox_rules.purpose) (v : Task_view.t) (r : record) =
+let report_visit t ?refused (kind : [ `Review | `Answer ]) (v : Task_view.t) (r : record) =
   let max = Hosted.Told.problems_max in
   let key = (v.task.id, v.task.round) in
   let said = Option.value (Hashtbl.find_opt t.visit_said key) ~default:[] in
@@ -1297,9 +1296,9 @@ let report_visit t ?refused (purpose : Sandbox_rules.purpose) (v : Task_view.t) 
   let current = List.map (fun p -> p.pkey) tracked in
   let appeared = List.filter (fun p -> not (List.mem p.pkey said)) tracked in
   let whose =
-    match purpose with
-    | Review -> Printf.sprintf "the review of %s (round %d)" (Id.to_string v.task.id) v.task.round
-    | Answer | Work -> Printf.sprintf "the answer on %s" (Id.to_string v.task.id)
+    match kind with
+    | `Review -> Printf.sprintf "the review of %s (round %d)" (Id.to_string v.task.id) v.task.round
+    | `Answer -> Printf.sprintf "the answer on %s" (Id.to_string v.task.id)
   in
   List.iter (fun p -> say_appeared t ~on:v.task.id ~whose ?refused p) appeared;
   let said = said @ List.map (fun p -> p.pkey) appeared in
@@ -1366,13 +1365,24 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
   in
   write_problems t views ~recs:(recs @ moved) ~reassigned;
   (* A visit's sandbox: its problems on the visited task, once a run. *)
-  List.iter
-    (fun rec_ ->
-      match Sandbox_rules.slot_of rec_ with
-      | Some ({ purpose = (Review | Answer) as purpose; task } : Sandbox_rules.slot) ->
-          Option.iter (fun v -> report_visit t ?refused purpose v rec_) (Id.Map.find_opt task views)
-      | _ -> ())
-    records;
+  let visiting =
+    List.filter_map
+      (fun rec_ ->
+        let visit kind task =
+          Option.iter (fun v -> report_visit t ?refused kind v rec_) (Id.Map.find_opt task views);
+          Some task
+        in
+        match Sandbox_rules.slot_of rec_ with
+        | Some { purpose = Review; task } -> visit `Review task
+        | Some { purpose = Answer; task } -> visit `Answer task
+        | Some { purpose = Work; _ } | None -> None)
+      records
+  in
+  (* A visit whose sandbox is gone (its visit over): its memory dropped,
+     so the table holds only the visits running (coalesce-e8 on ef757a9).
+     A sandbox made again for the same round says a standing problem once
+     more: the trade-off already made for a restart. *)
+  Hashtbl.filter_map_inplace (fun (task, _) said -> if List.exists (Id.equal task) visiting then Some said else None) t.visit_said;
   (* host.sandbox is a display field (80f2dfbq, B6; Ilias's 2(a)):
      the reads of it below decide only what it shows (stale states
      cleared, the carrier's set from the record), never an action on a

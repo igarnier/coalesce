@@ -1,4 +1,4 @@
-(** Store invariants I1–I8 and warnings W1–W2 (SPEC §3.6). *)
+(** Store invariants I1–I11 and warnings W1–W5 (SPEC §3.6). *)
 
 type violation =
   | Malformed of { task : Id.t; field : string; reason : string }  (** I1 *)
@@ -221,7 +221,7 @@ let cancelled_ancestors st =
 
 let is_ancestor st ~ancestor id = List.exists (Id.equal ancestor) (State.ancestors st id)
 
-(** Invariant violations (SPEC §3.6, I1–I8). [cycles:false] skips the
+(** Invariant violations (SPEC §3.6, I1–I11). [cycles:false] skips the
     constraint-graph check (I4), which is only needed when parent or
     dependency edges, or the set of leaves, changed. *)
 let violations ?(cycles = true) st =

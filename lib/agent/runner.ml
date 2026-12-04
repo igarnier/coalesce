@@ -125,8 +125,9 @@ let after_turn t s what f =
    Its own task: once done (integrated). A visit: once nothing is owed;
    else, after a turn the agent ended, one more prompt then the end (the
    bound, Visit_end); after a turn that failed, or an earlier run's, the
-   visit ends uncounted and the follow loop starts it again (a review's
-   restarts uncapped, hyvyfy85; an answer's capped by Visits.max_starts);
+   visit ends uncounted and the follow loop starts it again (each capped
+   by Visits.max_starts: a review's per round, an answer's per question;
+   hyvyfy85);
    after its agent went, it ends with its link. *)
 let turn_over t s outcome =
   ignore (Sessions.end_turn s);

@@ -370,14 +370,14 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 
 | Op | Preconditions | Effect |
 |---|---|---|
-| **O1 create**(title, description, owner, parent?, depends_on?, metadata…) | If a parent is given, it is not effectively cancelled and is not a `done` leaf. | New leaf with status `todo`. The parent converts per §3.2. |
-| **O2 edit**(id, patch) | The patch touches only `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields`. | Fields updated. |
-| **O3 move**(id, parent \| root) | The new parent is not effectively cancelled and is not a `done` leaf. | `parent` changes. The old and new parents convert per §3.2. |
+| **O1 create**(title, description, owner, parent?, depends_on?, metadata…) | If a parent is given, it is not effectively cancelled and is not a `done` leaf nor a leaf `in_review` (§3.2). | New leaf with status `todo`. The parent converts per §3.2. |
+| **O2 edit**(id, patch) | The patch touches only `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields`, and `reviewers` (a project admin's only, else `403`). | Fields updated. |
+| **O3 move**(id, parent \| root) | The new parent is not effectively cancelled and is not a `done` leaf nor a leaf `in_review` (§3.2). | `parent` changes. The old and new parents convert per §3.2. |
 | **O4 dep_add**(x, y) / **dep_rm**(x, y) | For `dep_add`: `eff(x)` is not terminal. | `depends_on(x)` updated. |
 | **O5 start**(id) | Leaf, status `todo`, or `in_review` (withdrawing it). Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
-| **O5b claim**(id, steal?) | Leaf, status `todo` or `in_progress`. Actor is a project member. If the task is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := actor` and status `in_progress`, in one revision: `take` then `start` as a single operation. Readiness is not required. A no-op if the actor already has it in progress. Of several concurrent claims of a `todo` task, exactly one succeeds; the others fail with `steal_required` (§8.2). |
+| **O5b claim**(id, steal?) | Leaf, status `todo` or `in_progress`. Actor is a project member. If the task is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := actor` and status `in_progress`, in one revision: `take` then `start` as a single operation. Readiness is not required. A no-op if the actor already has it in progress, or in review (a claim does not withdraw it: `start` does, O5). Of several concurrent claims of a `todo` task, exactly one succeeds; the others fail with `steal_required` (§8.2). |
 | **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, for example after a dispatched command failed (§10.3), so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
-| **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. `take` is `assign` to the actor itself. |
+| **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. An owner change withdraws a task in review (its verdicts cleared) and drops its `host.` fields and the owner-bound parts of the host's value (§3.1). `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. A reason given with nothing to force past is kept as the `close_reason` all the same (7qc1qcd7: it was dropped); a blank one is absent (§9.2). Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both, a reason given at the submission standing unless the completion gives one. A forced submission whose prerequisites are all done by its completion forces past nothing (`forced_over` empty) and keeps its reason as the `close_reason`. |
 | **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message, shown on the timeline with its revision (§8, *Timeline item*). Like any exit from done, it drops the agent host's export state, the task's and that of its ancestors no longer done (§9.2). Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
@@ -1188,7 +1188,7 @@ page, served from the same origin (*Web UI* below):
 | `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness` (`ready`, `blocked` or `broken`; another value is a `400`), `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question it has the turn in) | `[Task]`, sorted by priority then id |
 | `POST /api/v1/projects/{p}/tasks` | member | O1 fields: `title`, `description`, optional `owner`, `parent`, `depends_on`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields` | write result |
 | `GET /api/v1/projects/{p}/tasks/{id}` | viewer | | Task |
-| `PATCH /api/v1/projects/{p}/tasks/{id}` | member | O2 patch: any of `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers` (replace; `null` clears `due`/`acceptance`), `fields` (merge; a `null` value removes the key) | write result |
+| `PATCH /api/v1/projects/{p}/tasks/{id}` | member | O2 patch: any of `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers` (replace; `null` clears `due`/`acceptance`), `fields` (merge; a `null` value removes the key), `reviewers` (a project admin's only, else `403`) | write result |
 | `DELETE /api/v1/projects/{p}/tasks/{id}` | member | | write result (O10) |
 | `POST /api/v1/projects/{p}/tasks/{id}/move` | member | `{parent}` (`null`: root) | write result (O3) |
 | `PUT /api/v1/projects/{p}/tasks/{id}/deps/{prereq}` | member | | write result (O4 add) |
@@ -1493,7 +1493,10 @@ beyond §9.2.
 - **Claim, then run:** each task is claimed (O5b, never with `steal`) before
   `CMD` runs. A lost claim (`conflict`) is not an error: the task is skipped.
   A claim that changes nothing means the caller already has the task in
-  progress elsewhere (another dispatcher): it is skipped too. At most
+  progress elsewhere (another dispatcher): it is skipped too, unless it
+  follows a retry of the same claim (the earlier answer lost: it is ours).
+  A claim refused otherwise (a `404`, a precondition) skips the task for
+  the run. At most
   `--jobs N` commands (default 1) run at once.
 - **The command:** `/bin/sh -c CMD`, with the dispatcher's working directory,
   standard streams and environment, plus `COALESCE_TASK` (the full task id),
@@ -1521,8 +1524,10 @@ beyond §9.2.
 - **Errors:** transport errors, unexpected responses and 5xx errors are
   retried with exponential backoff (1 s, doubling, at most 60 s): forever
   when long-running, 6 attempts with `--once`, after which it exits with
-  code 7. A rejected token or an unknown
-  project stops the dispatcher (exit code 6 or 3).
+  code 7 (unreachable), or 1 (a 5xx or an unreadable answer). A rejected
+  token or an unknown project stops the dispatcher as a signal does (its
+  running commands get SIGTERM, noted on their tasks), with exit code 6
+  or 3.
 - **Stopping:** on SIGINT or SIGTERM it starts no new command, sends SIGTERM to
   the running ones (SIGKILL 10 s later), records the interruption on their
   tasks (which stay `in_progress`), and exits with code 130. A second signal
@@ -1584,6 +1589,8 @@ instruction to work on it; questions and answers go through the board
   B5b: the field `host.acp.session`, the record until then, is read for
   nothing, so a task carrying only it is not resumed from it), before the
   first prompt is queued and before what the session is told is marked.
+  Without sandboxes, the agent's exit (or its failure to initialize)
+  stops the host, said in its log, for its supervisor to start it again.
   A session that changes drops the `earlier_work` mark: the session now
   running was told nothing. The first prompt is the agent protocol
   (docs/agent-protocol.md, with the task, project, principal and sponsor
@@ -1621,7 +1628,8 @@ instruction to work on it; questions and answers go through the board
     run), and gives the turn up after 30 minutes. Once the turn has ended,
     the host forgets its prompt, so a later restart does not await it
     again.
-- **Integration:** after each turn the host looks at the session's task.
+- **Integration** (local mode; with sandboxes, *Code out* below): after
+  each turn the host looks at the session's task.
   Once it is done (`eff = done`, including through subtasks), the host
   commits whatever is left in the worktree on `coalesce/<task>`, under the
   agent's name (trailer `Coalesce-Task: <task>`), links the branch's head
@@ -1820,7 +1828,10 @@ instruction to work on it; questions and answers go through the board
   prompt so leaves no session told to carry on without its protocol; the
   cost is a first prompt sent twice to an agent that took it and died
   before showing it. Without a state file (a local host), a resumed
-  session is told to carry on: a defect left open, 5ebk0g4g.
+  session is told to carry on: a defect left open, 5ebk0g4g. What
+  became of the task's earlier work leads that first prompt; in a session
+  already prompted, a stop between queuing a prompt and sending it leaves
+  that told mark set and the agent untold (accepted; *Earlier work*).
 - **One host per principal:** the host takes its principal's lease (§9.2,
   *Leases and presence*) before anything else, with a lifetime of 60 s,
   renewed every 20 s, and released when it stops.
@@ -2391,7 +2402,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     same workstream share its agent.
 - **Agents:** a session's agent is its sandbox's, reached over *Attach*:
   - The host attaches when it starts or resumes the session, once the
-    sandbox runs, waiting up to two minutes for the reconciler to create it.
+    sandbox runs, waiting two minutes or more for the reconciler to create
+    it (a listing every 2 s, 61 in all).
     It does not wait when the task's sandbox should not run (suspended,
     absent).
   - **Attaching runs in the background,** one at a time per workstream:
@@ -2549,11 +2561,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     and the agent protocol says to start from it), and the pushed branches
     of the tasks the members depend on, whatever their owner (the protocol
     says a subtask may start from one). Each is imported when missing and
-    brought to the mirror's head when it differs, at each attach, so that
+    brought to the mirror's head when it differs, at each attach and each
+    follow (below), so that
     such a ref absent means not pushed; never when the sandbox has a
     branch of that name itself (then it is its source). A branch owed that
-    cannot be brought in holds the link: the session does not start
-    without it, and the next attach tries again. So does a sandbox that
+    cannot be brought in holds the link: the attach seeds again up to 3
+    times, 2 s apart (for any reason that holds it), then the session does
+    not start without it, and the next attach tries again. So does a sandbox that
     cannot be given its code (1zqf8d7w): one holds its code when the branch
     its session works on is checked out (a local branch: `coalesce/<task>`,
     `review/<task>`, `answer/<task>`, or the base when there is nothing
@@ -2569,8 +2583,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     (its saying on the board is 53fz0s4n). Otherwise it sends an incremental
     bundle since the sandbox's `upstream/<base>`, or a complete one if the
     mirror does not have that commit.
-  - **Following:** every 120 seconds the host fetches the mirror, and the
-    live sandboxes' `upstream/<base>` follow. An import only changes
+  - **Following:** every 120 seconds each live sandbox is seeded again:
+    the mirror fetched for it, its `upstream/<base>` and the branches owed
+    to it brought to the mirror's heads. An import only changes
     upstream refs, never the agent's branches or working tree.
 - **Code out:** each task's work goes on its own branch,
   `coalesce/<task>`. The agent instructions' sandbox variant says so:
@@ -2974,9 +2989,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - the agent's `edit` tool refuses them (and their names before the
     prefix);
   - the names before the prefix (`pr`, `export`, …) were renamed once in
-    the live stores at the upgrade (2026-11-23); they are ordinary field
-    names now, which only the agent's edit tool still refuses (for
-    sessions that learned them before).
+    the live stores at the upgrade (2026-11-23); an agent writes them only
+    with its host's mark, as the `host.` fields (§5.1: the server refuses
+    them otherwise), and its edit tool refuses them (for sessions that
+    learned them before).
 
   The merging, on each look at a pull request:
   - **open, its task in review with every reviewer approving:** the host
@@ -2987,6 +3003,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     and says so in a note. Not mergeable (a conflict): a note, the task
     withdrawn from review, and its agent prompted to merge the base branch
     into its own (new commits, never a rewrite) and submit again;
+  - **open, approved, its head not the one pushed for review:** a note,
+    the task withdrawn from review, and its agent told to check its branch
+    and submit again (marked once per round, `pr_outcome:<head>:moved`);
   - **merged by hand** on GitHub: once every reviewer approved, the task is
     completed; before, a note says it is done once they do;
   - **closed without merging:** the task is given back (`todo`, still its
@@ -3038,7 +3057,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   A head not in the mirror is unknown too.
   The told mark `earlier_work:<head>` (the full name the mirror gives the
   link's short head; 80f2dfbq, B4b) keeps the head told, set once the
-  prompt is queued: the session that has it in its history was told. A
+  prompt is queued: the session that has it in its history was told
+  (in an already prompted session, a host stopping between the queuing
+  and the sending leaves it marked and untold: accepted; a session never
+  prompted is told as a new one, e9qa1d9t). A
   new session (a start, or a resume whose session was lost) is told
   whatever the mark says; a resumed session with its history is not told
   that head again. A head the mirror lacks is not marked, and is told
@@ -3194,7 +3216,8 @@ Which era a transport serves:
 
   Tasks are named by id or unique prefix. API errors are returned as tool
   errors (`isError`) with the error's message.
-- **Events:** the toolset reports `ask` and `complete` to its user (the
+- **Events:** the toolset reports `ask`, `complete` and `review` (the
+  verdict and its body) to its user (the
   agent host), which reacts without waiting for notifications.
 - **Standalone:** `coalesce mcp [--task T]` serves the toolset over stdio
   with the caller's own credentials, scoped to `T` when given, for agents

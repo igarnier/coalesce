@@ -1,4 +1,5 @@
-(** Task operations (SPEC §4, O1–O10, O5b). Each operation is a pure function from
+(** Task operations (SPEC §4: O1–O10, O5b, O5c, O13–O16;
+    O11 and O12, entries and artifacts, are elsewhere). Each operation is a pure function from
     a state to a new state plus the set of tasks it changed. The result is
     always checked against the invariants; an operation that would break one
     is rejected. *)

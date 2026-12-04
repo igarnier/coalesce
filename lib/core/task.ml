@@ -224,9 +224,10 @@ module Host = struct
   let workspace = "host.workspace"  (** the root whose sandbox holds the task's work (twfe5hap) *)
 
   (** The names before the prefix (renamed once in the live stores at the
-      upgrade, 2026-11-23): only the agent's edit tool still refuses them,
-      for sessions that learned them earlier. Elsewhere they are ordinary
-      field names. *)
+      upgrade, 2026-11-23): reserved as the host's fields are ({!reserved}:
+      the server refuses them to an agent without its host's mark), and
+      the agent's edit tool refuses them, for sessions that learned them
+      earlier. *)
   let legacy =
     [
       ("pr", pr);
