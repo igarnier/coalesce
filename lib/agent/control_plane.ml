@@ -540,7 +540,10 @@ let of_task c ~server ~project ~me task =
     say (older versions): then it is learnt from the first record. *)
 let egress c =
   let* status, text = request c `GET "/v1/info" in
-  if status <> 200 then Error (error_of status text)
+  (* No /v1/info: it announces nothing (g9sbk5yf), as one without the
+     field; each spec's require still holds the sandbox to an allow-list. *)
+  if status = 404 then Ok None
+  else if status <> 200 then Error (error_of status text)
   else
     let* j = json text in
     match j with

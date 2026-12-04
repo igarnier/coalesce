@@ -231,6 +231,7 @@ val record_of_volume : volume -> record
 val is_visit_volume : volume -> bool
 
 (** The control plane's egress policy (GET /v1/info); [None] if it does
+    not have that route (404, g9sbk5yf) or
     not say. *)
 val egress : control -> (string option, string) result
 

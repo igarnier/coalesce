@@ -77,6 +77,21 @@ type visit_said
 
 val visit_said : unit -> visit_said
 
+(** The outages of the control plane's [GET /v1/info] (g9sbk5yf), in
+    memory, a run's (a caller running single passes passes one to {!run}).
+    The invariant: each outage of /v1/info that the host sees is told to
+    its sponsor once, at most once an hour, with its end. An outage is a
+    streak of passes whose read fails (a 404 is no outage: the control
+    plane announces nothing, and each spec's [require] holds); its first
+    failure posts a message on the project log (an agent's message there
+    reaches its sponsor, §6.2), unless one was posted less than [floor]
+    seconds before (default an hour: a flapping control plane is told
+    once an hour at most); a told outage's end posts that it is over.
+    Each failing pass creates nothing and is logged. *)
+type info_outage
+
+val info_outage : ?floor:float -> unit -> info_outage
+
 (** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
     the host's reads. *)
 type gate = {
@@ -110,6 +125,7 @@ val run :
   ?collect_hold:float ->
   ?collecting:collecting ->
   ?visit_said:visit_said ->
+  ?info_outage:info_outage ->
   ?recreates:Recreate_log.t ->
   ?log:(string -> unit) ->
   ?once:bool ->

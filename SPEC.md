@@ -2277,7 +2277,15 @@ reconciler does the same when it writes the typed value (`shadow`).
     host-name proxy) is then no reason to create nothing, since each
     sandbox is checked by `require`; another open value is (checked on
     every pass, each task that should have a sandbox refused with one
-    note).
+    note). A control plane without that route (`404`) announces nothing,
+    as one without the field: sandboxes are created, each spec requiring
+    `allowlist` (g9sbk5yf). Any other failure to read it (a `5xx`, a
+    timeout, an unreadable answer) creates nothing on that pass, logged,
+    the tasks told nothing; and each outage the host sees (a streak of
+    failing passes) is told to its sponsor once, at most once an hour (a
+    flapping control plane is told once an hour at most), by a message on
+    the project log, with its end ("readable again"). That memory is the
+    run's.
   - A sandbox whose record still says something else than `allowlist` is
     deleted at once; a control plane that does not announce its egress is
     learnt from it, and the command creates no more sandboxes until

@@ -1265,6 +1265,7 @@ type fake = {
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
   mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
   mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
+  mutable info_status : int option;  (** GET /v1/info answered with this status instead (g9sbk5yf) *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -1292,7 +1293,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = [] } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1460,6 +1461,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
       respond 401 (Some (`Assoc [ ("error", `String "token") ]))
     else
       match (Http.Request.meth req, segs) with
+      | `GET, [ "v1"; "info" ] when fake.info_status <> None ->
+          respond (Option.get fake.info_status) (Some (`Assoc [ ("error", `String "info unavailable") ]))
       | `GET, [ "v1"; "info" ] when announce ->
           respond 200
             (Some
@@ -3723,6 +3726,53 @@ let test_sandboxes_egress ?(egress = "open") ~announce () =
   pass { sandbox_config with settings = settings ~open_egress:true () };
   Alcotest.(check (list string)) "allowed" [ "demo/" ^ Id.to_string a ] (keys fake);
   Alcotest.(check (option string)) "running" (Some "running") (field admin a)
+
+(* GET /v1/info (g9sbk5yf): a 404 announces nothing, and sandboxes are
+   created (each requiring an allow-list); any other failure creates
+   nothing, and each outage the host sees is told to its sponsor once, at
+   most once per floor, with its end. *)
+let test_sandboxes_info () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let outage = S.info_outage ~floor:1. () in
+  let pass () = S.run ~log:quiet ~once:true ~info_outage:outage ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let notes sub = List.length (List.filter (fun (e : Entry.t) -> contains e.body sub) (ok (C.entries admin "demo" Entry.Project))) in
+  let told () = (notes "/v1/info cannot be read", notes "/v1/info is readable again") in
+  let puts () = List.length (List.filter (String.starts_with ~prefix:"PUT") fake.calls) in
+  fake.info_status <- Some 404;
+  pass ();
+  Alcotest.(check int) "a 404: created" 1 (puts ());
+  Alcotest.(check (pair int int)) "a 404: no outage" (0, 0) (told ());
+  (* Gone, so that the next creations show. *)
+  ignore (ok (C.cancel admin "demo" a ~reason:"x"));
+  pass ();
+  let b = create admin ~owner:bob "b" in
+  let before = puts () in
+  fake.info_status <- Some 500;
+  pass ();
+  pass ();
+  Alcotest.(check int) "an outage: nothing created" before (puts ());
+  Alcotest.(check (pair int int)) "told once" (1, 0) (told ());
+  fake.info_status <- None;
+  pass ();
+  Alcotest.(check int) "over: created" (before + 1) (puts ());
+  Alcotest.(check (pair int int)) "its end told" (1, 1) (told ());
+  (* A flap within the floor: neither it nor its end told. *)
+  fake.info_status <- Some 503;
+  pass ();
+  fake.info_status <- None;
+  pass ();
+  Alcotest.(check (pair int int)) "a flap within the floor: not told" (1, 1) (told ());
+  (* Past the floor, another outage: told, and its end. *)
+  Eio.Time.sleep (clock ()) 1.2;
+  fake.info_status <- Some 500;
+  pass ();
+  fake.info_status <- None;
+  pass ();
+  Alcotest.(check (pair int int)) "another outage, past the floor: told, with its end" (2, 2) (told ());
+  ignore b
 
 (* abscind's egress stage b: /v1/info says "hosts" (the least any sandbox
    gets), and the host creates each sandbox with egress.require
@@ -12109,6 +12159,7 @@ let () =
           Alcotest.test_case "volumes, collected" `Quick test_collect;
           Alcotest.test_case "volumes, collected slowly" `Quick test_collect_bounds;
           Alcotest.test_case "open egress refused, announced" `Quick (test_sandboxes_egress ~announce:true);
+          Alcotest.test_case "/v1/info: a 404, an outage told" `Quick test_sandboxes_info;
           Alcotest.test_case "open egress refused, learnt" `Quick (test_sandboxes_egress ~announce:false);
           (* An egress not known is taken for open (rgt4g15b). *)
           Alcotest.test_case "unknown egress refused, announced" `Quick (test_sandboxes_egress ~egress:"future" ~announce:true);

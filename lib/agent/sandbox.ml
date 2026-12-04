@@ -88,6 +88,17 @@ type gate = {
   sweep : unit -> Id.t option;  (** SH-2: the slot to make, to be read *)
 }
 
+(* The outages of GET /v1/info (g9sbk5yf; the invariant: sandbox.mli). *)
+type info_outage = {
+  floor : float;  (** at most one note in that many seconds *)
+  mutable failing : bool;  (** in an outage *)
+  mutable told : bool;  (** this outage was told: its end is told too *)
+  mutable last_note : float option;  (** when the last outage was told *)
+}
+
+let info_outage ?(floor = 3600.) () = { floor; failing = false; told = false; last_note = None }
+let info_outage_create = info_outage
+
 type t = {
   mutable config : config;
   server : string option;
@@ -130,6 +141,7 @@ type t = {
       (** given a recreate log ([run ?recreates]: the host's); a reconciler
           without one (the CLI's) does not recreate for problems: each run
           would forget the last one's recreates *)
+  info_outage : info_outage;  (** /v1/info's outages, told (g9sbk5yf) *)
   visit_said : (Id.t * int, string list) Hashtbl.t;
       (** a visit sandbox's problems said on the visited task, by its task
           and round, oldest first, at most [Hosted.Told.problems_max]
@@ -1148,6 +1160,32 @@ let classify ~server ~project ~me (views : Task_view.t list) records =
   let records = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) classified in
   (classified, records)
 
+(* An outage of /v1/info: told once, at most once per [floor], with its
+   end (the invariant: sandbox.mli). *)
+let info_failed t why =
+  let o = t.info_outage in
+  if not o.failing then begin
+    o.failing <- true;
+    let now = Unix.gettimeofday () in
+    o.told <- (match o.last_note with Some at -> now -. at >= o.floor | None -> true);
+    if o.told then begin
+      o.last_note <- Some now;
+      post t Entry.Project Entry.Message
+        (Printf.sprintf
+           "**The control plane's /v1/info cannot be read** (%s): this host creates no sandbox until it can. Said once an outage, at most once an hour; the host's log has each pass."
+           why)
+    end
+  end
+
+let info_read t =
+  let o = t.info_outage in
+  if o.failing then begin
+    o.failing <- false;
+    t.log "the control plane's /v1/info is readable again";
+    if o.told then post t Entry.Project Entry.Message "**The control plane's /v1/info is readable again:** sandboxes are created.";
+    o.told <- false
+  end
+
 (* Refused before creating anything when the control plane says its
    egress is open; checked on every pass, as it may change. "hosts"
    is only the least any sandbox gets: each is then created with
@@ -1160,12 +1198,16 @@ let refused t =
   | None, Error why -> Some why
   | None, Ok _ -> (
       match egress t.control with
-      (* The control plane's policy (GET /v1/info): "hosts" too limits it. *)
-      | Ok (Some e) when not (egress_ok t (Control_plane.Egress.of_string e) || e = "hosts") ->
-          Some (refusal (Control_plane.Egress.of_string e))
-      | Ok _ -> None
+      | Ok announced -> (
+          info_read t;
+          match announced with
+          (* The control plane's policy (GET /v1/info): "hosts" too limits it. *)
+          | Some e when not (egress_ok t (Control_plane.Egress.of_string e) || e = "hosts") ->
+              Some (refusal (Control_plane.Egress.of_string e))
+          | _ -> None)
       | Error e ->
           t.log e;
+          info_failed t e;
           Some e)
 
 type desired_state = {
@@ -1509,7 +1551,7 @@ let default_log = Log_text.sink ~prefix:"coalesce agent sandboxes: "
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1531,7 +1573,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); log; gate } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
