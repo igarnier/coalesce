@@ -8,7 +8,16 @@
     more (a sandbox came with open egress that the control plane had not
     announced), the visits it serves now, and the kept volumes it found
     collectable (since when). It stops or destroys only this server's
-    sandboxes ({!Control_plane.Owned}). *)
+    sandboxes ({!Control_plane.Owned}).
+
+    **Its problems' invariant** (fzjz78pg): every problem of a sandbox
+    this host runs is said on one task. A work sandbox's on its
+    workstream's carrier (its root if ours, else our first open member in
+    task-id order), with its told marks there; a task that carries no more
+    has its marks taken back without a "cleared" note (the problem moved,
+    it was not fixed), and the new carrier says it once. A visit's on the
+    visited task, once per host run and round, in memory (no told mark on
+    another's task). *)
 
 open Coalesce_core
 open Coalesce_api
@@ -61,6 +70,13 @@ type collecting
 
 val collecting : unit -> collecting
 
+(** The visit sandboxes' problems said, in memory (fzjz78pg): a run keeps
+    its own; a caller that runs single passes and wants it kept across
+    them (tests) passes one to {!run}. *)
+type visit_said
+
+val visit_said : unit -> visit_said
+
 (** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
     the host's reads. *)
 type gate = {
@@ -93,6 +109,7 @@ val run :
   ?collect:collect_mode ->
   ?collect_hold:float ->
   ?collecting:collecting ->
+  ?visit_said:visit_said ->
   ?recreates:Recreate_log.t ->
   ?log:(string -> unit) ->
   ?once:bool ->

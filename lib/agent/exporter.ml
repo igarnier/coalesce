@@ -819,7 +819,7 @@ let sweep_pending t =
   | None -> ()
   | Some c -> (
       match Code.pending_refs c with
-      | Error e -> ctx.ws.log ("pending refs not listed: " ^ e)
+      | Error e -> ctx.ws.log ("pending refs not listed: " ^ Log_text.shown ~max:1000 e)
       | Ok refs ->
           let views = ctx.ws.views () in
           let idx = Workstreams.index ~me:ctx.ws.me views in
@@ -850,7 +850,7 @@ let sweep_pending t =
                 | Some why -> (
                     match Code.drop_pending c id ~head with
                     | Ok () -> ctx.ws.log (Printf.sprintf "%s: its pending ref at %s dropped: %s" (Id.to_string id) head why)
-                    | Error e -> ctx.ws.log (Printf.sprintf "%s: its pending ref at %s not dropped: %s" (Id.to_string id) head e)))
+                    | Error e -> ctx.ws.log (Printf.sprintf "%s: its pending ref at %s not dropped: %s" (Id.to_string id) head (Log_text.shown ~max:1000 e))))
             refs)
 
 (* The export's own sayings (80f2dfbq, B2b-2a; cd446e07 §4), posted by the

@@ -2443,16 +2443,29 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   subject, stable while it lasts, and a message for a person; an event
   when one appears or disappears). On each reconciliation the host
   compares a workstream sandbox's keys with those it reported, kept as
-  told marks `sandbox_problem:<key>` on the root task (80f2dfbq, B4c-2:
-  posted, then marked; taken back as it clears), so each problem is said
-  once, across restarts; at most 15 of the record's (one more is the
+  told marks `sandbox_problem:<key>` on the workstream's carrier (its
+  root if the host's own, else its first open member in task-id order;
+  80f2dfbq, B4c-2: posted, then marked; taken back as it clears), so each
+  problem is said once, across restarts; at most 15 of the record's (one more is the
   host's own `root-reassigned`), the blocking ones first, and a key a mark
   cannot hold (over 256 bytes, a control character) is logged, not said.
   The field `host.sandbox.problems` (space-separated) shows them, written
   after, and is read for no decision of what was said. The sandbox's
   states said once on entering them (`refused`, `failed`, `unreadable`,
   `conflict`, in `host.sandbox`) are told marks `sandbox:<state>`, taken
-  back when the field leaves that state, so said again if it returns. One classification decides both
+  back when the field leaves that state, so said again if it returns.
+  **Every problem of a sandbox the host runs is said on one task**
+  (fzjz78pg): a work sandbox's on its workstream's carrier, with its marks
+  there; a task that carries no more (its root its own again, or itself
+  closed or moved) has its marks taken back without a "cleared" note (the
+  problem moved, it was not fixed), and the new carrier says it once. A
+  visit's (a review or an answer) on the visited task, once per host run
+  and round, kept in memory: the host holds no mark on another's task; a
+  restart may say a standing one again, and its clearing is not said (the
+  visit ends with its round). A sandbox under a workstream's key with
+  another spec (`conflict`) is said on the carrier, naming the tasks
+  pinned to it when there are, else as a sandbox left to a person (an
+  earlier configuration's, or not this host's). One classification decides both
   who is told and what the host does:
   - **Needing a person**, since the work stops until someone acts:
     `proxy-down`, `egress-policy-unread` (the proxy, from an image older

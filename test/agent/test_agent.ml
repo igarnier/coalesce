@@ -2749,6 +2749,129 @@ let test_collect_pinned_end () =
   Alcotest.(check bool) "rB's: kept, tb workable there" false (destroyed kb);
   Alcotest.(check bool) "rB's sandbox still there" true (List.mem kb (keys fake))
 
+(* fzjz78pg: every problem of a sandbox this host runs is said on one
+   task. A workstream whose root is another's: on its carrier, our first
+   open member, moving without a "cleared" note when that one closes; a
+   sandbox in conflict with no holder: said on the task, once; a review's
+   sandbox: on the visited task, once a run and round. *)
+let test_problems_said_somewhere () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let pass ?(client = bob_c) () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client ~control sandbox_config in
+  let set_problems key ps =
+    fake.sandboxes <-
+      List.map
+        (fun (k, (sp, f)) ->
+          if k <> key then (k, (sp, f))
+          else
+            ( k,
+              ( sp,
+                List.filter (fun (n, _) -> n <> "problems") f
+                @ [
+                    ( "problems",
+                      `List (List.map (fun (key, kind) -> `Assoc [ ("key", `String key); ("kind", `String kind); ("message", `String ("about " ^ key)) ]) ps) );
+                  ] ) ))
+        fake.sandboxes
+  in
+  (* The record's problems only: the host's own [root-reassigned:] keys
+     (said_root_reassigned) are another writer's. *)
+  let record_keys = List.filter (fun k -> not (String.starts_with ~prefix:"root-reassigned:" k)) in
+  let told t =
+    record_keys (List.filter_map (function Hosted.Told.Sandbox_problem p -> Some (p :> string) | _ -> None) (Hosted.Told.elements (task admin t).task.hosted.told))
+  in
+  let problems_field t =
+    match Task.String_map.find_opt "host.sandbox.problems" (task admin t).task.fields with
+    | None -> None
+    | Some f -> ( match record_keys (String.split_on_char ' ' f) with [] -> None | l -> Some (String.concat " " l))
+  in
+  let said t = List.length (entries_with admin t ~sub:"**Sandbox problem** (`proxy-down`)") in
+  let cleared t = List.length (entries_with admin t ~sub:"cleared** (`proxy-down`)") in
+  (* 1. A root of ilias's, two members of bob's: the first in task-id
+     order carries it. *)
+  let r = create admin ~owner:bob "r" in
+  let m1 = create admin ~owner:bob ~parent:r "m1" and m2 = create admin ~owner:bob ~parent:r "m2" in
+  let first, second = if Id.compare m1 m2 < 0 then (m1, m2) else (m2, m1) in
+  let kr = "demo/" ^ Id.to_string r in
+  (* Both pinned to r's sandbox, then r given to ilias (twfe5hap, row 6):
+     r's workstream is carried by its members. *)
+  List.iter
+    (fun m -> ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" m [ Hosted.Set_pin { expected = None; next = Some r } ])))
+    [ m1; m2 ];
+  ignore (ok (C.assign admin "demo" r ~owner:ilias ~steal:false ()));
+  pass ();
+  Alcotest.(check bool) "the workstream's sandbox, under its root's key" true (List.mem kr (keys fake));
+  set_problems kr [ ("proxy-down", "proxy-down") ];
+  pass ();
+  pass ();
+  Alcotest.(check int) "said on the carrier, once" 1 (said first);
+  Alcotest.(check (list string)) "its mark there" [ "proxy-down" ] (told first);
+  Alcotest.(check (option string)) "its field there" (Some "proxy-down") (problems_field first);
+  Alcotest.(check int) "not on the other member" 0 (said second);
+  Alcotest.(check int) "nor on the root" 0 (said r);
+  (* The carrier closed: the problem moves, it is not cleared. *)
+  ignore (ok (C.cancel admin "demo" first ~reason:"not needed"));
+  pass ();
+  pass ();
+  Alcotest.(check int) "said on the new carrier, once" 1 (said second);
+  Alcotest.(check (list string)) "its mark there" [ "proxy-down" ] (told second);
+  Alcotest.(check (list string)) "the former's marks taken back" [] (told first);
+  Alcotest.(check (option string)) "the former's field cleared" None (problems_field first);
+  Alcotest.(check int) "no cleared note on the former" 0 (cleared first);
+  Alcotest.(check int) "said once on the former, still" 1 (said first);
+  set_problems kr [];
+  pass ();
+  Alcotest.(check int) "cleared on the carrier" 1 (cleared second);
+  Alcotest.(check (list string)) "and taken back" [] (told second);
+  (* 2. A sandbox of another spec under a task's key, no holder known. *)
+  let c = create admin ~owner:bob "c" in
+  let kc = "demo/" ^ Id.to_string c in
+  fake.sandboxes <-
+    (kc, (`Assoc [ ("labels", `Assoc [ ("coalesce.project", `String "demo"); ("coalesce.principal", `String "someone-else") ]) ], [ ("id", `String ("abscind-demo-" ^ Id.to_string c)); ("state", `String "running"); ("egress", `String "allowlist") ]))
+    :: fake.sandboxes;
+  pass ();
+  pass ();
+  Alcotest.(check int) "the conflict said once" 1 (List.length (entries_with admin c ~sub:"**Sandbox conflict:**"));
+  Alcotest.(check (option string)) "shown so" (Some "conflict") (Task.String_map.find_opt Task.Host.sandbox (task admin c).task.fields);
+  fake.sandboxes <- List.remove_assoc kc fake.sandboxes;
+  (* 3. A review's sandbox: on the visited task, once a run and round. *)
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let server, _ = !last_server in
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin ~owner:bob "a" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  push_round ~client:bob_c a;
+  (* One memory across the single passes, as a run keeps its own. *)
+  let visit_said = S.visit_said () in
+  let rev_pass () = S.run ~visit_said ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config in
+  rev_pass ();
+  let ka = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  Alcotest.(check bool) "its review sandbox" true (List.mem ka (keys fake));
+  set_problems ka [ ("proxy-down", "proxy-down") ];
+  rev_pass ();
+  let on_log sub = List.filter (fun (e : Entry.t) -> e.kind = Entry.Message && contains e.body sub) (ok (C.entries admin "demo" Entry.Project)) in
+  Alcotest.(check int) "said on the visited task" 1 (said a);
+  Alcotest.(check int) "to the sponsor, naming the review" 1 (List.length (on_log (Printf.sprintf "the review of %s (round 1)" (Id.to_string a))));
+  Alcotest.(check (list string)) "no mark on another's task" [] (told a);
+  rev_pass ();
+  Alcotest.(check int) "not again in the run" 1 (said a);
+  (* A new round: a standing problem said again. *)
+  ignore (ok (C.review rev_c "demo" a ~approve:false ~body:"Not yet." ()));
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  push_round ~client:bob_c ~head:(String.make 40 'e') a;
+  rev_pass ();
+  set_problems ka [ ("proxy-down", "proxy-down") ];
+  rev_pass ();
+  Alcotest.(check int) "said again for round 2" 2 (said a);
+  Alcotest.(check int) "naming round 2" 1 (List.length (on_log (Printf.sprintf "the review of %s (round 2)" (Id.to_string a))));
+  ignore pass
+
 (* Row 6 of twfe5hap: a root reassigned while a task of its former owner
    is pinned to its sandbox. The former owner's host keeps the sandbox for
    its task and says so once, on the task and to its sponsor; the new
@@ -11662,7 +11785,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

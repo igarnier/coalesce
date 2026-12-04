@@ -130,6 +130,10 @@ type t = {
       (** given a recreate log ([run ?recreates]: the host's); a reconciler
           without one (the CLI's) does not recreate for problems: each run
           would forget the last one's recreates *)
+  visit_said : (Id.t * int, string list) Hashtbl.t;
+      (** a visit sandbox's problems said on the visited task, by its task
+          and round, oldest first, at most [Hosted.Told.problems_max]
+          (fzjz78pg): in memory, so once per host run *)
   log : string -> unit;
   gate : gate option;
       (** step 3.0's shadow: the collection's protocol around a destroy
@@ -266,6 +270,28 @@ let serious k = match Problem_kind.handling k with Needs_person -> true | Recrea
 let reassigned_prefix = "root-reassigned:"
 let is_reassigned_key k = String.starts_with ~prefix:reassigned_prefix k
 
+(* A problem that appeared, said on task [on] (and, needing a person, on
+   the project log, for [whose]: the task, or a visit of it). *)
+let say_appeared t ~on ~whose ?refused p =
+  let message = if p.message = "" then p.pkey else p.message in
+  match Problem_kind.handling p.pkind with
+  | Needs_person ->
+      post t (Entry.Task on) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
+      post t Entry.Project Entry.Message (Printf.sprintf "**Sandbox problem** for %s (`%s`): %s" whose p.pkey message)
+  (* Said by the recreate's note (or Persists'). One the plan cannot
+     recreate now: a suspended sandbox's waits for its resume, and is
+     recreated then; an urgent one while creating is refused would be
+     said nowhere, so it is said here. *)
+  | Recreate k -> (
+      match refused with
+      | Some why when Problem_kind.urgent k ->
+          post t (Entry.Task on) Entry.Note
+            (Printf.sprintf "**Sandbox problem** (`%s`): %s. Only a recreate fixes it, and no sandbox is created now (%s)." p.pkey message why)
+      | Some _ | None -> ())
+  | Note_only -> post t (Entry.Task on) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey)
+
+(* By the invariant in sandbox.mli (fzjz78pg): [v] is the work sandbox's
+   carrier. *)
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task. Returns the keys tracked now,
    for write_problems; writes nothing. *)
@@ -326,23 +352,7 @@ let report_problems t ?refused (v : Task_view.t) (r : record) =
     gone;
   List.iter
     (fun p ->
-      let message = if p.message = "" then p.pkey else p.message in
-      (match Problem_kind.handling p.pkind with
-      | Needs_person ->
-          post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox problem** (`%s`): %s" p.pkey message);
-          post t Entry.Project Entry.Message
-            (Printf.sprintf "**Sandbox problem** for %s (`%s`): %s" (Id.to_string v.task.id) p.pkey message)
-      (* Said by the recreate's note (or Persists'). One the plan cannot
-         recreate now: a suspended sandbox's waits for its resume, and is
-         recreated then; an urgent one while creating is refused would be
-         said nowhere, so it is said here. *)
-      | Recreate k -> (
-          match refused with
-          | Some why when Problem_kind.urgent k ->
-              post t (Entry.Task v.task.id) Entry.Note
-                (Printf.sprintf "**Sandbox problem** (`%s`): %s. Only a recreate fixes it, and no sandbox is created now (%s)." p.pkey message why)
-          | Some _ | None -> ())
-      | Note_only -> post t (Entry.Task v.task.id) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey));
+      say_appeared t ~on:v.task.id ~whose:(Id.to_string v.task.id) ?refused p;
       tell_problem t v true p.pkey)
     appeared;
   current
@@ -454,6 +464,13 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
              (if List.length holders = 1 then "it" else "they")
              (if List.length holders = 1 then "it is" else "they are"));
         mark_state t v Conflict
+      end
+      else if holders = [] && purpose = Work && not (said_state v Conflict) then begin
+        (* No holder known (fzjz78pg): said all the same, on the carrier
+           (create's [v]), once. *)
+        note t v.task.id
+          "**Sandbox conflict:** the control plane has a sandbox under this task's key with another spec (an earlier configuration's, or not this host's). The host leaves it alone; a person deletes it, or its volume, to let the host make it again.";
+        mark_state t v Conflict
       end;
       set_field t v (Some Conflict)
   | Ok (Egress_refused why) ->
@@ -498,7 +515,9 @@ let remove t ?(why = "removed") (o : Owned.t) =
    (twfe5hap): its root, if it is a task of ours; else (a root deleted, or
    another's: rows 5b, 6, 11) its first member. One answer for every
    writer: the creation, a suspension, a resume, a removal, a recreate's
-   note, a refusal. *)
+   note, a refusal, the sandbox's problems (fzjz78pg). Deterministic: the
+   members in task-id order (Workstreams.members), so the carrier holds
+   from pass to pass while the workstream does. *)
 let carrier t idx root =
   match Id.Map.find_opt root (Workstreams.views idx) with
   | Some v when Handle.equal v.task.owner t.me -> Some v
@@ -831,6 +850,10 @@ let execute t idx = function
    in use, never of a task this pass acts on or with a session, never a
    cancelled workstream's (its unpushed work is only there). *)
 let hold = 600.
+
+type visit_said = (Id.t * int, string list) Hashtbl.t
+
+let visit_said () : visit_said = Hashtbl.create 4
 
 type collecting = (string * reason, float) Hashtbl.t
 
@@ -1259,6 +1282,40 @@ let acted actions =
          | Remove o -> task_of (Owned.record o))
        actions)
 
+(* A visit sandbox's problems (fzjz78pg): no told mark on another's task
+   (Told.visitor_key), so said on the visited task once per host run, by
+   its task and round (a new round says a standing problem again), from
+   [t.visit_said]. At most [Told.problems_max] of the record's tracked, and
+   as many kept said: past it, the oldest not standing now go first (at
+   worst a problem said again, never one said no more). Clearing is not
+   said: a visit ends with its round. *)
+let report_visit t ?refused (purpose : Sandbox_rules.purpose) (v : Task_view.t) (r : record) =
+  let max = Hosted.Told.problems_max in
+  let key = (v.task.id, v.task.round) in
+  let said = Option.value (Hashtbl.find_opt t.visit_said key) ~default:[] in
+  let tracked = List.filteri (fun i _ -> i < max) r.problems in
+  let current = List.map (fun p -> p.pkey) tracked in
+  let appeared = List.filter (fun p -> not (List.mem p.pkey said)) tracked in
+  let whose =
+    match purpose with
+    | Review -> Printf.sprintf "the review of %s (round %d)" (Id.to_string v.task.id) v.task.round
+    | Answer | Work -> Printf.sprintf "the answer on %s" (Id.to_string v.task.id)
+  in
+  List.iter (fun p -> say_appeared t ~on:v.task.id ~whose ?refused p) appeared;
+  let said = said @ List.map (fun p -> p.pkey) appeared in
+  let excess = List.length said - max in
+  let said =
+    if excess <= 0 then said
+    else
+      let rec drop n = function
+        | k :: rest when n > 0 && not (List.mem k current) -> drop (n - 1) rest
+        | k :: rest -> k :: drop n rest
+        | [] -> []
+      in
+      drop excess said
+  in
+  if appeared <> [] then Hashtbl.replace t.visit_said key said
+
 (* After the actions: what the pass still says or clears. *)
 let after t idx ~reassigned ~refused ~tasks ~acted records =
   let views = Workstreams.views idx in
@@ -1272,17 +1329,50 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
               (if s.purpose = Work then carrier t idx s.task else Id.Map.find_opt s.task views))
         tasks
   | _ -> ());
-  (* The sandboxes' problems, on their workstreams' roots, and the host's
-     own ([reassigned], from say_root_reassigned): the field written once a task. *)
-  let recs =
+  (* The sandboxes' problems, by the invariant (sandbox.mli, fzjz78pg): a
+     work sandbox's on its workstream's carrier, and the host's own
+     ([reassigned], from say_root_reassigned): the field written once a
+     task. *)
+  let reported =
     List.filter_map
       (fun rec_ ->
-        match Option.bind (Sandbox_rules.slot_of rec_) (fun s -> if s.purpose = Work then Id.Map.find_opt s.task views else None) with
-        | Some v when Handle.equal v.task.owner t.me -> Some (v.task.id, report_problems t ?refused v rec_)
+        match Sandbox_rules.slot_of rec_ with
+        | Some s when s.purpose = Work -> (
+            match carrier t idx s.task with Some v when Handle.equal v.task.owner t.me -> Some (v, rec_) | _ -> None)
         | _ -> None)
       records
   in
-  write_problems t views ~recs ~reassigned;
+  let recs = List.map (fun ((v : Task_view.t), rec_) -> (v.task.id, report_problems t ?refused v rec_)) reported in
+  (* A task of ours that carries its workstream no more (its root ours
+     again, or itself closed, moved, or before another member in the
+     order): the problems it was told moved with the carrying, and were not
+     fixed. Their marks taken back without a word; the new carrier says
+     them once. *)
+  let carrying = List.map (fun ((v : Task_view.t), _) -> v.task.id) reported in
+  let moved =
+    Id.Map.fold
+      (fun id (v : Task_view.t) acc ->
+        if Handle.equal v.task.owner t.me && not (List.exists (Id.equal id) carrying) then
+          let keys = List.filter (fun k -> not (is_reassigned_key k)) (told_problems v) in
+          let carries = match carrier t idx (Sandbox_rules.root_of idx id) with Some c -> Id.equal c.task.id id | None -> false in
+          if keys <> [] && not carries then begin
+            t.log (Printf.sprintf "%s: carries its workstream no more: its sandbox problems' marks taken back (%d)" (Id.to_string id) (List.length keys));
+            List.iter (tell_problem t v false) keys;
+            (id, []) :: acc
+          end
+          else acc
+        else acc)
+      views []
+  in
+  write_problems t views ~recs:(recs @ moved) ~reassigned;
+  (* A visit's sandbox: its problems on the visited task, once a run. *)
+  List.iter
+    (fun rec_ ->
+      match Sandbox_rules.slot_of rec_ with
+      | Some ({ purpose = (Review | Answer) as purpose; task } : Sandbox_rules.slot) ->
+          Option.iter (fun v -> report_visit t ?refused purpose v rec_) (Id.Map.find_opt task views)
+      | _ -> ())
+    records;
   (* host.sandbox is a display field (80f2dfbq, B6; Ilias's 2(a)):
      the reads of it below decide only what it shows (stale states
      cleared, the carrier's set from the record), never an action on a
@@ -1409,7 +1499,7 @@ let default_log = Log_text.sink ~prefix:"coalesce agent sandboxes: "
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1431,7 +1521,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?recreates ?(
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; log; gate } in
+  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
