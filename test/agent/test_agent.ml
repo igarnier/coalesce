@@ -9835,7 +9835,7 @@ let test_permission_reassigned () =
   Alcotest.(check bool) "not the agent's own question" false (P.is_ours ~me:bob (posted `Agent ()));
   Alcotest.(check bool) "not a person's" false (P.is_ours ~me:ilias (posted `Person ()));
   let ilias_host : Coalesce_agent.Host_ctx.t = { client = admin; poster = C.As_host.of_client admin; project = "demo"; me = ilias; log = ignore } in
-  P.close_if_ours ilias_host a ~why:"another principal's host";
+  P.close_if_ours ilias_host ~sessions:(Coalesce_agent.Sessions.create ~log:ignore) a ~why:"another principal's host";
   Alcotest.(check bool) "left open by another principal's host" true (open_question admin a);
   ignore (ok (C.assign admin "demo" a ~owner:ilias ~steal:true ()));
   eventually "closed with a note" (fun () -> (not (open_question admin a)) && cancel_notes admin a "reassigned" <> []);
@@ -9843,6 +9843,56 @@ let test_permission_reassigned () =
   Eio.Time.sleep (clock ()) 1.;
   Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
   Eio.Promise.resolve stopper ()
+
+(* Never a question a live session awaits (coalesce-e8 on d298f8c): a
+   closing that meets a session waiting on the task's question, or posting
+   one, leaves it open, and that wait still takes its answer; with no
+   session waiting, the same closing closes it. *)
+let test_permission_live_kept () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  let module S = Coalesce_agent.Sessions in
+  let module P = Coalesce_agent.Permissions in
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin "Paint the shed" ~owner:bob in
+  let host = C.As_host.of_client bob_c in
+  let posted = ok (C.As_host.post ~choices:[ "Allow once"; "Reject" ] host "demo" (Entry.Task a) Question (P.intro ^ "\n\n```\nrm -rf build\n```")) in
+  let key = posted.entry in
+  let base : Coalesce_agent.Host_ctx.t = { client = bob_c; poster = host; project = "demo"; me = bob; log = ignore } in
+  let acp =
+    Coalesce_agent.Acp.over ~sw ~send:ignore ~receive:(fun () -> None) ~on_update:(fun ~session:_ _ -> ())
+      ~on_permission:(fun ~session:_ _ -> None) ~log:ignore ()
+  in
+  let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false in
+  let reg = S.create ~log:ignore in
+  let s = S.make_session ~task:a ~sid:"s1" ~link ~kind:S.Own ~tools:None ~transcript:"" in
+  S.add reg s;
+  let still_open () = still_waiting_on admin a key in
+  (* Being posted: its entry not known yet. *)
+  let promise = S.await_permission reg s in
+  P.close_if_ours base ~sessions:reg a ~why:"its agent exited";
+  Alcotest.(check bool) "a question being posted: left open" true (still_open ());
+  (* Awaited. *)
+  S.permission_asked s ~question:key (Handle.Set.singleton ilias);
+  P.close_if_ours base ~sessions:reg a ~why:"its agent exited";
+  Alcotest.(check bool) "an awaited question: left open" true (still_open ());
+  let reply = { S.author = ilias; body = "Allow once"; closed = true; question = None } in
+  Alcotest.(check bool) "its wait takes the answer" true (S.resolve_permission s (Replied reply));
+  Alcotest.(check bool) "answered" true (match Eio.Promise.peek promise with Some (S.Replied r) -> r.body = "Allow once" | _ -> false);
+  (* No session waiting on it any more: closed, once. *)
+  P.close_if_ours base ~sessions:reg a ~why:"its agent exited";
+  Alcotest.(check bool) "unawaited: closed" false (still_open ());
+  P.close_if_ours base ~sessions:reg a ~why:"its agent exited";
+  Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "its agent exited"));
+  (* The peek after a post (ask's path): the session ended for good while
+     its question was in flight; once posted, it is closed, and that
+     finishes (the question lock is not held there: no nested take). *)
+  let posted = ok (C.As_host.post ~choices:[ "Allow once"; "Reject" ] host "demo" (Entry.Task a) Question (P.intro ^ "\n\n```\nmake\n```")) in
+  let promise = S.await_permission reg s in
+  S.permission_asked s ~question:posted.entry (Handle.Set.singleton ilias);
+  Alcotest.(check bool) "ended for good" true (S.resolve_permission s (Ended { final = true }));
+  Eio.Time.with_timeout_exn (clock ()) 10. (fun () -> P.close_if_ended base ~sessions:reg a promise);
+  Alcotest.(check bool) "closed after its post" false (still_waiting_on admin a posted.entry);
+  Alcotest.(check int) "with its note" 1 (List.length (cancel_notes admin a "while it was being asked"))
 
 (* The agent exits while its permission waits (a real exit: its link ends
    first, then its session): closed once, as the exit's. *)
@@ -12144,6 +12194,7 @@ let () =
           Alcotest.test_case "permission: the agent exits" `Quick test_permission_agent_exits;
           Alcotest.test_case "permission: a local host restarted" `Quick test_permission_local_restart;
           Alcotest.test_case "permission: a new session on the task" `Quick test_permission_new_session;
+          Alcotest.test_case "permission: never a question a live session awaits" `Quick test_permission_live_kept;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
           Alcotest.test_case "ceilings over its profile" `Quick test_host_ceiling;

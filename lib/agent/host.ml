@@ -438,7 +438,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           List.iter
             (fun (v : Task_view.t) ->
               if v.task.waiting <> None then
-                Permissions.close_if_ours base v.task.id ~why:"the agent host restarted, and a local agent's requests are not resent")
+                Permissions.close_if_ours base ~sessions v.task.id ~why:"the agent host restarted, and a local agent's requests are not resent")
             l);
       let swept = Local.sweep_state () in
       (* A done task integrated without a later turn (vaz0thbc). *)
@@ -745,7 +745,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                 Sessions.iter sessions (fun s ->
                     if s.link == link then begin
                       ignore (Sessions.resolve_permission s (Ended { final = exited }));
-                      if exited then Permissions.close_if_ours base s.task ~why:"its agent exited"
+                      if exited then Permissions.close_if_ours base ~sessions s.task ~why:"its agent exited"
                     end);
                 Sessions.iter sessions (fun s -> if s.link == link then Runner.end_stale t.runner s.task);
                 (* By task, and safe: the root's own stale turn is the

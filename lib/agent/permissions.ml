@@ -45,9 +45,12 @@ let intro = "The agent asks permission to run:"
 let is_ours ~me (e : Entry.t) =
   e.kind = Question && e.via_host && Handle.equal e.author me && e.choices <> [] && String.starts_with ~prefix:intro e.body
 
-let close_if_ours (base : Host_ctx.t) task ~why =
+let close_if_ours (base : Host_ctx.t) ~sessions task ~why =
   let what = Id.to_string task ^ ": closing a permission question" in
+  Sessions.with_question_lock sessions task @@ fun () ->
   match Host_ctx.errors base what (C.task base.client base.project task) with
+  | Some { task = { waiting = Some w; _ }; _ } when Sessions.may_await sessions ~task w.entry ->
+      base.log (Printf.sprintf "%s: a permission question a session awaits: left open" (Id.to_string task))
   | Some { task = { waiting = Some w; _ }; _ } -> (
       match Host_ctx.errors base what (C.log base.client base.project (Entry.Task task)) with
       | Some log
@@ -59,6 +62,16 @@ let close_if_ours (base : Host_ctx.t) task ~why =
           | Ok _ -> base.log (Printf.sprintf "%s: permission question closed: %s" (Id.to_string task) why)
           | Error e -> base.log (Format.asprintf "%s: %a" what C.pp_error e))
       | _ -> ())
+  | _ -> ()
+
+(* Ended for good while its question was being posted: the end may have
+   found none to close (its entry not known then: awaited); this closes it
+   (5cwtj0p0). Both read the board, so whichever comes second finds it
+   closed: one note. Never under the question lock: close_if_ours takes
+   it. *)
+let close_if_ended base ~sessions task promise =
+  match Eio.Promise.peek promise with
+  | Some (Sessions.Ended { final = true }) -> close_if_ours base ~sessions task ~why:"its session ended while it was being asked"
   | _ -> ()
 
 (* ---------- Which question a reply answers (ymjr1x7s) ---------- *)
@@ -165,6 +178,11 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
                  (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in
           let promise = Sessions.await_permission t.sessions s in
+          (* Every pending ends: resolved, or cleared here whatever ends the
+             ask (an exception, a cancellation), so that no question stays
+             "awaited" ([Sessions.may_await]) for ever. Under the session's
+             permission lock: no newer pending of it to clear. *)
+          Fun.protect ~finally:(fun () -> Sessions.clear_permission s) @@ fun () ->
           let norm x = String.lowercase_ascii (String.trim x) in
           let decide (r : Sessions.reply) ~closed =
             match List.find_opt (fun (l, _) -> norm l = norm r.body) labels with
@@ -216,13 +234,16 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
             match st with
             | `Open q -> q
             | `Ask -> (
+                (* Under the task's question lock until its entry is on the
+                   pending: no closing resolves it meanwhile (5cwtj0p0). *)
+                Sessions.with_question_lock t.sessions s.task @@ fun () ->
                 match C.As_host.post ~choices t.poster t.project (Entry.Task s.task) Question body with
                 | Error e -> Error (Format.asprintf "%a" C.pp_error e)
                 | Ok { entry; asks = Some asked; _ } ->
                     (* Its entry and whom it asks, as the post returns them
                        (the waiting it opened, in the same commit): known
                        now, before anything else. *)
-                    Sessions.permission_asked s asked;
+                    Sessions.permission_asked s ~question:entry asked;
                     Host_state.set t.state s.task
                       (Option.map (fun (a : Host_state.agent_state) ->
                            { a with permission = Some { request = p.request_id; question = entry; asked } }));
@@ -235,21 +256,16 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
               t.log (Printf.sprintf "%s: permission question: %s" (Id.to_string s.task) e);
               reject ()
           | Ok (question, asked) -> (
-              Sessions.permission_asked s asked;
+              Sessions.permission_asked s ~question asked;
               (* (Again for a question still open from an earlier run.) *)
               t.log
                 (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
                    (match st with `Open _ -> "still asked" | `Ask -> "asked") p.title);
-              (* Ended for good while its question was being posted: the
-                 end may have found none to close; this closes it
-                 (5cwtj0p0). Both read the board, so whichever comes
-                 second finds it closed: one note. *)
-              (match Eio.Promise.peek promise with
-              | Some (Ended { final = true }) ->
-                  close_if_ours
-                    { client = t.client; poster = t.poster; project = t.project; me = t.me.handle; log = t.log }
-                    s.task ~why:"its session ended while it was being asked"
-              | _ -> ());
+              (* Outside the question lock (released with the post above):
+                 close_if_ours takes it. *)
+              close_if_ended
+                { client = t.client; poster = t.poster; project = t.project; me = t.me.handle; log = t.log }
+                ~sessions:t.sessions s.task promise;
               match Eio.Promise.await promise with
               | Ended _ -> None
               (* Only a reply to that very question, the host's own, answers

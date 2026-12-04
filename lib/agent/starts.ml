@@ -419,7 +419,7 @@ let stop_session t s ~reason ~acks =
   (* The session stops for good: its permission question, if any, is
      closed (5cwtj0p0). *)
   ignore (Sessions.resolve_permission s (Ended { final = true }));
-  Permissions.close_if_ours t.base s.task ~why:reason;
+  Permissions.close_if_ours t.base ~sessions:t.sessions s.task ~why:reason;
   if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
   Runner.enqueue s
     {

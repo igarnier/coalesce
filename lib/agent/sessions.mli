@@ -72,10 +72,10 @@ end
     resend it to the next host) the question stays open. *)
 type answer = Replied of reply | Ended of { final : bool }
 
-(** A permission question's answer, awaited: the resolver, and whom the
-    question was put to, once posted (the promise is made before, so that
-    no early answer is missed). *)
-type pending = { answer : answer Eio.Promise.u; mutable asked : Handle.Set.t option }
+(** A permission question's answer, awaited: the resolver, and the
+    question (its entry) and whom it was put to, once posted (the promise
+    is made before, so that no early answer is missed). *)
+type pending = { answer : answer Eio.Promise.u; mutable question : Entry.Key.t option; mutable asked : Handle.Set.t option }
 
 type session = private {
   task : Id.t;
@@ -144,7 +144,7 @@ val await_permission : t -> session -> answer Eio.Promise.t
 
 (** Whom the question waiting was put to: from then on, only their replies
     reach it. *)
-val permission_asked : session -> Handle.Set.t -> unit
+val permission_asked : session -> question:Entry.Key.t -> Handle.Set.t -> unit
 
 (** The answer, to the question waiting (if any): [false] if none waits,
     or the reply is by someone it was not put to (then it still waits). *)
@@ -156,6 +156,25 @@ val clear_permission : session -> unit
 
 
 val awaiting_permission : session -> bool
+
+(** Whether a registered session on [task] may await the question [key]:
+    its permission question is that entry, or its pending has no entry yet
+    and so may be that one: its question is being posted, or an earlier
+    run's open question is about to be awaited again (a resent request).
+    Such a question is live: never closed as dead (5cwtj0p0, coalesce-e8
+    on d298f8c). Every pending ends, by {!resolve_permission} or
+    {!clear_permission} (Permissions.ask clears it whatever ends it), so
+    none counts as awaited for ever. *)
+val may_await : t -> task:Id.t -> Entry.Key.t -> bool
+
+(** [f] under [task]'s permission-question lock (5cwtj0p0): held by a
+    question's post until its entry is recorded on the pending
+    ({!permission_asked}), and by a closing ([Permissions.close_if_ours])
+    from its read of the board to its note, so that a closing never
+    resolves a question being posted. Never held across a call to
+    [Permissions.close_if_ours], which takes it (an Eio mutex is not
+    re-entrant: a nested take would block the fiber for good). *)
+val with_question_lock : t -> Id.t -> (unit -> 'a) -> 'a
 
 (** {1 The registry} *)
 

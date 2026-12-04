@@ -51,7 +51,9 @@ val own_tool : (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
 
     Decided by the board, not by the host's memory: whatever ended the wait
     first, in this run or an earlier one, the task's open question is read
-    and closed if it is ours. *)
+    and closed if it is ours, but never a question a live session of this
+    host awaits (coalesce-e8 on d298f8c: a newer session's, on the same
+    task, has the same author and text). *)
 
 (** The first line of a permission question's body. The question is
     recognised by its text: this one constant, which the question's post
@@ -66,11 +68,21 @@ val intro : string
     request closed, has none), its body starting with {!intro}. *)
 val is_ours : me:Handle.t -> Entry.t -> bool
 
-(** If [task]'s open question is ours ({!is_ours}), close it with a note
-    saying [why] (a host's note, resolving it); otherwise nothing. A
-    failure is logged. Called again, it finds the question closed: one
+(** If [task]'s open question is ours ({!is_ours}) and no live session
+    of this host may await it ({!Sessions.may_await}: a newer session's
+    question, or one being posted, is left open), close it with a note
+    saying [why] (a host's note, resolving it); otherwise nothing. Under
+    the task's question lock ({!Sessions.with_question_lock}) from its read
+    to its note, so a question posted meanwhile is never the one closed.
+    A failure is logged. Called again, it finds the question closed: one
     note. *)
-val close_if_ours : Host_ctx.t -> Id.t -> why:string -> unit
+val close_if_ours : Host_ctx.t -> sessions:Sessions.t -> Id.t -> why:string -> unit
+
+(** After a question's post (outside the question lock): if its wait has
+    already ended for good ([Ended {final = true}], the end coming while
+    the post was in flight, when the question's entry was not known), close
+    it ({!close_if_ours}); otherwise nothing. *)
+val close_if_ended : Host_ctx.t -> sessions:Sessions.t -> Id.t -> Sessions.answer Eio.Promise.t -> unit
 
 (** {1 Which question a reply answers (ymjr1x7s)} *)
 

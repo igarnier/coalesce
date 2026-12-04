@@ -83,10 +83,10 @@ end
     resend it to the next host) the question stays open. *)
 type answer = Replied of reply | Ended of { final : bool }
 
-(** A permission question's answer, awaited: the resolver, and whom the
-    question was put to, once posted (the promise is made before, so that
-    no early answer is missed). *)
-type pending = { answer : answer Eio.Promise.u; mutable asked : Handle.Set.t option }
+(** A permission question's answer, awaited: the resolver, and the
+    question (its entry) and whom it was put to, once posted (the promise
+    is made before, so that no early answer is missed). *)
+type pending = { answer : answer Eio.Promise.u; mutable question : Entry.Key.t option; mutable asked : Handle.Set.t option }
 
 type session = {
   task : Id.t;
@@ -106,9 +106,27 @@ type session = {
           until acknowledged, are held if the session fails: 84jyqfmf §2.7) *)
 }
 
-type t = { by_task : (Id.t, session) Hashtbl.t; by_sid : (string, session) Hashtbl.t; log : string -> unit }
+type t = {
+  by_task : (Id.t, session) Hashtbl.t;
+  by_sid : (string, session) Hashtbl.t;
+  question_locks : (Id.t, Eio.Mutex.t) Hashtbl.t;
+  log : string -> unit;
+}
 
-let create ~log = { by_task = Hashtbl.create 8; by_sid = Hashtbl.create 8; log }
+let create ~log = { by_task = Hashtbl.create 8; by_sid = Hashtbl.create 8; question_locks = Hashtbl.create 8; log }
+
+(* Read-only use: it guards no data here, so an exception must not poison
+   it. *)
+let with_question_lock t task f =
+  let m =
+    match Hashtbl.find_opt t.question_locks task with
+    | Some m -> m
+    | None ->
+        let m = Eio.Mutex.create () in
+        Hashtbl.replace t.question_locks task m;
+        m
+  in
+  Eio.Mutex.use_ro m f
 let sid_key conn sid = conn ^ "\n" ^ sid
 
 let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined =
@@ -146,10 +164,15 @@ let await_permission t s =
   | Some _ -> t.log (Printf.sprintf "%s: a permission question while one waits" (Id.to_string s.task))
   | None -> ());
   let p, u = Eio.Promise.create () in
-  s.pending <- Some { answer = u; asked = None };
+  s.pending <- Some { answer = u; question = None; asked = None };
   p
 
-let permission_asked s asked = Option.iter (fun p -> p.asked <- Some asked) s.pending
+let permission_asked s ~question asked =
+  Option.iter
+    (fun p ->
+      p.question <- Some question;
+      p.asked <- Some asked)
+    s.pending
 
 let resolve_permission s answer =
   match (s.pending, answer) with
@@ -193,6 +216,12 @@ let remove t s =
   | None -> false
 
 let find t task = Hashtbl.find_opt t.by_task task
+
+let may_await t ~task key =
+  match find t task with
+  | Some { pending = Some { question = Some q; _ }; _ } -> Entry.Key.equal q key
+  | Some { pending = Some { question = None; _ }; _ } -> true
+  | _ -> false
 let mem t task = Hashtbl.mem t.by_task task
 let find_sid t ~conn ~sid = Hashtbl.find_opt t.by_sid (sid_key conn sid)
 let to_list t = Hashtbl.fold (fun _ s acc -> s :: acc) t.by_task []

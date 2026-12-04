@@ -1765,7 +1765,10 @@ instruction to work on it; questions and answers go through the board
   the task's open question is closed if it is this host's permission
   question (a `question` by the host's principal, marked as the host's,
   with choices, its body starting "The agent asks permission to run:",
-  the one text both its post and this rule use). Only a reply to that very question answers
+  the one text both its post and this rule use), but never one a live
+  session of this host awaits or is posting (a newer session's question
+  on the task has the same author and text): a closing and a question's
+  post on one task never overlap. Only a reply to that very question answers
   it: the host knows it by its entry (the key the post returns, §9.2), and
   takes a reply only if the question it follows (the latest asked before
   it) is that entry, marked as the host's (§5.1), and its author is one of
