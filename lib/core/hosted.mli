@@ -124,6 +124,11 @@ module Told : sig
       past it is refused (80f2dfbq, B4c-2). *)
   val problems_max : int
 
+  (** At most this many [Stray] marks on a root: an [Add_told] past it is
+      refused (kx0m7ttm, S2); the volume's other strays are told as
+      [Strays_more]. *)
+  val strays_max : int
+
   type key =
     | Pushed of head
     | Push_waiting of head
@@ -151,11 +156,21 @@ module Told : sig
         (** the branch rewritten under the head waiting in the mirror (F2:
             not exported over it; B4); taken back once it is pushed or
             contained again *)
-    | Held_across
-        (** held: its work in two volumes without a pin, or pinned
-            elsewhere with commits here (P3, model 1.4's fail-safe), said
-            once wherever it is held, taken back once it is held nowhere;
-            "held_across" (80f2dfbq, the follow-up to e7fddec) *)
+    | Stray of Id.t
+        (** on a slot's root: its volume holds a branch of that task, with
+            commits over the base and no copy, outside the task's pin (or,
+            unpinned, outside the one volume it is a member of): a stray
+            (kx0m7ttm, S2). It keeps the volume; said once by the root's
+            host, whoever owns the task, one note per stray, taken back on
+            a read that shows the branch gone or a copy; "stray:<task>". At
+            most {!strays_max} (16) [Stray] marks on a root: a volume with
+            16 strays or fewer has one each; with more, 15 [Stray] marks
+            and one [Strays_more] for the rest. *)
+    | Strays_more
+        (** on a slot's root: its volume holds more than {!strays_max}
+            strays, the 16th and beyond told by this one mark (S2), its
+            note saying how to list them (an attach's [git branch]); taken
+            back once they are back to 16 or fewer; "strays_more" *)
     | Sandbox_problem of problem
         (** a sandbox problem said on the task as it appeared, taken back
             (Remove_told) as it cleared; "sandbox_problem:<key>", the key
@@ -349,7 +364,9 @@ val update : round:int -> export_work:bool -> t -> update -> (t, [ `Stale of str
 
 (** What an owner change leaves (model 2.2): the work unknown; the
     session, verdicts and told marks dropped, the previous owner's; the
-    pin and the slot kept, which say where the work is. *)
+    pin and the slot kept, which say where the work is, and the strays
+    told on it as a root ([Stray], [Strays_more]: its volume's, kx0m7ttm
+    S2). *)
 val owner_changed : t -> t
 
 (** O15, a person's give-up: the work refused as given up by [by], at the

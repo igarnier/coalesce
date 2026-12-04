@@ -194,7 +194,8 @@ let turn_gate t s =
                is its pin's, so a turn goes nowhere else (way 2 of
                d560407d closed). A first prompt of an unpinned task goes
                by occupancy first (model 1.4): recorded in one volume, its
-               pin goes there; in two, held; else its root by the rule.
+               pin goes there; else its root by the rule, its branches in
+               other volumes strays there (kx0m7ttm, S2).
                The pin is written before the turn, a compare-and-set from
                none: the pass (the pin from the volumes) may have pinned it
                meanwhile; then the pin written decides. *)
@@ -227,9 +228,6 @@ let turn_gate t s =
                 | Some views -> (
                     match Coalesce_api.Host_needs.first_prompt ~views v with
                     | `Pinned -> false
-                    | `Occupant ->
-                        log "its work is in two volumes: held, no turn (the comparisons say it)";
-                        false
                     | `Pin r -> here (pin_to r)
                     | `Go -> here (pin_to root))))
       in

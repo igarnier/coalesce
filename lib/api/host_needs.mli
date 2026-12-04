@@ -77,10 +77,15 @@ type slot_observed = private {
           shared: a failed fetch, memoised for the pass, gives every reader
           the same [Not_known]. Forcing it changes no decision but through
           its value. *)
-  held : Id.Set.t;
-      (** members judged by no slot (P3, R4): an occupant in two volumes
-          without a pin, or pinned elsewhere with commits here. Unsettled
-          (SH-4), said once, the slot dirty, until a person ends it. *)
+  strays : Id.Set.t;
+      (** the branches in this volume that are none of its members
+          (kx0m7ttm, S2): recorded on its mark or found by its status read,
+          with commits over the base and no copy, of a task pinned to
+          another root, or unpinned and recorded in another volume too,
+          this not its root by the rule. Not members: judged by no rule
+          here. A stray keeps the volume (SH-4),
+          not the sandbox running; it is said on the root ([Stray]), and
+          ended by a person, inside the volume or by a reset. *)
   markless : markless;
       (** the other slots in the host's scope with no mark beside a
           volume, maybe or seen ({!markless}) *)
@@ -140,8 +145,10 @@ val copy_ref : root:Id.t -> V1.Task_view.t -> copy_ref option
 
     Occupancy wins over the tree (P3): a task with no pin, recorded as an
     occupant on one other root's mark, is that slot's member, not this
-    one's by the rule. In this volume and recorded in another, without a
-    pin, or pinned elsewhere with commits here: a member, {!held}.
+    one's by the rule. Pinned elsewhere with commits here, or without a
+    pin in this volume and recorded in another, and this not its root by
+    the rule: a stray ({!strays}), not a member (S2). Without a pin and
+    recorded on two other marks: this slot's member only by the rule.
     [markless]: the host's markless slots ({!markless}), this one left
     out; required, so that no caller drops the guard by forgetting it. *)
 val slot_of :
@@ -197,17 +204,15 @@ val markless_kind : Hosted.kind
 
 (** A first prompt of a task with no pin. Occupancy first, as (b): one
     mark in [views] records it, [`Pin r] (its pin there, then the turn
-    there); two, [`Occupant], held (the comparisons say it); else [`Go],
-    its pin to its root by the rule (a). Pinned already: [`Pinned],
-    nothing to write. *)
-val first_prompt :
-  views:V1.Task_view.t Id.Map.t ->
-  V1.Task_view.t ->
-  [ `Pinned | `Go | `Pin of Id.t | `Occupant ]
+    there); none, or two or more, [`Go], its pin to its root by the rule
+    (a): in two volumes, the task starts from its root, and its branches
+    in those volumes that are not its root's are strays (S2). Pinned
+    already: [`Pinned], nothing to write. *)
+val first_prompt : views:V1.Task_view.t Id.Map.t -> V1.Task_view.t -> [ `Pinned | `Go | `Pin of Id.t ]
 
 (** (b): [me]'s tasks with no pin, each recorded as an occupant on exactly
     one root's mark: [Set_pin] to it, the durable form of their
-    membership. Two marks: none (held, said by the comparisons). *)
+    membership. Two marks: none (its first prompt pins it by the rule). *)
 val pins : me:Handle.t -> V1.Task_view.t Id.Map.t -> (Id.t * Hosted.update) list
 
 (** One task's observation, in its slot. *)
@@ -241,8 +246,11 @@ type saying =
           gone (F-4: the work's own head); a branch moved then deleted is
           said twice, by design *)
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
-  | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox, not held *)
-  | Held_across  (** a member held across volumes (P3), said in every slot it is held in, one mark *)
+  | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
+  | Stray of Id.t
+      (** on the root: its volume holds a stray of that task ({!strays}),
+          said once by the slot's host, whoever owns the task *)
+  | Strays_more  (** on the root: more strays than [Hosted.Told.strays_max], said once *)
   | Markless of { slot : Id.t; seen : bool }
       (** a member's judgement held while that slot may be markless
           ({!markless}): said as [Start_held markless], and only when
@@ -354,16 +362,21 @@ type comparison = {
     turn running or the status not read: nothing at all. A judged
     member's forge branch not seen: nothing judged, the slot dirty, the
     occupants still recorded. The mark's turn is the one read before the
-    status (the slot's mark as given). *)
+    status (the slot's mark as given). With them, the volume's strays as
+    this read finds them (S2): said on the root ([Stray], at most
+    [Hosted.Told.strays_max] marks, [Strays_more] past it, in
+    [unsettled]), and the root's marks of strays no longer found taken
+    back ([Remove_told] in [updates]); they keep nothing dirty. *)
 val comparison : me:Handle.t -> slot_observed -> comparison
 
 (** What a comparison leaves to say: its [unsettled] members whose saying
-    is not told yet (their told marks, read in [slot.members]). With
-    {!say}, the only reads of the told marks.
+    is not told yet (their told marks, read in [slot.members], a stray's
+    on [slot.root]). With {!say}, the only reads of the told marks.
 
     The invariant (R1 of the review of ae05112): a verdict never reads the
     told marks, and {!releasable} holds only when every unsettled entry
-    is another owner's member (held and markless entries hold the slot). {!comparison}'s [mark], [updates] and [unsettled],
+    but a stray's is another owner's member (markless entries hold the
+    slot). {!comparison}'s [mark], [updates] and [unsettled],
     {!releasable}, {!last_read} and {!sweep_again} are the same whether a
     saying was told or not; a told mark lost only makes it said again. *)
 val to_say : slot_observed -> comparison -> (Id.t * saying) list
@@ -383,11 +396,10 @@ val collectable : slot_observed -> bool
     first, as every caller does); or when nothing of [me]'s is left to write, export or
     mark and only another owner's unsettled member keeps it dirty, and no
     markless guard stands (it says nothing here, and lifts). Every
-    unsettled entry must be another owner's member: a held member holds
-    the slot (its sandbox kept running until a person ends the hold,
-    maybe inside the volume, which only a read of the running sandbox
-    sees), and a markless entry holds it too (R1 of the review of
-    ae05112). [due]
+    unsettled entry but a stray's must be another owner's member: a
+    markless entry holds the slot (R1 of the review of ae05112). A stray
+    holds the volume, not the sandbox (S2): a person ends it by an attach
+    (its [Turn] makes the slot dirty, so read again) or a reset. [due]
     (default: every one): the exports the caller will make; one it will
     not holds nothing, and a slot kept dirty only by those is released.
     Else no: something of [me]'s is due, or an input is not known. Pure: the
@@ -398,14 +410,14 @@ val releasable : ?due:(Id.t -> bool) -> slot_observed -> comparison -> bool
     verdict, but the status (only a read of its running sandbox gives it,
     and it changes only in a turn, which moves the mark's turn): the
     root's mark, each member's owner, typed work, pin, round, effective
-    status, forge branch and merge, the held members and the host's
-    markless slots (the review of the world change, C2). *)
+    status, forge branch and merge, the strays and the host's markless
+    slots (the review of the world change, C2). *)
 type inputs
 
 val inputs : slot_observed -> inputs
 
 (** The sweep's record of a read that left something waiting on others
-    (another owner's unsettled member, not a held one): its {!inputs}
+    (another owner's unsettled member): its {!inputs}
     then; [None] when it left nothing. *)
 type last_read = inputs
 
@@ -423,7 +435,7 @@ module Testing : sig
   (** A slot as given, its members not made by {!slot_of}: for the rows'
       unit tests and the world model's wrong variants. Never in a host. *)
   val unchecked_slot :
-    ?held:Id.Set.t ->
+    ?strays:Id.Set.t ->
     ?markless:markless ->
     root:V1.Task_view.t ->
     members:V1.Task_view.t Id.Map.t ->
@@ -444,7 +456,7 @@ module Testing : sig
     ?sandbox:Sandbox_obs.t seen ->
     ?status:status seen ->
     ?forges:member_forge Id.Map.t ->
-    ?held:Id.Set.t ->
+    ?strays:Id.Set.t ->
     ?markless:markless ->
     slot_observed ->
     slot_observed

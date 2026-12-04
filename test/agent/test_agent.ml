@@ -7932,11 +7932,12 @@ let test_task_rows () =
   pass ();
   Alcotest.(check int) "F-4: gone, said once" 1 (said a "**Branch gone**");
   Alcotest.(check bool) "  its watch ended" true (Coalesce_api.Host_needs.watch_ended (view a) ~pr:Coalesce_api.Host_needs.Not_asked);
-  (* 10. Held across two volumes (coalesce-e8's test for the follow-up to
-     e7fddec): m's work in its own sandbox and in r2's; held in both,
-     said held_across once over two passes. r2's own work is judged as
-     usual beside it, exported: nothing of it waits on the hold (Ilias's
-     (a) on f0de0736: no behind_held). *)
+  (* 10. Two volumes (S2, kx0m7ttm; once coalesce-e8's test for the
+     follow-up to e7fddec): m's work in its own sandbox and a commit of
+     its branch in r2's. m, unpinned, recorded on both marks, is its own
+     root's member; in r2's volume its branch is a stray, said once on
+     r2's root over four passes, nothing said on m. r2's own work is
+     judged as usual beside it, exported. *)
   let m = done_ "held m" in
   let _dir_m = sandbox m in
   let r2 = done_ "r2" in
@@ -7944,15 +7945,16 @@ let test_task_rows () =
   sh (Printf.sprintf "cd %s && git checkout -q -b coalesce/%s origin/main && echo m > m && git add m && git -c user.name=bob -c user.email=bob@coalesce commit -q -m m && git checkout -q coalesce/%s"
         (q dir_r2) (Id.to_string m) (Id.to_string r2));
   for _ = 1 to 4 do pass () done;
-  Alcotest.(check int) "held across: said once" 1 (said m "**Held:**");
-  Alcotest.(check bool) "  marked" true (Hosted.Told.mem Held_across (view m).task.hosted.told);
-  Alcotest.(check bool) "beside the hold: r2's own work exported" true (match work r2 with At_forge _ | Waiting _ -> true | _ -> false);
-  (* The hold ended (m's branch deleted in r2's volume, a turn there):
-     taken back. *)
+  Alcotest.(check int) "a stray: said once, on r2's root" 1 (said r2 "**Stray branch:**");
+  Alcotest.(check int) "  nothing on m" 0 (said m "**Stray branch:**");
+  Alcotest.(check bool) "  marked" true (Hosted.Told.mem (Stray m) (view r2).task.hosted.told);
+  Alcotest.(check bool) "beside the stray: r2's own work exported" true (match work r2 with At_forge _ | Waiting _ -> true | _ -> false);
+  (* The stray ended (m's branch deleted in r2's volume, a turn there, as
+     an attach writes): taken back on the next read. *)
   turn r2;
   sh (Printf.sprintf "git -C %s branch -q -D coalesce/%s" (q dir_r2) (Id.to_string m));
   for _ = 1 to 3 do pass () done;
-  Alcotest.(check bool) "held nowhere: held_across taken back" false (Hosted.Told.mem Held_across (view m).task.hosted.told);
+  Alcotest.(check bool) "gone: taken back" false (Hosted.Told.mem (Stray m) (view r2).task.hosted.told);
   (* 11. Another owner's member unsettled in its rule slot (carol's task
      pinned to r2, its work in r2's volume): said once over two passes;
      settled, taken back; a new commit (a new tip): said again. *)

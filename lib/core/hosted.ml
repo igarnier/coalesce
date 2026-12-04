@@ -112,6 +112,7 @@ module Told = struct
     else Ok s
 
   let problems_max = 16
+  let strays_max = 16
 
   type key =
     | Pushed of head
@@ -128,7 +129,8 @@ module Told = struct
     | Work_lost of head
     | Pr_outcome of head * pr_kind
     | Rewritten_under of head
-    | Held_across
+    | Stray of Id.t
+    | Strays_more
     | Sandbox_problem of problem
 
   let compare_key = Stdlib.compare
@@ -150,7 +152,8 @@ module Told = struct
     | Work_lost h -> "work_lost:" ^ h
     | Pr_outcome (h, k) -> "pr_outcome:" ^ h ^ ":" ^ pr_kind_to_string k
     | Rewritten_under h -> "rewritten_under:" ^ h
-    | Held_across -> "held_across"
+    | Stray t -> "stray:" ^ Id.to_string t
+    | Strays_more -> "strays_more"
     | Sandbox_problem p -> "sandbox_problem:" ^ p
 
   let key_of_string s =
@@ -179,7 +182,8 @@ module Told = struct
       | "visit_given_up" -> round (fun n -> Visit_given_up n)
       | "work_lost" -> head (fun h -> Work_lost h)
       | "rewritten_under" -> head (fun h -> Rewritten_under h)
-      | "held_across" -> ( match arg with None -> Ok Held_across | Some _ -> Error "held_across: no argument")
+      | "stray" -> let* a = need () in Result.map (fun t -> Stray t) (Id.of_string a)
+      | "strays_more" -> ( match arg with None -> Ok Strays_more | Some _ -> Error "strays_more: no argument")
       | "sandbox_problem" -> let* a = need () in Result.map (fun p -> Sandbox_problem p) (problem_of_string a)
       | "pr_outcome" -> (
           let* a = need () in
@@ -522,7 +526,7 @@ let prune ~round ~prev next told =
     | Push_awaited r | Visit_given_up r -> r >= round
     (* Bounded where they are added ([add_told]: one each), or by their
        kinds. *)
-    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ | Held_across | Sandbox_problem _ -> true
+    | Earlier_work _ | Start_held _ | Lost _ | Unsettled_member _ | Sandbox _ | Stray _ | Strays_more | Sandbox_problem _ -> true
   in
   Told.S.filter keep told
 
@@ -533,11 +537,9 @@ let prune ~round ~prev next told =
    is one of its kind, the new one replacing the old. That is sound only
    if a task is never owed two of a kind at once: else they would replace
    each other and be said again at every pass. [Unsettled_member] is said
-   only of a member not held (Host_needs.comparison: a held one, judged
-   held in every slot it is in, says [Held_across] instead, the same
-   wherever it is said: a kind of its own, so that this holds by
-   construction; 80f2dfbq, the follow-up to e7fddec), and a member not
-   held is in one slot only, its rule's (P3), so one slot says it;
+   only of a member, and a member is in one slot only, its pin's or its
+   rule's (P3), so one slot says it (a branch of it in another volume is
+   a stray, said on that volume's root: [Stray], kx0m7ttm's S2);
    [Earlier_work] is said of the one earlier work a start finds; [Lost]
    of the root's own slot. *)
 let add_told k told =
@@ -629,6 +631,12 @@ let update ~round ~export_work t u =
     when (not (Told.S.mem k t.told))
          && List.length (List.filter (function Told.Sandbox_problem _ -> true | _ -> false) (Told.S.elements t.told)) >= Told.problems_max ->
       refused "at most %d sandbox problems are told on a task" Told.problems_max
+  (* At most [Told.strays_max] strays told on a root (kx0m7ttm, S2): the
+     told set's bound for a volume's strays; past it, [Strays_more]. *)
+  | Add_told (Told.Stray _ as k)
+    when (not (Told.S.mem k t.told))
+         && List.length (List.filter (function Told.Stray _ -> true | _ -> false) (Told.S.elements t.told)) >= Told.strays_max ->
+      refused "at most %d strays are told on a root" Told.strays_max
   | Add_told k -> Ok { t with told = add_told k t.told }
   | Remove_told k -> Ok { t with told = Told.S.remove k t.told }
   (* A session that changes drops the earlier work's mark: the session
@@ -649,7 +657,12 @@ let update ~round ~export_work t u =
       else Ok { t with pin = next }
   | Set_verdict (r, v) -> Ok { t with verdicts = Round_map.add r v t.verdicts }
 
-let owner_changed t = { empty with pin = t.pin; slot = t.slot }
+(* The strays told on a root stay (kx0m7ttm, S2): a fact about its
+   volume, as the mark is, not its owner's; dropped, they would go unsaid
+   while the slot stays clean (the deep run's seed 2042278: a root
+   reassigned after its stray was said). *)
+let owner_changed t =
+  { empty with pin = t.pin; slot = t.slot; told = Told.S.filter (function Told.Stray _ | Strays_more -> true | _ -> false) t.told }
 
 let given_up ~by t =
   match t.work with

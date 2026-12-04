@@ -98,7 +98,7 @@ let show_need : N.need -> string = function
   | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
   | Export -> "export" | Push _ -> "push" | Pull_request -> "pr" | Record u -> "record " ^ Hosted.update_name u
   | Say (Pushed _) -> "say pushed" | Say (Push_waiting _) -> "say waiting" | Say (Forge_outcome _) -> "say outcome"
-  | Say (Lost _) -> "say lost" | Say (Work_lost _) -> "say work lost" | Say (Unsettled_member _) -> "say unsettled" | Say Held_across -> "say held" | Say (Markless _) -> "say markless"
+  | Say (Lost _) -> "say lost" | Say (Work_lost _) -> "say work lost" | Say (Unsettled_member _) -> "say unsettled" | Say (Stray _) -> "say stray" | Say Strays_more -> "say strays more" | Say (Markless _) -> "say markless"
 
 let check name expected needs = Alcotest.(check (list string)) name expected (List.map show_need needs)
 let live = N.Seen (N.Sandbox_obs.Live { problems = [] })
@@ -453,9 +453,9 @@ let test_sweep_inputs () =
     { v with task = { v.task with owner } }
   in
   let live = N.Seen (N.Sandbox_obs.Live { problems = [] }) in
-  let mk ?(mark = sl 3 2) ?(m = member "m") ?(extra = []) ?(branch = N.Seen (Some (hd 'a'))) ?merged ?(held = Id.Set.empty) ?(markless = N.no_markless) () =
+  let mk ?(mark = sl 3 2) ?(m = member "m") ?(extra = []) ?(branch = N.Seen (Some (hd 'a'))) ?merged ?(strays = Id.Set.empty) ?(markless = N.no_markless) () =
     let ms = m :: extra in
-    N.Testing.unchecked_slot ~held ~markless ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some mark) Hosted.empty) ())
+    N.Testing.unchecked_slot ~strays ~markless ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some mark) Hosted.empty) ())
       ~members:(Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) ms))
       ~sandbox:live ~status:(N.Seen { N.tips = Id.Map.singleton (id "m") (tip ~head:(hd 'b') 2); turn_running = false })
       ~forges:(Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, { N.branch; merged; pending = N.Not_asked })) ms)) ()
@@ -477,7 +477,7 @@ let test_sweep_inputs () =
       ("a member's forge branch", mk ~branch:(N.Seen (Some (hd 'c'))) ());
       ("a member merged", mk ~merged:(hd 'a') ());
       ("a member added", mk ~extra:[ member "n" ] ());
-      ("the held members", mk ~held:(Id.Set.singleton (id "m")) ());
+      ("the strays", mk ~strays:(Id.Set.singleton (id "s")) ());
       ("the markless slots", mk ~markless:(N.Testing.markless ~maybe:(Id.Set.singleton (id "q")) ~seen:Id.Set.empty) ());
     ];
   Alcotest.(check bool) "a forge branch not known now: not again" false (N.sweep_again (mk ~branch:(N.Not_known "fetch failed") ()) lr)
@@ -546,8 +546,8 @@ let test_occupants () =
   Alcotest.(check bool) "  made and compared (SH-2)" true (List.mem N.Compare (N.slot_needs so) && List.mem N.Make_sandbox (N.slot_needs so))
 
 (* Commit 3 (plan notes 7d60cd0f, 62b43fa6, 4cd23d2d): occupancy over the
-   tree, the held occupants, the pins from the marks, the hold after a
-   switch. *)
+   tree, the pins from the marks; since S2 (kx0m7ttm), strays in place of
+   the held occupants. *)
 let test_occupancy () =
   let me = ilias and other = Handle.of_string_exn "bob" in
   let mark ?(compared = true) occ =
@@ -572,32 +572,47 @@ let test_occupancy () =
   Alcotest.(check bool) "recorded on another mark: not this slot's by the rule" false (Id.Map.mem (id "c") s2.members);
   Alcotest.(check bool) "  so not judged here (no K-3)" true ((N.comparison ~me s2).updates = []);
   let s1 = slot ~root:r1 ~by_rule:[] ~all (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
-  Alcotest.(check bool) "  that slot's member, judged there" true (Id.Map.mem (id "c") s1.members && not (Id.Set.mem (id "c") s1.held));
-  (* Two volumes, no pin: held in both, judged by neither, said once. *)
+  Alcotest.(check bool) "  that slot's member, judged there" true (Id.Map.mem (id "c") s1.members && not (Id.Set.mem (id "c") s1.strays));
+  (* Two volumes, no pin (S2): its rule's root's member, judged there; in
+     the other volume a stray, said on that root, keeping nothing dirty,
+     the volume kept (SH-4). *)
   let r2' = root "r2" (mark [ "c" ]) in
   let all2 = [ r1; r2'; c ] in
-  List.iter
-    (fun (name, r) ->
-      let s = slot ~root:r ~by_rule:[] ~all:all2 (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
-      let cmp = N.comparison ~me s in
-      Alcotest.(check bool) ("two marks, " ^ name ^ ": held, unsettled, dirty, not judged") true
-        (Id.Set.mem (id "c") s.held && cmp.mark = `Stays_dirty && cmp.updates = [] && cmp.exports = []
-         && List.exists (function _, N.Held_across -> true | _ -> false) cmp.unsettled
-         && not (List.exists (function _, N.Unsettled_member _ -> true | _ -> false) cmp.unsettled));
-      let clean = N.Testing.unchecked ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked s in
-      Alcotest.(check bool) ("two marks, " ^ name ^ ": the volume held (SH-4)") false (N.collectable clean))
-    [ ("R1", r1); ("R2", r2') ];
-  (* R4: pinned elsewhere, commits here: held; nothing ahead: nothing. *)
+  let s = slot ~root:r2' ~by_rule:[ c ] ~all:all2 (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
+  Alcotest.(check bool) "two marks: its rule's root's member, no stray" true (Id.Map.mem (id "c") s.members && Id.Set.is_empty s.strays);
+  let s = slot ~root:r1 ~by_rule:[] ~all:all2 (tips [ ("c", tip ~head:(hd 'c') 1) ]) in
+  let cmp = N.comparison ~me s in
+  Alcotest.(check bool) "  in the other: a stray, not a member" true (Id.Set.mem (id "c") s.strays && not (Id.Map.mem (id "c") s.members));
+  Alcotest.(check bool) "  said on the root, clean" true
+    (List.mem (id "r1", N.Stray (id "c")) cmp.unsettled && cmp.mark = `Compared 2 && List.mem (id "r1", N.Stray (id "c")) (N.to_say s cmp));
+  Alcotest.(check bool) "  releasable (the volume kept, not the sandbox)" true (N.releasable s cmp);
+  let kept = N.Testing.unchecked ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked s in
+  Alcotest.(check bool) "  the volume kept (SH-4)" false (N.collectable kept);
+  (* R4: pinned elsewhere, commits here: a stray; nothing ahead: nothing. *)
   let p = task ~pin:"r1" ~owner:other "p" in
   let s = slot ~root:r2 ~by_rule:[] ~all:[ r1; r2; p ] (tips [ ("p", tip ~head:(hd 'f') 2) ]) in
-  Alcotest.(check bool) "pinned elsewhere, commits here: held" true (Id.Set.mem (id "p") s.held);
+  Alcotest.(check bool) "pinned elsewhere, commits here: a stray, whoever owns it" true (Id.Set.mem (id "p") s.strays && not (Id.Map.mem (id "p") s.members));
   let s = slot ~root:r2 ~by_rule:[] ~all:[ r1; r2; p ] (tips [ ("p", tip ~head:(hd 'f') 0) ]) in
-  Alcotest.(check bool) "pinned elsewhere, nothing ahead: not a member" false (Id.Map.mem (id "p") s.members);
+  Alcotest.(check bool) "pinned elsewhere, nothing ahead: nothing" true ((not (Id.Map.mem (id "p") s.members)) && Id.Set.is_empty s.strays);
+  (* Taken back on a read that no longer finds it; told again past the
+     cap as [Strays_more]. *)
+  let told keys v = { v with Coalesce_api.V1.Task_view.task = { v.Coalesce_api.V1.Task_view.task with hosted = Hosted.with_told (List.fold_left (fun t k -> Hosted.Told.add k t) Hosted.Told.empty keys) v.task.hosted } } in
+  let r2_told = told [ Stray (id "p"); Strays_more ] r2 in
+  let s = slot ~root:r2_told ~by_rule:[] ~all:[ r1; r2_told; p ] (tips []) in
+  Alcotest.(check (list string)) "gone: its mark and the more one taken back" [ "remove_told"; "remove_told" ]
+    (List.map (fun (_, u) -> Hosted.update_name u) (N.comparison ~me s).updates);
+  let names = List.init 17 (fun i -> Printf.sprintf "q%07d" i) in
+  let many = List.map (fun n -> task ~pin:"r1" n) names in
+  let r2m = root "r2" (mark names) in
+  let s = slot ~root:r2m ~by_rule:[] ~all:(r1 :: r2m :: many) (tips (List.init 17 (fun i -> (Printf.sprintf "q%07d" i, tip ~head:(hd 'f') 1)))) in
+  let said = (N.comparison ~me s).unsettled in
+  Alcotest.(check (pair int bool)) "seventeen: fifteen told one by one, and the more one" (Hosted.Told.strays_max - 1, true)
+    (List.length (List.filter (function _, N.Stray _ -> true | _ -> false) said), List.mem (id "r2", N.Strays_more) said);
   (* S1 (kx0m7ttm): a copy of its pushed work there, commits ahead and
      all: no occupant, not held, not a member, not recorded. *)
   let s = slot ~root:r2 ~by_rule:[] ~all:[ r1; r2; p ] (tips [ ("p", tip ~head:(hd 'f') ~copy:true 2) ]) in
-  Alcotest.(check bool) "pinned elsewhere, a copy here: not held, not a member" true
-    ((not (Id.Set.mem (id "p") s.held)) && not (Id.Map.mem (id "p") s.members));
+  Alcotest.(check bool) "pinned elsewhere, a copy here: no stray, not a member" true
+    ((not (Id.Set.mem (id "p") s.strays)) && not (Id.Map.mem (id "p") s.members));
   Alcotest.(check bool) "  not recorded as an occupant" true
     (match (N.comparison ~me s).occupants with Some (_, o) -> not (Id.Set.mem (id "p") o) | None -> false);
   (* The ref a copy is read against: by its typed work, pinned elsewhere. *)
@@ -640,7 +655,7 @@ let test_occupancy () =
   Alcotest.(check bool) "first prompt, unpinned, on no mark: go" true (N.first_prompt ~views:Id.Map.empty c = `Go);
   Alcotest.(check bool) "  pinned: nothing to write" true (N.first_prompt ~views:Id.Map.empty (task ~pin:"r2" "c") = `Pinned);
   Alcotest.(check bool) "  recorded on one mark: pinned there first" true (N.first_prompt ~views:(views all) c = `Pin (id "r1"));
-  Alcotest.(check bool) "  on two: held" true (N.first_prompt ~views:(views all2) c = `Occupant);
+  Alcotest.(check bool) "  on two: its root by the rule (S2)" true (N.first_prompt ~views:(views all2) c = `Go);
   (* R2, the markless guard: K-3 held for an unpinned unknown member with
      no branch here; said only when the markless volume was seen. *)
   let maybe = N.Testing.markless ~maybe:(Id.Set.singleton (id "r1")) ~seen:Id.Set.empty in
@@ -684,11 +699,13 @@ let test_occupancy () =
       Alcotest.(check bool) (name ^ ": releasable") true (N.releasable s cmp);
       Alcotest.(check bool) (name ^ ": the sweep's record kept") true (N.last_read s cmp <> None))
     [ false; true ];
-  (* A held member holds the slot: not released, no record. *)
-  let s = slot ~root:r2 ~by_rule:[] ~all:[ r1; r2; p ] (tips [ ("p", tip ~head:(hd 'f') 2) ]) in
+  (* A stray holds the volume, not the sandbox (S2): said once its mark
+     records it, released, no sweep record (nothing waits on others). *)
+  let r2p = root "r2" (mark [ "p" ]) in
+  let s = slot ~root:r2p ~by_rule:[] ~all:[ r1; r2p; p ] (tips [ ("p", tip ~head:(hd 'f') 2) ]) in
   let cmp = N.comparison ~me s in
-  Alcotest.(check bool) "held: unsettled, not releasable, no record" true
-    (cmp.unsettled <> [] && (not (N.releasable s cmp)) && N.last_read s cmp = None)
+  Alcotest.(check bool) "a stray: said, releasable, no record" true
+    (cmp.unsettled = [ (id "r2", N.Stray (id "p")) ] && N.releasable s cmp && N.last_read s cmp = None)
 
 let () =
   Alcotest.run "coalesce.model"
@@ -709,5 +726,5 @@ let () =
           Alcotest.test_case "the sweep's record: what the comparison reads (C2)" `Quick test_sweep_inputs;
           Alcotest.test_case "collectable" `Quick test_collectable;
           Alcotest.test_case "the occupants" `Quick test_occupants;
-          Alcotest.test_case "occupancy, held, pins, the hold" `Quick test_occupancy ] );
+          Alcotest.test_case "occupancy, strays, pins" `Quick test_occupancy ] );
     ]

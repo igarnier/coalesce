@@ -442,12 +442,8 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
   (* The tasks whose rows were acted on this pass: each once, at its first
      slot (an occupant of two volumes is a member of both). *)
   let acted = Hashtbl.create 8 in
-  (* The members a slot observed this pass holds: what keeps held_across
-     (B4a). *)
-  let held_seen = Hashtbl.create 4 in
   (* What this pass said: the views were read before its told marks were
-     written, so a saying two slots make in one pass (held_across) is
-     said once (B4a). *)
+     written, so a saying is made once a pass (B4a). *)
   let said_now = Hashtbl.create 8 in
   List.iter
     (fun r ->
@@ -539,12 +535,13 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
               if rows.say v ~pr sy then ignore (write id [ Hosted.Add_told k ])
             end
           in
-          Id.Set.iter (fun id -> Hashtbl.replace held_seen id ()) so.held;
           (* SH-3 (B4a), on the root: a dirty slot's volume gone outside
              the host; taken back once the slot is no longer so. *)
           (match Id.Map.find_opt r views with
           | Some rv ->
               let lost_now = N.dirty so && so.sandbox = N.Seen (Absent { volume = false }) in
+              (* The recorded strays not told yet (S2), whatever the slot. *)
+              List.iter (function N.Say ((Stray _ | Strays_more) as sy) -> say_on r rv ~pr:N.Not_asked sy | _ -> ()) (N.slot_needs so);
               if lost_now then List.iter (function N.Say (Lost _ as sy) -> say_on r rv ~pr:N.Not_asked sy | _ -> ()) (N.slot_needs so)
               else
                 List.iter
@@ -608,7 +605,8 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
             let fresh = match c.occupants with Some (turn, occupants) -> write r [ Hosted.Occupants { turn; occupants } ] | None -> true in
             let all = List.for_all (fun (id, u) -> write id [ u ]) c.updates in
             (* The comparison's sayings (B4a): another's member unsettled,
-               a held one, a markless guard seen. *)
+               a markless guard seen, the volume's strays on its root (S2,
+               their take-backs among the updates above). *)
             let says = if fresh then N.to_say so c else [] in
             List.iter (fun (id, sy) -> match Id.Map.find_opt id views with Some v -> say_on id v ~pr:N.Not_asked sy | None -> ()) says;
             (* Take-backs (B4a, 1bfb8cfc): a member no longer unsettled
@@ -716,14 +714,6 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
               end)
             own_needs)
     roots;
-  (* held_across taken back once no slot observed this pass holds the
-     task (B4a, the follow-up to e7fddec): said again if it returns. *)
-  Id.Map.iter
-    (fun id (v : Task_view.t) ->
-      if Handle.equal v.task.owner me then begin
-        if Hosted.Told.mem Held_across v.task.hosted.told && not (Hashtbl.mem held_seen id) then ignore (write id [ Hosted.Remove_told Held_across ])
-      end)
-    views;
   (* SH-1 by this host's own records, not its scope (80f2dfbq, plan
      48e1b4f6). An own running sandbox whose slot left this host's scope
      (its task reassigned, a pin moved) is never compared here, so its

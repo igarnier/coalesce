@@ -38,7 +38,7 @@ module type Under_test = sig
   val slot_needs : N.slot_observed -> N.need list
   val comparison : me:Handle.t -> N.slot_observed -> N.comparison
   val collectable : N.slot_observed -> bool
-  val first_prompt : views:V.Task_view.t Id.Map.t -> V.Task_view.t -> [ `Pinned | `Go | `Pin of Id.t | `Occupant ]
+  val first_prompt : views:V.Task_view.t Id.Map.t -> V.Task_view.t -> [ `Pinned | `Go | `Pin of Id.t ]
 
   (** The collection through [Collecting] and [Collected] (model 2.3); a
       variant goes without them. *)
@@ -104,9 +104,9 @@ type action =
       (** F4: during a turn in the slot a task's index names, a commit on
           another task's branch, member or not (fixed runs only) *)
   | Checkout of int * int
-      (** during a turn in the slot a task's index names, another task's
-          branch checked out as the forge has it, no commit of its own: a
-          copy (kx0m7ttm, S1; fixed runs only) *)
+      (** during a turn in the slot a task's index names, a task's branch
+          checked out as the forge has it, where the volume has none of
+          it, no commit of its own: a copy outside its pin (kx0m7ttm, S1) *)
   (* A person's *)
   | Delete_branch of int * int
       (** a person deletes a task's branch in the volume of the slot a
@@ -226,7 +226,14 @@ module World (U : Under_test) = struct
     mutable collected : int;
     mutable stopped_in_export : int;
     mutable two_owner_comparisons : int;
-    mutable held : Id.Set.t;  (** at P1: the tasks it excused, held occupants said (1.4) *)
+    mutable strays : Id.Set.t;  (** at P1: the tasks it excused, a stray of theirs said on its volume's root (S2) *)
+    mutable strays_said : int;  (** [Stray] marks written (S2) *)
+    mutable strays_taken_back : int;  (** [Stray] marks taken back *)
+    mutable copies_collected : int;  (** volumes destroyed holding a copy (S1) *)
+    mutable unpinned_commits : (Id.t * Id.t) list;
+        (** (task, root): a commit of a task with no pin, in that root's
+            volume (its root by the rule then): the one way to a stray with
+            no stray drawn, that root not its pin later (kx0m7ttm, S2) *)
     mutable handoff_unsaid : Id.Set.t;  (** of [handoff], those nothing said (the maker's host no longer looking) *)
     mutable handoff : Id.Set.t;
         (** at P1: the tasks excused by the world's gap, the hand-off not
@@ -359,6 +366,7 @@ module World (U : Under_test) = struct
                 raise (Broken (Printf.sprintf "the pin of %s moved from %s to %s" (Id.to_string task) (Id.to_string a) (Id.to_string b)))
             | _ -> ());
             w.state <- st;
+            w.strays_taken_back <- w.strays_taken_back + List.length (List.filter (function Hosted.Remove_told (Stray _) -> true | _ -> false) updates);
             collected_check w task updates;
             if U.turn_restarts && List.exists (function Hosted.Collected _ -> true | _ -> false) updates then
               w.state <- State.add w.state { (State.get w.state task) with hosted = Hosted.with_slot None (State.get w.state task).hosted }
@@ -389,7 +397,9 @@ module World (U : Under_test) = struct
     ignore
       (call w p Value (fun () ->
            match Op.apply (ctx w w.principals.(p) (Agent { via_host = true })) w.state (Op.Host { task; updates = [ Add_told (N.told_key s) ] }) with
-           | Ok (st, _) -> w.state <- st
+           | Ok (st, _) ->
+               (match s with Stray _ -> w.strays_said <- w.strays_said + 1 | _ -> ());
+               w.state <- st
            | Error (Op.Hosted_right { reason; _ }) when fresh () ->
                raise (Broken (Printf.sprintf "a say refused: %s on %s by %s: %s" (Hosted.Told.key_to_string (N.told_key s)) (Id.to_string task) (Handle.to_string w.principals.(p)) reason))
            | Error _ -> ()))
@@ -614,33 +624,23 @@ module World (U : Under_test) = struct
             in_export := false)
 
   (* [act]: a world action, for those that fall during the pass. *)
-  (* A task held in volume [r] (1.4's fail-safe: pinned elsewhere, or
-     recorded on two marks without a pin). *)
-  let held_in w id r =
-    let v = view w id in
-    (* Its work there: a branch in that volume (the comparison's held arm
-       says nothing with nothing ahead; the follow-up to e7fddec: without
-       it, a task pinned elsewhere read as held in every other volume),
-       and not a copy (kx0m7ttm, S1). *)
-    (match Id.Map.find_opt r w.volumes with Some vol -> (match Id.Map.find_opt id vol.branches with Some b -> not (copy_in w r id b) | None -> false) | None -> false)
+  (* The strays of volume [r] as its host classifies them (S2), on the
+     volume as it truly is, whatever its sandbox: every branch read, with
+     the fetch answered. *)
+  let strays_in w r =
+    match Id.Map.find_opt r w.volumes with
+    | None -> Id.Set.empty
+    | Some v ->
+        let st : N.status = { tips = Id.Map.mapi (fun id _ -> tip_of w r v id) v.branches; turn_running = false } in
+        Id.Set.inter (slot_obs ~markless:N.no_markless w r ~status:(Seen st)).strays (N.occupants_of st)
+
+  (* A stray of [id] in [r], said on [r]'s root (its mark, or the one
+     past the cap): its commits there wait on a person (S2). *)
+  let stray_said_in w id r =
+    Id.Set.mem id (strays_in w r)
     &&
-    let recorded = Id.Map.fold (fun _ (x : Task.t) n -> match x.hosted.slot with Some { occupants = Some { tasks; _ }; _ } when Id.Set.mem id tasks -> n + 1 | _ -> n) (State.tasks w.state) 0 in
-    match v.task.hosted.pin with Some p -> not (Id.equal p r) | None -> recorded >= 2
-
-  (* Held there and said ([Held_across], one mark wherever it is held:
-     the follow-up to e7fddec; taken back once held nowhere, so a mark
-     never excuses a later hold): its commits there wait on a person. *)
-  let held_said_in w id r = held_in w id r && Hosted.Told.mem Held_across (view w id).task.hosted.told
-
-  (* Held in no volume it has a branch in. *)
-  let held_nowhere w id =
-    (* As the comparisons judge it: held in no slot's observation (a root
-       with a volume or a mark), exactly the held set that says it. *)
-    let roots =
-      Id.Map.fold (fun r _ acc -> Id.Set.add r acc) w.volumes
-        (Id.Map.fold (fun r (t : Task.t) acc -> if t.hosted.slot <> None then Id.Set.add r acc else acc) (State.tasks w.state) Id.Set.empty)
-    in
-    not (Id.Set.exists (fun r -> Id.Set.mem id (slot_obs ~markless:N.no_markless w r ~status:Not_asked).held) roots)
+    let told = (State.get w.state r).hosted.told in
+    Hosted.Told.mem (Stray id) told || Hosted.Told.mem Strays_more told
 
   (* A reader of the members' forges (B2b-2c): a task waiting or at the
      forge (its rows), or a volume holding a member (its comparison reads
@@ -876,6 +876,14 @@ module World (U : Under_test) = struct
             let destroyed =
               call w p Collect (fun () ->
                   s1_at_collection w r v;
+                  (* S1's guard for strays (kx0m7ttm's step S2): no
+                     collection destroys a stray, by the volume as it is
+                     (a person's reset may: S1's stated exception). *)
+                  (match Id.Set.elements (strays_in w r) with
+                  | [] -> ()
+                  | t :: _ ->
+                      raise (Broken (Printf.sprintf "S1, a stray: the volume of %s collected holding a stray of %s" (Id.to_string r) (Id.to_string t))));
+                  if Id.Map.exists (fun id _ -> (tip_of w r v id).copy) v.branches then w.copies_collected <- w.copies_collected + 1;
                   w.volumes <- Id.Map.remove r w.volumes;
                   w.sandbox <- Id.Map.remove r w.sandbox;
                   w.collected <- w.collected + 1)
@@ -958,16 +966,6 @@ module World (U : Under_test) = struct
          watches): a pass forces a member's forge only when some task is
          waiting or at the forge, or some volume holds a task with export
          work (its comparison, its holds). *)
-      (* Held_across taken back once its task is held nowhere (the
-         follow-up to e7fddec), so that a later hold is said again: by
-         the task's owner's host, as the host's B4a does. *)
-      Array.iter
-        (fun id ->
-          if Hosted.Told.mem Held_across (view w id).task.hosted.told && Handle.equal (State.get w.state id).owner me && held_nowhere w id then begin
-            step ();
-            ignore (write w p id [ Hosted.Remove_told Held_across ])
-          end)
-        w.tasks;
       if w.forces > forces0 && not (reader0 || forge_reader w) then
         raise (Broken (Printf.sprintf "B2b-2c: %d forge reads in a pass with no reader for them" (w.forces - forces0)))
     with Stopped -> if !in_export then w.stopped_in_export <- w.stopped_in_export + 1
@@ -1024,10 +1022,9 @@ module World (U : Under_test) = struct
         let t = State.get w.state id in
         let p = Option.get (Array.find_index (Handle.equal t.owner) w.principals) in
         (* A first prompt of the host's own unpinned task (model 1.4):
-           occupancy first, its pin where a mark records it; held in two
-           volumes;
-           else its pin to its root by the rule (a). Then the turn, in the
-           slot its pin now gives. *)
+           occupancy first, its pin where one mark records it; else its pin
+           to its root by the rule (a), its branches elsewhere strays (S2).
+           Then the turn, in the slot its pin now gives. *)
         let go =
           let views = Id.Map.mapi (fun id _ -> view w id) (State.tasks w.state) in
           (* Its scope needs the listing (its own tasks' volumes): not
@@ -1037,7 +1034,6 @@ module World (U : Under_test) = struct
           else
           match U.first_prompt ~views (view w id) with
           | `Pinned -> true
-          | `Occupant -> false
           | `Pin r' -> write_ok w p id [ Set_pin { expected = None; next = Some r' } ]
           | `Go -> write_ok w p id [ Set_pin { expected = None; next = Some (slot w ri) } ]
         in
@@ -1089,6 +1085,7 @@ module World (U : Under_test) = struct
         (* A4: only during a turn; any member of the slot. *)
         match Id.Map.find_opt r w.volumes with
         | Some v when Id.Set.mem r w.turn && Id.equal (root_of w id) r ->
+            if (State.get w.state id).hosted.pin = None && not (List.mem (id, r) w.unpinned_commits) then w.unpinned_commits <- (id, r) :: w.unpinned_commits;
             let c = new_commit w in
             let add m = Id.Map.update id (fun l -> Some (c :: Option.value l ~default:[])) m in
             w.volumes <- Id.Map.add r { branches = add v.branches; ghost = add v.ghost } w.volumes
@@ -1105,7 +1102,10 @@ module World (U : Under_test) = struct
     | Checkout (ri, ti) -> (
         let r = slot w ri and id = task w ti in
         match (Id.Map.find_opt r w.volumes, Id.Map.find_opt id w.forge) with
-        | Some v, Some (_ :: _ as l) when Id.Set.mem r w.turn -> w.volumes <- Id.Map.add r { v with branches = Id.Map.add id l v.branches } w.volumes
+        (* As git's checkout of a remote branch: only where the volume
+           has none of that name (never over its own commits). *)
+        | Some v, Some (_ :: _ as l) when Id.Set.mem r w.turn && not (Id.Map.mem id v.branches) ->
+            w.volumes <- Id.Map.add r { v with branches = Id.Map.add id l v.branches } w.volumes
         | _ -> ())
     | Delete_branch (ri, ti) -> (
         let r = slot w ri and id = task w ti in
@@ -1248,7 +1248,7 @@ module World (U : Under_test) = struct
         state = State.empty; roots = [||]; tasks = [||]; principals; person; volumes = Id.Map.empty; sandbox = Id.Map.empty;
         turn = Id.Set.empty; forge = Id.Map.empty; mirror = Id.Map.empty; base = []; merged = Id.Map.empty; next = 0;
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
-        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; held = Id.Set.empty; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
+        order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; strays = Id.Set.empty; strays_said = 0; strays_taken_back = 0; copies_collected = 0; unpinned_commits = []; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
         made_by = Id.Map.empty; vol_made_by = Id.Map.empty; resetting = []; last = []; resets = 0; resets_stopped = 0; resets_refused = 0;
         others_listed = 0; released_dirty = 0; remakes = 0; forces = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; turn_slot = Id.Map.empty; ever_volume = Id.Set.empty; p5 = []; r3 = [];
       }
@@ -1360,10 +1360,12 @@ module World (U : Under_test) = struct
           | Some q ->
               let me = w.principals.(q) in
               let count k = w.r3 <- (k, 1 + Option.value (List.assoc_opt k w.r3) ~default:0) :: List.remove_assoc k w.r3 in
+              (* A stray keeps the volume, not the sandbox (S2): not among
+                 what may keep it running. *)
+              let strays = (slot_obs ~markless:N.no_markless w r ~status:Not_asked).strays in
               let occupants = match (State.get w.state r).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.elements tasks | _ -> [] in
               let ids = List.sort_uniq Id.compare ((r :: List.map fst (Id.Map.bindings (members w r))) @ occupants) in
-              let ids = List.filter (fun id -> State.find w.state id <> None) ids in
-              let held = (slot_obs ~markless:N.no_markless w r ~status:Not_asked).held in
+              let ids = List.filter (fun id -> State.find w.state id <> None && not (Id.Set.mem id strays)) ids in
               let settled id =
                 let v = view w id in
                 (not (N.has_export_work v))
@@ -1373,7 +1375,6 @@ module World (U : Under_test) = struct
                  (the root another's now): another principal's sandbox,
                  which no host here deletes, the world's hand-off gap. *)
               if not (List.exists (Id.equal r) (host_roots w me)) then count "kept: not its maker's slot now (the hand-off gap)"
-              else if List.exists (fun id -> Id.Set.mem id held || Id.Set.mem id w.held) ids then count "kept: a held member"
               else if List.exists (fun id -> Handle.equal (State.get w.state id).owner me && not (settled id)) ids then count "kept: its own member not settled"
               else begin
                 count "judged";
@@ -1392,7 +1393,7 @@ module World (U : Under_test) = struct
           let ids = List.filter (fun id -> State.find w.state id <> None) ids in
           let owners = List.sort_uniq Handle.compare (List.map (fun id -> (State.get w.state id).owner) ids) in
           let maker_is_owner m = match (Id.Map.find_opt r m, owners) with Some q, [ o ] -> Handle.equal w.principals.(q) o | None, _ -> true | _ -> false in
-          let held = (slot_obs ~markless:N.no_markless w r ~status:Not_asked).held in
+          let strays = (slot_obs ~markless:N.no_markless w r ~status:Not_asked).strays in
           let work id = (State.get w.state id).hosted.work in
           let safe id =
             let ghost = match Id.Map.find_opt r w.volumes with Some vol -> Option.value (Id.Map.find_opt id vol.ghost) ~default:[] | None -> [] in
@@ -1402,7 +1403,8 @@ module World (U : Under_test) = struct
           let why =
             if List.length owners <> 1 || not (maker_is_owner w.made_by && maker_is_owner w.vol_made_by) then Some "two principals'"
             else if List.exists (fun id -> Id.Set.mem id w.handoff) ids then Some "the world's gap"
-            else if List.exists (fun id -> Id.Set.mem id held || Id.Set.mem id w.held) ids then Some "a held occupant"
+            (* A stray keeps the volume (S2), till a person ends it. *)
+            else if not (Id.Set.is_empty strays) then Some "a stray"
             else if List.exists (fun id -> not (N.has_export_work (view w id))) ids then Some "a member not done"
             else if List.exists (fun id -> match work id with Refused _ -> true | _ -> false) ids then Some "a member refused or given up"
             (* Settled as the collection reads it: the forge seen at its head,
@@ -1433,26 +1435,14 @@ module World (U : Under_test) = struct
 
   (* The end condition per case (R10, P-5); [Error] names the task. *)
   let p1 w =
-    (* The slots a held member keeps running, its hold said: another
-       member waits on that hold too (a running sandbox is not handed off),
-       the held class, not the gap (B2a; coalesce-e8 on cf6d7601). A slot
-       kept by a held member never said stays in the gap, unsaid. *)
-    let held_slots =
-      Array.fold_left
-        (fun acc id -> Id.Map.fold (fun r vol acc -> if Id.Map.mem id vol.branches && held_said_in w id r then Id.Set.add r acc else acc) w.volumes acc)
-        Id.Set.empty w.tasks
-    in
     Array.iter
       (fun id ->
         let v = view w id in
         if N.has_export_work v then
-          (* A volume where the task is held (pinned elsewhere, or recorded
-             on two marks without a pin: 1.4's fail-safe) and said so: its
-             commits there wait on a person, kept (S1), not lost. Outside
-             what P1 asks. *)
-          (* Said ([Held_across], taken back once held nowhere). *)
-          let said _r = Hosted.Told.mem Held_across v.task.hosted.told in
-          let held_pin r = held_said_in w id r in
+          (* A volume where the task's branch is a stray (S2), said on its
+             root: its commits there wait on a person, kept, not lost.
+             Outside what P1 asks. *)
+          let stray_said r = stray_said_in w id r in
           (* The world's gap (coalesce-61 on 97c4e3b1), narrowed by the
              hand-off: its work in a sandbox another principal's host made
              and still runs (live, suspended or ended), which this task's
@@ -1476,13 +1466,12 @@ module World (U : Under_test) = struct
           let running_another m r = (match Id.Map.find_opt r w.sandbox with Some (Live | Suspended | Ended) -> true | _ -> false) && m r in
           let gap r =
             (running_another (another w.made_by) r && Id.equal (root_of w id) r || (running_another made_not_by_root r && has_work r))
-            && (not (held_pin r)) && not (Id.Set.mem r held_slots)
+            && not (stray_said r)
           in
-          if Id.Map.exists (fun r _ -> gap r && not (said r)) w.volumes then w.handoff_unsaid <- Id.Set.add id w.handoff_unsaid;
-          (* Its commits wait on a person: it is held there, or another
-             member's said hold keeps that slot running (the held class). *)
-          let held_said r = held_pin r || gap r || Id.Set.mem r held_slots in
-          if Id.Map.exists (fun r _ -> held_pin r) w.volumes then w.held <- Id.Set.add id w.held;
+          if Id.Map.exists (fun r _ -> gap r) w.volumes then w.handoff_unsaid <- Id.Set.add id w.handoff_unsaid;
+          (* Its commits wait on a person: a stray said, or the gap. *)
+          let held_said r = stray_said r || gap r in
+          if Id.Map.exists (fun r _ -> stray_said r) w.volumes then w.strays <- Id.Set.add id w.strays;
           if Id.Map.exists (fun r _ -> gap r) w.volumes then w.handoff <- Id.Set.add id w.handoff;
           let ghost = Id.Map.fold (fun r vol acc -> if held_said r then acc else match Id.Map.find_opt id vol.ghost with Some g -> g @ acc | None -> acc) w.volumes [] in
           let forge = Option.value (Id.Map.find_opt id w.forge) ~default:[] in
@@ -1509,7 +1498,7 @@ module World (U : Under_test) = struct
             | Refused { refusal = Lost; head = None } -> false
             (* No evidence: its slot has neither a volume nor a sandbox (C2);
                with one, U-2 and K-3 should have settled it. *)
-            (* Held, and said, in a volume: waiting on a person (1.4). *)
+            (* A stray said, or the gap, in a volume: waiting on a person. *)
             | Unknown when Id.Map.exists (fun r _ -> held_said r) w.volumes -> true
             | Unknown ->
                 let r = root_of w id in

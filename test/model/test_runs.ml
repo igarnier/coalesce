@@ -3,8 +3,10 @@
    code under test, each required to fail; counts with minimums, so that
    S1 is not passed by never collecting.
 
-   Move is drawn. The generator does not draw Stray_commit (F4), Checkout (a copy, S1) or
-   Delete_branch (a person's, as a reset): fixed runs only.
+   Move is drawn. Stray_commit (F4), Checkout (a copy, S1) and Delete_branch (a person's,
+   inside a volume) are drawn at a low rate since kx0m7ttm's step S2 (coalesce-e8's ask), so
+   that the deep runs check S1's stray guard (no collection destroys a stray) over copies and
+   strays.
 
    COALESCE_DEEP=n (the alias @model-deep, by hand) draws n runs from a
    random base, instead of the suite's fixed seeds. A failure prints its
@@ -49,6 +51,13 @@ let plain : action Gen.t =
       (1, map2' (fun t p -> Move (t, p)) idx (option idx));
       (1, map (fun t -> Give_up t) idx);
       (1, map (fun t -> Lift t) idx);
+      (* kx0m7ttm's S2: a commit on another task's branch, a checkout of one (a
+         copy), a person's deletion of one, each in a turn's slot; one
+         weight for the three, a low rate. *)
+      ( 1,
+        frequency
+          [ (1, map2' (fun r t -> Stray_commit (r, t)) idx idx); (1, map2' (fun r t -> Checkout (r, t)) idx idx);
+            (1, map2' (fun r t -> Delete_branch (r, t)) idx idx) ] );
       (* A person's reset (5b): whole, stopped before its destroy, or a
          stopped one refused (A1); the fair suffix closes any left open. *)
       (1, map (fun t -> Reset t) idx);
@@ -148,7 +157,12 @@ type outcome_of_run = {
   collected : int;
   stopped_in_export : int;
   two_owner : int;
-  held : int;
+  strays : int;  (** tasks P1 excused by a said stray (S2) *)
+  provoked : bool;  (** a Stray_commit or Checkout drawn *)
+  unexplained : int;  (** of the strays P1 excused with none drawn, those not of an unpinned task's commits outside its pin *)
+  strays_said : int;
+  strays_taken_back : int;
+  copies_collected : int;
   resets : int;
   resets_stopped : int;
   resets_refused : int;
@@ -168,7 +182,7 @@ module Run (U : Under_test) = struct
   module W = World (U)
 
   let none =
-    { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; held = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
+    { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; strays = 0; provoked = false; unexplained = 0; strays_said = 0; strays_taken_back = 0; copies_collected = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
       others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; p5 = []; r3 = [] }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
@@ -192,7 +206,28 @@ module Run (U : Under_test) = struct
         in
         {
           broke; unbuilt = false; collected = w.collected; stopped_in_export = w.stopped_in_export; two_owner = w.two_owner_comparisons;
-          held = Id.Set.cardinal w.held; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
+          strays = Id.Set.cardinal w.strays;
+          (* Drawn at the top or inside a pass or a collection. *)
+          provoked =
+            (let rec drawn = function
+               | Stray_commit _ | Checkout _ -> true
+               | During_pass (_, _, l) | During_collection (_, l) -> List.exists drawn l
+               | _ -> false
+             in
+             List.exists drawn actions);
+          (* With none drawn, the one way named (coalesce-e8's ask): an
+             unpinned task's commits in a volume that is not its pin's,
+             its rule's root moved (a Move, a Reassign) between those
+             commits and another volume's, or its first prompt (by the
+             rule, before a comparison recorded them). *)
+          unexplained =
+            Id.Set.cardinal
+              (Id.Set.filter
+                 (fun id ->
+                   let pin = (Coalesce_core.State.get w.state id).hosted.pin in
+                   not (List.exists (fun (t, r) -> Id.equal t id && pin <> Some r) w.unpinned_commits))
+                 w.strays);
+          strays_said = w.strays_said; strays_taken_back = w.strays_taken_back; copies_collected = w.copies_collected; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
           others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; forge_unknown = w.forge_unknown; pins_stale = w.pins_stale; pins_stale_elsewhere = w.pins_stale_elsewhere; p5 = w.p5; r3 = w.r3;
         }
 end
@@ -227,6 +262,7 @@ let counts =
         cases, so that its held ceiling is checked over them. *)
      let n = Option.value deep ~default:300 in
      let collected = ref 0 and stopped = ref 0 and two = ref 0 and unbuilt = ref 0 and held = ref 0 in
+     let said = ref 0 and taken_back = ref 0 and copies = ref 0 and with_strays = ref 0 and unexplained = ref 0 and first_undrawn = ref None in
      let reset = ref 0 and stopped_reset = ref 0 and refused_reset = ref 0 and listed = ref 0 and released = ref 0 and handoff = ref 0 and unsaid = ref 0 and remakes = ref 0 and forge_unknown = ref 0 and pins_stale = ref 0 and pins_stale_elsewhere = ref 0 in
      for i = 1 to n do
        match case size (Seed.from (Int64.of_int (if deep = None then i else base + i))) with
@@ -237,7 +273,17 @@ let counts =
            if o.collected > 0 then incr collected;
            if o.stopped_in_export > 0 then incr stopped;
            if o.two_owner > 0 then incr two;
-           if o.held > 0 then incr held;
+           (* P1's stray excuse with no stray drawn: what the held ceiling
+              bounded before S2. *)
+           if o.strays > 0 && not o.provoked then begin
+             incr held;
+             if o.unexplained > 0 then incr unexplained;
+             if !first_undrawn = None then first_undrawn := Some (if deep = None then i else base + i)
+           end;
+           if o.strays > 0 then incr with_strays;
+           said := !said + o.strays_said;
+           taken_back := !taken_back + o.strays_taken_back;
+           copies := !copies + o.copies_collected;
            if o.resets > 0 then incr reset;
            if o.resets_stopped > 0 then incr stopped_reset;
            if o.resets_refused > 0 then incr refused_reset;
@@ -266,13 +312,21 @@ let counts =
      Hashtbl.replace extra_counts "pins stale" !pins_stale;
      Hashtbl.replace extra_counts "pins stale elsewhere" !pins_stale_elsewhere;
      Hashtbl.replace extra_counts "the hand-off gap, unsaid" !unsaid;
+     Hashtbl.replace extra_counts "strays said" !said;
+     Hashtbl.replace extra_counts "strays taken back" !taken_back;
+     Hashtbl.replace extra_counts "copies collected" !copies;
+     Hashtbl.replace extra_counts "ending with a stray said" !with_strays;
+     Hashtbl.replace extra_counts "undrawn, unexplained" !unexplained;
+     Hashtbl.replace extra_counts "first undrawn seed" (Option.value !first_undrawn ~default:(-1));
      (n, !collected, !stopped, !two, !unbuilt, !held))
 
 let print_counts () =
   let n, collected, stopped, two, unbuilt, held = Lazy.force counts in
   let pct x = 100 * x / n in
-  Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a task held %d\n%!"
-    n (pct collected) (pct stopped) (pct two) unbuilt held;
+  Printf.eprintf "counts over %d runs: collect %d%%, stopped in an export %d%%, a two-owner comparison %d%%, not built %d; ending with a stray said %d, of them with none drawn %d (an unpinned task's commits outside its pin; else %d; the first's seed %d)\n%!"
+    n (pct collected) (pct stopped) (pct two) unbuilt (extra "ending with a stray said") held (extra "undrawn, unexplained") (extra "first undrawn seed");
+  Printf.eprintf "  strays (kx0m7ttm): said %d, taken back %d; volumes collected holding a copy %d; collected holding a stray 0 (S1's stray guard, a failure else)\n%!"
+    (extra "strays said") (extra "strays taken back") (extra "copies collected");
   Printf.eprintf "  a reset %d%%, stopped %d%%, refused %d%%; another principal's slot listed %d%%; a sandbox released dirty %d%%; ending in the world's hand-off gap %d (%d.%d%%), of them unsaid %d (%d.%d%%); the sweep's remakes of a slot read before %d (R-2: each after a change); comparisons judged with the forge not known %d; pins stale (another writer first) %d, of them to another root %d\n%!"
     (pct (extra "reset")) (pct (extra "reset stopped")) (pct (extra "reset refused")) (pct (extra "another principal's listed"))
     (pct (extra "released dirty")) (extra "the hand-off gap") (1000 * extra "the hand-off gap" / n / 10) (1000 * extra "the hand-off gap" / n mod 10)
@@ -293,9 +347,11 @@ let test_counts () =
   let n, collected, stopped, two, unbuilt, held = Lazy.force counts in
   let collected = ref collected and stopped = ref stopped and two = ref two and unbuilt = ref unbuilt in
   let pct x = 100 * x / n in
-  (* P1's excuse, a held occupant said (1.4), bounded: a change that
-     passed P1 by holding more fails here. *)
-  if held * 50 > n then count_fails "runs ending with a task held: %d of %d, over 2%%" held n;
+  (* P1's excuse, a stray said (kx0m7ttm's S2), where none was drawn: by
+     its one named way only, an unpinned task's commits outside its pin
+     (coalesce-e8's ask: a cause, not a ceiling); any other is a finding. *)
+  ignore held;
+  if extra "undrawn, unexplained" > 0 then count_fails "runs ending with a stray said, none drawn, not an unpinned task's commits outside its pin: %d" (extra "undrawn, unexplained");
   if !unbuilt * 50 > n then count_fails "shapes the world cannot build: %d of %d runs" !unbuilt n;
   let at_least what x min = if pct x < min then count_fails "%s: %d%% of runs, under %d%%" what (pct x) min in
   at_least "runs that collect a volume" !collected 20;
@@ -530,18 +586,18 @@ let must_fail name ?order ?(gen = case) ?(by = "S1") (module U : Under_test) () 
 
 (* A progress variant: never caught by S1 over the suite's runs (it loses
    no commit); caught on a case the real code settles fully, by P1, or by
-   ending with a task held (a held occupant, waiting on a person: what
-   P1 excuses, 1.4) where the real code holds none. *)
+   ending with a stray said (waiting on a person: what P1 excuses, S2)
+   where the real code says none. *)
 let must_fail_progress name ?(by = "P1") ?(gen = case) (module U : Under_test) () =
   let module R = Run (U) in
   let p1 c =
     let real = Real_run.run c in
-    real.broke = None && real.held = 0
+    real.broke = None && real.strays = 0
     &&
     let v = R.run c in
     match v.broke with
     | Some m -> String.starts_with ~prefix:by m
-    | None -> by = "P1" && v.held > 0
+    | None -> by = "P1" && v.strays > 0
   in
   (match search case (fun c -> match (R.run c).broke with Some m -> String.starts_with ~prefix:"S1" m | None -> false) with
   | Some (seed, c) -> Alcotest.failf "the variant %S broke S1 (seed %d): %s\n  %s" name seed (Option.get (R.run c).broke) (show_case c)

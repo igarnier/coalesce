@@ -622,22 +622,27 @@ let test_pin_then_stop () =
   settles "P1" w ~rounds:3;
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 0))
 
-(* R4's fail-safe: m pinned to R1 and pushed from there; an agent in R2
-   commits on m's branch (F4). R2 holds an occupant pinned elsewhere:
-   held, said once, R2 dirty, its volume kept; a person deletes that
-   branch in R2's volume, and R2 (done with m) is collected. *)
+(* R4, a stray since S2 (kx0m7ttm): m pinned to R1 and pushed from
+   there; an agent in R2 commits on m's branch (F4). A stray of R2's
+   volume: said once on R2's root, R2 clean and its sandbox released, its
+   volume kept; m judged at its pin as usual. A person deletes that
+   branch (an attach: a turn, so read again): taken back, and R2 (done
+   with m) collected. *)
 let test_pinned_elsewhere () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
   no_break "m worked in R1, done" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
   Alcotest.(check bool) "at the forge" true (is_at (W.work w 1));
   no_break "a stray commit in R2" w [ Turn_start 2; Stray_commit (2, 1); Turn_end 2; Pass 0; Pass 0; Pass 0 ];
   let r2 = root_id w 1 and m = W.task w 1 in
+  let said () = Hosted.Told.mem (Stray m) (State.get w.W.state r2).hosted.told in
   Alcotest.(check bool) "R2's volume kept" true (Id.Map.mem r2 w.W.volumes);
-  Alcotest.(check bool) "R2 dirty" true (match W.mark w 1 with Some s -> Hosted.dirty s | None -> true);
-  (* Held: said once as held across volumes (the follow-up to e7fddec). *)
-  Alcotest.(check bool) "said once" true (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
+  Alcotest.(check bool) "said on R2's root" true (said ());
+  Alcotest.(check bool) "  nothing said on m" true (Hosted.Told.elements (State.get w.W.state m).hosted.told |> List.for_all (function Hosted.Told.Stray _ -> false | _ -> true));
+  Alcotest.(check bool) "R2 clean" false (match W.mark w 1 with Some s -> Hosted.dirty s | None -> true);
+  Alcotest.(check bool) "R2's sandbox released" true (Id.Map.find_opt r2 w.W.sandbox <> Some W.Live);
+  Alcotest.(check bool) "m still at the forge, judged at its pin" true (is_at (W.work w 1));
   no_break "a person deletes it" w [ Delete_branch (2, 1); Pass 0; Pass 0 ];
-  Alcotest.(check bool) "held nowhere since: taken back" false (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
+  Alcotest.(check bool) "gone: taken back" false (said ());
   Alcotest.(check bool) "R2's volume collected (R2 done with m)" false (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "still at the forge" true (is_at (W.work w 1))
 
@@ -655,7 +660,7 @@ let test_copy_elsewhere () =
   no_break "a checkout in R2" w [ Turn_start 2; Checkout (2, 1) ];
   Alcotest.(check bool) "the copy in R2's volume" true (in_r2 ());
   no_break "the turn ends" w [ Turn_end 2; Pass 0 ];
-  Alcotest.(check bool) "not held, nothing said" false (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
+  Alcotest.(check bool) "no stray, nothing said" false (Hosted.Told.mem (Stray m) (State.get w.W.state r2).hosted.told);
   Alcotest.(check bool) "R2's volume collected (R2 done with, the copy no occupant)" false (Id.Map.mem r2 w.W.volumes);
   Alcotest.(check bool) "  R2's mark records no m" false
     (match (State.get w.W.state r2).hosted.slot with Some { occupants = Some { tasks; _ }; _ } -> Id.Set.mem m tasks | _ -> false);
@@ -665,14 +670,14 @@ let test_copy_elsewhere () =
 
 (* S1 against the ref, not the head (coalesce-e8 on d0ec638): the same
    checkout, then m's branch deleted at the forge (the fetch prunes it,
-   the head's objects outliving it): no copy any more, held as before,
-   R2's volume kept. *)
+   the head's objects outliving it): no copy any more, a stray (S2), said
+   on R2's root, R2's volume kept. *)
 let test_copy_ref_gone () =
   let w = W.make ~pins:[ (1, 0) ] [ (0, []); (0, [ 0 ]) ] in
   no_break "m worked in R1, done" w [ Turn_start 1; Commit (1, 1); Turn_end 1; Complete 1; Pass 0; Pass 0 ];
   let r2 = root_id w 1 and m = W.task w 1 in
   no_break "a checkout in R2, then m's branch deleted at the forge" w [ Turn_start 2; Checkout (2, 1); Forge_delete 1; Turn_end 2; Pass 0; Pass 0 ];
-  Alcotest.(check bool) "held, said" true (Hosted.Told.mem Held_across (State.get w.W.state m).hosted.told);
+  Alcotest.(check bool) "a stray, said" true (Hosted.Told.mem (Stray m) (State.get w.W.state r2).hosted.told);
   Alcotest.(check bool) "R2's volume kept" true (Id.Map.mem r2 w.W.volumes)
 
 (* The review of d2a48e1's deep runs. D1: a reassign in the middle of
@@ -787,9 +792,9 @@ let () =
           Alcotest.test_case "the first mark, its create not known (7b2a)" `Quick test_first_mark_create_not_known;
           Alcotest.test_case "a real loss: no first mark, said once (7b2a)" `Quick test_real_loss_no_first_mark;
           Alcotest.test_case "the pin, then a stop before the turn" `Quick test_pin_then_stop;
-          Alcotest.test_case "pinned elsewhere: held, kept (R4)" `Quick test_pinned_elsewhere;
+          Alcotest.test_case "pinned elsewhere: a stray, kept (R4, S2)" `Quick test_pinned_elsewhere;
           Alcotest.test_case "a copy elsewhere: no hold (S1)" `Quick test_copy_elsewhere;
-          Alcotest.test_case "a copy whose ref is gone: held (S1)" `Quick test_copy_ref_gone;
+          Alcotest.test_case "a copy whose ref is gone: a stray (S1, S2)" `Quick test_copy_ref_gone;
           Alcotest.test_case "D1: says of a stale comparison" `Quick test_d1;
           Alcotest.test_case "D1b: a right taken away mid-pass" `Quick test_d1b;
           Alcotest.test_case "D2: a reassign, the next start" `Quick test_d2 ] );

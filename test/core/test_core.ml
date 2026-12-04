@@ -1108,8 +1108,8 @@ let test_hosted () =
       (* B4's: what became of a pull request, the rewrite under a waiting
          head. *)
       Pr_outcome (hd '3', Merged); Pr_outcome (hd '3', Moved); Rewritten_under (hd '4');
-      (* The follow-up to e7fddec: a held member's own kind. *)
-      Held_across ]
+      (* S2 (kx0m7ttm): a stray on a root, and the more one past the cap. *)
+      Stray (id "abc12345"); Strays_more ]
   in
   List.iter
     (fun k ->
@@ -1121,7 +1121,9 @@ let test_hosted () =
   List.iter
     (fun s -> Alcotest.(check bool) ("refused: " ^ s) true (Result.is_error (Hosted.Told.key_of_string s)))
     [ "pushed"; "pushed:ABC"; "start_held:Seed"; "start_held:"; "push_awaited:0"; "push_awaited:02"; "lost:x"; "said";
-      "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under"; "held_across:x";
+      "pr_outcome"; "pr_outcome:" ^ String.make 40 'a'; "pr_outcome:" ^ String.make 40 'a' ^ ":"; "pr_outcome:xyz:merged"; "rewritten_under";
+      (* S2: held_across gone (no store holds one); a stray names a task. *)
+      "held_across"; "stray"; "stray:"; "stray:Not-An-Id!"; "strays_more:x";
       (* A pull request's outcome is one of four (coalesce-e8 on cf47207). *)
       "pr_outcome:" ^ String.make 40 'a' ^ ":reopened"; "pr_outcome:" ^ String.make 40 'a' ^ ":Merged";
       (* A sandbox's state said is one of four (coalesce-e8 on 632bdbb). *)
@@ -1180,7 +1182,16 @@ let test_hosted () =
   Alcotest.(check bool) "a seventeenth refused" true
     (match Hosted.update ~round:1 ~export_work:true full (Add_told (pk "one-more")) with Error (`Refused _) -> true | _ -> false);
   Alcotest.(check bool) "  one already there: taken again" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true full (Add_told (pk "p3"))));
-  Alcotest.(check bool) "  other marks still taken" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true full (Add_told Held_across)));
+  Alcotest.(check bool) "  other marks still taken" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true full (Add_told (Stray (id "abc12345")))));
+  (* S2: at most sixteen strays told on a root, the same way; the more
+     one past them still taken. *)
+  let stray i = Hosted.Told.Stray (id (Printf.sprintf "s%07d" i)) in
+  let strays = List.fold_left (fun t i -> upd ~round:1 t (Add_told (stray i))) Hosted.empty (List.init Hosted.Told.strays_max Fun.id) in
+  Alcotest.(check bool) "sixteen strays taken" true (List.length (Hosted.Told.elements strays.told) = Hosted.Told.strays_max);
+  Alcotest.(check bool) "  a seventeenth refused" true
+    (match Hosted.update ~round:1 ~export_work:true strays (Add_told (stray 99)) with Error (`Refused _) -> true | _ -> false);
+  Alcotest.(check bool) "  one already there: taken again" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true strays (Add_told (stray 3))));
+  Alcotest.(check bool) "  the more one taken" true (Result.is_ok (Hosted.update ~round:1 ~export_work:true strays (Add_told Strays_more)));
   (* A pull request's moved and conflict: once per round pushed at a head
      (B4b; coalesce-e8's point 1 on c5efb575). A resubmission recording
      another round at the same head takes them back; merged and closed
@@ -1253,6 +1264,7 @@ let test_hosted () =
     (codes (Hosted.with_verdict (r 3) Hosted.Moved Hosted.empty));
   Alcotest.(check (list string)) "a told round past it" [ "I11" ]
     (codes (Hosted.with_told (Hosted.Told.of_list [ Push_awaited (r 2) ]) Hosted.empty));
+  Alcotest.(check (list string)) "strays told (S2)" [] (codes (Hosted.with_told (Hosted.Told.of_list [ Stray (id "b"); Strays_more ]) Hosted.empty));
   (* A first comparison, on no mark (a slot never compared): from turn 0
      only. *)
   Alcotest.(check bool) "compared on no mark, no occupants: refused" true

@@ -843,9 +843,19 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
   | Unsettled_member _, _ ->
       post
         "**Work not settled here:** this task's branch, in a sandbox another principal's host runs, is not at what its value records. Its owner's host settles it at its next comparison."
-  | Held_across, _ ->
+  (* S2, on the root: a stray in its volume ([v] is the root). *)
+  | Stray t, _ ->
+      let root = Id.to_string v.task.id and br = (Code.Task_branch.of_task t :> string) in
       post
-        "**Held:** this task's work is in more than one sandbox (or in one other than its pin). Its sandboxes are kept running until a person ends the hold: delete its branch in one of them, or reset one of them."
+        (Printf.sprintf
+           "**Stray branch:** this workstream's sandbox holds %s, a branch of task %s with commits not in its own sandbox (its pin) nor pushed: an agent or a person committed on it here. Task %s is judged and exported from its pin only, so those commits are not part of its work; they stay in this sandbox's volume, which is kept (not collected) while the branch is here. To end it: delete the branch inside this sandbox (`coalesce agent attach %s`, then `git branch -D %s`), after taking what you want of it; or reset this sandbox (`coalesce agent reset %s`), which discards its volume and everything in it."
+           br (Id.to_string t) (Id.to_string t) root br root)
+  | Strays_more, _ ->
+      let root = Id.to_string v.task.id in
+      post
+        (Printf.sprintf
+           "**Stray branches, and more:** this workstream's sandbox holds more stray branches (other tasks' branches with commits of their own) than are told one by one. Its volume is kept while they are here. `coalesce agent attach %s` shows them (`git branch`); delete them there, or reset this sandbox (`coalesce agent reset %s`)."
+           root root)
   | Markless { slot; _ }, _ ->
       post
         (Printf.sprintf

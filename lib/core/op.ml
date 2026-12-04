@@ -483,7 +483,10 @@ let host ctx st tx task updates =
   let member_host = lazy (List.exists (slot_host st me) (member_of st t)) in
   let allowed : Hosted.update -> bool = function
     | Add_told k when Hosted.Told.visitor_key k -> owner || visitor
-    | Add_told (Unsettled_member _ | Held_across) | Remove_told (Unsettled_member _ | Held_across) -> owner || Lazy.force member_host
+    | Add_told (Unsettled_member _) | Remove_told (Unsettled_member _) -> owner || Lazy.force member_host
+    (* A stray is a fact about the root's volume (S2): said by its slot's
+       hosts, as the mark. *)
+    | Add_told (Stray _ | Strays_more) | Remove_told (Stray _ | Strays_more)
     | Turn _ | Occupants _ | Compared _ | Collecting _ | Resetting _ | Collected _ | Not_collected _ -> owner || sandbox_host
     | Set_work _ | Add_told _ | Remove_told _ | Set_session _ | Set_pin _ | Set_verdict _ -> owner
   in

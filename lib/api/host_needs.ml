@@ -22,7 +22,7 @@ type slot_observed = {
   sandbox : Sandbox_obs.t seen;
   status : status seen;
   forges : member_forge Lazy.t Id.Map.t;
-  held : Id.Set.t;
+  strays : Id.Set.t;
   markless : markless;
 }
 
@@ -80,18 +80,29 @@ let slot_of ~markless ~root ~by_rule ~views ~sandbox ~status ~forge () =
   in
   let candidates = Id.Set.union here_set (Id.Set.of_list (List.map fst (Id.Map.bindings by_rule))) in
   (* Occupancy wins over the tree (P3): an unpinned task recorded in one
-     other volume is that slot's, not the rule's; in two volumes, or
-     pinned elsewhere with commits here, it holds every volume it is in
-     and is judged by none. *)
+     other volume is that slot's, not the rule's. Its work is its pin's
+     volume, or its one volume (S2, kx0m7ttm): a branch with commits here
+     of a task pinned elsewhere, or unpinned and recorded in another
+     volume too where this is not its root by the rule, is a stray of
+     this volume, judged by no rule here. Found here and recorded
+     nowhere: this slot's member at once, so that its work is judged where
+     it is (a stray first, its root by the rule would judge it "nothing to
+     push" while it is here, and a clean slot collect it: the world's
+     cross case). *)
   let classify id (v : V1.Task_view.t) =
     let here = Id.Set.mem id here_set and by_rule = Id.Map.mem id by_rule in
     let others = List.filter (fun r' -> not (Id.equal r' r)) (recorded_on views id) in
     match v.task.hosted.pin with
     | Some p when Id.equal p r -> `Member
-    | Some _ -> if by_rule then `Member else if here then `Held else `Out
-    | None -> if here && others <> [] then `Held else if here then `Member else if others <> [] then `Out else `Member
+    | Some _ -> if by_rule then `Member else if here then `Stray else `Out
+    | None -> (
+        match (here, others) with
+        | true, [] -> `Member
+        | true, _ :: _ -> if by_rule then `Member else `Stray
+        | false, [ _ ] -> `Out
+        | false, ([] | _ :: _ :: _) -> if by_rule then `Member else `Out)
   in
-  let members, held =
+  let members, strays =
     Id.Set.fold
       (fun id (m, h) ->
         match Id.Map.find_opt id views with
@@ -99,11 +110,11 @@ let slot_of ~markless ~root ~by_rule ~views ~sandbox ~status ~forge () =
         | Some v -> (
             match classify id v with
             | `Member -> (Id.Map.add id v m, h)
-            | `Held -> (Id.Map.add id v m, Id.Set.add id h)
+            | `Stray -> (m, Id.Set.add id h)
             | `Out -> (m, h)))
       candidates (Id.Map.empty, Id.Set.empty)
   in
-  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> lazy (forge id)) members; held; markless = { maybe = Id.Set.remove r markless.maybe; seen = Id.Set.remove r markless.seen } }
+  { root; members; sandbox; status; forges = Id.Map.mapi (fun id _ -> lazy (forge id)) members; strays; markless = { maybe = Id.Set.remove r markless.maybe; seen = Id.Set.remove r markless.seen } }
 
 (* A slot with no mark beside a volume (model A-row "every volume has a
    mark"): the assumption broken, never made by the hosts (a [Turn] is
@@ -141,11 +152,11 @@ let first_prompt ~views (v : V1.Task_view.t) =
   | Some _ -> `Pinned
   | None -> (
       (* Occupancy first (b): recorded in one volume, its pin goes there
-         and so does the turn; in two, held (the comparisons say it). *)
+         and so does the turn; in none, or two or more, its root by the
+         rule, its branches elsewhere strays (S2). *)
       match recorded_on views v.task.id with
       | [ r ] -> `Pin r
-      | _ :: _ :: _ -> `Occupant
-      | [] -> `Go)
+      | [] | _ :: _ :: _ -> `Go)
 
 (* (b): a task of [me]'s with no pin, recorded as an occupant on exactly
    one mark, pinned there: the durable form of its membership. *)
@@ -181,7 +192,8 @@ type saying =
   | Forge_outcome of head
   | Lost of head option
   | Unsettled_member of head option
-  | Held_across
+  | Stray of Id.t
+  | Strays_more
   | Markless of { slot : Id.t; seen : bool }
   | Work_lost of head
 
@@ -191,7 +203,8 @@ let told_key : saying -> Hosted.Told.key = function
   | Forge_outcome h -> Forge_outcome h
   | Lost h -> Lost h
   | Unsettled_member h -> Unsettled_member h
-  | Held_across -> Held_across
+  | Stray t -> Stray t
+  | Strays_more -> Strays_more
   | Markless _ -> Start_held markless_kind
   | Work_lost h -> Work_lost h
 
@@ -218,6 +231,13 @@ let push_notice_after = 20. *. 60.
    A verdict never reads them (R1 of the review of ae05112). *)
 let untold (v : V1.Task_view.t) s = not (Hosted.Told.mem (told_key s) v.task.hosted.told)
 let say v s = if untold v s then [ Say s ] else []
+
+(* A volume's strays as said on its root (S2): one [Stray] each, at most
+   [Hosted.Told.strays_max]; past it the first [strays_max - 1] and one
+   [Strays_more]. [found] sorted. *)
+let stray_sayings found =
+  let cap = Hosted.Told.strays_max in
+  if List.length found <= cap then (found, false) else (List.filteri (fun i _ -> i < cap - 1) found, true)
 
 (* The forge watch over a task at the forge (F-3, F-4) ends once its
    outcome is final (80f2dfbq, B4a; Ilias's answer 1 to d6aeafe2): merged
@@ -266,14 +286,15 @@ let task_rows (o : observed) =
         | Seen (Absent { volume = false }) -> []
         (* U-4: not known: nothing this pass (the slot holds). *)
         | Not_known _ | Not_asked -> [])
-    | Waiting w when not (Id.Set.mem t.id o.slot.held) && Id.Set.is_empty o.slot.markless.maybe
+    | Waiting w when Id.Set.is_empty o.slot.markless.maybe
                      && o.slot.sandbox = Seen (Absent { volume = false })
                      && lost_from t.hosted.work ~pending:o.pending_ref ~forge_branch:o.forge_branch
                           ~merged:(match o.pr with Seen (Merged { head; _ }) -> head | _ -> None) -> (
         (* L1, needs' door (W-6): not in the mirror, not at the forge nor
            merged there, and its slot has no volume: lost, recorded (a
-           host's refusal, said by R-2 below). Not held elsewhere, and no
-           markless volume in scope where it might be. *)
+           host's refusal, said by R-2 below). No markless volume in
+           scope where it might be. A stray of it elsewhere is that
+           volume's, kept and said there (S2). *)
         match lost_work t.hosted.work with
         | Some next -> [ Record (Hosted.Set_work { expected = t.hosted.work; next }) ]
         | None -> [])
@@ -398,7 +419,7 @@ let slot_needs (s : slot_observed) =
               going on) is not compared, so never settled: its work may be
               newer than any value (model 4.1, "open, not compared"). Its
               forge read only when its value's settledness needs it. *)
-           (not (has_export_work m)) || Id.Set.mem id s.held
+           (not (has_export_work m))
            || match m.task.hosted.work with Nothing_to_push _ -> false | At_forge _ -> not (settled m.task.hosted.work (forge id)) | Unknown | Waiting _ | Refused _ -> true)
          s.members
   in
@@ -423,8 +444,11 @@ let slot_needs (s : slot_observed) =
       | Seen (Absent { volume = false }) -> say s.root (Lost None)
       | Not_known _ | Not_asked -> [ Keep_volume ]
   in
-  (* SH-4: a member, any owner's, not settled at the forge: hold. *)
-  let sh4 () = if unsettled () then [ Keep_volume ] else [] in
+  (* SH-4: a member, any owner's, not settled at the forge, or a stray
+     (S2): hold the volume. A stray does not keep the sandbox running:
+     nothing here is dirty for it, and the collection's re-read (SH-0a)
+     sees it again before any destroy. *)
+  let sh4 () = if (holds_something && not (Id.Set.is_empty s.strays)) || unsettled () then [ Keep_volume ] else [] in
   (* SH-5: an input not known: hold. *)
   let sh5 () =
     if not_known s.sandbox || (holds_something && Id.Map.exists (fun id _ -> not_known (forge id).branch) s.forges) then [ Keep_volume ] else []
@@ -458,7 +482,18 @@ let slot_needs (s : slot_observed) =
       (* One hold is enough: SH-4 and SH-5 (which read the forge) only
          when the dirty rows hold nothing. *)
       let holds = if List.mem Keep_volume dirty_rows || sh4 () <> [] || sh5 () <> [] then [ Keep_volume ] else [] in
-      holds @ List.filter (fun n -> not (is_hold n)) dirty_rows
+      (* The strays the mark records (a read found them, and its
+         occupants were written) not told yet on the root (S2): said from
+         here too, so that a comparison's sayings dropped (its writes
+         answered late, then taken) are said at a later pass of a clean
+         slot, which no comparison reads again (the deep run's seed
+         571356678). *)
+      let strays_said =
+        let found = Id.Set.elements (Id.Set.inter s.strays (recorded_occupants s.root)) in
+        let one, more = stray_sayings found in
+        List.concat_map (fun t -> say s.root (Stray t)) one @ if more then say s.root Strays_more else []
+      in
+      holds @ List.filter (fun n -> not (is_hold n)) dirty_rows @ strays_said
 
 (* The K rows (model 1.4), first that applies wins. *)
 let compare ?(lost = false) (w : Hosted.work) ~(tip : tip) ~forge_branch ~round =
@@ -534,19 +569,6 @@ let comparison ~me (s : slot_observed) =
           (fun id (m : V1.Task_view.t) acc ->
             match acc with
             | None -> None
-            (* Held (P3, R4): in two volumes without a pin, or pinned
-               elsewhere with commits here. Judged by no slot: said once,
-               the slot dirty, until a person ends it; a branch with
-               nothing ahead is nothing. *)
-            | Some (c, clean) when Id.Set.mem id s.held ->
-                let tip = tip_of st id in
-                if tip.ahead = 0 then Some (c, clean)
-                else
-                  (* Held across volumes: the same saying in every slot it
-                     is held in (a kind of its own, so [Unsettled_member],
-                     one of a kind, is said by one slot only: the
-                     follow-up to e7fddec). *)
-                  Some ({ c with unsettled = (id, Held_across) :: c.unsettled }, false)
             (* R2, the markless guard: an unpinned [Unknown] member with no
                branch here may have its work in a markless volume; not
                judged "nothing to push" while one may be in scope. Said
@@ -613,13 +635,30 @@ let comparison ~me (s : slot_observed) =
          judgement (R1 of the review: another owner's occupant is found
          through them). *)
       let occupants = Some (turn, occupants_of st) in
+      (* The volume's strays as this read finds them (S2), said on the
+         root, at most [Hosted.Told.strays_max] marks, the last one
+         [Strays_more] past it; the root's marks for those no longer found
+         (gone, or a copy now) taken back: only on a read, so here. They
+         keep nothing dirty: a stray is no member's work. *)
+      let r = s.root.task.id in
+      let found = Id.Set.elements (Id.Set.inter s.strays (occupants_of st)) in
+      let say_strays, more = stray_sayings found in
+      let strays_said = List.map (fun t -> (r, Stray t)) say_strays @ if more then [ (r, Strays_more) ] else [] in
+      let taken_back =
+        List.filter_map
+          (function
+            | Hosted.Told.Stray t when not (List.mem t say_strays) -> Some (r, Hosted.Remove_told (Stray t))
+            | Hosted.Told.Strays_more when not more -> Some (r, Hosted.Remove_told Strays_more)
+            | _ -> None)
+          (Hosted.Told.elements s.root.task.hosted.told)
+      in
       match judged with
       | None -> { nothing with occupants }
       | Some (c, clean) ->
           {
-            updates = List.rev c.updates;
+            updates = List.rev c.updates @ taken_back;
             exports = List.rev c.exports;
-            unsettled = List.rev c.unsettled;
+            unsettled = List.rev c.unsettled @ strays_said;
             occupants;
             mark = (if clean then `Compared turn else `Stays_dirty);
           })
@@ -627,12 +666,12 @@ let comparison ~me (s : slot_observed) =
 let collectable s = not (List.exists is_hold (slot_needs s))
 
 module Testing = struct
-  let unchecked_slot ?(held = Id.Set.empty) ?(markless = no_markless) ~root ~members ~sandbox ~status ~forges () =
-    { root; members; sandbox; status; forges = Id.Map.map Lazy.from_val forges; held; markless }
+  let unchecked_slot ?(strays = Id.Set.empty) ?(markless = no_markless) ~root ~members ~sandbox ~status ~forges () =
+    { root; members; sandbox; status; forges = Id.Map.map Lazy.from_val forges; strays; markless }
 
   let markless ~maybe ~seen = { maybe = Id.Set.union maybe seen; seen }
 
-  let unchecked ?root ?members ?sandbox ?status ?forges ?held ?markless (s : slot_observed) =
+  let unchecked ?root ?members ?sandbox ?status ?forges ?strays ?markless (s : slot_observed) =
     let ( |? ) o d = Option.value o ~default:d in
     {
       root = root |? s.root;
@@ -640,7 +679,7 @@ module Testing = struct
       sandbox = sandbox |? s.sandbox;
       status = status |? s.status;
       forges = (match forges with Some f -> Id.Map.map Lazy.from_val f | None -> s.forges);
-      held = held |? s.held;
+      strays = strays |? s.strays;
       markless = markless |? s.markless;
     }
 end
@@ -653,17 +692,18 @@ let to_say (s : slot_observed) (c : comparison) =
     (fun (id, sy) ->
       match sy with
       | Markless { seen = false; _ } -> false
+      (* A stray is said on the root, a member or not (S2). *)
+      | _ when Id.equal id s.root.task.id -> untold s.root sy
       | _ -> ( match Id.Map.find_opt id s.members with Some v -> untold v sy | None -> true))
     c.unsettled
 
 (* What nothing this host does will change: another owner's member
-   unsettled there (said [Unsettled_member]). Neither a held occupant
-   (R1 of the review of ae05112: a person ends it, maybe inside the volume,
-   which only a read of the running sandbox sees: its sandbox is kept), nor
-   a markless guard ([Markless]), which lifts once the other slot is read
-   (the world's runs, seed 39 of the review of the world change). *)
-let waits_on_others (s : slot_observed) (c : comparison) =
-  List.filter (fun (id, sy) -> match sy with Unsettled_member _ -> not (Id.Set.mem id s.held) | _ -> false) c.unsettled
+   unsettled there (said [Unsettled_member]). Not a markless guard
+   ([Markless]), which lifts once the other slot is read (the world's
+   runs, seed 39 of the review of the world change). A stray keeps nothing
+   dirty (S2): not counted here. *)
+let waits_on_others (_ : slot_observed) (c : comparison) =
+  List.filter (fun (_, sy) -> match sy with Unsettled_member _ -> true | _ -> false) c.unsettled
 
 let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
   let exports = List.filter due c.exports in
@@ -682,15 +722,17 @@ let releasable ?(due = fun _ -> true) (s : slot_observed) (c : comparison) =
                 (* A markless guard says nothing on this comparison, and
                    lifts once the other slot is read: while one stands,
                    kept (the deep run's seed 205163449). *)
+                (* A stray's saying keeps nothing (S2): not counted. *)
+                let unsettled = List.filter (fun (_, sy) -> match sy with Stray _ | Strays_more -> false | _ -> true) c.unsettled in
                 Id.Set.is_empty s.markless.maybe
-                && c.updates = [] && List.length (waits_on_others s c) = List.length c.unsettled && (c.unsettled <> [] || dropped))
+                && c.updates = [] && List.length (waits_on_others s c) = List.length unsettled && (unsettled <> [] || dropped))
   | Seen { turn_running = true; _ } | Not_known _ | Not_asked -> false
 
 (* What [comparison] and [releasable] read of a slot to reach their
    verdict, but the status, which only a read of its running sandbox gives
    (and which changes only in a turn, A4, which moves the mark's turn):
    the root's mark, each member's owner, typed work, pin, round and
-   effective status, its forge branch and merge, the held members and the
+   effective status, its forge branch and merge, the strays and the
    host's markless slots (the review of the world change, C2). The sweep's
    record is this at the read; [sweep_again] is "would they read anything
    different now". *)
@@ -704,7 +746,7 @@ type member_input = {
   m_merged : head option;
 }
 
-type inputs = { mark : Hosted.slot option; members : (Id.t * member_input) list; held : Id.Set.t; markless : markless }
+type inputs = { mark : Hosted.slot option; members : (Id.t * member_input) list; strays : Id.Set.t; markless : markless }
 
 let inputs (s : slot_observed) =
   {
@@ -725,7 +767,7 @@ let inputs (s : slot_observed) =
                  m_branch = (match f with Some f -> f.branch | None -> Not_asked);
                  m_merged = (match f with Some f -> f.merged | None -> None);
                } ));
-    held = s.held;
+    strays = s.strays;
     markless = s.markless;
   }
 
@@ -744,7 +786,7 @@ let sweep_again (s : slot_observed) = function
   | Some (l : inputs) ->
       let now = inputs s in
       (not (Option.equal Hosted.slot_equal l.mark now.mark))
-      || (not (Id.Set.equal l.held now.held))
+      || (not (Id.Set.equal l.strays now.strays))
       || (not (Id.Set.equal l.markless.maybe now.markless.maybe && Id.Set.equal l.markless.seen now.markless.seen))
       || List.map fst l.members <> List.map fst now.members
       || not (List.for_all2 (fun (_, a) (_, b) -> same_member a b) l.members now.members)
