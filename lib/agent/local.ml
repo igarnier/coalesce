@@ -191,6 +191,7 @@ let agents ctx sw ~protocol link : Agents.t =
     reviews = false;
     answers = false;
     link_for = (fun _ -> Some link);
+    owed_in = (fun _ -> Ok ());
     workdir = workdir ctx;
     after_turn = ignore;
     finished = (fun s v -> exclusive sw s.task (fun () -> integrate ctx sw s.task v));

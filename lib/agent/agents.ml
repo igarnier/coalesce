@@ -21,6 +21,10 @@ type t = {
   link_for : Id.t -> Sessions.link option;
       (** the agent connection for a task's session, if reachable now: in
           its sandbox, its workstream's or a visit's own (Sandbox_rules.root_of) *)
+  owed_in : Id.t -> (unit, string) result;
+      (** before each prompt of a workstream [root]'s own session: the
+          branches owed to its sandbox there, else why not (ckp0nwm0;
+          Attach_links.owed_in); always [Ok ()] without sandboxes *)
   workdir : Id.t -> (string, string) result;  (** a session's working directory *)
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)

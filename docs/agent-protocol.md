@@ -93,7 +93,8 @@ working on a subtask, create its branch from the base branch
 (`git switch -c coalesce/<id> upstream/<base>`), or from the branch of a
 task it depends on: `upstream/coalesce/<dep>` when that task's work was
 pushed (`git switch -c coalesce/<id> upstream/coalesce/<dep>`); if there
-is no such ref, it was not pushed. Commit your work on the task's branch, then use
+is no such ref, it was not pushed, or it was merged into the base branch
+and its branch deleted: start from `upstream/<base>` then. Commit your work on the task's branch, then use
 `complete` (for a subtask, with its id) when the acceptance criteria hold.
 The host then exports that branch, checks it and pushes it for review.
 Changes to tracked files left uncommitted on the checked-out branch are

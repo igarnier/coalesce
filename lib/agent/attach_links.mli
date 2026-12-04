@@ -60,3 +60,23 @@ val purpose_in : expects_push:(Task_view.t -> bool) -> me:Handle.t -> Task_view.
     to date (only their upstream refs; the agent's work is never
     touched). *)
 val follow_main : t -> unit
+
+(** Before each prompt of a session of the workstream [root]'s own work
+    (ckp0nwm0): [Ok ()] once every branch owed to its sandbox (a member's
+    or a prerequisite's pushed work, as the seed's) is there at the
+    mirror's head, brought in now if not; else [Error], why (an import
+    refused, its git state unreadable, the mirror's fetch failed), for the
+    prompt to be held. [Ok ()] with no code, or no live link of [root].
+
+    What is owed is the mirror's. The board only decides a fetch first: a
+    member or prerequisite recorded pushed by a host ([At_forge]) at a
+    head the mirror's branch lacks. A fetch that answered decides (a
+    branch gone from the forge, merged or deleted, is not owed); a (task,
+    head) it still lacked is recorded, and only that pair is not fetched
+    for again in this run (a new round's head fetches again); a task gone
+    from the views is forgotten, so the record is bounded by the tasks. A
+    fetch that failed is an [Error].
+
+    A sandbox's code is changed by one fiber at a time: this, and the
+    attach's and the follow's seeds, under one lock per sandbox. *)
+val owed_in : t -> Id.t -> (unit, string) result

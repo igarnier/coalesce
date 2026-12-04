@@ -826,6 +826,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           reviews = true;
           answers = true;
           link_for = Attach_links.link_for links;
+          owed_in = Attach_links.owed_in links;
           workdir = (fun _ -> Ok "/workspace");
           after_turn = (fun _ -> poke_shadow ());
           finished = (fun _ _ -> ());

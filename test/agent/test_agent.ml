@@ -6392,6 +6392,129 @@ let test_host_prerequisite () =
   Eio.Promise.resolve stopper ();
   released admin bob
 
+(* The branches owed, before every prompt (ckp0nwm0, Ilias's choice
+   "every prompt"): r's sandbox kept running by w's turn, which never ends
+   (FAKE_ACP_SILENT_BEGIN), and the follow long, so that only the gate
+   brings a prerequisite in. Each of t, t2, t3 is made ready once its
+   prerequisite is pushed after the attach's fetch and recorded so by a
+   host (At_forge), by its other prerequisite (ilias's) done:
+   1. t, on d (pushed) and e (pushed, then its branch deleted at the
+      forge, as merged): one fetch; d in, e not owed; no note; its next
+      prompt fetches nothing;
+   2. t2, on f, the forge away: held, said once; the forge back, it goes,
+      the mark taken back;
+   3. t3, on g, its import refused twice: held, said once, then goes. *)
+let test_host_owed_prompt () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let f = Filename.temp_file "out" "" in
+    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+    String.trim (In_channel.with_open_bin f In_channel.input_all)
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let push branch msg =
+    sh (Printf.sprintf "%s checkout -q main && (%s checkout -q %s 2>/dev/null || %s checkout -q -b %s) && %s commit -q --allow-empty -m %s && git -C %s push -q origin %s"
+          git_c git_c branch git_c branch git_c (q msg) (q work) branch);
+    out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q work) branch)
+  in
+  (* bob's done prerequisites, nothing pushed yet. *)
+  let done_ title =
+    let x = create admin ~owner:bob title in
+    ignore (ok (C.claim bob_c "demo" x ~steal:false));
+    ignore (ok (C.complete bob_c "demo" x ~force:false ()));
+    x
+  in
+  let d = done_ "d" and e = done_ "e" and f = done_ "f" and g = done_ "g" in
+  let br x = "coalesce/" ^ Id.to_string x in
+  (* ilias's open tasks, each holding one of bob's back. *)
+  let b1 = create admin "b1" and b2 = create admin "b2" and b3 = create admin "b3" in
+  let r = create admin ~owner:bob "r" in
+  ignore (create admin ~owner:bob ~parent:r "w");
+  let t = create admin ~owner:bob ~parent:r ~deps:[ d; e; b1 ] "t" in
+  let t2 = create admin ~owner:bob ~parent:r ~deps:[ f; b2 ] "t2" in
+  let t3 = create admin ~owner:bob ~parent:r ~deps:[ g; b3 ] "t3" in
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _lines, has = fake_host ~tmp () in
+  let base = { base with env = ("FAKE_ACP_SILENT_BEGIN", "1") :: base.env } in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 3600. }; repo = None }
+  in
+  let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string r) in
+  let up b = out (Printf.sprintf "git -C %s rev-parse refs/remotes/upstream/%s" (q dir) b) in
+  let has_up b = Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/remotes/upstream/%s >/dev/null 2>&1" (q dir) b) = 0 in
+  let notes x = List.length (List.filter (fun (en : Entry.t) -> en.kind = Note && contains en.body "**Prompt held**") (ok (C.entries admin "demo" (Entry.Task x)))) in
+  let asked x = List.exists (fun (en : Entry.t) -> en.kind = Question) (ok (C.entries admin "demo" (Entry.Task x))) in
+  let marked x = List.exists (fun k -> Hosted.Told.key_to_string k = "start_held:owed") (Hosted.Told.elements (task admin x).task.hosted.told) in
+  let finish x = ignore (ok (C.claim admin "demo" x ~steal:false)); ignore (ok (C.complete admin "demo" x ~force:false ())) in
+  (* Recorded pushed by bob's host, as its host would (no review round:
+     done without one). *)
+  let pushed_at x head =
+    let v = task admin x in
+    ignore
+      (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" x
+             [ Set_work { expected = v.task.hosted.work; next = At_forge { head = Result.get_ok (Hosted.head_of_string head); round = None } } ]))
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  let m0 = Watchdog.mark () in
+  run_host ~sw ~client:bob_c config stop;
+  (* w's first turn taken, never ended: the sandbox runs. *)
+  eventually ~timeout:40. "w's turn under way" (fun () -> Watchdog.said_since m0 "attached to sandbox" && Sys.file_exists dir);
+  eventually "w silent" (fun () -> has "silent begin");
+  (* 1. d pushed, e pushed and deleted (merged), both recorded at the
+     forge; t made ready. *)
+  let hd = push (br d) "d's work" in
+  let he = push (br e) "e's work" in
+  sh (Printf.sprintf "git -C %s push -q origin :%s" (q work) (br e));
+  pushed_at d hd;
+  pushed_at e he;
+  let m1 = Watchdog.mark () in
+  finish b1;
+  eventually ~timeout:40. "t prompted" (fun () -> asked t);
+  Alcotest.(check bool) "the gate's fetch" true (Watchdog.said_since m1 ("the mirror fetched for " ));
+  Alcotest.(check string) "d brought in, at its pushed head" hd (up (br d));
+  Alcotest.(check bool) "e, merged: not owed" false (has_up (br e));
+  Alcotest.(check int) "nothing held" 0 (notes t);
+  (* Its next prompt: d there, e found absent already: no fetch. *)
+  let m2 = Watchdog.mark () in
+  answer admin t "Go on.";
+  eventually "t's next prompt" (fun () -> List.exists (fun (en : Entry.t) -> en.kind = Question && en.choices <> []) (ok (C.entries admin "demo" (Entry.Task t))));
+  Alcotest.(check bool) "no second fetch" false (Watchdog.said_since m2 "the mirror fetched for ");
+  ignore (ok (C.post admin "demo" (Entry.Task t) Message "Allow once"));
+  (* 2. f pushed and recorded, the forge then away: t2 held, said once. *)
+  let hf = push (br f) "f's work" in
+  pushed_at f hf;
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  finish b2;
+  eventually ~timeout:40. "t2 held, said" (fun () -> notes t2 = 1 && marked t2);
+  Alcotest.(check bool) "t2 not prompted" false (asked t2);
+  Sys.rename away origin;
+  eventually ~timeout:40. "t2 prompted once the forge answers" (fun () -> asked t2);
+  Alcotest.(check string) "f in, at its pushed head" hf (up (br f));
+  eventually "t2's mark taken back" (fun () -> not (marked t2));
+  Alcotest.(check int) "said once" 1 (notes t2);
+  (* 3. g pushed and recorded, its import refused twice: held, then in. *)
+  let hg = push (br g) "g's work" in
+  pushed_at g hg;
+  fake.refuse_import <- [ br g; br g ];
+  finish b3;
+  eventually ~timeout:40. "t3 prompted once imported" (fun () -> asked t3);
+  Alcotest.(check bool) "refused twice" true (fake.refuse_import = []);
+  Alcotest.(check string) "g in, at its pushed head" hg (up (br g));
+  Alcotest.(check int) "t3 held, said once" 1 (notes t3);
+  eventually "t3's mark taken back" (fun () -> not (marked t3));
+  Eio.Promise.resolve stopper ();
+  released admin bob
+
 (* A pinned task moved under another root, in a host (twfe5hap, rows 1,
    3 and 8): its session keeps its old root's sandbox, its work is
    exported from there; a child created under it is pinned there too; and
@@ -12211,7 +12334,7 @@ let () =
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
-          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held;
+          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work; Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;

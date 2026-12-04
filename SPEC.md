@@ -2608,9 +2608,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     and the agent protocol says to start from it), and the pushed branches
     of the tasks the members depend on, whatever their owner (the protocol
     says a subtask may start from one). Each is imported when missing and
-    brought to the mirror's head when it differs, at each attach and each
-    follow (below), so that
-    such a ref absent means not pushed; never when the sandbox has a
+    brought to the mirror's head when it differs, at each attach, each
+    follow (below) and before each prompt (below), so that
+    such a ref absent means not pushed, or merged into the base and its
+    branch deleted (the agent protocol says to start from the base then);
+    never when the sandbox has a
     branch of that name itself (then it is its source). A branch owed that
     cannot be brought in holds the link: the attach seeds again up to 3
     times, 2 s apart (for any reason that holds it), then the session does
@@ -2626,7 +2628,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     the base at its next seed. The mirror's fetch failing (the repository
     down) holds nothing by itself: the sandbox is seeded from the mirror as
     it is, and the failure is logged; a branch pushed meanwhile is then
-    absent from it (ckp0nwm0). The reason a link is held is logged with it
+    absent from it, and so not owed, until a fetch brings it (but see
+    each prompt, below). The reason a link is held is logged with it
     (its saying on the board is 53fz0s4n). Otherwise it sends an incremental
     bundle since the sandbox's `upstream/<base>`, or a complete one if the
     mirror does not have that commit.
@@ -2636,6 +2639,31 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     follows its `upstream/<base>` too, its checked-out branch left as it
     is (ckp0nwm0). An import only changes
     upstream refs, never the agent's branches or working tree.
+  - **Before each prompt** (ckp0nwm0, Ilias's choice "every prompt") of
+    a session of the workstream's own work (not a review's or an
+    answer's, which are owed no branch), the host reads the sandbox's git
+    state and brings in every branch owed that is missing or at another
+    head, by the sandbox's own refs (its local branches, the checkout
+    among them, are its sources). What is owed is the mirror's; the board
+    only decides a fetch first: a member or prerequisite whose work it
+    records pushed by a host (`at_forge`) at a head the mirror's branch
+    lacks (none, or one not containing it: pushed after the mirror's last
+    fetch). The host fetches once then. A fetch that answered decides: a
+    branch gone from the forge (merged and deleted, or deleted) is not
+    owed, and that task's head is not fetched for again in this run of
+    the host (a new head is). A fetch that fails, an import refused, or
+    a git state unreadable holds the prompt: kept unacknowledged,
+    prompted again every 5 seconds in front of what arrived meanwhile,
+    and said once on the task (the told mark `start_held:owed`, "Prompt
+    held", with why), the mark taken back without a note once the prompt
+    goes. The cost of the rule: while the forge cannot be fetched, a
+    prompt whose member or prerequisite the board records pushed at a
+    head the mirror lacks is held, a merged prerequisite's too right
+    after the host starts (nothing remembered yet), until a fetch
+    answers. A push by hand, which the board does not record, is owed
+    once a fetch (an attach's, a follow's) brings it into the mirror.
+    The attach, the follow and this check change a sandbox's code one at
+    a time.
 - **Code out:** each task's work goes on its own branch,
   `coalesce/<task>`. The agent instructions' sandbox variant says so:
   create a subtask's branch from `upstream/<base>` or from a prerequisite's

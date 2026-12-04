@@ -55,6 +55,14 @@ type slot = Sessions.kind * Id.t
 type t = {
   ctx : ctx;
   links : (slot, Sessions.link) Hashtbl.t;
+  sandbox_of : (slot, string) Hashtbl.t;  (** a live link's sandbox, by id: set as it is handed out *)
+  code_locks : (slot, Eio.Mutex.t) Hashtbl.t;
+      (** a sandbox's code changed by one fiber at a time (ckp0nwm0): the
+          attach's and the follow's seeds, and the gate's {!owed_in} *)
+  fetched_absent : (Id.t * string, unit) Hashtbl.t;
+      (** (task, head): a head the board records pushed that the mirror's
+          branch lacked after a fetch that answered (merged, deleted,
+          moved at the forge): not fetched for again this run *)
   attaching : (slot, unit) Hashtbl.t;
   states : (string, Attach.State.t) Hashtbl.t;
       (** each sandbox's, by id, for the run (Attach.State): never
@@ -62,7 +70,30 @@ type t = {
           same id is another agent process, which its first hello says *)
 }
 
-let create ctx = { ctx; links = Hashtbl.create 8; attaching = Hashtbl.create 4; states = Hashtbl.create 8 }
+let create ctx =
+  {
+    ctx;
+    links = Hashtbl.create 8;
+    sandbox_of = Hashtbl.create 8;
+    code_locks = Hashtbl.create 8;
+    fetched_absent = Hashtbl.create 8;
+    attaching = Hashtbl.create 4;
+    states = Hashtbl.create 8;
+  }
+
+(* The slot's code lock (ckp0nwm0): two imports of one ref racing on the
+   control plane may fail one, which a prompt's gate would say on the
+   board for nothing. Read-only use: an exception releases it. *)
+let with_code_lock t slot f =
+  let m =
+    match Hashtbl.find_opt t.code_locks slot with
+    | Some m -> m
+    | None ->
+        let m = Eio.Mutex.create () in
+        Hashtbl.replace t.code_locks slot m;
+        m
+  in
+  Eio.Mutex.use_ro m f
 
 let state_of t id =
   match Hashtbl.find_opt t.states id with
@@ -143,6 +174,48 @@ let held_to_string = function
    alone is not it (a first import done, the base's failed). *)
 let holds_code ~base ~checkout (g : Control_plane.git_state option) =
   match g with Some g -> List.mem_assoc base g.upstream && List.mem_assoc checkout g.branches | None -> false
+
+(* Every branch a workstream's sandbox is owed beside its checkout
+   (twfe5hap, esvbg7a3): each member's pushed work (but the root's), and
+   the pushed branch of each task a member depends on (the instructions
+   say to start a subtask from it) that is not itself a member, whatever
+   its owner and status: a member with an open prerequisite is not ready,
+   so no session starts from it yet. Each with what it is, for the log,
+   and its task. *)
+let owed_set ctx root =
+  let idx = Workstreams.index ~me:ctx.me (ctx.views ()) in
+  let ms = Workstreams.members idx root in
+  let members = List.filter_map (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some m.task.id) ms in
+  let member_ids = Id.Set.of_list (root :: members) in
+  let deps =
+    List.fold_left (fun acc (m : Task_view.t) -> Id.Set.union acc m.task.depends_on) Id.Set.empty ms
+    |> fun s -> Id.Set.diff s member_ids |> Id.Set.elements
+  in
+  List.map (fun m -> ("its pushed work", m)) members @ List.map (fun d -> ("a prerequisite's pushed work", d)) deps
+
+(* One owed branch into the sandbox, under upstream/, which is the host's
+   to move: imported when missing, and brought to the mirror's head when
+   it differs (pushed again since: reopened, fixed), so that an
+   upstream/coalesce/<t> absent means "not pushed", never "not brought in
+   yet". Never when [skip] says the sandbox is its source (it has a local
+   branch of that name, or has it checked out). *)
+let bring_in ctx c ~import ~root ~upstream ~skip what (b : Code.Task_branch.t) =
+  let ( let* ) = Result.bind in
+  let name = (b :> string) in
+  if skip name then Ok ()
+  else
+    let* pushed = Result.map_error (fun e -> name ^ ": " ^ e) (Code.has_branch c b) in
+    if not pushed then Ok ()
+    else
+      let* tip = Result.map_error (fun e -> name ^ ": " ^ e) (Code.tip ~branch:b c) in
+      match List.assoc_opt name (Option.value upstream ~default:[]) with
+      | Some h when h = tip -> Ok ()
+      | had ->
+          let* () = Result.map_error (fun e -> name ^ ": " ^ e) (Code.import_branch c ~import ~branch:b) in
+          ctx.log
+            (Printf.sprintf "%s: %s, %s, %s its sandbox" (Id.to_string root) name what
+               (if had = None then "in" else "brought up to date in"));
+          Ok ()
 
 (* [Ok ()]: seeded, the link may be handed out. A fetch of the mirror
    that fails is logged, and the sandbox is seeded from the mirror as it
@@ -237,58 +310,20 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                   else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(start :> string) ~import
             in
             (* Every branch the seed owes the sandbox beside its checkout
-               (twfe5hap, esvbg7a3): a member's pushed work, and the pushed
-               branch of a task a member depends on (the instructions say
-               to start a subtask from it). Under upstream/, which is the
-               host's to move: imported when missing, and brought to the
-               mirror's head when it differs (pushed again since: reopened,
-               fixed), so that an upstream/coalesce/<t> absent means "not
-               pushed", never "not brought in yet". Never when the sandbox
-               has a local branch of that name, or has it checked out: the
-               sandbox is then its source. By the sandbox's own refs, so a
-               failed import is tried again at the next attach; and any
-               failure holds the link (member_failed), for a dep as for a
-               member: an agent finding no ref would take it for "not
-               pushed" and start from elsewhere. *)
-            let up_head b = List.assoc_opt b (Option.value upstream ~default:[]) in
+               (owed_set, bring_in): by the sandbox's own refs, so a failed
+               import is tried again at the next attach; and any failure
+               holds the link (member_failed), for a dep as for a member:
+               an agent finding no ref would take it for "not pushed" and
+               start from elsewhere. Its checkout is skipped by name too:
+               the state was read before a first import made it. *)
             let has_local b = match state with Some g -> List.mem_assoc b g.branches | None -> false in
-            let bring_in what (b : Code.Task_branch.t) =
-              let name = (b :> string) in
-              if Some b = start || has_local name then Ok ()
-              else
-                let* pushed = Result.map_error (fun e -> name ^ ": " ^ e) (Code.has_branch c b) in
-                if not pushed then Ok ()
-                else
-                  let* tip = Result.map_error (fun e -> name ^ ": " ^ e) (Code.tip ~branch:b c) in
-                  match up_head name with
-                  | Some h when h = tip -> Ok ()
-                  | had ->
-                      let* () = Result.map_error (fun e -> name ^ ": " ^ e) (Code.import_branch c ~import ~branch:b) in
-                      ctx.log
-                        (Printf.sprintf "%s: %s, %s, %s its sandbox" (Id.to_string root) name what
-                           (if had = None then "in" else "brought up to date in"));
-                      Ok ()
-            in
-            (* The members' prerequisites, not themselves members (those are
-               brought in as members), whatever their owner and status: a
-               member with an open prerequisite is not ready, so no session
-               starts from it yet, and by the time one does, the ref has
-               been brought up to date (above). *)
-            let member_ids = Id.Set.of_list (root :: List.map fst members) in
-            let deps =
-              List.fold_left
-                (fun acc (m : Task_view.t) -> Id.Set.union acc m.task.depends_on)
-                Id.Set.empty (Workstreams.members idx root)
-              |> fun s -> Id.Set.diff s member_ids |> Id.Set.elements
-            in
+            let skip name = Option.map (fun (b : Code.Task_branch.t) -> (b :> string)) start = Some name || has_local name in
             let* () =
               List.fold_left
-                (fun acc b ->
+                (fun acc (what, task) ->
                   let* () = acc in
-                  b ())
-                (Ok ())
-                (List.map (fun (_, b) () -> bring_in "its pushed work" b) members
-                @ List.map (fun d () -> bring_in "a prerequisite's pushed work" (Code.Task_branch.of_task d)) deps)
+                  bring_in ctx c ~import ~root ~upstream ~skip what (Code.Task_branch.of_task task))
+                (Ok ()) (owed_set ctx root)
               |> Result.map_error (fun e -> member_failed := true; owed := e; e)
             in
             Ok made)
@@ -317,10 +352,88 @@ let follow_main t =
         match sandboxes t.ctx root with
         | Ok rs -> (
             match List.find_opt (fun (r : Control_plane.record) -> Control_plane.State.is_running r.state && purpose_of r = purpose) rs with
-            | Some r -> ( match seed t.ctx ~kind:purpose ~root r.id with Ok () -> () | Error h -> t.ctx.log (Id.to_string root ^ ": following: " ^ held_to_string h))
+            | Some r -> (
+                match with_code_lock t (purpose, root) (fun () -> seed t.ctx ~kind:purpose ~root r.id) with
+                | Ok () -> ()
+                | Error h -> t.ctx.log (Id.to_string root ^ ": following: " ^ held_to_string h))
             | None -> ())
         | Error _ -> ())
     (Hashtbl.copy t.links)
+
+(* Before each prompt of a session of the workstream's own work
+   (ckp0nwm0, Ilias's choice "every prompt"): every branch owed is in its
+   sandbox at the mirror's head. What is owed is the mirror's, as the
+   seed's; the board only says when to fetch it first: a member or a
+   prerequisite whose work the board records pushed by a host
+   ([At_forge]) at a head the mirror's branch lacks (none, or not
+   containing it: pushed after the mirror's last fetch). One fetch then;
+   one that answered decides (a branch gone from it is merged or deleted
+   at the forge: not owed), and the (task, head) it still lacked is
+   remembered for the run, so not fetched for again; one that failed holds
+   the prompt. The sandbox's own refs alone say what it is the source of
+   (its local branches, the checkout among them): its state is read now. *)
+let owed_in t root =
+  let ctx = t.ctx in
+  let slot : slot = (Own, root) in
+  match (ctx.code (), Hashtbl.find_opt t.sandbox_of slot) with
+  | None, _ | _, None -> Ok ()
+  | Some c, Some id ->
+      with_code_lock t slot @@ fun () ->
+      let ( let* ) = Result.bind in
+      let views = ctx.views () in
+      (* Bounded by the tasks: a task gone from the views is forgotten. *)
+      Hashtbl.filter_map_inplace (fun (task, _) () -> if Id.Map.mem task views then Some () else None) t.fetched_absent;
+      let owed = owed_set ctx root in
+      (* The heads the board records pushed that the mirror's branch
+         lacks, not already found lacking after a fetch. *)
+      let lacking () =
+        List.filter_map
+          (fun (_, task) ->
+            match Id.Map.find_opt task views with
+            | Some (v : Task_view.t) -> (
+                match v.task.hosted.work with
+                | At_forge { head; _ } ->
+                    let head = Hosted.head_to_string head in
+                    if Hashtbl.mem t.fetched_absent (task, head) then None
+                    else
+                      let has =
+                        match Code.tip ~branch:(Code.Task_branch.of_task task) c with
+                        | Ok tip -> Code.contains c ~ancestor:head ~descendant:tip
+                        | Error _ -> false
+                      in
+                      if has then None else Some (task, head)
+                | _ -> None)
+            | None -> None)
+          owed
+      in
+      let* () =
+        match lacking () with
+        | [] -> Ok ()
+        | (task, head) :: _ as l -> (
+            match Code.fetch c with
+            | Error e ->
+                Error
+                  (Printf.sprintf "%s is recorded pushed at %s, which the mirror lacks, and the mirror's fetch failed: %s"
+                     (Code.Task_branch.of_task task :> string) head (Log_text.shown ~max:1000 e))
+            | Ok () ->
+                ctx.log
+                  (Printf.sprintf "%s: the mirror fetched for %s, recorded pushed at a head it lacked" (Id.to_string root)
+                     (String.concat ", " (List.map (fun (t, _) -> Id.to_string t) l)));
+                List.iter (fun k -> Hashtbl.replace t.fetched_absent k ()) (lacking ());
+                Ok ())
+      in
+      let* state =
+        Result.map_error (fun e -> "its sandbox's git state cannot be read: " ^ Log_text.shown ~max:1000 e) (Control_plane.git_status ctx.control id)
+      in
+      let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
+      let skip b = match state with Some g -> List.mem_assoc b g.branches | None -> false in
+      let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
+      List.fold_left
+        (fun acc (what, task) ->
+          let* () = acc in
+          bring_in ctx c ~import ~root ~upstream ~skip what (Code.Task_branch.of_task task))
+        (Ok ()) owed
+      |> Result.map_error (Log_text.shown ~max:1000)
 
 let attach t ((kind, task) : slot) =
   let ctx = t.ctx in
@@ -373,7 +486,11 @@ let attach t ((kind, task) : slot) =
                     | Attach.Lost why -> (false, why)
                   in
                   Sessions.link_gone link;
-                  (match Hashtbl.find_opt t.links (kind, task) with Some l when l == link -> Hashtbl.remove t.links (kind, task) | _ -> ());
+                  (match Hashtbl.find_opt t.links (kind, task) with
+                  | Some l when l == link ->
+                      Hashtbl.remove t.links (kind, task);
+                      Hashtbl.remove t.sandbox_of (kind, task)
+                  | _ -> ());
                   ctx.on_link_end ~root:task ~exited link why;
                   `Stop_daemon);
               (* The code, before any session starts in it: the link is
@@ -385,7 +502,7 @@ let attach t ((kind, task) : slot) =
                  up: cheaper than closing it and attaching again, which a
                  later notification does once it is given up. *)
               let rec seeded n =
-                match seed ctx ~kind ~root:task r.id with
+                match with_code_lock t (kind, task) (fun () -> seed ctx ~kind ~root:task r.id) with
                 | Error _ when n > 0 ->
                     Eio.Time.sleep ctx.clock 2.;
                     seeded (n - 1)
@@ -400,7 +517,10 @@ let attach t ((kind, task) : slot) =
                   Attach.close a;
                   None
               | Ok () ->
-                  if link.alive then Hashtbl.replace t.links (kind, task) link;
+                  if link.alive then begin
+                    Hashtbl.replace t.links (kind, task) link;
+                    Hashtbl.replace t.sandbox_of (kind, task) r.id
+                  end;
                   Some link))
 
 (* Attaching (waiting for the sandbox, connecting, seeding the code) happens

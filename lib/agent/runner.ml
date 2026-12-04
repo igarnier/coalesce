@@ -167,10 +167,12 @@ let turn_over t s outcome =
 
 (* Step 3.0's shadow (g028244k's model §6; 80f2dfbq, commit 4): before a
    task's own prompt, its pin if the typed one is none (today's root), then
-   the root's [Turn], binding. A visit's session (A6: no mark, no work)
-   writes neither. [true]: taken, the prompt goes; [false]: held. *)
+   the branches owed to its sandbox (ckp0nwm0), then the root's [Turn],
+   binding. A visit's session (A6: no mark, no work) writes neither, and
+   is owed no branch. [true]: taken, the prompt goes; [false]: held. *)
 let collecting_kind = Result.get_ok (Hosted.kind_of_string "collecting")
 let resetting_kind = Result.get_ok (Hosted.kind_of_string "resetting")
+let owed_kind = Result.get_ok (Hosted.kind_of_string "owed")
 
 (* A held start's kind, and what it says. *)
 let held_start = function
@@ -178,6 +180,11 @@ let held_start = function
   | `Resetting ->
       ( resetting_kind,
         "**Start held**: a reset of this workstream's volume was begun and not finished. Run `coalesce agent reset` on this task again: it finishes the reset, or, refused, gives it up; the prompt goes after either." )
+  (* ckp0nwm0: [why] bounded by Attach_links.owed_in. *)
+  | `Owed why ->
+      ( owed_kind,
+        "**Prompt held**: a branch owed to this workstream's sandbox (a member's or a prerequisite's pushed work) is not in it: "
+        ^ why ^ ". The prompt goes once it is brought in; the host tries again every few seconds." )
 
 let turn_gate t s =
   match (s.kind, s.link.root) with
@@ -238,7 +245,7 @@ let turn_gate t s =
                     | `Pin r -> here (pin_to r)
                     | `Go -> here (pin_to root))))
       in
-      let said (v : Task_view.t) = List.filter (fun k -> Hosted.Told.mem (Start_held k) v.task.hosted.told) [ collecting_kind; resetting_kind ] in
+      let said (v : Task_view.t) = List.filter (fun k -> Hosted.Told.mem (Start_held k) v.task.hosted.told) [ collecting_kind; resetting_kind; owed_kind ] in
       let rec turn tries =
         match C.task base.client base.project root with
         | Error e -> log (Format.asprintf "its root's view: %a" C.pp_error e); `Held
@@ -253,15 +260,40 @@ let turn_gate t s =
                 | r when stale r && tries > 0 -> turn (tries - 1)
                 | Error e -> log (Format.asprintf "the sandbox's mark refused: %a" C.pp_error e); `Held))
       in
+      let own () = Result.to_option (C.task base.client base.project s.task) in
+      (* Said once: by its told mark across runs, and by this run's own
+         record whatever becomes of the mark's write. *)
+      let hold why =
+        let kind, text = held_start why in
+        (match own () with
+        | Some v when (not (List.mem kind (said v))) && not (Hashtbl.mem t.held_said (s.task, kind)) -> (
+            match C.As_host.post host base.project (Entry.Task s.task) Entry.Note text with
+            | Ok _ -> (
+                Hashtbl.replace t.held_said (s.task, kind) ();
+                match write s.task [ Add_told (Start_held kind) ] with
+                | Ok _ -> ()
+                | Error e -> log (Format.asprintf "the held start's mark: %a" C.pp_error e))
+            | Error e -> log (Format.asprintf "the held start's note: %a" C.pp_error e))
+        | _ -> ());
+        false
+      in
       if not pinned then false
       else
-        let own () = Result.to_option (C.task base.client base.project s.task) in
+        (* The branches owed to the sandbox (ckp0nwm0), once per prompt,
+           before the root's [Turn]: a held prompt writes no turn, and
+           the turn's stale retry does not repeat the imports. *)
+        match (t.ctx.agents ()).owed_in root with
+        | Error why ->
+            log ("prompt held, a branch owed not in its sandbox: " ^ why);
+            hold (`Owed why)
+        | Ok () -> (
         match turn 1 with
         | `Go ->
             (* The held start taken back, so that it is said again; a
                failure logged, tried again at the next prompt. *)
             Hashtbl.remove t.held_said (s.task, collecting_kind);
             Hashtbl.remove t.held_said (s.task, resetting_kind);
+            Hashtbl.remove t.held_said (s.task, owed_kind);
             (match own () with
             | Some v ->
                 List.iter
@@ -273,21 +305,7 @@ let turn_gate t s =
             | None -> ());
             true
         | `Held -> false
-        | `Held_start why ->
-            (* Said once: by its told mark across runs, and by this run's
-               own record whatever becomes of the mark's write. *)
-            let kind, text = held_start why in
-            (match own () with
-            | Some v when (not (List.mem kind (said v))) && not (Hashtbl.mem t.held_said (s.task, kind)) -> (
-                match C.As_host.post host base.project (Entry.Task s.task) Entry.Note text with
-                | Ok _ -> (
-                    Hashtbl.replace t.held_said (s.task, kind) ();
-                    match write s.task [ Add_told (Start_held kind) ] with
-                    | Ok _ -> ()
-                    | Error e -> log (Format.asprintf "the held start's mark: %a" C.pp_error e))
-                | Error e -> log (Format.asprintf "the held start's note: %a" C.pp_error e))
-            | _ -> ());
-            false)
+        | `Held_start why -> hold (why :> [ `Collecting | `Resetting | `Owed of string ])))
 
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
