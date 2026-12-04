@@ -4840,6 +4840,9 @@ let test_host_earlier_work () =
   let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
   eventually "the agent's question" (fun () -> has "begin");
   let told () = List.filter (fun l -> contains l "leads fake-" && contains l "Your earlier work on this task") (lines ()) in
+  (* The fake agent writes "prompt … begin" and "leads …" in two calls:
+     read once the second is there, not right after the first. *)
+  eventually "the prompt's lead logged" (fun () -> told () <> []);
   (match told () with
   | [ l ] -> Alcotest.(check bool) ("merged, first: " ^ l) true (contains l ("(up to " ^ short ^ ") was merged into main;"))
   | l -> Alcotest.failf "told %d times before the protocol" (List.length l));
@@ -6164,6 +6167,11 @@ let test_host_pinned_move () =
      opened), opens t's session again and tells it again, while it holds
      (the branch still not made locally). *)
   let told () = List.length (List.filter (fun l -> contains l "leads fake-" && contains l "is not checked out") (lines ())) in
+  (* The "prompt" line, which the eventually above may have found, and
+     the "leads" line are two writes of the fake agent's: counted once the
+     second is there, or "told again" below would pass on the first
+     telling. *)
+  eventually "the first telling's lead logged" (fun () -> told () >= 1);
   let before = told () in
   (* Its question on the board before the host stops (coalesce-e8 on
      05edaa7): stopped between the first prompt and the question, the next
