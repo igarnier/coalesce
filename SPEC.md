@@ -1640,7 +1640,8 @@ instruction to work on it; questions and answers go through the board
   Merging stays with humans. Without `--repo`, nothing is committed.
   **A done task of the host's with no session open has its worktree
   committed and its branch head linked, or its failure said once per
-  run** (vaz0thbc): a task done without a later turn (completed by a
+  run, as of the sweep's last look at it** (vaz0thbc; that look is at the
+  host's start and whenever the task changes): a task done without a later turn (completed by a
   person, or through its subtasks) is integrated by the host's sweep,
   every 60 s, when its worktree is not clean or its branch has commits to
   merge at a head the task does not link; the sweep's commit and note say
