@@ -1866,7 +1866,7 @@ let agent_cmds =
        run @@ fun () ->
        with_control c cp (fun ~project ~client ~control ->
            let task = ok (C.resolve client project t) in
-           match Coalesce_agent.Sandbox_admin.reset ~client ~control ~project ~force ~log:(fun m -> Stdlib.prerr_endline m) task with
+           match Coalesce_agent.Sandbox_admin.reset ~client ~control ~project ~force ~log:(Coalesce_agent.Log_text.sink ~prefix:"") task with
            | Error e -> die 1 "%s" e
            | Ok (risk, unrecorded) ->
                line [ lit "Reset: its sandbox and volumes are deleted; the agent's session in it is lost." ];

@@ -68,12 +68,12 @@ let case (ws : Workstream.t) c (v : Task_view.t) ~branch ~(head : Head.t) =
                   | Ok ch when believed c ~branch ~head ch -> (
                       match ch.state with F.Merged -> Some (Merged (Some ch)) | F.Closed -> Some (Kept ch) | F.Open -> Some Unknown)
                   | Ok ch ->
-                      ws.log (Printf.sprintf "%s: earlier work: pull request #%d not believed (branch %s, head %s)" (Id.to_string v.task.id) n ch.branch ch.head);
+                      ws.log (Printf.sprintf "%s: earlier work: pull request #%d not believed (branch %s, head %s)" (Id.to_string v.task.id) n (Log_text.shown ch.branch) (Log_text.shown ch.head));
                       None
                   | Error e ->
                       (* Said, so that "unknown" in a transcript can be
                          traced to the forge having been away. *)
-                      ws.log (Printf.sprintf "%s: earlier work: pull request #%d: %s" (Id.to_string v.task.id) n (F.error_to_string e));
+                      ws.log (Printf.sprintf "%s: earlier work: pull request #%d: %s" (Id.to_string v.task.id) n (Log_text.shown ~max:1000 (F.error_to_string e)));
                       None)))
     in
     match from_forge with

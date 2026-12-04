@@ -4897,6 +4897,59 @@ let test_host_old_session_field () =
    mirror, a tip the base contains is zero ahead; one with a commit over
    the base, or one the mirror never saw, is not zero; other branches and
    tips that are not object ids are left out. *)
+(* A peer's text in a log line (a837m2e8): abscind's Log_text, its cases;
+   the sink, one escaped and bounded line on stderr; the agent's output,
+   one prefixed line per line. *)
+let test_log_text () =
+  let module L = Coalesce_agent.Log_text in
+  let e what input want = Alcotest.(check string) what want (L.escape input) in
+  e "C0: NUL, BEL" "a\000b\007" "a\\x00b\\x07";
+  e "ESC (a CSI)" "\027[2J" "\\x1b[2J";
+  e "DEL" "\127" "\\x7f";
+  e "CR and LF" "a\r\nb" "a\\x0d\\x0ab";
+  e "tab" "a\tb" "a\\x09b";
+  e "a C1 CSI (U+009B)" "\xc2\x9b" "\\u{009b}";
+  e "a lone continuation byte" "a\x80b" "a\\x80b";
+  e "a lone 0x9b" "\x9b" "\\x9b";
+  e "a truncated sequence" "\xe2\x80" "\\xe2\\x80";
+  e "an override (U+202E)" "\xe2\x80\xae" "\\u{202e}";
+  e "an isolate (U+2066)" "\xe2\x81\xa6" "\\u{2066}";
+  e "the separators" "\xe2\x80\xa8\xe2\x80\xa9" "\\u{2028}\\u{2029}";
+  e "UTF-8 kept" "caf\xc3\xa9 \xe2\x9c\x93" "caf\xc3\xa9 \xe2\x9c\x93";
+  (* Not injective, by agreement with abscind: a backslash kept, so a
+     peer's literal "\x1b" reads as an escaped ESC does. *)
+  e "a backslash kept" "a\\x1b" "a\\x1b";
+  Alcotest.(check bool) "  so the literal and the escaped read the same" true (L.escape "\\x1b" = L.escape "\027");
+  Alcotest.(check string) "bounded, the cut between characters" "\xc3\xa9... (4 bytes)" (L.shown ~max:3 "\xc3\xa9\xc3\xa9");
+  Alcotest.(check string) "within: whole" "abc" (L.shown ~max:3 "abc");
+  (* The sink: one line on stderr, the prefix as it is, the rest escaped
+     and bounded at sink_max. *)
+  let captured f =
+    let file = Filename.temp_file "sink" "" in
+    let fd = Unix.openfile file [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
+    let saved = Unix.dup Unix.stderr in
+    flush stderr;
+    Unix.dup2 fd Unix.stderr;
+    Fun.protect
+      ~finally:(fun () ->
+        flush stderr;
+        Unix.dup2 saved Unix.stderr;
+        Unix.close saved;
+        Unix.close fd)
+      f;
+    In_channel.with_open_bin file In_channel.input_all
+  in
+  let hostile = "\027[2Jdone\ncoalesce agent host: forged\xe2\x80\xae\xff" in
+  let out = captured (fun () -> L.sink ~prefix:"coalesce agent host: " hostile) in
+  Alcotest.(check string) "a hostile message: one line, escaped"
+    "coalesce agent host: \\x1b[2Jdone\\x0acoalesce agent host: forged\\u{202e}\\xff\n" out;
+  let out = captured (fun () -> L.sink ~prefix:"p: " (String.make (L.sink_max + 10) 'x')) in
+  Alcotest.(check bool) "  bounded at sink_max" true (String.length out < L.sink_max + 40 && contains out "bytes)");
+  (* The agent's output: one prefixed line per line of it. *)
+  let lines = ref [] in
+  Coalesce_agent.Host.agent_lines (fun l -> lines := l :: !lines) "working\ncoalesce agent host: lease lost";
+  Alcotest.(check (list string)) "the agent's lines, each its own" [ "agent: working"; "agent: coalesce agent host: lease lost" ] (List.rev !lines)
+
 (* The export's answers, parsed once (6v1cmcg2): each one abscind
    documents gives its case; any other, [Unknown]. *)
 let test_export_answers () =
@@ -11323,6 +11376,7 @@ let () =
           Alcotest.test_case "volumes listed; reset" `Quick test_reset;
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "the export's answers, parsed once (6v1cmcg2)" `Quick test_export_answers;
+          Alcotest.test_case "a peer's text in a log line (a837m2e8)" `Quick test_log_text;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
           Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch; Alcotest.test_case "the follower's outcomes as told marks (B4b)" `Quick test_follow_marks; Alcotest.test_case "the follower at an agent's write limit" `Quick test_follow_limited;

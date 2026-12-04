@@ -1856,6 +1856,7 @@ instruction to work on it; questions and answers go through the board
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
   | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
   | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
+  | A line of the host's log (and the watch's, the sandboxes', the control plane client's, `agent reset`'s) | host | every line through one sink, `Log_text.sink`: escaped in abscind's form (C0, newline included, DEL, C1, U+2028/2029 and the bidi overrides and isolates as `\xNN` or `\u{XXXX}`, invalid bytes `\xNN`; a backslash kept, so not injective, by agreement with abscind) and bounded at 4000 bytes; a peer's text in it bounded where it enters, 200 bytes (an agent's), 1000 (the control plane's, the forge's, git's errors), cut between characters (a837m2e8) | `Log_text.sink_max` |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, shows the problems told; what was told is the told marks `sandbox_problem:<key>` (80f2dfbq, B4c-2), each key at most 256 bytes with no control character, at most 16 on a task (the 17th refused by core), the blocking ones first: a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
   | A request's body | server, before anything is parsed | 16 MiB (`--max-request`, at least the artifact's bound and 64 KiB more, at most 128 MiB: the body is read into memory whole, so up to that much per request in flight; an artifact is sent as raw bytes): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Sizes.Request` |
@@ -2001,6 +2002,14 @@ reconciler does the same when it writes the typed value (`shadow`).
     way such a sandbox is destroyed), and the next is made with the label.
   Cancelled workstreams' volumes are kept until a reset or the task's
   deletion (Ilias on xjqryv5a).
+- **Its log** (a837m2e8): every line the host writes (and the watch, the
+  sandboxes' reconciler, the control plane client, `agent reset`) goes
+  through one sink that escapes and bounds it (Bounds table), so that a
+  peer's text (an agent's line, an attach's refusal, the control plane's,
+  ACP's, the forge's or git's errors) cannot put escape sequences in the
+  terminal of whoever reads it, nor forge a line of the host's own. The
+  agent's output is logged line by line, each under the prefix that says
+  it is the agent's.
 - **Level-triggered:** a pass reads the board (the project's tasks) and the
   control plane (the sandboxes labelled `coalesce.project` = the project and
   `coalesce.principal` = the caller), and acts on the difference.

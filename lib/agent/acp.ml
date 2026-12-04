@@ -361,16 +361,18 @@ let dispatch t ~sw (j : json) =
                  channel, or simply unknown. *)
               match t.on_stale with
               | Some f -> f (Yojson.Safe.from_string id) j
-              | None -> t.log (Printf.sprintf "response to unknown request %s" id))
+              | None -> t.log (Printf.sprintf "response to unknown request %s" (Log_text.shown id)))
           | Some r -> (
               Hashtbl.remove t.pending id;
               match (member "result" j, member "error" j) with
               | _, Some e ->
                   let code = Agent (match member "code" e with Some (`Int c) -> c | _ -> 0) in
-                  Eio.Promise.resolve r (Error (Rpc_error { code; message = str (member "message" e) }))
+                  (* The agent's text, bounded and escaped where it enters
+                     (a837m2e8). *)
+                  Eio.Promise.resolve r (Error (Rpc_error { code; message = Log_text.shown ~max:1000 (str (member "message" e)) }))
               | Some res, None -> Eio.Promise.resolve r (Ok res)
               | None, None -> Eio.Promise.resolve r (Ok `Null)))
-      | _ -> t.log ("unexpected message from the agent: " ^ line ())
+      | _ -> t.log ("unexpected message from the agent: " ^ Log_text.shown (line ()))
 
 (** Run a client over a message transport until [receive] returns [None]
     (the agent is gone) or [sw] ends. [on_update] and [on_permission] are
@@ -463,7 +465,7 @@ let start ?(stall = Coalesce_request.Deadline.file) ~sw ~process_mgr ~env ~on_up
         match Yojson.Safe.from_string line with
         | j -> Some j
         | exception Yojson.Json_error e ->
-            log ("not JSON from the agent: " ^ e);
+            log ("not JSON from the agent: " ^ Log_text.shown e);
             receive ())
   in
   (over ~sw ~send ~receive ~on_update ~on_permission ?on_mcp ~log (), proc)

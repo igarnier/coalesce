@@ -168,7 +168,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
         let* state = status in
         (match Code.fetch c with
         | Ok () -> ()
-        | Error e -> ctx.log (Printf.sprintf "%s: the mirror's fetch failed, seeding from it as it is: %s" (Id.to_string root) e));
+        | Error e -> ctx.log (Printf.sprintf "%s: the mirror's fetch failed, seeding from it as it is: %s" (Id.to_string root) (Log_text.shown ~max:1000 e)));
         let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
         let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
         let id = Id.to_string root and branch = Code.Task_branch.of_task root in
@@ -295,7 +295,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
       | Ok `Created -> ctx.log (Printf.sprintf "%s: the code is in its sandbox (branch %s)" (Id.to_string root) !checked_out)
       | Ok `Updated -> ctx.log (Printf.sprintf "%s: its sandbox's %s updated" (Id.to_string root) (Code.branch c))
       | Ok `Up_to_date -> ()
-      | Error e -> ctx.log (Printf.sprintf "%s: the code: %s" (Id.to_string root) e));
+      | Error e -> ctx.log (Printf.sprintf "%s: the code: %s" (Id.to_string root) (Log_text.shown ~max:1000 e)));
       match (status, result) with
       | Error e, _ -> Error (No_status e)
       | Ok _, Error _ when !member_failed -> Error (Owed !owed)

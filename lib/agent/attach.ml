@@ -332,7 +332,7 @@ let pump ?(on_hello = ignore) t ws =
     | Ok (Websocket.Text text) -> (
         match Yojson.Safe.from_string text with
         | exception Yojson.Json_error e ->
-            t.log ("attach: invalid frame: " ^ e);
+            t.log ("attach: invalid frame: " ^ Log_text.shown e);
             loop ()
         | frame -> (
             match (member "hello" frame, member "seq" frame, member "exit" frame) with

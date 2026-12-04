@@ -280,7 +280,7 @@ let pull_request ?(quiet = false) ?(on_change = ignore) ?(on_failed = ignore) ct
               in
               match f.request_review ch ~logins with
               | Ok () -> if logins <> [] then ctx.ws.log (Printf.sprintf "%s: review asked of %s on GitHub" id (String.concat ", " logins))
-              | Error e -> ctx.ws.log (Printf.sprintf "%s: asking for reviews: %s" id (F.error_to_string e))
+              | Error e -> ctx.ws.log (Printf.sprintf "%s: asking for reviews: %s" id (Log_text.shown ~max:1000 (F.error_to_string e)))
       in
       match make ~url:(Code.url c) with
       | Error why ->
@@ -314,10 +314,10 @@ let pull_request ?(quiet = false) ?(on_change = ignore) ?(on_failed = ignore) ct
                   ctx.ws.log (Printf.sprintf "%s: pull request %s opened" id ch.url)
               | Error e ->
                   set_review ctx v `Failed;
-                  failed (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e))))
+                  failed (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (Log_text.shown ~max:1000 (F.error_to_string e)))))
           | Error e ->
               set_review ctx v `Failed;
-              failed (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (F.error_to_string e)))))
+              failed (Printf.sprintf "**Pull request failed** for branch %s. GitHub said:\n\n%s" branch (F.quoted (Log_text.shown ~max:1000 (F.error_to_string e))))))
 
 (* One task's work out: exported, checked, pushed, recorded (its typed work),
    said. Idempotent, which the loop below relies on to export again
@@ -449,11 +449,11 @@ let pending ctx c (v : Task_view.t) ~stage ~error ~cause =
   | `Forge ->
       ctx.wait <- grow (first, cap) ctx.wait;
       ctx.next <- now +. ctx.wait;
-      ctx.ws.log (Printf.sprintf "%s: push of %s not done, the repository tried again in %.0f s: %s" id ref_ ctx.wait error)
+      ctx.ws.log (Printf.sprintf "%s: push of %s not done, the repository tried again in %.0f s: %s" id ref_ ctx.wait (Log_text.shown ~max:1000 error))
   | `Task ->
       let wait = grow (first, cap) (match Hashtbl.find_opt ctx.local v.task.id with Some (w, _) -> w | None -> 0.) in
       Hashtbl.replace ctx.local v.task.id (wait, now +. wait);
-      ctx.ws.log (Printf.sprintf "%s: export of %s not taken into the mirror, tried again in %.0f s: %s" id ref_ wait error)
+      ctx.ws.log (Printf.sprintf "%s: export of %s not taken into the mirror, tried again in %.0f s: %s" id ref_ wait (Log_text.shown ~max:1000 error))
   | `Not_tried -> ctx.ws.log (Printf.sprintf "%s: %s kept in the mirror, pushed once the repository answers" id ref_));
   (* Since when, and whether said (B6a: no field): waiting in the mirror,
      the typed value's since at that head (W-2 says it, from the typed

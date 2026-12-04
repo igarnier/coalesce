@@ -1400,7 +1400,8 @@ let pass ?(dry_run = false) t =
         collect ~mode:t.collect_mode t idx ~acted
       end
 
-let default_log msg = prerr_endline ("coalesce agent sandboxes: " ^ msg)
+(* The sink: escaped and bounded, one line (a837m2e8). *)
+let default_log = Log_text.sink ~prefix:"coalesce agent sandboxes: "
 
 (** Reconcile until killed (or once, with [once]). [wake] (capacity 1)
     lets the caller ask for a pass; [busy] and [attached] say which tasks

@@ -106,7 +106,7 @@ let open_session ~kind t (link : Sessions.link) task ~cwd =
       failed t task "session/new" e;
       None
   | sid ->
-      t.ctx.base.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) sid cwd);
+      t.ctx.base.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) (Log_text.shown sid) cwd);
       (* Recorded on its own tasks only: a visit's task is someone
          else's. *)
       if match kind with Sessions.Own -> true | Review | Answer -> false then

@@ -67,7 +67,7 @@ let integrate ctx (s : Sessions.session) (v : Task_view.t) =
         Ok (String.trim sha, int_of_string_opt (String.trim count) |> Option.value ~default:0)
       in
       match result with
-      | Error e -> ctx.log (Printf.sprintf "%s: cannot commit the work: %s" (Id.to_string s.task) e)
+      | Error e -> ctx.log (Printf.sprintf "%s: cannot commit the work: %s" (Id.to_string s.task) (Log_text.shown ~max:1000 e))
       | Ok (_, 0) ->
           ignore
             (errors ctx "note"

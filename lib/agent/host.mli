@@ -74,6 +74,12 @@ val mirror_dir : string -> string
     [sb]'s, once: only when the new one is absent. *)
 val migrate_state : log:(string -> unit) -> legacy:string -> sandboxes -> unit
 
+(** The agent's output as log lines (a837m2e8): one call of [log] per line
+    of [m], each prefixed with [prefix] (default "agent: "; a sandboxed
+    agent's, "<task>: agent: "), so that no line of the agent's can pass
+    for the host's own. *)
+val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
+
 (** Run the agent host until cancelled (or a lost lease, or its local agent
     exiting): its lease taken and renewed, its sandboxes reconciled (with
     sandboxes), its notifications handled (long-polled, held ones retried),

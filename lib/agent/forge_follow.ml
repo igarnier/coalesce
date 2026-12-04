@@ -127,7 +127,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
     end
   in
   (* Found by its branch (B3c): never another's. *)
-  if not own_branch then ctx.log (Printf.sprintf "%s: the change found is for branch %s, not its own" ids ch.branch)
+  if not own_branch then ctx.log (Printf.sprintf "%s: the change found is for branch %s, not its own" ids (Log_text.shown ch.branch))
   else
   match ch.state with
   (* Approved before this round's work was pushed: wait for the push. *)
@@ -173,7 +173,7 @@ let outcome (ctx : Workstream.t) (f : Coalesce_forge.Forge.t) (v : Task_view.t) 
             mark Conflict
             end
           end
-      | Error e -> ctx.log (Printf.sprintf "%s: merging %s: %s" ids ch.url (F.error_to_string e)))
+      | Error e -> ctx.log (Printf.sprintf "%s: merging %s: %s" ids ch.url (Log_text.shown ~max:1000 (F.error_to_string e))))
   | F.Merged when approved -> finish "by hand, on GitHub"
   | F.Merged ->
       if not (said Merged) then begin
@@ -235,7 +235,7 @@ let follow_reviews t =
                           Result.map (fun evs -> (ch.url, evs)) (f.events ch))
                   in
                   match events with
-                  | Error e -> ctx.log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Coalesce_forge.Forge.error_to_string e))
+                  | Error e -> ctx.log (Printf.sprintf "%s: pull request: %s" (Id.to_string id) (Log_text.shown ~max:1000 (Coalesce_forge.Forge.error_to_string e)))
                   | Ok (url, events) -> (
                       let seen =
                         match C.entries ctx.client ctx.project (Entry.Task id) with
@@ -302,9 +302,9 @@ let verdict t task ~approve body =
                 | Ok (ch :: _) -> (
                     match f.comment ch text with
                     | Ok () -> ctx.log (Printf.sprintf "%s: verdict posted on %s" (Id.to_string task) ch.url)
-                    | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
+                    | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Log_text.shown ~max:1000 (Coalesce_forge.Forge.error_to_string e))))
                 | Ok [] -> ()
-                | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Coalesce_forge.Forge.error_to_string e)))
+                | Error e -> ctx.log (Printf.sprintf "%s: posting the verdict: %s" (Id.to_string task) (Log_text.shown ~max:1000 (Coalesce_forge.Forge.error_to_string e))))
             | Error _ -> ())
         | Error _ -> ())
     | _ -> ())

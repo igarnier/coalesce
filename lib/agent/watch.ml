@@ -97,7 +97,8 @@ let next_backoff d = Float.min 60. (d *. 2.)
 (* In [once] mode, a call is retried this many times before giving up. *)
 let max_attempts = 6
 
-let default_log msg = prerr_endline ("coalesce watch: " ^ msg)
+(* The sink: escaped and bounded, one line (a837m2e8). *)
+let default_log = Log_text.sink ~prefix:"coalesce watch: "
 
 (** Work the tree (SPEC §10.3) until [config.once] finds nothing left, a
     stop is requested, or an error that retrying cannot fix (bad token,

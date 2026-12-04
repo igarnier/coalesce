@@ -114,7 +114,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
            until the host exports it: no approval (SPEC §10.4). *)
         match session 60 with
         | Some s when s.link.confined ->
-            t.log (Printf.sprintf "%s: allowed (sandbox with an allow-list): %s" (Id.to_string s.task) p.title);
+            t.log (Printf.sprintf "%s: allowed (sandbox with an allow-list): %s" (Id.to_string s.task) (Log_text.shown p.title));
             `Allow
         | _ -> `Ask)
   in
@@ -147,7 +147,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
             match List.find_opt (fun (l, _) -> norm l = norm r.body) labels with
             | Some ((_, o) : string * Acp.option_) ->
                 (* A choice: that closed the question. *)
-                t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) o.name);
+                t.log (Printf.sprintf "%s: permission answered: %s" (Id.to_string s.task) (Log_text.shown o.name));
                 Some o.option_id
             | None ->
                 (* Any other reply rejects, and the host, which asked,

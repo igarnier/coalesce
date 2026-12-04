@@ -321,7 +321,9 @@ type control = {
 let base c = c.base
 let token c = c.token
 
-let control ?(deadline = Coalesce_request.Deadline.request) ?(log = prerr_endline) ~sw ~net ~base ~token () =
+(* Its default log is the sink (a837m2e8): this module echoes the control
+   plane's error bodies. *)
+let control ?(deadline = Coalesce_request.Deadline.request) ?(log = Log_text.sink ~prefix:"coalesce control plane: ") ~sw ~net ~base ~token () =
   let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
   (* https as the forge does it (the system's CA certificates, read at the
      first https connection only). *)
@@ -426,7 +428,9 @@ let error_of status text =
     | Ok (`Assoc l) -> ( match List.assoc_opt "error" l with Some (`String s) -> s | _ -> text)
     | _ -> text
   in
-  Printf.sprintf "control plane: %d %s" status m
+  (* The control plane's own text, bounded and escaped where it enters
+     (a837m2e8): every log line and note that carries it. *)
+  Printf.sprintf "control plane: %d %s" status (Log_text.shown ~max:1000 m)
 
 let enc = Uri.pct_encode ~component:`Authority
 
@@ -500,7 +504,7 @@ let list c ~labels =
                        let what = match r with `Assoc l -> (match List.assoc_opt "id" l with Some (`String id) -> id | _ -> Yojson.Safe.to_string r) | _ -> Yojson.Safe.to_string r in
                        if not (Hashtbl.mem c.skipped what) then begin
                          Hashtbl.replace c.skipped what ();
-                         c.log ("control plane: a sandbox record skipped (" ^ e ^ "): " ^ Yojson.Safe.to_string r)
+                         c.log ("control plane: a sandbox record skipped (" ^ Log_text.shown e ^ "): " ^ Log_text.shown ~max:1000 (Yojson.Safe.to_string r))
                        end;
                        None)
                  rs)

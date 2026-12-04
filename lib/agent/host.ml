@@ -105,7 +105,14 @@ type t = {
 let agents t = (Eio.Promise.await t.stack).agents
 
 
-let default_log msg = prerr_endline ("coalesce agent host: " ^ msg)
+(* The sink: escaped and bounded, one line (a837m2e8). *)
+let default_log = Log_text.sink ~prefix:"coalesce agent host: "
+
+(* The agent's output, one log line per line of it, each under the prefix
+   that says it is the agent's (a837m2e8): a line it sends that reads like
+   the host's own still starts with "agent: ", and the sink escapes the
+   rest. *)
+let agent_lines ?(prefix = "agent: ") log m = List.iter (fun l -> log (prefix ^ l)) (String.split_on_char '\n' m)
 
 let errors t what = function Ok x -> Some x | Error e -> t.log (Format.asprintf "%s: %a" what C.pp_error e); None
 
@@ -373,7 +380,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
       let conn = random_hex 16 in
       let acp, proc =
         Acp.start ~sw ~process_mgr ~env ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:None ~conn)
-          ~on_mcp:(Session_open.on_mcp opening ~conn) ~log:(fun m -> log ("agent: " ^ m)) config.argv
+          ~on_mcp:(Session_open.on_mcp opening ~conn) ~log:(agent_lines log) config.argv
       in
       Eio.Fiber.fork_daemon ~sw (fun () ->
           let why =
@@ -530,7 +537,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                     code := Some c;
                     Ok c
                 | Error e ->
-                    log ("the project's repository: " ^ e);
+                    log ("the project's repository: " ^ Log_text.shown ~max:1000 e);
                     Error e)
       in
       let get_code () = Shadow.mirror_of (get_source ()) in
@@ -674,7 +681,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
                 Acp.over ~id_prefix:(Epoch.to_string epoch) ~on_stale:(on_stale ~task) ~sw ~send ~receive
                   ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
                   ~on_mcp:(Session_open.on_mcp opening ~conn)
-                  ~log:(fun m -> log (Id.to_string task ^ ": agent: " ^ m))
+                  ~log:(agent_lines ~prefix:(Id.to_string task ^ ": agent: ") log)
                   ());
             (* The sessions an earlier run had in this workstream: their
                tools first (the relay replays their unanswered calls), and
