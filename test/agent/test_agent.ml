@@ -2769,24 +2769,24 @@ let test_sandbox_held () =
   pass bob_c;
   let k1 = "demo/" ^ Id.to_string r1 in
   Alcotest.(check bool) "bob's host keeps r1's sandbox for t" true (List.mem k1 (keys fake));
-  Alcotest.(check int) "said once on t" 1 (List.length (entries_with admin t ~sub:"**Sandbox held:**"));
+  Alcotest.(check int) "said once on t" 1 (List.length (entries_with admin t ~sub:"**Root reassigned:**"));
   Alcotest.(check bool) "and to its sponsor" true
-    (List.exists (fun (e : Entry.t) -> contains e.body (Id.to_string t ^ ": **Sandbox held:**")) (ok (C.entries admin "demo" Entry.Project)));
+    (List.exists (fun (e : Entry.t) -> contains e.body (Id.to_string t ^ ": **Root reassigned:**")) (ok (C.entries admin "demo" Entry.Project)));
   pass rev_c;
   pass rev_c;
-  let notes = entries_with admin r1 ~sub:"**Sandbox held:**" in
+  let notes = entries_with admin r1 ~sub:"**Sandbox in use:**" in
   Alcotest.(check int) "rev's host: said once on r1" 1 (List.length notes);
-  Alcotest.(check bool) "naming the holder" true
+  Alcotest.(check bool) "naming whose task uses it" true
     (List.exists (fun (e : Entry.t) -> contains e.body (Printf.sprintf "bob's task %s" (Id.to_string t))) notes);
-  (* t cancelled (one way it ends but done and exported): no longer held,
-     said once, to its sponsor too; bob's host lets r1's sandbox go, and
+  (* t cancelled (one way it ends but done and exported): the
+     reassignment over, said once, to its sponsor too; bob's host lets r1's sandbox go, and
      rev's makes its own at its next pass. *)
   ignore (ok (C.cancel admin "demo" t ~reason:"not needed after all"));
   pass bob_c;
   pass bob_c;
-  Alcotest.(check int) "its end said once" 1 (List.length (entries_with admin t ~sub:"**Sandbox no longer held**"));
+  Alcotest.(check int) "its end said once" 1 (List.length (entries_with admin t ~sub:"**Root reassignment over**"));
   Alcotest.(check bool) "to its sponsor too" true
-    (List.exists (fun (e : Entry.t) -> contains e.body (Id.to_string t ^ ": **Sandbox no longer held**")) (ok (C.entries admin "demo" Entry.Project)));
+    (List.exists (fun (e : Entry.t) -> contains e.body (Id.to_string t ^ ": **Root reassignment over**")) (ok (C.entries admin "demo" Entry.Project)));
   Alcotest.(check bool) "bob's host let it go" false (List.mem k1 (keys fake));
   pass rev_c;
   Alcotest.(check bool) "rev's made" true (List.mem k1 (keys fake));
@@ -3352,7 +3352,7 @@ let test_sandboxes () =
   pass ();
   pass ();
   Alcotest.(check int) "the record's problem, once" 2 (List.length (entries_with admin a ~sub:"**Sandbox problem** (`proxy-down`)"));
-  Alcotest.(check int) "the held key's end, once" 1 (List.length (entries_with admin a ~sub:"**Sandbox no longer held**"));
+  Alcotest.(check int) "the reassigned key's end, once" 1 (List.length (entries_with admin a ~sub:"**Root reassignment over**"));
   Alcotest.(check (option string)) "the field: the record's alone" (Some "proxy-down") (problems_field ());
   let told_problems () = List.filter_map (function Hosted.Told.Sandbox_problem p -> Some (p :> string) | _ -> None) (Hosted.Told.elements (task admin a).task.hosted.told) in
   Alcotest.(check (list string)) "  told: the record's alone" [ "proxy-down" ] (told_problems ());

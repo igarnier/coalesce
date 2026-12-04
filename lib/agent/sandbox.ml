@@ -239,13 +239,13 @@ let serious k = match Problem_kind.handling k with Needs_person -> true | Recrea
 
 (* The told marks [Sandbox_problem] hold two kinds of keys: a sandbox's own
    problems (report_problems, from its record) and the host's own
-   (say_held, [root-reassigned:<root>], which no record carries). Each
+   (say_root_reassigned, [root-reassigned:<root>], which no record carries). Each
    reads its own kind of key from the marks, says what changed, and marks
    it; one step of the pass (write_problems) writes the display field,
    once a task, from both: neither can undo the other from a view older
    than its write (coalesce-4c). *)
-let held_prefix = "root-reassigned:"
-let is_held_key k = String.starts_with ~prefix:held_prefix k
+let reassigned_prefix = "root-reassigned:"
+let is_reassigned_key k = String.starts_with ~prefix:reassigned_prefix k
 
 (* What changed in [r]'s problems since they were last reported on [v]
    (its workstream's root): said on the task. Returns the keys tracked now,
@@ -263,9 +263,9 @@ let tell_problem t (v : Task_view.t) add k =
   | Error e -> t.log (Printf.sprintf "%s: sandbox problem not told: %s" (Id.to_string v.task.id) e)
 
 let report_problems t ?refused (v : Task_view.t) (r : record) =
-  let reported = List.filter (fun k -> not (is_held_key k)) (told_problems v) in
+  let reported = List.filter (fun k -> not (is_reassigned_key k)) (told_problems v) in
   (* Those tracked: at most the told set's bound for them, less one for
-     the host's own (say_held's, one a task), the blocking ones first;
+     the host's own (say_root_reassigned's, one a task), the blocking ones first;
      only keys a told mark can hold (bounded text: Hosted.Told.problem).
      The keys can name hosts the agent tried: a flood of them is neither
      said nor recorded beyond that, so nothing is said twice. *)
@@ -330,14 +330,14 @@ let report_problems t ?refused (v : Task_view.t) (r : record) =
 
 (* The field written once a task, from the record's keys (for a root whose
    record was reported this pass; otherwise the record's part as it is)
-   and the host's own ([held]). *)
-let write_problems t views ~recs ~held =
+   and the host's own ([reassigned]). *)
+let write_problems t views ~recs ~reassigned =
   Id.Map.iter
     (fun id (v : Task_view.t) ->
       if Handle.equal v.task.owner t.me then
         let field = Host_fields.Sandbox_problems.get v in
-        let record_part = match List.assoc_opt id recs with Some k -> k | None -> List.filter (fun k -> not (is_held_key k)) field in
-        let want = record_part @ Option.value (List.assoc_opt id held) ~default:[] in
+        let record_part = match List.assoc_opt id recs with Some k -> k | None -> List.filter (fun k -> not (is_reassigned_key k)) field in
+        let want = record_part @ Option.value (List.assoc_opt id reassigned) ~default:[] in
         if want <> field then
           match edit_fields t id (Host_fields.Sandbox_problems.patch want) with
           | Ok _ -> ()
@@ -423,12 +423,13 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
       (* A sandbox of this key with another spec: ours from an earlier
          configuration, or someone else's. Left to a person. *)
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
-      (* Held by another principal's task pinned to it (twfe5hap, row 6):
-         said once, naming who, so that nobody looks in the wrong place. *)
+      (* In use by another principal's task pinned to it (twfe5hap, row
+         6): said once, naming who, so that nobody looks in the wrong
+         place. *)
       if holders <> [] && not (said_state v Conflict) then begin
         note t v.task.id
           (Printf.sprintf
-             "**Sandbox held:** this task's sandbox is held by %s, worked there before %s moved, until %s done and exported (or cancelled, or given to another). This host makes its sandbox at its next pass after that."
+             "**Sandbox in use:** this task's sandbox is in use by %s, worked there before %s moved, until %s done and exported (or cancelled, or given to another). This host makes its sandbox at its next pass after that."
              (String.concat ", "
                 (List.map (fun (h : Task_view.t) -> Printf.sprintf "%s's task %s" (Handle.to_string h.task.owner) (Id.to_string h.task.id)) holders))
              (if List.length holders = 1 then "it" else "they")
@@ -558,15 +559,15 @@ let make t idx (slot : Sandbox_rules.slot) =
       | None -> ())
 
 (* The other side of row 6: a workstream of ours whose root has become
-   another principal's, held for our tasks pinned to it. Kept as a problem
+   another principal's, in use for our tasks pinned to it. Kept as a problem
    of the host's own on each such task (the told mark [Sandbox_problem
    root-reassigned:<root>], B4c-2; shown in [host.sandbox.problems]):
    raised while it lasts, cleared when it ends (the task done, or the root
    back), each said once, across restarts, on the task and to its sponsor
    on the project log. *)
-let say_held t idx =
+let say_root_reassigned t idx =
   let views = Workstreams.views idx in
-  let held =
+  let reassigned =
     List.concat_map
       (fun (root, members) ->
         match Id.Map.find_opt root views with
@@ -578,16 +579,16 @@ let say_held t idx =
     (fun id (v : Task_view.t) acc ->
       if not (Handle.equal v.task.owner t.me) then acc
       else begin
-        let ours = List.filter is_held_key (told_problems v) in
-        let now = match List.assoc_opt id held with Some (root, _) -> [ held_prefix ^ Id.to_string root ] | None -> [] in
+        let ours = List.filter is_reassigned_key (told_problems v) in
+        let now = match List.assoc_opt id reassigned with Some (root, _) -> [ reassigned_prefix ^ Id.to_string root ] | None -> [] in
         if ours <> now then begin
           List.iter
             (fun k ->
               if not (List.mem k ours) then begin
-                let root, owner = List.assoc id held in
+                let root, owner = List.assoc id reassigned in
                 let text =
                   Printf.sprintf
-                    "**Sandbox held:** this task's work is in the sandbox of %s (where it began, before it moved), now %s's task. Its new owner gets no sandbox for it until this task is done and exported."
+                    "**Root reassigned:** this task's work is in the sandbox of %s (where it began, before it moved), now %s's task. Its new owner gets no sandbox for it until this task is done and exported."
                     (Id.to_string root) (Handle.to_string owner)
                 in
                 post t (Entry.Task id) Entry.Note text;
@@ -598,7 +599,7 @@ let say_held t idx =
           List.iter
             (fun k ->
               if not (List.mem k now) then begin
-                let text = Printf.sprintf "**Sandbox no longer held** (`%s`): its root's new owner may have its sandbox." k in
+                let text = Printf.sprintf "**Root reassignment over** (`%s`): its root's new owner may now have its sandbox." k in
                 post t (Entry.Task id) Entry.Note text;
                 post t Entry.Project Entry.Message (Printf.sprintf "%s: %s" (Id.to_string id) text);
                 tell_problem t v false k
@@ -1227,7 +1228,7 @@ let acted actions =
        actions)
 
 (* After the actions: what the pass still says or clears. *)
-let after t idx ~held ~refused ~tasks ~acted records =
+let after t idx ~reassigned ~refused ~tasks ~acted records =
   let views = Workstreams.views idx in
   (match refused with
   | Some why when t.refused = None && not (String.starts_with ~prefix:"control plane" why) ->
@@ -1240,7 +1241,7 @@ let after t idx ~held ~refused ~tasks ~acted records =
         tasks
   | _ -> ());
   (* The sandboxes' problems, on their workstreams' roots, and the host's
-     own ([held], from say_held): the field written once a task. *)
+     own ([reassigned], from say_root_reassigned): the field written once a task. *)
   let recs =
     List.filter_map
       (fun rec_ ->
@@ -1249,7 +1250,7 @@ let after t idx ~held ~refused ~tasks ~acted records =
         | _ -> None)
       records
   in
-  write_problems t views ~recs ~held;
+  write_problems t views ~recs ~reassigned;
   (* host.sandbox is a display field (80f2dfbq, B6; Ilias's 2(a)):
      the reads of it below decide only what it shows (stale states
      cleared, the carrier's set from the record), never an action on a
@@ -1363,8 +1364,8 @@ let pass ?(dry_run = false) t =
       end
       else begin
         List.iter (execute t idx) actions;
-        let held = say_held t idx in
-        after t idx ~held ~refused ~tasks:d.tasks ~acted records;
+        let reassigned = say_root_reassigned t idx in
+        after t idx ~reassigned ~refused ~tasks:d.tasks ~acted records;
         (* Kept volumes, after the plan, on a fresh listing. *)
         collect ~mode:t.collect_mode t idx ~acted
       end

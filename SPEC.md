@@ -2066,8 +2066,10 @@ reconciler does the same when it writes the typed value (`shadow`).
     sandbox's key is its root's, with no principal in it, so the root's
     new owner gets no sandbox for it while a task of the former owner's is
     pinned there and not done and exported. Both sides say it once,
-    naming who: the new owner's host on the root ("held by <owner>'s task
-    <id>, worked there before it moved"); the former owner's on its task
+    naming who: the new owner's host on the root ("Sandbox in use: … by
+    <owner>'s task <id>, worked there before it moved"); the former
+    owner's on its task ("Root reassigned", and "Root reassignment over"
+    when it ends; kx0m7ttm's S3: "held" names a held start only)
     and to its sponsor on the project log, as a problem of its own
     (the told mark `sandbox_problem:root-reassigned:<root>`, shown in
     `host.sandbox.problems`), said when it
