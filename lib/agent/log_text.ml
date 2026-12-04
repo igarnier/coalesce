@@ -31,6 +31,25 @@ let add b s ~stop =
   in
   go 0
 
+(* [s] up to [stop] as it is, the offset reached: [stop], unless a
+   character there would cross it (then left out whole). *)
+let cut s ~stop =
+  let rec go i =
+    if i >= stop then i
+    else
+      let d = String.get_utf_8_uchar s i in
+      let n = if Uchar.utf_decode_is_valid d then Uchar.utf_decode_length d else 1 in
+      if i + n > stop then i else go (i + n)
+  in
+  go 0
+
+let bounded ?(max = 200) s =
+  let n = String.length s in
+  if n <= max then s
+  else
+    let reached = cut s ~stop:max in
+    String.sub s 0 reached ^ Printf.sprintf "... (%d bytes)" n
+
 let escape s =
   let b = Buffer.create (String.length s) in
   ignore (add b s ~stop:(String.length s));

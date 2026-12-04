@@ -367,9 +367,9 @@ let dispatch t ~sw (j : json) =
               match (member "result" j, member "error" j) with
               | _, Some e ->
                   let code = Agent (match member "code" e with Some (`Int c) -> c | _ -> 0) in
-                  (* The agent's text, bounded and escaped where it enters
-                     (a837m2e8). *)
-                  Eio.Promise.resolve r (Error (Rpc_error { code; message = Log_text.shown ~max:1000 (str (member "message" e)) }))
+                  (* The agent's text, bounded where it enters (a837m2e8):
+                     escaped at the sink, or where the board shows it. *)
+                  Eio.Promise.resolve r (Error (Rpc_error { code; message = Log_text.bounded ~max:1000 (str (member "message" e)) }))
               | Some res, None -> Eio.Promise.resolve r (Ok res)
               | None, None -> Eio.Promise.resolve r (Ok `Null)))
       | _ -> t.log ("unexpected message from the agent: " ^ Log_text.shown (line ()))

@@ -428,9 +428,10 @@ let error_of status text =
     | Ok (`Assoc l) -> ( match List.assoc_opt "error" l with Some (`String s) -> s | _ -> text)
     | _ -> text
   in
-  (* The control plane's own text, bounded and escaped where it enters
-     (a837m2e8): every log line and note that carries it. *)
-  Printf.sprintf "control plane: %d %s" status (Log_text.shown ~max:1000 m)
+  (* The control plane's own text, bounded where it enters (a837m2e8): a
+     note that carries it keeps its lines, escaped where it is shown; a
+     log line, at its sink. *)
+  Printf.sprintf "control plane: %d %s" status (Log_text.bounded ~max:1000 m)
 
 let enc = Uri.pct_encode ~component:`Authority
 

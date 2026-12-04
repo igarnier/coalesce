@@ -4922,6 +4922,8 @@ let test_log_text () =
   Alcotest.(check bool) "  so the literal and the escaped read the same" true (L.escape "\\x1b" = L.escape "\027");
   Alcotest.(check string) "bounded, the cut between characters" "\xc3\xa9... (4 bytes)" (L.shown ~max:3 "\xc3\xa9\xc3\xa9");
   Alcotest.(check string) "within: whole" "abc" (L.shown ~max:3 "abc");
+  Alcotest.(check string) "bounded, not escaped" "a\nb\xc3\xa9... (7 bytes)" (L.bounded ~max:5 "a\nb\xc3\xa9\xc3\xa9");
+  Alcotest.(check string) "  the cut between characters" "a\nb... (6 bytes)" (L.bounded ~max:4 "a\nb\xc3\xa9x");
   (* The sink: one line on stderr, the prefix as it is, the rest escaped
      and bounded at sink_max. *)
   let captured f =
@@ -4949,6 +4951,39 @@ let test_log_text () =
   let lines = ref [] in
   Coalesce_agent.Host.agent_lines (fun l -> lines := l :: !lines) "working\ncoalesce agent host: lease lost";
   Alcotest.(check (list string)) "the agent's lines, each its own" [ "agent: working"; "agent: coalesce agent host: lease lost" ] (List.rev !lines)
+
+(* Bound at the source, escape at the sink (coalesce-e8 on 3f189b3): a
+   500 whose body holds git's lines keeps them in the answer's message, the
+   board's to escape where it is shown; the same text logged through the
+   sink is one escaped line; and it is bounded where it enters. *)
+let test_error_bound_not_escaped () =
+  Eio.Switch.run @@ fun sw ->
+  let env = env () in
+  let tmp = Filename.temp_dir "coalesce-err" "" in
+  let serve body =
+    let socket = Eio.Net.listen ~sw ~backlog:8 ~reuse_addr:true (Eio.Stdenv.net env) (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+    let callback _ _ _ = `Response (Cohttp_eio.Server.respond_string ~status:`Internal_server_error ~body ()) in
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+        Cohttp_eio.Server.run socket (Cohttp_eio.Server.make_response_action ~callback ()) ~on_error:(fun _ -> ()));
+    CP.control ~sw ~net:(Eio.Stdenv.net env) ~base:(Printf.sprintf "http://127.0.0.1:%d/" port) ~token:"t" ()
+  in
+  let export control = CP.export control ~fs:(Eio.Stdenv.fs env) "sb" ~ref_:"coalesce/aaaa0001" (Filename.concat tmp "b") in
+  let git = "fatal: Unable to create '/workspace/.git/index.lock': File exists.\n\tAnother git process seems to be running" in
+  (match export (serve (Yojson.Safe.to_string (`Assoc [ ("error", `String git) ]))) with
+  | Error (CP.Export_answer.Git_failed m) ->
+      Alcotest.(check bool) "the message keeps git's lines" true (contains m "File exists.\n\tAnother git");
+      Alcotest.(check bool) "  not escaped" false (contains m "\\x0a");
+      let line = Coalesce_agent.Log_text.shown ~max:Coalesce_agent.Log_text.sink_max m in
+      Alcotest.(check bool) "logged through the sink: one escaped line" true
+        ((not (String.contains line '\n')) && contains line "File exists.\\x0a\\x09Another git")
+  | Error a -> Alcotest.failf "not git failing: %s" (CP.Export_answer.describe a)
+  | Ok () -> Alcotest.fail "accepted");
+  match export (serve (Yojson.Safe.to_string (`Assoc [ ("error", `String (String.make 5000 'x')) ]))) with
+  | Error (CP.Export_answer.Git_failed m) ->
+      Alcotest.(check bool) "bounded where it enters" true (String.length m < 1100 && contains m "(5000 bytes)")
+  | Error a -> Alcotest.failf "not git failing: %s" (CP.Export_answer.describe a)
+  | Ok () -> Alcotest.fail "accepted"
 
 (* The export's answers, parsed once (6v1cmcg2): each one abscind
    documents gives its case; any other, [Unknown]. *)
@@ -11377,6 +11412,7 @@ let () =
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
           Alcotest.test_case "the export's answers, parsed once (6v1cmcg2)" `Quick test_export_answers;
           Alcotest.test_case "a peer's text in a log line (a837m2e8)" `Quick test_log_text;
+          Alcotest.test_case "bound at the source, escape at the sink" `Quick test_error_bound_not_escaped;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
           Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch; Alcotest.test_case "the follower's outcomes as told marks (B4b)" `Quick test_follow_marks; Alcotest.test_case "the follower at an agent's write limit" `Quick test_follow_limited;

@@ -14,8 +14,23 @@
     escaped ESC read the same. No control byte gets through either way;
     a reader who must tell them apart reads the source. *)
 
+(** The rule (coalesce-e8 on 3f189b3): **bound at the source, escape at the
+    sink.** A peer's text is {!bounded} where it enters, a value that may
+    reach the board as well as the log (a control plane's error body, an
+    agent's error message): the board escapes it where it is shown
+    ([Shown.for_people], [Shown.framed]), a person reading a note keeps its
+    lines. The log escapes every line at its {!sink}. A site that only logs
+    may use {!shown}, its text logged at once: escaping twice is harmless,
+    {!escape} being idempotent on its own output (an escaped text holds no
+    character it escapes, and a backslash is kept). *)
+
 (** Every character above escaped, no bound. *)
 val escape : string -> string
+
+(** Bounded only, not escaped: at most [max] bytes (default 200), cut
+    between characters, then ["... (N bytes)"]. For a peer's text that
+    may reach the board. *)
+val bounded : ?max:int -> string -> string
 
 (** {!escape}d and bounded: at most [max] bytes of the text (default 200),
     cut between characters, then ["... (N bytes)"] with its length. *)
