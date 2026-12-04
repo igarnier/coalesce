@@ -27,6 +27,12 @@ module Task_branch = struct
   type t = string
 
   let of_task id = "coalesce/" ^ Coalesce_core.Id.to_string id
+
+  let task b =
+    match String.split_on_char '/' b with
+    | [ "coalesce"; id ] -> (
+        match Coalesce_core.Id.of_string id with Ok id when of_task id = b -> Some id | _ -> None)
+    | _ -> None
 end
 
 (* The operations the host calls hold [lock]; what they call inside
@@ -331,6 +337,46 @@ let restore_pending t (ref_ : Task_branch.t) ~was ~head =
   match was with
   | Some prev -> ignore (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; prev; head ])
   | None -> ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending_ref ref_; head ])
+
+(* The pending refs, each with its task and head: one listing. A ref whose
+   name is not a task's branch is left out (and so left alone). *)
+let pending_refs t =
+  locked t @@ fun () ->
+  let prefix = "refs/coalesce-pending/" in
+  let* out = git t [ "for-each-ref"; "--format=%(refname) %(objectname)"; "--end-of-options"; prefix ] in
+  Ok
+    (List.filter_map
+       (fun line ->
+         match String.split_on_char ' ' (String.trim line) with
+         | [ r; h ] when String.starts_with ~prefix r && commit_name h ->
+             Option.map (fun id -> (id, h)) (Task_branch.task (String.sub r (String.length prefix) (String.length r - String.length prefix)))
+         | _ -> None)
+       (String.split_on_char '\n' out))
+
+(* Whether [head] is in another ref of the mirror: the task's branch (as
+   fetched from the forge) or the base. [merge-base --is-ancestor]: exit 0
+   contained, exit 1 not; a branch the mirror lacks is not containing.
+   Any other failure decides nothing: [Error]. *)
+let pending_contained t id ~head =
+  locked t @@ fun () ->
+  let in_ref r =
+    match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; r ^ "^{commit}" ] with
+    | Error e when ended e = Exited 1 -> Ok false
+    | Error e -> Error e
+    | Ok _ -> (
+        match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; head; r ] with
+        | Ok _ -> Ok true
+        | Error e when ended e = Exited 1 -> Ok false
+        | Error e -> Error e)
+  in
+  let* in_branch = in_ref ("refs/heads/" ^ (Task_branch.of_task id :> string)) in
+  if in_branch then Ok true else in_ref ("refs/heads/" ^ t.branch)
+
+(* Its pending ref deleted, only if still at [head] (git's
+   compare-and-swap): one rewritten since it was read is kept. *)
+let drop_pending t id ~head =
+  locked t @@ fun () ->
+  Result.map ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending_ref (Task_branch.of_task id); head ])
 
 (* The forge's refusal of [ref_], from git push --porcelain's status
    lines (kept in the error by [process_runner]): a line "!", tab, the

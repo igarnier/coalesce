@@ -7589,6 +7589,136 @@ let test_exporter_typed () =
   Alcotest.(check bool) "  with no export" false (List.mem g !decided);
   Alcotest.(check (list string)) "no refused edge" [] (List.filter (fun l -> contains l "FINDING") !logged)
 
+(* xg1zbkm4: the mirror's pending refs swept. Deleted only when the head
+   is in another ref of the mirror (the task's branch, the base) or the
+   task is cancelled or gone; kept when it may be the last copy of a live
+   task's commits, whoever owns it and whatever its work says
+   (coalesce-e8 on f5545b9b), and when our own push waits on it. *)
+let test_sweep_pending () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module E = Coalesce_agent.Exporter in
+  let module Code = Coalesce_agent.Code in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd =
+    let ic = Unix.open_process_in cmd in
+    let l = try String.trim (input_line ic) with End_of_file -> "" in
+    ignore (Unix.close_process_in ic);
+    l
+  in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun _fake control ->
+  let env = env () in
+  let git = Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  let mirror = Filename.concat tmp "mirror.git" in
+  let code = match Code.mirror ~git ~dir:mirror ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.failf "mirror: %s" e in
+  let logged = ref [] in
+  let views () = List.fold_left (fun m (v : V1.Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty (ok (C.tasks bob_c "demo" C.no_filter)) in
+  let ws : Coalesce_agent.Workstream.t =
+    {
+      client = bob_c;
+      poster = C.As_host.of_client bob_c;
+      project = "demo";
+      me = bob;
+      forge = None;
+      code = (fun () -> Some code);
+      views;
+      feedback = (fun _ _ -> ());
+      log = (fun l -> logged := l :: !logged);
+    }
+  in
+  let ex =
+    E.create ws ~server:"http://coalesce.test" ~control
+      ~fs:(Eio.Stdenv.fs env :> Eio.Fs.dir_ty Eio.Path.t)
+      ~clock:(Eio.Stdenv.clock env :> float Eio.Time.clock_ty Eio.Resource.t)
+      ~sandboxes:(CP.of_task control ~server:(ok (C.server_id bob_c)) ~project:"demo" ~me:bob)
+  in
+  (* A commit of its own over main, only in the mirror's pending ref
+     [name] (or the task's): the last copy of that work. *)
+  let n = ref 0 in
+  let unique ?(name = "") id =
+    incr n;
+    sh (Printf.sprintf "git -C %s checkout -q -B w%d main && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m u%d" (q work) !n (q work) !n);
+    let head = out (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
+    let r = if name = "" then "refs/coalesce-pending/coalesce/" ^ Id.to_string id else name in
+    sh (Printf.sprintf "git -C %s push -q %s +HEAD:%s" (q work) (q mirror) r);
+    head
+  in
+  let kept_at id = out (Printf.sprintf "git -C %s rev-parse -q --verify refs/coalesce-pending/coalesce/%s" (q mirror) (Id.to_string id)) in
+  let said id why = List.exists (fun l -> contains l (Id.to_string id ^ ": its pending ref at ") && contains l ("dropped: " ^ why)) !logged in
+  let done_ ?owner title =
+    let t = create admin title ~owner:(Option.value owner ~default:bob) in
+    if owner = None then (
+      ignore (ok (C.claim bob_c "demo" t ~steal:false));
+      ignore (ok (C.complete bob_c "demo" t ~force:false ())));
+    t
+  in
+  (* Another's now (reassigned, its work reset to Unknown), unique: kept. *)
+  let other = done_ ~owner:ilias "another's" in
+  let h_other = unique other in
+  (* Ours, done, its work no longer waiting (given up, lifted: Unknown),
+     unique: kept. *)
+  let given = done_ "given up" in
+  let h_given = unique given in
+  (* Ours, done, waiting there: W-1's, kept. *)
+  let waiting = done_ "waiting" in
+  let h_waiting = unique waiting in
+  ignore
+    (ok
+       (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" waiting
+          [ Set_work { expected = Unknown; next = Waiting { head = Result.get_ok (Hosted.head_of_string h_waiting); round = None; since = Timestamp.of_string_exn "2026-12-01T00:00:00Z" } } ]));
+  (* Cancelled, unique: deleted. *)
+  let cancelled = create admin "cancelled" ~owner:bob in
+  let h_cancelled = unique cancelled in
+  ignore (ok (C.cancel admin "demo" cancelled ~reason:"no longer"));
+  (* Done, its head pushed (the forge's branch contains it, its record
+     lost): deleted. *)
+  let pushed = done_ "pushed" in
+  let h_pushed = unique pushed in
+  sh (Printf.sprintf "git -C %s push -q %s %s:refs/heads/coalesce/%s" (q work) (q origin) h_pushed (Id.to_string pushed));
+  (* Contained in the base: deleted. *)
+  let based = done_ "in the base" in
+  let h_based = unique based in
+  sh (Printf.sprintf "git -C %s push -q %s %s:refs/heads/main" (q work) (q origin) h_based);
+  (match Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
+  (* A task the server does not know: gone, deleted. *)
+  let gone = Id.of_string_exn "zzzz9999" in
+  let h_gone = unique gone in
+  (* A ref that names no task: left alone. *)
+  let _ = unique ~name:"refs/coalesce-pending/other/x" gone in
+  E.sweep_pending ex;
+  Alcotest.(check string) "another's, unique: kept" h_other (kept_at other);
+  Alcotest.(check string) "not waiting, unique: kept" h_given (kept_at given);
+  Alcotest.(check string) "waiting, ours: kept" h_waiting (kept_at waiting);
+  Alcotest.(check string) "cancelled: deleted" "" (kept_at cancelled);
+  Alcotest.(check string) "its head in the task's branch: deleted" "" (kept_at pushed);
+  Alcotest.(check string) "its head in the base: deleted" "" (kept_at based);
+  Alcotest.(check string) "a task gone: deleted" "" (kept_at gone);
+  Alcotest.(check bool) "a ref of no task: kept" true (out (Printf.sprintf "git -C %s rev-parse -q --verify refs/coalesce-pending/other/x" (q mirror)) <> "");
+  Alcotest.(check bool) "said: cancelled" true (said cancelled "its task is cancelled");
+  Alcotest.(check bool) "said: in the task's branch" true (said pushed "its head is in another ref");
+  Alcotest.(check bool) "said: in the base" true (said based "its head is in another ref");
+  Alcotest.(check bool) "said: gone" true (said gone "its task is gone");
+  Alcotest.(check bool) "nothing said of the kept" false (List.exists (fun id -> List.exists (fun l -> contains l (Id.to_string id ^ ": its pending ref")) !logged) [ other; given; waiting ]);
+  ignore h_cancelled;
+  ignore h_gone;
+  (* The waiting push goes on: W-1 still pushes it. *)
+  (match Code.push code ~ref_:(Code.Task_branch.of_task waiting) ~head:h_waiting with
+  | Ok (sha, _) -> Alcotest.(check string) "still pushed" h_waiting sha
+  | Error _ -> Alcotest.fail "the waiting push no longer pushes");
+  (* Deleted only if still at the head listed: one rewritten since is kept. *)
+  let h2 = unique given in
+  Alcotest.(check bool) "a rewritten ref: not dropped" true (Result.is_error (Code.drop_pending code given ~head:h_given));
+  Alcotest.(check string) "a rewritten ref: kept" h2 (kept_at given);
+  (* Not contained, on a head over main with no branch of the task. *)
+  Alcotest.(check (result bool string)) "contained: not, no branch" (Ok false) (Code.pending_contained code given ~head:h2);
+  Alcotest.(check (option string)) "Task_branch.task: a task's" (Some (Id.to_string given))
+    (Option.map Id.to_string (Code.Task_branch.task (Code.Task_branch.of_task given)))
+
 (* B2b-1's fence (80f2dfbq; coalesce-e8 on cd446e07): an export the typed
    comparison decided, at head h and the root mark's turn n, pushes h, or
    abscind's commitDirty commit on h (made on the sandbox's branch:
@@ -11433,6 +11563,7 @@ let () =
           Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark;
           Alcotest.test_case "the shadow: the export outcomes, typed" `Quick test_exporter_typed;
           Alcotest.test_case "an export decided: the fence, an outage (B2b-1)" `Quick test_export_fence;
+          Alcotest.test_case "the mirror's pending refs swept (xg1zbkm4)" `Quick test_sweep_pending;
           Alcotest.test_case "the task rows acted on (B2b-2a)" `Quick test_task_rows;
           Alcotest.test_case "the forge read only where a rule reads it (B2b-2c)" `Quick test_fetch_gating;
           Alcotest.test_case "lost work through the host: recorded, said, no remake (B2c)" `Quick test_host_lost_loop;

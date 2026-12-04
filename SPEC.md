@@ -2644,7 +2644,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     stall, a fetch from the bundle, the mirror's own git): the typed work
     waits once the mirror keeps the work (under
     `refs/coalesce-pending/coalesce/<task>`, which the mirror's pruning
-    fetch leaves alone), since when it first waited; before it (the
+    fetch leaves alone; deleted only when its push lands or is refused,
+    its head is in another ref of the mirror (the task's branch, the
+    base), or its task is cancelled or gone, by the host's sweep once a
+    follow period: never while it may be the last copy of a live task's
+    commits, whoever owns the task, xg1zbkm4), since when it first waited; before it (the
     mirror's own failure), the host keeps since when in memory, and says
     it once a run past the notice's delay (80f2dfbq B6a: the field
     `host.export_pending`, read for no decision since B2b-2a, no longer

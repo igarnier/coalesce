@@ -731,6 +731,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?legacy_state_file ?(profile_inte
           let rec loop () =
             Eio.Time.sleep clock sb.follow;
             (try follow_reviews () with Eio.Io _ as e -> log ("reviews: " ^ Printexc.to_string e));
+            (* The mirror's pending refs no waiting push needs (xg1zbkm4). *)
+            (try Exporter.sweep_pending exporter with Eio.Io _ as e -> log ("pending refs: " ^ Printexc.to_string e));
             (* Feedback waiting for its session: its agent asked for, so
                that the attach (once its sandbox runs) wakes the resume. *)
             List.iter (fun id -> ignore ((agents t).link_for id)) (Waiting.waiting t.waiting);

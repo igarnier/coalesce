@@ -53,6 +53,17 @@ val submitted : Task_view.t -> bool
     actually pushed ([h], or the export's commit on it). *)
 val export_tasks : t -> root:Id.t -> (Task_view.t * Hosted.head * int) list -> unit
 
+(** The mirror's pending refs swept (xg1zbkm4). The invariant: **a
+    pending ref is deleted only when its push lands or is refused, its
+    head is in another ref of the mirror (the task's branch as fetched
+    from the forge, or the base), or its task is cancelled or gone.** So a
+    ref that may be the last copy of a live task's commits is kept, even
+    when the task is another's now or its work is no longer waiting: a
+    bounded leak, freed once the task is cancelled or its work lands.
+    Each candidate is read fresh under its root's lock (no export of it
+    meanwhile), and deleted only if still at the head listed. *)
+val sweep_pending : t -> unit
+
 (** W-1 (80f2dfbq, B2b-2a; the task rows decide it): a task waiting at
     [head] in the mirror, its pending ref pushed if the mirror still keeps
     it at that head, when the repository's backoff allows, under its root's

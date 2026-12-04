@@ -807,6 +807,52 @@ let forge t = if due t.ctx then `Answering else `Waited_for
 (* W-2's delay, as configured (push_retry's third: 20 minutes). *)
 let notice_after t = let _, _, n = t.ctx.retry in n
 
+(* xg1zbkm4: the mirror's pending refs no waiting push needs, deleted,
+   by the invariant in exporter.mli: only once its head is in another ref
+   of the mirror, or its task is cancelled or gone (a push that lands or is
+   refused deletes its own, Code.push). Never a ref that may be the last
+   copy of a live task's commits, whoever owns it now and whatever its
+   work says (coalesce-e8 on f5545b9b; S1's rule). *)
+let sweep_pending t =
+  let ctx = t.ctx in
+  match ctx.ws.code () with
+  | None -> ()
+  | Some c -> (
+      match Code.pending_refs c with
+      | Error e -> ctx.ws.log ("pending refs not listed: " ^ e)
+      | Ok refs ->
+          let views = ctx.ws.views () in
+          let idx = Workstreams.index ~me:ctx.ws.me views in
+          List.iter
+            (fun (id, head) ->
+              (* A shortcut only, from the views: our own task waiting
+                 there, which W-1 pushes. The fresh read under the root's
+                 lock decides the rest. *)
+              let waiting_ours =
+                match Id.Map.find_opt id views with
+                | Some v -> Handle.equal v.task.owner ctx.ws.me && Task.status v.task <> Task.Cancelled && (match v.task.hosted.work with Waiting _ -> true | _ -> false)
+                | None -> false
+              in
+              if not waiting_ours then
+                Eio.Mutex.use_ro (lock t (Sandbox_rules.root_of idx id)) @@ fun () ->
+                let why =
+                  match Code.pending_contained c id ~head with
+                  | Ok true -> Some "its head is in another ref of the mirror"
+                  | Ok false | Error _ -> (
+                      match C.task ctx.ws.client ctx.ws.project id with
+                      | Ok v when Task.status v.task = Task.Cancelled -> Some "its task is cancelled"
+                      | Ok _ -> None
+                      | Error (C.Api { status = 404; _ }) -> Some "its task is gone"
+                      | Error _ -> None)
+                in
+                match why with
+                | None -> ()
+                | Some why -> (
+                    match Code.drop_pending c id ~head with
+                    | Ok () -> ctx.ws.log (Printf.sprintf "%s: its pending ref at %s dropped: %s" (Id.to_string id) head why)
+                    | Error e -> ctx.ws.log (Printf.sprintf "%s: its pending ref at %s not dropped: %s" (Id.to_string id) head e)))
+            refs)
+
 (* The export's own sayings (80f2dfbq, B2b-2a; cd446e07 §4), posted by the
    task rows before their told mark: [true] once posted.
    - W-2, a push waiting past the notice's delay: today's note, and once

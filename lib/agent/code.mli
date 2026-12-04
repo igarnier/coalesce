@@ -17,6 +17,9 @@ module Task_branch : sig
   type t = private string
 
   val of_task : Coalesce_core.Id.t -> t
+
+  (** The task a branch is of, if it is a task's branch. *)
+  val task : t -> Coalesce_core.Id.t option
 end
 
 (** The mirror in [dir], created if needed, its remote set to [url];
@@ -73,6 +76,21 @@ val has_branch : t -> Task_branch.t -> (bool, string) result
     pending ref): [Ok None] only when the refs are listed and that one is
     not among them; [Error] when git cannot tell. *)
 val pending_head : t -> Task_branch.t -> (string option, string) result
+
+(** The mirror's pending refs (xg1zbkm4), each as its task and head; a
+    ref under [refs/coalesce-pending/] that names no task's branch is not
+    listed. *)
+val pending_refs : t -> ((Coalesce_core.Id.t * string) list, string) result
+
+(** Whether [head] is contained in another ref of the mirror: the task's
+    branch as fetched from the forge, or the base branch. A branch the
+    mirror lacks contains nothing; [Error] when git decides nothing (any
+    failure but [merge-base --is-ancestor]'s "no"). *)
+val pending_contained : t -> Coalesce_core.Id.t -> head:string -> (bool, string) result
+
+(** The task's pending ref deleted, only if it is still at [head]: one
+    rewritten since it was read is kept ([Error]). *)
+val drop_pending : t -> Coalesce_core.Id.t -> head:string -> (unit, string) result
 
 (** Whether [s] is a commit's hex name: lowercase hex, 7 to 64
     characters (what the export writes in a task's link). *)
