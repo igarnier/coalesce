@@ -11325,7 +11325,29 @@ let test_code_seed_since () =
   let first = String.trim (out (Printf.sprintf "git -C %s rev-parse main~1" (q work))) in
   let heads, said = sent [ ("main", first) ] in
   Alcotest.(check bool) "a tip: since it" true (contains heads "requires this ref" || contains heads "requires these");
-  Alcotest.(check (list string)) "a tip: nothing said" [] said
+  Alcotest.(check (list string)) "a tip: nothing said" [] said;
+  (* A review's or an answer's sandbox, its base there (ckp0nwm0): the base
+     followed, since its tip; the branch it checked out left alone. *)
+  let branch = Code.Task_branch.of_task (Coalesce_core.Id.of_string_exn "secret00") in
+  let sent_branch upstream =
+    let calls = ref [] in
+    let import ~branch ?start:_ file =
+      calls := (branch, out (Printf.sprintf "git bundle list-heads %s" (q file)) ^ out (Printf.sprintf "git -C %s bundle verify %s 2>&1" (q (Filename.concat tmp "mirror.git")) (q file))) :: !calls;
+      Ok ()
+    in
+    match Code.seed_branch c ~import ~upstream:(Some upstream) ~branch ~start:"review/secret00" with
+    | Ok r -> (r, List.rev !calls)
+    | Error e -> Alcotest.failf "seed_branch: %s" e
+  in
+  (match sent_branch [ ("main", first); ((branch :> string), first) ] with
+  | `Updated, [ ("main", heads) ] ->
+      Alcotest.(check bool) "the base followed, since its tip" true (contains heads "refs/heads/main" && (contains heads "requires this ref" || contains heads "requires these"));
+      Alcotest.(check bool) "only the base" false (contains heads "secret")
+  | _, calls -> Alcotest.failf "the base followed: %d imports, not one of main" (List.length calls));
+  let tip = String.trim (out (Printf.sprintf "git -C %s rev-parse main" (q work))) in
+  match sent_branch [ ("main", tip) ] with
+  | `Up_to_date, [] -> ()
+  | _, calls -> Alcotest.failf "the base at the tip: %d imports, none expected" (List.length calls)
 
 (* The mirror's refs (dysr9des, step 3): the base branch qualified, so that
    a tag of its name (which git prefers in a bare name) is not taken for

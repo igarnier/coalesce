@@ -234,12 +234,15 @@ let seed ?(log = ignore) t ~(import : branch:string -> ?start:string -> string -
 
 (** A review sandbox's code (SPEC §10.4, Reviews): the reviewed branch
     (e.g. coalesce/<task>), checked out as [start], and the base branch
-    beside it, to compare. Once, when the sandbox is new ([upstream] is
-    [None]); then nothing. *)
+    beside it, to compare. The branch once, when the sandbox is new
+    ([upstream] is [None]); then the base only, followed as {!seed} does
+    (ckp0nwm0). *)
 let seed_branch t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~(branch : Task_branch.t) ~start =
   let branch = (branch :> string) in
   match upstream with
-  | Some u when List.mem_assoc t.branch u -> Ok `Up_to_date
+  (* The base there: brought up to date (an incremental bundle since it),
+     the branch left as it is (ckp0nwm0). *)
+  | Some u when List.mem_assoc t.branch u -> seed t ~import ~upstream ~start
   (* The branch went in, the base did not (an import that failed after the
      first, 1zqf8d7w): the base now, beside it. *)
   | Some _ -> (

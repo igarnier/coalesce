@@ -125,10 +125,11 @@ val seed :
 (** A sandbox's code from a branch already pushed (e.g. coalesce/<task>),
     checked out as [start], and the base branch beside it: for a review
     (SPEC §10.4, Reviews; [start] review/<task>), an answer, or work taken
-    over (d9v64j5b; [start] the branch itself). Once, when the sandbox is
-    new ([upstream] is [None]); then only the base branch, if it is not
-    there yet (its import failed after the branch's, 1zqf8d7w); then
-    nothing. *)
+    over (d9v64j5b; [start] the branch itself). The branch once, when the
+    sandbox is new ([upstream] is [None]); then only the base branch: put
+    there if it is not yet (its import failed after the branch's,
+    1zqf8d7w), else brought up to date as {!seed} does (ckp0nwm0: a
+    review's or an answer's sandbox follows the base too). *)
 val seed_branch :
   t ->
   import:(branch:string -> ?start:string -> string -> (unit, string) result) ->

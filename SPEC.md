@@ -2632,7 +2632,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     mirror does not have that commit.
   - **Following:** every 120 seconds each live sandbox is seeded again:
     the mirror fetched for it, its `upstream/<base>` and the branches owed
-    to it brought to the mirror's heads. An import only changes
+    to it brought to the mirror's heads. A review's or an answer's sandbox
+    follows its `upstream/<base>` too, its checked-out branch left as it
+    is (ckp0nwm0). An import only changes
     upstream refs, never the agent's branches or working tree.
 - **Code out:** each task's work goes on its own branch,
   `coalesce/<task>`. The agent instructions' sandbox variant says so:

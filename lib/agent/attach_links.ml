@@ -193,11 +193,14 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
               checked_out := Code.branch c;
               Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import)
         (* An answer on someone's task: its pushed branch if it has one,
-           else the base branch, checked out to read. *)
-        | Answer, _ -> (
-            match Code.seed_branch c ~upstream ~import ~branch ~start:("answer/" ^ id) with
-            | Ok _ as r -> r
-            | Error _ -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:("answer/" ^ id) ~import)
+           else the base branch, checked out to read. Only the branch's
+           absence from the (just fetched) mirror falls back: another
+           error (an import refused) leaves it to the next seed, not
+           tried twice in one. *)
+        | Answer, _ ->
+            let* pushed = Code.has_branch c branch in
+            if pushed then Code.seed_branch c ~upstream ~import ~branch ~start:("answer/" ^ id)
+            else Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:("answer/" ^ id) ~import
         (* Its own work. A new sandbox starts on the task's branch as
            pushed, if it was (d9v64j5b: work taken over from a previous
            owner, a task reopened, a sandbox made again): from the base
