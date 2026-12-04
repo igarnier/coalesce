@@ -626,7 +626,6 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `mentioned` | `@handle` appears in a message | The mentioned principal |
 | `replied` | A reply to the task's open question passes the turn back to its asker; the question is still open and nothing is decided (§5.1) | The asker. Field `author`: who replied |
 | `closed` | Someone other than its asker closes the task's open question (§5.1) | The asker. Fields `author`: who closed it; `choice`: the choice picked, when the closing reply was one (otherwise the closing entry, by `author`, says what was decided) |
-| `store_invalid` | Invariants were found broken (§8.4) | Project admins |
 
 The principal who caused an event doesn't receive it, except for `task_ready`.
 
@@ -751,9 +750,14 @@ on the store branch:
 - The server's own writes move the branch with `git update-ref` (§8.2), which runs no hook. They are validated before the commit is made.
 - Once a push is accepted, the server notices the new head, updates its index incrementally from the tree diff, and emits events (§6).
 - If an invalid head is observed anyway, for example because the hook was bypassed:
-  - the project becomes read-only;
-  - `store_invalid` is emitted;
+  - the project becomes read-only: every write is refused with `423`
+    (`read_only`), the problems listed, and the project's representation
+    lists them (`problems`);
   - the project stays read-only until a valid head is pushed.
+
+  No event is sent (736js4aq): a broken head can only come from someone
+  with access to the store's files, and the refusal answers the next
+  write, whoever makes it.
 
 ### 8.5 Undo
 *Not implemented yet (bfetkra8).* `revert <revision>` (admin only) creates
