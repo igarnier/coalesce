@@ -2603,6 +2603,18 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      the one already open.
 
   Other outcomes:
+  - the control plane's answer to the export, parsed once into a closed
+    type (`Control_plane.Export_answer`, every answer abscind documents
+    and `Unknown` for any other; 6v1cmcg2), so that no answer gives work
+    up by a default:
+    | Answer | What the host does |
+    |---|---|
+    | 409 `turn_in_progress` | nothing now: after the turn |
+    | 409 `not_on_ref` | exported again without committing what is not |
+    | 409 `nothing_to_export` | nothing to push, said (below) |
+    | 409 `not_running` or `transfer_in_progress`; 504 (`sandbox_timeout` or a gateway's); 502; 404; no answer | tried again at the next turn's end or pass, never refused |
+    | 413 (or the bundle past the host's bound); 400 | refused, said: the same sandbox answers it again |
+    | 500 (git failing in the sandbox: an `index.lock` left, a disk full) or any other answer | tried again, counted per task in a row; at the third in one run, refused and said, naming the answer. A host restarted in between tries afresh (the count is in memory): nothing is lost while it retries |
   - *nothing to export*: `export = none`, and a note;
   - a refusal: `export = failed`, and a note with the error (**Push
     failed**). A refusal is a decision, ours (the bundle does not

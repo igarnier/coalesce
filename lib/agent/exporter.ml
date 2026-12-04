@@ -37,6 +37,10 @@ type ctx = {
       (** F-2's opens asked for in this run, by (task, head): once each (a
           failure then costs one call a run, not one a pass) *)
   on_outcome : unit -> unit;  (** after the typed write: the shadow asked for a pass (7a) *)
+  counted : (Id.t, int) Hashtbl.t;
+      (** a task's consecutive export answers of the counted kinds (git
+          failing, an answer not known: 6v1cmcg2), reset by any other; in
+          memory: a host restarted in between tries afresh *)
 }
 
 (* A push not done yet (t56b6ag3), in memory since 80f2dfbq's B6a (the
@@ -173,6 +177,10 @@ let indented e = String.concat "\n" (List.map (fun l -> "    " ^ l) (String.spli
 
 (* What a note quotes of git's error: bounded. *)
 let bounded e = if String.length e <= 2000 then e else String.sub e 0 2000 ^ "\n…"
+
+(* The counted export answers (git failing, an answer not known) refused
+   at this many in a row in one run (6v1cmcg2). *)
+let counted_bound = 3
 
 let errors ctx what r = Workstream.errors ctx.ws what r
 
@@ -537,7 +545,7 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
   let on_ref = ref true in
   let exported =
     match export `Tracked with
-    | Error ("not_on_ref", _) ->
+    | Error Control_plane.Export_answer.Not_on_ref ->
         on_ref := false;
         export `No
     | r -> r
@@ -553,24 +561,53 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
           (if more > 0 || g.untracked_truncated then "\n- and more" else "")
     | _ -> ""
   in
+  (* The control plane's answer, closed (6v1cmcg2): no wildcard, so that
+     no answer is given up by a default. Three kinds: passing (tried again
+     at the next turn's end or pass, never failed, which only a person
+     undoes), final (said, the work refused), and counted (git failing,
+     an answer not known: tried again, and refused and said at the third
+     in a row in this run, so that a lasting one is said once instead of
+     retried for ever unseen; a restart tries afresh, nothing being lost
+     meanwhile). A stale index.lock is a counted one: git never removes
+     it, so retrying cannot clear it, and its refusal names it. *)
+  let module A = Control_plane.Export_answer in
+  let final e =
+    Hashtbl.remove ctx.counted v.task.id;
+    mark (Failed (Export_failed { error = e; tip = sandbox_tip }));
+    set_review ctx v `Failed;
+    note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ (bounded e))
+  in
+  let passing a =
+    Hashtbl.remove ctx.counted v.task.id;
+    ctx.ws.log (Printf.sprintf "%s: export: %s (tried again later)" id (A.describe a))
+  in
+  let counted a =
+    let n = 1 + Option.value (Hashtbl.find_opt ctx.counted v.task.id) ~default:0 in
+    if n >= counted_bound then final (Printf.sprintf "%s (%d times in a row)" (A.describe a) n)
+    else begin
+      Hashtbl.replace ctx.counted v.task.id n;
+      ctx.ws.log (Printf.sprintf "%s: export: %s (tried again later, %d of %d)" id (A.describe a) n counted_bound)
+    end
+  in
   match exported with
-  | Error ("turn_in_progress", _) -> () (* after the turn running in the workstream *)
-  | Error ("nothing_to_export", _) ->
+  | Error A.Turn_in_progress -> () (* after the turn running in the workstream *)
+  | Error A.Nothing_to_export ->
+      Hashtbl.remove ctx.counted v.task.id;
       mark (Nothing_to_export { tip = sandbox_tip });
       set_review ctx v `Failed;
       note (Printf.sprintf "No work to push: branch %s has no commits over %s.%s" ref_ (Code.branch c) left_out)
-  (* Answers that pass (abscind 86901f8): another transfer on the same
-     sandbox, the in-sandbox part past its deadline, agentd's turn status
-     not read, and a 404 (also what a sandbox recreated mid-transfer
-     answers). Tried again at the next turn's end or pass; never failed,
-     which only a person undoes. *)
-  | Error (("not_running" | "unreachable" | "transfer_in_progress" | "sandbox_timeout" | "502" | "504" | "404"), e) ->
-      ctx.ws.log (Printf.sprintf "%s: export: %s (tried again later)" id e)
-  | Error (_, e) ->
-      mark (Failed (Export_failed { error = e; tip = sandbox_tip }));
-      set_review ctx v `Failed;
-      note (Printf.sprintf "**Export failed** for branch %s: %s" ref_ (bounded e))
+  (* Passing (abscind's README at experiments c881683): the sandbox not
+     running, another transfer on it, its commands or a gateway past their
+     deadline, agentd's turn status not read, a 404 (also what a sandbox
+     recreated mid-transfer answers), no answer at all. [Not_on_ref] is
+     answered to the export with commitDirty only, retried above without
+     it: here, a second one. *)
+  | Error ((A.Not_running | A.Transfer_in_progress | A.Sandbox_timeout | A.Gateway_timeout _ | A.Status_unread | A.Gone | A.Unreachable _ | A.Not_on_ref) as a) -> passing a
+  (* Final: the same sandbox answers them again. *)
+  | Error ((A.Too_large _ | A.Bad_request _) as a) -> final (A.describe a)
+  | Error ((A.Git_failed _ | A.Unknown _) as a) -> counted a
   | Ok () -> (
+      Hashtbl.remove ctx.counted v.task.id;
       let round = round_of v in
       (* Into the mirror whatever the forge's backoff; pushed only once it
          allows (coalesce-52: an outage keeps no sandbox running). *)
@@ -682,7 +719,7 @@ let create ?sponsor ?(push_retry = (60., 1800., 1200.)) ?(on_outcome = ignore) w
     ctx =
       {
         ws; server; control; fs; clock; sandboxes; sponsor; retry = push_retry; wait = 0.; next = 0.; outage_said = false;
-        local = Hashtbl.create 4; sandbox_pending = Hashtbl.create 4; last_error = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; on_outcome;
+        local = Hashtbl.create 4; sandbox_pending = Hashtbl.create 4; last_error = Hashtbl.create 4; unreadable_said = Hashtbl.create 4; pr_tried = Hashtbl.create 4; on_outcome; counted = Hashtbl.create 4;
       };
     exporting = Hashtbl.create 4;
   }

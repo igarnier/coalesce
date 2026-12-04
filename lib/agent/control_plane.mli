@@ -317,10 +317,44 @@ val import : control -> fs:[> Eio.Fs.dir_ty ] Eio.Path.t -> string -> branch:str
     is the agent's to make (dysr9des). *)
 val max_export_bundle : int
 
+(** An export's answer, parsed once here (6v1cmcg2; coalesce-61's review
+    of 3586b9e): every answer abscind documents (its README's export and
+    transfers sections, at experiments c881683), and [Unknown] for any
+    other, so that a reader matches it with no wildcard and no answer is
+    given up by a default. *)
+module Export_answer : sig
+  type t =
+    | Turn_in_progress  (** 409: a turn runs (relay mode) *)
+    | Not_on_ref  (** 409: with commitDirty, HEAD is not on the ref *)
+    | Nothing_to_export  (** 409: no commit over the base *)
+    | Not_running  (** 409: the sandbox does not run *)
+    | Transfer_in_progress  (** 409: another export or import of it under way *)
+    | Too_large of string  (** 413, or our own bound on the download (refused before git sees it) *)
+    | Sandbox_timeout  (** 504 [sandbox_timeout]: its commands past the transfer deadline *)
+    | Gateway_timeout of string  (** 504 without that reason: a gateway's timeout *)
+    | Status_unread  (** 502: agentd's turn status not read *)
+    | Gone  (** 404: no such sandbox (or one recreated mid-transfer) *)
+    | Bad_request of string  (** 400: an invalid name, or git refusing the repository *)
+    | Git_failed of string  (** 500: the export's own commit failed (an [index.lock] left, a disk full, …) *)
+    | Unreachable of string  (** no answer: the transport failed, or the download was cut *)
+    | Unknown of { status : int; reason : string option; message : string }
+
+  (** The one parse: an HTTP status, the body's [reason] if any, and the
+      message for a person. *)
+  val of_status : int -> reason:string option -> message:string -> t
+
+  (** For a person (a log line, a note). *)
+  val describe : t -> string
+end
+
 (** Export [ref_] (over [base]) as a bundle into [file], at most
     [max_bytes] (default {!max_export_bundle}): past it, refused before
-    git sees it, the file removed, reason ["too_large"]; [Error (reason,
-    message)]. *)
+    git sees it, the file removed ([Too_large]). The other calls give
+    nothing up on an answer they do not know, so they keep their string
+    errors: [import] (a failed import holds the link, retried by the
+    attach), [put] (a refused create sets [failed], said, retried),
+    [suspend], [resume] and [delete] (tried again by the next pass's plan),
+    [busy] (not compared) and [git_status] (not known). *)
 val export :
   ?max_bytes:int ->
   control ->
@@ -331,4 +365,4 @@ val export :
   ?commit_dirty:[< `All | `No | `Tracked > `No ] ->
   ?message:string ->
   string ->
-  (unit, string * string) result
+  (unit, Export_answer.t) result

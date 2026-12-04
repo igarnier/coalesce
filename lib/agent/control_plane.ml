@@ -786,6 +786,57 @@ let import c ~fs id ~branch ?start bundle =
     [ref_]: [`Tracked] the tracked files' changes only, [`All] untracked
     files too. [Error (reason, message)]: reason "turn_in_progress",
     "not_on_ref", "nothing_to_export", "not_running", … *)
+module Export_answer = struct
+  type t =
+    | Turn_in_progress
+    | Not_on_ref
+    | Nothing_to_export
+    | Not_running
+    | Transfer_in_progress
+    | Too_large of string
+    | Sandbox_timeout
+    | Gateway_timeout of string
+    | Status_unread
+    | Gone
+    | Bad_request of string
+    | Git_failed of string
+    | Unreachable of string
+    | Unknown of { status : int; reason : string option; message : string }
+
+  let of_status status ~reason ~message =
+    match (status, reason) with
+    | 409, Some "turn_in_progress" -> Turn_in_progress
+    | 409, Some "not_on_ref" -> Not_on_ref
+    | 409, Some "nothing_to_export" -> Nothing_to_export
+    | 409, Some "not_running" -> Not_running
+    | 409, Some "transfer_in_progress" -> Transfer_in_progress
+    | 413, _ -> Too_large message
+    | 504, Some "sandbox_timeout" -> Sandbox_timeout
+    | 504, _ -> Gateway_timeout message
+    | 502, _ -> Status_unread
+    | 404, _ -> Gone
+    | 400, _ -> Bad_request message
+    | 500, _ -> Git_failed message
+    | _ -> Unknown { status; reason; message }
+
+  let describe = function
+    | Turn_in_progress -> "a turn is in progress"
+    | Not_on_ref -> "HEAD is not on the branch"
+    | Nothing_to_export -> "nothing to export"
+    | Not_running -> "the sandbox does not run"
+    | Transfer_in_progress -> "another transfer of the sandbox is under way"
+    | Too_large m -> "too large: " ^ m
+    | Sandbox_timeout -> "the sandbox's commands passed the transfer deadline"
+    | Gateway_timeout m -> "a gateway timeout: " ^ m
+    | Status_unread -> "the agent's turn status was not read"
+    | Gone -> "no such sandbox"
+    | Bad_request m -> "refused: " ^ m
+    | Git_failed m -> "git failed in the sandbox: " ^ m
+    | Unreachable m -> "no answer: " ^ m
+    | Unknown { status; reason; message } ->
+        Printf.sprintf "an answer the host does not know: %d%s, %s" status (match reason with Some r -> " (" ^ r ^ ")" | None -> "") message
+end
+
 let export ?(max_bytes = max_export_bundle) c ~fs id ~ref_ ?base ?(commit_dirty = `No) ?(message = "") file =
   let q k v = k ^ "=" ^ Uri.pct_encode ~component:`Query_value v in
   let query =
@@ -799,8 +850,8 @@ let export ?(max_bytes = max_export_bundle) c ~fs id ~ref_ ?base ?(commit_dirty 
       | `All -> [ "commitDirty=all"; q "message" message ])
   in
   match request_file c `GET ~download:(fs, file) ~max_download:max_bytes ("/v1/sandboxes/" ^ enc id ^ "/export?" ^ query) with
-  | Error e when String.ends_with ~suffix:", refused" e -> Error ("too_large", e)
-  | Error e -> Error ("unreachable", e)
+  | Error e when String.ends_with ~suffix:", refused" e -> Error (Export_answer.Too_large e)
+  | Error e -> Error (Export_answer.Unreachable e)
   | Ok (200, _) -> Ok ()
-  | Ok (status, text) -> Error (Option.value (reason_of text) ~default:(string_of_int status), error_of status text)
+  | Ok (status, text) -> Error (Export_answer.of_status status ~reason:(reason_of text) ~message:(error_of status text))
 

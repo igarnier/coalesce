@@ -4897,6 +4897,31 @@ let test_host_old_session_field () =
    mirror, a tip the base contains is zero ahead; one with a commit over
    the base, or one the mirror never saw, is not zero; other branches and
    tips that are not object ids are left out. *)
+(* The export's answers, parsed once (6v1cmcg2): each one abscind
+   documents gives its case; any other, [Unknown]. *)
+let test_export_answers () =
+  let module A = Coalesce_agent.Control_plane.Export_answer in
+  let p ?reason status = A.of_status status ~reason ~message:"m" in
+  let name = function
+    | A.Turn_in_progress -> "turn" | Not_on_ref -> "not_on_ref" | Nothing_to_export -> "nothing" | Not_running -> "not_running"
+    | Transfer_in_progress -> "transfer" | Too_large _ -> "too_large" | Sandbox_timeout -> "sandbox_timeout" | Gateway_timeout _ -> "gateway"
+    | Status_unread -> "status_unread" | Gone -> "gone" | Bad_request _ -> "bad" | Git_failed _ -> "git" | Unreachable _ -> "unreachable"
+    | Unknown _ -> "unknown"
+  in
+  List.iter
+    (fun (what, a, want) -> Alcotest.(check string) what want (name a))
+    [
+      ("409 turn_in_progress", p ~reason:"turn_in_progress" 409, "turn"); ("409 not_on_ref", p ~reason:"not_on_ref" 409, "not_on_ref");
+      ("409 nothing_to_export", p ~reason:"nothing_to_export" 409, "nothing"); ("409 not_running", p ~reason:"not_running" 409, "not_running");
+      ("409 transfer_in_progress", p ~reason:"transfer_in_progress" 409, "transfer"); ("413", p ~reason:"too_large" 413, "too_large");
+      ("504 sandbox_timeout", p ~reason:"sandbox_timeout" 504, "sandbox_timeout"); ("504", p 504, "gateway"); ("502", p 502, "status_unread");
+      ("404", p 404, "gone"); ("400", p 400, "bad"); ("500", p 500, "git");
+      ("409 with a reason not documented", p ~reason:"suspended" 409, "unknown"); ("409 with none", p 409, "unknown"); ("418", p 418, "unknown");
+    ];
+  Alcotest.(check bool) "an unknown one named" true
+    (let d = A.describe (p ~reason:"teapot" 418) in
+     contains d "418" && contains d "teapot")
+
 let test_status_read () =
   let tmp = Filename.temp_dir "status" "" in
   let q = Filename.quote in
@@ -8255,7 +8280,7 @@ let test_exporter () =
       Alcotest.(check bool)
         (Printf.sprintf "%d %s: not failed, nothing recorded" status (Option.value reason ~default:"(no reason)"))
         false (final a2))
-    [ (409, Some "transfer_in_progress"); (504, Some "sandbox_timeout"); (502, None); (404, None) ];
+    [ (409, Some "transfer_in_progress"); (504, Some "sandbox_timeout"); (504, None); (502, None); (404, None) ];
   Alcotest.(check bool) "  no failure said" true (entries_with admin a2 ~sub:"**Export failed**" = []);
   export_now ~client:bob_c ~workspaces ex ~root:a2 [ a2 ];
   Alcotest.(check bool) "  then pushed" true (exported_typed admin a2);
@@ -8267,6 +8292,38 @@ let test_exporter () =
   fake.refuse_export <- [ (413, Some "too_large") ];
   export_now ~client:bob_c ~workspaces ex ~root:a3 [ a3 ];
   Alcotest.(check bool) "too large: failed" true (match work_of a3 with Refused _ -> true | _ -> false);
+  (* 6v1cmcg2: a 400 final; git failing (500) and an answer not known
+     counted, tried again, and refused and said at the third in a row. *)
+  let worked title =
+    let t = create admin title ~owner:bob in
+    ignore (ok (C.claim bob_c "demo" t ~steal:false));
+    ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+    sandbox t ~commits:1;
+    t
+  in
+  let a4 = worked "Paint the shed" in
+  fake.refuse_export <- [ (400, None) ];
+  export_now ~client:bob_c ~workspaces ex ~root:a4 [ a4 ];
+  Alcotest.(check bool) "400: failed" true (match work_of a4 with Refused _ -> true | _ -> false);
+  let a5 = worked "Paint the fence" in
+  List.iter
+    (fun _ ->
+      fake.refuse_export <- [ (500, None) ];
+      export_now ~client:bob_c ~workspaces ex ~root:a5 [ a5 ])
+    [ 1; 2 ];
+  Alcotest.(check bool) "500 twice: not failed" false (final a5);
+  export_now ~client:bob_c ~workspaces ex ~root:a5 [ a5 ];
+  Alcotest.(check bool) "  then pushed" true (exported_typed admin a5);
+  let a6 = worked "Paint the porch" in
+  List.iter
+    (fun n ->
+      fake.refuse_export <- [ (418, Some "teapot") ];
+      export_now ~client:bob_c ~workspaces ex ~root:a6 [ a6 ];
+      Alcotest.(check bool) (Printf.sprintf "418, %d: %s" n (if n < 3 then "not failed" else "refused")) (n >= 3) (match work_of a6 with Refused _ -> true | _ -> false))
+    [ 1; 2; 3 ];
+  let said = entries_with admin a6 ~sub:"**Export failed**" in
+  Alcotest.(check bool) "  said once, naming it" true
+    (List.length said = 1 && List.for_all (fun (e : Entry.t) -> contains e.body "418" && contains e.body "3 times") said);
   (* 2. Submitted for review, nothing to push: withdrawn, its agent told. *)
   ignore (ok (C.set_reviewers admin "demo" [ ilias ]));
   let b = create admin "Fix the gate" ~owner:bob in
@@ -10464,13 +10521,13 @@ let test_code_sandbox_data () =
     (fun (what, body) ->
       let control = serve body in
       (match CP.export ~max_bytes:1024 control ~fs "sb" ~ref_:"coalesce/aaaa0001" file with
-      | Error ("too_large", _) -> ()
-      | Error (r, e) -> Alcotest.failf "%s: %s %s" what r e
+      | Error (CP.Export_answer.Too_large _) -> ()
+      | Error a -> Alcotest.failf "%s: %s" what (CP.Export_answer.describe a)
       | Ok () -> Alcotest.failf "%s: accepted" what);
       Alcotest.(check bool) (what ^ ": file removed") false (Sys.file_exists file);
       match CP.export ~max_bytes:8192 control ~fs "sb" ~ref_:"coalesce/aaaa0001" file with
       | Ok () -> Alcotest.(check int) (what ^ ": within: kept whole") 4096 (Unix.stat file).Unix.st_size
-      | Error (r, e) -> Alcotest.failf "%s within: %s %s" what r e)
+      | Error a -> Alcotest.failf "%s within: %s" what (CP.Export_answer.describe a))
     [
       ("declared", fun () -> Cohttp_eio.Server.respond_string ~status:`OK ~body:big ());
       ( "streamed",
@@ -11265,6 +11322,7 @@ let () =
           Alcotest.test_case "push_wait" `Quick test_push_wait;
           Alcotest.test_case "volumes listed; reset" `Quick test_reset;
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;
+          Alcotest.test_case "the export's answers, parsed once (6v1cmcg2)" `Quick test_export_answers;
           Alcotest.test_case "the shadow pass" `Quick test_shadow_pass;
           Alcotest.test_case "the shadow pass across a restart" `Quick test_shadow_restart;
           Alcotest.test_case "the shadow: merged, as observed at the forge (B3)" `Quick test_shadow_merged; Alcotest.test_case "the pull request observed (B3: Pr_watch)" `Quick test_pr_watch; Alcotest.test_case "the follower's outcomes as told marks (B4b)" `Quick test_follow_marks; Alcotest.test_case "the follower at an agent's write limit" `Quick test_follow_limited;
