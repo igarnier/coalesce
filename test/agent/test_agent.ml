@@ -1226,6 +1226,7 @@ type fake = {
       (** the next exports' answers instead of a bundle, in order: a status
           and its reason (abscind 86901f8's transient ones among them) *)
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
+  mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
   mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
 }
 
@@ -1254,7 +1255,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_status = [] } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = [] } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1675,6 +1676,10 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
       (* abscind's suspend (mode stop: its agent stops, the record stays,
          exited, suspended) and resume (running again; the agent starts on
          the next attach). *)
+      | `POST, [ "v1"; "sandboxes"; id; "suspend" ] when suspend && List.mem id fake.refuse_suspend ->
+          let rec drop = function [] -> [] | x :: rest when x = id -> rest | x :: rest -> x :: drop rest in
+          fake.refuse_suspend <- drop fake.refuse_suspend;
+          respond 500 (Some (`Assoc [ ("error", `String "suspend refused by the test") ]))
       | `POST, [ "v1"; "sandboxes"; id; ("suspend" | "resume") as what ] when suspend -> (
           match List.find_opt (fun (k, _) -> id_of k = id) fake.sandboxes with
           | None -> respond 404 (Some (`Assoc [ ("error", `String ("no sandbox " ^ id)) ]))
@@ -3913,7 +3918,60 @@ let test_suspend_fallback () =
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
   pass ();
   Alcotest.(check string) "deleted, volumes kept" ("DELETE abscind-demo-" ^ Id.to_string a ^ " keep") (List.hd fake.calls);
-  Alcotest.(check (option string)) "shown suspended" (Some "suspended") (field admin a)
+  Alcotest.(check (option string)) "shown suspended" (Some "suspended") (field admin a);
+  (* Its deletion refused (1dqpgk8y): not shown suspended while it runs. *)
+  let b = create admin ~owner:bob "b" in
+  pass ();
+  Alcotest.(check (option string)) "b running" (Some "running") (field admin b);
+  fake.refuse_delete <- [ "abscind-demo-" ^ Id.to_string b ];
+  ignore (ok (C.post bob_c "demo" (Entry.Task b) Entry.Question "Which size?"));
+  pass ();
+  Alcotest.(check (option string)) "its deletion refused: still running" (Some "running") (field admin b);
+  pass ();
+  Alcotest.(check (option string)) "deleted at the next pass: suspended" (Some "suspended") (field admin b)
+
+(* host.sandbox from outcomes and the record (1dqpgk8y; coalesce-e8's
+   points on 00c740ce): a suspend the control plane refused leaves the
+   field running, and the next pass suspends it; a deletion refused
+   leaves it as it was; a sandbox paused or resumed outside the host is
+   shown as it is at the next pass. *)
+let test_sandbox_field_outcomes () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let id = "abscind-demo-" ^ Id.to_string a and ka = "demo/" ^ Id.to_string a in
+  pass ();
+  Alcotest.(check (option string)) "running" (Some "running") (field admin a);
+  (* A suspend refused. *)
+  fake.refuse_suspend <- [ id ];
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
+  pass ();
+  Alcotest.(check (option string)) "its suspend refused: still running" (Some "running") (field admin a);
+  pass ();
+  Alcotest.(check string) "suspended at the next pass" ("SUSPEND " ^ id) (List.hd fake.calls);
+  Alcotest.(check (option string)) "  shown so" (Some "suspended") (field admin a);
+  ignore (ok (C.post admin "demo" (Entry.Task a) Entry.Message "Green."));
+  pass ();
+  Alcotest.(check (option string)) "resumed" (Some "running") (field admin a);
+  (* Outside the host: paused, then running again. *)
+  let set_state state =
+    fake.sandboxes <-
+      List.map (fun (k, (spec, fields)) -> if k = ka then (k, (spec, ("state", `String state) :: List.remove_assoc "state" fields)) else (k, (spec, fields))) fake.sandboxes
+  in
+  set_state "paused";
+  pass ();
+  Alcotest.(check (option string)) "paused outside the host: shown suspended" (Some "suspended") (field admin a);
+  set_state "running";
+  pass ();
+  Alcotest.(check (option string)) "resumed outside it: shown running" (Some "running") (field admin a);
+  (* Its deletion refused (the task cancelled): the field as it was. *)
+  fake.refuse_delete <- [ id ];
+  ignore (ok (C.cancel admin "demo" a ~reason:"not needed"));
+  pass ();
+  Alcotest.(check bool) "its deletion refused: still there" true (List.mem_assoc ka fake.sandboxes);
+  Alcotest.(check (option string)) "  the field as it was" (Some "running") (field admin a)
 
 
 (* Sessions in sandboxes (SPEC §10.4): the host keeps a relay-mode sandbox
@@ -11170,6 +11228,7 @@ let () =
           Alcotest.test_case "egress: every reason of a refusal" `Quick test_sandboxes_egress_reasons;
           Alcotest.test_case "a failed creation said on the task" `Quick test_sandbox_failure_said;
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
+          Alcotest.test_case "host.sandbox from outcomes and the record (1dqpgk8y)" `Quick test_sandbox_field_outcomes;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;

@@ -2226,7 +2226,11 @@ reconciler does the same when it writes the typed value (`shadow`).
   above), until it is recreated. `unreadable` (its record cannot be
   read, above) ends when the listing reads the record again: the field
   then follows its state (`running`, `suspended`, or unset for a state
-  the next pass acts on). A display field (80f2dfbq, B6; Ilias's 2(a)):
+  the next pass acts on). `running` and `suspended` are the record's: an
+  action writes them only from its outcome (a suspend or a deletion the
+  control plane refused leaves the field as it was), and every pass
+  rewrites them from the listing when they differ, so that a sandbox
+  paused or resumed outside the host is shown as it is (1dqpgk8y). A display field (80f2dfbq, B6; Ilias's 2(a)):
   the board's only view of the sandbox's state, since the server never
   talks to the control plane; no host decision reads it, and what was
   said of a state is its told mark (below).

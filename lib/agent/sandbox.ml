@@ -180,6 +180,25 @@ let field_state : Hosted.Told.sandbox_state -> Host_fields.Sandbox_state.t = fun
   | Unreadable -> Unreadable
   | Conflict -> Conflict
 
+(* What host.sandbox shows (1dqpgk8y; coalesce-e8's point 2), on the task
+   that carries a workstream's sandbox ([carrier]): its record's state,
+   running or suspended, or a problem state (refused, failed, unreadable,
+   conflict) an action sets and the paths below clear. The two halves
+   have their own writers. The problem states are the actions'. Running
+   and suspended are the record's: an action writes them early, from its
+   outcome only (never from what it asked for), and the end of each pass
+   rewrites them from the listing whenever they differ, so that a sandbox
+   paused or resumed outside the host does not drift for ever. *)
+let record_field (r : Control_plane.record) : Host_fields.Sandbox_state.t option =
+  match (r.state, r.suspended) with
+  | (Creating | Running), _ -> Some Running
+  (* Set aside on purpose (abscind's suspend: stopped or paused), or
+     paused outside the host: not running. *)
+  | (Paused | Exited), Some _ | Paused, None -> Some Suspended
+  (* Ended by itself, going, gone, not known: the next pass's actions'
+     (a recreate, a removal), not the record's to say. *)
+  | (Exited | Deleting | Gone | Unknown _), _ -> None
+
 let set_field t (v : Task_view.t) (value : Host_fields.Sandbox_state.t option) =
   (* Only its own tasks: a task it reviews is someone else's. *)
   if Handle.equal v.task.owner t.me then begin
@@ -466,12 +485,14 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
       t.log (Format.asprintf "%a: sandbox %s %s" Id.pp v.task.id r.id (Control_plane.State.to_string r.state));
       set_field t v (Some Running)
 
+(* Its outcome, logged here and returned: a caller that writes the field
+   writes it only when the deletion was done (1dqpgk8y). *)
 let remove t ?(why = "removed") (o : Owned.t) =
   let r = Owned.record o in
   (* A review's volumes are of no use once its verdict is given. *)
-  match if is_visit r then destroy t.control ~log:t.log Visit_over o else delete t.control o with
-  | Ok () -> t.log (Printf.sprintf "%s: %s" r.id why)
-  | Error e -> t.log (Printf.sprintf "%s: %s" r.id e)
+  let outcome = if is_visit r then destroy t.control ~log:t.log Visit_over o else delete t.control o in
+  (match outcome with Ok () -> t.log (Printf.sprintf "%s: %s" r.id why) | Error e -> t.log (Printf.sprintf "%s: %s" r.id e));
+  outcome
 
 (* The task that carries a workstream's sandbox's field and notes
    (twfe5hap): its root, if it is a task of ours; else (a root deleted, or
@@ -772,12 +793,20 @@ let execute t idx = function
       let r = Owned.record o in
       (* Stopped, volumes kept (abscind's suspend); deleted with its
          volumes kept by a control plane without it. *)
-      (match suspend t.control (Suspendable.of_owned o) with
-      | Ok () -> t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id)
-      | Error `Unsupported -> remove t ~why:"suspended (volumes kept)" o
-      | Error (`Failed e) -> t.log (Printf.sprintf "%s: suspend: %s" r.id e));
-      (* The task's field speaks of its workstream's sandbox only. *)
-      if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Suspended)) (carrier t idx task)
+      let done_ =
+        match suspend t.control (Suspendable.of_owned o) with
+        | Ok () ->
+            t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id);
+            true
+        | Error `Unsupported -> Result.is_ok (remove t ~why:"suspended (volumes kept)" o)
+        | Error (`Failed e) ->
+            t.log (Printf.sprintf "%s: suspend: %s" r.id e);
+            false
+      in
+      (* The task's field speaks of its workstream's sandbox only; from
+         the outcome: a suspend not done leaves it as it is (1dqpgk8y),
+         and the next pass's plan tries again. *)
+      if done_ && slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Suspended)) (carrier t idx task)
   | Resume (slot, r) -> (
       let task = slot.task in
       match resume t.control r.id with
@@ -785,10 +814,11 @@ let execute t idx = function
           t.log (Printf.sprintf "%s: resumed" r.id);
           if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Running)) (carrier t idx task)
       | Error e -> t.log (Printf.sprintf "%s: resume: %s" r.id e))
-  | Remove o ->
-      remove t o;
-      (match Sandbox_rules.slot_of (Owned.record o) with
-      | Some { purpose = Work; task } -> Option.iter (fun v -> set_field t v None) (carrier t idx task)
+  | Remove o -> (
+      (* Cleared only once the deletion is done (1dqpgk8y): one refused
+         leaves the sandbox there, and the field with it. *)
+      match (remove t o, Sandbox_rules.slot_of (Owned.record o)) with
+      | Ok (), Some { purpose = Work; task } -> Option.iter (fun v -> set_field t v None) (carrier t idx task)
       | _ -> ())
 
 (* ---------- Kept volumes (xjqryv5a) ---------- *)
@@ -1072,7 +1102,9 @@ let cut_off ~dry_run t e records =
               let ours = match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None in
               match (suspend t.control s, ours) with
               | Ok (), _ -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
-              | Error `Unsupported, Some o -> remove t ~why:"cut off (volumes kept)" o
+              (* Its outcome logged by [remove]; no field to write: a cut-off
+                 sandbox is no workstream's of this host's to show. *)
+              | Error `Unsupported, Some o -> ignore (remove t ~why:"cut off (volumes kept)" o : (unit, string) result)
               | Error `Unsupported, None -> t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id)
               | Error (`Failed e), _ -> t.log (Printf.sprintf "%s: suspend: %s" r.id e)))
         running
@@ -1264,27 +1296,25 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
     (fun (rec_ : Control_plane.record) ->
       (* The task's field speaks of its workstream's sandbox only. *)
       match Option.bind (Sandbox_rules.slot_of rec_) (fun s -> if s.purpose = Work then Id.Map.find_opt s.task views else None) with
-      | Some v when Host_fields.Sandbox_state.is v (Some Unreadable) && not (Id.Set.mem v.task.id acted) ->
-          set_field t v
-            (match rec_.state with
-            | Creating | Running -> Some Running
-            | Paused when rec_.suspended <> None -> Some Suspended
-            | _ -> None)
+      | Some v when Host_fields.Sandbox_state.is v (Some Unreadable) && not (Id.Set.mem v.task.id acted) -> set_field t v (record_field rec_)
       | _ -> ())
     records;
   (* The carrier moves (its first member done or gone, the next one
      carries it): the field off any task of ours that does not carry its
-     root's state, and on the carrier when it has none (from its record:
-     running or suspended). *)
+     root's state. On the carrier, its record's half ([record_field]):
+     running or suspended, rewritten whenever it differs (empty, or the
+     other one: a sandbox paused or resumed outside the host, an action's
+     early write gone wrong), so that it never drifts for good; a problem
+     state is left to its own writers, and a root acted on this pass to
+     its action's write. *)
   List.iter
     (fun (rec_ : Control_plane.record) ->
       match Sandbox_rules.slot_of rec_ with
       | Some { purpose = Work; task = root } -> (
           match carrier t idx root with
-          | Some c when Host_fields.Sandbox_state.get c = None && not (Id.Set.mem root acted) -> (
-              match rec_.state with
-              | Creating | Running -> set_field t c (Some Running)
-              | Paused when rec_.suspended <> None -> set_field t c (Some Suspended)
+          | Some c when not (Id.Set.mem root acted) -> (
+              match (Host_fields.Sandbox_state.get c, record_field rec_) with
+              | (None | Some (Running | Suspended)), (Some _ as want) when not (Host_fields.Sandbox_state.is c want) -> set_field t c want
               | _ -> ())
           | _ -> ())
       | _ -> ())
