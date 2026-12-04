@@ -5,7 +5,7 @@ description:
   "A server tracking engineering work as a hierarchy of tasks with dependency constraints, with a web UI and an agent-friendly CLI. All state is stored as plain files in git."
 maintainer: ["Ilias Garnier <igarnier@protonmail.com>"]
 authors: ["Ilias Garnier <igarnier@protonmail.com>"]
-license: "LICENSE"
+license: "Apache-2.0"
 homepage: "https://github.com/igarnier/coalesce"
 doc: "https://url/to/documentation"
 bug-reports: "https://github.com/igarnier/coalesce/issues"

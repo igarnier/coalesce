@@ -164,3 +164,7 @@ profile still decides the permissions and the model. `--trust-profile-command`
 runs the profile's command instead: only for a server whose admins you trust
 to choose what runs on your machine, since any command they set later runs
 at the host's next restart.
+
+## License
+
+Coalesce is licensed under the Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).

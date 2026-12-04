@@ -11,7 +11,7 @@
 
 (maintainers "Ilias Garnier <igarnier@protonmail.com>")
 
-(license LICENSE)
+(license Apache-2.0)
 
 (documentation https://url/to/documentation)
 
