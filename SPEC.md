@@ -2651,7 +2651,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     fetch). The host fetches once then. A fetch that answered decides: a
     branch gone from the forge (merged and deleted, or deleted) is not
     owed, and that task's head is not fetched for again in this run of
-    the host (a new head is). A fetch that fails, an import refused, or
+    the host (a new head is). A fetch that fails is not tried again by
+    any prompt for 30 seconds (the mirror is one, and a forge that hangs
+    holds it for the whole fetch): fetched at most every 30 seconds while
+    it fails. A fetch that fails, an import refused, or
     a git state unreadable holds the prompt: kept unacknowledged,
     prompted again every 5 seconds in front of what arrived meanwhile,
     and said once on the task (the told mark `start_held:owed`, "Prompt

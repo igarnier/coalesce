@@ -84,6 +84,16 @@ module Watchdog = struct
     in
     protect (fun () -> Queue.fold (fun acc (i, l) -> acc || (i > m && holds l)) false log)
 
+  (* How many of its lines since [mark ()] hold [sub] (within the last
+     lines kept). *)
+  let count_since m sub =
+    let n = String.length sub in
+    let holds s =
+      let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+      at 0
+    in
+    protect (fun () -> Queue.fold (fun acc (i, l) -> if i > m && holds l then acc + 1 else acc) 0 log)
+
   let read_file f = try In_channel.with_open_bin f In_channel.input_all with _ -> ""
 
   (* The process's stderr before Alcotest sends it to each case's file: a
@@ -6494,11 +6504,17 @@ let test_host_owed_prompt () =
   pushed_at f hf;
   let away = origin ^ ".away" in
   Sys.rename origin away;
+  let mf = Watchdog.mark () in
   finish b2;
   eventually ~timeout:40. "t2 held, said" (fun () -> notes t2 = 1 && marked t2);
+  (* Held over a dozen seconds (its gate every 5 s): one fetch, the next
+     not before the floor (30 s). *)
+  Eio.Time.sleep (clock ()) 12.;
   Alcotest.(check bool) "t2 not prompted" false (asked t2);
+  Alcotest.(check int) "fetched once while it fails" 1 (Watchdog.count_since mf "the mirror's fetch for a prompt failed");
+  Alcotest.(check bool) "the floor said" true (Watchdog.said_since mf "tried again at most every 30 s while it fails");
   Sys.rename away origin;
-  eventually ~timeout:40. "t2 prompted once the forge answers" (fun () -> asked t2);
+  eventually ~timeout:45. "t2 prompted once the forge answers, past the floor" (fun () -> asked t2);
   Alcotest.(check string) "f in, at its pushed head" hf (up (br f));
   eventually "t2's mark taken back" (fun () -> not (marked t2));
   Alcotest.(check int) "said once" 1 (notes t2);
