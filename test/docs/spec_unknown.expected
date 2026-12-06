@@ -1,0 +1,21 @@
+spec_unknown.md:5: HTML, or a link in <> (in code, if it is neither)
+spec_unknown.md:5: a link
+spec_unknown.md:5: an HTML entity
+spec_unknown.md:5: struck text (~~)
+spec_unknown.md:6: a * that opens or closes nothing (by itself it is written \*)
+spec_unknown.md:6: code that is not closed (a backtick by itself is written \`)
+spec_unknown.md:6: emphasis written with _ (use *, or code)
+spec_unknown.md:8: a § with no number
+spec_unknown.md:8: §9: no such section
+spec_unknown.md:10: a quote
+spec_unknown.md:12: a list written with * or + (use -)
+spec_unknown.md:15: a line of a list's item that is not indented to its text (by 2)
+spec_unknown.md:17: a line of a list's item that is not indented to its text (by 2)
+spec_unknown.md:18: a heading in a list
+spec_unknown.md:21: item 2 of its list, numbered 3
+spec_unknown.md:25: a row of 3 cells in a table of 2 columns (a | in a cell is written \|)
+spec_unknown.md:27: a table with no |---| below its first row
+spec_unknown.md:29: a line indented for nothing above it
+spec_unknown.md:32: a heading underlined with =
+spec_unknown.md:36: the same label as line 34's heading: s1_same
+spec_unknown.md:38: code that is not closed

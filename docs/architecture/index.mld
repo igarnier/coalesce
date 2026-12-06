@@ -6,7 +6,8 @@ of a git repository. This page says what the parts are, what they say to each
 other, and where each is in the code.
 
 It describes; it does not specify. The rules, the formats, the timings and the
-limits are in [SPEC.md], cited here by section, as in §9.2. Each module or type
+limits are in {{!page-spec}the specification} (the page made from [SPEC.md]), cited here by
+section, as in {{!page-spec.s9_2}§9.2}. Each module or type
 named, and each box of the diagrams, is a link to its interface or to the part of
 this page about it.
 
@@ -60,7 +61,7 @@ local agent may call its tools over HTTP on the loopback instead
 {2:server The server}
 
 One process, [coalesce serve], answers the HTTP API and serves the web UI. It
-alone writes the stores, but for an operator's repair (§8.4).
+alone writes the stores, but for an operator's repair ({{!page-spec.s8_4}§8.4}).
 
 - {!Coalesce_server.App} takes a request, authenticates it
   ({!Coalesce_server.Auth}) and hands it to its resource's module, such as
@@ -69,7 +70,7 @@ alone writes the stores, but for an operator's repair (§8.4).
   ({!Coalesce_server.Notifier}) and events for the live streams
   ({!Coalesce_server.Live_hub}).
 - {!Coalesce_server.Server_state} is what they share, and
-  {!Coalesce_server.Datadir} where it is kept (§9.3).
+  {!Coalesce_server.Datadir} where it is kept ({{!page-spec.s9_3}§9.3}).
 
 {2:stores The stores}
 
@@ -77,7 +78,7 @@ A project's store is a branch of a bare git repository, which the server reaches
 by running git ({!Coalesce_store.Git}). {!Coalesce_store.Store.apply} makes an
 operation one commit. The operations themselves are pure functions of the
 project's state: {!Coalesce_core.Op} over {!Coalesce_core.State}. The files are
-those of {!Coalesce_format} (§7).
+those of {!Coalesce_format} ({{!page-spec.s7}§7}).
 
 {2:clients The clients}
 
@@ -109,7 +110,7 @@ runs by hand; the agent host serves the same ones to its sessions.
 
 {!Coalesce_agent.Watch} runs a command for each task that becomes ready. It is the
 simple way to automate: the agent host is the full one, and a principal runs one
-or the other (§10.3).
+or the other ({{!page-spec.s10_3}§10.3}).
 
 {2:host The agent host}
 
@@ -141,16 +142,16 @@ two ways, behind one interface, {!Coalesce_agent.Agents}:
 {t
  | From | To | What | Types | SPEC |
  |------|----|------|-------|------|
- | clients, agent host | server | JSON over HTTP, API v1 | {!Coalesce_api.V1} | §9.2 |
- | server | web UI, agent host | live updates, server-sent events | {!Coalesce_api.V1.Live}, {!Coalesce_api.Sse} | §6.3, §9.2 |
- | server | agent host, dispatcher | notifications, by a long poll of the inbox | {!Coalesce_api.V1.Notification} | §6 |
- | server | store | git commands, one commit per operation | {!Coalesce_store.Git} | §8 |
- | agent host | agent | sessions and prompts, ACP | {!Coalesce_agent.Acp} | §10.4 |
- | agent | agent host | tool calls, MCP; permission requests, ACP | {!Coalesce_mcp.Tools}, {!type:Coalesce_agent.Acp.permission} | §10.5, §10.4 |
- | agent host | control plane | sandboxes' records, git bundles in and out | {!type:Coalesce_agent.Control_plane.record} | §10.4 |
- | control plane | agent host | its events, server-sent, as wake-ups only | {!Coalesce_agent.Control_plane.events} | §10.4 |
- | agent host | control plane | the attach: a WebSocket carrying ACP, both ways, to a sandbox's agent | {!Coalesce_agent.Attach} | §10.4 |
- | agent host | forge | git; pull requests, REST | {!type:Coalesce_forge.Forge.t} | §10.4 |
+ | clients, agent host | server | JSON over HTTP, API v1 | {!Coalesce_api.V1} | {{!page-spec.s9_2}§9.2} |
+ | server | web UI, agent host | live updates, server-sent events | {!Coalesce_api.V1.Live}, {!Coalesce_api.Sse} | {{!page-spec.s6_3}§6.3}, {{!page-spec.s9_2}§9.2} |
+ | server | agent host, dispatcher | notifications, by a long poll of the inbox | {!Coalesce_api.V1.Notification} | {{!page-spec.s6}§6} |
+ | server | store | git commands, one commit per operation | {!Coalesce_store.Git} | {{!page-spec.s8}§8} |
+ | agent host | agent | sessions and prompts, ACP | {!Coalesce_agent.Acp} | {{!page-spec.s10_4}§10.4} |
+ | agent | agent host | tool calls, MCP; permission requests, ACP | {!Coalesce_mcp.Tools}, {!type:Coalesce_agent.Acp.permission} | {{!page-spec.s10_5}§10.5}, {{!page-spec.s10_4}§10.4} |
+ | agent host | control plane | sandboxes' records, git bundles in and out | {!type:Coalesce_agent.Control_plane.record} | {{!page-spec.s10_4_sandboxes}§10.4, Sandboxes} |
+ | control plane | agent host | its events, server-sent, as wake-ups only | {!Coalesce_agent.Control_plane.events} | {{!page-spec.s10_4_sandboxes}§10.4, Sandboxes} |
+ | agent host | control plane | the attach: a WebSocket carrying ACP, both ways, to a sandbox's agent | {!Coalesce_agent.Attach} | {{!page-spec.s10_4_attach}§10.4, Attach} |
+ | agent host | forge | git; pull requests, REST | {!type:Coalesce_forge.Forge.t} | {{!page-spec.s10_4}§10.4} |
 }
 
 {1:libraries The libraries}
@@ -192,7 +193,7 @@ An arrow goes from a library to one it depends on. Those that follow from other
 arrows are left out: everything depends on [core] but [request]. The [libraries]
 fields of the [dune] files are the source. What each library holds, and the rule
 that [core], [format] and [api] do no input or output (so that the browser runs
-them too), are in §12.2.
+them too), are in {{!page-spec.s12_2}§12.2}.
 
 Where to start reading each:
 

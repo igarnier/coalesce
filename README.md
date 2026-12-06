@@ -29,10 +29,17 @@ dune build @runtest                      # build and test
 ```
 
 `dune build @doc` builds the documentation with odoc: the architecture
-(`docs/architecture/*.mld`) and the API (the `.mli` files) that it links to.
+(`docs/architecture/*.mld`), the specification (a page made from `SPEC.md`,
+which stays its only source) and the API (the `.mli` files) that they link to.
 Open `_build/default/_doc/_html/coalesce/index.html`. `dune build @runtest`
 builds it too, and a reference that does not resolve fails it (where odoc is
 not installed, it says that the documentation was not checked).
+
+To link to a section of SPEC from a page: `{{!page-spec.s10_4}§10.4}`, or
+`{!page-spec.s10_4_attach}` for a heading without a number. The markdown SPEC
+may use is in `docs/spec_page/spec_page.ml`; the tests, also without odoc, say
+the line of anything else, and of a "SPEC §…" in the sources that names no
+section.
 
 `test/cli` holds end-to-end tests of the CLI as dune cram tests: each `.t`
 file starts its own server on a free port and drives the `coalesce` binary.

@@ -2,8 +2,9 @@
 
 (data_only_dirs broken empty)
 
-(executable
- (name check_links))
+(executables
+ (names check_links check_text check_sections)
+ (libraries str))
 
 ; The documentation's diagrams and index (docs/architecture). Without odoc
 ; there is nothing to check, and the root's dune file says so.
@@ -43,3 +44,71 @@
  (alias runtest)
  (action
   (diff check_links.expected check_links.out)))
+
+; SPEC.md (docs/spec_page): its markdown is all understood, also without odoc.
+
+(rule
+ (alias runtest)
+ (action
+  (run ../../docs/spec_page/spec_page.exe check %{dep:../../SPEC.md})))
+
+; What the converter makes of each construct, and what it says of those it does
+; not know.
+
+(rule
+ (with-stdout-to
+  spec_known.out
+  (run ../../docs/spec_page/spec_page.exe page %{dep:spec_known.md})))
+
+(rule
+ (alias runtest)
+ (action
+  (progn
+   (run ../../docs/spec_page/spec_page.exe check %{dep:spec_known.md})
+   (diff spec_known.expected spec_known.out))))
+
+(rule
+ (with-stderr-to
+  spec_unknown.out
+  (with-accepted-exit-codes
+   1
+   (run ../../docs/spec_page/spec_page.exe check %{dep:spec_unknown.md}))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff spec_unknown.expected spec_unknown.out)))
+
+; The page odoc made of it has its whole text, in order.
+
+(rule
+ (alias runtest)
+ (enabled_if %{bin-available:odoc})
+ (deps %{project_root}/_doc/_html/coalesce/spec.html)
+ (action
+  (run
+   ./check_text.exe
+   %{dep:../../SPEC.md}
+   %{project_root}/_doc/_html/coalesce/spec.html)))
+
+; The sections of SPEC the sources name exist.
+
+(rule
+ (alias runtest)
+ (deps
+  ../../README.md
+  (source_tree ../../lib)
+  (source_tree ../../bin)
+  (source_tree ../../web)
+  (source_tree ../../docs)
+  (source_tree ../../test))
+ (action
+  (run
+   ./check_sections.exe
+   %{dep:../../SPEC.md}
+   ../../README.md
+   ../../lib
+   ../../bin
+   ../../web
+   ../../docs
+   ../../test)))

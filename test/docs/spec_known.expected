@@ -1,0 +1,63 @@
+{0 A title with [code]}
+
+{%html:<style>.odoc-content{min-width:0}.odoc-table{display:block}.odoc-table,.odoc-content pre{overflow-x:auto}.odoc-content :not(pre)>code{overflow-wrap:break-word;white-space:normal}</style>%}
+
+A paragraph of two
+lines, with {b strong}, {i emphasis}, {b strong {i and} emphasis} and [code].
+
+{1:s1 1. First}
+
+What odoc reads is escaped: \{b x\} \[y\] \@z, and in code [a \[b\] {c} @d \e].
+A literal * and `, 2 * 3, snake_case, _opam, a < b, [a * b], [a ` b].
+[Code on two lines] and {b strong on two
+lines}.
+
+{2:s1_1 1.1 References}
+
+{{!s1}§1}, ({{!s1_1}§1.1}), {{!s2}§2} and {{!s2_10}§2.10}: links. Not another document's: 84jyqfmf §1.1,
+84jyqfmf §1.1, §2 and §7.4, RFC 6455 §1.1, or with the line broken 84jyqfmf
+§1.1. After those, {{!s1_1}§1.1} is a link again.
+
+{3:s1_1_no_number_its_own No number (its own)}
+
+{ul
+{li An item
+on two lines
+
+{ul
+{li nested}
+{li nested, then}
+}
+
+a paragraph of the first}
+{li the last, with code:
+
+{v
+{v
+  kept - as * it `is`
+v}}
+}
+
+{ol
+{li One}
+{li Two
+
+{ol
+{li nested}
+}}
+}
+
+{1:s2 2. Second}
+
+{table
+ {tr {th Column} {th [a|b]}}
+ {tr {td {{!s1}§1}} {td a | b, {b x}}}
+ {tr {td } {td empty before}}
+}
+
+Text ending with a number:
+12. which begins no list.
+
+{2:s2_10 2.10 Last}
+
+{3:s2_10_no_number_its_own No number (its own)}

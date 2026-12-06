@@ -2,5 +2,15 @@
 ; The links inside their diagrams, which odoc does not check, are checked by
 ; test/docs.
 
+; SPEC.md is a page too, made from it by the build: {!page-spec}, and
+; {!page-spec.s10_4} for its §10.4. Its markdown is checked by test/docs, not
+; here: the page belongs to the package, and a slip in SPEC must not stop the
+; binary's build.
+
+(rule
+ (with-stdout-to
+  spec.mld
+  (run ../spec_page/spec_page.exe page %{dep:../../SPEC.md})))
+
 (documentation
  (package coalesce))

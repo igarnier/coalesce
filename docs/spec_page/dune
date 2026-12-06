@@ -1,0 +1,5 @@
+; SPEC.md as a page of the documentation (docs/architecture/dune), and the
+; check of what it is made from (test/docs).
+
+(executable
+ (name spec_page))
