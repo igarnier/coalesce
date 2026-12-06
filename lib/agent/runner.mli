@@ -20,7 +20,7 @@
     - a session's saved state exists while it is registered, and is gone
       once it is forgotten, unless its agent went with something
       undelivered: kept then for its resume ([prompted]), until that, or
-      {!forget_saved};
+      {!forget_saved} (its resume dropped, or its task over or another's);
     - only a turn the agent ended counts against a visit (Visit_end);
     - an earlier run's turn ends by exactly one of its response
       ({!on_stale}), its channel ending ({!end_stale}), or its owner's

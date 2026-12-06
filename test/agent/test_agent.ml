@@ -10279,6 +10279,16 @@ let test_resume_of_closed () =
     (List.filter (fun l -> contains l "resume fake-" || contains l "prompt fake-") since);
   Eio.Promise.resolve stopper2 ()
 
+(* e9qa1d9t: the saved [prompted] of a task's session in [file]. *)
+let saved_prompted file task =
+  match Yojson.Safe.from_file file with
+  | `Assoc l -> (
+      match List.assoc_opt (Id.to_string task) l with
+      | Some (`Assoc r) -> ( match List.assoc_opt "prompted" r with Some (`Bool b) -> Some b | _ -> None)
+      | _ -> None)
+  | _ -> None
+  | exception _ -> None
+
 (* The reconciler's passes close together: a sandbox that ended is
    recreated by one. *)
 let passing_often config =
@@ -10368,6 +10378,32 @@ let test_gone_in_first_prompt () =
   Alcotest.(check bool) "its session reopened" true (has "resume fake-1");
   Alcotest.(check bool) "never told to continue" false (has "left off");
   stop ()
+
+(* A task cancelled in the turn its agent goes in: nothing will resume it,
+   and the saved state kept for that is dropped. *)
+let test_gone_then_cancelled () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp ~resume:true () in
+  let goes = Filename.concat tmp "exit-on" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_EXIT_ON", goes) :: base.env) @@ fun fake control ->
+  fake.exit_ends <- true;
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  let state_file = Filename.concat tmp "host-state.json" in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  let m = Watchdog.mark () in
+  Out_channel.with_open_bin goes (fun oc -> output_string oc "Begin.");
+  run_host ~retry_every:0.5 ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "in its first turn" (fun () -> has "to exit in this turn");
+  Alcotest.(check (option bool)) "its state saved" (Some false) (saved_prompted state_file a);
+  ignore (ok (C.cancel admin "demo" a ~reason:"not needed"));
+  Sys.remove goes;
+  eventually "its session ended" (fun () -> Watchdog.said_since m "session ended with its agent" || Watchdog.said_since m "session closed");
+  eventually "its notifications acknowledged" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
+  eventually "its state dropped" (fun () -> saved_prompted state_file a = None);
+  Alcotest.(check bool) "nobody prompted" false (has "prompt fake-");
+  Eio.Promise.resolve stopper ()
 
 (* An idle session whose question waits, its sandbox suspended for it: its
    end asks for no resume; the reply does. *)
@@ -10604,16 +10640,6 @@ let test_host_state_prompted () =
   Alcotest.(check bool) "the other kept" true (Option.map (fun (x : HS.agent_state) -> x.prompted) (HS.find t b) = Some true);
   List.iter (fun k -> Alcotest.(check bool) ("took: " ^ k) true (HS.took_kind k)) [ "agent_message_chunk"; "agent_thought_chunk"; "tool_call"; "tool_call_update"; "plan" ];
   List.iter (fun k -> Alcotest.(check bool) ("not took: " ^ k) false (HS.took_kind k)) [ "available_commands_update"; "current_mode_update"; "" ]
-
-(* e9qa1d9t: the saved [prompted] of a task's session in [file]. *)
-let saved_prompted file task =
-  match Yojson.Safe.from_file file with
-  | `Assoc l -> (
-      match List.assoc_opt (Id.to_string task) l with
-      | Some (`Assoc r) -> ( match List.assoc_opt "prompted" r with Some (`Bool b) -> Some b | _ -> None)
-      | _ -> None)
-  | _ -> None
-  | exception _ -> None
 
 let sandboxed_fake ~tmp ?(env = []) () =
   let base, lines, has = fake_host ~tmp () in
@@ -12317,6 +12343,87 @@ let test_acp_stalled () =
   Eio.Time.with_timeout_exn clock 30. (fun () -> A.cancel t ~session:big);
   Alcotest.(check bool) "slow but reading: alive" true (match Unix.kill (Coalesce_agent.Process_group.pid proc) 0 with () -> true | exception _ -> false)
 
+(* The client over an attach that is closed once the agent is gone, as
+   Attach_links has it (zjpf72g9): a connection that drops is not that. One
+   prompt is in flight, one sent as the connection drops (its write may
+   fail), one while there is none: each gets its answer once reattached,
+   and nothing said that the agent was gone. *)
+let test_acp_over_drops () =
+  let module W = Coalesce_agent.Websocket in
+  let module A = Coalesce_agent.Attach in
+  let module P = Coalesce_agent.Acp in
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net (env ()) and clock = clock () in
+  let socket = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr socket with `Tcp (_, p) -> p | `Unix _ -> assert false in
+  let j = Yojson.Safe.from_string and s = Yojson.Safe.to_string in
+  let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
+  let dropped, drop = Eio.Promise.create () in
+  let accept last =
+    let flow, _ = Eio.Net.accept ~sw socket in
+    let ws = Option.get (W.For_tests.accept flow ~respond:(fun _ _ -> Ok ())) in
+    W.send_text ws (s (`Assoc [ ("hello", `Assoc [ ("channel", `String "c1"); ("lastHostSeq", `Int last) ]) ]));
+    (flow, ws)
+  in
+  let rec next ws =
+    match W.receive ws with
+    | Ok (W.Text t) -> if member "seq" (j t) <> `Null then j t else next ws
+    | _ -> Alcotest.fail "the host's connection ended"
+  in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let flow, ws = accept 0 in
+      let first = next ws in
+      Eio.Flow.close flow;
+      Eio.Promise.resolve drop ();
+      Eio.Time.sleep clock 0.5;
+      let _, ws = accept 1 in
+      let second = next ws in
+      let third = next ws in
+      List.iteri
+        (fun i f ->
+          W.send_text ws
+            (s
+               (`Assoc
+                  [
+                    ("seq", `Int (i + 1));
+                    ("msg", `Assoc [ ("jsonrpc", `String "2.0"); ("id", member "id" (member "msg" f)); ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+                  ])))
+        [ first; second; third ];
+      Eio.Fiber.await_cancel ());
+  let config = { A.base = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d" port); token = "t0k"; sandbox = "sbx-1"; epoch = epoch_at 7 } in
+  let link = match A.connect ~sw ~net ~clock ~state:(A.State.create ()) config with Ok l -> l | Error _ -> Alcotest.fail "attach" in
+  let gone = ref 0 in
+  let acp =
+    P.over ~sw ~id_prefix:"7"
+      ~on_gone:(fun () ->
+        incr gone;
+        A.close link)
+      ~send:(A.send link)
+      ~receive:(fun () -> A.receive link)
+      ~on_update:(fun ~session:_ _ -> ())
+      ~on_permission:(fun ~session:_ _ -> None)
+      ~log:ignore ()
+  in
+  let prompt what =
+    match Eio.Time.with_timeout_exn clock 20. (fun () -> P.prompt acp ~session:"s" what) with
+    | P.Stop_reason.End_turn -> ()
+    | _ -> Alcotest.fail (what ^ ": another end")
+  in
+  Eio.Fiber.all
+    [
+      (fun () -> prompt "in flight");
+      (fun () ->
+        Eio.Promise.await dropped;
+        prompt "as it drops");
+      (fun () ->
+        Eio.Promise.await dropped;
+        Eio.Time.sleep clock 0.2;
+        prompt "while there is none");
+    ];
+  Alcotest.(check int) "never said gone" 0 !gone;
+  Alcotest.(check bool) "the attach goes on" false (Eio.Promise.is_resolved (A.ending link));
+  A.close link
+
 (* However the client's reader ends, or a write fails, its transport is told
    (zjpf72g9): a session whose prompt failed as gone waits for its link's
    end, which must come. *)
@@ -12731,6 +12838,7 @@ let () =
           Alcotest.test_case "an agent gone in an earlier run's turn" `Quick (test_gone_in_continue ~restart:true);
           Alcotest.test_case "an agent gone in its first prompt" `Quick test_gone_in_first_prompt;
           Alcotest.test_case "an idle session is not resumed" `Quick test_idle_not_resumed;
+          Alcotest.test_case "an agent gone, its task cancelled" `Quick test_gone_then_cancelled;
           Alcotest.test_case "an agent gone in session/new" `Quick test_gone_in_new;
           Alcotest.test_case "an agent gone in every session/new" `Quick test_gone_in_every_new;
           Alcotest.test_case "permission: never a question a live session awaits" `Quick test_permission_live_kept;
@@ -12744,5 +12852,6 @@ let () =
           Alcotest.test_case "patterns, as abscind reads them" `Quick test_ceiling_patterns;
           Alcotest.test_case "settings under ceilings" `Quick test_ceiling_settings;
         ] );
-      ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp; Alcotest.test_case "calls in flight" `Quick test_in_flight; Alcotest.test_case "its transport told once gone" `Quick test_acp_on_gone ]);
+      ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp; Alcotest.test_case "calls in flight" `Quick test_in_flight; Alcotest.test_case "its transport told once gone" `Quick test_acp_on_gone;
+          Alcotest.test_case "a connection that drops is not gone" `Quick test_acp_over_drops ]);
     ]

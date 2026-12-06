@@ -116,6 +116,12 @@ let handle t (n : Notification.t) =
           owes_answer = lazy (owes_answer t id);
         }
       in
+      (* Over, or another's, with no session: the state kept for its resume
+         (its agent went in a turn, zjpf72g9) is for nothing. *)
+      (match n.kind with
+      | Known (Task_done | Task_cancelled) when own = None -> Runner.forget_saved t.runner id
+      | Known Owner_changed when own = None && facts.owner <> Some facts.me -> Runner.forget_saved t.runner id
+      | _ -> ());
       match Dispatch.decide facts with
       | Ack -> Runner.ack t.runner acks
       | Answer_permission ->
