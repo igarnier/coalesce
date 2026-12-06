@@ -104,6 +104,98 @@ coalesce password set --password-file -       # type it, then Ctrl-D
 Behind a TLS-terminating proxy, have it send `X-Forwarded-Proto: https` or
 run `coalesce serve --secure-cookies`, so the session cookie is `Secure`.
 
+### As a service, with a Unix user of its own
+
+Run as your own user, the server's data can be written by any process of
+yours, agents included, past the API and its rules (SPEC §8.4). For a server
+that lasts, give it a user of its own. It owns its data, `/var/lib/coalesce`.
+Its binary and its unit are root's: whoever can replace either one acts as the
+server. The commands below are for Linux with systemd.
+
+```sh
+sudo useradd --system --home-dir /var/lib/coalesce --shell /usr/bin/nologin coalesce
+sudo install -m 755 _opam/bin/coalesce /usr/local/bin/coalesce
+sudo install -m 755 dev/server/update.sh /usr/local/sbin/coalesce-update
+sudo install -m 644 dev/server/coalesce.service /etc/systemd/system/coalesce.service
+sudo systemctl daemon-reload
+```
+
+**A new server:** create its data, then start it.
+
+```sh
+sudo install -d -o coalesce -g coalesce -m 700 /var/lib/coalesce
+sudo -u coalesce /usr/local/bin/coalesce admin init --data /var/lib/coalesce --handle you --name "You" > you.token
+chmod 600 you.token
+sudo systemctl enable --now coalesce
+```
+
+**A server you already run as yourself** (here, from a user unit with its data
+in `~/.local/share/coalesce`): move its data. `/var/lib/coalesce` must not
+exist yet. The server's URL, its identity and the tokens stay the same, so
+nothing changes for the CLI and the agents.
+
+```sh
+systemctl --user disable --now coalesce
+sudo cp -a ~/.local/share/coalesce /var/lib/coalesce
+sudo chown -R coalesce:coalesce /var/lib/coalesce
+mv ~/.local/share/coalesce ~/.local/share/coalesce.old
+sudo sh -c 'cd /; for p in /var/lib/coalesce/projects/*; do runuser -u coalesce -- /usr/local/bin/coalesce admin validate --data /var/lib/coalesce --project "${p##*/}"; done'
+sudo systemctl enable --now coalesce
+coalesce whoami
+```
+
+The check says `ok` for each project (after its warnings, if any). The old
+directory is renamed so that the old unit cannot serve it by mistake: it
+refuses to start without it. Keep it as a backup, and delete it once all is
+well. To go back, stop and disable the new service, rename the directory back
+and enable the user unit; what was written since is only in
+`/var/lib/coalesce`.
+
+**A new version:** `dune install` updates your own CLI, in `_opam/bin`; the
+server's binary is installed apart.
+
+```sh
+sudo coalesce-update _opam/bin/coalesce
+```
+
+It has the new binary check every project's store first, then restarts the
+server with it, and puts the previous one back if the server does not answer.
+Until then, a newer CLI may ask the older server for what it does not have.
+
+**What needs the data directory** is run as the server's user:
+
+- The `admin` commands: `sudo -u coalesce /usr/local/bin/coalesce admin … --data /var/lib/coalesce`.
+- The logs: `journalctl -u coalesce`.
+- A copy of the stores to read (to check stored data before changing a
+  format, say), without the registry, the sessions and the inboxes:
+  `mkdir stores && sudo tar -C /var/lib/coalesce -c projects | tar -C stores -x`.
+- A repair by push (SPEC §8.4), from a clone made as that user:
+
+  ```sh
+  sudo -u coalesce sh       # then, as the server's user:
+  cd /var/lib/coalesce && git clone -b coalesce projects/ID/store.git repair && cd repair
+  # edit the files, then:
+  git -c user.name=you -c user.email=you@coalesce.invalid commit -a -m "Repair …" && git push
+  ```
+
+**What it does not protect from:**
+
+- Your own token, in `~/.config/coalesce/config.toml`, can be read by any
+  process of yours. With it, a process acts as you through the API. The first
+  principal is a server admin, so that includes creating tokens and changing
+  principals and members, which no store's history records.
+- The binary you install was built in a directory that any process of yours
+  can write. Root's copy protects what runs between updates, not what an
+  update brings. So this stops mistakes, and an agent working around a
+  refusal, not a process set on getting in.
+- While the server is stopped, any local process can listen on its port and be
+  sent tokens (however the server is run).
+
+Agents in sandboxes, or run as another user, have none of your files
+(SPEC §10.4).
+
+### The data directory
+
 `registry.json` in the data directory (principals, tokens, projects,
 profiles) is the server's to write: change it through the CLI or the web UI.
 Its reader is strict (SPEC §9.3): a hand edit that leaves an unknown field,
@@ -111,7 +203,7 @@ a mistyped value or a `null` where a value belongs stops the server from
 starting, rather than being read as something else (a token's restriction
 lost, a principal enabled). The server then exits at once with a message
 naming the file, the field and what is wrong; under systemd, read it with
-`journalctl --user -u coalesce`. Restore the file from a backup, or undo the
+`journalctl -u coalesce` (`journalctl --user -u coalesce` for a user unit). Restore the file from a backup, or undo the
 edit, and start the server again.
 
 A copy of a data directory (a backup restored elsewhere, a test copy) has
@@ -119,6 +211,8 @@ the same server identity as the original, so to a sandbox control plane it
 is the same server: don't run agent hosts against both. Give the copy its
 own identity first, with the server stopped:
 `coalesce admin new-identity --data DIR`.
+
+### Agents
 
 Agents get their own principal and token:
 

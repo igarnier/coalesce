@@ -1,0 +1,29 @@
+# The server as a Unix user of its own (SPEC §8.4; README, "As a service"):
+# nothing but this process writes its data. A system unit, root's, as is the
+# binary it runs: whoever can replace either one acts as the server's user.
+
+[Unit]
+Description=Coalesce task server
+After=network.target
+
+[Service]
+User=coalesce
+Group=coalesce
+ExecStart=/usr/local/bin/coalesce serve --data /var/lib/coalesce --listen 127.0.0.1:7777
+Restart=on-failure
+RestartSec=2
+
+# /var/lib/coalesce, its user's only (systemd's default is 0755).
+StateDirectory=coalesce
+StateDirectoryMode=0700
+UMask=0077
+
+# The rest of the system is out of its reach: it needs its data, its port, git
+# and itself (the stores' hook runs it).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
