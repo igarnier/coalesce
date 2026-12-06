@@ -5185,6 +5185,41 @@ let test_host_takes_over () =
   Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
   Eio.Promise.resolve stopper ()
 
+let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd
+
+let sh_out cmd =
+  let f = Filename.temp_file "out" "" in
+  if Sys.command (cmd ^ " > " ^ Filename.quote f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
+  String.trim (In_channel.with_open_bin f In_channel.input_all)
+
+(* The project's repository, its main with one commit: it, and a clone. *)
+let project_repository ~tmp admin =
+  let q = Filename.quote in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  (origin, work)
+
+(* An earlier round of [a]: pushed, merged into main, its branch deleted;
+   the task's link to it kept (a reopen keeps links). Its head, short. *)
+let merged_round admin ~work a =
+  let q = Filename.quote in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  let branch = "coalesce/" ^ Id.to_string a in
+  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
+        git_c branch (q work) git_c git_c (q work) branch);
+  let short = String.sub (sh_out (Printf.sprintf "git -C %s rev-parse HEAD" (q work))) 0 12 in
+  sh (Printf.sprintf "%s checkout -q main && %s merge -q --no-ff -m Merge %s && git -C %s push -q origin main && git -C %s push -q origin --delete %s"
+        git_c git_c branch (q work) (q work) branch);
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ short } ] }));
+  short
+
+(* Whether the host marked the earlier work up to [short] told. *)
+let told_earlier admin a short =
+  List.exists (function Hosted.Told.Earlier_work h -> String.starts_with ~prefix:short (Hosted.head_to_string h) | _ -> false) (Hosted.Told.elements (task admin a).task.hosted.told)
+
 (* The earlier work told, in a host (76bc52rg): a task whose pushed branch
    was merged (a merge commit, no forge) and is gone from the repository.
    Its agent's first prompt leads with what became of it, before the
@@ -5192,28 +5227,11 @@ let test_host_takes_over () =
    resumed; and its new work, started from the base, is pushed. *)
 let test_host_earlier_work () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let q = Filename.quote in
-  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
-  let out cmd =
-    let f = Filename.temp_file "out" "" in
-    if Sys.command (cmd ^ " > " ^ q f ^ " 2>/dev/null") <> 0 then Alcotest.failf "failed: %s" cmd;
-    String.trim (In_channel.with_open_bin f In_channel.input_all)
-  in
-  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
-  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
-  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
-  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
-  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let q = Filename.quote and out = sh_out in
+  let origin, work = project_repository ~tmp admin in
   let a = create admin "Paint the shed" ~owner:bob in
   let branch = "coalesce/" ^ Id.to_string a in
-  (* The earlier round: pushed, merged into main, its branch deleted; the
-     task's link to it kept (a reopen keeps links). *)
-  sh (Printf.sprintf "%s checkout -q -b %s && echo blue > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s"
-        git_c branch (q work) git_c git_c (q work) branch);
-  let short = String.sub (out (Printf.sprintf "git -C %s rev-parse HEAD" (q work))) 0 12 in
-  sh (Printf.sprintf "%s checkout -q main && %s merge -q --no-ff -m Merge %s && git -C %s push -q origin main && git -C %s push -q origin --delete %s"
-        git_c git_c branch (q work) (q work) branch);
-  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ short } ] }));
+  let short = merged_round admin ~work a in
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, lines, has = fake_host ~tmp () in
@@ -5237,8 +5255,7 @@ let test_host_earlier_work () =
   (match told () with
   | [ l ] -> Alcotest.(check bool) ("merged, first: " ^ l) true (contains l ("(up to " ^ short ^ ") was merged into main;"))
   | l -> Alcotest.failf "told %d times before the protocol" (List.length l));
-  eventually "marked" (fun () ->
-      List.exists (function Hosted.Told.Earlier_work h -> String.starts_with ~prefix:short (Hosted.head_to_string h) | _ -> false) (Hosted.Told.elements (task admin a).task.hosted.told));
+  eventually "marked" (fun () -> told_earlier admin a short);
   (* The session recorded (typed, B5b) before the telling's mark: a new
      session's write drops an Earlier_work mark, so the order matters; both
      stand (coalesce-e8's point 2 on 1a5cb56f). *)
@@ -10321,6 +10338,54 @@ let saved_prompted file task =
 let passing_often config =
   { config with Coalesce_agent.Host.sandboxes = Option.map (fun (s : Coalesce_agent.Host.sandboxes) -> { s with spec = { s.spec with interval = 0.5 } }) config.Coalesce_agent.Host.sandboxes }
 
+(* The earlier work told to a session that already had a turn, whose agent
+   goes in the turn that tells it (k55p5xwm). Having shown nothing of it, it
+   was not told: not marked, and the next agent's prompt leads with it.
+   [shows]: having shown an update first, it was: marked in that turn, and
+   the next one is not told again. *)
+let test_earlier_work_agent_gone ~shows () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let _, work = project_repository ~tmp admin in
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, lines, has = fake_host ~tmp ~resume:true () in
+  let goes = Filename.concat tmp "exit-on" in
+  let env = ("FAKE_ACP_EXIT_ON", goes) :: (if shows then [ ("FAKE_ACP_EXIT_SHOWS", "1") ] else []) in
+  with_control ~agent:(base.argv, env @ base.env) ~workspaces @@ fun fake control ->
+  fake.exit_ends <- true;
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let run () =
+    let stop, stopper = Eio.Promise.create () in
+    run_host ~retry_every:0.5 ~sw ~client:bob_c config stop;
+    fun () ->
+      Eio.Promise.resolve stopper ();
+      released admin bob
+  in
+  let stop = run () in
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "its first turn" (fun () -> has "begin" && open_question admin a);
+  eventually "over" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
+  stop ();
+  let short = merged_round admin ~work a in
+  Out_channel.with_open_bin goes (fun oc -> output_string oc "Your earlier work on this task");
+  let stop = run () in
+  answer admin a "Blue.";
+  eventually "in the turn that tells it" (fun () -> has "to exit in this turn");
+  if shows then eventually "marked in that turn" (fun () -> told_earlier admin a short)
+  else begin
+    Eio.Time.sleep (clock ()) 1.;
+    Alcotest.(check bool) "not marked" false (told_earlier admin a short)
+  end;
+  let before = List.length (lines ()) in
+  Sys.remove goes;
+  let after () = List.filteri (fun i _ -> i >= before) (lines ()) in
+  eventually "the next one prompted" (fun () -> List.exists (fun l -> contains l "leads fake-") (after ()));
+  let told = List.exists (fun l -> contains l "prompt fake-" && contains l "Your earlier work on this task") (after ()) in
+  Alcotest.(check bool) "told again only if it was not taken" (not shows) told;
+  eventually "marked" (fun () -> told_earlier admin a short);
+  stop ()
+
 (* An agent that goes in a turn which delivers no notification (zjpf72g9):
    "continue where you left off", told at a host's start. The task is
    resumed, and the next agent told it. [restart]: the turn is an earlier
@@ -12886,6 +12951,8 @@ let () =
           Alcotest.test_case "an agent gone in an earlier run's turn" `Quick (test_gone_in_continue ~restart:true);
           Alcotest.test_case "an agent gone in its first prompt" `Quick (test_gone_in_first_prompt ~restart:false);
           Alcotest.test_case "an agent gone in an earlier run's first prompt" `Quick (test_gone_in_first_prompt ~restart:true);
+          Alcotest.test_case "earlier work told, its agent gone" `Quick (test_earlier_work_agent_gone ~shows:false);
+          Alcotest.test_case "earlier work told, its agent gone after an update" `Quick (test_earlier_work_agent_gone ~shows:true);
           Alcotest.test_case "an idle session is not resumed" `Quick test_idle_not_resumed;
           Alcotest.test_case "an agent gone, its task cancelled" `Quick test_gone_then_cancelled;
           Alcotest.test_case "an agent gone in session/new" `Quick test_gone_in_new;

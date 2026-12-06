@@ -207,6 +207,26 @@ let tool ?(replay = false) sid name (args : Yojson.Safe.t) =
 
 (* ---------- Permissions ---------- *)
 
+(* An update of its own work on a prompt. *)
+let working sid =
+  send
+    (`Assoc
+       [
+         ("jsonrpc", `String "2.0");
+         ("method", `String "session/update");
+         ( "params",
+           `Assoc
+             [
+               ("sessionId", `String sid);
+               ( "update",
+                 `Assoc
+                   [
+                     ("sessionUpdate", `String "agent_message_chunk");
+                     ("content", `Assoc [ ("type", `String "text"); ("text", `String "Working on it.") ]);
+                   ] );
+             ] );
+       ])
+
 let request_permission ?(kind = "execute") ?(cut = true) sid title =
   let r =
     call_client "session/request_permission"
@@ -302,17 +322,16 @@ let () =
           Hashtbl.replace cwds sid (str (member "cwd" params));
           record_server sid params;
           respond id (`Assoc [])
-      (* FAKE_ACP_SILENT_BEGIN=1: the first "Begin." prompt is taken in
-         silence, no update and no response (e9qa1d9t: an agent that shows
-         no evidence of having taken it). *)
       (* FAKE_ACP_EXIT_ON=FILE: while FILE is there, a prompt holding its text
          is taken without a word (so not logged as a prompt), and the agent
-         exits in that turn once FILE is removed. *)
+         exits in that turn once FILE is removed. FAKE_ACP_EXIT_SHOWS=1: with
+         an update of its work first. *)
       | "session/prompt"
         when match (Sys.getenv_opt "FAKE_ACP_EXIT_ON", member "prompt" params) with
              | Some f, Some (`List (b :: _)) when Sys.file_exists f -> contains (str (member "text" b)) (In_channel.with_open_bin f In_channel.input_all)
              | _ -> false ->
           let f = Option.get (Sys.getenv_opt "FAKE_ACP_EXIT_ON") in
+          if Sys.getenv_opt "FAKE_ACP_EXIT_SHOWS" = Some "1" then working (str (member "sessionId" params));
           log "to exit in this turn";
           while Sys.file_exists f do
             match read_line ~deadline:(Unix.gettimeofday () +. 0.1) () with
@@ -321,6 +340,9 @@ let () =
           done;
           log "exiting in its turn";
           exit 3
+      (* FAKE_ACP_SILENT_BEGIN=1: the first "Begin." prompt is taken in
+         silence, no update and no response (e9qa1d9t: an agent that shows
+         no evidence of having taken it). *)
       | "session/prompt"
         when Sys.getenv_opt "FAKE_ACP_SILENT_BEGIN" = Some "1"
              && (not !silenced)
@@ -336,23 +358,7 @@ let () =
           (* What a prompt leads with (76bc52rg: the earlier work's message
              before the protocol). *)
           log "leads %s: %s" sid (String.escaped (List.hd (String.split_on_char '\n' text)));
-          send
-            (`Assoc
-               [
-                 ("jsonrpc", `String "2.0");
-                 ("method", `String "session/update");
-                 ( "params",
-                   `Assoc
-                     [
-                       ("sessionId", `String sid);
-                       ( "update",
-                         `Assoc
-                           [
-                             ("sessionUpdate", `String "agent_message_chunk");
-                             ("content", `Assoc [ ("type", `String "text"); ("text", `String "Working on it.") ]);
-                           ] );
-                     ] );
-               ]);
+          working sid;
           if contains text "Stop working" then tool sid "post" (`Assoc [ ("kind", `String "handoff"); ("body", `String "Stopped.") ])
           else if contains text "submitted for review (round" then begin
             (* A review (SPEC §10.4): the task's id follows "Task ". *)

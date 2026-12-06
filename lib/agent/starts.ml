@@ -96,8 +96,7 @@ let start_session t task ~acks =
                 (* Before the first prompt, what became of its earlier work
                    (coalesce-4c: where to start from, so first). *)
                 let earlier = (t.earlier ()).check ~fresh:true v in
-                Runner.enqueue s (Sessions.item ~acks (first_prompt t v earlier));
-                Option.iter (fun (_, told) -> told ()) earlier))
+                Runner.enqueue s (Sessions.item ~acks ?on_taken:(Option.map snd earlier) (first_prompt t v earlier))))
 
 (* Where a review finds the work: the round its host pushed, checked out;
    or, a round no host pushes (e576j2md), a branch pushed by hand if there
@@ -186,6 +185,7 @@ let start_review_session t task ~acks =
                   acks;
                   feedback = None;
                   close = false;
+                  on_taken = ignore;
                 }))
   | _ -> Runner.ack t.runner acks
 
@@ -268,6 +268,7 @@ let start_answer_session t task ~acks =
                         acks;
                         feedback = None;
                         close = false;
+                        on_taken = ignore;
                       }))
   | _ -> Runner.ack t.runner acks
 
@@ -398,14 +399,14 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           (* In a turn an earlier run started: it carries on by itself. *)
           let in_turn = (not fresh) && Runner.stale_turn t.runner task <> None in
           (* What became of its earlier work, leading the prompt queued
-             (76bc52rg); marked told once queued, so a host stopping before
-             is told again at the next start. A session never prompted has
-             no history: told as a new one. *)
+             (76bc52rg); marked told once the agent has taken it (k55p5xwm),
+             so one that goes before, or a host that stops before, has it
+             told again at the next resume. A session never prompted has no
+             history: told as a new one. *)
           let earlier = (t.earlier ()).check ~fresh:(fresh || unprompted) v in
           let enqueue text =
             let text = match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
-            Runner.enqueue s (Sessions.item ~acks ?feedback text);
-            Option.iter (fun (_, told) -> told ()) earlier
+            Runner.enqueue s (Sessions.item ~acks ?feedback ?on_taken:(Option.map snd earlier) text)
           in
           (match prompt with
           (* In a turn an earlier run started: that turn may be its first
@@ -417,8 +418,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           | _ when unprompted && not fresh ->
               let text = first_prompt t v earlier in
               let text = match prompt with Some p -> Shown.concat (Shown.literal "\n\n") [ text; p ] | None -> text in
-              Runner.enqueue s (Sessions.item ~acks ?feedback text);
-              Option.iter (fun (_, told) -> told ()) earlier
+              Runner.enqueue s (Sessions.item ~acks ?feedback ?on_taken:(Option.map snd earlier) text)
           | Some p when feedback <> None && not fresh -> enqueue p
           | Some p -> enqueue (Shown.concat (Shown.literal "\n\n") [ restart; p ])
           | None when fresh || not waiting ->
@@ -466,5 +466,6 @@ let stop_session t s ~reason ~acks =
       acks;
       feedback = None;
       close = true;
+      on_taken = ignore;
     }
 

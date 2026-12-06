@@ -252,7 +252,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
     match Sessions.find_sid sessions ~conn ~sid:session with
     | Some s' -> (
         match Host_state.find state s'.task with
-        | Some a when a.session = session && a.prompt <> None && not a.prompted -> Host_state.prompt_taken state s'.task ~session
+        | Some a when a.session = session && a.prompt <> None ->
+            (* This turn's, whether or not the session had one before
+               (k55p5xwm). *)
+            Sessions.took s';
+            if not a.prompted then Host_state.prompt_taken state s'.task ~session
         | _ -> ())
     | None -> ()
   in

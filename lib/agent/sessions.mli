@@ -10,9 +10,12 @@ type item = {
   feedback : Shown.t option;
       (** the feedback in [text], if any: put back ({!Waiting}) if the item is not delivered (zjpf72g9) *)
   close : bool;  (** the session ends after it *)
+  on_taken : unit -> unit;
+      (** run once the agent has taken the turn that delivers it ({!took}),
+          and over before that turn is (k55p5xwm) *)
 }
 
-val item : ?acks:string list -> ?feedback:Shown.t -> ?close:bool -> Shown.t -> item
+val item : ?acks:string list -> ?feedback:Shown.t -> ?close:bool -> ?on_taken:(unit -> unit) -> Shown.t -> item
 
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
@@ -48,9 +51,10 @@ type kind = Own | Review | Answer
 val mode_of_kind : kind -> Coalesce_mcp.Tools.mode
 
 (** Where a session's agent is: between turns; in a turn this host started,
-    delivering those items; in a turn an earlier run of the host
-    started (its response comes as stale). *)
-type turn = Idle | In_turn of item list | Stale
+    delivering those items ([taken]: whether the agent took it, settled
+    once); in a turn an earlier run of the host started (its response comes
+    as stale). *)
+type turn = Idle | In_turn of { items : item list; taken : bool Eio.Promise.u } | Stale
 
 (** A reply to a permission question: its body, whether it closed the
     question, and the question it answers (the latest asked before it in
@@ -131,8 +135,18 @@ val make_session :
     Each transition checked from the state it starts from (said in the log
     when it is not the expected one). *)
 
-(** Idle → in a turn, delivering those items. *)
-val begin_turn : t -> session -> item list -> unit
+(** Idle → in a turn, delivering those items; resolved once it is known
+    whether the agent took it ({!took}, {!not_taken}). *)
+val begin_turn : t -> session -> item list -> bool Eio.Promise.t
+
+(** Evidence that the agent took the turn this run started: an update of
+    its own work, or its response. Nothing if that is settled already, or
+    in no such turn. It never blocks. *)
+val took : session -> unit
+
+(** The turn failed, or its agent went: not taken, unless {!took} came
+    before. *)
+val not_taken : session -> unit
 
 (** Idle → in a turn an earlier run started. *)
 val begin_stale : t -> session -> unit

@@ -4,9 +4,9 @@
 
 open Coalesce_core
 
-type item = { text : Shown.t; acks : string list; feedback : Shown.t option; close : bool }
+type item = { text : Shown.t; acks : string list; feedback : Shown.t option; close : bool; on_taken : unit -> unit }
 
-let item ?(acks = []) ?feedback ?(close = false) text = { text; acks; feedback; close }
+let item ?(acks = []) ?feedback ?(close = false) ?(on_taken = ignore) text = { text; acks; feedback; close; on_taken }
 
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
@@ -40,9 +40,10 @@ type kind = Own | Review | Answer
 let mode_of_kind : kind -> Coalesce_mcp.Tools.mode = function Own -> `Own | Review -> `Review | Answer -> `Answer
 
 (** Where a session's agent is: between turns; in a turn this host started,
-    delivering those items; in a turn an earlier run of the host
-    started (its response comes as stale). *)
-type turn = Idle | In_turn of item list | Stale
+    delivering those items ([taken]: whether the agent took it, settled
+    once); in a turn an earlier run of the host started (its response comes
+    as stale). *)
+type turn = Idle | In_turn of { items : item list; taken : bool Eio.Promise.u } | Stale
 
 (** A reply to a permission question: its body, whether it closed the
     question, and the question it answers (the latest asked before it in
@@ -143,14 +144,20 @@ let make_session ~task ~sid ~link ~kind ~tools ~transcript =
    said in the log when it is not the expected one (a convention broken). *)
 let begin_turn t s items =
   (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: a turn begun while not idle" (Id.to_string s.task)));
-  s.turn <- In_turn items
+  let known, taken = Eio.Promise.create () in
+  s.turn <- In_turn { items; taken };
+  known
+
+let settle s v = match s.turn with In_turn { taken; _ } -> ignore (Eio.Promise.try_resolve taken v) | Idle | Stale -> ()
+let took s = settle s true
+let not_taken s = settle s false
 
 let begin_stale t s =
   (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: an earlier run's turn while not idle" (Id.to_string s.task)));
   s.turn <- Stale
 
 let end_turn s =
-  let items = match s.turn with In_turn items -> items | Idle | Stale -> [] in
+  let items = match s.turn with In_turn { items; _ } -> items | Idle | Stale -> [] in
   s.turn <- Idle;
   items
 

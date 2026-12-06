@@ -375,7 +375,7 @@ let run_session t s =
        (step 3.0's shadow): a comparison that reads the mark after the
        [Turn] then finds this run busy; one that read it before finds its
        [Compared] stale. *)
-    Sessions.begin_turn t.ctx.sessions s items;
+    let taken = Sessions.begin_turn t.ctx.sessions s items in
     (* Before each prompt of a task's own session, its pin (if it has
        none) and the root's [Turn], binding: not taken, the prompt is held
        (always, since 80f2dfbq's B1a). *)
@@ -388,7 +388,7 @@ let run_session t s =
     let on_id id = Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = Some (Yojson.Safe.to_string id); acks })) in
     (* How the turn went: the agent ended it (its stop reason), the prompt
        failed (an error it answered), or the agent went. *)
-    let outcome =
+    let prompt () =
       match Acp.prompt ~on_id s.link.acp ~session:s.sid text with
       | stop ->
           (* Its response, a stop reason: the prompt taken (e9qa1d9t). *)
@@ -404,6 +404,19 @@ let run_session t s =
       | exception e ->
           t.ctx.base.log (Printf.sprintf "%s: prompt failed: %s" (Id.to_string s.task) (Printexc.to_string e));
           `Failed
+    in
+    (* Beside it, once the agent has taken it, what its items asked for then
+       (the earlier work marked told). Over before the steps after the turn,
+       which read it (a pull request's body), and while the session is
+       still registered: a mark never lands after the next one's record.
+       Its failure is not the turn's. *)
+    let outcome, () =
+      Eio.Fiber.pair
+        (fun () ->
+          let outcome = prompt () in
+          (match outcome with `Ended -> Sessions.took s | `Failed | `Gone -> Sessions.not_taken s);
+          outcome)
+        (fun () -> if Eio.Promise.await taken then List.iter (fun i -> after_turn t s "what its taking asked for" i.on_taken) items)
     in
     (* The turn over: what it delivered is acknowledged at once (held if
        the agent went), before the steps after it, whose failure must not

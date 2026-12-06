@@ -3167,10 +3167,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   A head not in the mirror is unknown too.
   The told mark `earlier_work:<head>` (the full name the mirror gives the
   link's short head; 80f2dfbq, B4b) keeps the head told, set once the
-  prompt is queued: the session that has it in its history was told
-  (in an already prompted session, a host stopping between the queuing
-  and the sending leaves it marked and untold: accepted; a session never
-  prompted is told as a new one, e9qa1d9t). A
+  agent has taken the prompt (k55p5xwm): at the first update of its own work
+  in that turn, or at its response, and before the steps after the turn. An
+  agent that goes before that, or answers with an error, was not told: its
+  session is told at the next resume. So is one whose host stopped before
+  that: the turn carries on unmarked, the message may be said twice, and a
+  pull request opened from that turn does not name the earlier work
+  (accepted). A session never prompted is told as a new one (e9qa1d9t). A
   new session (a start, or a resume whose session was lost) is told
   whatever the mark says; a resumed session with its history is not told
   that head again. A head the mirror lacks is not marked, and is told
