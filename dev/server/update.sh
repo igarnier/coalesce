@@ -13,14 +13,26 @@ url=http://127.0.0.1:7777/api
 
 die() { echo "coalesce-update: $*" >&2; exit 1; }
 
+# Start the server anew. A binary that crashes at once uses up the starts that
+# systemd allows in a while, and the next start would be refused: the count is
+# cleared first.
+restart() {
+  systemctl stop coalesce || true
+  systemctl reset-failed coalesce 2>/dev/null || true
+  systemctl start coalesce || true
+}
+
 # Whether the server answers, within 30 s.
 answers() {
-  for _ in $(seq 30); do
-    if systemctl is-active --quiet coalesce && curl -fsS -o /dev/null "$url" 2>/dev/null; then return 0; fi
+  end=$(($(date +%s) + 30))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    if systemctl is-active --quiet coalesce && curl -fs --max-time 2 -o /dev/null "$url"; then return 0; fi
     sleep 1
   done
   return 1
 }
+
+validate() { runuser -u coalesce -- "$1" admin validate --data "$data" --project "$2" 2>&1; }
 
 [ $# -eq 1 ] || die "usage: coalesce-update BINARY"
 [ "$(id -u)" -eq 0 ] || die "run it as root (sudo)"
@@ -34,21 +46,24 @@ cd / # the server's user cannot enter the operator's directory
 for project in "$data"/projects/*/; do
   [ -d "$project" ] || continue # no project yet
   id=$(basename "$project")
-  if ! out=$(runuser -u coalesce -- "$bin.new" admin validate --data "$data" --project "$id" 2>&1); then
-    printf '%s\n' "$out" >&2
+  if out=$(validate "$bin.new" "$id"); then continue; fi
+  printf '%s\n' "$out" >&2
+  # A store that is broken already must not stop the update that may mend it.
+  if validate "$bin" "$id" >/dev/null; then
     rm -f "$bin.new"
-    die "the new binary does not accept the store of $id: nothing changed"
+    die "the new binary does not accept the store of $id, which the current one does: nothing changed"
   fi
+  echo "coalesce-update: warning: the store of $id is broken for the current binary too: going on" >&2
 done
 
 cp -p "$bin" "$bin.old"
 mv "$bin.new" "$bin"
-systemctl restart coalesce || true
+restart
 if answers; then
   echo "updated; the previous binary is $bin.old"
 else
   mv "$bin.old" "$bin"
-  systemctl restart coalesce || true
+  restart
   if answers; then die "the server did not answer with the new binary: the previous one is back (see journalctl -u coalesce)"
-  else die "the server answers with neither binary: see journalctl -u coalesce"; fi
+  else die "the server answers with neither binary, and the previous one is in place: see journalctl -u coalesce"; fi
 fi

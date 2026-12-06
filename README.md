@@ -130,26 +130,30 @@ sudo systemctl enable --now coalesce
 ```
 
 **A server you already run as yourself** (here, from a user unit with its data
-in `~/.local/share/coalesce`): move its data. `/var/lib/coalesce` must not
-exist yet. The server's URL, its identity and the tokens stay the same, so
-nothing changes for the CLI and the agents.
+in `~/.local/share/coalesce`): stop it, then move its data. The server's URL,
+its identity and the tokens stay the same, so nothing changes for the CLI and
+the agents.
 
 ```sh
 systemctl --user disable --now coalesce
-sudo cp -a ~/.local/share/coalesce /var/lib/coalesce
-sudo chown -R coalesce:coalesce /var/lib/coalesce
-mv ~/.local/share/coalesce ~/.local/share/coalesce.old
-sudo sh -c 'cd /; for p in /var/lib/coalesce/projects/*; do runuser -u coalesce -- /usr/local/bin/coalesce admin validate --data /var/lib/coalesce --project "${p##*/}"; done'
-sudo systemctl enable --now coalesce
+sudo dev/server/move.sh ~/.local/share/coalesce
 coalesce whoami
 ```
 
-The check says `ok` for each project (after its warnings, if any). The old
-directory is renamed so that the old unit cannot serve it by mistake: it
-refuses to start without it. Keep it as a backup, and delete it once all is
-well. To go back, stop and disable the new service, rename the directory back
-and enable the user unit; what was written since is only in
-`/var/lib/coalesce`.
+The script copies the data, checks every project's store in the copy, renames
+the old directory `~/.local/share/coalesce.old`, starts the new server and waits
+for it to answer. If a step fails before the renaming, it says so and nothing has
+changed. The old directory is renamed so that the old unit cannot serve it by
+mistake: it refuses to start without it. Keep it as a backup, and delete it once
+all is well.
+
+To go back (what was written since the move is only in `/var/lib/coalesce`):
+
+```sh
+sudo systemctl disable --now coalesce
+mv ~/.local/share/coalesce.old ~/.local/share/coalesce
+systemctl --user enable --now coalesce
+```
 
 **A new version:** `dune install` updates your own CLI, in `_opam/bin`; the
 server's binary is installed apart.
@@ -158,8 +162,9 @@ server's binary is installed apart.
 sudo coalesce-update _opam/bin/coalesce
 ```
 
-It has the new binary check every project's store first, then restarts the
-server with it, and puts the previous one back if the server does not answer.
+It has the new binary check every project's store first (a store that is broken
+for the current one too is only a warning), then restarts the server with it, and
+puts the previous one back if the server does not answer.
 Until then, a newer CLI may ask the older server for what it does not have.
 
 **What needs the data directory** is run as the server's user:
@@ -176,6 +181,7 @@ Until then, a newer CLI may ask the older server for what it does not have.
   cd /var/lib/coalesce && git clone -b coalesce projects/ID/store.git repair && cd repair
   # edit the files, then:
   git -c user.name=you -c user.email=you@coalesce.invalid commit -a -m "Repair …" && git push
+  cd .. && rm -rf repair    # or the next repair's clone fails
   ```
 
 **What it does not protect from:**
