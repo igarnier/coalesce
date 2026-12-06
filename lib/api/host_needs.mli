@@ -383,9 +383,10 @@ val comparison : me:Handle.t -> slot_observed -> comparison
     The invariant (R1 of the review of ae05112): a verdict never reads the
     told marks, and {!releasable} holds only when every unsettled entry
     but a stray's is another owner's member (markless entries hold the
-    slot). {!val:comparison}'s [mark], [updates] and [unsettled],
-    {!releasable}, {!val:last_read} and {!sweep_again} are the same whether a
-    saying was told or not; a told mark lost only makes it said again. *)
+    slot). {!val:comparison}'s [mark], [updates] (but the strays' marks
+    taken back) and [unsettled], {!releasable}, {!val:last_read} and
+    {!sweep_again} are the same whether a saying was told or not; a told
+    mark lost only makes it said again. *)
 val to_say : slot_observed -> comparison -> (Id.t * saying) list
 
 (** Whether the slot's volume may be collected (model 2.3): no hold among

@@ -1,15 +1,15 @@
 (* The links odoc does not check (r2t39tx7): those inside the diagrams of the
    architecture pages (docs/architecture), which are raw HTML to it.
 
-   check_links DIR INDEX LIBRARY…: DIR holding the architecture's built pages
+   check_links DIR INDEX LIB: DIR holding the architecture's built pages
    (its own .html files; the libraries' are in directories below),
    - every href inside an <svg> of a page is an id of that page (#id), or is
      also a link of the page's text. odoc made that one from a reference it
      resolved, so it leads somewhere. The pages of the modules are not looked
      at: odoc writes them without dune knowing, so no rule can depend on them;
    - there is at least one such link (or this checks nothing);
-   - the page INDEX, which replaces the index odoc would make, links each
-     LIBRARY's root. *)
+   - the page INDEX, which replaces the index odoc would make, links the root
+     of each library of LIB (the (name …) of each LIB/*/dune). *)
 
 let read path = In_channel.with_open_bin path In_channel.input_all
 
@@ -48,15 +48,26 @@ let check_page page =
   in
   (links, List.filter_map (fun h -> Option.map (Printf.sprintf "%s: %s: %s" page h) (broken h)) links)
 
+(* The libraries' root modules, from their dune files. *)
+let libraries lib =
+  Sys.readdir lib |> Array.to_list |> List.sort compare
+  |> List.map (fun d -> Filename.concat (Filename.concat lib d) "dune")
+  |> List.filter Sys.file_exists
+  |> List.concat_map (fun f -> fst (cut (read f) "(name " ")"))
+  |> List.filter (String.starts_with ~prefix:"coalesce_")
+  |> List.map String.capitalize_ascii
+
 let () =
   match Array.to_list Sys.argv with
-  | _ :: dir :: index :: libraries ->
+  | [ _; dir; index; lib ] ->
+      let libraries = libraries lib in
       let pages =
         Sys.readdir dir |> Array.to_list |> List.sort compare
         |> List.filter (fun n -> Filename.check_suffix n ".html")
         |> List.map (fun n -> check_page (Filename.concat dir n))
       in
       let none = if List.concat_map fst pages = [] then [ dir ^ ": no link in a diagram: nothing was checked" ] else [] in
+      let no_library = if libraries = [] then [ lib ^ ": no library found: the index was not checked" ] else [] in
       let index = Filename.concat dir index in
       let listed = hrefs (snd (cut (read index) "<svg" "</svg>")) in
       let missing =
@@ -64,9 +75,9 @@ let () =
           (fun l -> if List.mem (l ^ "/index.html") listed then None else Some (Printf.sprintf "%s: no link to the library %s" index l))
           libraries
       in
-      let errors = List.concat_map snd pages @ none @ missing in
+      let errors = List.concat_map snd pages @ none @ no_library @ missing in
       List.iter prerr_endline errors;
       if errors <> [] then exit 1
   | _ ->
-      prerr_endline "usage: check_links DIR INDEX LIBRARY...";
+      prerr_endline "usage: check_links DIR INDEX LIB";
       exit 2

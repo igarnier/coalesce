@@ -2,5 +2,6 @@ broken/index.html: Lib/gone.html: in a diagram, but not a link of the text, whic
 broken/index.html: Lib/index.html#type-gone: in a diagram, but not a link of the text, which odoc checks
 broken/index.html: #gone: no such id in the page
 broken/index.html: Other/index.html: in a diagram, but not a link of the text, which odoc checks
-broken/index.html: no link to the library Other
+broken/index.html: no link to the library Coalesce_two
 empty: no link in a diagram: nothing was checked
+empty: no library found: the index was not checked

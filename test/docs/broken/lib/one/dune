@@ -1,0 +1,3 @@
+(library
+ (name coalesce_one)
+ (public_name coalesce.one))

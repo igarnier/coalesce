@@ -1,3 +1,7 @@
+; The cases of the check, with dune files of their own that are not dune's.
+
+(data_only_dirs broken empty)
+
 (executable
  (name check_links))
 
@@ -8,22 +12,14 @@
  (alias runtest)
  (enabled_if %{bin-available:odoc})
  (deps
-  (glob_files %{project_root}/_doc/_html/coalesce/*.html))
+  (glob_files %{project_root}/_doc/_html/coalesce/*.html)
+  (glob_files_rec %{project_root}/lib/dune))
  (action
   (run
    ./check_links.exe
    %{project_root}/_doc/_html/coalesce
    index.html
-   Coalesce_agent
-   Coalesce_api
-   Coalesce_client
-   Coalesce_core
-   Coalesce_forge
-   Coalesce_format
-   Coalesce_mcp
-   Coalesce_request
-   Coalesce_server
-   Coalesce_store)))
+   %{project_root}/lib)))
 
 ; The check itself: what it says of each kind of broken link, and of
 ; documentation with no diagram.
@@ -38,10 +34,10 @@
    (progn
     (with-accepted-exit-codes
      1
-     (run ./check_links.exe broken index.html Lib Other))
+     (run ./check_links.exe broken index.html broken/lib))
     (with-accepted-exit-codes
      1
-     (run ./check_links.exe empty index.html Lib))))))
+     (run ./check_links.exe empty index.html empty))))))
 
 (rule
  (alias runtest)

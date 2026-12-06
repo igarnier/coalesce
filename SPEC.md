@@ -637,7 +637,7 @@ The principal who caused an event doesn't receive it, except for `task_ready`.
 - Delivery channels:
   - listing the inbox;
   - long-polling (`inbox --wait [--timeout]`);
-  - server-sent events (SSE) for the web UI: `GET /api/v1/events` streams new notifications and the projects' new revisions (§9.2, *Live updates*).
+  - server-sent events (SSE) for the web UI and the agent host (its sandboxes' wake-ups, §10.4): `GET /api/v1/events` streams new notifications and the projects' new revisions (§9.2, *Live updates*).
 - A notification is kept until its recipient acknowledges it, and deleted then. There is no time-based expiry.
 - **Stale `task_ready`:** a `task_ready` notification is deleted without acknowledgement once its task is no longer a ready leaf in the sense of §3.4 (done, cancelled, blocked again, or given children). The server checks after each processed revision of the project, and at startup.
 

@@ -29,7 +29,8 @@ this page about it.
 <path d="M590 47L462 47" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#a1)"/>
 <text x="526" y="38" font-size="11" text-anchor="middle" fill="currentColor">git, REST</text>
 <path d="M610 74L462 178" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#a1)"/>
-<text x="548" y="140" font-size="11" text-anchor="start" fill="currentColor">API v1</text>
+<text x="548" y="140" font-size="11" text-anchor="start" fill="currentColor">API v1,</text>
+<text x="548" y="154" font-size="11" text-anchor="start" fill="currentColor">live stream</text>
 <path d="M670 74L670 188" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#a1)"/>
 <text x="678" y="126" font-size="11" text-anchor="start" fill="currentColor">sandboxes,</text>
 <text x="678" y="140" font-size="11" text-anchor="start" fill="currentColor">git bundles</text>
@@ -49,14 +50,17 @@ this page about it.
 </svg>
 %}
 
-An arrow goes from the part that calls to the part that answers. Nothing calls
-the agent host: it asks the server for its notifications, and the control plane
-for its events.
+An arrow goes from the part that connects to the part it connects to. Nothing
+outside its machine connects to the agent host: it opens every connection drawn
+from it, and follows the server's live stream and the control plane's events over
+its own. Over the ACP one, the agent calls it back, for tools and permissions. A
+local agent may call its tools over HTTP on the loopback instead
+({!Coalesce_agent.Mcp_http}).
 
 {2:server The server}
 
 One process, [coalesce serve], answers the HTTP API and serves the web UI. It
-alone writes the stores.
+alone writes the stores, but for an operator's repair (§8.4).
 
 - {!Coalesce_server.App} takes a request, authenticates it
   ({!Coalesce_server.Auth}) and hands it to its resource's module, such as
@@ -86,7 +90,8 @@ compile.
 
 The directory [web/], compiled to JavaScript and embedded in the server. It runs
 the server's own model code ({!Coalesce_core}) and API types, with a transport of
-its own. It follows the live stream. Being an executable, it has no pages here.
+its own. It follows the live stream. It is not one of the package's public libraries,
+so it has no pages here.
 
 {3:cli The CLI}
 
@@ -137,12 +142,14 @@ two ways, behind one interface, {!Coalesce_agent.Agents}:
  | From | To | What | Types | SPEC |
  |------|----|------|-------|------|
  | clients, agent host | server | JSON over HTTP, API v1 | {!Coalesce_api.V1} | §9.2 |
- | server | web UI | live updates, server-sent events | {!Coalesce_api.Sse} | §6.3 |
+ | server | web UI, agent host | live updates, server-sent events | {!Coalesce_api.V1.Live}, {!Coalesce_api.Sse} | §6.3, §9.2 |
  | server | agent host, dispatcher | notifications, by a long poll of the inbox | {!Coalesce_api.V1.Notification} | §6 |
  | server | store | git commands, one commit per operation | {!Coalesce_store.Git} | §8 |
  | agent host | agent | sessions and prompts, ACP | {!Coalesce_agent.Acp} | §10.4 |
  | agent | agent host | tool calls, MCP; permission requests, ACP | {!Coalesce_mcp.Tools}, {!type:Coalesce_agent.Acp.permission} | §10.5, §10.4 |
  | agent host | control plane | sandboxes' records, git bundles in and out | {!type:Coalesce_agent.Control_plane.record} | §10.4 |
+ | control plane | agent host | its events, server-sent, as wake-ups only | {!Coalesce_agent.Control_plane.events} | §10.4 |
+ | agent host | control plane | the attach: a WebSocket carrying ACP, both ways, to a sandbox's agent | {!Coalesce_agent.Attach} | §10.4 |
  | agent host | forge | git; pull requests, REST | {!type:Coalesce_forge.Forge.t} | §10.4 |
 }
 
