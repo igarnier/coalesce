@@ -1758,8 +1758,12 @@ instruction to work on it; questions and answers go through the board
   it is still open: the session stopped (its task reassigned; a cancelled
   or done task's question the server closes, §5.1), or failed with its
   link alive (its agent, answered cancelled, does not ask again); the
-  agent's exit (an attach ending with an exit frame); a new session's
-  start on the task (an earlier session's request cannot come into it);
+  agent's exit (an attach ending with an exit frame); another agent found
+  at the attach (its sandbox remade: the earlier agent's request cannot
+  come into it), before the earlier run's turn is ended, so that the
+  sandbox is not suspended for the stale question (17sz80q9); a new
+  session's start on the task (an earlier session's request cannot come
+  into it);
   a local host's start (no relay: a local agent's requests are never
   resent). That is decided from the board, whatever ended the wait first:
   the task's open question is closed if it is this host's permission

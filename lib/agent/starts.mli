@@ -63,6 +63,10 @@ val start_answer_session : t -> Id.t -> acks:string list -> unit
     could not be now (held, or wanted again later). *)
 val resume_session : t -> Task_view.t -> prompt:Coalesce_core.Shown.t option -> acks:string list -> Sessions.session option
 
+(** A resume asked for earlier ({!Waiting.want_resume}), its task read now:
+    nothing when it is no longer this principal's. *)
+val resume_pending : t -> Coalesce_core.Id.t -> unit
+
 (** The session stopped, told why. *)
 val stop_session : t -> Sessions.session -> reason:string -> acks:string list -> unit
 

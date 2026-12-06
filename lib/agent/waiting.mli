@@ -4,8 +4,6 @@
     reachable. Kept here, read and taken through these functions only. *)
 
 open Coalesce_core
-open Coalesce_api
-open V1
 
 type t
 
@@ -21,8 +19,9 @@ val take : t -> Id.t -> Shown.t option
 val waiting : t -> Id.t list
 
 (** The task's session (of an earlier run, or one feedback waits for) to
-    be resumed once its agent is reachable. *)
-val want_resume : t -> Task_view.t -> unit
+    be resumed once its agent is reachable. The task alone: it is read
+    again then ({!Starts.resume_pending}). *)
+val want_resume : t -> Id.t -> unit
 
 (** Those, taken. *)
-val take_resumes : t -> (Id.t * Task_view.t) list
+val take_resumes : t -> Id.t list

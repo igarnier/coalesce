@@ -732,7 +732,19 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                 in
                 List.iter
                   (fun st ->
-                    (match Runner.saved t.runner st with Some a when a.channel <> conn -> Runner.end_stale t.runner st | _ -> ());
+                    (match Runner.saved t.runner st with
+                    | Some a when a.channel <> conn ->
+                        (* Another agent: the earlier one's permission
+                           request cannot come into it, so its question is
+                           closed, whether a session is then reopened, or
+                           opened, or not. Before its turn is ended: the
+                           turn keeps the sandbox in use, and once it is
+                           over, a question still open would have the
+                           reconciler suspend it (17sz80q9). *)
+                        Permissions.close_if_ours base ~sessions st
+                          ~why:"another agent runs in its sandbox, which the earlier request cannot reach";
+                        Runner.end_stale t.runner st
+                    | _ -> ());
                     Session_open.register ~kind:(Session_open.kind_of t.opening st) t.opening st)
                   (List.sort_uniq Id.compare members));
             on_link_end =
@@ -972,7 +984,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         (* Sessions of an earlier run whose agent was not reachable yet. *)
         let pending = Waiting.take_resumes t.waiting in
         List.iter
-          (fun (task, v) -> if not (Sessions.mem t.sessions task) then ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[]))
+          (fun task -> if not (Sessions.mem t.sessions task) then Starts.resume_pending t.starts task)
           pending;
         List.iter (handle_guarded t) (Delivery.take_held t.delivery);
         retry ()

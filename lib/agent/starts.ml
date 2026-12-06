@@ -49,7 +49,7 @@ let give_feedback t (v : Task_view.t) text =
   | Some s when s.link.alive -> Runner.enqueue s { text; acks = []; close = false }
   | _ ->
       Waiting.add t.waiting id text;
-      Waiting.want_resume t.waiting v;
+      Waiting.want_resume t.waiting id;
       t.poke ();
       Runner.wake_retry t.runner
 
@@ -289,7 +289,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
          in the inbox for a later look. *)
       t.base.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
       List.iter (fun id -> Runner.hold t.runner id) acks;
-      if prompt = None && acks = [] then Waiting.want_resume t.waiting v;
+      if prompt = None && acks = [] then Waiting.want_resume t.waiting task;
       None
   | Ok cwd, Some link -> (
       let transcript sid =
@@ -412,6 +412,18 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           | None -> Runner.ack t.runner acks);
           Some s)
 
+
+(* The session asked for earlier ({!Waiting.want_resume}), its task as it is
+   now: its question may have been closed since, e.g. by the attach
+   (17sz80q9), and a session then waits on nobody. No longer ours: nothing
+   to resume. Not read (but for a task gone): asked for again. *)
+let resume_pending t task =
+  match C.task t.base.client t.base.project task with
+  | Ok v -> if Handle.equal v.task.owner t.base.me then ignore (resume_session t v ~prompt:None ~acks:[])
+  | Error (C.Api { status = 404; _ }) -> ()
+  | Error e ->
+      t.base.log (Format.asprintf "%s: to resume: %a" (Id.to_string task) C.pp_error e);
+      Waiting.want_resume t.waiting task
 
 (* The session of an earlier run that would see to [task]: its own, open,
    recorded, at or above it. *)

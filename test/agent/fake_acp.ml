@@ -251,6 +251,13 @@ let () =
       let params = Option.value (member "params" j) ~default:`Null in
       match str (member "method" j) with
       | "initialize" ->
+          (* FAKE_ACP_HOLD_INITIALIZE=FILE: not answered while FILE is
+             there (an attach that takes long). *)
+          Option.iter
+            (fun f ->
+              if Sys.file_exists f then log "holding initialize";
+              while Sys.file_exists f do Unix.sleepf 0.05 done)
+            (Sys.getenv_opt "FAKE_ACP_HOLD_INITIALIZE");
           respond id
             (`Assoc
                [

@@ -10108,7 +10108,8 @@ let test_permission_agent_exits () =
    kept for the relay), and the sandbox gone meanwhile (its record exited:
    remade at the next start, a new agent process): the next session on the
    task is a new one, which the old request cannot reach, so its start
-   closes the question, once, before its first prompt. *)
+   closes the question, once, before its first prompt: at the attach,
+   which finds another agent (17sz80q9). *)
 let test_permission_new_session () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, lines, _ = fake_host ~tmp () in
@@ -10130,9 +10131,55 @@ let test_permission_new_session () =
   let prompts_before = List.length (List.filter (fun l -> contains l "prompt fake-") (lines ())) in
   let stop2, stopper2 = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop2;
-  eventually "closed by the new session, with a note" (fun () -> (not (still_waiting_on admin a q)) && cancel_notes admin a "new session" <> []);
+  eventually "closed at the attach, with a note" (fun () -> (not (still_waiting_on admin a q)) && cancel_notes admin a "another agent" <> []);
   eventually "the new session prompted" (fun () -> List.length (List.filter (fun l -> contains l "prompt fake-") (lines ())) > prompts_before);
   Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
+  Eio.Promise.resolve stopper2 ()
+
+(* The same, the new agent slow to answer once attached (17sz80q9): the
+   question is closed at the attach, not once a session opens, and the
+   sandbox is not suspended meanwhile, though passes run; then the session
+   is prompted. [resume]: an agent that reopens its earlier session, which
+   no new session replaces; the task read again, it waits on nobody, so it
+   is told to carry on. *)
+let test_permission_slow_attach ~resume () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, has = fake_host ~tmp ~resume () in
+  let hold = Filename.concat tmp "hold-initialize" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_HOLD_INITIALIZE", hold) :: base.env) @@ fun fake control ->
+  let config = sandboxed_config ~tmp base control in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a in
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  let q = (Option.get (permission_question admin a)).key in
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  Alcotest.(check bool) "kept while the link is only lost" true (still_waiting_on admin a q);
+  fake.sandboxes <-
+    List.map (fun (k, (s, f)) -> if k = key then (k, (s, List.map (function "state", _ -> ("state", `String "exited") | x -> x) f)) else (k, (s, f))) fake.sandboxes;
+  let prompts () = List.length (List.filter (fun l -> contains l "prompt fake-") (lines ())) in
+  let before = prompts () in
+  fake.calls <- [];
+  Out_channel.with_open_bin hold ignore;
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop2;
+  eventually "another agent, held in its initialize" (fun () -> has "holding initialize");
+  eventually "closed already, with a note" (fun () -> (not (still_waiting_on admin a q)) && cancel_notes admin a "another agent" <> []);
+  (* Passes, woken by what others do on the board. *)
+  for i = 1 to 3 do
+    ignore (create admin (Printf.sprintf "Something else %d" i));
+    Eio.Time.sleep (clock ()) 0.7
+  done;
+  Alcotest.(check bool) "not suspended meanwhile" false (List.exists (fun c -> contains c "suspend" || contains c "SUSPEND") fake.calls || is_suspended fake key);
+  Alcotest.(check int) "no prompt yet" before (prompts ());
+  Sys.remove hold;
+  eventually "then prompted" (fun () -> prompts () > before);
+  Alcotest.(check bool) "its session reopened" resume (has "resume fake-");
   Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
   Eio.Promise.resolve stopper2 ()
 
@@ -12406,6 +12453,8 @@ let () =
           Alcotest.test_case "permission: the agent exits" `Quick test_permission_agent_exits;
           Alcotest.test_case "permission: a local host restarted" `Quick test_permission_local_restart;
           Alcotest.test_case "permission: a new session on the task" `Quick test_permission_new_session;
+          Alcotest.test_case "permission: another agent, slow to attach" `Quick (test_permission_slow_attach ~resume:false);
+          Alcotest.test_case "permission: another agent, its session reopened" `Quick (test_permission_slow_attach ~resume:true);
           Alcotest.test_case "permission: never a question a live session awaits" `Quick test_permission_live_kept;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;

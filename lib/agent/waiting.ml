@@ -4,10 +4,10 @@
    Kept here, read and taken through these functions only. *)
 
 open Coalesce_core
-open Coalesce_api
-open V1
 
-type t = { waiting : (Id.t, Shown.t) Hashtbl.t; pending : (Id.t, Task_view.t) Hashtbl.t }
+(* [pending]: ids, never a view kept with them, which the board may have
+   left behind by the time the session is resumed (17sz80q9). *)
+type t = { waiting : (Id.t, Shown.t) Hashtbl.t; pending : (Id.t, unit) Hashtbl.t }
 
 let create () = { waiting = Hashtbl.create 4; pending = Hashtbl.create 4 }
 
@@ -21,9 +21,9 @@ let take t task =
   text
 
 let waiting t = Hashtbl.fold (fun task _ acc -> task :: acc) t.waiting []
-let want_resume t (v : Task_view.t) = Hashtbl.replace t.pending v.task.id v
+let want_resume t task = Hashtbl.replace t.pending task ()
 
 let take_resumes t =
-  let l = Hashtbl.fold (fun task v acc -> (task, v) :: acc) t.pending [] in
+  let l = Hashtbl.fold (fun task () acc -> task :: acc) t.pending [] in
   Hashtbl.reset t.pending;
   l
