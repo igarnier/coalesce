@@ -258,10 +258,11 @@ coalesce --token-file agent.token agent host --repo ~/src/myproject \
 With `--sandboxes`, each agent runs in a sandbox instead (SPEC §10.4).
 
 Work that comes back regularly can be a line of your crontab that creates a
-task for the agent:
+task for the agent, in your name (it uses your configuration). Cron has a
+short `PATH`: give the command's own.
 
 ```
-0 7 * * 1  coalesce task new -t "Update the dependencies" --description "To their latest versions, with the tests passing." --owner some-agent
+0 7 * * 1  /path/to/coalesce task new -t "Update the dependencies" --description "To their latest versions, with the tests passing." --owner some-agent
 ```
 
 A step of the plan that is a script, not an agent (a benchmark that needs one
@@ -276,11 +277,10 @@ takes its ready tasks:
 while :; do
   for t in $(coalesce ready | awk '$2 == "todo" { print $1 }'); do
     coalesce task claim "$t" || continue
-    if ./bench.sh "$t" > result.md 2>&1; then
-      coalesce post "$t" --kind note --body-file=result.md && coalesce task done "$t"
-    else
-      coalesce post "$t" --kind note --body-file=result.md
-    fi
+    ./bench.sh "$t" > result.md 2>&1
+    status=$?
+    echo "Exit status: $status" >> result.md
+    coalesce post "$t" --kind note --body-file=result.md && [ $status -eq 0 ] && coalesce task done "$t"
   done
   sleep 10
 done

@@ -3,7 +3,7 @@ End-to-end tests of the coalesce CLI (SPEC §10.1) against a real server.
 Isolate the CLI from the caller's configuration: the config file lives in
 the test directory, and no COALESCE_* variable leaks in.
 
-  $ unset COALESCE_SERVER COALESCE_TOKEN COALESCE_PROJECT COALESCE_OUTPUT COALESCE_TASK XDG_CONFIG_HOME
+  $ unset COALESCE_SERVER COALESCE_TOKEN COALESCE_PROJECT COALESCE_OUTPUT XDG_CONFIG_HOME
   $ export HOME="$PWD" COALESCE_CONFIG="$PWD/config.toml"
 
 Output normalization. Task ids are random: each one gets a name once
