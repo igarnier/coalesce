@@ -1,0 +1,5 @@
+; The sequence diagrams of the architecture pages (docs/architecture/dune):
+; drawn by the build from lines of text in the page's source.
+
+(executable
+ (name sequence))

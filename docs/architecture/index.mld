@@ -117,8 +117,10 @@ or the other ({{!page-spec.s10_3}§10.3}).
 {!Coalesce_agent.Host} works for one agent principal. It turns the principal's
 notifications into prompts ({!Coalesce_agent.Dispatch} decides,
 {!Coalesce_agent.Runner} prompts), and the agent acts on the board through the MCP
-tools the host serves it, never with a credential of its own. Agents run in one of
-two ways, behind one interface, {!Coalesce_agent.Agents}:
+tools the host serves it, never with a credential of its own.
+{{!page-agent_host}The agent host's page} follows one task through all of this, message
+by message, from its assignment to its merge. Agents run in one of two ways, behind
+one interface, {!Coalesce_agent.Agents}:
 
 - {b locally}, one process on the host's machine ({!Coalesce_agent.Local});
 - {b in sandboxes}, one per workstream, which the diagram shows.

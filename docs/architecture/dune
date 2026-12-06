@@ -12,5 +12,12 @@
   spec.mld
   (run ../spec_page/spec_page.exe page %{dep:../../SPEC.md})))
 
+; A page with sequence diagrams, drawn from the lines of its source.
+
+(rule
+ (with-stdout-to
+  agent_host.mld
+  (run ../sequence/sequence.exe %{dep:agent_host.mld.in})))
+
 (documentation
  (package coalesce))

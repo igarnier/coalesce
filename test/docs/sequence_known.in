@@ -1,0 +1,19 @@
+{0 A page}
+
+Before.
+
+@sequence Two phases & a loop
+actor a | Ann | the first |
+actor b | Bob <b> | the second | Coalesce_agent.Host
+phase 1. Ask | once
+a -> b | a question | Coalesce_agent.Code.push
+
+b --> a | an answer | Coalesce_forge.Forge.type-t.merge
+note b | thinks
+phase 2. Again
+a -> b | no link
+b -> a | in the page | #here
+back 1
+@end
+
+After.

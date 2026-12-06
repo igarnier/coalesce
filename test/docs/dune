@@ -112,3 +112,50 @@
    ../../web
    ../../docs
    ../../test)))
+
+; The sequence diagrams (docs/sequence): what each line of one draws, and what
+; is said of those it does not understand.
+
+(rule
+ (with-stdout-to
+  sequence_known.out
+  (run ../../docs/sequence/sequence.exe %{dep:sequence_known.in})))
+
+(rule
+ (alias runtest)
+ (action
+  (diff sequence_known.expected sequence_known.out)))
+
+(rule
+ (with-stderr-to
+  sequence_bad.out
+  (progn
+   (with-accepted-exit-codes
+    1
+    (ignore-stdout
+     (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_unknown.in})))
+   (with-accepted-exit-codes
+    1
+    (ignore-stdout
+     (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_actor.in})))
+   (with-accepted-exit-codes
+    1
+    (ignore-stdout
+     (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_self.in})))
+   (with-accepted-exit-codes
+    1
+    (ignore-stdout
+     (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_back.in})))
+   (with-accepted-exit-codes
+    1
+    (ignore-stdout
+     (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_end.in})))
+   (with-accepted-exit-codes
+    1
+    (ignore-stdout
+     (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_empty.in}))))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff sequence_bad.expected sequence_bad.out)))
