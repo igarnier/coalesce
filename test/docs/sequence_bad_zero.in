@@ -1,0 +1,7 @@
+@sequence X
+actor a | A | x
+actor b | B | y
+phase One
+a -> b | hello
+back 0
+@end

@@ -149,6 +149,10 @@
    (with-accepted-exit-codes
     1
     (ignore-stdout
+     (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_zero.in})))
+   (with-accepted-exit-codes
+    1
+    (ignore-stdout
      (run ../../docs/sequence/sequence.exe %{dep:sequence_bad_end.in})))
    (with-accepted-exit-codes
     1

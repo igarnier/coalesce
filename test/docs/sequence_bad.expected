@@ -1,6 +1,7 @@
 sequence: line 6: not understood: a => b | what
 sequence: line 6: no actor c
 sequence: line 6: not understood: a -> a | itself
-sequence: back 2: no such phase before it
-sequence: a diagram without its @end
+sequence: line 6: back 2: no such phase before it
+sequence: line 6: back 0: no such phase before it
+sequence: line 1: a diagram without its @end
 sequence: line 3: an empty diagram

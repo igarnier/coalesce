@@ -3,12 +3,15 @@
 The agent host works for one agent principal. It is the only component that talks
 to all the others: it hears from the server what its principal is to do, has the
 control plane run a sandbox for it, talks to the agent in there, and takes the
-agent's code to the forge. The agent itself has no credential, neither for the
+agent's code to the forge. An agent in its sandbox has no credential, neither for the
 board nor for the forge.
 
 This page follows one task from its assignment to its merge, in a project with a
 repository, a forge and a reviewer. {{!page-spec.s10_4}SPEC §10.4} has every rule.
-The order of the messages is that of a run of the host, traced.
+The order of the messages is that of a run of the host against a fake agent, control
+plane and forge, traced. Two things differ from that run: here the session is reopened
+after a reply or a review, where that run opened a new one (this step is from SPEC and
+the code), and what the host writes for itself on the task is left out.
 
 {1:loop One task, from its assignment to its merge}
 
@@ -24,7 +27,7 @@ phase 1. Start | once
 you -> server | assign the task | Coalesce_client.Client.assign
 server --> host | notification | Coalesce_client.Client.inbox
 host -> server | claim | Coalesce_client.Client.claim
-host -> control | create the sandbox | Coalesce_agent.Control_plane.put
+host -> control | create sandbox | Coalesce_agent.Control_plane.put
 host -> agent | attach, through the control plane | Coalesce_agent.Attach.connect
 host -> forge | fetch the base branch | Coalesce_agent.Code.fetch
 host -> control | code in, a bundle | Coalesce_agent.Control_plane.import
@@ -33,16 +36,16 @@ host -> agent | open a session | Coalesce_agent.Acp.new_session
 phase 2. A turn | again for each reply, message or review
 host -> agent | prompt: first the protocol and the task | Coalesce_agent.Acp.prompt
 agent -> host | tool call: read, post, ask, complete… | Coalesce_mcp.Tools
-host -> server | done on the board | Coalesce_client.Client
+host -> server | carry it out | Coalesce_client.Client
 agent --> host | end of the turn | Coalesce_agent.Acp.Stop_reason
 host -> server | acknowledge | Coalesce_client.Client.ack
 
 phase 3. A question | when the agent needs an answer
-server --> you | the agent's question | #question
-host -> control | suspend the sandbox | Coalesce_agent.Control_plane.suspend
+server --> you | its question | #question
+host -> control | suspend sandbox | Coalesce_agent.Control_plane.suspend
 you -> server | reply | Coalesce_client.Client.post
 server --> host | notification | Coalesce_client.Client.inbox
-host -> control | resume the sandbox | Coalesce_agent.Control_plane.resume
+host -> control | resume sandbox | Coalesce_agent.Control_plane.resume
 host -> agent | attach: a turn with the reply | Coalesce_agent.Acp.resume_session
 back 2
 
@@ -52,14 +55,14 @@ note host | checks the bundle
 host -> forge | push the task's branch | Coalesce_agent.Code.push
 host -> forge | open the pull request, the first time | Coalesce_forge.Forge.type-t.open_change
 host -> server | a note, the links | Coalesce_client.Client.edit_task
-host -> control | suspend the sandbox | Coalesce_agent.Control_plane.suspend
+host -> control | suspend sandbox | Coalesce_agent.Control_plane.suspend
 
 phase 5. Changes requested | then 4 again, on the same pull request
 you -> forge | review the pull request, asking for changes | #review
 host -> forge | look for reviews, every 2 minutes | Coalesce_agent.Forge_follow.follow_reviews
-host -> server | the review, as a note | Coalesce_client.Client.post
+host -> server | review, as a note | Coalesce_client.Client.post
 host -> server | back in progress | Coalesce_client.Client.start
-host -> control | resume the sandbox | Coalesce_agent.Control_plane.resume
+host -> control | resume sandbox | Coalesce_agent.Control_plane.resume
 host -> agent | attach: a turn with the review | Coalesce_agent.Acp.prompt
 back 2
 
@@ -68,7 +71,7 @@ you -> server | approve | Coalesce_client.Client.review
 host -> forge | squash and merge, at its next look | Coalesce_forge.Forge.type-t.merge
 host -> server | the task is done | Coalesce_client.Client.complete
 host -> forge | delete the branch | Coalesce_forge.Forge.type-t.delete_branch
-host -> control | delete the sandbox | Coalesce_agent.Control_plane.delete
+host -> control | delete sandbox | Coalesce_agent.Control_plane.delete
 @end
 
 A message in colour leads to the function or type that carries it. A dashed arrow is
@@ -138,9 +141,9 @@ due after each turn.
 {2:review 5. Changes requested}
 
 Every 2 minutes the host looks at its pull requests
-({!Coalesce_agent.Forge_follow.follow_reviews}). What a reviewer wrote is copied to
-the task as a note. If it isn't an approval, the task goes back in progress
-({!Coalesce_client.Client.start}), its sandbox is resumed and the agent is prompted
+({!Coalesce_agent.Forge_follow.follow_reviews}). What was written there is copied to
+the task as a note. A review that asks for changes or only comments, or a plain comment,
+also puts the task back in progress ({!Coalesce_client.Client.start}): its sandbox is resumed and the agent is prompted
 with the review. It commits, calls [complete] again, and the new commits are pushed to
 the same pull request.
 
@@ -174,6 +177,8 @@ but is not a verdict there. SPEC: {{!page-spec.s10_4_sessions_in_sandboxes}Mergi
   ({!Coalesce_agent.Exporter.notice_after}).
 - {b The pull request can't be merged} (a conflict). The task goes back to the agent,
   which merges the base branch into its own and submits again.
+- {b The pull request is closed without merging.} The task goes back to [todo], still
+  the agent's, and the host asks on the board what to do now.
 
 {1:local Without sandboxes}
 
@@ -181,7 +186,8 @@ A host can also run one agent on its own machine ({!Coalesce_agent.Local}). Phas
 to 3 are the same without the control plane: the agent's messages go through its
 standard input and output, and each task has a git worktree. Once the task is done, the
 host commits what is left there to the task's branch and says on the task how to merge
-it. It pushes nothing, and merging is a person's.
+it. It pushes nothing, and merging is a person's. Such an agent is not isolated: it runs
+as the host's user, and can read that user's files, git and ssh credentials included.
 
 {1:code Where it is in the code}
 
