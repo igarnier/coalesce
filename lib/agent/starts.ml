@@ -427,12 +427,15 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
 
 (* The session asked for earlier ({!Waiting.want_resume}), its task as it is
    now: its question may have been closed since, e.g. by the attach
-   (17sz80q9), and a session then waits on nobody. No longer ours: nothing
-   to resume. Not read (but for a task gone): asked for again. *)
+   (17sz80q9), and a session then waits on nobody. No longer ours, closed,
+   or gone: nothing to resume, nor anyone to give its feedback to (left, the
+   follow loop would go on asking for its agent). Not read: asked for
+   again. *)
 let resume_pending t task =
+  let drop () = ignore (Waiting.take t.waiting task) in
   match C.task t.base.client t.base.project task with
-  | Ok v -> if Handle.equal v.task.owner t.base.me then ignore (resume_session t v ~prompt:None ~acks:[])
-  | Error (C.Api { status = 404; _ }) -> ()
+  | Ok v when Owed.mine ~me:t.base.me v && Owed.open_ v -> ignore (resume_session t v ~prompt:None ~acks:[])
+  | Ok _ | Error (C.Api { status = 404; _ }) -> drop ()
   | Error e ->
       t.base.log (Format.asprintf "%s: to resume: %a" (Id.to_string task) C.pp_error e);
       Waiting.want_resume t.waiting task

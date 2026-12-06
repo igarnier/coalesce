@@ -9,6 +9,12 @@ open V1
 
 type lookup = Id.t -> Task_view.t option
 
+(** Neither done nor cancelled, itself or by its subtasks. *)
+val open_ : Task_view.t -> bool
+
+(** The principal owns it. *)
+val mine : me:Handle.t -> Task_view.t -> bool
+
 (** The task is open and its question waits on [me]. *)
 val asked : me:Handle.t -> Task_view.t -> bool
 

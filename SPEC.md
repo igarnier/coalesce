@@ -1640,7 +1640,8 @@ instruction to work on it; questions and answers go through the board
     again every 15 s or as soon as an agent is reachable; a review or an
     answer is started again while it is owed. An error the agent answers is
     final: they are acknowledged, since a session refused every time would
-    be tried for ever.
+    be tried for ever. A session waiting to be resumed is dropped, with its
+    feedback, once its task is closed, gone or another's.
   - **One answer, one delivery.** A reply to the agent's question, or its
     closing, comes as `replied` or `closed` plus the entry's
     `message_posted` (and `mentioned`), all from the same commit. Only the

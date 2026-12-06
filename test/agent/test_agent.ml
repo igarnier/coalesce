@@ -519,7 +519,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~sw ~client config stop =
+let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -529,7 +529,7 @@ let run_host ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retr
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -10206,7 +10206,58 @@ let test_permission_slow_attach ~resume () =
   Sys.remove hold;
   eventually "then prompted" (fun () -> prompts () > before);
   Alcotest.(check bool) "its session reopened" resume (has "resume fake-");
+  (* Told so by the resume itself, not only by what the earlier turn had
+     delivered, which is delivered again: the view from the host's start
+     still has the question, and says nothing to it. *)
+  if resume then eventually "told to carry on" (fun () -> has "Continue where you left off");
   Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
+  Eio.Promise.resolve stopper2 ()
+
+(* A task cancelled while its resume waits for its agent (17sz80q9): the
+   resume is dropped. Its sandbox is still there (its deletion refused), so
+   its agent becomes reachable, and is told nothing; nor is the resume asked
+   for again for the life of the host. *)
+let test_resume_of_closed () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, has = fake_host ~tmp ~resume:true () in
+  let hold = Filename.concat tmp "hold-initialize" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_HOLD_INITIALIZE", hold) :: base.env) @@ fun fake control ->
+  let config = sandboxed_config ~tmp base control in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a in
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  fake.sandboxes <-
+    List.map (fun (k, (s, f)) -> if k = key then (k, (s, List.map (function "state", _ -> ("state", `String "exited") | x -> x) f)) else (k, (s, f))) fake.sandboxes;
+  Out_channel.with_open_bin hold ignore;
+  let logged = ref [] in
+  let log l =
+    logged := l :: !logged;
+    Watchdog.host_log l
+  in
+  let asked () = List.length (List.filter (fun l -> contains l "no agent to resume it now") !logged) in
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~log ~retry_every:0.5 ~sw ~client:bob_c config stop2;
+  eventually "another agent, held in its initialize" (fun () -> has "holding initialize");
+  eventually "its resume asked for, again and again" (fun () -> asked () >= 3);
+  fake.refuse_delete <- List.init 1000 (fun _ -> "abscind-demo-" ^ Id.to_string a);
+  ignore (ok (C.cancel admin "demo" a ~reason:"not needed"));
+  ignore (ok (C.ack bob_c `All));
+  (* A resume that had read the task just before the cancellation. *)
+  Eio.Time.sleep (clock ()) 1.;
+  let n = asked () and before = List.length (lines ()) in
+  Eio.Time.sleep (clock ()) 2.;
+  Alcotest.(check int) "not asked for again" n (asked ());
+  Sys.remove hold;
+  Eio.Time.sleep (clock ()) 2.;
+  let since = List.filteri (fun i _ -> i >= before) (lines ()) in
+  Alcotest.(check (list string)) "no session on it, reopened or new, nor a prompt" []
+    (List.filter (fun l -> contains l "resume fake-" || contains l "prompt fake-") since);
   Eio.Promise.resolve stopper2 ()
 
 (* The reconciler's passes close together: a sandbox that ended is
@@ -12530,6 +12581,7 @@ let () =
           Alcotest.test_case "permission: a new session on the task" `Quick test_permission_new_session;
           Alcotest.test_case "permission: another agent, slow to attach" `Quick (test_permission_slow_attach ~resume:false);
           Alcotest.test_case "permission: another agent, its session reopened" `Quick (test_permission_slow_attach ~resume:true);
+          Alcotest.test_case "a resume pending, its task cancelled" `Quick test_resume_of_closed;
           Alcotest.test_case "an agent gone in session/new" `Quick test_gone_in_new;
           Alcotest.test_case "an agent gone in every session/new" `Quick test_gone_in_every_new;
           Alcotest.test_case "permission: never a question a live session awaits" `Quick test_permission_live_kept;

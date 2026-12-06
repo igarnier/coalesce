@@ -64,7 +64,8 @@ val start_answer_session : t -> Id.t -> acks:string list -> unit
 val resume_session : t -> Task_view.t -> prompt:Coalesce_core.Shown.t option -> acks:string list -> Sessions.session option
 
 (** A resume asked for earlier ({!Waiting.want_resume}), its task read now:
-    nothing when it is no longer this principal's. *)
+    nothing when it is no longer this principal's, closed or gone, its
+    waiting feedback dropped with it. *)
 val resume_pending : t -> Coalesce_core.Id.t -> unit
 
 (** The session stopped, told why. *)
