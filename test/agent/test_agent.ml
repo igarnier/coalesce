@@ -10670,6 +10670,14 @@ let test_host_state_prompted () =
            | Some p, Some q -> p.request = q.request && Entry.Key.equal p.question q.question && Handle.Set.equal p.asked q.asked
            | _ -> false)
     | None -> false);
+  (* Its task over: a record kept for a resume is dropped; one with a turn in
+     flight (an earlier run's) is left, for that turn to be ended. *)
+  HS.drop_kept t b;
+  Alcotest.(check bool) "a prompt in flight: left" true (HS.find (load ()) b = back);
+  HS.set t b (Option.map (fun (x : HS.agent_state) -> { x with prompt = None; acks = [] }));
+  HS.drop_kept t b;
+  Alcotest.(check bool) "none: dropped" true (HS.find (load ()) b = None);
+  Alcotest.(check bool) "that one alone" true (HS.find (load ()) a <> None);
   (* A record without [prompted]: left out, as any malformed one. *)
   let oc = open_out file in
   output_string oc {|{"aaaa0001":{"channel":"c","session":"s"},"bbbb0002":{"channel":"c","session":"s","prompted":true}}|};

@@ -140,6 +140,11 @@ let set t task f =
 let opened t task ~channel ~session =
   set t task (fun _ -> Some { channel; session; prompt = None; acks = []; permission = None; tools_name = None; prompted = false })
 
+let drop_kept t id =
+  match find t id with
+  | Some { prompt = None; _ } -> set t id (fun _ -> None)
+  | Some { prompt = Some _; _ } | None -> ()
+
 let prompt_taken t task ~session =
   match find t task with
   | Some a when a.session = session && not a.prompted -> set t task (fun _ -> Some { a with prompted = true })

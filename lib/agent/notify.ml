@@ -117,10 +117,11 @@ let handle t (n : Notification.t) =
         }
       in
       (* Over, or another's, with no session: the state kept for its resume
-         (its agent went in a turn, zjpf72g9) is for nothing. *)
+         (its agent went in a turn, zjpf72g9) is for nothing. Not one whose
+         turn an earlier run started, not registered again yet. *)
       (match n.kind with
-      | Known (Task_done | Task_cancelled) when own = None -> Runner.forget_saved t.runner id
-      | Known Owner_changed when own = None && facts.owner <> Some facts.me -> Runner.forget_saved t.runner id
+      | Known (Task_done | Task_cancelled) when own = None -> Runner.drop_kept t.runner id
+      | Known Owner_changed when own = None && facts.owner <> Some facts.me -> Runner.drop_kept t.runner id
       | _ -> ());
       match Dispatch.decide facts with
       | Ack -> Runner.ack t.runner acks

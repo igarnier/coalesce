@@ -63,6 +63,11 @@ val set : t -> Id.t -> (agent_state option -> agent_state option) -> unit
     only on the record of the session the board names. *)
 val opened : t -> Id.t -> channel:string -> session:string -> unit
 
+(** The task's session will not be resumed: the record kept for that is
+    dropped. One with a prompt in flight is left: it is what ends the turn
+    an earlier run started, and frees its sandbox. *)
+val drop_kept : t -> Id.t -> unit
+
 (** Evidence that [session] took a prompt: its record (only if of that
     session) [prompted = true]; saved only when that changes. *)
 val prompt_taken : t -> Id.t -> session:string -> unit

@@ -20,7 +20,7 @@
     - a session's saved state exists while it is registered, and is gone
       once it is forgotten, unless its agent went with something
       undelivered: kept then for its resume ([prompted]), until that, or
-      {!forget_saved} (its resume dropped, or its task over or another's);
+      {!drop_kept} (its resume dropped, or its task over or another's);
     - only a turn the agent ended counts against a visit (Visit_end);
     - an earlier run's turn ends by exactly one of its response
       ({!on_stale}), its channel ending ({!end_stale}), or its owner's
@@ -89,8 +89,8 @@ val apply_model : t -> Sessions.session -> unit
 val saved : t -> Id.t -> Host_state.agent_state option
 val saved_tasks : t -> Id.t list
 
-(** The task's session will not be resumed: its saved state is dropped. *)
-val forget_saved : t -> Id.t -> unit
+(** {!Host_state.drop_kept}. *)
+val drop_kept : t -> Id.t -> unit
 
 (** {1 The turns an earlier run left running} *)
 

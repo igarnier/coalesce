@@ -75,7 +75,7 @@ let save_transcript t s =
     (Host_ctx.errors t.ctx.base "transcript"
        (C.put_artifact t.ctx.base.client t.ctx.base.project (Entry.Task s.task) ("transcripts/" ^ s.sid ^ ".md") content))
 
-let forget_saved t task = Host_state.set t.ctx.state task (fun _ -> None)
+let drop_kept t task = Host_state.drop_kept t.ctx.state task
 
 (* [keep]: its saved state kept for its resume (its agent gone with
    something undelivered), no prompt in flight. *)
@@ -84,7 +84,7 @@ let forget_session ?(keep = false) t s =
      only if it was the one registered. *)
   if Sessions.remove t.ctx.sessions s then
     if keep then Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }))
-    else forget_saved t s.task;
+    else Host_state.set t.ctx.state s.task (fun _ -> None);
   (* Its sandbox may go now. *)
   t.ctx.poke ()
 

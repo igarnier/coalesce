@@ -437,7 +437,7 @@ let resume_pending t task =
   let drop () =
     ignore (Waiting.take t.waiting task);
     Waiting.reached t.waiting task;
-    Runner.forget_saved t.runner task
+    Runner.drop_kept t.runner task
   in
   match C.task t.base.client t.base.project task with
   | Ok v when Owed.mine ~me:t.base.me v && Owed.open_ v -> ignore (resume_session t v ~prompt:None ~acks:[])
