@@ -5,7 +5,8 @@
     on {!Sandbox_obs.t} has no wildcard, so a new case is a build error
     until a row takes it.
 
-    Nothing consumes these yet (the model's step 3). *)
+    The agent host's pass acts on them ([Shadow] in the agent library):
+    its exports, its pushes, and which volumes may be deleted. *)
 
 open Coalesce_core
 
